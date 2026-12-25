@@ -148,8 +148,11 @@ pub fn router(app: App) -> Router<App> {
     let api = Router::new()
         .route("/api/v1/hello", get(hello))
         .route("/api/v1/search", get(search))
+        .route("/api/v1/operations", get(describe_each))
         .route("/api/v1/operations/{key}", get(describe))
+        .route("/api/v1/guides", get(guide_each))
         .route("/api/v1/guides/{key}", get(guide))
+        .route("/api/v1/reads", post(read_each))
         .route("/api/v1/operations/{key}/call", post(call))
         .route("/api/v1/plans", post(plan))
         .route("/api/v1/plans/commit", post(commit))
@@ -480,6 +483,35 @@ pub(crate) fn planned_targets(
             agent_targets::write(&app.api.records, &op.key, &op.input, done)
         })
         .collect()
+}
+
+/// What a list of reads operated on: each read that answered.
+pub(crate) fn read_targets(
+    app: &App,
+    reads: &[PlannedOperation],
+    answer: Option<&Value>,
+) -> Vec<Target> {
+    let answered = reads.iter().enumerate().filter_map(|(index, read)| {
+        let entry = answer?.pointer(&format!("/results/{index}"))?;
+        entry.get("result")?;
+        Some((read.key.as_str(), &read.input, entry))
+    });
+    agent_targets::reads(&app.api.records, answered)
+}
+
+/// The error class of a list of reads none of which answered, so it records
+/// as refused, as one refused read does. `None` for any other answer.
+pub(crate) fn unanswered_reads_class(answer: &Value) -> Option<String> {
+    let entries = answer.get("results")?.as_array()?;
+    if entries.iter().any(|entry| entry.get("result").is_some()) {
+        return None;
+    }
+    Some(
+        entries
+            .iter()
+            .find_map(policy_refusal_code)
+            .unwrap_or_else(|| "tool_error".to_owned()),
+    )
 }
 
 /// An operation, plan or commit answer with `record_urls` applied to its
@@ -1173,6 +1205,11 @@ impl Agent {
             .err()
             .filter(|err| err.status == StatusCode::FORBIDDEN)
             .and_then(|err| policy_refusal_code(&err.body));
+        let unanswered = result
+            .as_ref()
+            .ok()
+            .filter(|_| operation.as_deref() == Some("agent_api.read"))
+            .and_then(unanswered_reads_class);
         let mut response = match result {
             Ok(body) => reply(StatusCode::OK, body),
             Err(refusal) => refusal.into_response(),
@@ -1184,7 +1221,7 @@ impl Agent {
             client_identity: None,
             targets,
             refusal: refusal.clone(),
-            error_class: refusal,
+            error_class: refusal.or(unanswered),
             idle_poll: false,
         });
         response
@@ -1620,6 +1657,105 @@ async fn call(State(app): State<App>, Path(key): Path<String>, request: Request)
         .await
 }
 
+async fn describe_each(State(app): State<App>, uri: Uri, request: Request) -> Response {
+    keyed(app, uri, request, true).await
+}
+async fn guide_each(State(app): State<App>, uri: Uri, request: Request) -> Response {
+    keyed(app, uri, request, false).await
+}
+
+/// `GET operations?keys=a,b` and `GET guides?keys=a,b`: each key's own answer.
+async fn keyed(app: App, uri: Uri, request: Request, operations: bool) -> Response {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
+    let trace = trace(&request);
+    let agent = match authenticate(db, &app, request.headers(), &trace, None).await {
+        Ok(agent) => agent,
+        Err(refusal) => return refusal.into_response(),
+    };
+    let mut named = Vec::new();
+    let result = async {
+        let Query(mut query) =
+            Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid_request())?;
+        let keys = query.remove("keys").unwrap_or_default();
+        if !query.is_empty() {
+            return Err(invalid_request());
+        }
+        named = keys
+            .split(',')
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+            .map(str::to_owned)
+            .collect();
+        batch_size("keys", named.len())?;
+        let registry = &app.api.registry;
+        if operations {
+            registry.describe_each(db, &agent.scope, &named).await
+        } else {
+            registry.guide_each(db, &agent.scope, &named).await
+        }
+        .map_err(api_error)
+    }
+    .await;
+    let named: Vec<&str> = named.iter().map(String::as_str).collect();
+    agent.answer(db, &named, None, Vec::new(), result).await
+}
+
+fn batch_size(field: &str, entries: usize) -> Result<(), Refusal> {
+    if (1..=bilibi_base::agent_api::BATCH_LIMIT).contains(&entries) {
+        return Ok(());
+    }
+    Err(refusal(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        json!({"error": "invalid_input", "fields": {field: [bilibi_base::agent_api::batch_size_message()]}}),
+    ))
+}
+
+/// `POST reads` (`{"reads":[{"key":…,"input":{…}}]}`): each read's own answer.
+async fn read_each(State(app): State<App>, request: Request) -> Response {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
+    let trace = trace(&request);
+    let headers = request.headers().clone();
+    let fields = body(request).await;
+    let agent = match authenticate(db, &app, &headers, &trace, None).await {
+        Ok(agent) => agent,
+        Err(refusal) => return refusal.into_response(),
+    };
+    let mut reads = Vec::new();
+    let mut setup = None;
+    let result = async {
+        let mut fields = fields?;
+        reads = key_inputs("reads", fields.remove("reads").ok_or_else(invalid_request)?)?;
+        batch_size("reads", reads.len())?;
+        setup = setup_tenant(&mut fields)?;
+        let scope = match setup {
+            Some(tenant) => app
+                .api
+                .plans
+                .seal_tenant_setup_for_door(db, &agent.scope, tenant)
+                .await
+                .map_err(door_error)?,
+            None => agent.scope.clone(),
+        };
+        app.api
+            .registry
+            .read_each(db, &agent.scope, &scope, &reads)
+            .await
+            .map_err(api_error)
+    }
+    .await;
+    let targets = read_targets(&app, &reads, result.as_ref().ok());
+    let named = keys(&reads);
+    let named: Vec<&str> = named.iter().map(String::as_str).collect();
+    let result = with_record_urls(&app, named_setup_tenant(result, setup));
+    agent
+        .answer(db, &named, Some("agent_api.read".into()), targets, result)
+        .await
+}
+
 /// A platform operator's call on another tenant's setup answers that
 /// tenant's id, so the answer never names the operator's own tenant instead.
 fn named_setup_tenant(
@@ -1651,10 +1787,15 @@ fn setup_tenant(fields: &mut serde_json::Map<String, Value>) -> Result<Option<i6
 /// The ordered list exactly as sent; a malformed list is a reviewable input
 /// error, as the plan service reports its own bounds.
 fn operations(value: Value) -> Result<Vec<PlannedOperation>, Refusal> {
+    key_inputs("operations", value)
+}
+
+/// The key/input list a body carries in `field`.
+fn key_inputs(field: &str, value: Value) -> Result<Vec<PlannedOperation>, Refusal> {
     serde_json::from_value(value).map_err(|_| {
         refusal(
             StatusCode::UNPROCESSABLE_ENTITY,
-            json!({"error":"invalid_input","fields":{"operations":["must be a bounded non-empty list of key/input objects"]}}),
+            json!({"error":"invalid_input","fields":{field:["must be a bounded non-empty list of key/input objects"]}}),
         )
     })
 }

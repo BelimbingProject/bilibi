@@ -27,15 +27,16 @@ bilibi-axi hello
 | *(none)* | Where this machine is signed in, the instance, and what to run next | `GET /api/v1/hello` |
 | `hello [message]` | Checks the connection and the sign-in | `GET /api/v1/hello` |
 | `search <words> [--kind read\|write] [--limit N] [--unavailable] [--full]` | Operations, guides and pages for a task | `GET /api/v1/search` |
-| `describe <key> [--full]` | An operation's inputs and permissions | `GET /api/v1/operations/{key}` |
-| `guide <key>` | A guide's text | `GET /api/v1/guides/{key}` |
+| `describe <key> ... [--full]` | Inputs and permissions of up to 20 operations | `GET /api/v1/operations/{key}`, or `GET /api/v1/operations?keys=…` for several |
+| `guide <key> ...` | The text of up to 20 guides | `GET /api/v1/guides/{key}`, or `GET /api/v1/guides?keys=…` for several |
 | `read <key> [field=value ...] [--input <json\|@file\|->]` | Calls a read operation | `POST /api/v1/operations/{key}/call` |
+| `read --file <path\|->` | Calls up to 20 reads at once; each entry of `results` has its own answer or `error` | `POST /api/v1/reads` |
 | `plan <key> [field=value ...]` or `plan --file <path\|->` | Checks writes without writing; prints the review and a `ref` | `POST /api/v1/plans` |
 | `commit <ref> [--code-stdin] [--without-review]` (plus `plan`'s arguments when values were not saved) | Sends the operations `plan` saved under the ref: asks for their review again, and writes when it is still the one reviewed (`--without-review` sends `without_review: true` when Permissions is **Save without asking** or **Full access**) | `POST /api/v1/plans`, then `POST /api/v1/plans/commit` |
 
-- **Values.** `field=value` reads the value as JSON when it parses (`3`, `true`, `[1,2]`) and as text otherwise; write `field='"3"'` for the text 3. A `--file` is a JSON list of `{"key":…,"input":{…}}` steps, as `plan` takes them everywhere.
+- **Values.** `field=value` reads the value as JSON when it parses (`3`, `true`, `[1,2]`) and as text otherwise; write `field='"3"'` for the text 3. A `--file` is a JSON list of `{"key":…,"input":{…}}` steps, for `plan` and for `read`.
 - **Output** is [TOON](https://toonformat.dev): `key: value` lines, `name[N]{columns}:` tables and a `help[N]:` list of the next commands. `--json` prints the server's JSON instead.
-- **Exit codes:** 0 done, 1 refused or failed (`error:` and `code:` say why), 2 wrong usage.
+- **Exit codes:** 0 done, 1 refused or failed (`error:` and `code:` say why), 2 wrong usage. A list of several exits 0 even when some entries were refused.
 - **Self-report.** Set `BILIBI_AGENT_SELF_REPORT` to `harness/model-version-effort`; it is sent with every request as evidence, never authority (`apps/web/README.md`).
 
 ### Reviewed writes and the ref
@@ -82,7 +83,7 @@ bilibi-axi hello
 | Check | What it holds | Where |
 | --- | --- | --- |
 | Structure | The program links no workspace crate and no database driver, so it has nothing to decide with and no path to data but the API | `scripts/cli-door.py`, run by CI |
-| Behaviour | The same request through the command line and through MCP gives the same JSON: `hello`, search, describe, read, a refused input, an unknown key, a write's review, and a write the account may not make. Every request it made reached `/api/v1`. An unknown ref and another sign-in are refused, an expired plan is swept and refused, a refused commit removes its plan, file content is never saved and is given again at commit, and `commit` takes no operations for a plan saved whole. A call planned without times saves the reviewed ones after a delay, and a file sent as `content` commits by ref. The AI Connect flows log a call from a title alone, find it by search (with the record kind a reference uses), upload a file and attach it as a document, send an 8 MiB file inside the tool call (one byte more, bad base64 and a nameless upload are refused), and show the 406 naming the Accept header. No token, no 2FA code and no credential from a malformed sign-in answer is printed, and the saved sign-in is private | `examples/two-doors-walkthrough.rs`, run by `scripts/run-walkthroughs.sh two-doors` |
+| Behaviour | The same request through the command line and through MCP gives the same JSON: `hello`, search, describe, read, a list of each, a refused input, an unknown key, a write's review, and a write the account may not make. Every request it made reached `/api/v1`. An unknown ref and another sign-in are refused, an expired plan is swept and refused, a refused commit removes its plan, file content is never saved and is given again at commit, and `commit` takes no operations for a plan saved whole. A call planned without times saves the reviewed ones after a delay, and a file sent as `content` commits by ref. The AI Connect flows log a call from a title alone, find it by search (with the record kind a reference uses), upload a file and attach it as a document, send an 8 MiB file inside the tool call (one byte more, bad base64 and a nameless upload are refused), and show the 406 naming the Accept header. No token, no 2FA code and no credential from a malformed sign-in answer is printed, and the saved sign-in is private | `examples/two-doors-walkthrough.rs`, run by `scripts/run-walkthroughs.sh two-doors` |
 
 To add a command: add the operation or the endpoint on the server first, make the command print its answer, and add the same call through MCP to the walkthrough. A command that needs a rule of its own is a sign the rule belongs in the contract.
 

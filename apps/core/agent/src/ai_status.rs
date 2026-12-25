@@ -502,7 +502,10 @@ impl AiStatus {
                     .strip_prefix("/api/v1/operations/")
                     .and_then(|rest| rest.strip_suffix("/call"))
             })
-            .or_else(|| (!operation.starts_with("mcp.")).then_some(operation));
+            .or_else(|| {
+                (!operation.starts_with("mcp.") && operation != "agent_api.read")
+                    .then_some(operation)
+            });
         match key {
             Some(key) => match self.pages.registry.operations.get(key) {
                 Some(registered) => registered.definition.title.to_owned(),
@@ -689,7 +692,7 @@ impl AiStatus {
     /// records the tool.
     fn step(&self, operation: &str) -> Step {
         match operation {
-            "mcp.read" => Step::Read,
+            "mcp.read" | "agent_api.read" => Step::Read,
             "mcp.plan" | "agent_api.plan" => Step::Plan,
             "mcp.commit" | "agent_api.commit" => Step::Commit,
             other
@@ -737,8 +740,8 @@ fn listed(row: &Summary) -> bool {
         || operation == "agent_api.chat_next"
         || operation == "agent_api.chat_reply"
         || operation == "/api/v1/search"
-        || operation.starts_with("/api/v1/guides/")
-        || operation.starts_with("/api/v1/operations/") && !operation.ends_with("/call"))
+        || operation.starts_with("/api/v1/guides")
+        || operation.starts_with("/api/v1/operations") && !operation.ends_with("/call"))
 }
 /// An MCP tool failure is HTTP 200 with `error_class` set. An HTTP error
 /// keeps the status words even when a class was also stored.

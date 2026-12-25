@@ -227,7 +227,7 @@ impl Cli {
     pub(crate) async fn describe(&self, mut args: Vec<String>) -> Done {
         let full = flag(&mut args, "--full");
         let [key] = args.as_slice() else {
-            return Err(Problem::usage("give one operation key"));
+            return self.describe_each(&args, full).await;
         };
         let described = self
             .api(&format!("/operations/{}", wire::query(key)), None)
@@ -252,30 +252,14 @@ impl Cli {
                 raw: described,
             });
         }
-        let mut doc = Doc::default();
-        for name in [
-            "key",
-            "title",
-            "kind",
-            "summary",
-            "capability",
-            "step_up",
-            "creates",
-        ] {
-            if let Some(value) = described.get(name).filter(|value| !value.is_null()) {
-                if value.as_array().is_some_and(Vec::is_empty) {
-                    continue;
-                }
-                doc = doc.put(name, value.clone());
-            }
-        }
-        let guides: Vec<Vec<Value>> = described
-            .get("guides")
-            .and_then(Value::as_array)
+        let Brief {
+            head,
+            input,
+            guides,
+        } = brief(&described);
+        let doc = head
             .into_iter()
-            .flatten()
-            .map(|guide| vec![guide["key"].clone(), guide["title"].clone()])
-            .collect();
+            .fold(Doc::default(), |doc, (name, value)| doc.put(name, value));
         let mut help = vec![next];
         if !guides.is_empty() {
             help.push("Run `bilibi-axi guide <key>` for what the fields mean".to_owned());
@@ -285,20 +269,85 @@ impl Cli {
         ));
         Ok(Reply {
             doc: doc
-                .table(
-                    "input",
-                    &["field", "type", "required", "about"],
-                    inputs(&described),
-                )
-                .table("guides", &["key", "title"], guides)
+                .table("input", &INPUT_COLUMNS, input)
+                .table("guides", &GUIDE_COLUMNS, guides)
                 .help(&help),
             raw: described,
         })
     }
 
+    /// Several operations in one request: the fields of each, or its refusal.
+    async fn describe_each(&self, keys: &[String], full: bool) -> Done {
+        if keys.is_empty() {
+            return Err(Problem::usage("give one or more operation keys"));
+        }
+        let raw = self
+            .api(
+                &format!("/operations?keys={}", wire::query(&keys.join(","))),
+                None,
+            )
+            .await?;
+        let mut answer = raw.clone();
+        if !full {
+            for entry in answer["results"].as_array_mut().into_iter().flatten() {
+                if entry.get("error").is_some() {
+                    continue;
+                }
+                let Brief {
+                    head,
+                    input,
+                    guides,
+                } = brief(entry);
+                let mut short: Map<String, Value> = head
+                    .into_iter()
+                    .map(|(name, value)| (name.to_owned(), value))
+                    .collect();
+                for (name, columns, rows) in [
+                    ("input", &INPUT_COLUMNS[..], input),
+                    ("guides", &GUIDE_COLUMNS[..], guides),
+                ] {
+                    if rows.is_empty() {
+                        continue;
+                    }
+                    let rows = rows
+                        .into_iter()
+                        .map(|row| {
+                            let cells = columns.iter().map(|column| (*column).to_owned());
+                            Value::Object(cells.zip(row).collect())
+                        })
+                        .collect();
+                    short.insert(name.to_owned(), Value::Array(rows));
+                }
+                *entry = Value::Object(short);
+            }
+        }
+        let mut help = vec![
+            "Run `bilibi-axi read <key> [field=value ...]` for a read, or `bilibi-axi plan <key> [field=value ...]` for a write".to_owned(),
+        ];
+        if !full {
+            help.push("Add `--full` for the whole schemas".to_owned());
+        }
+        Ok(Reply {
+            doc: fields(Doc::default(), &answer, &["results"]).help(&help),
+            raw,
+        })
+    }
+
     pub(crate) async fn guide(&self, args: &[String]) -> Done {
         let [key] = args else {
-            return Err(Problem::usage("give one guide key"));
+            if args.is_empty() {
+                return Err(Problem::usage("give one or more guide keys"));
+            }
+            let guides = self
+                .api(
+                    &format!("/guides?keys={}", wire::query(&args.join(","))),
+                    None,
+                )
+                .await?;
+            return Ok(Reply {
+                doc: fields(Doc::default(), &guides, &["results"]),
+                raw: guides,
+            });
         };
         let guide = self
             .api(&format!("/guides/{}", wire::query(key)), None)
@@ -335,6 +384,14 @@ impl Cli {
             return Err(Problem::usage(
                 "name the operation: read <key> [field=value ...]",
             ));
+        }
+        if args.iter().any(|arg| arg == "--file") {
+            let reads = self.operations(args)?;
+            let answer = self.api("/reads", Some(&json!({"reads": reads}))).await?;
+            return Ok(Reply {
+                doc: fields(Doc::default(), &answer, &["results"]),
+                raw: answer,
+            });
         }
         let key = args.remove(0);
         let input = self.input(&mut args)?;
@@ -616,6 +673,49 @@ fn fields(mut doc: Doc, answer: &Value, first: &[&str]) -> Doc {
         }
     }
     doc
+}
+
+const INPUT_COLUMNS: [&str; 4] = ["field", "type", "required", "about"];
+const GUIDE_COLUMNS: [&str; 2] = ["key", "title"];
+
+/// What `describe` shows of one operation without `--full`.
+struct Brief {
+    /// The named fields in print order, null and empty ones left out.
+    head: Vec<(&'static str, Value)>,
+    input: Vec<Vec<Value>>,
+    guides: Vec<Vec<Value>>,
+}
+
+fn brief(described: &Value) -> Brief {
+    let head = [
+        "index",
+        "key",
+        "title",
+        "kind",
+        "summary",
+        "capability",
+        "step_up",
+        "creates",
+    ]
+    .into_iter()
+    .filter_map(|name| {
+        let value = described.get(name)?;
+        let empty = value.is_null() || value.as_array().is_some_and(Vec::is_empty);
+        (!empty).then(|| (name, value.clone()))
+    })
+    .collect();
+    let guides = described
+        .get("guides")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|guide| vec![guide["key"].clone(), guide["title"].clone()])
+        .collect();
+    Brief {
+        head,
+        input: inputs(described),
+        guides,
+    }
 }
 
 /// One row per input field of a described operation: field, type, required, about.

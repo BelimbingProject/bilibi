@@ -41,9 +41,9 @@ commands[11]:
   logout                          forget the saved sign-in on this machine
   hello [message]                 check the connection and the sign-in
   search <words> [--kind read|write] [--limit N] [--unavailable] [--full]
-  describe <key> [--full]         an operation's inputs and permissions
-  guide <key>                     a guide's text
-  read <key> [field=value ...] [--input <json|@file|->]
+  describe <key> ... [--full]     inputs and permissions of up to 20 operations
+  guide <key> ...                 the text of up to 20 guides
+  read <key> [field=value ...] [--input <json|@file|->] | read --file <path|->
   plan <key> [field=value ...] | plan --file <path|->     check writes; prints a ref
   commit <ref> [--code-stdin]     write the operations saved under that ref; after it, repeat
                                   plan's arguments when plan says values were not saved
