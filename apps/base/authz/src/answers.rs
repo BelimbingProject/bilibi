@@ -47,8 +47,6 @@ impl AccessQuestion for Withheld {
     type Answer = BTreeMap<String, HashSet<String>>;
 }
 
-const LOG_SQL: &str = "INSERT INTO authz_decision_log(tenant_id,user_id,capability,allowed,reason,principal_type,system_principal,via) VALUES($1,$2,$3,$4,$5,'user',NULL,$6) RETURNING id";
-
 /// One row of the decision log.
 #[derive(Eq, Hash, PartialEq)]
 struct Logged {
@@ -79,13 +77,15 @@ pub(crate) async fn log(
         .recorded_once(row, async {
             client
                 .query_opt(
-                    LOG_SQL,
+                    crate::LOG_RETURNING_SQL,
                     &[
                         &scope.tenant(),
                         &scope.user(),
                         &key,
                         &decision.allowed,
                         &decision.reason,
+                        &"user",
+                        &None::<&str>,
                         &via,
                     ],
                 )

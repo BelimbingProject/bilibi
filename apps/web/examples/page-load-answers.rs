@@ -3,8 +3,8 @@
 //! database gives, for each account, an impersonation, another tenant and each
 //! company, with all of them asking in the same load; a permission removed
 //! while a page loads counts from the next load; a write inside a load asks
-//! again in its transaction; and a decision is logged once in a load, and
-//! every time outside one. Explicit disposable DB with the walkthrough fixture
+//! again in its transaction; and a decision, allowed or denied, is logged once
+//! in a load, and every time outside one. Explicit disposable DB with the walkthrough fixture
 //! only; exits non-zero when a check does not hold.
 //!
 //! BILIBI_PAGE_LOAD_ANSWERS=disposable cargo run -p bilibi-web --example page-load-answers
@@ -97,12 +97,12 @@ impl Proof<'_> {
         }
         Ok(())
     }
-    async fn logged(&self) -> Result<i64, Failure> {
+    async fn logged(&self, allowed: bool) -> Result<i64, Failure> {
         let client = self.db.get().await?;
         let row = client
             .query_one(
-                "SELECT count(*) FROM authz_decision_log WHERE tenant_id=1 AND user_id=$1 AND capability=$2",
-                &[&VIEWER, &KEY],
+                "SELECT count(*) FROM authz_decision_log WHERE tenant_id=1 AND user_id=$1 AND capability=$2 AND allowed=$3",
+                &[&VIEWER, &KEY, &allowed],
             )
             .await?;
         Ok(row.get(0))
@@ -162,26 +162,26 @@ impl Proof<'_> {
     }
 
     async fn logs(&mut self, boundary: &MutationBoundary) -> Result<(), Failure> {
-        let before = self.logged().await?;
+        let before = self.logged(true).await?;
         self.decide(3).await?;
         prove(
             "outside a load every decision is logged",
-            self.logged().await? == before + 3,
+            self.logged(true).await? == before + 3,
         )?;
 
-        let before = self.logged().await?;
+        let before = self.logged(true).await?;
         page_load::during(true, self.decide(3)).await?;
         prove(
             "a load logs one decision once",
-            self.logged().await? == before + 1,
+            self.logged(true).await? == before + 1,
         )?;
         page_load::during(true, self.decide(3)).await?;
         prove(
             "the next load logs it again",
-            self.logged().await? == before + 2,
+            self.logged(true).await? == before + 2,
         )?;
 
-        let before = self.logged().await?;
+        let before = self.logged(true).await?;
         page_load::during(true, async {
             self.decide(1).await?;
             let context = self.viewer.mutation_context("walkthrough.page-load");
@@ -195,10 +195,10 @@ impl Proof<'_> {
         .await?;
         prove(
             "a write in a load logs each of its checks",
-            self.logged().await? == before + 3,
+            self.logged(true).await? == before + 3,
         )?;
 
-        let before = self.logged().await?;
+        let before = self.logged(true).await?;
         page_load::during(true, async {
             let tx = self.db.get_mut_to_read().await?.transaction().await?;
             bilibi_authz::decide(&*tx, self.viewer, KEY).await?;
@@ -208,8 +208,52 @@ impl Proof<'_> {
         .await?;
         prove(
             "a decision whose log row was rolled back is logged again",
-            self.logged().await? == before + 1,
+            self.logged(true).await? == before + 1,
         )
+    }
+    async fn denials(&mut self, boundary: &MutationBoundary) -> Result<(), Failure> {
+        self.rule(Some(Direct::Deny)).await?;
+        let before = self.logged(false).await?;
+        self.decide(3).await?;
+        prove(
+            "outside a load every denial is logged",
+            self.logged(false).await? == before + 3,
+        )?;
+
+        let before = self.logged(false).await?;
+        page_load::during(true, self.decide(3)).await?;
+        prove(
+            "a load logs one denial once",
+            self.logged(false).await? == before + 1,
+        )?;
+        page_load::during(true, self.decide(3)).await?;
+        prove(
+            "the next load logs the denial again",
+            self.logged(false).await? == before + 2,
+        )?;
+
+        let before = self.logged(false).await?;
+        page_load::during(true, async {
+            self.decide(1).await?;
+            let context = self.viewer.mutation_context("walkthrough.page-load");
+            let client = self.db.get_mut().await?;
+            let tx = boundary.begin(client, context).await?;
+            for _ in 0..2 {
+                let refused = bilibi_authz::authorize_key(tx.sql(), self.viewer, KEY).await;
+                prove(
+                    "a write in a load is refused",
+                    matches!(refused, Err(Error::Forbidden)),
+                )?;
+            }
+            tx.commit().await?;
+            Ok::<_, Failure>(())
+        })
+        .await?;
+        prove(
+            "a write in a load logs each of its denials",
+            self.logged(false).await? == before + 3,
+        )?;
+        self.rule(None).await
     }
 }
 
@@ -311,6 +355,7 @@ async fn main() -> Result<(), Failure> {
     proof.revoked_while_loading().await?;
     proof.write_asks_again(&boundary).await?;
     proof.logs(&boundary).await?;
+    proof.denials(&boundary).await?;
     println!("page load answers: all checks hold");
     Ok(())
 }
