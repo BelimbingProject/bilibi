@@ -625,7 +625,9 @@ async fn run_tool(
                 None => session.scope.clone(),
             };
             if let Some(reads) = reads {
-                return Ok(registry.read_each(db, &scope, &reads).await?);
+                return Ok(registry
+                    .read_each(db, session.scope, &scope, &reads)
+                    .await?);
             }
             let key = string(&args, "key").ok_or_else(mismatch)?;
             let input = match args.remove("input") {

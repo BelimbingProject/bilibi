@@ -1742,7 +1742,7 @@ async fn read_each(State(app): State<App>, request: Request) -> Response {
         };
         app.api
             .registry
-            .read_each(db, &scope, &reads)
+            .read_each(db, &agent.scope, &scope, &reads)
             .await
             .map_err(api_error)
     }

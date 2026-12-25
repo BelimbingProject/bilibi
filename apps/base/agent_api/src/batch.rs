@@ -37,7 +37,7 @@ impl Registry {
             };
             let attempt = Attempt { key, input: None };
             results.push(
-                self.entry(db, scope, results.len(), attempt, answer)
+                self.entry(db, scope, scope, results.len(), attempt, answer)
                     .await?,
             );
         }
@@ -54,7 +54,7 @@ impl Registry {
             };
             let attempt = Attempt { key, input: None };
             results.push(
-                self.entry(db, scope, results.len(), attempt, answer)
+                self.entry(db, scope, scope, results.len(), attempt, answer)
                     .await?,
             );
         }
@@ -65,6 +65,7 @@ impl Registry {
     pub async fn read_each(
         &self,
         db: &mut Db,
+        caller: &Scope,
         scope: &Scope,
         reads: &[PlannedOperation],
     ) -> Result<Value> {
@@ -85,7 +86,7 @@ impl Registry {
                 input: Some(input),
             };
             results.push(
-                self.entry(db, scope, results.len(), attempt, answer)
+                self.entry(db, caller, scope, results.len(), attempt, answer)
                     .await?,
             );
         }
@@ -97,6 +98,7 @@ impl Registry {
     async fn entry(
         &self,
         db: &mut Db,
+        caller: &Scope,
         scope: &Scope,
         index: usize,
         attempt: Attempt<'_>,
@@ -112,7 +114,7 @@ impl Registry {
                     DoorError::MissingCapability { details, .. } => details.door_error_json(),
                     DoorError::Other(error) => mcp::failure(error),
                 };
-                crate::refusal::record_body(db, scope, &[attempt.key], &body).await;
+                crate::refusal::record_body(db, caller, &[attempt.key], &body).await;
                 if let Ok(client) = db.get().await {
                     self.guide_refusal(&**client, scope, attempt, &mut body)
                         .await;
