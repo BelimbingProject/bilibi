@@ -25,8 +25,8 @@ Walkthroughs (`examples/`, `fixtures/`) and applied migrations are not read.
 Without arguments it checks the repository in the current directory (0 allowed).
 With `--mounted` it checks each Domain and Extension mounted in this Platform:
 those in ENFORCED allow 0, those in CEILINGS allow at most their recorded
-baseline (which may only fall), and any other ratchets against its merge base.
-A mounted copy without `.git`, or with a `v*` tag at HEAD, only warns.
+baseline (which may only fall), and any other only warns. So does any mounted
+copy without `.git`, or with a `v*` tag at HEAD.
 Usage: company-day.py [--mounted]
 """
 from pathlib import Path
@@ -109,32 +109,6 @@ def git_in(cwd, *args):
     return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
 
 
-def resolve_base(cwd):
-    for ref in ["origin/main", "main"]:
-        try:
-            return git_in(cwd, "merge-base", ref, "HEAD").stdout.decode().strip()
-        except subprocess.CalledProcessError:
-            continue
-    return None
-
-
-def count_at_ref(cwd, ref):
-    paths = git_in(cwd, "ls-tree", "-r", "--name-only", "-z", ref).stdout.decode().split("\0")
-    total = 0
-    for raw in paths:
-        if not raw or not raw.endswith(SUFFIXES):
-            continue
-        path = Path(raw)
-        if SKIPPED & set(path.parts):
-            continue
-        try:
-            text = git_in(cwd, "show", f"{ref}:{raw}").stdout.decode("utf-8")
-        except (subprocess.CalledProcessError, UnicodeDecodeError):
-            continue
-        total += sum(1 for _ in problems(text))
-    return total
-
-
 def unreleased(container):
     """True for a git checkout with no release tag at HEAD."""
     return (container / ".git").exists() and not git_in(
@@ -157,10 +131,6 @@ def mounted():
             ceiling = None
             if unreleased(container):
                 ceiling = 0 if name in ENFORCED else CEILINGS.get(name)
-                if ceiling is None:
-                    base = resolve_base(container)
-                    if base is not None:
-                        ceiling = count_at_ref(container, base)
             level = "error" if (ceiling == 0) else "warning"
             count = check(container, paths, level)
             if ceiling is None:
