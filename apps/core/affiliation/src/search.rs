@@ -41,13 +41,14 @@ impl SublineProvider for AffiliationSublines {
                 .await?
                 .contains("title");
             let wanted: Vec<i64> = by_id.keys().copied().collect();
-            // Current means linked and within inclusive dates on the tenant's day, as
-            // in the Contacts Grid link. Erased contacts and soft-deleted
+            // Current means linked and within inclusive dates on the affiliation
+            // company's day. Erased contacts and soft-deleted
             // companies are excluded; company names are never read here and
             // are resolved per reader through `base/records`.
             let rows = tx
                 .query(
-                    "SELECT DISTINCT ON (a.person_id) \
+                    concat!(
+                        "SELECT DISTINCT ON (a.person_id) \
                         a.person_id, a.organisation_id, a.title \
                      FROM person_affiliations a \
                      JOIN persons p \
@@ -61,13 +62,15 @@ impl SublineProvider for AffiliationSublines {
                      WHERE a.tenant_id = $1 \
                        AND a.person_id = ANY($2) \
                        AND a.unlinked_at IS NULL \
-                       AND (a.effective_from IS NULL OR a.effective_from <= (SELECT base_company_today($1,NULL))) \
-                       AND (a.effective_to IS NULL OR a.effective_to >= (SELECT base_company_today($1,NULL))) \
+                       AND ",
+                        in_effect!("a."),
+                        " \
                      ORDER BY \
                        a.person_id, \
                        (c.status = 'archived') ASC, \
                        COALESCE(a.effective_from, (a.created_at AT TIME ZONE 'UTC')::date) DESC, \
-                       a.id DESC",
+                       a.id DESC"
+                    ),
                     &[&scope.tenant(), &wanted],
                 )
                 .await?;

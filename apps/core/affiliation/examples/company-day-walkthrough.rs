@@ -3,9 +3,11 @@
 //! differs from the UTC date right now, so one that reads the UTC day fails:
 //! the shared `company_today` and the dated rules that decide sign-in, role
 //! access and trading relationships.
-use bilibi_affiliation::{identity, AffiliationId, OrganisationId};
+use bilibi_affiliation::{identity, AffiliationId, AffiliationService, OrganisationId};
 use bilibi_datetime::{company_today, company_zone, TIMEZONE_KEY};
 use bilibi_party::{PartyId, RelationshipRoleId};
+use bilibi_person::ContactAddress;
+use bilibi_search::Search;
 use jiff::{civil::Date, tz::TimeZone, Timestamp, ToSpan};
 use serde_json::json;
 
@@ -221,6 +223,61 @@ async fn main() -> Result<(), Failure> {
         .await?;
         check(found.is_some() == expected, what)?;
     }
+    // One day long, on the day of company 2, which its tenant is not on.
+    let person: i64 = admin
+        .query_one(
+            "INSERT INTO persons(tenant_id,code,name,kind) VALUES(1,'company_day','Zephyrine Companyday','human') RETURNING id",
+            &[],
+        )
+        .await?
+        .get(0);
+    let id: i64 = admin
+        .query_one(
+            "INSERT INTO person_affiliations(tenant_id,person_id,organisation_id,title,work_email,effective_from,effective_to) VALUES(1,$1,2,'Company Day Lead','company.day@example.test',$2::text::date,$2::text::date) RETURNING id",
+            &[&person, &utc.to_string()],
+        )
+        .await?
+        .get(0);
+    let id = AffiliationId::new(id)?;
+    check(
+        identity::current(&**db.get().await?, 1, id).await?,
+        "a contact can sign in on the company's day, not the tenant's",
+    )?;
+    let login = app
+        .user
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await?;
+    let admin_scope = app.security.guard(db, &login.token).await?;
+    let found = app
+        .services
+        .get::<AffiliationService>(bilibi_affiliation::SERVICE)?
+        .match_contact_in(
+            &**db.get().await?,
+            &admin_scope,
+            &ContactAddress::Email("company.day@example.test".into()),
+            10,
+        )
+        .await?;
+    check(
+        found.entries.iter().any(|entry| entry.affiliation == id),
+        "the work contact match reads the company's day",
+    )?;
+    let hits = app
+        .services
+        .get::<Search>(bilibi_search::SERVICE)?
+        .find(db, &admin_scope, "Zephyrine", Some("persons"), 1, 20)
+        .await?
+        .hits;
+    check(
+        hits.iter().any(|hit| {
+            hit.id == person.to_string() && hit.detail.iter().any(|d| d == "Company Day Lead")
+        }),
+        "contact search reads the company's day",
+    )?;
     println!("company days hold on a server in another zone");
     Ok(())
 }

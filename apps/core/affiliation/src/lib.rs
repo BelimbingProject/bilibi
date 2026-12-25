@@ -1,4 +1,40 @@
 //! Person ↔ Organisation work affiliations, independent of People employment.
+/// SQL: the affiliation whose columns are prefixed `$row` has not ended on its
+/// company's day. The open end is tested first, so it never asks for the day.
+macro_rules! not_ended {
+    ($row:literal) => {
+        concat!(
+            "(",
+            $row,
+            "effective_to IS NULL OR ",
+            $row,
+            "effective_to >= base_company_today(",
+            $row,
+            "tenant_id, ",
+            $row,
+            "organisation_id))"
+        )
+    };
+}
+/// SQL: that affiliation is in effect on its company's day, by its inclusive
+/// dates. Every read of "current" uses this.
+macro_rules! in_effect {
+    ($row:literal) => {
+        concat!(
+            "(",
+            $row,
+            "effective_from IS NULL OR ",
+            $row,
+            "effective_from <= base_company_today(",
+            $row,
+            "tenant_id, ",
+            $row,
+            "organisation_id)) AND ",
+            not_ended!($row)
+        )
+    };
+}
+
 mod agent_operations;
 mod contact_lookup;
 pub mod contributions;

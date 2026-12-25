@@ -366,7 +366,10 @@ pub async fn current(client: &dyn ProofClient, tenant: i64, id: AffiliationId) -
     }
     Ok(client
         .query_opt(
-            "SELECT 1 FROM person_affiliations, LATERAL (SELECT base_company_today(tenant_id,organisation_id) AS today) d WHERE tenant_id=$1 AND id=$2 AND unlinked_at IS NULL AND (effective_from IS NULL OR effective_from<=d.today) AND (effective_to IS NULL OR effective_to>=d.today)",
+            concat!(
+                "SELECT 1 FROM person_affiliations WHERE tenant_id=$1 AND id=$2 AND unlinked_at IS NULL AND ",
+                in_effect!("")
+            ),
             &[&tenant, &id.get()],
         )
         .await?
