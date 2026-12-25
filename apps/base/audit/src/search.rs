@@ -139,6 +139,7 @@ pub async fn mutation_principal_candidates(
 /// can bind every slice by reference without extra allocations per statement.
 pub(crate) struct PreparedSearch<'a> {
     pattern: String,
+    review_label: String,
     skip_label: String,
     full_label: String,
     matches: &'a MutationSearchMatches,
@@ -163,6 +164,10 @@ impl<'a> PreparedSearch<'a> {
         }
         Self {
             pattern,
+            review_label: format!(
+                "AI Connect · {}",
+                bilibi_tenancy::AgentPermission::Review.saved_label()
+            ),
             skip_label: format!(
                 "AI Connect · {}",
                 bilibi_tenancy::AgentPermission::SkipReview.label()
@@ -187,6 +192,8 @@ impl<'a> PreparedSearch<'a> {
     ) {
         params.push(&self.pattern);
         let n = params.len();
+        params.push(&self.review_label);
+        let review = params.len();
         params.push(&self.skip_label);
         let skip = params.len();
         params.push(&self.full_label);
@@ -197,6 +204,7 @@ impl<'a> PreparedSearch<'a> {
              OR m.auditable_id ILIKE ${n} OR coalesce(m.subject_id,'') ILIKE ${n} \
              OR coalesce(m.trace_id,'') ILIKE ${n} OR coalesce(m.agent_self_report,'') ILIKE ${n} \
              OR coalesce(m.client_identity,'') ILIKE ${n} OR coalesce(m.agent_permission,'') ILIKE ${n} \
+             OR (m.agent_permission='review' AND ${review}::text ILIKE ${n}) \
              OR (m.agent_permission='skip_review' AND ${skip}::text ILIKE ${n}) \
              OR (m.agent_permission='full' AND ${full}::text ILIKE ${n}) \
              OR coalesce(m.actor_role,'') ILIKE ${n} OR m.actor_type ILIKE ${n} \

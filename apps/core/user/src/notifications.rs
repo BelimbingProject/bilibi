@@ -280,7 +280,7 @@ impl Notifications {
         if tx.context().tenant != tenant {
             return Err(Error::Forbidden);
         }
-        self.record_rows(tx, tenant, recipients, notice).await
+        self.record_rows(tx, tenant, recipients, None, notice).await
     }
 
     pub(crate) async fn notify_bootstrap_owner(
@@ -298,9 +298,26 @@ impl Notifications {
             .await?;
         let tenant = row.get(0);
         let user = row.get(1);
-        self.record_rows(tx, tenant, &[user], notice).await?;
+        self.record_rows(tx, tenant, &[user], None, notice).await?;
         let notifications = self.clone();
         tx.after_commit(move || notifications.changed(tenant, &[user]));
+        Ok(())
+    }
+
+    /// An alert the actor's AI bot sends to one account, stored with its
+    /// sender. The caller checked who may send it and the hourly limit.
+    pub(crate) async fn send_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        recipient: i64,
+        notice: &Notice,
+    ) -> DbResult<()> {
+        let tenant = scope.tenant();
+        self.record_rows(tx, tenant, &[recipient], Some(scope.user()), notice)
+            .await?;
+        let notifications = self.clone();
+        tx.after_commit(move || notifications.changed(tenant, &[recipient]));
         Ok(())
     }
 
@@ -309,6 +326,7 @@ impl Notifications {
         tx: &mut MutationTransaction<'_>,
         tenant: i64,
         recipients: &[i64],
+        sent_by: Option<i64>,
         notice: &Notice,
     ) -> DbResult<()> {
         let users = recipients.to_vec();
@@ -329,8 +347,8 @@ impl Notifications {
             }
             let rows = sql
                 .query(
-                    "INSERT INTO notifications(tenant_id,user_id,type,title,body,url,icon) SELECT $1,recipient,$3,$4,$5,$6,$7 FROM unnest($2::bigint[]) recipient RETURNING id,user_id",
-                    &[&tenant, &recipients, &notice.kind, &notice.title, &notice.body, &notice.url, &notice.icon],
+                    "INSERT INTO notifications(tenant_id,user_id,type,title,body,url,icon,sent_by) SELECT $1,recipient,$3,$4,$5,$6,$7,$8 FROM unnest($2::bigint[]) recipient RETURNING id,user_id",
+                    &[&tenant, &recipients, &notice.kind, &notice.title, &notice.body, &notice.url, &notice.icon, &sent_by],
                 )
                 .await?;
             let changes = rows

@@ -103,7 +103,7 @@ pub struct Attribution {
     /// platform operator console (ADR 36), recorded as `actor_tenant_id` on
     /// both ledgers; `None` for an actor of `tenant`.
     pub actor_tenant: Option<i64>,
-    /// The AI Connect permission used for a direct save.
+    /// The AI Connect permission used for a save the person did not approve.
     pub agent_permission: Option<String>,
     /// The durable AI connection ID when an AI bot acted on behalf of a person.
     pub agent_connection: Option<i64>,
@@ -667,7 +667,8 @@ inventory::submit! {
             ("base-audit-017-mutation-actor-tenant", include_str!("../migrations/017-mutation-actor-tenant.sql")),
             ("base-audit-018-saved-without-review", include_str!("../migrations/018-saved-without-review.sql")),
             ("base-audit-019-agent-permission", include_str!("../migrations/019-agent-permission.sql")),
-            ("base-audit-020-agent-connection", include_str!("../migrations/020-agent-connection.sql"))],
+            ("base-audit-020-agent-connection", include_str!("../migrations/020-agent-connection.sql")),
+            ("base-audit-021-unapproved-review-permission", include_str!("../migrations/021-unapproved-review-permission.sql"))],
         services: &[bilibi_module_registry::Service { id: "base/audit.capture", factory: |services| {
             let capture = Arc::new(AuditCapture::new(
                 RedactionPolicy::from_inventory(),

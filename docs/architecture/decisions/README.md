@@ -138,7 +138,7 @@ Every record has these parts, in this order: Context, Decision, Rejected alterna
 | Record | Status |
 | --- | --- |
 | [26 Communication consent is an on-demand Core record](./26-communication-consent-in-core.md) | Accepted; implemented |
-| [50 People choose where their notifications reach them, and any module can add a way](./50-people-choose-where-notifications-reach-them.md) | Accepted; channels and email built |
+| [50 People choose where their notifications reach them, and any module can add a way](./50-people-choose-where-notifications-reach-them.md) | Accepted; channels, email and AI alerts built |
 
 ### Search
 

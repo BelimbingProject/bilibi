@@ -58,7 +58,7 @@ pub struct Context {
     /// records it as the row's `actor_tenant_id`; `None` for an actor of this
     /// tenant. Evidence only, never authority.
     pub actor_tenant: Option<i64>,
-    /// The AI Connect permission used for a direct save. Evidence only, never authority.
+    /// The AI Connect permission of an unapproved save. Evidence only, never authority.
     pub agent_permission: Option<String>,
 }
 impl Context {
@@ -107,7 +107,7 @@ impl Context {
             || self
                 .agent_permission
                 .as_deref()
-                .is_some_and(|permission| !matches!(permission, "skip_review" | "full"))
+                .is_some_and(|permission| !matches!(permission, "review" | "skip_review" | "full"))
             || self.tenant <= 0
             || self.actor.kind.is_empty()
             || self.actor.id.is_empty()

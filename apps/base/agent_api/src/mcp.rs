@@ -1128,7 +1128,7 @@ pub fn tools() -> Vec<Value> {
             json!({
                 "operations": operations("Required. The exact unchanged steps from plan or review_entries."),
                 "step_up_code": {"type": "string", "description": "Optional current authenticator code passed by the inline review card or direct API clients when a commit answered step_up_required. Never ask the person to type a 2FA code into chat; use confirm_url instead."},
-                "without_review": {"type": "boolean", "description": "Set true to commit directly when hello or plan reports Save without asking or Full access. Refused with review_required for Ask before saving."},
+                "without_review": {"type": "boolean", "description": "Set true to commit directly when hello or plan reports Save without asking or Full access, or when plan answers without_approval. Otherwise refused with review_required."},
                 "review_id": {"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "Passed by the review_entries card when the person approves in the card."},
                 "review_rows": {"type": "array", "items": {"type": "integer", "minimum": 0}, "description": "Passed by the review_entries card to record which rows a batch saves."},
                 "tenant_id": tenant_argument()

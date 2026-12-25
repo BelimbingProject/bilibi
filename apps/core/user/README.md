@@ -16,9 +16,15 @@ The bell separates **To do** from **Notifications**, with a count on each tab an
 
 A customer's notifications are the same rows, read on the portal: `PortalNotifications` is this list over the customer's own sealed scope, mounted by Core Portal at `/portal/notifications` ([Portal](../portal/README.md#notifications)). Customers have no agent contracts (ADR 16), so it marks read through this module in the customer's own transaction (`core.user.portal.notification.mark_read`, `core.user.portal.notification.mark_all_read`), audited as the customer, and follows a notification's link only into the portal.
 
-The page, bell and AI Connect use `core.user.notification.mark_read` or `core.user.notification.mark_all_read` to mark the signed-in account's notifications as read. They record the same history. Use `core.user.notification.list` to find notification IDs, kinds, creation times and read states in pages of 50. Open a notification in the browser to read its title and message or follow its link.
+The page, bell and AI Connect use `core.user.notification.mark_read` or `core.user.notification.mark_all_read` to mark the signed-in account's notifications as read. They record the same history. Use `core.user.notification.list` to find notification IDs, kinds, creation times and read states in pages of 50. It gives a title and path only for a notification about a record the connection may open now, by that record owner's own check ([Records](../../base/records/README.md)); any other notification, including one that opens no record page, comes without them. While a company is left out of the connection for its own sign-in, every notification comes without them, because the record checks do not ask for that sign-in. The longer message is on the page only.
 
 `core.user.todo.list` answers "what waits for me?" in one read: the bell's To do lists with their counts, first items and links. Each [to-do source](../../base/notifications/README.md#to-do-sources) checks the caller itself, so an AI connection sees its person's open work and never more than the connection may see. A list with nothing open is left out; one whose read stopped early stays, with `more` set. `incomplete` names any list that could not be read (`Approvals`, `AI reviews`, `Activities`), so an empty answer means nothing waits only when `incomplete` is empty too.
+
+A `user_identities` row owns one login address, password, verification state, reset token, sign-in attempts, pending admissions and second-factor enrollment. A `users` row is the tenant-owned account that acts there. Staff identities are installation-wide and may have one live account per tenant; customer identities stay bound to one tenant and never become memberships. [ADR 21](../../../docs/architecture/decisions/21-one-sign-in-several-tenant-memberships.md) records the complete boundary. Invitation administration, acceptance and switching between tenants are built, including the second-factor and company-sign-in handoff.
+
+Role assignments on `/users/{id}` use `base.authz_agent.principal_role.set`, the same reviewed operation as the agent. The page retains its account checks; the operation checks role authority and step-up at commit.
+
+Base Records kind `user` names and links staff accounts through the same tenant, non-deleted, staff-kind and `admin.user.view` rules as the account detail page. Customer accounts are not exposed through that kind.
 
 ## Notification channels
 
@@ -39,11 +45,22 @@ The page, bell and AI Connect use `core.user.notification.mark_read` or `core.us
 
 `examples/notification-channels-walkthrough.rs` shows all of this with a stand-in messaging Extension.
 
-A `user_identities` row owns one login address, password, verification state, reset token, sign-in attempts, pending admissions and second-factor enrollment. A `users` row is the tenant-owned account that acts there. Staff identities are installation-wide and may have one live account per tenant; customer identities stay bound to one tenant and never become memberships. [ADR 21](../../../docs/architecture/decisions/21-one-sign-in-several-tenant-memberships.md) records the complete boundary. Invitation administration, acceptance and switching between tenants are built, including the second-factor and company-sign-in handoff.
+## Alerts from an AI bot
 
-Role assignments on `/users/{id}` use `base.authz_agent.principal_role.set`, the same reviewed operation as the agent. The page retains its account checks; the operation checks role authority and step-up at commit.
+**An AI bot can alert its person, or a colleague, and the alert goes wherever that recipient chose.** An alert is a notification of kind `core.user.alert`, so everything above applies to it (`src/alert_agent.rs`).
 
-Base Records kind `user` names and links staff accounts through the same tenant, non-deleted, staff-kind and `admin.user.view` rules as the account detail page. Customer accounts are not exposed through that kind.
+| Part | Rule |
+| --- | --- |
+| To its own person | `core.user.notification.alert_me`. Needs no permission, and no approval at any level ([ADR 37](../../../docs/architecture/decisions/37-save-without-asking-on-ai-connections.md)). |
+| Approval | An alert to a colleague, or a plan that also holds any other write, is approved as usual at Ask before saving. |
+| To a colleague | `core.user.notification.alert_colleague`, with `core.user.notification.send`. The Staff, Tenant Owner, tenant administrator and User Editor roles hold it; a direct deny takes it away. The title starts with the sender's name. |
+| Finding a colleague | `core.user.notification.colleague.list`, with the same permission: up to 20 active staff by name, with no email address. |
+| Content | A one-line `title`, optional `details` that stay in Bilibi, and an optional `path` to a Bilibi page. |
+| Limit | `core.user.alerts_per_hour`, 60 for each sender by default, to themselves and colleagues together. An administrator changes it in Settings. A refusal says when the next alert can go. |
+| History | `notifications.sent_by` names the sender, and the audit history records the operation. |
+| Not allowed | An impersonated session, a system principal and a customer. |
+
+`examples/user-settings-parity.rs` runs these through an AI connection.
 
 ## Services (`core/user.accounts`, `UserService`)
 

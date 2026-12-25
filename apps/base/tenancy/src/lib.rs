@@ -431,6 +431,13 @@ impl AgentPermission {
             Self::Full => "Full access",
         }
     }
+    /// How Audit words the level on a save the person did not approve.
+    pub const fn saved_label(self) -> &'static str {
+        match self {
+            Self::Review => "Ask before saving, no approval needed",
+            Self::SkipReview | Self::Full => self.label(),
+        }
+    }
     pub const fn skips_review(self) -> bool {
         matches!(self, Self::SkipReview | Self::Full)
     }
@@ -473,8 +480,8 @@ impl AgentFacet {
     pub fn permission_cap(&self) -> AgentPermission {
         self.permission_cap
     }
-    /// The permission used for a direct AI save. This is audit evidence and
-    /// never widens authorization.
+    /// The permission used for an AI save the person did not approve. This is
+    /// audit evidence and never widens authorization.
     pub fn saved_permission(&self) -> Option<AgentPermission> {
         self.saved_permission
     }
@@ -718,7 +725,7 @@ impl Scope {
         if let Some(agent) = &mut self.agent {
             agent.permission = permission;
             if !permission.skips_review() {
-                agent.saved_permission = None;
+                agent.saved_permission = agent.saved_permission.filter(|s| !s.skips_review());
             }
         }
         self
@@ -733,22 +740,21 @@ impl Scope {
             if agent.permission > cap {
                 agent.permission = cap;
                 if !cap.skips_review() {
-                    agent.saved_permission = None;
+                    agent.saved_permission = agent.saved_permission.filter(|s| !s.skips_review());
                 }
             }
         }
         self
     }
-    /// Marks this agent commit scope as a direct save at the connection's live
-    /// permission. Review mode leaves no direct-save mark.
+    /// Marks this agent commit scope as a save the person did not approve, at
+    /// the connection's live permission. At Review the caller marks only a
+    /// write whose owner needs no approval.
     pub fn saving_without_review(mut self) -> Self {
         if let Some(operator) = self.setup.take() {
             self.setup = Some(Box::new(operator.saving_without_review()));
         }
         if let Some(agent) = &mut self.agent {
-            if agent.permission.skips_review() {
-                agent.saved_permission = Some(agent.permission);
-            }
+            agent.saved_permission = Some(agent.permission);
         }
         self
     }

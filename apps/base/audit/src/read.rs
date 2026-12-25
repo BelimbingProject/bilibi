@@ -184,7 +184,7 @@ pub struct ActionEntry {
     /// The actor's own tenant when it acted on this tenant's setup from the
     /// platform operator console (ADR 36) or read it under oversight.
     pub actor_tenant_id: Option<i64>,
-    /// Effective AI Connect permission for a direct write without a review card.
+    /// Effective AI Connect permission for a write the person did not approve.
     pub agent_permission: Option<String>,
     /// The durable AI connection ID when an AI bot acted on behalf of the actor.
     pub agent_connection_id: Option<i64>,
@@ -260,6 +260,10 @@ pub async fn list_actions(
     }
     let tenant = scope.tenant();
     let pattern = format!("%{}%", escape_like(search));
+    let review_label = format!(
+        "AI Connect · {}",
+        bilibi_tenancy::AgentPermission::Review.saved_label()
+    );
     let skip_label = format!(
         "AI Connect · {}",
         bilibi_tenancy::AgentPermission::SkipReview.label()
@@ -273,12 +277,14 @@ pub async fn list_actions(
     if !search.is_empty() {
         params.push(&pattern);
         let n = params.len();
+        params.push(&review_label);
+        let review = params.len();
         params.push(&skip_label);
         let skip = params.len();
         params.push(&full_label);
         let full = params.len();
         filters.push(format!(
-            "(a.event ILIKE ${n} OR coalesce(a.actor_role,'') ILIKE ${n} OR coalesce(a.url,'') ILIKE ${n} OR coalesce(a.trace_id,'') ILIKE ${n} OR coalesce(a.agent_self_report,'') ILIKE ${n} OR coalesce(a.client_identity,'') ILIKE ${n} OR coalesce(a.agent_permission,'') ILIKE ${n} OR (a.agent_permission='skip_review' AND ${skip}::text ILIKE ${n}) OR (a.agent_permission='full' AND ${full}::text ILIKE ${n}) OR a.actor_type ILIKE ${n} OR a.payload::text ILIKE ${n})"
+            "(a.event ILIKE ${n} OR coalesce(a.actor_role,'') ILIKE ${n} OR coalesce(a.url,'') ILIKE ${n} OR coalesce(a.trace_id,'') ILIKE ${n} OR coalesce(a.agent_self_report,'') ILIKE ${n} OR coalesce(a.client_identity,'') ILIKE ${n} OR coalesce(a.agent_permission,'') ILIKE ${n} OR (a.agent_permission='review' AND ${review}::text ILIKE ${n}) OR (a.agent_permission='skip_review' AND ${skip}::text ILIKE ${n}) OR (a.agent_permission='full' AND ${full}::text ILIKE ${n}) OR a.actor_type ILIKE ${n} OR a.payload::text ILIKE ${n})"
         ));
     }
     if query.actor_type == "ai" {
@@ -528,7 +534,7 @@ pub struct MutationEntry {
     /// The actor's own tenant when it changed this tenant's setup from the
     /// platform operator console (ADR 36).
     pub actor_tenant_id: Option<i64>,
-    /// Effective AI Connect permission for a direct write without a review card.
+    /// Effective AI Connect permission for a write the person did not approve.
     pub agent_permission: Option<String>,
     /// The durable AI connection ID when an AI bot acted on behalf of the actor.
     pub agent_connection_id: Option<i64>,

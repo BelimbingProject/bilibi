@@ -1499,5 +1499,43 @@ async fn main() -> Result<()> {
     println!(
         "operating companies: no desk, one company, tenant-wide, partner, other tenant, deleted, company 0, sso, invite workplaces"
     );
+    // A notification about a record of the withheld company keeps its title and
+    // page from a connection that may not open that record.
+    let team: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "INSERT INTO core_teams(tenant_id,name,kind,company_id) VALUES(1,'Withheld company team','team',2) RETURNING id",
+            &[],
+        )
+        .await?
+        .get(0);
+    db.release();
+    let page = format!("/teams/{team}");
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO notifications(tenant_id,user_id,type,title,url) VALUES(1,94,'generic','About the withheld company team',$1)",
+            &[&page],
+        )
+        .await?;
+    db.release();
+    let told = call_read(&address, &desks_bearer, "core.user.notification.list").await?;
+    let notice = &told["result"]["notifications"][0];
+    require(
+        notice["id"].is_i64() && notice.get("title").is_none() && notice.get("path").is_none(),
+        format!("a withheld company's record is not named to the connection: {told}"),
+    )?;
+    db.get()
+        .await?
+        .execute("DELETE FROM user_external_identities WHERE user_id=94", &[])
+        .await?;
+    db.release();
+    let told = call_read(&address, &desks_bearer, "core.user.notification.list").await?;
+    let notice = &told["result"]["notifications"][0];
+    require(
+        notice["title"] == "About the withheld company team" && notice["path"] == page.as_str(),
+        format!("a connection that may open the record reads its title and page: {told}"),
+    )?;
     Ok(())
 }

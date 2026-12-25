@@ -24,6 +24,7 @@ pub const DESK_MANAGE: &str = "admin.user.desk.manage";
 pub use crate::two_factor::recovery::CAPABILITY as RESET_TWO_FACTOR;
 const READ: &[&str] = &[LIST, VIEW];
 const ALL: &[&str] = &[
+    crate::alert_agent::SEND,
     LIST,
     VIEW,
     CREATE,
@@ -55,9 +56,9 @@ inventory::submit! { Contribution::new(bilibi_audit::SENSITIVE_FIELDS, "core/use
 
 // The two user-management roles, and the tenant owner's share.
 inventory::submit! { Contribution::new(VOCABULARY, "core/user", Provenance { module: "core/user", source: file!(), line: line!() }, &VocabularyContribution {
-    domains: &["core"], verbs: &["invite", "two-factor-reset", "deliver"],
+    domains: &["core"], verbs: &["invite", "two-factor-reset", "deliver", "send"],
     // Listing, reading, inviting accounts and managing desks are tenant setup (ADR 36).
-    capabilities: &[C::tenant(LIST).setup(), C::tenant(VIEW).setup(), C::tenant(CREATE), C::tenant(UPDATE), C::tenant(DELETE), C::tenant(INVITE).setup(), C::tenant(DESK_MANAGE).setup(), C::tenant(RESET_TWO_FACTOR), C::platform(crate::reset::MANAGE_LIFETIME), C::tenant(crate::sso::config::MANAGE), C::tenant(crate::alerts::DELIVER).describe("Send people their notifications by email or another channel they chose"), C::tenant(crate::alerts::EMAIL_DELIVER).describe("Send the approval, reminder and security emails about waiting work and accounts")],
+    capabilities: &[C::tenant(LIST).setup(), C::tenant(VIEW).setup(), C::tenant(CREATE), C::tenant(UPDATE), C::tenant(DELETE), C::tenant(INVITE).setup(), C::tenant(DESK_MANAGE).setup(), C::tenant(RESET_TWO_FACTOR), C::platform(crate::reset::MANAGE_LIFETIME), C::tenant(crate::sso::config::MANAGE), C::tenant(crate::alert_agent::SEND).describe("Send a colleague an alert through an AI connection"), C::tenant(crate::alerts::DELIVER).describe("Send people their notifications by email or another channel they chose"), C::tenant(crate::alerts::EMAIL_DELIVER).describe("Send the approval, reminder and security emails about waiting work and accounts")],
     roles: &[
         role("user_viewer", "User Viewer", "Read-only access to user management.", READ),
         role("user_editor", "User Editor", "Read-write access to user management.", ALL),
@@ -66,7 +67,9 @@ inventory::submit! { Contribution::new(VOCABULARY, "core/user", Provenance { mod
         // update staff accounts, link a Person (the picker is admin.person.list)
         // and give or take a desk. No account creation, invitation, deletion or
         // credential key.
-        RoleDefinition::extension("tenant_admin", &[LIST, VIEW, UPDATE, DESK_MANAGE]),
+        RoleDefinition::extension("tenant_admin", &[LIST, VIEW, UPDATE, DESK_MANAGE, crate::alert_agent::SEND]),
+        // Telling a colleague something is everyday work.
+        RoleDefinition::staff(&[crate::alert_agent::SEND]),
     ],
     system_principals: &[bilibi_authz::SystemPrincipalDefinition { name: crate::alerts::PRINCIPAL, capabilities: &[crate::alerts::DELIVER, crate::alerts::EMAIL_DELIVER] }],
 }) }

@@ -145,9 +145,7 @@ impl Plans {
                 )
                 .await?;
             if review == Some(CommitReview::WithoutReview)
-                && !work_scope
-                    .agent()
-                    .is_some_and(|agent| agent.permission().skips_review())
+                && !self.may_skip_review(&work_scope, operations)
             {
                 let instance = Instance::resolve(&self.settings, &tx).await?;
                 return Err(Error::ReviewRequired {
@@ -297,9 +295,7 @@ impl Plans {
                 )
                 .await?;
             if review == CommitReview::WithoutReview
-                && !work_scope
-                    .agent()
-                    .is_some_and(|agent| agent.permission().skips_review())
+                && !self.may_skip_review(&work_scope, operations)
             {
                 let instance = Instance::resolve(&self.settings, &tx).await?;
                 return Err(Error::ReviewRequired {
