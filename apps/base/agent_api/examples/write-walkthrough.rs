@@ -1150,6 +1150,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         typed_preview["results"][1]["preview"]["result"]["owner_preview"]["id"],
         json!("the new company_reference_type (step 1)")
     );
+    // The other `kind` numbers its own rows, so the new ID is not taken there.
+    let mut other_kind = type_and_changes.clone();
+    other_kind[1].input["kind"] = json!("department_type");
+    let refused = preview(db, &plans, &browser, &other_kind).await?;
+    assert_eq!(refused["valid"], false, "{refused}");
+    assert!(refused["results"][1]["error"]["fields"]["id"].is_array());
     plans
         .commit(db, &admin, &browser, &type_and_changes)
         .await?;

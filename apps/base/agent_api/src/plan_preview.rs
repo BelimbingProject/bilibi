@@ -3,7 +3,9 @@
 use crate::{
     input::step_scope,
     plan_prepare::PreviewFacts,
-    plan_references::{created_ids, name_links, resolve, runs_ahead, supported, Linked},
+    plan_references::{
+        created_ids, lock_before_plan, name_links, resolve, runs_ahead, supported, Linked,
+    },
     plans::{PlannedOperation, Plans},
     DoorError, Error, Handler, MissingCapability, PlanReferences, PreviewReservations,
     RegisteredOperation, Result, WriteHandler,
@@ -266,6 +268,7 @@ impl Plans {
             .forget_locks_on(&created_ids(&resolved.input, &step.references));
         name_links(
             &mut preview,
+            &op.key,
             &self.registry,
             &step.references,
             simulated_committed,
@@ -590,10 +593,8 @@ impl Plans {
             .zip(plan.operations)
             .enumerate()
             .filter_map(|(index, (admission, op))| match admission {
-                StepAdmission::Admitted(step) if !step.waits => {
-                    Some((step.owner.owner(), index, step, op))
-                }
-                _ => None,
+                StepAdmission::Admitted(step) => Some((step.owner.owner(), index, step, op)),
+                StepAdmission::Failed(_) => None,
             })
             .collect();
         ordered.sort_by(|a, b| a.0.cmp(b.0).then(a.1.cmp(&b.1)));
@@ -606,13 +607,14 @@ impl Plans {
                     .await
                     .map_err(bilibi_database::Error::from)?;
                 for (_, _, step, op) in ordered {
-                    step.owner
-                        .lock_before_plan(
-                            child.sql(),
-                            &step_scope(plan.scope, &op.input),
-                            &op.input,
-                        )
-                        .await?;
+                    lock_before_plan(
+                        step.owner,
+                        child.sql(),
+                        &step_scope(plan.scope, &op.input),
+                        &op.input,
+                        step.waits.then_some(&step.references),
+                    )
+                    .await?;
                 }
                 child
                     .sql()
@@ -709,6 +711,7 @@ impl Plans {
                     if admitted.waits {
                         name_links(
                             &mut reason,
+                            &op.key,
                             &self.registry,
                             &admitted.references,
                             &simulated_committed,
