@@ -4,7 +4,7 @@
 
 **Not for:** instance storage, database tables, menu inspector, system info probes (`base/system`), or diagnostics recording and storage (`base/perf`).
 
-[`base/system`](../system/README.md) and [`base/perf`](../perf/README.md) sit below `base/agent_api` (`base/agent_api` depends on `base/system` for `Instance` identity, and `base/system` depends on `base/perf`), so these contracts and `/system/*` page routes live one module above them, mirroring `base/schedule_agent`. Both the `/system/*` browser forms and AI Connect (`/mcp`, `/api/v1`) invoke the same `Locales`, `Instances`, and `Recorder` owner methods inside a single `PageContracts` / `Plans` mutation transaction.
+[`base/system`](../system/README.md) and [`base/perf`](../perf/README.md) stay independent of `base/agent_api` (and `base/system` depends on `base/perf`), so these contracts and `/system/*` page routes live one module above them, mirroring `base/schedule_agent`. Both the `/system/*` browser forms and AI Connect (`/mcp`, `/api/v1`) invoke the same `Locales`, `Instances`, and `Recorder` owner methods inside a single `PageContracts` / `Plans` mutation transaction.
 
 | Operation | Capability | Owner call | Step-up |
 |---|---|---|---|

@@ -66,7 +66,7 @@ Runtime and screenshot evidence for slice O5 is recorded outside the checkout
 under the task's `data/bilibi-o5/` directory. Follow `docs/runtime-parity.md`
 from the repository root for disposable database and browser procedures.
 
-## Instance identity (`instance/`, `src/instance.rs`)
+## Instance identity (`src/instance.rs`)
 
 `Instance`, `Role`, `InstallationMode`, `valid_instance_name`, `INSTANCE_ROLE_KEY`, `INSTALLATION_MODE_KEY`, `INSTANCE_MANAGE` and `core_administrator` live in the page-free `bilibi-system-instance` crate (`apps/base/system/instance`), which callers depend on directly; `bilibi_system` does not re-export them. `src/instance.rs` registers their settings definitions and production seed. Modules that only read `Instance` (`base/agent_api`, `base/software`, `core/agent`) depend on `bilibi-system-instance` rather than `bilibi-system`, keeping the System pages, `base/perf` and `base/residents` out of their dependency graph. This also keeps `base/mail` out of `base/agent_api` and `base/software`; `core/agent` still reaches it through `core/user`.
 
