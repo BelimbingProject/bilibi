@@ -886,6 +886,7 @@ impl Record {
                 row.actions = render(IconButton {
                     id: &format!("work-calendar-leave-out-{set}"),
                     event: "leave_out",
+                    data_role: "write",
                     name: "key",
                     value: set,
                     ..IconButton::delete(&format!("Leave out {set}"))

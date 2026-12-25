@@ -374,6 +374,7 @@ impl SitePage {
                     flex.actions = render(IconButton {
                         id: &id,
                         event: "make_primary",
+                        data_role: "write",
                         name: "hostname",
                         value: &row.name,
                         ..IconButton::new("star", "Make primary: emailed links use it")

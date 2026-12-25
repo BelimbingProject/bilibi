@@ -570,6 +570,7 @@ impl ReleaseFiles {
                 render(IconButton {
                     id: &format!("{id}-remove"),
                     event: "discard_upload",
+                    data_role: "write",
                     name: "value",
                     value: &bundle,
                     title: "Remove upload",

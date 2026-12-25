@@ -32,7 +32,7 @@ pub(crate) struct Receipt {
 fn mismatch() -> Error {
     crate::invalid(
         "request_key",
-        "Check the tenant, then use the request key from the matching plan.",
+        "Check the tenant and whether the write was already saved. If it was not, plan again.",
     )
 }
 

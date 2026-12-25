@@ -339,6 +339,7 @@ impl PersonPortalAccess {
                     flex.actions = render(&IconButton {
                         id: &self.dom(&format!("{}-resend", row.key)),
                         event: "resend",
+                        data_role: "write",
                         name: "id",
                         value: &value,
                         ..IconButton::new("arrow-path", "Send a new invitation link")
@@ -347,6 +348,7 @@ impl PersonPortalAccess {
                         flex.actions.push(&render(&IconButton {
                             id: &self.dom(&format!("{}-again", row.key)),
                             event: "invite_again",
+                            data_role: "write",
                             name: "id",
                             value: &value,
                             ..IconButton::new(
@@ -359,6 +361,7 @@ impl PersonPortalAccess {
                         flex.actions.push(&render(&IconButton {
                             id: &self.dom(&format!("{}-revoke", row.key)),
                             event: "revoke",
+                            data_role: "write",
                             name: "id",
                             value: &value,
                             ..IconButton::new("x-circle", "Revoke invitation")
@@ -371,6 +374,7 @@ impl PersonPortalAccess {
                         render(&IconButton {
                             id: &self.dom(&format!("{}-revoke-access", row.key)),
                             event: "revoke_access",
+                            data_role: "write",
                             name: "id",
                             value: &value,
                             ..IconButton::new("x-circle", "Revoke portal access")
@@ -379,6 +383,7 @@ impl PersonPortalAccess {
                         render(&IconButton {
                             id: &self.dom(&format!("{}-restore", row.key)),
                             event: "restore_access",
+                            data_role: "write",
                             name: "id",
                             value: &value,
                             ..IconButton::new("arrow-path", "Restore portal access")

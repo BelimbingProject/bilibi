@@ -68,7 +68,8 @@
   let answered = 0;
   let highestAnswered = 0;
   const queued = []; // intents not yet sent: {intent, source, form, loading}
-  // Guard the form itself, including Enter and any alternate submit button.
+  // Guard a submitted form, including Enter and any alternate submit button,
+  // and a button that writes. View controls are never held.
   // Keep this separate from the busy mirror: patches can replace attributes.
   const pendingPress = new WeakMap();
   const redirects = new Set();
@@ -76,11 +77,12 @@
   // reused when a person retries an unchanged, unanswered action.
   const unansweredActions = new WeakMap();
   function held(control) {
-    return pendingPress.has(control) || pendingPress.has(control?.form);
+    return pendingPress.has(control)
+      || ((control.type === 'submit' || control.type === 'image') && pendingPress.has(control.form));
   }
   document.addEventListener('click', (event) => {
-    const control = event.target.closest?.('button, input[type=submit], input[type=image], svg [data-event]');
-    if (control && (control.type === 'submit' || control.type === 'image' || control.hasAttribute('data-event')) && held(control)) {
+    const control = event.target.closest?.('button, input[type=submit], input[type=image]');
+    if (control && held(control)) {
       event.preventDefault();
       event.stopImmediatePropagation();
     }
@@ -297,7 +299,7 @@
     const hasDraft = stepUpDraft || drafts.length || [...inflight.values()].some((entry) => entry.form)
       || [...holders].some((holds) => holds());
     for (const entry of inflight.values()) {
-      if (entry.guard && entry.intent.type === 'event') {
+      if (entry.guard) {
         unansweredActions.set(entry.guard, {id: entry.requestId, intent: entry.intent});
       }
       settle(entry);
@@ -514,8 +516,7 @@
     }
     if (!entry.prepareOriginal && !encode(entry)) return;
     if (meta.guard) {
-      // Keep a retry associated with the original action until it succeeds.
-      // A missing or expired receipt must not turn the next click into a write.
+      // Keep a retry associated with the original action until it is answered.
       if (entry.requestId === entry.id) unansweredActions.delete(meta.guard);
       entry.guard = meta.guard;
       pendingPress.set(entry.guard, entry);
@@ -740,7 +741,7 @@
     let draftReleased = false;
     if (entry) {
       inflight.delete(message.request_id);
-      if (entry.guard && message.type !== 'error') unansweredActions.delete(entry.guard);
+      if (entry.guard) unansweredActions.delete(entry.guard);
       highestAnswered = Math.max(highestAnswered, entry.id);
       advanceAnswered();
       if (message.type === 'page' && message.redirect && entry.guard) {
@@ -1534,7 +1535,7 @@
     const source = event.submitter || form;
     const type = form.dataset.submitEvent || form.dataset.event;
     if (type === 'params') {
-      enqueue({type: 'params', params: values}, {source, form, guard: form, loading: true, pressed: true});
+      enqueue({type: 'params', params: values}, {source, form, loading: true, pressed: true});
     } else if (type === 'save') {
       enqueue({type: 'event', target, payload: {type, edit: {...values, id: Number(values.id), version: Number(values.version)}}}, {source, form, guard: form, asked: true, pressed: true});
     } else {
@@ -1648,9 +1649,8 @@
       for (const el of form.elements) if (edits.get(el) > last.id) edits.set(el, last.id);
       return;
     }
-    const guard = submit ? form : null;
-    if (type === 'params') enqueue({type: 'params', params: values}, {source: form, guard, loading: true, pressed});
-    else enqueue({type: 'event', target: ownerTarget(form), payload: {type, ...values}}, {source: form, guard, asked: true, pressed});
+    if (type === 'params') enqueue({type: 'params', params: values}, {source: form, loading: true, pressed});
+    else enqueue({type: 'event', target: ownerTarget(form), payload: {type, ...values}}, {source: form, guard: submit ? form : null, asked: true, pressed});
     changeSent.set(form, {key, at: performance.now(), id: sequence});
   }
   document.addEventListener('keydown', (event) => {
@@ -1757,7 +1757,8 @@
       if (button.name) payload[button.name] = button.value;
       else if (button.value && !('value' in payload)) payload.value = button.value;
     }
-    enqueue({type: 'event', target, payload}, {source: button, guard: button, asked: true, pressed: true});
+    const writes = button.matches('[data-working], [data-role="write"], [role="switch"]');
+    enqueue({type: 'event', target, payload}, {source: button, guard: writes ? button : null, asked: true, pressed: true});
   });
 
   // Back and Forward remount the historical URL, except within a page that

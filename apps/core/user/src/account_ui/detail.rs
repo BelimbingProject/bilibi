@@ -1085,6 +1085,7 @@ impl Detail {
                         id: "user-send-recovery",
                         button_type: "button",
                         event: "send_recovery",
+                        working: "Sending…",
                         body: Html::text("Send recovery email"),
                         ..Button::default()
                     })?

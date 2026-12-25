@@ -39,16 +39,14 @@ impl Receipts {
                 return Err(Error::Invalid);
             }
             return previous.answer.clone().map(Some).ok_or_else(|| {
-                Error::Refused(
-                    "Check the record and reload the page if you still need to save.".into(),
-                )
+                Error::Refused("Check the record, then try again if you still need to.".into())
             });
         }
         // IDs increase throughout the document. A late copy must never run
         // again after its answer leaves the window.
         if retry || self.through.is_some_and(|last| id <= last) {
             return Err(Error::Refused(
-                "Check the record and reload the page if you still need to save.".into(),
+                "Check the record, then try again if you still need to.".into(),
             ));
         }
         if self.recent.len() == 32 {

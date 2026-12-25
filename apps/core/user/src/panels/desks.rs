@@ -438,6 +438,7 @@ impl Desks {
                 };
                 item.actions = render(&IconButton {
                     event: "desk_remove",
+                    data_role: "write",
                     name: "id",
                     value: &id_str,
                     ..IconButton::delete(&remove_label)

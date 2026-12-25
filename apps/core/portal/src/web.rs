@@ -394,6 +394,7 @@ impl PortalPage {
                 flex.actions = render(IconButton {
                     id: &resend_id,
                     event: "resend",
+                    data_role: "write",
                     name: "id",
                     value: &id,
                     ..IconButton::new("arrow-path", "Send a new invitation link")
@@ -404,6 +405,7 @@ impl PortalPage {
                 flex.actions.push(&render(IconButton {
                     id: &button_id,
                     event: "revoke",
+                    data_role: "write",
                     name: "id",
                     value: &id,
                     ..IconButton::new("x-circle", "Revoke invitation")
@@ -569,6 +571,7 @@ impl PortalPage {
                     } else {
                         "restore_access"
                     },
+                    data_role: "write",
                     name: "id",
                     value: &id,
                     ..if row.active {
@@ -696,6 +699,7 @@ impl PortalPage {
                 flex.actions.push(&render(IconButton {
                     id: &reject_id,
                     event: "reject",
+                    data_role: "write",
                     name: "id",
                     value: &id,
                     ..IconButton::new("x-circle", "Reject request")

@@ -273,6 +273,7 @@ impl Index {
                 id: &format!("imports-pause-{key}"),
                 kind: IconKind::Neutral,
                 event: "pause",
+                data_role: "write",
                 name: "run",
                 value: &key,
                 ..IconButton::new(
@@ -305,6 +306,7 @@ impl Index {
                     id: &format!("imports-resume-{key}"),
                     kind: IconKind::Neutral,
                     event: "resume",
+                    data_role: "write",
                     name: "run",
                     value: &key,
                     ..IconButton::new(
