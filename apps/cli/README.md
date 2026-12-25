@@ -32,7 +32,7 @@ bilibi-axi hello
 | `read <key> [field=value ...] [--input <json\|@file\|->]` | Calls a read operation | `POST /api/v1/operations/{key}/call` |
 | `read --file <path\|->` | Calls up to 20 reads at once; each entry of `results` has its own answer or `error` | `POST /api/v1/reads` |
 | `plan <key> [field=value ...]` or `plan --file <path\|->` | Checks writes without writing; prints the review and a `ref` | `POST /api/v1/plans` |
-| `commit <ref> [--code-stdin] [--without-review]` (plus `plan`'s arguments when values were not saved) | Sends the operations `plan` saved under the ref: asks for their review again, and writes when it is still the one reviewed (`--without-review` sends `without_review: true` when Permissions is **Save without asking** or **Full access**) | `POST /api/v1/plans`, then `POST /api/v1/plans/commit` |
+| `commit <ref> [--code-stdin] [--without-review]` (plus `plan`'s arguments when values were not saved) | Sends the operations `plan` saved under the ref: asks for their review again, and writes when it is still the one reviewed (`--without-review` sends `without_review: true` when Permissions is **Save without asking** or **Full access**, or when `plan` answers `without_approval`) | `POST /api/v1/plans`, then `POST /api/v1/plans/commit` |
 
 - **Values.** `field=value` reads the value as JSON when it parses (`3`, `true`, `[1,2]`) and as text otherwise; write `field='"3"'` for the text 3. A `--file` is a JSON list of `{"key":…,"input":{…}}` steps, for `plan` and for `read`.
 - **Output** is [TOON](https://toonformat.dev): `key: value` lines, `name[N]{columns}:` tables and a `help[N]:` list of the next commands. `--json` prints the server's JSON instead.
