@@ -208,8 +208,8 @@ pub(crate) struct EmailPreferenceView {
     pub mode: String,
     pub effective: bool,
     pub workspace_default: bool,
-    /// The person gets every notification by email and set nothing for
-    /// approvals, so approvals are emailed whatever the workspace default is.
+    /// The person gets every notification by email, so approvals left on the
+    /// default are emailed whatever the workspace default is.
     pub every_notification: bool,
 }
 
@@ -248,15 +248,15 @@ impl Engine {
         let workspace = settings
             .get(sql, &scope, Target::Tenant, EMAIL_NOTIFICATIONS)
             .await?;
-        let every_notification = !user.overridden
-            && self
-                .approval
-                .notices
-                .as_ref()
-                .ok_or(Error::Internal)?
-                .chose(sql.client(), scope.tenant(), scope.user(), EMAIL)
-                .await?;
-        let effective = user.value.as_bool().unwrap_or(false) || every_notification;
+        let every_notification = self
+            .approval
+            .notices
+            .as_ref()
+            .ok_or(Error::Internal)?
+            .chose(sql.client(), scope.tenant(), scope.user(), EMAIL)
+            .await?;
+        let effective =
+            user.value.as_bool().unwrap_or(false) || (!user.overridden && every_notification);
         let workspace_default = workspace.value.as_bool().unwrap_or(false);
         let mode = if user.overridden {
             if effective {

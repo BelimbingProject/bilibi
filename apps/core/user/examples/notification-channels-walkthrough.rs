@@ -341,7 +341,7 @@ impl Walk {
                 .get()
                 .await?
                 .query_one(
-                    "SELECT state,attempt FROM base_queue_jobs WHERE worker_id='core/user-notification-delivery' AND args->>'email'=$1 AND (args->>'record')::bigint=$2 ORDER BY id DESC LIMIT 1",
+                    "SELECT state,attempt FROM base_queue_jobs WHERE worker_id='core/user-notice-email-delivery' AND args->>'email'=$1 AND (args->>'record')::bigint=$2 ORDER BY id DESC LIMIT 1",
                     &[&OWN_MAIL, &record],
                 )
                 .await?;
@@ -644,6 +644,43 @@ async fn main() -> AnyResult<()> {
     check(
         "a channel turned off gets nothing",
         walk.jobs(db, id).await?.is_empty(),
+    )?;
+
+    println!("== A tenant that denies channel delivery");
+    walk.choose(db, CHANNEL, true).await?;
+    let grants: Arc<bilibi_authz::grants::Grants> = walk.app.services.get("base/authz.grants")?;
+    grants
+        .set_system(
+            db,
+            &walk.scope,
+            bilibi_user::NOTIFICATION_DELIVERY,
+            "core.user.notification.deliver",
+            Some(false),
+        )
+        .await?;
+    walk.calls();
+    let before = mails()?.len();
+    let id = walk.notify(db, &own(1), true).await?;
+    walk.own_job(db, 1, &["completed"]).await?;
+    let until = Instant::now() + Duration::from_secs(20);
+    while walk
+        .jobs(db, id)
+        .await?
+        .iter()
+        .any(|(_, state, _)| matches!(state.as_str(), "available" | "executing"))
+        && Instant::now() < until
+    {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let jobs = walk.jobs(db, id).await?;
+    println!("   {jobs:?}");
+    check(
+        "the channel chosen gets nothing and the owner's email still arrives",
+        walk.calls().is_empty()
+            && jobs.len() == 1
+            && jobs[0].2 > 0
+            && jobs[0].1 != "completed"
+            && mails()?.len() == before + 1,
     )?;
 
     stop.send(true)?;

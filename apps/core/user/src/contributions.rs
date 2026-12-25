@@ -57,7 +57,7 @@ inventory::submit! { Contribution::new(bilibi_audit::SENSITIVE_FIELDS, "core/use
 inventory::submit! { Contribution::new(VOCABULARY, "core/user", Provenance { module: "core/user", source: file!(), line: line!() }, &VocabularyContribution {
     domains: &["core"], verbs: &["invite", "two-factor-reset", "deliver"],
     // Listing, reading, inviting accounts and managing desks are tenant setup (ADR 36).
-    capabilities: &[C::tenant(LIST).setup(), C::tenant(VIEW).setup(), C::tenant(CREATE), C::tenant(UPDATE), C::tenant(DELETE), C::tenant(INVITE).setup(), C::tenant(DESK_MANAGE).setup(), C::tenant(RESET_TWO_FACTOR), C::platform(crate::reset::MANAGE_LIFETIME), C::tenant(crate::sso::config::MANAGE), C::tenant(crate::alerts::DELIVER).describe("Send people their notifications by email or another channel they chose")],
+    capabilities: &[C::tenant(LIST).setup(), C::tenant(VIEW).setup(), C::tenant(CREATE), C::tenant(UPDATE), C::tenant(DELETE), C::tenant(INVITE).setup(), C::tenant(DESK_MANAGE).setup(), C::tenant(RESET_TWO_FACTOR), C::platform(crate::reset::MANAGE_LIFETIME), C::tenant(crate::sso::config::MANAGE), C::tenant(crate::alerts::DELIVER).describe("Send people their notifications by email or another channel they chose"), C::tenant(crate::alerts::EMAIL_DELIVER).describe("Send the approval, reminder and security emails about waiting work and accounts")],
     roles: &[
         role("user_viewer", "User Viewer", "Read-only access to user management.", READ),
         role("user_editor", "User Editor", "Read-write access to user management.", ALL),
@@ -68,7 +68,7 @@ inventory::submit! { Contribution::new(VOCABULARY, "core/user", Provenance { mod
         // credential key.
         RoleDefinition::extension("tenant_admin", &[LIST, VIEW, UPDATE, DESK_MANAGE]),
     ],
-    system_principals: &[bilibi_authz::SystemPrincipalDefinition { name: crate::alerts::PRINCIPAL, capabilities: &[crate::alerts::DELIVER] }],
+    system_principals: &[bilibi_authz::SystemPrincipalDefinition { name: crate::alerts::PRINCIPAL, capabilities: &[crate::alerts::DELIVER, crate::alerts::EMAIL_DELIVER] }],
 }) }
 inventory::submit! { Contribution::new(CREDENTIAL_PATHS, "core/user.reset-password", Provenance { module: "core/user", source: file!(), line: line!() }, &CredentialPath { path: "/reset-password/{token}" }) }
 inventory::submit! { Contribution::new(CREDENTIAL_PATHS, "core/user.accept-invitation", Provenance { module: "core/user", source: file!(), line: line!() }, &CredentialPath { path: "/accept/{token}" }) }

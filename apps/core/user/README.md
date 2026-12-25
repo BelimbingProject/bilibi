@@ -28,13 +28,14 @@ The page, bell and AI Connect use `core.user.notification.mark_read` or `core.us
 | --- | --- |
 | Choice | `user_notification_channels`, one row for each channel a person turned on in a tenant. Only that person changes it, on the page or through `core.user.notification.channel.set`; an impersonated session cannot. `core.user.notification.channel.list` reads it. |
 | Queued | `record_rows` queues one `core/user-notification-delivery` job for each recipient and channel, in the notification's transaction. |
-| Runs as | The system principal `notification-delivery`, which holds `core.user.notification.deliver` as installed. A tenant can deny it. |
+| Runs as | The system principal `notification-delivery`, which holds `core.user.notification.deliver` and `core.user.notice-email.deliver` as installed. A tenant can deny either. |
+| Denied | Denying `core.user.notification.deliver` stops only what people got by turning a channel on. Approval, reminder and security emails still go. |
 | Sent | The title and a full link, never the body. A notification without a link opens `/notifications`. |
 | Not sent | The notification was read, the channel is off or not installed, or the account can no longer sign in. |
 | Retried | Up to 12 attempts, about an hour. |
 | Given up | `failed_at` is set and the page says the last notification did not arrive. The next one that arrives, or turning the channel on again, clears it. |
 | Email | The sign-in address, through `base/mail`, with the platform wording `core.user.notification`. |
-| Owner's own email | A notice with `Notice::email` queues one job for each recipient in place of the email channel's, whether or not they turned email on. The owner's writer decides what it says and whether it still goes; retries and failures work as above. A 2FA reset is emailed even when the account can no longer sign in, unless it was erased. |
+| Owner's own email | A notice with `Notice::email` queues one `core/user-notice-email-delivery` job for each recipient in place of the email channel's, decided on `core.user.notice-email.deliver`, whether or not they turned email on. The owner's writer decides what it says and whether it still goes; retries and failures work as above. A 2FA reset is emailed even when the account can no longer sign in, unless it was erased. |
 
 `examples/notification-channels-walkthrough.rs` shows all of this with a stand-in messaging Extension.
 

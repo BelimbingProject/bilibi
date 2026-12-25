@@ -10,7 +10,9 @@
 //!
 //! A notice with its owner's own email ([`bilibi_notifications::Notice::email`])
 //! queues that instead of the email channel's: the owner's writer reads the
-//! record again and words it, and it is sent and retried the same way.
+//! record again and words it, and it is sent and retried the same way. It has
+//! its own worker and capability, so a tenant that denies channel delivery
+//! still sends it.
 use crate::{identity, two_factor, Notifications, UserService};
 use bilibi_authz::SystemScope;
 use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
@@ -34,9 +36,11 @@ use tokio_postgres::Client;
 /// the capability its own settings need (`bilibi_authz::OfferedCapabilities`).
 pub const PRINCIPAL: &str = "notification-delivery";
 pub(crate) const DELIVER: &str = "core.user.notification.deliver";
+pub(crate) const EMAIL_DELIVER: &str = "core.user.notice-email.deliver";
 pub(crate) const HANDLER: &str = "core/user.notification_delivery";
 pub(crate) const ENDED: &str = "core/user.notification_delivery_ended";
 const WORKER: &str = "core/user-notification-delivery";
+const EMAIL_WORKER: &str = "core/user-notice-email-delivery";
 /// The audit kind of one person's choice of one channel.
 const CHOICE: &str = "user_notification_channel";
 /// About an hour of retries with Queue's backoff.
@@ -54,14 +58,12 @@ macro_rules! provenance {
     };
 }
 
-/// A channel's delivery of one notification, or an owner's email to one person.
-fn arguments(args: Value) -> Result<Value> {
-    let id = |name: &str| args[name].as_i64().is_some_and(|id| id > 0);
-    let key = |name: &str| args[name].as_str().is_some_and(channel_key);
-    let valid = args.as_object().is_some_and(|object| match object.len() {
-        2 => id("notification_id") && key("channel"),
-        3 => id("user_id") && key("email") && id("record"),
-        _ => false,
+/// A channel's delivery of one notification.
+fn channel_arguments(args: Value) -> Result<Value> {
+    let valid = args.as_object().is_some_and(|object| {
+        object.len() == 2
+            && args["notification_id"].as_i64().is_some_and(|id| id > 0)
+            && args["channel"].as_str().is_some_and(channel_key)
     });
     if valid {
         Ok(args)
@@ -69,9 +71,27 @@ fn arguments(args: Value) -> Result<Value> {
         Err(Error::Invalid)
     }
 }
-inventory::submit! { Contribution::new(WORKERS, WORKER, provenance!(), &Worker { max_attempts: ATTEMPTS, validate: arguments }) }
+/// An owner's email to one person.
+fn email_arguments(args: Value) -> Result<Value> {
+    let id = |name: &str| args[name].as_i64().is_some_and(|id| id > 0);
+    let valid = args.as_object().is_some_and(|object| {
+        object.len() == 3
+            && id("user_id")
+            && args["email"].as_str().is_some_and(channel_key)
+            && id("record")
+    });
+    if valid {
+        Ok(args)
+    } else {
+        Err(Error::Invalid)
+    }
+}
+inventory::submit! { Contribution::new(WORKERS, WORKER, provenance!(), &Worker { max_attempts: ATTEMPTS, validate: channel_arguments }) }
 inventory::submit! { Contribution::new(HANDLERS, WORKER, provenance!(), &HandlerBinding { service: HANDLER, capability: DELIVER }) }
 inventory::submit! { Contribution::new(ENDINGS, WORKER, provenance!(), &EndingBinding { service: ENDED, principal: PRINCIPAL, capability: DELIVER }) }
+inventory::submit! { Contribution::new(WORKERS, EMAIL_WORKER, provenance!(), &Worker { max_attempts: ATTEMPTS, validate: email_arguments }) }
+inventory::submit! { Contribution::new(HANDLERS, EMAIL_WORKER, provenance!(), &HandlerBinding { service: HANDLER, capability: EMAIL_DELIVER }) }
+inventory::submit! { Contribution::new(ENDINGS, EMAIL_WORKER, provenance!(), &EndingBinding { service: ENDED, principal: PRINCIPAL, capability: EMAIL_DELIVER }) }
 
 /// Whether the account turned `channel` on.
 pub(crate) async fn chose(client: &Client, tenant: i64, user: i64, channel: &str) -> Result<bool> {
@@ -103,7 +123,7 @@ impl Notifications {
             return Ok(());
         }
         let replaced = email.map(|_| EMAIL);
-        let mut jobs: Vec<Value> = tx
+        let mut jobs: Vec<(&str, Value)> = tx
             .sql()
             .query(
                 "SELECT n.id,c.channel FROM notifications n JOIN user_notification_channels c ON c.tenant_id=n.tenant_id AND c.user_id=n.user_id WHERE n.tenant_id=$1 AND n.id=ANY($2) AND c.channel IS DISTINCT FROM $3 ORDER BY n.id,c.channel",
@@ -111,14 +131,15 @@ impl Notifications {
             )
             .await?
             .iter()
-            .map(|row| json!({"notification_id": row.get::<_, i64>(0), "channel": row.get::<_, String>(1)}))
+            .map(|row| (WORKER, json!({"notification_id": row.get::<_, i64>(0), "channel": row.get::<_, String>(1)})))
             .collect();
         if let Some(email) = email {
-            jobs.extend(
-                recipients.iter().map(
-                    |user| json!({"user_id": user, "email": email.kind, "record": email.record}),
-                ),
-            );
+            jobs.extend(recipients.iter().map(|user| {
+                (
+                    EMAIL_WORKER,
+                    json!({"user_id": user, "email": email.kind, "record": email.record}),
+                )
+            }));
         }
         if jobs.is_empty() {
             return Ok(());
@@ -127,20 +148,20 @@ impl Notifications {
         let Some(system) = principal(tx, tenant).await? else {
             return Ok(());
         };
-        for job in jobs {
+        for (worker, job) in jobs {
             self.queue
-                .enqueue_system_within(tx, &system, WORKER, job)
+                .enqueue_system_within(tx, &system, worker, job)
                 .await?;
         }
         Ok(())
     }
 
-    /// Whether a job queued in `tenant` could send: the tenant is live and has
-    /// not denied the delivery principal.
+    /// Whether an owner's email queued in `tenant` could send: the tenant is
+    /// live and has not denied the delivery principal that email.
     pub(crate) async fn delivers(&self, tx: &MutationTransaction<'_>, tenant: i64) -> Result<bool> {
         Ok(match principal(tx, tenant).await? {
             Some(system) => {
-                bilibi_authz::decide_system(tx.sql(), &system, DELIVER)
+                bilibi_authz::decide_system(tx.sql(), &system, EMAIL_DELIVER)
                     .await?
                     .allowed
             }
