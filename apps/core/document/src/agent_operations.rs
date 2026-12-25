@@ -1512,7 +1512,7 @@ fn create_schema() -> Value {
     json!({"type":"object","properties":{
         "name":{"type":"string","maxLength":255,"description":"1–255 characters; the file's name when omitted."},
         "company_id":{"type":"integer","minimum":1,"description":"Only a system principal may set this: a company its core.document.manage grant names. Omit it to file under your desk. A person who sets it is refused."},
-        "publish_date":{"type":"string","format":"date","description":"Today in your zone when omitted."},
+        "publish_date":{"type":"string","format":"date","description":"Today where the filing company is when omitted."},
         "source":{"type":"string","enum":["internal","external"],"description":"internal (a stored file, the default) or external (an https link)."},
         "content":{"type":"string","writeOnly":true,"maxLength":INLINE_FILE_BASE64,"description":"An internal document's file, sent here as standard base64, at most 8 MiB (8388608 bytes) decoded, with file_name and without artifact_id. Use plan and commit, sending content in both; plan does not echo it."},
         "file_name":{"type":"string","maxLength":255,"description":"The name of the file in content, with its extension."},

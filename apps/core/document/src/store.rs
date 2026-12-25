@@ -585,8 +585,7 @@ struct Values {
     relation: Option<String>,
 }
 
-/// What a write checks against the database: records, pick-lists, people
-/// and the reader's zone.
+/// What a write checks against the database: records, pick-lists and people.
 pub(crate) struct Store<'s> {
     pub authentication: &'s bilibi_tenancy::Authentication,
     pub records: &'s Records,
