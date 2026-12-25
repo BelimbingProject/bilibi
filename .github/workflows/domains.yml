@@ -12,8 +12,9 @@ on:
       - main
   # The backstop for a pull request that wrongly declared Breaking: no. Report
   # only: a scheduled run is attached to no pull request, so it can never block one.
+  # Runs at 18:47 UTC (02:47 in Kuala Lumpur, already tomorrow there) in Asia/Kuala_Lumpur.
   schedule:
-    - cron: '47 4 * * *'
+    - cron: '47 18 * * *'
   workflow_dispatch:
     inputs:
       domains_at:
@@ -97,6 +98,7 @@ jobs:
       CONTAINER_REF: ${{ matrix.ref }}
       DOMAIN_CI_BUILD: ${{ matrix.build }}
       DOMAIN_CI_PHASE: ${{ matrix.phase }}
+      DOMAIN_CI_ZONE: ${{ github.event_name == 'schedule' && 'Asia/Kuala_Lumpur' || '' }}
 
     services:
       postgres:
@@ -199,7 +201,14 @@ jobs:
       - name: Run the mounted gates
         env:
           DATABASE_URL: ${{ matrix.phase != 'lint' && 'postgres://bilibi:bilibi@localhost:5432/bilibi' || '' }}
-        run: ./scripts/domain-ci.sh
+        run: |
+          if [ -n "$DOMAIN_CI_ZONE" ]; then
+            export TZ="$DOMAIN_CI_ZONE"
+            if [ -n "$DATABASE_URL" ]; then
+              psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -qc "ALTER DATABASE bilibi SET timezone TO '$DOMAIN_CI_ZONE'"
+            fi
+          fi
+          ./scripts/domain-ci.sh
 
       - name: Verify the gates left the Domain or Extension clean
         run: git -C "apps/$CONTAINER_ROLE/$CONTAINER_ID" diff --exit-code

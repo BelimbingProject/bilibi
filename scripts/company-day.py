@@ -13,7 +13,7 @@ already happened. This refuses, in Rust and in SQL:
   `TimeZone::system()`, `CURRENT_DATE`, `now()::date`;
 - the first ten characters of an instant (`recorded_at.get(..10)`);
 - UTC when no zone was found: `zone.unwrap_or(TimeZone::UTC)`,
-  `unwrap_or("Etc/UTC")`;
+  `unwrap_or("Etc/UTC")`, `unwrap_or("UTC")`;
 - the reader's day on their display clock: `clock.today`,
   `.clock(zone, now).today`. A period filter over instants may read it: an
   argument of `Period::parse…` or `financial_years` passes.
@@ -22,10 +22,11 @@ A place that is right as it is (a daily budget, a bound over every zone) says so
 in a comment on the line or just above it: `// company-day: <reason>`.
 Walkthroughs (`examples/`, `fixtures/`) and applied migrations are not read.
 
-Without arguments it checks the repository in the current directory. With
-`--mounted` it checks each Domain and Extension mounted in this Platform: those
-in ENFORCED fail, any other only warns until its own dates are fixed. The
-change that fixes a Domain adds it to ENFORCED.
+Without arguments it checks the repository in the current directory (0 allowed).
+With `--mounted` it checks each Domain and Extension mounted in this Platform:
+those in ENFORCED allow 0, those in CEILINGS allow at most their recorded
+baseline (which may only fall), and any other only warns. So does any mounted
+copy without `.git`, or with a `v*` tag at HEAD.
 Usage: company-day.py [--mounted]
 """
 from pathlib import Path
@@ -33,9 +34,18 @@ import re
 import subprocess
 import sys
 
-ENFORCED = set()
+ENFORCED = {
+    "domains/commerce",
+    "domains/finance",
+    "domains/people",
+    "domains/supply_chain",
+}
+CEILINGS = {
+    "domains/factory": 1,
+    "domains/people_connector": 1,
+}
 SUFFIXES = (".rs", ".sql")
-SKIPPED = {"examples", "fixtures", "migrations"}
+SKIPPED = {"examples", "fixtures", "migrations", "target", "node_modules"}
 UTC = r"(?:(?:jiff::)?tz::)?TimeZone::UTC"
 NOW = r"(?:now\(\)|clock_timestamp\(\)|statement_timestamp\(\)|current_timestamp)"
 # A call's arguments, parentheses nested up to two deep.
@@ -95,6 +105,17 @@ def check(root, paths, level):
     return count
 
 
+def git_in(cwd, *args):
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+
+
+def unreleased(container):
+    """True for a git checkout with no release tag at HEAD."""
+    return (container / ".git").exists() and not git_in(
+        container, "tag", "--points-at", "HEAD", "--list", "v*"
+    ).stdout.strip()
+
+
 def mounted():
     failures = 0
     for role in ("domains", "extensions"):
@@ -105,12 +126,27 @@ def mounted():
             paths = sorted(
                 path.relative_to(container)
                 for path in container.rglob("*")
-                if path.suffix in SUFFIXES and not {"target", "node_modules"} & set(path.parts)
+                if path.suffix in SUFFIXES and not SKIPPED & set(path.parts)
             )
-            enforced = name in ENFORCED
-            count = check(container, paths, "error" if enforced else "warning")
-            print(f"company-day: {name}: {count} date(s) outside the company's day{'' if enforced else ' (report only)'}.")
-            failures += count if enforced else 0
+            ceiling = None
+            if unreleased(container):
+                ceiling = 0 if name in ENFORCED else CEILINGS.get(name)
+            level = "error" if (ceiling == 0) else "warning"
+            count = check(container, paths, level)
+            if ceiling is None:
+                print(f"company-day: {name}: {count} date(s) outside the company's day (report only).")
+                continue
+            if count > ceiling:
+                print(
+                    f"::error::company-day: {name} grew from ceiling {ceiling} to {count} date(s) outside the "
+                    f"company's day; it may only fall. {MESSAGE}"
+                )
+                failures += count - ceiling
+            else:
+                note = f" (ratchet ceiling {ceiling}; lower it!)" if count < ceiling else (
+                    f" (ratchet ceiling {ceiling})" if ceiling else ""
+                )
+                print(f"company-day: {name}: {count} date(s) outside the company's day{note}.")
     return failures
 
 
@@ -119,8 +155,9 @@ def main():
         sys.exit(1 if mounted() else 0)
     if sys.argv[1:]:
         sys.exit(__doc__)
-    files = subprocess.run(["git", "ls-files", "-z"], check=True, capture_output=True).stdout.decode().split("\0")
-    failures = check(Path("."), [Path(p) for p in files if p.endswith(SUFFIXES)], "error")
+    cwd = Path(".")
+    files = git_in(cwd, "ls-files", "-z").stdout.decode().split("\0")
+    failures = check(cwd, [Path(p) for p in files if p and p.endswith(SUFFIXES)], "error")
     print(f"company-day: {failures} date(s) outside the company's day.")
     sys.exit(1 if failures else 0)
 
