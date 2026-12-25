@@ -154,7 +154,7 @@ When the connection requires review, the caller shows the dry-run result and wai
 - The key binds the connection, the ordered inputs after defaults and the tenant it was planned in. A first commit needs that tenant. The server keeps fingerprints of the request, without a copy of the inputs or preview.
 - The commit locks the receipt and saves the encrypted answer in its business transaction. A rollback leaves the key available. A repeat from the same live connection returns the original result and links, even after the write changed that connection’s tenant, company or access. For an output marked `x-one-time-secret`, the receipt returns `{"already_saved":true}` in place of the one-time result.
 - The CLI rechecks an existing plan by including its key in `POST /api/v1/plans`. A completed request returns its answer under `committed`. A pending one returns a fresh preview under the original key.
-- A daily task deletes unused keys after one day and saved answers after 30 days. A deleted key is refused, so it never writes again.
+- A daily task deletes unused keys after one day and saved answers after 30 days. A deleted key is refused, so it never writes again. Saved answers follow that 30-day schedule even after personal-data erasure.
 
 ### Work staged before the write
 
