@@ -25,9 +25,10 @@ Walkthroughs (`examples/`, `fixtures/`) and applied migrations are not read.
 Without arguments it checks the repository in the current directory (0 allowed;
 with `--base REF`, it ratchets so the count at HEAD cannot exceed the merge base
 of REF). With `--mounted` it checks each Domain and Extension mounted in this
-Platform: those in ENFORCED allow 0, those in CEILINGS allow at most their
-recorded baseline (which may only fall), and any other mounted checkout with git
-history ratchets against its merge base or warns when shallow.
+Platform: where its main branch is mounted, those in ENFORCED allow 0 and those
+in CEILINGS allow at most their recorded baseline (which may only fall). A
+release tag, another branch or a copy without git history only warns. Any other
+mounted checkout with git history ratchets against its merge base.
 Usage: company-day.py [--mounted | --base REF]
 """
 import argparse
@@ -137,6 +138,15 @@ def count_at_ref(cwd, ref):
     return total
 
 
+def on_main(container):
+    """True for a commit of the container's main branch that is not a release."""
+    try:
+        git_in(container, "merge-base", "--is-ancestor", "HEAD", "origin/main")
+    except subprocess.CalledProcessError:
+        return False
+    return not git_in(container, "tag", "--points-at", "HEAD", "--list", "v*").stdout.strip()
+
+
 def mounted():
     failures = 0
     for role in ("domains", "extensions"):
@@ -150,9 +160,14 @@ def mounted():
                 if path.suffix in SUFFIXES and not SKIPPED & set(path.parts)
             )
             ceiling = 0 if name in ENFORCED else CEILINGS.get(name)
-            base = None if ceiling is not None else resolve_base(container)
-            if ceiling is None and base is not None:
-                ceiling = count_at_ref(container, base)
+            if not (container / ".git").exists():
+                ceiling = None
+            elif ceiling is None:
+                base = resolve_base(container)
+                if base is not None:
+                    ceiling = count_at_ref(container, base)
+            elif not on_main(container):
+                ceiling = None
             level = "error" if (ceiling == 0) else "warning"
             count = check(container, paths, level)
             if ceiling is None:

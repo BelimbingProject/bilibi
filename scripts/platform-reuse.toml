@@ -139,18 +139,6 @@ skip = ["apps/base/datetime/*"]
   pattern = '\btimestamp\b(?!\s+with\s+time\s+zone)|\blocaltimestamp\b|\blocaltime\b'
 
 [[rule]]
-id = "company_day"
-use = "base/datetime"
-why = "A business date is the company's local day: use bilibi_datetime::company_today (base_company_today in SQL) or company_zone, never the UTC day or CURRENT_DATE."
-skip = ["apps/base/datetime/*"]
-  [[rule.code]]
-  files = ["*.rs"]
-  pattern = '\.to_zoned\(\s*(?:(?:jiff::)?tz::)?TimeZone::UTC\s*\)\s*(?:\.date\(\)|\.strftime\(\s*"%Y-%m-%d"\s*\))|\.in_tz\(\s*"(?:Etc/)?UTC"\s*\)[^;]{0,80}?\.date\(\)|_at(?:\.to_string\(\))?(?:\.get\(\.\.10\)|\[\.\.10\])|(?<!\))\.unwrap_or\(\s*(?:(?:jiff::)?tz::)?TimeZone::UTC\s*\)|\.unwrap_or\(\s*"(?:Etc/)?UTC"\s*\)|\bTimeZone::system\(\)'
-  [[rule.code]]
-  files = ["*.rs", "*.sql"]
-  pattern = '''\(\s*(?:now\(\)|clock_timestamp\(\)|statement_timestamp\(\)|current_timestamp)\s+at\s+time\s+zone\s+'(?:Etc/)?UTC'\s*\)\s*::\s*date|\bcurrent_date\b|\b(?:now\(\)|clock_timestamp\(\)|statement_timestamp\(\)|current_timestamp)\s*::\s*date'''
-
-[[rule]]
 id = "sql_date_format"
 use = "base/datetime"
 why = "Return timestamps or dates from SQL and format them with bilibi_datetime (Cell::instant / Cell::date), never raw SQL to_char(...) date formatting that ignores the viewer's Local/UTC preference and date format."
