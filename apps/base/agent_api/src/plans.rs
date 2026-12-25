@@ -1,8 +1,8 @@
 //! Dry-run reviews and writes, with same-request record references.
 //! Owners validate/lock reference facts and write through the outer audit transaction.
 use crate::{
-    plan_prepare::PreviewFacts, DoorError, Error, Handler, MissingCapability, Registry, Result,
-    CONTENT_NOTICE,
+    input::step_scope, plan_prepare::PreviewFacts, DoorError, Error, Handler, MissingCapability,
+    Registry, Result, CONTENT_NOTICE,
 };
 use bilibi_database::{Context, Db, MutationBoundary};
 use bilibi_party_ids::{OrganisationId, PersonId};
@@ -323,7 +323,11 @@ impl Plans {
                         _ => None,
                     },
                 );
-            let requested = if owner.is_some_and(|owner| owner.uses_selected_work_company()) {
+            // A withheld company leaves no selected one, so the step's named
+            // company is where the plan works.
+            let selected = scope.withheld_company().is_none()
+                && owner.is_some_and(|owner| owner.uses_selected_work_company());
+            let requested = if selected {
                 if scope.current_company() != credential_scope.current_company() {
                     return Err(bilibi_database::Error::Conflict.into());
                 }
@@ -1002,7 +1006,7 @@ impl Plans {
             ordered_locks.sort_by(|a, b| a.0.cmp(b.0).then(a.1.cmp(&b.1)));
             for (_, _, owner, op) in ordered_locks {
                 owner
-                    .lock_before_plan(tx.sql(), &work_scope, &op.input)
+                    .lock_before_plan(tx.sql(), &step_scope(&work_scope, &op.input), &op.input)
                     .await?;
             }
             self.lock_plan_credentials(
@@ -1036,6 +1040,7 @@ impl Plans {
                 let input =
                     crate::plan_references::resolve(&registered.input, &op.input, &committed)?;
                 crate::schema::validate(&registered.input, &input).map_err(Error::InvalidInput)?;
+                let scope = step_scope(&work_scope, &op.input);
                 let map_owner_error = |error| match error {
                     source @ (Error::Forbidden | Error::Backend(bilibi_database::Error::Forbidden)) => {
                         DoorError::missing(
@@ -1043,7 +1048,7 @@ impl Plans {
                                 registered.definition.key,
                                 registered.definition.capability,
                                 Some(&input),
-                                &work_scope,
+                                &scope,
                             ),
                             source,
                         )
@@ -1059,7 +1064,7 @@ impl Plans {
                     owner
                         .preview_for_commit(
                             &crate::TransactionRead(tx.sql(), &step_reservations),
-                            &work_scope,
+                            &scope,
                             &input,
                             preview_prepared[index].value(),
                         )
@@ -1070,7 +1075,7 @@ impl Plans {
                 crate::file::require_staged(owner, &input, staged)?;
                 let staged = staged.or(preview_prepared[index].value());
                 let result = owner
-                    .commit_prepared(&mut tx, &work_scope, &input, staged)
+                    .commit_prepared(&mut tx, &scope, &input, staged)
                     .await
                     .map_err(map_owner_error)?;
                 if let Some(event) = owner.audit_event(&op.key) {

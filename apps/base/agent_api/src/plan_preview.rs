@@ -1,6 +1,7 @@
 //! Plan preview execution, carrying database state between steps inside one
 //! rolled-back savepoint so multi-step plans preview and commit chained writes.
 use crate::{
+    input::step_scope,
     plan_prepare::PreviewFacts,
     plans::{PlannedOperation, Plans},
     DoorError, Error, Handler, MissingCapability, PlanReferences, PreviewReservations,
@@ -154,6 +155,7 @@ impl Plans {
         op: &PlannedOperation,
         references: PlanReferences,
     ) -> std::result::Result<AdmittedStep<'a>, DoorError> {
+        let scope = &step_scope(scope, &op.input);
         let registered = self
             .registry
             .operations
@@ -197,7 +199,8 @@ impl Plans {
         tx: &mut PreviewTransaction<'_, '_>,
         call: &PreviewCall<'_>,
     ) -> std::result::Result<Value, DoorError> {
-        let (scope, step, op) = (call.scope, call.step, call.op);
+        let (step, op) = (call.step, call.op);
+        let scope = &step_scope(call.scope, &op.input);
         let owner = step.owner;
         if let Some(PreviewFacts::Refused(fields)) = call.prepared {
             return Err(Error::InvalidInput(fields.clone()).into());
@@ -514,7 +517,11 @@ impl Plans {
                     .map_err(bilibi_database::Error::from)?;
                 for (_, _, step, op) in ordered {
                     step.owner
-                        .lock_before_plan(child.sql(), plan.scope, &op.input)
+                        .lock_before_plan(
+                            child.sql(),
+                            &step_scope(plan.scope, &op.input),
+                            &op.input,
+                        )
                         .await?;
                 }
                 child
@@ -653,6 +660,7 @@ impl Plans {
             }
             input
         };
+        let scope = &step_scope(scope, &step.op.input);
         let context = step_context(
             scope,
             step.admitted.owner,

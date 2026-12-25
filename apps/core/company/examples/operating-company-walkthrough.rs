@@ -4,19 +4,111 @@
 //! tenant's company, a soft-deleted company and company 0 do not. A browser
 //! session, and an AI connection through the sign-in it was approved with,
 //! still has to satisfy a company that enforces SSO.
+use bilibi_activity::{Activities, Common, Draft, EventInput};
 use bilibi_agent_api::{
     plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
-    Registry,
+    Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, Registry,
+    WriteHandler, DEFINITIONS,
 };
 use bilibi_core::agent::{
     code_challenge, AgentAccess, AgentClaims, AuthorizeParams, ClientRegistration, CodeExchange,
     Decision, OAuthError, CLIENT_ID,
 };
-use bilibi_database::Error;
+use bilibi_database::{Error, MutationTransaction};
+use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::{ProofFuture, Scope};
-use serde_json::json;
+use serde_json::{json, Value};
+use std::sync::{Arc, OnceLock};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_postgres::Transaction;
+
+static ACTIVITIES: OnceLock<Arc<Activities>> = OnceLock::new();
+
+/// A write that names its company and files an activity along with itself, as a
+/// Domain write does.
+struct CompanyNote;
+
+impl CompanyNote {
+    fn activities() -> bilibi_agent_api::Result<&'static Activities> {
+        ACTIVITIES
+            .get()
+            .map(Arc::as_ref)
+            .ok_or(Error::Internal.into())
+    }
+    fn draft(input: &Value) -> Draft {
+        Draft::event(&EventInput {
+            common: Common {
+                title: bilibi_agent_api::text_field(input, "title"),
+                ..Common::default()
+            },
+            ..EventInput::default()
+        })
+    }
+}
+
+impl WriteHandler for CompanyNote {
+    fn owner(&self) -> &'static str {
+        "core/company"
+    }
+    fn preview<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            Self::activities()?
+                .preview_create(client, scope, &Self::draft(input))
+                .await
+                .map_err(|error| bilibi_agent_api::invalid("title", error.to_string()))?;
+            Ok(json!({"after": input}).into())
+        })
+    }
+    fn commit<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let filed = Self::activities()?
+                .create(tx, scope, &Self::draft(input))
+                .await
+                .map_err(|error| bilibi_agent_api::invalid("title", error.to_string()))?;
+            Ok(json!({"company_id": filed.company_id}).into())
+        })
+    }
+}
+
+inventory::submit! {
+    Contribution::new(
+        DEFINITIONS,
+        "core.company.walkthrough-note",
+        Provenance {
+            module: "core/company",
+            source: file!(),
+            line: line!(),
+        },
+        &Definitions {
+            operations: &[Operation {
+                key: "core.company.walkthrough_note.file",
+                title: "Note an activity for a company",
+                summary: "Walkthrough-only write that files an activity along with itself",
+                keywords: &["walkthrough"],
+                capability: "core.activity.manage",
+                input: || json!({"type":"object","required":["company_id","title"],"properties":{
+                    "company_id":{"type":"integer","minimum":1},
+                    "title":{"type":"string"}
+                }}),
+                output: || json!({"type":"object"}),
+                handler: Handler::SafeWrite(&CompanyNote),
+                channels: Channels::Every,
+                step_up: &[],
+            }],
+            guides: &[],
+        },
+    )
+}
 
 struct AgentPlan<'a> {
     grants: &'a AgentAccess,
@@ -247,7 +339,7 @@ async fn main() -> Result<()> {
             .await?;
         client
             .execute(
-                "INSERT INTO base_picklist_values(tenant_id,list,code,label,position,is_default) VALUES(1,'core.team.kind','team','Team',1,true) ON CONFLICT DO NOTHING",
+                "INSERT INTO base_picklist_values(tenant_id,list,code,label,position,is_default) VALUES(1,'core.team.kind','team','Team',1,true),(1,'core.activity.tags','note','Note',1,false) ON CONFLICT DO NOTHING",
                 &[],
             )
             .await?;
@@ -1087,10 +1179,61 @@ async fn main() -> Result<()> {
         written == 1,
         "a write that names the other company is saved",
     )?;
-    // Writes that default through the current company say which one is
-    // withheld, and reach neither another company nor the whole tenant.
     let zones = "SELECT count(*) FROM base_settings WHERE key='datetime.time_zone'";
     let zones_before = count(db, zones).await?;
+    // A write that names the other company files its own records there.
+    ACTIVITIES
+        .set(app.services.get(bilibi_activity::SERVICE)?)
+        .map_err(|_| "the activity owner is already bound")?;
+    let note = |title: &str| PlannedOperation {
+        key: "core.company.walkthrough_note.file".into(),
+        input: json!({"company_id": 1, "title": title}),
+    };
+    plans
+        .commit(db, &desks_ai, &desks_authority, &[note("Filed by name")])
+        .await?;
+    require(
+        count(
+            db,
+            "SELECT count(*) FROM core_activities WHERE subject='Filed by name' AND company_id=1",
+        )
+        .await?
+            == 1,
+        "the activity is filed under the company the write names",
+    )?;
+    // A later step that names none does not follow the company another named.
+    let mixed = [
+        note("Refused with its plan"),
+        PlannedOperation {
+            key: "core.company.time_zone.set".into(),
+            input: json!({"time_zone": "Asia/Kuala_Lumpur"}),
+        },
+    ];
+    let refused = plans.preview(db, &desks_authority, &mixed).await?;
+    require(
+        refused["valid"] == false
+            && refused["results"][0]["valid"] == true
+            && refused["results"][1]["error"]["fields"]["company_id"][0]
+                .as_str()
+                .is_some_and(|message| message.contains(&withheld_name)),
+        format!("only the step naming no company is refused: {refused}"),
+    )?;
+    require(
+        plans
+            .commit(db, &desks_ai, &desks_authority, &mixed)
+            .await
+            .is_err()
+            && count(
+                db,
+                "SELECT count(*) FROM core_activities WHERE subject='Refused with its plan'",
+            )
+            .await?
+                == 0
+            && count(db, zones).await? == zones_before,
+        "the refused plan wrote no row",
+    )?;
+    // Writes that default through the current company say which one is
+    // withheld, and reach neither another company nor the whole tenant.
     for (key, input) in [
         (
             "core.company.time_zone.set",

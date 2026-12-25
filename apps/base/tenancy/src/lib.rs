@@ -627,13 +627,29 @@ impl Scope {
         self.withheld.as_ref()
     }
     /// The company a write that names none goes to. A withheld company is
-    /// refused and never replaced, also when another step of the same plan
-    /// named a company this scope now works in.
+    /// refused and never replaced, also by a company an owner re-proved this
+    /// scope to work in. Only [`Scope::for_step`] lifts that, for a plan step
+    /// that names its company.
     pub fn default_company(&self) -> std::result::Result<Option<OrganisationId>, &WithheldCompany> {
         match &self.withheld {
             Some(withheld) => Err(withheld),
             None => Ok(self.current_company()),
         }
+    }
+    /// The scope one step of a plan runs on, `named` being the company its
+    /// input names. Where a company is withheld, a step that names the company
+    /// the plan works in chose it, and any other step works in none, so it
+    /// never lands in a company another step named.
+    pub fn for_step(&self, named: Option<OrganisationId>) -> Scope {
+        let mut step = self.clone();
+        if step.withheld.is_some() {
+            if named.is_some() && named == step.company {
+                step.withheld = None;
+            } else {
+                step.company = None;
+            }
+        }
+        step
     }
     /// Whether an AI connection's edge sealed this scope.
     pub fn is_ai_connection(&self) -> bool {
@@ -1422,6 +1438,9 @@ impl Authentication {
                 return Err(Error::Forbidden);
             }
             fresh.company = Some(company);
+        }
+        if scope.company.is_some() && scope.withheld.is_some() {
+            fresh.withheld.clone_from(&scope.withheld);
         }
         // The request's own facts stay: its agent grant and channel, and a
         // step-up code it presented. The CSRF value is the scope's already;

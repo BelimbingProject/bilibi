@@ -114,6 +114,13 @@ pub(crate) fn explicit_company_id(input: Option<&Value>) -> Option<i64> {
         .filter(|id| *id > 0)
 }
 
+/// The scope a plan step is prepared, previewed and committed on. It reads the
+/// input as planned, so a later `$ref` value cannot change the answer between
+/// preview and commit.
+pub(crate) fn step_scope(scope: &Scope, input: &Value) -> Scope {
+    scope.for_step(explicit_company_id(Some(input)).and_then(|id| OrganisationId::new(id).ok()))
+}
+
 pub(crate) fn resolved_company_id(scope: &Scope, input: Option<&Value>) -> Option<i64> {
     explicit_company_id(input).or_else(|| scope.current_company().map(|id| id.get()))
 }
