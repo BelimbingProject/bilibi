@@ -361,7 +361,7 @@
   // A planned stop: reveal the neutral banner, saying a draft is kept only
   // when this page really has one.
   function announceUpdating(hasDraft) {
-    const message = `This page reconnects by itself when Bilibi is back.${hasDraft ? ' Your draft is kept.' : ''}`;
+    const message = `This page reconnects automatically when the system is back online.${hasDraft ? ' Your draft is kept.' : ''}`;
     document.querySelectorAll('[data-updating] [data-flash-message]').forEach((el) => { el.textContent = message; });
     window.dispatchEvent(new CustomEvent('bilibi:updating'));
   }
