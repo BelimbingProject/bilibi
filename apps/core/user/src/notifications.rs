@@ -110,6 +110,57 @@ pub async fn unread(client: &impl GenericClient, scope: &Scope) -> DbResult<i64>
     count(client, scope, Status::Unread).await
 }
 
+/// The unread total and newest `limit` notifications from one snapshot.
+pub(crate) async fn unread_and_recent(
+    client: &impl GenericClient,
+    scope: &Scope,
+    limit: i64,
+) -> DbResult<(i64, Vec<Item>)> {
+    if !(1..=300).contains(&limit) {
+        return Err(Error::Invalid);
+    }
+    let rows = client
+        .query(
+            "WITH unread AS (
+                SELECT count(*)::bigint AS total
+                FROM notifications
+                WHERE tenant_id=$1 AND user_id=$2 AND read_at IS NULL
+            ),
+            recent AS (
+                SELECT id,type,title,body,url,icon,read_at IS NOT NULL AS read,created_at
+                FROM notifications
+                WHERE tenant_id=$1 AND user_id=$2
+                ORDER BY created_at DESC,id DESC
+                LIMIT $3
+            )
+            SELECT u.total,r.id,r.type,r.title,r.body,r.url,r.icon,r.read,r.created_at
+            FROM unread u
+            LEFT JOIN recent r ON true
+            ORDER BY r.created_at DESC NULLS LAST,r.id DESC NULLS LAST",
+            &[&scope.tenant(), &scope.user(), &limit],
+        )
+        .await?;
+    let total = rows.first().map_or(0, |row| row.get(0));
+    let items = rows
+        .iter()
+        .filter_map(|row| {
+            row.get::<_, Option<i64>>(1).map(|id| Item {
+                id,
+                kind: row.get(2),
+                title: row.get(3),
+                body: row.get(4),
+                url: row
+                    .get::<_, Option<String>>(5)
+                    .filter(|url| bilibi_notifications::local_path(url)),
+                icon: row.get(6),
+                read: row.get(7),
+                created_at: row.get(8),
+            })
+        })
+        .collect();
+    Ok((total, items))
+}
+
 pub async fn count(client: &impl GenericClient, scope: &Scope, status: Status) -> DbResult<i64> {
     let sql = format!(
         "SELECT count(*) FROM notifications WHERE tenant_id=$1 AND user_id=$2{}",

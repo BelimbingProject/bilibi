@@ -6,10 +6,13 @@
 //! values at the account's own scope (`ui.theme`, `ui.timezone.mode`,
 //! `ui.locale`); pins are rows of `user_pins` keyed by the current tenant and
 //! account IDs. Neither touches account membership.
+use crate::pin_reads::{
+    list_pins, normalize_label, normalize_url, pin_route_is_portable, pin_route_is_served, Pin,
+};
 use crate::UserService;
 use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
-use bilibi_datetime::Mode;
+use bilibi_datetime::{Mode, Snapshot};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_security::Scope;
 use bilibi_settings::{Definition, ScopeKind, Setting, Target, Validator, ValueType, DEFINITIONS};
@@ -94,47 +97,42 @@ pub(crate) fn appearance_supported(draft: &AppearanceDraft<'_>) -> bool {
             .is_none_or(|value| value.is_empty() || bilibi_locale::supports(value))
 }
 
-/// The account's resolved theme, time display and locale. The locale is
-/// resolved once and handed to the display policy.
+/// The account's resolved theme, time display and locale from one settings
+/// snapshot.
 pub async fn presentation(
     service: &UserService,
     client: &(impl GenericClient + Sync),
     scope: &Scope,
 ) -> Result<Presentation> {
-    let own = Target::User { company: None };
-    let own_settings = service
-        .settings
-        .resolve_many(client, scope, own, &[THEME_KEY, bilibi_locale::LOCALE_KEY])
+    let Snapshot {
+        found,
+        mode,
+        timezone,
+        mode_chosen,
+    } = service
+        .display
+        .snapshot(client, scope, None, &[THEME_KEY, bilibi_locale::LOCALE_KEY])
         .await?;
-    let theme = own_settings.get(THEME_KEY).ok_or(Error::Internal)?;
+    let theme = found.get(THEME_KEY).ok_or(Error::Internal)?;
     let theme = match theme.value.as_str() {
         Some("light") if theme.overridden => "light",
         Some("dark") if theme.overridden => "dark",
         _ => "system",
     };
-    let locale = service.locales.resolve(client, scope, None).await?;
-    let own_locale = own_settings
+    let stored_locale = found
         .get(bilibi_locale::LOCALE_KEY)
         .ok_or(Error::Internal)?;
-    let own_locale = if own_locale.overridden {
-        own_locale
-            .value
-            .as_str()
-            .and_then(bilibi_locale::normalize)
-            .unwrap_or("")
-    } else {
-        ""
-    };
-    let (display, mode_chosen) = service
-        .display
-        .display_and_choice(client, scope, None, locale.locale)
+    let locale = service
+        .locales
+        .resolve_row(client, scope, stored_locale)
         .await?;
+    let own_locale = if stored_locale.overridden { locale } else { "" };
     Ok(Presentation {
         theme,
-        mode: display.mode,
-        timezone: display.timezone,
-        locale: locale.locale,
-        language: locale.language,
+        mode,
+        timezone,
+        locale,
+        language: bilibi_locale::entry_language(locale),
         own_locale,
         capture_timezone: !mode_chosen && scope.impersonator().is_none(),
     })
@@ -314,127 +312,6 @@ impl UserService {
 
 // ---- Pins -----------------------------------------------------------------
 
-/// One pinned page of the sidebar, in the shape the shell and `/api/pins`
-/// exchange.
-#[derive(Clone, Debug, Serialize)]
-pub struct Pin {
-    pub id: i64,
-    pub label: String,
-    pub url: String,
-    pub icon: Option<String>,
-    pub sort_order: i32,
-}
-
-/// The last non-empty `/` segment of a breadcrumb label.
-pub fn normalize_label(label: &str) -> String {
-    label
-        .split('/')
-        .map(str::trim)
-        .rfind(|segment| !segment.is_empty())
-        .unwrap_or_else(|| label.trim())
-        .to_owned()
-}
-
-/// The canonical path plus the deterministically sorted query: a scheme and
-/// host, the fragment, trailing slashes and parameter order never make a
-/// second pin of the same page. `None` when the result would leave the site.
-pub fn normalize_url(url: &str) -> Option<String> {
-    let url = url.trim();
-    let url = url.split('#').next().unwrap_or("");
-    let (path, query) = match url.split_once('?') {
-        Some((path, query)) => (path, Some(query)),
-        None => (url, None),
-    };
-    // `http://host/a` keeps only `/a`, as the source's URI parse does.
-    let path = match path.split_once("://") {
-        Some((_, rest)) => rest.find('/').map_or("", |at| &rest[at..]),
-        None => path,
-    };
-    let path = path.trim();
-    let mut path = if path.starts_with('/') {
-        path.to_owned()
-    } else {
-        format!("/{path}")
-    };
-    while path.len() > 1 && path.ends_with('/') {
-        path.pop();
-    }
-    // `//host/x` is a link to another site, never a page of this one.
-    if path.starts_with("//") || path.contains('\\') || path.chars().any(char::is_control) {
-        return None;
-    }
-    let sorted = query
-        .and_then(|query| serde_urlencoded::from_str::<Vec<(String, String)>>(query).ok())
-        .map(|pairs| {
-            // A repeated key keeps its last value, as a decoded map does.
-            let mut kept: std::collections::BTreeMap<String, String> = Default::default();
-            kept.extend(pairs);
-            serde_urlencoded::to_string(kept).unwrap_or_default()
-        })
-        .unwrap_or_default();
-    Some(if sorted.is_empty() {
-        path
-    } else {
-        format!("{path}?{sorted}")
-    })
-}
-
-/// The account's pins in display order.
-pub async fn list_pins(client: &impl GenericClient, scope: &Scope) -> Result<Vec<Pin>> {
-    Ok(client
-        .query(
-            "SELECT id,label,url,icon,sort_order FROM user_pins WHERE tenant_id=$1 AND user_id=$2 ORDER BY sort_order,id",
-            &[&scope.tenant(), &scope.user()],
-        )
-        .await?
-        .iter()
-        .map(|row| Pin {
-            id: row.get(0),
-            label: row.get(1),
-            url: row.get(2),
-            icon: row.get(3),
-            sort_order: row.get(4),
-        })
-        .collect())
-}
-
-/// Whether a normalized pin URL is a generic static page (no path parameters
-/// and no query string) that is safe to carry across tenants of the same
-/// portable staff identity without leaking tenant-specific records.
-pub fn pin_route_is_portable(routes: &[&str], url: &str) -> bool {
-    !url.contains('?')
-        && routes
-            .iter()
-            .any(|route| !route.contains('{') && *route == url)
-}
-
-/// Whether a normalized pin URL names a page this deployment serves; a route
-/// pattern's `{param}` segments match any one segment. A pin to a page that is
-/// gone stays stored but is not drawn.
-pub fn pin_route_is_served(routes: &[&str], url: &str) -> bool {
-    let path = url.split('?').next().unwrap_or("");
-    let actual: Vec<_> = path.split('/').collect();
-    if path != "/"
-        && actual.iter().skip(1).any(|segment| {
-            segment.is_empty()
-                || matches!(
-                    segment.to_ascii_lowercase().as_str(),
-                    "." | ".." | "%2e" | ".%2e" | "%2e." | "%2e%2e"
-                )
-        })
-    {
-        return false;
-    }
-    routes.iter().any(|route| {
-        let pattern: Vec<_> = route.split('/').collect();
-        pattern.len() == actual.len()
-            && pattern
-                .iter()
-                .zip(&actual)
-                .all(|(p, a)| (p.starts_with('{') && !a.is_empty()) || p == a)
-    })
-}
-
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PinDraft {
@@ -495,7 +372,7 @@ pub(crate) async fn apply_pins(
     scope: &Scope,
     before: Vec<Pin>,
     after: Vec<PinDraft>,
-) -> Result<Vec<Pin>> {
+) -> Result<()> {
     if after.len() > usize::try_from(MAX_PINS).map_err(|_| Error::Internal)? {
         return Err(Error::Invalid);
     }
@@ -533,8 +410,7 @@ pub(crate) async fn apply_pins(
             changes.push(Change {kind:"user_pin".into(),id,old:json!(old),new:json!(new)});
         }
         Ok(((), changes))
-    })).await?;
-    list_pins(tx.sql(), scope).await
+    })).await
 }
 
 fn check_pin_session(scope: &Scope, csrf: &str) -> std::result::Result<(), PreferenceError> {
@@ -548,68 +424,7 @@ fn check_pin_session(scope: &Scope, csrf: &str) -> std::result::Result<(), Prefe
 }
 
 impl UserService {
-    pub fn pin_routes(&self) -> &[&'static str] {
-        &self.pin_routes
-    }
-
-    /// The account's pins in the current tenant, plus generic (non-record) pins
-    /// carried over from other active staff memberships of the same portable
-    /// identity. Record-specific pins never cross tenants.
-    pub async fn list_portable_pins(
-        &self,
-        client: &(impl GenericClient + Sync),
-        scope: &Scope,
-    ) -> Result<Vec<Pin>> {
-        let mut pins = list_pins(client, scope).await?;
-        if scope.impersonator().is_some() {
-            return Ok(pins);
-        }
-        let max_pins = usize::try_from(MAX_PINS).map_err(|_| Error::Internal)?;
-        if pins.len() >= max_pins {
-            return Ok(pins);
-        }
-        let Some(identity) = self
-            .portable_identity_of(client, scope.tenant(), scope.user())
-            .await?
-        else {
-            return Ok(pins);
-        };
-        let rows = client
-            .query(
-                "SELECT p.id,p.label,p.url,p.icon,p.sort_order \
-                 FROM user_pins p \
-                 JOIN users u ON u.tenant_id=p.tenant_id AND u.id=p.user_id \
-                 JOIN user_identities i ON i.id=u.identity_id \
-                 JOIN tenants t ON t.id=u.tenant_id \
-                 WHERE u.identity_id=$1 AND NOT (p.tenant_id=$2 AND p.user_id=$3) \
-                   AND u.kind='staff' AND u.status='active' AND u.deleted_at IS NULL \
-                   AND i.kind='staff' AND i.status='active' AND i.deleted_at IS NULL \
-                   AND t.status='active' AND t.deleted_at IS NULL \
-                 ORDER BY (u.tenant_id=i.last_tenant_id) DESC NULLS LAST,p.sort_order,p.id",
-                &[&identity, &scope.tenant(), &scope.user()],
-            )
-            .await?;
-        let routes = self.pin_routes();
-        for row in rows {
-            if pins.len() >= max_pins {
-                break;
-            }
-            let url: String = row.get(2);
-            if !pin_route_is_portable(routes, &url) || pins.iter().any(|p| p.url == url) {
-                continue;
-            }
-            pins.push(Pin {
-                id: row.get(0),
-                label: row.get(1),
-                url,
-                icon: row.get(3),
-                sort_order: row.get(4),
-            });
-        }
-        Ok(pins)
-    }
-
-    /// Toggle the signed-in account's pin and return the resulting list.
+    /// Toggle the signed-in account's pin and return whether it is now pinned.
     pub async fn toggle_pin(
         &self,
         db: &mut Db,
@@ -618,7 +433,7 @@ impl UserService {
         label: &str,
         url: &str,
         icon: Option<&str>,
-    ) -> std::result::Result<(bool, Vec<Pin>), PreferenceError> {
+    ) -> std::result::Result<bool, PreferenceError> {
         let draft = PinDraft::clean(label, url, icon).map_err(|_| PreferenceError::Invalid)?;
         let portable_url = pin_route_is_portable(self.pin_routes(), &draft.url);
         let client = db.get_mut().await.map_err(Error::from)?;
@@ -656,7 +471,7 @@ impl UserService {
             after.push(draft.clone());
             true
         };
-        let _ = apply_pins(&mut tx, &scope, before, after).await?;
+        apply_pins(&mut tx, &scope, before, after).await?;
         tx.commit().await?;
         if !pinned {
             if let Some(identity) = identity {
@@ -712,8 +527,7 @@ impl UserService {
                 }
             }
         }
-        let pins = self.list_portable_pins(&**client, &scope).await?;
-        Ok((pinned, pins))
+        Ok(pinned)
     }
 
     /// Apply the account's requested order. Unlisted pins keep their relative order.
@@ -723,7 +537,7 @@ impl UserService {
         token: &str,
         csrf: &str,
         ordered: &[i64],
-    ) -> std::result::Result<Vec<Pin>, PreferenceError> {
+    ) -> std::result::Result<(), PreferenceError> {
         if ordered.len() as i64 > MAX_PINS {
             return Err(PreferenceError::Invalid);
         }
@@ -745,8 +559,8 @@ impl UserService {
             .filter(|pin| seen.insert(pin.url.clone()))
             .map(PinDraft::from)
             .collect();
-        let _ = apply_pins(&mut tx, &scope, before, after).await?;
+        apply_pins(&mut tx, &scope, before, after).await?;
         tx.commit().await?;
-        Ok(self.list_portable_pins(&**client, &scope).await?)
+        Ok(())
     }
 }

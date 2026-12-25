@@ -1,8 +1,9 @@
 //! Reviewed self-service operations for navigation preferences.
 use crate::{
+    pin_reads::{list_pins, pin_route_is_served, Pin},
     preferences::{
-        apply_pins, list_pins, lock_pins, pin_route_is_served, presentation, AppearanceDraft, Pin,
-        PinDraft, PreferenceError, MAX_PINS, THEMES,
+        apply_pins, lock_pins, presentation, AppearanceDraft, PinDraft, PreferenceError, MAX_PINS,
+        THEMES,
     },
     UserService,
 };
@@ -261,7 +262,8 @@ impl WriteHandler for Write {
                 lock_pins(tx, scope).await?;
                 let before = list_pins(tx.sql(), scope).await?;
                 let after = self.plan_pins(scope, input, &before)?;
-                let pins = json!(apply_pins(tx, scope, before, after).await?);
+                apply_pins(tx, scope, before, after).await?;
+                let pins = json!(list_pins(tx.sql(), scope).await?);
                 Ok(json!({"version": version(scope, &pins), "pins": pins}).into())
             } else if matches!(self, Self::SetAppearance) {
                 let draft = appearance_draft(scope, input)?;

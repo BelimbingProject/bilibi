@@ -104,10 +104,7 @@ async fn bell_html(
 ) -> Result<String> {
     let (unread, items) = {
         let client = db.get().await?;
-        (
-            notifications::unread(&**client, scope).await?,
-            notifications::list(&**client, scope, Status::All, RECENT, 0).await?,
-        )
+        notifications::unread_and_recent(&**client, scope, RECENT).await?
     };
     // Owner adapters acquire their own connections. Never hold one of ours
     // while invoking them: concurrent bells could otherwise exhaust the pool.

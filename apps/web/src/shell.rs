@@ -337,13 +337,10 @@ async fn context<'a>(
             bilibi_company::platform_operator_company(&**client).await,
             Ok(None)
         );
-    let local_pin_urls: std::collections::HashSet<String> =
-        bilibi_user::list_pins(&**client, scope)
-            .await?
-            .into_iter()
-            .map(|pin| pin.url)
-            .collect();
-    let pins = app.user.list_portable_pins(&**client, scope).await?;
+    let (pins, local_pin_urls) = app
+        .user
+        .list_portable_pins_with_local(&**client, scope)
+        .await?;
     let profile_image_url = app.user.profile_image_url(&**client, scope).await;
     let session_security = if scope.impersonator().is_none() {
         let sessions = app
@@ -1033,28 +1030,17 @@ pub async fn pins(
     let mut unit = app.pool.open();
     let db = &mut unit;
     let scope = app.security.guard(db, &token(&headers)?).await?;
-    let pins = {
-        let client = db.get().await.map_err(Error::from)?;
-        app.user.list_portable_pins(&**client, &scope).await?
-    };
-    let pins = visible_api_pins(db, &app, &scope, pins).await?;
+    let pins = visible_api_pins(db, &app, &scope).await?;
     Ok(json_response(StatusCode::OK, json!({"pins": pins})))
 }
 
-async fn visible_api_pins(
-    db: &Db,
-    app: &App,
-    scope: &Scope,
-    pins: Vec<bilibi_user::Pin>,
-) -> Result<Vec<bilibi_user::Pin>> {
+async fn visible_api_pins(db: &Db, app: &App, scope: &Scope) -> Result<Vec<bilibi_user::Pin>> {
     let served = app.user.pin_routes();
-    let local_pin_urls: std::collections::HashSet<String> = {
+    let (pins, local_pin_urls) = {
         let client = db.get().await?;
-        bilibi_user::list_pins(&**client, scope)
+        app.user
+            .list_portable_pins_with_local(&**client, scope)
             .await?
-            .into_iter()
-            .map(|pin| pin.url)
-            .collect()
     };
     let carried: Vec<&str> = pins
         .iter()
@@ -1198,8 +1184,8 @@ pub async fn toggle_pin(
         )
         .await
     {
-        Ok((pinned, pins)) => {
-            let pins = visible_api_pins(db, &app, &scope, pins).await?;
+        Ok(pinned) => {
+            let pins = visible_api_pins(db, &app, &scope).await?;
             Ok(json_response(
                 StatusCode::OK,
                 json!({"pinned": pinned, "pins": pins}),
@@ -1253,8 +1239,8 @@ pub async fn reorder_pins(
         .reorder_pins(db, &credential, &scope.csrf, &ids)
         .await
     {
-        Ok(pins) => {
-            let pins = visible_api_pins(db, &app, &scope, pins).await?;
+        Ok(()) => {
+            let pins = visible_api_pins(db, &app, &scope).await?;
             Ok(json_response(StatusCode::OK, json!({"pins": pins})))
         }
         Err(error) => refusal(error, "invalid_parameters"),

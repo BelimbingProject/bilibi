@@ -125,6 +125,9 @@ pub fn supports(locale: &str) -> bool {
 pub fn label(locale: &str) -> &str {
     catalog::find(locale).map_or(locale, |entry| entry.label)
 }
+pub fn entry_language(locale: &str) -> &'static str {
+    catalog::find(locale).map_or("en", |entry| entry.language)
+}
 pub fn language(locale: &str) -> String {
     catalog::find(locale).map_or_else(
         || {
@@ -191,7 +194,7 @@ fn resolved(
 ) -> Resolved {
     Resolved {
         locale,
-        language: catalog::find(locale).map_or("en", |entry| entry.language),
+        language: entry_language(locale),
         source,
         inferred_country: country,
         persisted,
@@ -242,19 +245,39 @@ impl Locales {
         actor: &Scope,
         bootstrap: Option<&Bootstrap>,
     ) -> Result<Resolved> {
-        let own = self
+        let mut found = self
             .settings
-            .get(client, actor, Target::User { company: None }, LOCALE_KEY)
+            .resolve_many(
+                client,
+                actor,
+                Target::User { company: None },
+                &[LOCALE_KEY, SOURCE_KEY, INFERRED_COUNTRY_KEY],
+            )
             .await?;
-        if own.overridden {
-            let locale = own
+        let locale = found.remove(LOCALE_KEY).ok_or(Error::Internal)?;
+        if locale.overridden {
+            let locale = locale
                 .value
                 .as_str()
                 .and_then(normalize)
                 .ok_or(Error::Invalid)?;
             return Ok(resolved(locale, Source::Manual, None, true));
         }
-        self.resolve_global(client, actor, bootstrap).await
+        self.finish_global(client, found, locale, bootstrap).await
+    }
+
+    /// The locale of a `ui.locale` row the caller already read at the actor's
+    /// user target, reading again only when no row is stored.
+    pub async fn resolve_row(
+        &self,
+        client: &(impl GenericClient + Sync),
+        actor: &Scope,
+        row: &bilibi_settings::Resolved,
+    ) -> Result<&'static str> {
+        match row.source.and(row.value.as_str()).and_then(normalize) {
+            Some(locale) => Ok(locale),
+            None => Ok(self.resolve_global(client, actor, None).await?.locale),
+        }
     }
 
     /// Installation-wide resolution, ignoring any user override.
@@ -274,13 +297,27 @@ impl Locales {
             )
             .await?;
         let locale = found.remove(LOCALE_KEY).ok_or(Error::Internal)?;
-        if locale.overridden {
+        self.finish_global(client, found, locale, bootstrap).await
+    }
+
+    async fn finish_global(
+        &self,
+        client: &(impl GenericClient + Sync),
+        mut found: std::collections::BTreeMap<String, bilibi_settings::Resolved>,
+        locale: bilibi_settings::Resolved,
+        bootstrap: Option<&Bootstrap>,
+    ) -> Result<Resolved> {
+        let is_global =
+            |r: &bilibi_settings::Resolved| r.source.is_some_and(|s| s.kind == ScopeKind::Global);
+        if is_global(&locale) {
             if let Some(stored) = locale.value.as_str().and_then(normalize) {
                 let source = found
                     .remove(SOURCE_KEY)
+                    .filter(is_global)
                     .map_or(Source::Manual, |r| Source::parse(&r.value));
                 let country = found
                     .remove(INFERRED_COUNTRY_KEY)
+                    .filter(is_global)
                     .and_then(|r| r.value.as_str().map(str::to_owned));
                 return Ok(resolved(stored, source, country, true));
             }
