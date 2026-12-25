@@ -1,7 +1,7 @@
 //! Installation-owner recovery for a lost second factor. Customer tenant
 //! administrators have no operation or page control over the shared factor.
 use super::SETTINGS_PATH;
-use crate::{notifications, reset::normalize_email, UserService};
+use crate::{reset::normalize_email, UserService};
 use bilibi_database::Db;
 use bilibi_database::{Context, Error, MutationTransaction};
 use bilibi_mail::{Address, Message};
@@ -60,6 +60,7 @@ fn account_from(row: &tokio_postgres::Row) -> Account {
 pub(super) fn reset_notice(body: &str) -> Result<Notice, Error> {
     let notice = Notice::new(crate::wording::TWO_FACTOR_SUBJECT)
         .kind("two_factor_reset")
+        .settled(bilibi_notifications::EMAIL)
         .body(body)
         .url(SETTINGS_PATH);
     notice.validate()?;
@@ -229,7 +230,8 @@ impl UserService {
         };
         if account.active {
             let notice = reset_notice(crate::wording::TWO_FACTOR_SYSTEM_BODY)?;
-            notifications::record_in_tenant(&mut tx, account.tenant, &[account.id], &notice)
+            self.notifications
+                .record_in_tenant(&mut tx, account.tenant, &[account.id], &notice)
                 .await?;
         }
         let mail = reset_mail(self, &account, "by_server_admin");

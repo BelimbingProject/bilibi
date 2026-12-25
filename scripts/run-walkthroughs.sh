@@ -277,6 +277,7 @@ WALKTHROUGHS=(
   'core|user-own-desk|apps/core/user|own-desk-walkthrough|migrate|BILIBI_OWN_DESK_DEMO=disposable|-'
   'core|user-ownership-transfer|apps/core/user|ownership-transfer-walkthrough|migrate|BILIBI_OWNERSHIP_DEMO=disposable DATABASE_POOL_SIZE=1|-'
   'core|user-notifications|apps/core/user|notifications-walkthrough|migrate|BILIBI_DISPOSABLE_NOTIFICATIONS_DEMO=yes|-'
+  'core|user-notification-channels|apps/core/user|notification-channels-walkthrough|seed|BILIBI_NOTIFICATION_CHANNELS_DEMO=disposable -MAIL_HOST|-'
   'core|user-two-factor-reset-request|apps/core/user|two-factor-reset-request-walkthrough|migrate|BILIBI_TWO_FACTOR_RESET_REQUEST_DEMO=disposable|-'
   # Installs the fixture and two disabled connections; the protocol itself needs
   # tokens made in a browser (scripts/scim-conformance.py).

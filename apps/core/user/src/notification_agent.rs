@@ -6,11 +6,13 @@ use bilibi_agent_api::{
 };
 use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
+use bilibi_notifications::Reach;
 use bilibi_tenancy::{Channel, Scope};
 use serde_json::{json, Value};
 use std::sync::{Arc, OnceLock};
 
 pub(crate) const MARK_READ: &str = "core.user.notification.mark_read";
+pub(crate) const SET_CHANNEL: &str = "core.user.notification.channel.set";
 pub(crate) const MARK_ALL_READ: &str = "core.user.notification.mark_all_read";
 
 static USERS: OnceLock<Arc<UserService>> = OnceLock::new();
@@ -101,6 +103,117 @@ impl ReadHandler for Todos {
     }
 }
 
+fn channels_json(offered: Vec<crate::alerts::Offered>) -> Value {
+    json!({"channels": offered.into_iter().map(|channel| {
+        let mut shown = json!({"channel":channel.key,"name":channel.label,"on":channel.on,"last_failed":channel.failed});
+        match channel.reach {
+            Reach::Ready { address } => {
+                shown["state"] = json!("ready");
+                shown["address"] = json!(address);
+            }
+            Reach::SetUp { label, url } => {
+                shown["state"] = json!("not_connected");
+                shown["next"] = json!(label);
+                shown["path"] = json!(url);
+            }
+            Reach::Unavailable { reason } => {
+                shown["state"] = json!("unavailable");
+                shown["next"] = json!(reason);
+            }
+        }
+        shown
+    }).collect::<Vec<_>>()})
+}
+
+/// Where the person's notifications are sent besides the bell.
+struct ReadChannels;
+impl ReadHandler for ReadChannels {
+    fn owner(&self) -> &'static str {
+        "core/user"
+    }
+    fn call<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        _input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let offered = users()?
+                .notification_channels(client.sql_client().await?, scope)
+                .await?;
+            Ok(channels_json(offered).into())
+        })
+    }
+}
+
+fn choice(input: &Value) -> bilibi_agent_api::Result<(&str, bool)> {
+    let channel = input["channel"]
+        .as_str()
+        .ok_or_else(|| bilibi_agent_api::invalid("channel", "must name a channel"))?;
+    let on = input["on"]
+        .as_bool()
+        .ok_or_else(|| bilibi_agent_api::invalid("on", "must be true or false"))?;
+    Ok((channel, on))
+}
+
+struct SetChannel;
+impl WriteHandler for SetChannel {
+    fn owner(&self) -> &'static str {
+        "core/user"
+    }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed(
+            crate::alerts::SETTINGS_PATH,
+        ))
+    }
+    fn preview<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            crate::alerts::own(scope)?;
+            let (key, on) = choice(input)?;
+            let offered = users()?
+                .notification_channels(client.sql_client().await?, scope)
+                .await?;
+            let channel = offered
+                .into_iter()
+                .find(|channel| channel.key == key)
+                .ok_or_else(|| bilibi_agent_api::invalid("channel", "is not offered here"))?;
+            if on {
+                crate::alerts::ready(&channel.reach)?;
+            }
+            let summary = match (&channel.reach, on) {
+                (Reach::Ready { address }, true) => {
+                    format!(
+                        "Also send your notifications to {} ({address})",
+                        channel.label
+                    )
+                }
+                (_, true) => format!("Also send your notifications to {}", channel.label),
+                (_, false) => format!("Stop sending your notifications to {}", channel.label),
+            };
+            Ok(json!({"summary":summary,"before":channel.on,"after":on}).into())
+        })
+    }
+    fn commit<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let (key, on) = choice(input)?;
+            users()?
+                .set_notification_channel_in(tx, scope, key, on)
+                .await?;
+            Ok(json!({"channel":key,"on":on,"path":crate::alerts::SETTINGS_PATH}).into())
+        })
+    }
+}
+
 enum Write {
     One,
     All,
@@ -182,6 +295,22 @@ fn empty_schema() -> Value {
 fn output() -> Value {
     json!({"type":"object"})
 }
+fn channel_schema() -> Value {
+    json!({"type":"object","required":["channel","on"],"properties":{
+        "channel":{"type":"string","maxLength":64,"description":"A channel from core.user.notification.channel.list."},
+        "on":{"type":"boolean","description":"Whether your notifications are also sent there."}
+    }})
+}
+fn channels_output() -> Value {
+    json!({"type":"object","properties":{"channels":{"type":"array","items":{"type":"object","properties":{
+        "channel":{"type":"string"},"name":{"type":"string"},"on":{"type":"boolean"},
+        "state":{"type":"string","enum":["ready","not_connected","unavailable"]},
+        "address":{"type":"string","description":"Where it reaches you, when ready."},
+        "next":{"type":"string","description":"What is needed first, when not ready."},
+        "path":{"type":"string","description":"The page where you connect it."},
+        "last_failed":{"type":"boolean","description":"The last notification sent there did not arrive."}
+    }}}}})
+}
 fn todo_output() -> Value {
     let list = json!({"type":"object","properties":{
         "label":{"type":"string"},
@@ -205,5 +334,7 @@ inventory::submit! { Contribution::new(DEFINITIONS,"core/user.notifications",Pro
         Operation{key:"core.user.notification.list",title:"List my notifications",summary:"List your own notifications and their read state.",keywords:&["notification","inbox","unread"],capability:SIGNED_IN,input:list_schema,output,handler:Handler::Read(&List),channels:Channels::Every,step_up:&[]},
         Operation{key:MARK_READ,title:"Mark a notification as read",summary:"Mark one of your own notifications as read.",keywords:&["notification","read","inbox"],capability:SIGNED_IN,input:one_schema,output,handler:Handler::SafeWrite(&Write::One),channels:Channels::Every,step_up:&[]},
         Operation{key:MARK_ALL_READ,title:"Mark all notifications as read",summary:"Mark every unread notification of your account as read.",keywords:&["notification","read","inbox","all"],capability:SIGNED_IN,input:empty_schema,output,handler:Handler::SafeWrite(&Write::All),channels:Channels::Every,step_up:&[]},
+        Operation{key:"core.user.notification.channel.list",title:"Where I get my notifications",summary:"List the channels that can also send you your notifications, such as email, and which are on. The bell always has them.",keywords:&["notification","alert","channel","email","message"],capability:SIGNED_IN,input:empty_schema,output:channels_output,handler:Handler::Read(&ReadChannels),channels:Channels::Every,step_up:&[]},
+        Operation{key:SET_CHANNEL,title:"Choose where I get my notifications",summary:"Turn one channel on or off for your own notifications. You can have several on. An impersonated session cannot change this.",keywords:&["notification","alert","channel","email","message"],capability:SIGNED_IN,input:channel_schema,output,handler:Handler::SafeWrite(&SetChannel),channels:Channels::Every,step_up:&[]},
     ],guides:&[],
 })}

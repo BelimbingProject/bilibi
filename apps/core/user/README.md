@@ -20,6 +20,23 @@ The page, bell and AI Connect use `core.user.notification.mark_read` or `core.us
 
 `core.user.todo.list` answers "what waits for me?" in one read: the bell's To do lists with their counts, first items and links. Each [to-do source](../../base/notifications/README.md#to-do-sources) checks the caller itself, so an AI connection sees its person's open work and never more than the connection may see. A list with nothing open is left out; one whose read stopped early stays, with `more` set. `incomplete` names any list that could not be read (`Approvals`, `AI reviews`, `Activities`), so an empty answer means nothing waits only when `incomplete` is empty too.
 
+## Notification channels
+
+**A person can also get their notifications by email, or by any channel an Extension adds, on `/settings/notifications`.** Each switch saves at once. Someone who turns nothing on gets the bell only. The channel contract is in [Base Notifications](../../base/notifications/README.md#channels); the decision is [ADR 50](../../../docs/architecture/decisions/50-people-choose-where-notifications-reach-them.md).
+
+| Part | Rule |
+| --- | --- |
+| Choice | `user_notification_channels`, one row for each channel a person turned on in a tenant. Only that person changes it, on the page or through `core.user.notification.channel.set`; an impersonated session cannot. `core.user.notification.channel.list` reads it. |
+| Queued | `record_rows` queues one `core/user-notification-delivery` job for each recipient and channel, in the notification's transaction. |
+| Runs as | The system principal `notification-delivery`, which holds `core.user.notification.deliver` as installed. A tenant can deny it. |
+| Sent | The title and a full link, never the body. A notification without a link opens `/notifications`. |
+| Not sent | The notification was read, the channel is off or not installed, or the account can no longer sign in. |
+| Retried | Up to 12 attempts, about an hour. |
+| Given up | `failed_at` is set and the page says the last notification did not arrive. The next one that arrives, or turning the channel on again, clears it. |
+| Email | The sign-in address, through `base/mail`, with the platform wording `core.user.notification`. |
+
+`examples/notification-channels-walkthrough.rs` shows all of this with a stand-in messaging Extension.
+
 A `user_identities` row owns one login address, password, verification state, reset token, sign-in attempts, pending admissions and second-factor enrollment. A `users` row is the tenant-owned account that acts there. Staff identities are installation-wide and may have one live account per tenant; customer identities stay bound to one tenant and never become memberships. [ADR 21](../../../docs/architecture/decisions/21-one-sign-in-several-tenant-memberships.md) records the complete boundary. Invitation administration, acceptance and switching between tenants are built, including the second-factor and company-sign-in handoff.
 
 Role assignments on `/users/{id}` use `base.authz_agent.principal_role.set`, the same reviewed operation as the agent. The page retains its account checks; the operation checks role authority and step-up at commit.
@@ -428,7 +445,7 @@ Two limits, both operator settings (Settings › Session), with these defaults:
 **Erasure closes each linked membership as `remove_membership` does, then anonymises it and marks it (`anonymised_at`).** Store `core/user.accounts` under [`base/personal_data`](../../base/personal_data/README.md), [ADR 05](../../../docs/architecture/decisions/05-personal-data-registry.md).
 
 - The membership's sessions, tenant SSO links and notifications go, each unless a hold names it. A hold on a tenant SSO link keeps the membership because erasure would otherwise break the held link.
-- The account's recently opened history goes too ([`base/records`](../../base/records/README.md)).
+- The account's recently opened history goes too ([`base/records`](../../base/records/README.md)), and so do its notification channels, which access and portability include.
 - Every tenant erasure or closed-membership retention anonymises only that tenant's membership and provider links. It never clears the shared identity, email, password, factor, reset token or credential history; the certificate lists the identity as kept because it is shared installation data.
 - The account's SCIM document keeps only its schemas, resource ID and a placeholder `userName`; a first-administrator receipt keeps a placeholder email.
 - Access and portability include every linked account's non-secret SCIM documents, including inactive documents; credentials, sessions, provider secrets and challenges are never exported. The SCIM writer normalizes this document to supported identity attributes, not passwords.

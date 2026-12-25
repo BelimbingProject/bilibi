@@ -55,9 +55,9 @@ inventory::submit! { Contribution::new(bilibi_audit::SENSITIVE_FIELDS, "core/use
 
 // The two user-management roles, and the tenant owner's share.
 inventory::submit! { Contribution::new(VOCABULARY, "core/user", Provenance { module: "core/user", source: file!(), line: line!() }, &VocabularyContribution {
-    domains: &[], verbs: &["invite", "two-factor-reset"],
+    domains: &["core"], verbs: &["invite", "two-factor-reset", "deliver"],
     // Listing, reading, inviting accounts and managing desks are tenant setup (ADR 36).
-    capabilities: &[C::tenant(LIST).setup(), C::tenant(VIEW).setup(), C::tenant(CREATE), C::tenant(UPDATE), C::tenant(DELETE), C::tenant(INVITE).setup(), C::tenant(DESK_MANAGE).setup(), C::tenant(RESET_TWO_FACTOR), C::platform(crate::reset::MANAGE_LIFETIME), C::tenant(crate::sso::config::MANAGE)],
+    capabilities: &[C::tenant(LIST).setup(), C::tenant(VIEW).setup(), C::tenant(CREATE), C::tenant(UPDATE), C::tenant(DELETE), C::tenant(INVITE).setup(), C::tenant(DESK_MANAGE).setup(), C::tenant(RESET_TWO_FACTOR), C::platform(crate::reset::MANAGE_LIFETIME), C::tenant(crate::sso::config::MANAGE), C::tenant(crate::alerts::DELIVER).describe("Send people their notifications by email or another channel they chose")],
     roles: &[
         role("user_viewer", "User Viewer", "Read-only access to user management.", READ),
         role("user_editor", "User Editor", "Read-write access to user management.", ALL),
@@ -68,7 +68,7 @@ inventory::submit! { Contribution::new(VOCABULARY, "core/user", Provenance { mod
         // credential key.
         RoleDefinition::extension("tenant_admin", &[LIST, VIEW, UPDATE, DESK_MANAGE]),
     ],
-    system_principals: &[],
+    system_principals: &[bilibi_authz::SystemPrincipalDefinition { name: crate::alerts::PRINCIPAL, capabilities: &[crate::alerts::DELIVER] }],
 }) }
 inventory::submit! { Contribution::new(CREDENTIAL_PATHS, "core/user.reset-password", Provenance { module: "core/user", source: file!(), line: line!() }, &CredentialPath { path: "/reset-password/{token}" }) }
 inventory::submit! { Contribution::new(CREDENTIAL_PATHS, "core/user.accept-invitation", Provenance { module: "core/user", source: file!(), line: line!() }, &CredentialPath { path: "/accept/{token}" }) }
@@ -199,6 +199,11 @@ inventory::submit! {
 inventory::submit! {
     Contribution::new(ROUTES, "core/user.settings.appearance", Provenance { module: "core/user", source: file!(), line: line!() }, &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
         method: Method::Get, path: "/settings/appearance", service: "core/user.pages", operation: "appearance", access: Access::SignedIn, framed: true,
+    })
+}
+inventory::submit! {
+    Contribution::new(ROUTES, "core/user.settings.notifications", Provenance { module: "core/user", source: file!(), line: line!() }, &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
+        method: Method::Get, path: crate::alerts::SETTINGS_PATH, service: "core/user.pages", operation: "notification_settings", access: Access::SignedIn, framed: true,
     })
 }
 

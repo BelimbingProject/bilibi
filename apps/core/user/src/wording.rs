@@ -16,6 +16,7 @@ pub(crate) const EMAIL_VERIFICATION: &str = "core.user.email_verification";
 pub(crate) const NEW_DEVICE_SIGN_IN: &str = "core.user.new_device_sign_in";
 pub(crate) const TWO_FACTOR_RESET: &str = "core.user.two_factor_reset";
 pub(crate) const TWO_FACTOR_RESET_REQUEST: &str = "core.user.two_factor_reset_request";
+pub(crate) const NOTIFICATION: &str = "core.user.notification";
 
 /// The text of a message whose link stands alone between two passages.
 pub(crate) fn around_link(text: &Text, link: &str) -> String {
@@ -271,6 +272,42 @@ template!(
                 ("subject", "2FA reset requested for {{account}}"),
                 ("details", "Account: {{account}}\nCompany: {{company}}\nTime: {{time}}"),
                 ("closing", "Open the account and review the request. A reset signs the person out everywhere; the request itself changes no access."),
+            ],
+        }],
+    }
+);
+
+template!(
+    NOTIFICATION,
+    Template {
+        key: NOTIFICATION,
+        label: "Notification email",
+        audience: Audience::Staff,
+        outputs: &[Output::PlainText],
+        slots: &[
+            Slot::subject(),
+            Slot::text("intro", "Opening text"),
+            Slot::text("link_label", "Text before the link"),
+            Slot::text("closing", "Text before the link to the person's settings"),
+        ],
+        variables: &[Variable::text(
+            "title",
+            "Notification title",
+            "Waiting for your approval",
+            &["subject", "intro", "link_label", "closing"]
+        )],
+        base_language: "en",
+        defaults: &[DefaultText {
+            language: "en",
+            version: "1",
+            slots: &[
+                ("subject", "{{title}}"),
+                ("intro", "{{title}}"),
+                ("link_label", "Open it, signed in:"),
+                (
+                    "closing",
+                    "You chose to get your notifications by email. Change this here:"
+                ),
             ],
         }],
     }

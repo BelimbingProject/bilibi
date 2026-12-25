@@ -1,6 +1,6 @@
 //! Password-proved 2FA reset requests and the reviewed administrator reset.
 use super::agent::{clear_confirmed, lock_reset_target, reset_mail, reset_notice, wake, Account};
-use crate::{notifications, UserService};
+use crate::UserService;
 use askama::Template;
 use bilibi_agent_api::{
     Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, WriteHandler,
@@ -251,6 +251,7 @@ pub(crate) async fn request_in(
     let url = request_url(scope, user);
     let notice = Notice::new("2FA reset requested")
         .kind("two_factor_reset_request")
+        .settled(bilibi_notifications::EMAIL)
         .icon("shield-exclamation")
         .body(format!(
             "A person requested a 2FA reset at {time}. Open the linked account for details."
@@ -349,13 +350,15 @@ async fn reset_in(
     let (account, owner) = account(tx.sql(), scope, tenant, user).await?;
     let (ended, rows) = clear_confirmed(service, tx, &account, json!({"reset_by":if owner {"installation_owner"} else {"tenant_administrator"},"reset_by_user_id":scope.user()}), Some(scope.user())).await?;
     if account.active {
-        notifications::record_in_tenant(
-            tx,
-            account.tenant,
-            &[account.id],
-            &reset_notice(crate::wording::TWO_FACTOR_ADMIN_BODY)?,
-        )
-        .await?;
+        service
+            .notifications
+            .record_in_tenant(
+                tx,
+                account.tenant,
+                &[account.id],
+                &reset_notice(crate::wording::TWO_FACTOR_ADMIN_BODY)?,
+            )
+            .await?;
     }
     let mail = reset_mail(
         service,

@@ -1,13 +1,19 @@
 //! Notification boundary only: Core User owns persistence and delivery. A
 //! business owner records in its own transaction; the boundary publishes to
 //! each recipient only after that transaction commits.
+mod channels;
+
 use bilibi_database::Db;
 use bilibi_database::{Error, MutationTransaction, Result};
 use bilibi_security::Scope;
 use std::{
     future::Future,
     pin::Pin,
-    sync::{Arc, OnceLock},
+    sync::{Arc, OnceLock, RwLock},
+};
+
+pub use channels::{
+    channel_key, Alert, Channel, Delivery, DeliveryFuture, Reach, ReachFuture, Recipient, EMAIL,
 };
 
 /// Recipients one write may notify; a wider audience belongs in a queued job.
@@ -23,6 +29,8 @@ pub struct Notice {
     pub body: String,
     pub url: Option<String>,
     pub icon: Option<String>,
+    /// Channels this notice is not sent to (see [`Notice::settled`]).
+    pub settled: Vec<&'static str>,
 }
 impl Notice {
     pub fn new(title: impl Into<String>) -> Self {
@@ -32,6 +40,7 @@ impl Notice {
             body: String::new(),
             url: None,
             icon: None,
+            settled: Vec::new(),
         }
     }
     pub fn kind(mut self, kind: impl Into<String>) -> Self {
@@ -48,6 +57,14 @@ impl Notice {
     }
     pub fn icon(mut self, icon: impl Into<String>) -> Self {
         self.icon = Some(icon.into());
+        self
+    }
+    /// The owner sends its own message about this through `channel`, so the
+    /// person's choice of that channel does not send a second one. An owner
+    /// whose message is optional asks [`NotificationBoundary::chose`] and
+    /// sends it to a person who chose the channel.
+    pub fn settled(mut self, channel: &'static str) -> Self {
+        self.settled.push(channel);
         self
     }
     /// The bounds the `notifications` table also enforces. A link must stay
@@ -106,7 +123,19 @@ pub trait NotificationSink: Send + Sync {
     ) -> EligibleFuture<'a> {
         Box::pin(async move { Ok(recipients.to_vec()) })
     }
+    /// Whether `user` chose to have notifications sent through `channel` too.
+    /// The default knows no choices.
+    fn chose<'a>(
+        &'a self,
+        _client: &'a tokio_postgres::Client,
+        _tenant: i64,
+        _user: i64,
+        _channel: &'a str,
+    ) -> ChoseFuture<'a> {
+        Box::pin(async { Ok(false) })
+    }
 }
+pub type ChoseFuture<'a> = Pin<Box<dyn Future<Output = Result<bool>> + Send + 'a>>;
 pub type OwnerFuture<'a> = Pin<Box<dyn Future<Output = Result<Option<i64>>> + Send + 'a>>;
 pub type EligibleFuture<'a> = Pin<Box<dyn Future<Output = Result<Vec<i64>>> + Send + 'a>>;
 
@@ -115,7 +144,8 @@ pub type EligibleFuture<'a> = Pin<Box<dyn Future<Output = Result<Vec<i64>>> + Se
 #[derive(Default)]
 pub struct NotificationBoundary {
     sink: OnceLock<Arc<dyn NotificationSink>>,
-    todo_sources: std::sync::RwLock<Vec<Arc<dyn TodoSource>>>,
+    todo_sources: RwLock<Vec<Arc<dyn TodoSource>>>,
+    channels: RwLock<Vec<Arc<dyn Channel>>>,
 }
 /// An actionable row; reading notifications never changes its lifetime.
 #[derive(Clone, Debug)]
@@ -187,6 +217,51 @@ impl NotificationBoundary {
             })?
             .push(source);
         Ok(())
+    }
+    /// Offer a delivery channel, from the service factory of the module that
+    /// provides it. Boot refuses a malformed key and a second channel under one.
+    pub fn register_channel(
+        &self,
+        channel: Arc<dyn Channel>,
+    ) -> bilibi_module_registry::Result<()> {
+        let refuse = |why: &str| {
+            Err(bilibi_module_registry::RegistryError::Service(format!(
+                "{why} notification channel {}",
+                channel.key()
+            )))
+        };
+        if !channel_key(channel.key()) || channel.label().trim().is_empty() {
+            return refuse("invalid");
+        }
+        let Ok(mut channels) = self.channels.write() else {
+            return refuse("poisoned registry for");
+        };
+        if channels.iter().any(|known| known.key() == channel.key()) {
+            return refuse("duplicate");
+        }
+        channels.push(channel);
+        Ok(())
+    }
+    /// Every channel this installation offers, in the order modules start.
+    pub fn channels(&self) -> Result<Vec<Arc<dyn Channel>>> {
+        Ok(self.channels.read().map_err(|_| Error::Internal)?.clone())
+    }
+    pub fn channel(&self, key: &str) -> Result<Option<Arc<dyn Channel>>> {
+        Ok(self
+            .channels()?
+            .into_iter()
+            .find(|channel| channel.key() == key))
+    }
+    /// Whether `user` chose to have notifications sent through `channel` too:
+    /// for an owner that sends its own message there ([`Notice::settled`]).
+    pub async fn chose(
+        &self,
+        client: &tokio_postgres::Client,
+        tenant: i64,
+        user: i64,
+        channel: &str,
+    ) -> Result<bool> {
+        self.sink()?.chose(client, tenant, user, channel).await
     }
     pub async fn todos(&self, db: &mut Db, scope: &Scope) -> Result<TodoRead> {
         let sources = self

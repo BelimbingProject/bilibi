@@ -18,7 +18,7 @@ use tokio_postgres::{Row, Transaction};
 pub(crate) struct Services {
     bindings: Mutex<Bindings>,
     pub(crate) settings: Option<Arc<bilibi_settings::Settings>>,
-    notices: Option<Arc<bilibi_notifications::NotificationBoundary>>,
+    pub(crate) notices: Option<Arc<bilibi_notifications::NotificationBoundary>>,
     pub(crate) step_up: Option<Arc<bilibi_step_up::StepUp>>,
     pub(crate) email: Option<crate::approval_email::MailerServices>,
 }
@@ -1849,7 +1849,8 @@ impl Engine {
                         &routed,
                         &bilibi_notifications::Notice::new("Waiting for your approval")
                             .body("Approval responsibility changed. Review your waiting approvals.")
-                            .url(format!("/workflow/approvals/{id}")),
+                            .url(format!("/workflow/approvals/{id}"))
+                            .settled(bilibi_notifications::EMAIL),
                     )
                     .await?;
                 self.schedule_approval_emails(
@@ -1932,7 +1933,8 @@ impl Engine {
                         &bilibi_notifications::Notice::new("Waiting for your approval")
                             .body("Review your waiting approvals.")
                             .url(format!("/workflow/approvals/{id}"))
-                            .icon("check"),
+                            .icon("check")
+                            .settled(bilibi_notifications::EMAIL),
                     )
                     .await?;
                 self.schedule_approval_emails(
@@ -2198,7 +2200,8 @@ impl Engine {
                     &bilibi_notifications::Notice::new("Waiting for your approval")
                         .body("Review your waiting approvals.")
                         .url(format!("/workflow/approvals/{id}"))
-                        .icon("check"),
+                        .icon("check")
+                        .settled(bilibi_notifications::EMAIL),
                 )
                 .await?;
             self.schedule_approval_emails(

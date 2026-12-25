@@ -197,6 +197,9 @@ impl Pages {
             )?),
             "profile" => Box::new(crate::account_ui::Profile::new(self.clone())),
             "ownership" => Box::new(crate::account_ui::Ownership::new(self.clone())),
+            "notification_settings" => {
+                Box::new(crate::alert_settings::ChannelsPage::new(self.clone()))
+            }
             "setup_two_factor" => Box::new(
                 crate::two_factor_ui::SetupPrompt::new(
                     db,
@@ -252,6 +255,7 @@ impl Page<Scope, Error> for Pages {
                 "time zone",
                 "timezone",
             ],
+            "notification_settings" => &["alerts", "email notifications", "notify me"],
             "invite" | "create" => &["add user", "new user", "invite staff", "team member"],
             _ => &[],
         }
@@ -264,6 +268,7 @@ impl Page<Scope, Error> for Pages {
             "profile" => Some("Profile"),
             "ownership" => Some("Installation ownership"),
             "notifications" => Some("Notifications"),
+            "notification_settings" => Some("Notification settings"),
             // The password and appearance pages carry no name.
             _ => None,
         }

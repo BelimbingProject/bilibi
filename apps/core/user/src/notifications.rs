@@ -6,12 +6,14 @@
 //! Delivery is process-local and recipient-scoped: a committed write wakes the
 //! mounted live states of exactly the accounts it touched, through
 //! [`Notifications::subscribe`]. Web drops a wake addressed to anyone else.
+//! A recipient who turned a channel on also gets it there (`crate::alerts`).
 use bilibi_database::{Change, Error, MutationTransaction, Result as DbResult};
 use bilibi_notifications::Notice;
+use bilibi_queue::Queue;
 use bilibi_security::Scope;
 use bilibi_ui::page::{self, Subscription};
 use serde_json::json;
-use std::time::SystemTime;
+use std::{sync::Arc, time::SystemTime};
 use tokio::sync::broadcast;
 use tokio_postgres::{GenericClient, Row};
 
@@ -80,14 +82,14 @@ fn item(row: &Row) -> Item {
 #[derive(Clone)]
 pub struct Notifications {
     tx: broadcast::Sender<page::Change>,
-}
-impl Default for Notifications {
-    fn default() -> Self {
-        let (tx, _) = broadcast::channel(128);
-        Self { tx }
-    }
+    /// Where a recipient's other channels are queued.
+    pub(crate) queue: Arc<Queue>,
 }
 impl Notifications {
+    pub(crate) fn new(queue: Arc<Queue>) -> Self {
+        let (tx, _) = broadcast::channel(128);
+        Self { tx, queue }
+    }
     pub fn subscribe(&self) -> Subscription {
         Subscription {
             receiver: self.tx.subscribe(),
@@ -213,32 +215,23 @@ pub(crate) async fn get(
         .map(item))
 }
 
-/// The sink's half of the boundary: one row per recipient, each refused
-/// unless it is an active account of the transaction's own tenant.
-pub(crate) async fn record(
-    tx: &mut MutationTransaction<'_>,
-    scope: &Scope,
-    recipients: &[i64],
-    notice: &Notice,
-) -> DbResult<()> {
-    record_in_tenant(tx, scope.tenant(), recipients, notice).await
-}
-
-/// [`record`] for a caller with no sealed scope, the server-side reset
-/// command: the tenant is the transaction's own, and the same checks apply.
-pub(crate) async fn record_in_tenant(
-    tx: &mut MutationTransaction<'_>,
-    tenant: i64,
-    recipients: &[i64],
-    notice: &Notice,
-) -> DbResult<()> {
-    if tx.context().tenant != tenant {
-        return Err(Error::Forbidden);
-    }
-    record_rows(tx, tenant, recipients, notice).await
-}
-
 impl Notifications {
+    /// One row per recipient, each refused unless it is an active account of
+    /// the transaction's own tenant. The sink's half of the boundary, and the
+    /// server-side reset command's, which has no sealed scope.
+    pub(crate) async fn record_in_tenant(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        tenant: i64,
+        recipients: &[i64],
+        notice: &Notice,
+    ) -> DbResult<()> {
+        if tx.context().tenant != tenant {
+            return Err(Error::Forbidden);
+        }
+        self.record_rows(tx, tenant, recipients, notice).await
+    }
+
     pub(crate) async fn notify_bootstrap_owner(
         &self,
         tx: &mut MutationTransaction<'_>,
@@ -254,22 +247,23 @@ impl Notifications {
             .await?;
         let tenant = row.get(0);
         let user = row.get(1);
-        record_rows(tx, tenant, &[user], notice).await?;
+        self.record_rows(tx, tenant, &[user], notice).await?;
         let notifications = self.clone();
         tx.after_commit(move || notifications.changed(tenant, &[user]));
         Ok(())
     }
-}
 
-async fn record_rows(
-    tx: &mut MutationTransaction<'_>,
-    tenant: i64,
-    recipients: &[i64],
-    notice: &Notice,
-) -> DbResult<()> {
-    let recipients = recipients.to_vec();
-    let notice = notice.clone();
-    tx.mutate(move |sql| {
+    async fn record_rows(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        tenant: i64,
+        recipients: &[i64],
+        notice: &Notice,
+    ) -> DbResult<()> {
+        let recipients = recipients.to_vec();
+        let settled = notice.settled.clone();
+        let notice = notice.clone();
+        let ids: Vec<i64> = tx.mutate(move |sql| {
         Box::pin(async move {
             let active: i64 = sql
                 .query_one(
@@ -296,10 +290,12 @@ async fn record_rows(
                     new: json!({"recipient": row.get::<_, i64>(1), "tenant_id": tenant, "type": notice.kind, "title": notice.title}),
                 })
                 .collect();
-            Ok(((), changes))
+            Ok((rows.iter().map(|row| row.get(0)).collect(), changes))
         })
     })
-    .await
+    .await?;
+        self.queue_alerts(tx, tenant, &ids, &settled).await
+    }
 }
 
 async fn lock_read_state(sql: &tokio_postgres::Transaction<'_>, scope: &Scope) -> DbResult<()> {
@@ -418,7 +414,7 @@ impl bilibi_notifications::NotificationSink for Notifications {
         recipients: &'a [i64],
         notice: &'a Notice,
     ) -> bilibi_notifications::RecordFuture<'a> {
-        Box::pin(record(tx, scope, recipients, notice))
+        Box::pin(self.record_in_tenant(tx, scope.tenant(), recipients, notice))
     }
     fn installation_owner<'a>(
         &'a self,
@@ -448,6 +444,15 @@ impl bilibi_notifications::NotificationSink for Notifications {
     }
     fn committed(&self, tenant: i64, recipients: &[i64]) {
         self.changed(tenant, recipients);
+    }
+    fn chose<'a>(
+        &'a self,
+        client: &'a tokio_postgres::Client,
+        tenant: i64,
+        user: i64,
+        channel: &'a str,
+    ) -> bilibi_notifications::ChoseFuture<'a> {
+        Box::pin(crate::alerts::chose(client, tenant, user, channel))
     }
     fn eligible<'a>(
         &'a self,

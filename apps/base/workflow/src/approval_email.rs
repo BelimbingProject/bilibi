@@ -11,6 +11,7 @@ use bilibi_agent_api::{OperationClient, OperationFuture, ReadHandler, WriteHandl
 use bilibi_database::{Background, Db, Error, MutationTransaction, Result};
 use bilibi_mail::{Address, Mailer, Message};
 use bilibi_module_registry::{Contribution, Provenance};
+use bilibi_notifications::{NotificationBoundary, EMAIL};
 use bilibi_party_ids::OrganisationId;
 use bilibi_settings::{
     Definition, Editor, ScopeKind, Setting, Settings, Target, TenantAdmin, ValueType, DEFINITIONS,
@@ -203,6 +204,9 @@ pub(crate) struct EmailPreferenceView {
     pub mode: String,
     pub effective: bool,
     pub workspace_default: bool,
+    /// The person gets every notification by email and set nothing for
+    /// approvals, so approvals are emailed whatever the workspace default is.
+    pub every_notification: bool,
 }
 
 impl Engine {
@@ -222,11 +226,18 @@ impl Engine {
         else {
             return;
         };
-        let authentication = self.authentication.clone();
+        let Some(notices) = self.approval.notices.clone() else {
+            return;
+        };
+        let choices = Choices {
+            authentication: self.authentication.clone(),
+            settings,
+            notices,
+        };
         let background = email.background.clone();
         tx.after_commit(move || {
             background.spawn("approval notification emails", move |mut db| async move {
-                deliver_approval_emails(&mut db, &authentication, &settings, &email, &notice).await;
+                deliver_approval_emails(&mut db, &choices, &email, &notice).await;
             });
         });
     }
@@ -265,7 +276,15 @@ impl Engine {
         let workspace = settings
             .get(sql, &scope, Target::Tenant, EMAIL_NOTIFICATIONS)
             .await?;
-        let effective = user.value.as_bool().unwrap_or(false);
+        let every_notification = !user.overridden
+            && self
+                .approval
+                .notices
+                .as_ref()
+                .ok_or(Error::Internal)?
+                .chose(sql.client(), scope.tenant(), scope.user(), EMAIL)
+                .await?;
+        let effective = user.value.as_bool().unwrap_or(false) || every_notification;
         let workspace_default = workspace.value.as_bool().unwrap_or(false);
         let mode = if user.overridden {
             if effective {
@@ -280,6 +299,7 @@ impl Engine {
             mode: mode.as_str().into(),
             effective,
             workspace_default,
+            every_notification,
         })
     }
 
@@ -321,10 +341,16 @@ impl Engine {
     }
 }
 
+/// What decides whether a recipient is emailed.
+struct Choices {
+    authentication: Arc<Authentication>,
+    settings: Arc<Settings>,
+    notices: Arc<NotificationBoundary>,
+}
+
 async fn deliver_approval_emails(
     db: &mut Db,
-    authentication: &Authentication,
-    settings: &Settings,
+    choices: &Choices,
     email: &MailerServices,
     notice: &EmailNotice,
 ) {
@@ -342,16 +368,8 @@ async fn deliver_approval_emails(
         if recipient_id <= 0 {
             continue;
         }
-        let prepared = prepare_recipient_email(
-            db,
-            authentication,
-            settings,
-            email,
-            notice,
-            recipient_id,
-            &link,
-        )
-        .await;
+        let prepared =
+            prepare_recipient_email(db, choices, email, notice, recipient_id, &link).await;
         // Release the pooled connection before talking to the mail transport (ADR 38).
         db.release();
         let Some(message) = prepared else {
@@ -374,8 +392,7 @@ async fn deliver_approval_emails(
 
 async fn prepare_recipient_email(
     db: &mut Db,
-    authentication: &Authentication,
-    settings: &Settings,
+    choices: &Choices,
     email: &MailerServices,
     notice: &EmailNotice,
     recipient_id: i64,
@@ -383,11 +400,13 @@ async fn prepare_recipient_email(
 ) -> Option<Message> {
     let client = db.get().await.ok()?;
     // An approver who can no longer sign in is not mailed.
-    let recipient = authentication
+    let recipient = choices
+        .authentication
         .authenticate(&**client, notice.tenant, recipient_id, String::new())
         .await
         .ok()?;
-    let enabled = settings
+    let preference = choices
+        .settings
         .get(
             &**client,
             &recipient,
@@ -395,9 +414,16 @@ async fn prepare_recipient_email(
             EMAIL_NOTIFICATIONS,
         )
         .await
-        .ok()
-        .and_then(|resolved| resolved.value.as_bool())
-        .unwrap_or(false);
+        .ok()?;
+    // The person's answer for approvals decides; without one, the workspace's
+    // or their choice to get every notification by email.
+    let enabled = preference.value.as_bool().unwrap_or(false)
+        || (!preference.overridden
+            && choices
+                .notices
+                .chose(client, notice.tenant, recipient_id, EMAIL)
+                .await
+                .ok()?);
     if !enabled {
         return None;
     }
@@ -521,8 +547,15 @@ impl WriteHandler for PreferenceWrite {
             {
                 return Err(Error::Forbidden.into());
             }
+            let every_notification = engine
+                .approval
+                .notices
+                .as_ref()
+                .ok_or(Error::Internal)?
+                .chose(sql.client(), scope.tenant(), scope.user(), EMAIL)
+                .await?;
             let effective = match mode {
-                EmailPreference::Default => current.workspace_default,
+                EmailPreference::Default => current.workspace_default || every_notification,
                 EmailPreference::On => true,
                 EmailPreference::Off => false,
             };

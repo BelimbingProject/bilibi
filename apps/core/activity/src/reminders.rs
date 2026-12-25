@@ -93,7 +93,8 @@ struct Reminded {
     /// when the assignee cannot.
     company: i64,
     creator: i64,
-    /// Whether this reminder is also emailed.
+    /// Whether this reminder is also emailed. An assignee who gets every
+    /// notification by email is emailed either way.
     email: bool,
     /// The smallest offset that came due: the reminder's own number.
     minutes: i32,
@@ -169,13 +170,31 @@ impl Sweep {
         // Mail goes after the reminders commit, never inside the
         // transaction. The bell already holds each one; a refused message is
         // logged and not sent again.
-        for reminder in reminded.iter().filter(|r| r.email) {
-            self.mail(db, execution.tenant(), reminder).await;
-            if reminder.kind.timed() {
+        for reminder in &reminded {
+            if reminder.email
+                || self
+                    .chose_email(db, execution.tenant(), reminder.assignee)
+                    .await
+            {
+                self.mail(db, execution.tenant(), reminder).await;
+            }
+            if reminder.email && reminder.kind.timed() {
                 self.queue_guests(db, execution, reminder).await;
             }
         }
         Ok(())
+    }
+
+    /// Whether the assignee chose to get their notifications by email. A
+    /// failed read leaves the bell alone to remind them.
+    async fn chose_email(&self, db: &Db, tenant: i64, assignee: i64) -> bool {
+        let Ok(client) = db.get().await else {
+            return false;
+        };
+        self.notifications
+            .chose(client, tenant, assignee, bilibi_notifications::EMAIL)
+            .await
+            .unwrap_or(false)
     }
 
     /// One transaction: reminds up to `BATCH` activities that have an offset
@@ -302,7 +321,8 @@ impl Sweep {
                 bilibi_notifications::Notice::new(format!("{}: {subject}", what(reminder.kind)))
                     .kind("core.activity.reminder")
                     .url(format!("/activities/{}", reminder.id))
-                    .icon("calendar");
+                    .icon("calendar")
+                    .settled(bilibi_notifications::EMAIL);
             self.notifications
                 .notify(&mut tx, scope, &recipients, &notice)
                 .await?;
