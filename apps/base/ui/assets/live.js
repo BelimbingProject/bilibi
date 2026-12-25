@@ -786,10 +786,15 @@
           loadInFull(entry.turn);
           return;
         }
-        // The browser is loading another document, and a reconnect for the
-        // page it leaves was told to reload that page: let the load finish.
-        if (!entry && performance.now() < loadingUntil
-          && new URL(message.redirect, location.href).pathname === location.pathname) return;
+        // The browser is loading another document. A reconnect for the page
+        // it leaves (Firefox closes the socket as a load starts) may repeat
+        // the redirect, or say to reload that page: let the load finish.
+        if (performance.now() < loadingUntil
+          && (entry ? ['mount', 'visibility'].includes(entry.intent.type)
+            : new URL(message.redirect, location.href).pathname === location.pathname)) {
+          loading();
+          return;
+        }
         // Consent replies can hand the browser back to an OAuth client.
         depart(message.redirect);
         return;
