@@ -6,7 +6,7 @@ nothing is mounted or the Platform has changes of its own (what mounting
 rewrites is not one). `scripts/domain-ci.sh` calls the same steps, so a pass here
 is a pass there:
 
-    prepare   discovery, the stylesheet and Cargo.lock
+    prepare   discovery, the stylesheet and Cargo.lock; for the Platform also contrast
     rules     the source rules below and scripts/db-hosts.py (seconds, no compile);
               when the Platform is checked, also its own maps and catalogue
     lint      rustfmt, and Clippy with warnings as errors
@@ -261,6 +261,10 @@ def platform_changed():
     return any(path and path not in rewritten for path in changed.split("\0"))
 
 
+def platform_judged():
+    return not containers() or platform_changed()
+
+
 def show(level, repository, problem):
     if IN_CI:
         print(f"::{level} file={problem.path},line={problem.line}::{problem.message}")
@@ -329,6 +333,9 @@ def prepare():
     python("The Platform's own composition is committed unmounted", "discover-modules", "--check")
     run("The stylesheet builds and covers every class used", SCRIPTS / "build-assets.sh", "--check", "--output",
         os.environ["BILIBI_DEV_CSS"])
+    if platform_judged():
+        # Needs the npm packages the stylesheet build installs, so it is not one of the rules.
+        python("Text and focus contrast", "contrast", quiet=True)
     if containers():
         # --locked cannot add mounted crates to Cargo.lock; this does.
         run("Cargo.lock resolves", "cargo", "metadata", "--format-version", "1", quiet=True)
@@ -337,12 +344,11 @@ def prepare():
 def rules(list_all):
     print("\n== Source rules: a change adds no new problem", flush=True)
     repositories = containers()
-    if not repositories or platform_changed():
+    if platform_judged():
         repositories.append(ROOT)
     new = check_rules(repositories, list_all)
     python("Only hosts reach the process pool (ADR 38)", "db-hosts")
     if ROOT in repositories:
-        python("Text and focus contrast", "contrast", quiet=True)
         python("The shared helper catalogue is current", "shared-helpers", "--check")
         python("The Base capability map is current", "base-capabilities", "--check")
         python("The catalogue of official software is well formed", "catalogue", "--check")
