@@ -1,15 +1,122 @@
 //! Shared reads of Workflow worklists; owner visibility and live
 //! eligibility remain inside Engine for browser, API and MCP callers alike.
+use crate::approval_store::request;
 use crate::*;
 use bilibi_agent_api::{OperationClient, OperationFuture, ReadHandler};
 use bilibi_database::Db;
-use bilibi_database::Error;
+use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use std::sync::{Arc, OnceLock};
 /// Approvals one bell render reads. The bell lists five and counts up to
 /// this many, then shows `N+`.
 const BELL_APPROVALS: usize = 99;
+
+impl Engine {
+    /// Scan bounded aggregate candidates, then apply the same live eligibility
+    /// as a vote. Returned counts describe this page, never hidden candidates.
+    pub async fn my_approvals(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        query: &ApprovalQuery,
+    ) -> Result<ApprovalPage> {
+        let client = db.get_mut_to_read().await?;
+        let sql = client.transaction().await?;
+        let page = self.my_approvals_on(&sql, scope, query, None).await?;
+        sql.commit().await?;
+        Ok(page)
+    }
+    /// [`Self::my_approvals`] in the caller's transaction (ADR 38).
+    pub(crate) async fn my_approvals_on(
+        &self,
+        sql: &tokio_postgres::Transaction<'_>,
+        scope: &Scope,
+        query: &ApprovalQuery,
+        since: Option<jiff::Timestamp>,
+    ) -> Result<ApprovalPage> {
+        if !(1..=100).contains(&query.limit) {
+            return Err(Error::Invalid);
+        }
+        let mut next = query.after;
+        let mut entries = Vec::new();
+        // At most 500 candidates per call; empty filtered pages still advance.
+        for _ in 0..5 {
+            let page = self
+                .pending_work_on(
+                    sql,
+                    scope,
+                    &crate::PendingQuery {
+                        limit: 100,
+                        after: next,
+                        definition_key: query.case.clone(),
+                        executor_keys: Some(vec!["approval.wait".into()]),
+                        ..crate::PendingQuery::default()
+                    },
+                )
+                .await?;
+            let scope = self.live(sql, scope).await?;
+            let ids = self.approval_identities(sql, &scope).await?;
+            for candidate in &page.entries {
+                let cursor = crate::PendingCursor {
+                    priority: candidate.item.priority,
+                    available_at_micros: candidate
+                        .item
+                        .available_at
+                        .as_ref()
+                        .and_then(|v| v.parse::<jiff::Timestamp>().ok())
+                        .map_or(0, |v| v.as_microsecond()),
+                    id: candidate.item.id,
+                };
+                next = Some(cursor);
+                let Some(row)=sql.query_opt("SELECT *,to_char(submitted_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS submitted,to_char(activated_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS stage_started FROM base_workflow_approval_requests WHERE tenant_id=$1 AND run_id=$2 AND state='awaiting'",&[&scope.tenant(),&candidate.item.run_id]).await? else {continue};
+                let saved = request(&row)?;
+                if since.is_some_and(|since| {
+                    row.get::<_, std::time::SystemTime>("activated_at") < since.into()
+                }) {
+                    continue;
+                }
+                if query.company.is_some_and(|c| c != saved.company) {
+                    continue;
+                }
+                match self.approval_item(sql, &scope, saved, &ids).await {
+                    Ok(mut item) => {
+                        item.submitted_at = row.get("submitted");
+                        item.stage_started_at = row.get("stage_started");
+                        if query.overdue
+                            && !item.due_at.as_ref().is_some_and(|due| {
+                                due.parse::<jiff::Timestamp>()
+                                    .is_ok_and(|d| d <= jiff::Timestamp::now())
+                            })
+                        {
+                            continue;
+                        }
+                        entries.push(item);
+                    }
+                    Err(
+                        Error::Forbidden | Error::NotFound | Error::Invalid | Error::Unauthorized,
+                    ) => continue,
+                    Err(e) if e.is_conflict() => continue,
+                    Err(e) => return Err(e),
+                }
+                if entries.len() >= query.limit as usize {
+                    return Ok(ApprovalPage {
+                        entries,
+                        next_cursor: next,
+                    });
+                }
+            }
+            next = page.next_cursor;
+            if next.is_none() {
+                break;
+            }
+        }
+        Ok(ApprovalPage {
+            entries,
+            next_cursor: next,
+        })
+    }
+}
 
 pub(crate) fn encode_cursor(c: PendingCursor) -> String {
     format!("{}:{}:{}", c.priority, c.available_at_micros, c.id)
