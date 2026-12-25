@@ -74,7 +74,7 @@
   const newerDrafts = new WeakMap();
   const editedDrafts = new WeakSet();
   let reconnecting = false;
-  let stopped = false; // the server cleared the page: no reconnect
+  let stopped = false; // the page is finished (cleared, or left by a Back): no reconnect
   let tenantReconnectTimer = null;
   let unconfirmed = false; // an in-flight event was lost to a dropped socket
   // Kept until the next click the person asks for, so a later patch of an
@@ -127,8 +127,6 @@
   // Where each page was scrolled to when it was left, for Back and Forward.
   const scrolls = new Map();
   let loadingUntil = 0; // when a full load the browser is making would long be done
-  let ownUnload = false; // the next `beforeunload` is raised by a load started here
-  let loadTimer = null; // ends that wait on a page still here: the load was a file
   let settling = null; // {top, until}: a Back still waiting for panels to restore its scroll
   // Says the new page's name to a screen reader, as a loaded document would.
   const announcer = document.createElement('div');
@@ -158,7 +156,7 @@
   });
   const mountIntent = (initial = false, full = false) => {
     const gate = document.querySelector(gateSelector);
-    if (!gate?.dataset.stepUpPrompt || shown !== address() || stepped) {
+    if (!gate?.dataset.stepUpPrompt || shown !== address()) {
       const intent = addressIntent();
       if (initial) {
         resumeSeq = 1;
@@ -299,6 +297,7 @@
       returnFromUpdate = versionShown();
     }
     const hasDraft = releaseInflight();
+    if (stopped) return;
     // Hooks that carry work across the drop (upload.js) hear of it at once,
     // and once: a failed reconnect closes again without being a new drop.
     if (!reconnecting) window.dispatchEvent(new CustomEvent('bilibi:dropped'));
@@ -375,18 +374,9 @@
   // Leaves for `href` by an ordinary load. A download leaves the page where
   // it is, so nothing is torn down here.
   function depart(href) {
-    startLoad();
-    location.assign(href);
-  }
-  function startLoad() {
     loadingUntil = performance.now() + 10000;
-    ownUnload = true;
-    clearTimeout(loadTimer);
-    loadTimer = setTimeout(() => {
-      loadingUntil = 0;
-      if (undrawn() && socket) startOver();
-    }, 10000);
     keepPage();
+    location.assign(href);
   }
 
   // Ends the wait for the page change in hand: what still answers it is not drawn.
@@ -400,22 +390,20 @@
   }
   // The page on screen may stay (a download, a mail link). If a page change was
   // sent from it, the server holds that other page: the socket starts over,
-  // which mounts this one before anything more is sent from here.
+  // which mounts this one before anything more is sent from here. A page left
+  // by a Back that is not yet drawn is finished instead: its socket stays shut.
   function keepPage() {
     overtake();
-    if (superseded.size) startOver();
+    if (stepped) {
+      loadingUntil = performance.now() + 10000;
+      stopped = true;
+      dropSocket();
+    } else if (superseded.size) startOver();
   }
-  // Any other navigation the browser starts takes over from a pending one,
-  // and from a load started here.
-  window.addEventListener('beforeunload', () => {
-    if (ownUnload) {
-      ownUnload = false;
-      return;
-    }
-    loadingUntil = 0;
-    clearTimeout(loadTimer);
-    keepPage();
-    if (stepped && socket) startOver();
+  // Any other navigation the browser starts takes over from a pending one.
+  window.addEventListener('beforeunload', keepPage);
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted && stepped && stopped) location.reload();
   });
   // A full load would take the note about an unsent press with it.
   window.addEventListener('pagehide', () => {
@@ -468,8 +456,11 @@
     if ((turning || leaving || stepped) && !meta.turn && ['event', 'params', 'upload', 'upload_cancel', 'step_up_setup'].includes(intent.type)) {
       if (meta.source) settle({source: meta.source});
       if (meta.pressed && !leaving) {
-        unsent = true;
-        showError(LEFT_PAGE);
+        if (stopped && performance.now() >= loadingUntil) location.reload();
+        else {
+          unsent = true;
+          showError(LEFT_PAGE);
+        }
       }
       if (typeof meta.onReply === 'function') {
         meta.onReply({type: 'error', target: intent.target || 'page', message: LEFT_PAGE, clear: false});
@@ -695,7 +686,7 @@
     // Back moved the address before its page arrived. Until then nothing about
     // the page being left is drawn, nor may it take the address back. Nor is
     // what the server says unasked about a page that was overtaken.
-    const arrives = !!(stepped && entry?.id > stepped && (entry.turn || entry.intent.type === 'mount'));
+    const arrives = !!(stepped && entry?.turn && entry.id > stepped);
     const late = !message.redirect && (
       (!!stepped && !arrives && ['page', 'fragment'].includes(message.type))
       || (message.request_id == null && superseded.size > 0 && ['page', 'fragment', 'error'].includes(message.type)));
@@ -744,12 +735,6 @@
       loading();
       return;
     }
-    if (message.redirect && performance.now() < loadingUntil
-      && (entry ? ['mount', 'visibility'].includes(entry.intent.type)
-        : message.type === 'fragment' || new URL(message.redirect, location.href).pathname === location.pathname)) {
-      loading();
-      return;
-    }
     const gate = document.querySelector(gateSelector);
     if (message.type === 'page' && message.redirect && gate && entry) {
       const destination = new URL(message.redirect, location.href);
@@ -766,8 +751,8 @@
         return;
       }
     }
-    if (message.type === 'error' && (entry?.turn || (arrives && performance.now() >= loadingUntil))) {
-      loadInFull(entry.turn || {back: true});
+    if (message.type === 'error' && entry?.turn) {
+      loadInFull(entry.turn);
       return;
     }
     if (late) {
@@ -796,9 +781,15 @@
         if (entry?.turn && message.in_full) {
           if (inFull.size > 200) inFull.clear();
           inFull.add(entry.turn.pathname);
+        }
+        if (entry?.turn && (message.in_full || entry.turn.back)) {
           loadInFull(entry.turn);
           return;
         }
+        // The browser is loading another document, and a reconnect for the
+        // page it leaves was told to reload that page: let the load finish.
+        if (!entry && performance.now() < loadingUntil
+          && new URL(message.redirect, location.href).pathname === location.pathname) return;
         // Consent replies can hand the browser back to an OAuth client.
         depart(message.redirect);
         return;
@@ -1789,7 +1780,7 @@
   // to its fragment.
   function loadInFull(turned) {
     if (turned.back) {
-      startLoad();
+      keepPage();
       location.reload();
     } else depart(turned.href);
   }
@@ -1852,25 +1843,20 @@
     window.addEventListener(name, () => { settling = null; }, {passive: true, capture: true});
   }
 
-  // Once a Back or Forward step's answer is in but no page is drawn for it, a
-  // page link is a full load.
-  const undrawn = () => !!stepped && !turning;
-
   // A plain click on a link to another page of this site opens it in place.
   // Listening on `window` lets every other click handler speak first: one
   // that takes the click (a tab's patch, a post, a tile) leaves nothing here.
   window.addEventListener('click', (event) => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     const link = event.target instanceof Element && event.target.closest('a[href]');
-    if (!(link instanceof HTMLAnchorElement) || !(opensInPlace() || undrawn())) return;
+    if (!(link instanceof HTMLAnchorElement) || !opensInPlace()) return;
     if (link.hasAttribute('download') || link.dataset.method || (link.target && link.target !== '_self')) return;
     const url = new URL(link.href, location.href);
-    if (url.origin !== location.origin || (inFull.has(url.pathname) && !undrawn())) return;
+    if (url.origin !== location.origin || inFull.has(url.pathname)) return;
     // A fragment of the page on screen stays the browser's own jump.
     if (url.hash && url.pathname === location.pathname && url.search === location.search) return;
     event.preventDefault();
-    if (undrawn()) depart(url.href);
-    else turn(url);
+    turn(url);
   });
 
   document.addEventListener('click', event => {
@@ -1896,8 +1882,8 @@
   document.addEventListener('bilibi:navigate', ({detail}) => {
     const url = new URL(detail.path, location.origin);
     for (const [name, value] of Object.entries(detail.params || {})) url.searchParams.set(name, value);
-    if (opensInPlace() && !undrawn()) turn(url);
-    else depart(url.href);
+    if (opensInPlace()) turn(url);
+    else location.assign(url.href);
   });
 
   // The live page's own address with other params: the
@@ -1930,7 +1916,7 @@
   document.addEventListener('click', (event) => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     const link = event.target instanceof Element && event.target.closest('a[data-patch][href]');
-    if (!link) return;
+    if (!link || stopped) return;
     const url = new URL(link.href, location.href);
     if (url.origin !== location.origin) return;
     const patch = new CustomEvent('bilibi:patch', {cancelable: true,
