@@ -44,7 +44,7 @@ pub const GENERIC_TOOLS: [&str; 11] = [
 /// JSON-RPC: the resource does not exist (MCP `resources/read`).
 const RESOURCE_NOT_FOUND: i64 = -32_002;
 const SELF_REPORT_INSTRUCTION: &str = "Optional `agent_self_report` (`harness/model-version-effort`): include if known, fine to leave out when unattended, never guess.";
-const INSTRUCTIONS: &str = "Describe operations before calling. Batch describe and guide with keys, read with reads. For what needs attention use core.user.todo.list and report incomplete lists. On chat_waiting or 'chat waiting: N', call chat_next. Use page_context for interactive messages or core.agent.chat.current_page when asked outside chat.";
+const INSTRUCTIONS: &str = "Describe operations before calling. Batch describe and guide with keys, read with reads. On chat_waiting or 'chat waiting: N', call chat_next. Use page_context for interactive messages or core.agent.chat.current_page when asked outside chat.";
 const INLINE: &str = "This client advertises MCP Apps. review_entries opens inline.";
 const LINK: &str =
     "This client does not advertise MCP Apps. review_entries returns text and a browser link.";
