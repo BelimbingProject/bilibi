@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """List every new escape hatch a change adds, and require the pull request to say why.
 
-Reads the lines this change adds (comment lines excluded) and finds each new
+Reads the lines this change adds (comment lines excluded, except `company-day:`) and finds each new
 escape hatch: `#[allow(`, `#[expect(`, `Pending::Temporary`, `Pending::HumanOnly`,
 `begin_view_state(`, a host connection through `Independent`, `Background` or `Notifications` (its service
 lookup, or an `independent….open("…")` / `background….spawn("…", …)`,
-ADR 38), `Html::raw(` and `|safe`. Every one is
+ADR 38), `Html::raw(`, `|safe` and `company-day:`. Every one is
 printed to the job summary, so a reviewer sees all exceptions in one place.
 
 The check fails only when a hatch has no line in the pull request body, under
 "## Exceptions", of the form "<path>: <hatch>: <reason>" (one line per file and
 hatch, however many times the file adds it). `<hatch>` is `allow`, `expect`,
 `Pending::Temporary`, `Pending::HumanOnly`, `begin_view_state`, `Independent`,
-`Background`, `Notifications`, `Html::raw` or `safe`. Without PR_BODY (a local run) it only lists.
+`Background`, `Notifications`, `Html::raw`, `safe` or `company-day`. Without PR_BODY (a local run) it only lists.
 `Html::raw` and `|safe` in apps/base/ui are the shared components and are not
 listed. Files under target/ are skipped.
 
@@ -29,7 +29,10 @@ import subprocess
 import sys
 
 COMMENT = ("//", "/*", "*")
-SUFFIXES = (".rs", ".html")
+SUFFIXES = (".rs", ".html", ".sql")
+COMMENT_HATCHES = [
+    ("company-day", re.compile(r"\bcompany-day:\s*\S")),
+]
 HATCHES = [
     ("allow", re.compile(r"#!?\[\s*allow\(")),
     ("expect", re.compile(r"#!?\[\s*expect\(")),
@@ -131,7 +134,11 @@ def main():
         if not path.endswith(SUFFIXES) or path.startswith("target/"):
             continue
         additions.setdefault(path, set()).add(number)
-        if text.strip().startswith(COMMENT):
+        if path.endswith((".rs", ".sql")):
+            for hatch, pattern in COMMENT_HATCHES:
+                if pattern.search(text):
+                    found.setdefault((path, hatch), []).append(number)
+        if path.endswith(".sql") or text.strip().startswith(COMMENT):
             continue
         for hatch, pattern in HATCHES:
             if pattern.search(text) and not (path.startswith(SHARED_UI) and hatch in SHARED_UI_HATCHES):

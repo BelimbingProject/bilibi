@@ -72,6 +72,9 @@ on:
       parallel:
         description: Walkthroughs to run at once in each job (default, 3)
         required: false
+      zone:
+        description: Time zone for the server, databases and tenants (default, Asia/Kuala_Lumpur nightly, else UTC)
+        required: false
 
 permissions:
   contents: read
@@ -231,7 +234,7 @@ jobs:
       # The nightly run is also a site in Malaysia. It starts at 19:41 UTC, when
       # it is already tomorrow there, so a business date read from the UTC day
       # is wrong and fails. Every other run is in UTC.
-      WALKTHROUGH_ZONE: ${{ needs.decide.outputs.clean_database == 'true' && 'Asia/Kuala_Lumpur' || '' }}
+      WALKTHROUGH_ZONE: ${{ inputs.zone || (needs.decide.outputs.clean_database == 'true' && 'Asia/Kuala_Lumpur' || '') }}
 
     services:
       postgres:
@@ -323,12 +326,15 @@ jobs:
       # restarting the service container.
       - name: Tune disposable PostgreSQL for walkthrough speed
         run: |
+          if [ -n "${WALKTHROUGH_ZONE:-}" ]; then
+            psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "ALTER SYSTEM SET timezone = '$WALKTHROUGH_ZONE'"
+          fi
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
             -c "ALTER SYSTEM SET fsync = off" \
             -c "ALTER SYSTEM SET full_page_writes = off" \
             -c "ALTER SYSTEM SET synchronous_commit = off" \
             -c "SELECT pg_reload_conf()"
-          psql "$DATABASE_URL" -Atc "SHOW fsync; SHOW full_page_writes; SHOW synchronous_commit;"
+          psql "$DATABASE_URL" -Atc "SHOW timezone; SHOW fsync; SHOW full_page_writes; SHOW synchronous_commit;"
 
       - name: Run the walkthroughs
         env:

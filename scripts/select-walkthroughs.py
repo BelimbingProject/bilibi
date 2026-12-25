@@ -88,7 +88,7 @@ def cosmetic(path):
 # other script selects everything, so a new helper is safe until listed here.
 GATE_SCRIPTS = {
     'scripts/base-capabilities.py', 'scripts/catalogue.py', 'scripts/cli-door.py',
-    'scripts/contrast.py', 'scripts/db-hosts.py', 'scripts/domain-ci.sh',
+    'scripts/company-day.py', 'scripts/contrast.py', 'scripts/db-hosts.py', 'scripts/domain-ci.sh',
     'scripts/exceptions.py', 'scripts/file-length-ratchet.py', 'scripts/forbidden-code.py',
     'scripts/merge-live-base.sh', 'scripts/money-rounding.py', 'scripts/oauth-issuer-check.py', 'scripts/page-spacing.py',
     'scripts/platform-reuse.py', 'scripts/platform-reuse.toml', 'scripts/ratchets.py',
