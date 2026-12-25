@@ -999,13 +999,10 @@ impl Watchers {
             &mut problems,
         )
         .await?;
-        // The approver's own authority: approving never delegates more.
         let grid = bilibi_grid::installed()?;
-        let mut needed: std::collections::BTreeSet<&str> = grid
-            .table(offered.definition.table)
-            .map(|table| table.required_capabilities().collect())
-            .unwrap_or_default();
+        let mut needed = std::collections::BTreeSet::new();
         if let Some(root) = grid.table(offered.definition.table) {
+            needed.extend(root.required_capabilities());
             for path in definition.fields() {
                 let hops = hops(grid, root, &path);
                 needed.extend(
@@ -1018,16 +1015,13 @@ impl Watchers {
         if definition.scripts().next().is_some() {
             needed.insert(crate::RUN_SCRIPT);
         }
-        let authority = bilibi_authz::effective_grants(client, scope).await?;
-        needed.extend(
-            definition
-                .actions()
-                .filter_map(|a| self.action(&a.operation))
-                .flat_map(|a| {
-                    std::iter::once(a.capability)
-                        .chain(a.definition.approval_capabilities.iter().copied())
-                }),
-        );
+        for action in definition
+            .actions()
+            .filter_map(|a| self.action(&a.operation))
+        {
+            needed.insert(action.capability);
+            needed.extend(action.definition.approval_capabilities.iter().copied());
+        }
         needed.extend(
             definition
                 .scripts()
@@ -1035,13 +1029,17 @@ impl Watchers {
                 .filter_map(|lookup| self.lookup(&lookup.operation))
                 .map(|lookup| lookup.capability),
         );
+        // A watcher runs for the whole tenant, regardless of the approver's desk.
+        let authority = bilibi_authz::effective_grants_in_company(client, scope, None).await?;
         for key in needed {
-            if !bilibi_authz::decide(client, scope, key).await?.allowed {
-                problems.push(("version".into(), format!("you may not do what this watcher does yourself ({key}), so you cannot approve it")));
-            } else if !authority.reaches(key, bilibi_authz::Reach::All) {
+            let decision = bilibi_authz::decide_in_company(client, scope, key, None).await?;
+            if !decision.allowed || !authority.reaches(key, bilibi_authz::Reach::All) {
+                let name = bilibi_authz::vocabulary()?.capability_name(key);
                 problems.push((
                     "version".into(),
-                    format!("you need access to all records for {key} to approve this watcher"),
+                    format!(
+                        "ask an approver with “{name}” and access to all records across the tenant"
+                    ),
                 ));
             }
         }

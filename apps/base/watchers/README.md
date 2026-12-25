@@ -98,7 +98,7 @@ A `do` step can carry a named JavaScript function body under `script`. The conne
 - **A queued run keeps its pinned version.** If another version is approved, the watcher is switched off, or it is switched off and on before the run acts, the run is refused (`stale_version`, `watcher_off`, `stale_activation`); nothing silently swaps in the new watcher or activation.
 - **Installed bindings are pinned.** Approval stores a fingerprint of the condition fields' types, choices and source mappings (for a custom field, of the trigger's record or a linked one, its type and value SQL while it is offered to watchers), every linked table's join and key bindings, the trigger bindings and the action schemas. A changed catalog refuses execution (`catalog_changed`) and marks the watcher **Needs review** until a new version is approved.
 - **Earlier approved versions can be restored.** Ask an AI bot to restore one (`base.watchers.restore`); no page offers it. A refusal leaves the version running now active.
-- **Approval never delegates more.** The approver must hold All reach for every capability the watcher reads or acts on, including linked tables; Own or Team reach cannot approve or switch on tenant-wide automation; a watcher cannot reach a field the principal may not read.
+- **Approval never delegates more.** Approval, restoration and switching a watcher back on require tenant-wide grants with All reach for every capability the watcher reads or acts on, including linked tables. A watcher cannot reach a field the principal may not read.
 
 ## How a run works
 
