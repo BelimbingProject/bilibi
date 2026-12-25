@@ -148,14 +148,15 @@ impl Proof {
 
     async fn titles(&self, db: &mut Db, scope: &Scope) -> Result<Vec<(String, bool)>, Failure> {
         db.release();
-        let lists = self.bells.todos(db, scope).await?.lists;
+        let read = self.bells.todos(db, scope, Default::default()).await?;
+        let lists = read.lists;
         Ok(lists
             .into_iter()
             .find(|list| list.label == "Activities")
             .map(|list| {
                 list.items
                     .into_iter()
-                    .map(|item| (item.title, item.overdue))
+                    .map(|item| (item.title, item.due_at.is_some_and(|due| due <= read.now)))
                     .collect()
             })
             .unwrap_or_default())
@@ -294,6 +295,33 @@ async fn main() -> Result<(), Failure> {
         items.iter().all(|(title, _)| !title.contains(NOTE)),
     )?;
 
+    let registry = app
+        .services
+        .get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
+    let todos = "core.user.todo.list";
+    let filter = serde_json::json!({"company_id": 1, "role":"do", "since":now.to_string()});
+    let work = registry.read(db, &manager, todos, &filter).await?;
+    let first = &work["result"]["lists"][0]["items"][0];
+    prove(
+        "the agent read returns the same first task and its next operation",
+        work["result"]["count"] == 2
+            && first["title"] == items[0].0
+            && first["overdue"] == true
+            && first["next"]["operation"] == "core.activity.get"
+            && first["next"]["input"]["id"] == late.id,
+    )?;
+    for exclude in [
+        serde_json::json!({"company_id":2}),
+        serde_json::json!({"role":"decide"}),
+        serde_json::json!({"since":(now+SignedDuration::from_hours(1)).to_string()}),
+    ] {
+        let read = registry.read(db, &manager, todos, &exclude).await?;
+        prove(
+            "filter excludes these activities before counting",
+            read["result"]["count"] == 0,
+        )?;
+    }
+
     let page = proof.list(db, &manager).await?;
     prove(
         "My to-do activities matches the bell",
@@ -367,6 +395,12 @@ async fn main() -> Result<(), Failure> {
         .map_err(|error| format!("close: {error}"))?;
     tx.commit().await?;
     db.release();
+    let after = registry.read(db, &manager, todos, &filter).await?;
+    prove(
+        "closing removes it from the agent read",
+        after["result"]["count"] == 1
+            && after["result"]["lists"][0]["items"][0]["next"]["input"]["id"] == later.id,
+    )?;
     let left = proof.titles(db, &manager).await?;
     prove(
         "closing removes it from To do",
@@ -606,6 +640,53 @@ async fn main() -> Result<(), Failure> {
     prove(
         "a task saved from the dialog keeps its Due and Start",
         saved == Some((true, true, 3600.0)),
+    )?;
+    // A source failing independently must not make the other work disappear.
+    struct Unavailable;
+    impl bilibi_notifications::TodoSource for Unavailable {
+        fn key(&self) -> &'static str {
+            "walkthrough.unavailable"
+        }
+        fn label(&self) -> &'static str {
+            "Unavailable list"
+        }
+        fn role(&self) -> bilibi_notifications::TodoRole {
+            bilibi_notifications::TodoRole::Do
+        }
+        fn read<'a>(
+            &'a self,
+            _: &'a mut Db,
+            _: &'a Scope,
+            _: bilibi_notifications::TodoQuery,
+        ) -> bilibi_notifications::TodoFuture<'a> {
+            Box::pin(async { Err(bilibi_database::Error::Internal) })
+        }
+    }
+    proof
+        .bells
+        .register_todos(std::sync::Arc::new(Unavailable))?;
+    let partial = registry
+        .read(db, &manager, todos, &serde_json::json!({}))
+        .await?;
+    prove(
+        "the read names an unavailable list and keeps the other work",
+        partial["result"]["incomplete"] == serde_json::json!(["Unavailable list"])
+            && partial["result"]["count"].as_u64().is_some_and(|n| n > 0),
+    )?;
+    let badge = proof
+        .bells
+        .todos(
+            db,
+            &manager,
+            bilibi_notifications::TodoQuery {
+                counts_only: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+    prove(
+        "the closed bell keeps the other work",
+        badge.skipped == ["Unavailable list"] && badge.count > 0,
     )?;
     println!("activity to-do walkthrough passed");
     Ok(())

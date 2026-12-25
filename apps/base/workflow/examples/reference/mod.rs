@@ -656,6 +656,20 @@ struct ApprovalOwner {
     parties: std::sync::Arc<bilibi_tenancy::PartyProofs>,
 }
 impl bilibi_workflow::ApprovalAdapter for ApprovalOwner {
+    fn todo_amount(
+        &self,
+        subject: &bilibi_workflow::ApprovalSubject,
+    ) -> Option<bilibi_notifications::TodoAmount> {
+        let bilibi_workflow::ApprovalFact::Money { currency, value } =
+            subject.facts.get("amount")?
+        else {
+            return None;
+        };
+        Some(bilibi_notifications::TodoAmount {
+            currency: currency.clone(),
+            value: value.parse().ok()?,
+        })
+    }
     fn authorize_company<'a>(
         &'a self,
         sql: &'a Transaction<'_>,

@@ -93,7 +93,7 @@ impl ApprovalRequest {
         Ok(case)
     }
 }
-fn request(row: &Row) -> Result<ApprovalRequest> {
+pub(crate) fn request(row: &Row) -> Result<ApprovalRequest> {
     Ok(ApprovalRequest {
         controls: row
             .get::<_, Option<Value>>("controls")
@@ -845,7 +845,11 @@ pub struct ApprovalItem {
     pub approval_reason_required: bool,
     pub owner_url: String,
     pub subject_version: i64,
+    #[serde(skip)]
+    pub(crate) amount: Option<bilibi_notifications::TodoAmount>,
     pub submitted_at: String,
+    #[serde(skip)]
+    pub(crate) stage_started_at: String,
     pub due_at: Option<String>,
     pub seats: Vec<String>,
     pub covering_for: Option<i64>,
@@ -877,103 +881,7 @@ pub struct ApprovalHistory {
     pub next_cursor: Option<i64>,
 }
 impl Engine {
-    /// Scan bounded aggregate candidates, then apply the same live eligibility
-    /// as a vote. Returned counts describe this page, never hidden candidates.
-    pub async fn my_approvals(
-        &self,
-        db: &mut Db,
-        scope: &Scope,
-        query: &ApprovalQuery,
-    ) -> Result<ApprovalPage> {
-        let client = db.get_mut_to_read().await?;
-        let sql = client.transaction().await?;
-        let page = self.my_approvals_on(&sql, scope, query).await?;
-        sql.commit().await?;
-        Ok(page)
-    }
-    /// [`Self::my_approvals`] in the caller's transaction (ADR 38).
-    pub(crate) async fn my_approvals_on(
-        &self,
-        sql: &tokio_postgres::Transaction<'_>,
-        scope: &Scope,
-        query: &ApprovalQuery,
-    ) -> Result<ApprovalPage> {
-        if !(1..=100).contains(&query.limit) {
-            return Err(Error::Invalid);
-        }
-        let mut next = query.after;
-        let mut entries = Vec::new();
-        // At most 500 candidates per call; empty filtered pages still advance.
-        for _ in 0..5 {
-            let page = self
-                .pending_work_on(
-                    sql,
-                    scope,
-                    &crate::PendingQuery {
-                        limit: 100,
-                        after: next,
-                        definition_key: query.case.clone(),
-                        executor_keys: Some(vec!["approval.wait".into()]),
-                        ..crate::PendingQuery::default()
-                    },
-                )
-                .await?;
-            let scope = self.live(sql, scope).await?;
-            let ids = self.approval_identities(sql, &scope).await?;
-            for candidate in &page.entries {
-                let cursor = crate::PendingCursor {
-                    priority: candidate.item.priority,
-                    available_at_micros: candidate
-                        .item
-                        .available_at
-                        .as_ref()
-                        .and_then(|v| v.parse::<jiff::Timestamp>().ok())
-                        .map_or(0, |v| v.as_microsecond()),
-                    id: candidate.item.id,
-                };
-                next = Some(cursor);
-                let Some(row)=sql.query_opt("SELECT *,to_char(submitted_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS submitted FROM base_workflow_approval_requests WHERE tenant_id=$1 AND run_id=$2 AND state='awaiting'",&[&scope.tenant(),&candidate.item.run_id]).await? else {continue};
-                let saved = request(&row)?;
-                if query.company.is_some_and(|c| c != saved.company) {
-                    continue;
-                }
-                match self.approval_item(sql, &scope, saved, &ids).await {
-                    Ok(mut item) => {
-                        item.submitted_at = row.get("submitted");
-                        if query.overdue
-                            && !item.due_at.as_ref().is_some_and(|due| {
-                                due.parse::<jiff::Timestamp>()
-                                    .is_ok_and(|d| d <= jiff::Timestamp::now())
-                            })
-                        {
-                            continue;
-                        }
-                        entries.push(item);
-                    }
-                    Err(
-                        Error::Forbidden | Error::NotFound | Error::Invalid | Error::Unauthorized,
-                    ) => continue,
-                    Err(e) if e.is_conflict() => continue,
-                    Err(e) => return Err(e),
-                }
-                if entries.len() >= query.limit as usize {
-                    return Ok(ApprovalPage {
-                        entries,
-                        next_cursor: next,
-                    });
-                }
-            }
-            next = page.next_cursor;
-            if next.is_none() {
-                break;
-            }
-        }
-        Ok(ApprovalPage {
-            entries,
-            next_cursor: next,
-        })
-    }
-    async fn approval_item(
+    pub(crate) async fn approval_item(
         &self,
         sql: &Transaction<'_>,
         scope: &Scope,
@@ -1091,6 +999,7 @@ impl Engine {
             None
         };
         Ok(ApprovalItem {
+            amount: adapter.todo_amount(&facts),
             request: saved,
             label: facts.label,
             summary: facts.summary,
@@ -1100,6 +1009,7 @@ impl Engine {
             owner_url: facts.url,
             subject_version: subject.version,
             submitted_at: String::new(),
+            stage_started_at: String::new(),
             due_at,
             seats,
             covering_for,

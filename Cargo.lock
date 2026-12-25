@@ -1492,6 +1492,10 @@ dependencies = [
  "bilibi-module-registry",
  "bilibi-security",
  "inventory",
+ "jiff",
+ "rust_decimal",
+ "serde",
+ "serde_json",
  "tokio-postgres",
 ]
 

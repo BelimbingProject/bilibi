@@ -314,6 +314,22 @@ pub async fn maintenance(db: &mut Db, engine: &Engine, scope: &Scope) -> Result<
     )
 }
 
+struct ProofAuthority(Scope);
+impl bilibi_base::agent_api::plans::PlanAuthority for ProofAuthority {
+    fn verify<'a>(
+        &'a self,
+        _tx: &'a tokio_postgres::Transaction<'_>,
+    ) -> bilibi_tenancy::ProofFuture<'a, bilibi_base::agent_api::plans::PlanIdentity> {
+        let scope = self.0.clone();
+        Box::pin(async move {
+            Ok(bilibi_base::agent_api::plans::PlanIdentity {
+                scope,
+                credential_binding: "walkthrough-proof".into(),
+            })
+        })
+    }
+}
+
 /// One bell render reads one bounded page of approvals: with twelve waiting
 /// for this reader it counts twelve and lists five.
 pub async fn bell(db: &mut Db, services: &Services, engine: &Engine, scope: &Scope) -> Result<()> {
@@ -326,6 +342,10 @@ pub async fn bell(db: &mut Db, services: &Services, engine: &Engine, scope: &Sco
     let preparer = authentication
         .authenticate_session(&**client, scope.tenant(), 1, None, None, String::new())
         .await?;
+    client.execute("UPDATE workflow_reference_approval_facts SET currency='USD' WHERE tenant_id=1 AND record_id=14", &[]).await?;
+    db.release();
+    publish(db, &boundary, engine, scope, true).await?;
+    let client = db.get_mut().await?;
     for record in 3_i64..=14 {
         let mut tx = boundary
             .begin(
@@ -345,6 +365,8 @@ pub async fn bell(db: &mut Db, services: &Services, engine: &Engine, scope: &Sco
             .await?;
         tx.commit().await?;
     }
+    // Age the last submission past its 24-hour deadline in this disposable fixture.
+    client.execute("UPDATE base_workflow_approval_requests SET activated_at=now()-interval '2 days', submitted_at=now()-interval '2 days' WHERE tenant_id=1 AND subject_id=14 AND case_key='reference.approval'", &[]).await?;
     db.release();
     let waiting = engine
         .my_approvals(
@@ -364,7 +386,10 @@ pub async fn bell(db: &mut Db, services: &Services, engine: &Engine, scope: &Sco
     )?;
     let notifications =
         services.get::<bilibi_notifications::NotificationBoundary>("base/notifications.sink")?;
-    let lists = notifications.todos(db, scope).await?.lists;
+    let lists = notifications
+        .todos(db, scope, Default::default())
+        .await?
+        .lists;
     let list = lists
         .iter()
         .find(|list| list.see_all.as_deref() == Some("/workflow/approvals"))
@@ -377,7 +402,195 @@ pub async fn bell(db: &mut Db, services: &Services, engine: &Engine, scope: &Sco
             if list.more { "+" } else { "" },
             list.items.len()
         ),
-    )
+    )?;
+    check(
+        list.totals["MYR"].to_string() == "137500.00"
+            && list.totals["USD"].to_string() == "12500.00",
+        "totals cover the whole list and keep currencies separate",
+    )?;
+    let own = notifications
+        .todos(db, &preparer, Default::default())
+        .await?;
+    check(
+        own.lists
+            .iter()
+            .any(|group| group.key == "base.workflow.approvals" && group.count == 12),
+        "a preparer who may decide sees their own requests",
+    )?;
+    let first = list.items.first().ok_or(Error::NotFound)?;
+    let step = first.next.as_ref().ok_or(Error::NotFound)?;
+    check(
+        first.due_at.is_some() && step.operation == "extensions.workflow_reference.approval.decide",
+        "the request carries its deadline and owner decision",
+    )?;
+    let registry = services.get::<bilibi_base::agent_api::Registry>("base/agent_api.registry")?;
+    let filter = serde_json::json!({"company_id":1,"role":"decide"});
+    let answer = registry
+        .read(db, scope, "core.user.todo.list", &filter)
+        .await
+        .map_err(|_| Error::Internal)?;
+    let group = &answer["result"]["lists"][0];
+    let task = &group["items"][0];
+    check(
+        group["key"] == list.key
+            && group["count"] == 12
+            && group["totals"]["USD"] == "12500.00"
+            && task["overdue"] == true
+            && task["path"] == first.url
+            && task["record"]["id"] == "14"
+            && task["next"]["operation"] == step.operation,
+        "both reads rank the late decision first",
+    )?;
+    let closed = bilibi_notifications::TodoQuery {
+        counts_only: true,
+        ..Default::default()
+    };
+    let badge = notifications.todos(db, scope, closed).await?;
+    check(
+        badge.count == 12 && !badge.more,
+        "the closed bell counts every eligible request",
+    )?;
+    let notice: String = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT body FROM notifications WHERE tenant_id=$1 AND user_id=$2 AND url=$3 LIMIT 1",
+            &[&scope.tenant(), &scope.user(), &first.url],
+        )
+        .await?
+        .get(0);
+    check(
+        notice == "Review your waiting approvals.",
+        "the notification body is unchanged",
+    )?;
+    db.get().await?.execute("UPDATE base_workflow_approval_requests SET submitted_at=now()-interval '3 days' WHERE tenant_id=1 AND subject_id=13 AND case_key='reference.approval'", &[]).await?;
+    db.release();
+    let recent = bilibi_notifications::TodoQuery {
+        since: Some(jiff::Timestamp::now() - jiff::SignedDuration::from_hours(1)),
+        ..Default::default()
+    };
+    check(
+        notifications.todos(db, scope, recent).await?.count == 11,
+        "since follows the current stage, not the submission",
+    )?;
+    let plans = services.get::<bilibi_base::agent_api::plans::Plans>("base/agent_api.plans")?;
+    plans
+        .submit(
+            db,
+            scope,
+            &ProofAuthority(scope.clone()),
+            &bilibi_base::agent_api::plans::PlannedOperation {
+                key: step.operation.into(),
+                input: task["next"]["input"].clone(),
+            },
+        )
+        .await
+        .map_err(|_| Error::Internal)?;
+    let after = notifications.todos(db, scope, Default::default()).await?;
+    let answer = registry
+        .read(db, scope, "core.user.todo.list", &filter)
+        .await
+        .map_err(|_| Error::Internal)?;
+    check(
+        answer["result"]["count"] == 11
+            && answer["result"]["lists"][0]["totals"].get("USD").is_none(),
+        "the agent read drops the decided amount",
+    )?;
+    check(
+        after.lists.iter().any(|group| {
+            group.key == list.key
+                && group.count == 11
+                && group.items.iter().all(|item| item.url != first.url)
+        }),
+        "deciding the proposed operation removes the request",
+    )?;
+    publish(db, &boundary, engine, scope, false).await?;
+    let own = notifications
+        .todos(db, &preparer, Default::default())
+        .await?;
+    check(
+        !own.lists
+            .iter()
+            .any(|group| group.key == "base.workflow.approvals"),
+        "the preparer has no decision once policy withdraws it",
+    )?;
+    reviews(db, &notifications, scope).await
+}
+
+async fn publish(
+    db: &mut Db,
+    boundary: &MutationBoundary,
+    engine: &Engine,
+    scope: &Scope,
+    allow_preparer: bool,
+) -> Result<()> {
+    let (expected, _) = engine
+        .approval_policy(db, scope, super::APPROVAL_CASE.key, 1)
+        .await?;
+    let mut policy = super::default_approval_policy(&super::APPROVAL_CASE);
+    policy.allow_preparer = allow_preparer;
+    let client = db.get_mut().await?;
+    let mut tx = boundary
+        .begin(client, scope.mutation_context("reference.approval.policy"))
+        .await?;
+    engine
+        .publish_approval_policy_in(
+            &mut tx,
+            scope,
+            bilibi_workflow::ApprovalPolicyChange {
+                case: super::APPROVAL_CASE.key,
+                company: 1,
+                expected: Some(expected),
+                policy,
+                reason: "Reference self-decision proof",
+            },
+        )
+        .await?;
+    tx.commit().await?;
+    db.release();
+    Ok(())
+}
+
+/// Reviews from another AI connection stay listed, newest first, without a
+/// next step.
+async fn reviews(
+    db: &mut Db,
+    notifications: &bilibi_notifications::NotificationBoundary,
+    scope: &Scope,
+) -> Result<()> {
+    let agent = |connection, session| {
+        scope.clone().for_agent(
+            connection,
+            Some(session),
+            format!("proof-{connection}"),
+            None,
+        )
+    };
+    let (origin, other) = (agent(1, "first"), agent(2, "second"));
+    let session = origin
+        .agent()
+        .and_then(|agent| agent.browser_session_fingerprint())
+        .ok_or(Error::Forbidden)?;
+    for age in 1_i32..=7 {
+        db.get().await?.execute("INSERT INTO base_agent_api_reviews(id,tenant_id,user_id,connection_id,browser_session_hash,card,original_operations,created_at) VALUES(lpad($3::int::text,32,'0'),$1,$2,1,$4,'{}','[]',now()-make_interval(days=>$3::int))", &[&scope.tenant(), &scope.user(), &age, &session]).await?;
+    }
+    db.release();
+    for (caller, follows) in [(&origin, true), (&other, false)] {
+        let read = notifications.todos(db, caller, Default::default()).await?;
+        let list = read
+            .lists
+            .iter()
+            .find(|list| list.key == "base.agent_api.reviews")
+            .ok_or(Error::NotFound)?;
+        check(
+            list.count == 7
+                && list.items[0].record_id.ends_with('1')
+                && list.items[4].record_id.ends_with('5')
+                && list.items.iter().all(|item| item.next.is_some() == follows),
+            "every connection sees the newest reviews; only the first may follow them",
+        )?;
+    }
+    Ok(())
 }
 
 /// Approval email notifications respect tenant mail config, notification
@@ -707,21 +920,6 @@ async fn email_delivery(
     )?;
 
     // 4. Per-account opt-out through the page/agent contract suppresses email for record 17.
-    struct ProofAuthority(Scope);
-    impl bilibi_base::agent_api::plans::PlanAuthority for ProofAuthority {
-        fn verify<'a>(
-            &'a self,
-            _tx: &'a tokio_postgres::Transaction<'_>,
-        ) -> bilibi_tenancy::ProofFuture<'a, bilibi_base::agent_api::plans::PlanIdentity> {
-            let scope = self.0.clone();
-            Box::pin(async move {
-                Ok(bilibi_base::agent_api::plans::PlanIdentity {
-                    scope,
-                    credential_binding: "walkthrough-proof".into(),
-                })
-            })
-        }
-    }
     let permit = contracts.permit("base/workflow.approval-pages", "email_preference");
     check(
         matches!(

@@ -42,25 +42,7 @@ impl Dialog {
         seat: &str,
         approve: bool,
     ) -> Result<Self> {
-        if !item.seats.iter().any(|open| open == seat) {
-            return Err(Error::Forbidden);
-        }
-        let request = &item.request;
-        let stage = request
-            .stages
-            .get(request.stage_index)
-            .ok_or(Error::Invalid)?;
-        let seat = stage
-            .seats
-            .iter()
-            .find(|s| s.key == seat)
-            .ok_or(Error::Invalid)?;
-        let action = case
-            .decisions
-            .iter()
-            .find(|a| a.capability == seat.capability)
-            .ok_or(Error::Invalid)?;
-        let input = json!({"request":request.id,"version":request.version,"subject_version":item.subject_version,"stage":stage.key,"seat":seat.key,"routing_version":request.routing_version,"approve":approve,"key":format!("approval:{}",uuid::Uuid::new_v4()),"input":{}});
+        let step = item.decision_step(case, seat, approve)?;
         let (title, detail, verb) = if approve {
             (
                 "Approval decision",
@@ -75,8 +57,8 @@ impl Dialog {
             )
         };
         Ok(Self {
-            contract: action.contract,
-            input,
+            contract: step.operation,
+            input: step.input,
             title: title.into(),
             detail: detail.into(),
             verb: verb.into(),

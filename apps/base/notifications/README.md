@@ -42,10 +42,30 @@ Use `NotificationBoundary::installation_owner` inside the mutation transaction w
 
 ## To-do sources
 
-The bell keeps actionable work separate from unread notifications. `core.user.todo.list` gives an AI connection the same lists, so a registered source reaches both.
+**Register one source per kind of work.** The bell and `core.user.todo.list` both call `NotificationBoundary::todos`. The owner reads live work, decides who may see it and supplies the next action. Opening the bell and marking a notification read never complete work.
 
-An owner installs a `TodoSource` through `NotificationBoundary::register_todos` in its service factory. Its `label` names the list even when the read fails. Its `read` receives the signed-in person's sealed scope and returns a bounded `TodoList`: a label, live-authorized items, their count, whether that count is a lower bound, and an optional same-origin `see_all` link. The bell never reads an owner's tables or decides its permissions. A source counts up to 99 and sets `more` when the count is a lower bound; its link opens the same eligible work. Each source must recheck its own view permission and record eligibility; a denied source returns an empty list without a link.
+In the service factory call `NotificationBoundary::register_todos` with a `TodoSource`. Give it a unique stable `key` such as `core.activity`, a short `label` and one `role`.
 
-Workflow supplies approvals with one read of the same worklist as `/workflow/approvals`, so a bell render costs the same however many approvals wait. The read advances past hidden candidates until the list ends, 100 eligible requests have been found or its candidate budget is spent. The bell displays five rows, counts up to 99 and shows `N+` when the read stopped before the end; hidden candidates never contribute. The full page retains its cursor for later requests.
+| Role | What belongs here | Example |
+| --- | --- | --- |
+| `Decide` | A decision this reader may make now | [Workflow approvals](../workflow/src/approval_reads.rs) |
+| `Do` | The reader's own work | [Activities](../../core/activity/src/reminders.rs) |
 
-A to-do has no read flag. Opening the bell, visiting a row and marking notifications read do not complete it; only the owner's normal action can remove it. The bell refreshes when opened, when switching tabs and on notification delivery. Approval rows open their request details, where the owner's normal decision is available. A source supplies a link to its filtered list when available; the bell shows it only when the count confirms more items than the preview displays. A source that fails or returns a link that is not same-origin is logged and skipped, so the other sources and the notifications still show. `todos` returns the skipped sources' labels beside the lists, and `core.user.todo.list` reports them as `incomplete`. A completed decision calls `todos_changed` inside its transaction to refresh the acting person's bell after commit, without creating a notification. Work that adds to or removes from other people's to-dos (Core Activity creating, closing, deleting or reassigning an open activity, changing its guests, and its reminder sweep) calls `todos_changed_for(tx, recipients)` to refresh those people's bells after commit, again without a notification. A to-do item may set `overdue` so the bell can mark work that is already late.
+### Read the work
+
+`TodoSource::read` receives the request's database unit, sealed scope and `TodoQuery`. Return a [TodoBatch](src/todos.rs).
+
+- Recheck the caller's permissions and record eligibility. Apply `company_id` and `since` (inclusive UTC instant: an approval's current stage started, or other work was created) before counting or limiting. A company filter excludes account-wide work. The boundary selects sources by role.
+- Return an empty batch for no work, `Error::Forbidden` for no access and an error if the read fails. The AI read names denied and incomplete lists separately. The bell offers a retry for failed lists. Invalid links fail that source alone.
+- For `counts_only` return just the count and `more` as cheaply as eligibility allows. Count up to 99 and set `more` whenever the scan stops early. Zero with `more` means the result is unknown.
+- For the full read, give each item a title, a local record link, the record kind and ID, company if applicable, a short reason, when it began, any deadline and amount, and the proposed operation and input. Never put secrets or unmasked policy facts in the result. The operation still enforces all decisions, permissions and 2FA.
+- Return the counted rows for automatic totals by currency and the earliest deadline. A list shows totals only when every item was counted and has an amount. For a larger list, return the first five in due order and set `oldest_due` yourself. With `more`, the earliest deadline describes only the rows counted.
+- The boundary ranks groups by late decisions, late personal work, upcoming deadlines and undated work. Within a group, earliest deadlines come first and undated items keep the source's order (AI reviews give the newest first). The preview links to `see_all`, where the source has one, when there is more work.
+
+### Refresh after a change
+
+Call `todos_changed` for the actor or `todos_changed_for(tx, recipients)` for other affected accounts in the owner's transaction. The bell refreshes after commit without a new notification. Opening the bell and switching tabs also refresh the list.
+
+### Upgrade an existing source
+
+Add `key` and `role`, accept `TodoQuery` in `read` and return `TodoBatch` in place of `TodoList`. Move the label to the source. Replace the old `overdue` flag with `due_at` and supply the record, company, reason, amount, `since` and `next` fields. Pass a query to `todos`. Use `TodoQuery::default()` for all work.

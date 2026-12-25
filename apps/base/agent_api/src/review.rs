@@ -478,45 +478,6 @@ impl Default for Reviews {
     }
 }
 
-impl bilibi_notifications::TodoSource for Reviews {
-    fn label(&self) -> &'static str {
-        "AI reviews"
-    }
-    fn read<'a>(
-        &'a self,
-        db: &'a mut Db,
-        scope: &'a bilibi_tenancy::Scope,
-    ) -> bilibi_notifications::TodoFuture<'a> {
-        Box::pin(async move {
-            let client = db.get().await?;
-            let rows = client
-                .query(
-                    "SELECT id,COALESCE(card#>>'{operation,title}','AI changes') FROM base_agent_api_reviews WHERE tenant_id=$1 AND user_id=$2 AND status IN ('open','refused') ORDER BY created_at DESC LIMIT 100",
-                    &[&scope.tenant(), &scope.user()],
-                )
-                .await?;
-            let more = rows.len() > 99;
-            let count = rows.len().min(99);
-            let items = rows
-                .iter()
-                .take(5)
-                .map(|row| bilibi_notifications::TodoItem {
-                    title: format!("Review: {}", row.get::<_, String>(1)),
-                    url: format!("/ai/reviews/{}", row.get::<_, String>(0)),
-                    overdue: false,
-                })
-                .collect();
-            Ok(bilibi_notifications::TodoList {
-                label: self.label().into(),
-                items,
-                count,
-                more,
-                see_all: None,
-            })
-        })
-    }
-}
-
 fn outcome_links(outcome: Option<&Value>, origin: &str) -> Vec<Value> {
     fn one(
         item: &Value,
