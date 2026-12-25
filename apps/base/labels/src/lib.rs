@@ -58,7 +58,7 @@ inventory::submit! { Contribution::new(VOCABULARY, "base/labels", provenance!(),
 inventory::submit! {
     Module {
         id: "base/labels", layer: bilibi_module_registry::Layer::Base,
-        dependencies: &["base/table_columns", "base/module_registry", "base/database", "base/datetime", "base/locale", "base/principal_directory", "base/tenancy", "base/authz", "base/ui", "base/audit", "base/agent_api", "base/menu", "base/settings", "base/system"],
+        dependencies: &["base/table_columns", "base/module_registry", "base/database", "base/datetime", "base/locale", "base/principal_directory", "base/tenancy", "base/authz", "base/ui", "base/audit", "base/agent_api", "base/menu", "base/settings"],
         migrations: &[("base-labels-001-labels", include_str!("../migrations/001-labels.sql")), ("base-labels-002-field-labels", include_str!("../migrations/002-field-labels.sql"))],
         services: &[
             Service { id: SERVICE, factory: |services| {

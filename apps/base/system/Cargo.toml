@@ -21,6 +21,7 @@ bilibi-perf = { path = "../perf" }
 bilibi-queue.workspace = true
 bilibi-residents.workspace = true
 bilibi-settings.workspace = true
+bilibi-system-instance.workspace = true
 bilibi-tenancy = { path = "../tenancy" }
 bilibi-ui.workspace = true
 inventory.workspace = true

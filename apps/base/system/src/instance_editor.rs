@@ -43,11 +43,7 @@ impl Instances {
         client: &(impl tokio_postgres::GenericClient + Sync),
         scope: &Scope,
     ) -> Result<bool> {
-        Ok(scope.impersonator().is_none()
-            && bilibi_authz::roles::assigned(client, scope, scope.user())
-                .await?
-                .iter()
-                .any(|role| role.is_system && role.code.as_deref() == Some("core_admin")))
+        bilibi_system_instance::core_administrator(client, scope).await
     }
     pub async fn authorize_in(
         client: &(impl tokio_postgres::GenericClient + Sync),

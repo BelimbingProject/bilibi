@@ -21,7 +21,7 @@ use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy, Format, Precision};
 use bilibi_locale::Locales;
 use bilibi_settings::Settings;
-use bilibi_system::Instance;
+use bilibi_system_instance::Instance;
 use bilibi_tenancy::{ClientIdentity, ProofFuture, Scope, SelfReport};
 use bilibi_ui::{
     page::{

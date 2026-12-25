@@ -7,7 +7,7 @@ use crate::{
     SoftwareError, STEP_UP,
 };
 use bilibi_module_registry::{Composition, Layer, PinState};
-use bilibi_system::Instance;
+use bilibi_system_instance::{Instance, Role};
 use serde_json::{json, Value};
 
 /// A reviewed request: what is stored, what the person reads, and the
@@ -70,7 +70,7 @@ fn busy(active: Option<&Job>) -> Result<()> {
     }
 }
 fn production_warnings(instance: &Instance) -> Vec<String> {
-    if instance.role == bilibi_system::Role::Production {
+    if instance.role == Role::Production {
         vec![
             "This changes Production. Pick a quiet time: the instance pauses for about a minute."
                 .into(),

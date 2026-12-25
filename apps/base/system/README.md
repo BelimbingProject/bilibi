@@ -4,7 +4,7 @@
 
 **Not for:** reading `BILIBI_ENV` or the origin to decide which instance this is, or operation contracts (use `base/system_agent`).
 
-The `/system/*` page routes and write contracts live in [`base/system_agent`](../system_agent/README.md) because `base/system` sits below `base/agent_api`. Both the live pages and AI Connect invoke the same `Instances` and `Locales` owner methods.
+The `/system/*` page routes and write contracts live in [`base/system_agent`](../system_agent/README.md) so `base/system` stays independent of `base/agent_api`. Both the live pages and AI Connect invoke the same `Instances` and `Locales` owner methods.
 
 ## Installation policy (`src/installation_editor.rs`)
 
@@ -66,7 +66,9 @@ Runtime and screenshot evidence for slice O5 is recorded outside the checkout
 under the task's `data/bilibi-o5/` directory. Follow `docs/runtime-parity.md`
 from the repository root for disposable database and browser procedures.
 
-## Instance identity (`src/instance.rs`)
+## Instance identity (`instance/`, `src/instance.rs`)
+
+`Instance`, `Role`, `InstallationMode` and `valid_instance_name` live in the page-free `bilibi-system-instance` crate (`apps/base/system/instance`) and are re-exported by `bilibi_system`; `src/instance.rs` registers their settings definitions and production seed. Modules that only read `Instance` (`base/agent_api`, `base/software`, `core/agent`) depend on `bilibi-system-instance` rather than `bilibi-system`, keeping the System pages, `base/perf`, `base/residents` and `base/mail` out of their dependency graph.
 
 `Instance::resolve(settings, client)` reads the stored server role from global settings. **`instance.role` is the single source of the role**, read only where behavior depends on it: step-up enforcement, mail relay, software installs and promotion evidence, and whether an agent address is public. No page banner or notice announces it, and there is no instance label or colour setting; the status bar shows only a `Dev` or `Staging` badge (omitted in Production).
 

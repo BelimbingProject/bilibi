@@ -21,7 +21,6 @@ bilibi-menu.workspace = true
 bilibi-session.workspace = true
 bilibi-module-registry.workspace = true
 bilibi-step-up.workspace = true
-bilibi-system.workspace = true
 bilibi-settings.workspace = true
 bilibi-tenancy.workspace = true
 bilibi-ui.workspace = true

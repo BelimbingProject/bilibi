@@ -29,7 +29,7 @@ use bilibi_ui::{
 };
 use std::{future::Future, pin::Pin, sync::Arc};
 
-pub use instance::{
+pub use bilibi_system_instance::{
     valid_instance_name, InstallationMode, Instance, Role, INSTALLATION_MODE_KEY, INSTANCE_MANAGE,
     INSTANCE_ROLE_KEY,
 };

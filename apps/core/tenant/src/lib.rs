@@ -391,7 +391,7 @@ bilibi_step_up::declare!(
 inventory::submit! {
     bilibi_module_registry::Module {
         id:"core/tenant", layer:bilibi_module_registry::Layer::Core,
-        dependencies:&["base/table_columns", "base/agent_api","base/authz","base/audit","base/database","base/datetime","base/grid","base/locale","base/mail","base/menu","base/module_registry","base/session","base/settings","base/step_up","base/system","base/tenancy","base/ui","core/company","core/user"], migrations:&[],
+        dependencies:&["base/table_columns", "base/agent_api","base/authz","base/audit","base/database","base/datetime","base/grid","base/locale","base/mail","base/menu","base/module_registry","base/session","base/settings","base/step_up","base/tenancy","base/ui","core/company","core/user"], migrations:&[],
         services:&[
             bilibi_module_registry::Service { id:SERVICE, factory:|services| {
                 let facade = Arc::new(TenantService {

@@ -25,7 +25,6 @@ bilibi-person = { path = "../person" }
 bilibi-affiliation = { path = "../affiliation" }
 bilibi-database.workspace = true
 bilibi-security.workspace = true
-bilibi-system.workspace = true
 tokio-postgres.workspace = true
 tokio.workspace = true
 argon2.workspace = true
@@ -69,6 +68,7 @@ axum.workspace = true
 futures-util.workspace = true
 tokio-tungstenite.workspace = true
 bilibi-database-pool.workspace = true
+bilibi-system.workspace = true
 bilibi-walkthrough-fixture = { path = "../../../fixtures/walkthrough" }
 bilibi-base = { path = "../../base" }
 bilibi-core = { path = ".." }

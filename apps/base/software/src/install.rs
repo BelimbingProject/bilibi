@@ -8,7 +8,7 @@ use crate::{
 };
 use bilibi_authz::authorize_operator;
 use bilibi_database::{Db, Error, MutationTransaction, Result};
-use bilibi_system::Instance;
+use bilibi_system_instance::Instance;
 use bilibi_tenancy::Scope;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

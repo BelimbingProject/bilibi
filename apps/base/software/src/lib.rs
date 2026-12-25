@@ -4,7 +4,7 @@
 //!
 //! Facts come from one place each: the running program for the Domains and
 //! versions (`bilibi_module_registry::Composition`, handed in by the host as
-//! `bootstrap.composition`), `bilibi_system::Instance` for which instance
+//! `bootstrap.composition`), `bilibi_system_instance::Instance` for which instance
 //! this is, the published catalogue for what can be chosen, and the job
 //! tables here for history and add-ons.
 mod agent;
@@ -37,7 +37,7 @@ use bilibi_settings::{
     Definition, Editor, ScopeKind, Setting, Settings, Validator, ValueType, DEFINITIONS,
 };
 use bilibi_step_up::StepUp;
-use bilibi_system::Instance;
+use bilibi_system_instance::Instance;
 use bilibi_tenancy::{Authentication, Scope};
 use serde_json::{json, Value};
 use std::sync::{Arc, OnceLock};
@@ -757,7 +757,7 @@ inventory::submit! { Contribution::new(ROUTES, "base/software.releases", provena
 inventory::submit! {
     bilibi_module_registry::Module {
         id: "base/software", layer: bilibi_module_registry::Layer::Base,
-        dependencies: &["base/table_columns", "base/module_registry", "base/database", "base/tenancy", "base/authz", "base/agent_api", "base/settings", "base/step_up", "base/system", "base/notifications", "base/schedule", "base/integration", "base/audit", "base/ui", "base/menu", "base/datetime", "base/locale"],
+        dependencies: &["base/table_columns", "base/module_registry", "base/database", "base/tenancy", "base/authz", "base/agent_api", "base/settings", "base/step_up", "base/notifications", "base/schedule", "base/integration", "base/audit", "base/ui", "base/menu", "base/datetime", "base/locale"],
         migrations: &[("base-software-001-jobs", include_str!("../migrations/001-jobs.sql")), ("base-software-002-settled", include_str!("../migrations/002-settled.sql")), ("base-software-003-local-builds", include_str!("../migrations/003-local-builds.sql")), ("base-software-004-github-and-upload", include_str!("../migrations/004-github-and-upload.sql")), ("base-software-005-paused", include_str!("../migrations/005-paused.sql")), ("base-software-006-installer-heartbeat", include_str!("../migrations/006-installer-heartbeat.sql")), ("base-software-007-release-trust", include_str!("../migrations/007-release-trust.sql")), ("base-software-008-update-notices", include_str!("../migrations/008-update-notices.sql"))],
         // Declaration order is build order: the page service reads this one.
         services: &[bilibi_module_registry::Service { id: SERVICE, factory: |services| {

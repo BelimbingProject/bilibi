@@ -17,7 +17,7 @@ use crate::{
     APP_MIME_TYPE,
 };
 use bilibi_database::Db;
-use bilibi_system::Instance;
+use bilibi_system_instance::Instance;
 use bilibi_tenancy::{Scope, SelfReport};
 use serde_json::{json, Map, Value};
 

@@ -5,7 +5,7 @@ use crate::{
     ContractFileRef, Error, Handler, Result, WriteHandler, MAX_CONTRACT_FILES,
 };
 use bilibi_database::Db;
-use bilibi_system::Instance;
+use bilibi_system_instance::Instance;
 use bilibi_tenancy::Scope;
 use serde_json::Value;
 use std::collections::BTreeMap;
