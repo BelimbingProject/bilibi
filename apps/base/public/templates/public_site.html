@@ -31,6 +31,7 @@
 {{ site_facts }}
 {% endif %}
 {% endcall %}
+{{ logo_modal }}
 {% call ui::card(id="public-site-hostnames-card", title="Hostnames", inner_class="p-0") %}{{ hostnames }}{% endcall %}
 {% if let Some(add) = add %}
 {% call dialog::modal(id="public-site-hostname-modal", title="Add hostname", cancel_event="cancel_add", owns_flash=true, messages=flash) %}

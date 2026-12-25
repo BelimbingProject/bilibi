@@ -301,6 +301,8 @@ pub struct Draft {
     pub reminder_email: Option<bool>,
     /// The tag codes it carries (`core.activity.tags`).
     pub tags: Vec<String>,
+    /// Explicit filing company; `None` uses the current desk or actor company.
+    pub(crate) company: Option<i64>,
 }
 impl Draft {
     /// What this draft is, read from its tags.
@@ -332,7 +334,17 @@ impl Draft {
             reminder_minutes: None,
             reminder_email: None,
             tags: vec![shape.tag()],
+            company: None,
         }
+    }
+    /// Sets an explicit filing company (`None` uses the current desk).
+    pub fn with_company(mut self, company: Option<i64>) -> Self {
+        self.company = company;
+        self
+    }
+    /// Explicit filing company chosen on this draft, if any.
+    pub fn company(&self) -> Option<i64> {
+        self.company
     }
     /// The common fields, with the shape tag first when the caller did not
     /// name it.

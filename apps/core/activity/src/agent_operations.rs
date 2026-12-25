@@ -1,15 +1,13 @@
-//! Operation contracts for activities. The pages and panels call the write
-//! contracts too, so every door shares one rule set. References are
-//! `{kind, id}` in input; reads add `label` and `path`.
+//! Operation contracts for activities. Pages and panels call the write
+//! contracts too; references are `{kind, id}` in input (`{label, path}` on read).
 use crate::{
     Activities, Activity, Apply, Common, Direction, Draft, EventInput, Filter, Frequency, Guest,
     GuestRow, Mine, Patch, Priority, Reference, Repeat, Response, Shape, State, Status, WriteError,
     MANAGE, MAX_OCCURRENCES, MAX_REMINDERS, MAX_REMINDER_MINUTES, MAX_TAGS, VIEW,
 };
-use bilibi_agent_api::version;
 use bilibi_agent_api::{
-    Channels, Definitions, Guide, Handler, Operation, OperationClient, OperationFuture,
-    ReadHandler, WriteHandler, DEFINITIONS,
+    version, Channels, Definitions, Guide, Handler, Operation, OperationClient, OperationFuture,
+    ReadHandler, Reader, WriteHandler, DEFINITIONS,
 };
 use bilibi_database::{Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
@@ -34,8 +32,6 @@ pub(crate) fn bind(owner: Arc<Activities>) -> bilibi_module_registry::Result<()>
 pub(crate) fn owner() -> bilibi_agent_api::Result<&'static Activities> {
     OWNER.get().map(Arc::as_ref).ok_or(Error::Internal.into())
 }
-
-use bilibi_agent_api::Reader;
 
 trait ActivityReader {
     fn time(&mut self, key: &str) -> Option<Option<Timestamp>>;
@@ -322,6 +318,16 @@ fn draft(input: &Value) -> bilibi_agent_api::Result<Draft> {
             parsed
         }
     };
+    let company = match reader.at().get("company_id") {
+        None | Some(Value::Null) => None,
+        Some(value) => match value.as_i64().filter(|id| *id > 0) {
+            Some(id) => Some(id),
+            None => {
+                reader.refuse("company_id", "must be a positive whole number");
+                None
+            }
+        },
+    };
     let event = EventInput {
         common,
         status,
@@ -336,7 +342,7 @@ fn draft(input: &Value) -> bilibi_agent_api::Result<Draft> {
         join_url: reader.text("join_url"),
         meeting_type: reader.text("meeting_type"),
     };
-    reader.done(Draft::event(&event))
+    reader.done(Draft::event(&event).with_company(company))
 }
 
 fn patch(input: &Value) -> bilibi_agent_api::Result<Patch> {
@@ -506,6 +512,7 @@ fn draft_record(records: &bilibi_records::Records, draft: &Draft) -> Value {
         }),
         "shared": draft.shared,
         "assignee_user_id": draft.assignee,
+        "company_id": draft.company,
         "guests": draft.guests.iter().map(guest_input).collect::<Vec<_>>(),
     })
 }
@@ -1279,31 +1286,22 @@ fn guests_schema() -> Value {
     json!({"type":"array","description":"People invited: colleagues by user_id, Core people by person_id, or email addresses.","items":guest_schema()})
 }
 fn common_properties() -> serde_json::Map<String, Value> {
-    let mut properties = serde_json::Map::new();
-    properties.insert(
-        "title".into(),
-        json!({"type":"string","maxLength":160,"description":"The subject, 1–160 characters."}),
-    );
-    properties.insert("related".into(), reference_schema());
-    properties.insert("shared".into(), shared_schema(false));
-    properties.insert(
-        "assignee_user_id".into(),
-        json!({"type":"integer","minimum":1,"description":"An active account; you when omitted."}),
-    );
-    properties.insert("guests".into(), guests_schema());
-    properties.insert(
-        "description".into(),
-        json!({"type":"string","maxLength":10000}),
-    );
-    properties.insert(
-        "internal_notes".into(),
-        json!({"type":"string","maxLength":10000,"description":"Never sent to guests."}),
-    );
-    properties.insert("tags".into(), tags_schema());
-    // Notes have no reminders; the rule refuses them there.
-    properties.insert("reminder_minutes".into(), reminder_minutes_schema());
-    properties.insert("reminder_email".into(), reminder_email_schema());
-    properties
+    json!({
+        "title": {"type":"string","maxLength":160,"description":"The subject, 1–160 characters."},
+        "company_id": {"type":"integer","minimum":1,"description":"Operating company ID to file under; defaults to your current desk when omitted."},
+        "related": reference_schema(),
+        "shared": shared_schema(false),
+        "assignee_user_id": {"type":"integer","minimum":1,"description":"An active account; you when omitted."},
+        "guests": guests_schema(),
+        "description": {"type":"string","maxLength":10000},
+        "internal_notes": {"type":"string","maxLength":10000,"description":"Never sent to guests."},
+        "tags": tags_schema(),
+        "reminder_minutes": reminder_minutes_schema(),
+        "reminder_email": reminder_email_schema(),
+    })
+    .as_object()
+    .cloned()
+    .unwrap_or_default()
 }
 fn tags_schema() -> Value {
     json!({"type":"array","items":{"type":"string","maxLength":64},"description":"Tag codes from the tenant's Activity tag list (core.activity.tags), at most 20. In a change, the whole set: an empty list clears every tag."})

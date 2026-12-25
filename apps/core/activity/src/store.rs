@@ -23,9 +23,12 @@ use serde_json::{json, Value};
 use std::time::SystemTime;
 use tokio_postgres::{types::ToSql, Row, Transaction};
 
+mod filing;
 mod listing;
 mod system_close;
 mod visibility;
+
+pub(crate) use filing::{filing_company, resolve_filing_company};
 
 /// Where a new activity is filed and who for: the account it is created as
 /// and, when a system principal files it, that principal.
@@ -137,17 +140,6 @@ fn audit_values(a: &Activity) -> Value {
         "reminder_email": a.reminder_email,
         "version": a.version,
     })
-}
-
-/// The company an activity is filed under: the desk the creator works at,
-/// else their own company. It grants no access. A company withheld from an AI
-/// connection is not replaced by either.
-pub(crate) fn filing_company(scope: &Scope) -> Option<i64> {
-    scope
-        .default_company()
-        .ok()?
-        .or(scope.actor().organisation())
-        .map(|company| company.get())
 }
 
 /// Who is reading, and how far their oversight read (`core.activity.all.view`)
@@ -709,15 +701,7 @@ impl Store<'_> {
             draft.reminder_minutes = draft.reminder_minutes.or(defaults.minutes);
             draft.reminder_email = draft.reminder_email.or(defaults.email);
         }
-        if filing_company(scope).is_none() {
-            return Err(WriteError::Invalid(vec![FieldError::new(
-                "company",
-                scope.withheld_company().map_or_else(
-                    || "Your account has no company to file activities under.".to_owned(),
-                    |withheld| withheld.refusal(),
-                ),
-            )]));
-        }
+        draft.company = Some(resolve_filing_company(client, scope, draft.company, false).await?);
         let mut errors = Vec::new();
         let tag_check = self.check_tags(client, scope, &[], &draft.tags).await;
         let touched = Touched {
@@ -749,7 +733,7 @@ impl Store<'_> {
         self.lock_related(tx.sql(), scope, "related", draft.related.as_ref())
             .await?;
         let (tenant, user) = (scope.tenant(), scope.user());
-        let company = filing_company(scope).ok_or(Error::Internal)?;
+        let company = resolve_filing_company(tx.sql(), scope, draft.company, true).await?;
         let filing = Filing {
             tenant,
             company,
@@ -2412,10 +2396,9 @@ impl Store<'_> {
             ))
         })?;
         let work_calendar = if repeat.working_days_only {
-            let company = scope
-                .current_company()
-                .or(scope.actor().organisation())
-                .ok_or(Error::Internal)?;
+            let company =
+                bilibi_party_ids::OrganisationId::new(draft.company.ok_or(Error::Internal)?)
+                    .map_err(|_| Error::Internal)?;
             match self
                 .calendars
                 .default_for_on(client, scope, company)
@@ -2483,7 +2466,7 @@ impl Store<'_> {
         self.lock_related(tx.sql(), scope, "related", plan.draft.related.as_ref())
             .await?;
         let (tenant, user) = (scope.tenant(), scope.user());
-        let company = filing_company(scope).ok_or(Error::Internal)?;
+        let company = resolve_filing_company(tx.sql(), scope, plan.draft.company, true).await?;
         let rule = repeat.clone();
         let (weekdays, month_day, work_calendar) = (
             plan.weekdays.clone(),

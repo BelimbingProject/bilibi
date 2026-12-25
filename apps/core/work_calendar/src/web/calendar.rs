@@ -372,10 +372,28 @@ impl Record {
             // searches the zones. A change arriving after Cancel opens nothing.
             "rule_draft" => {
                 if matches!(self.dialog, Dialog::Rule(_)) {
+                    let mut values = form(value, "rule")?;
+                    periods::sync_week(&mut values);
                     self.dialog = Dialog::Rule(Draft {
-                        values: form(value, "rule")?,
+                        values,
                         errors: BTreeMap::new(),
                     });
+                }
+            }
+            "exception_draft" => {
+                if matches!(self.dialog, Dialog::Exception(_)) {
+                    let mut values = form(value, "exception")?;
+                    let day_type = values.get("type").cloned().unwrap_or_default();
+                    periods::ensure_working_defaults(&mut values, "periods", &day_type);
+                    self.dialog = Dialog::Exception(Draft {
+                        values,
+                        errors: BTreeMap::new(),
+                    });
+                }
+            }
+            "add_period" | "remove_period" => {
+                if let Dialog::Rule(draft) | Dialog::Exception(draft) = &mut self.dialog {
+                    periods::mutate(&mut draft.values, name, value)?;
                 }
             }
             "set_rule" => {
@@ -509,9 +527,7 @@ impl Record {
                 if !field("ends_on").is_empty() {
                     input["ends_on"] = json!(field("ends_on"));
                 }
-                // Hours typed for a day that is not working are sent too, so
-                // the contract refuses them instead of the page dropping them.
-                input["periods"] = json!(week::periods(field("periods")));
+                input["periods"] = json!(periods::collect(&posted, "periods", day_type));
                 let result = self
                     .pages
                     .submit(
@@ -609,8 +625,9 @@ impl Record {
             Err(refusal @ Refusal::Invalid(_)) => {
                 // A field the dialog shows carries its refusal; the rest
                 // (a calendar gone meanwhile) is said on the page.
-                let (errors, rest) =
-                    refusal.fields(|key| posted.contains_key(key) || week::is_field(key));
+                let (errors, rest) = refusal.fields(|key| {
+                    posted.contains_key(key) || week::is_field(key) || key == "periods"
+                });
                 if rest.is_empty() {
                     self.flash.clear();
                 } else {
@@ -1102,48 +1119,12 @@ impl Record {
         })
     }
     fn exception_dialog(&self, draft: &Draft) -> Result<Html> {
-        let value = |key: &str| draft.values.get(key).cloned().unwrap_or_default();
-        let errors = |key: &str| draft.errors.get(key).cloned().unwrap_or_default();
-        let field = |key: &str, label: &str| {
-            Field::in_form("exception", key)
-                .id(format!("work-calendar-exception-{}", key.replace('_', "-")))
-                .label(label)
-                .value(value(key))
-                .errors(errors(key))
-        };
-        let mut name = field("name", "Label")
-            .hint("Example: Year-end shutdown")
-            .attr("maxlength", "120")
-            .required();
-        name.attrs.autofocus = true;
-        let rows = vec![
-            vec![render(name)?],
-            vec![
-                render(field("starts_on", "From").kind(InputKind::Date).required())?,
-                render(
-                    field("ends_on", "To")
-                        .kind(InputKind::Date)
-                        .hint("Same date for one day (maximum 366 days)."),
-                )?,
-            ],
-            vec![
-                render(
-                    field("type", "Type")
-                        .kind(InputKind::Select)
-                        .options(week::types())
-                        .hint(week::TYPES_EXPLAINED),
-                )?,
-                render(
-                    field("periods", "Hours")
-                        .placeholder("09:00-13:00")
-                        .hint("Working days only, as comma-separated HH:MM-HH:MM ranges (end before start crosses midnight)."),
-                )?,
-            ],
-        ];
         let body = render(DialogForm {
             id: "work-calendar-exception-form",
-            event: "add_exception",
-            rows,
+            event: "exception_draft",
+            change: true,
+            submit: "add_exception",
+            rows: periods::exception_rows(draft)?,
             actions: dialog_actions("Add exception", "Adding…", "close_dialog")?,
             ..DialogForm::default()
         })?;
@@ -1279,12 +1260,11 @@ impl Record {
             title: "Back to calendars",
             ..BackLink::default()
         })?;
-        actions.push(&render(ActionLink {
+        actions.push(&render(Button {
             id: "work-calendar-month",
-            icon: "calendar-days",
             href: &format!("{CALENDARS_PATH}/{}/month", calendar.code),
             body: Html::text("Month view"),
-            ..ActionLink::default()
+            ..Button::default()
         })?);
         if manage {
             actions.push(&render(if calendar.status == "active" {
@@ -1310,7 +1290,6 @@ impl Record {
         }
         let header = render(Header {
             title: Html::text(&calendar.name),
-            subtitle: "Work calendar",
             actions,
             ..Header::default()
         })?;

@@ -6,8 +6,8 @@
 //! "whose" filters apply to all, and dragging on the calendar or a tile
 //! calls the same change contract.
 use super::{
-    event, form::Dialog, icon, refusal, render, sentences, series_delete, status_badge, urgency,
-    BrowserZone, Clock, Pages, Refusal, Region, DONE_FAILED, DONE_FORBIDDEN,
+    close_activity, company, event, form::Dialog, icon, render, reopen_activity, series_delete,
+    status_badge, urgency, BrowserZone, Clock, Pages, Region,
 };
 use crate::{Activity, Filter, Mine, Reference, Shape, Sort, State};
 use bilibi_database::Db;
@@ -23,7 +23,7 @@ use bilibi_ui::{
     list_state::{InvalidPageSize, FILTERS_FORM},
     lists::RecordLink,
     page::*,
-    params, BuiltinColumn, Button, ButtonVariant, Card, ColumnsOutcome, ConfirmDialog, EmptyState,
+    params, BuiltinColumn, Button, ButtonVariant, Card, ColumnsOutcome, EmptyState,
     Filter as ListFilter, FilterToolbar, FlashGroup, FlexRow, FlexTable, Header, Html, Icon,
     IconButton, ListColumns, ListSpec, ListState, PageCounts, Pagination, SortDir, StatusKind, Tab,
     TableEmpty, Tabs, ToolbarControl, NO_FLASH,
@@ -94,7 +94,7 @@ fn columns() -> Result<ListColumns> {
             BuiltinColumn::new("title", "Subject")
                 .grid_field("activities.subject")
                 .sortable("title"),
-            BuiltinColumn::new("kind", "Shape").grid_field("activities.kind"),
+            BuiltinColumn::new("kind", "Kind").grid_field("activities.kind"),
             BuiltinColumn::new("status", "Status")
                 .grid_field("activities.status")
                 .sortable("status"),
@@ -206,8 +206,6 @@ pub(crate) struct Index {
     framed: bool,
     zone: BrowserZone,
     dialog: Option<Dialog>,
-    /// The activity Close asks about: its id, title and version.
-    confirm: Option<(i64, String, i64)>,
     flash: Option<(StatusKind, String)>,
 }
 impl Index {
@@ -232,7 +230,6 @@ impl Index {
             framed,
             zone: BrowserZone::new(),
             dialog: None,
-            confirm: None,
             flash: None,
         })
     }
@@ -323,17 +320,23 @@ impl Index {
                     self.notice = Some(CalendarNotice::Error(bilibi_ui::forbidden(
                         "create activities",
                     )));
-                } else if !super::has_filing_company(scope) {
-                    self.notice = Some(CalendarNotice::Error(super::NO_DESK.into()));
                 } else {
-                    match CalendarSlot::from_event(value, &clock.zone) {
-                        Ok(slot) => {
-                            let (start, end) = slot_times(&slot, &clock);
-                            let assignee = self.slot_assignee(db, scope, &slot).await?;
-                            self.slot = Some(Slot::new(clock, start, end, assignee));
-                            self.notice = None;
+                    let companies = company::writable_companies(db, scope).await?;
+                    if !company::can_file(scope, &companies) {
+                        self.notice = Some(CalendarNotice::Error(super::NO_DESK.into()));
+                    } else {
+                        match CalendarSlot::from_event(value, &clock.zone) {
+                            Ok(slot) => {
+                                let (start, end) = slot_times(&slot, &clock);
+                                let assignee = self.slot_assignee(db, scope, &slot).await?;
+                                self.slot = Some(
+                                    Slot::new(clock, start, end, assignee)
+                                        .with_companies(scope, companies),
+                                );
+                                self.notice = None;
+                            }
+                            Err(sentence) => self.notice = Some(CalendarNotice::Error(sentence)),
                         }
-                        Err(sentence) => self.notice = Some(CalendarNotice::Error(sentence)),
                     }
                 }
             }
@@ -355,7 +358,7 @@ impl Index {
                     )));
                     return Ok(None);
                 }
-                if !super::has_filing_company(scope) {
+                if !company::can_file(scope, &slot.companies) {
                     self.notice = Some(CalendarNotice::Error(super::NO_DESK.into()));
                     return Ok(None);
                 }
@@ -370,14 +373,18 @@ impl Index {
                         Dialog::new(slot.kind, None, &slot.clock)
                             .at(slot.start, slot.end, slot.follows)
                             .titled(&slot.title)
-                            .assigned(slot.assignee),
+                            .assigned(slot.assignee)
+                            .with_companies(scope, slot.companies)
+                            .company(&slot.company_id),
                     );
                     return Ok(None);
                 }
                 let mut dialog = Dialog::new(slot.kind, None, &slot.clock)
                     .at(slot.start, slot.end, slot.follows)
                     .titled(&slot.title)
-                    .assigned(slot.assignee.clone());
+                    .assigned(slot.assignee.clone())
+                    .with_companies(scope, slot.companies.clone())
+                    .company(&slot.company_id);
                 let pages = self.pages.shared();
                 // The compact draft already read its fields into the dialog;
                 // the submit reads only what the full form posts.
@@ -523,30 +530,37 @@ impl Index {
                 if !self.pages.activities.may_create(db, scope).await? {
                     self.flash =
                         Some((StatusKind::Error, bilibi_ui::forbidden("create activities")));
-                } else if !super::has_filing_company(scope) {
-                    self.flash = Some((StatusKind::Error, super::NO_DESK.into()));
                 } else {
-                    let kind = match value["kind"].as_str() {
-                        Some("call") => Shape::Call,
-                        Some("meeting") => Shape::Meeting,
-                        Some("note") => Shape::Note,
-                        _ => Shape::Task,
-                    };
-                    let related = match &self.related {
-                        Some(r) => self
-                            .pages
-                            .records
-                            .resolve(db, scope, std::slice::from_ref(r))
-                            .await?
-                            .into_iter()
-                            .next()
-                            .filter(|r| r.label.is_some()),
-                        None => None,
-                    };
-                    self.slot = None;
-                    let clock =
-                        Clock::new(db, &self.pages, scope, self.zone.zone.as_deref()).await?;
-                    self.dialog = Some(Dialog::new(kind, related, &clock).on_record());
+                    let companies = company::writable_companies(db, scope).await?;
+                    if !company::can_file(scope, &companies) {
+                        self.flash = Some((StatusKind::Error, super::NO_DESK.into()));
+                    } else {
+                        let kind = match value["kind"].as_str() {
+                            Some("call") => Shape::Call,
+                            Some("meeting") => Shape::Meeting,
+                            Some("note") => Shape::Note,
+                            _ => Shape::Task,
+                        };
+                        let related = match &self.related {
+                            Some(r) => self
+                                .pages
+                                .records
+                                .resolve(db, scope, std::slice::from_ref(r))
+                                .await?
+                                .into_iter()
+                                .next()
+                                .filter(|r| r.label.is_some()),
+                            None => None,
+                        };
+                        self.slot = None;
+                        let clock =
+                            Clock::new(db, &self.pages, scope, self.zone.zone.as_deref()).await?;
+                        self.dialog = Some(
+                            Dialog::new(kind, related, &clock)
+                                .on_record()
+                                .with_companies(scope, companies),
+                        );
+                    }
                 }
             }
             "close_modal" => self.dialog = None,
@@ -568,34 +582,19 @@ impl Index {
                     }));
                 }
             }
-            "request_close" => {
-                let id = value["id"]
-                    .as_str()
-                    .and_then(|v| v.parse::<i64>().ok())
-                    .ok_or(Error::Invalid)?;
-                let activity = self.pages.activities.get(db, scope, id).await?;
-                self.confirm = Some((activity.id, activity.title, activity.version));
-            }
-            "cancel_close" => self.confirm = None,
             "close" => {
-                let Some((id, title, version)) = self.confirm.take() else {
-                    return Ok(None);
-                };
-                let call = self
-                    .pages
-                    .call(scope, credential, "close", "core.activity.close");
                 self.flash = Some(
-                    match self
-                        .pages
-                        .contracts
-                        .submit(db, &call, serde_json::json!({"id": id, "version": version}))
-                        .await
-                    {
-                        Ok(_) => (StatusKind::Success, format!("“{title}” marked done.")),
-                        Err(error) => match refusal(error, DONE_FORBIDDEN, DONE_FAILED)? {
-                            Refusal::Message(message) => (StatusKind::Error, message),
-                            Refusal::Fields(fields) => (StatusKind::Error, sentences(&fields)),
-                        },
+                    match close_activity(db, &self.pages, scope, credential, value).await? {
+                        Ok((_, msg)) => (StatusKind::Success, msg),
+                        Err(msg) => (StatusKind::Error, msg),
+                    },
+                );
+            }
+            "reopen" => {
+                self.flash = Some(
+                    match reopen_activity(db, &self.pages, scope, credential, value).await? {
+                        Ok(msg) => (StatusKind::Success, msg),
+                        Err(msg) => (StatusKind::Error, msg),
                     },
                 );
             }
@@ -662,23 +661,30 @@ impl Index {
                 bilibi_ui::flex_table::Cell::instant(clock.instant(activity.when()))
             },
         );
-        if !activity.is_closed()
-            && activity.shape().closing().is_some()
-            && self.pages.activities.may_edit(db, scope, activity).await?
-        {
+        let editable = activity.shape() != Shape::Note
+            && self.pages.activities.may_edit(db, scope, activity).await?;
+        if editable && !activity.is_closed() && activity.shape().closing().is_some() {
             row.actions.push(&render(IconButton {
                 id: &format!("activities-close-{id}"),
                 aria_label: &format!("Mark done for {}", activity.title),
-                event: "request_close",
+                event: "close",
                 name: "id",
                 value: &id,
                 class: "ui-named-action",
                 ..IconButton::new("check-circle", "Mark done")
             })?);
+        } else if editable && activity.is_closed() && activity.shape().opening().is_some() {
+            row.actions.push(&render(IconButton {
+                id: &format!("activities-reopen-{id}"),
+                aria_label: &format!("Reopen {}", activity.title),
+                event: "reopen",
+                name: "id",
+                value: &id,
+                class: "ui-named-action",
+                ..IconButton::new("arrow-uturn-left", "Reopen")
+            })?);
         }
-        if activity.series_id.is_some()
-            && self.pages.activities.may_edit(db, scope, activity).await?
-        {
+        if editable && activity.series_id.is_some() {
             row.actions.push(&render(IconButton {
                 id: &format!("activities-delete-series-{id}"),
                 event: "request_delete_series",
@@ -910,7 +916,7 @@ impl Index {
         drawn.items = items;
         drawn.day_marks = marks;
         drawn.follows_browser_zone = clock.display.mode == bilibi_datetime::Mode::Local;
-        let can_file = may_create && super::has_filing_company(scope);
+        let can_file = company::may_file(db, scope, may_create).await?;
         drawn.creatable = can_file;
         drawn.add_above = can_file;
         if let Some((id, zone)) = &self.moving {
@@ -942,31 +948,12 @@ impl Index {
 
         let clock = Clock::new(db, &self.pages, scope, self.zone.zone.as_deref()).await?;
         let may_create = self.pages.activities.may_create(db, scope).await?;
-        let can_file = may_create && super::has_filing_company(scope);
-        let mut actions = Html::EMPTY;
-        if can_file {
-            for (kind, label) in [
-                ("call", "Log call"),
-                ("meeting", "New meeting"),
-                ("task", "New task"),
-                ("note", "New note"),
-            ] {
-                actions.push(&render(Button {
-                    id: &format!("activities-new-{kind}"),
-                    button_type: "button",
-                    event: "new",
-                    name: "kind",
-                    value: kind,
-                    variant: if kind == "task" {
-                        ButtonVariant::Primary
-                    } else {
-                        ButtonVariant::default()
-                    },
-                    body: Html::text(label),
-                    ..Button::default()
-                })?);
-            }
-        }
+        let can_file = company::may_file(db, scope, may_create).await?;
+        let actions = if can_file {
+            company::create_buttons("activities")?
+        } else {
+            Html::EMPTY
+        };
         let mut flash = NO_FLASH;
         if let Some((kind, message)) = &self.flash {
             match kind {
@@ -994,6 +981,11 @@ impl Index {
         if may_create && !can_file {
             body.push(&super::no_desk_alert(db, scope, "activities-no-desk").await?);
         }
+        let (cal_href, list_href, board_href) = (
+            self.display_href("calendar"),
+            self.display_href("list"),
+            self.display_href("board"),
+        );
         body.push(&render(Tabs {
             id: "activities-display",
             label: "Show activities as",
@@ -1001,25 +993,15 @@ impl Index {
             tabs: vec![
                 Tab {
                     id: "activities-display-calendar",
-                    ..Tab::button(
-                        "display",
-                        "calendar",
-                        "Calendar",
-                        self.display == Display::Calendar,
-                    )
+                    ..Tab::patch(&cal_href, "Calendar", self.display == Display::Calendar)
                 },
                 Tab {
                     id: "activities-display-list",
-                    ..Tab::button("display", "list", "List", self.display == Display::Table)
+                    ..Tab::patch(&list_href, "List", self.display == Display::Table)
                 },
                 Tab {
                     id: "activities-display-board",
-                    ..Tab::button(
-                        "display",
-                        "board",
-                        "Status tiles",
-                        self.display == Display::Board,
-                    )
+                    ..Tab::patch(&board_href, "Status tiles", self.display == Display::Board)
                 },
             ],
         })?);
@@ -1048,7 +1030,7 @@ impl Index {
             ToolbarControl::select(
                 "activities-kind",
                 "kind",
-                "Shape",
+                "Kind",
                 &form["kind"],
                 choices(&[
                     ("All kinds", "all"),
@@ -1120,7 +1102,7 @@ impl Index {
                     .map(|(label, code)| (code.clone(), label.clone()))
                     .collect();
                 let (card, count) = self
-                    .table_view(db, scope, &clock, &mut tag_labels, may_create)
+                    .table_view(db, scope, &clock, &mut tag_labels, can_file)
                     .await?;
                 body.push(&card);
                 count
@@ -1131,17 +1113,6 @@ impl Index {
         }
         if let Some(open) = &self.series_delete {
             body.push(&series_delete::dialog(&open.title, &open.errors, false)?);
-        }
-        if let Some((_, title, _)) = &self.confirm {
-            body.push(&render(ConfirmDialog {
-                id: "activities-confirm",
-                consequence: &format!("“{title}” will be marked done."),
-                detail: "A call or meeting is marked held, a task completed.",
-                confirm: "Mark done",
-                working: "Marking done…",
-                confirm_event: "close",
-                cancel_event: "cancel_close",
-            })?);
         }
         if let Some(dialog) = &self.dialog {
             body.push(&dialog.render(
@@ -1190,6 +1161,12 @@ impl Index {
         query
     }
 
+    fn display_href(&self, display: &str) -> String {
+        let mut query = self.address();
+        query.insert("display".into(), display.into());
+        params::address("/activities", &query)
+    }
+
     /// The table of one page of activities, with its pagination.
     async fn table_view(
         &mut self,
@@ -1197,7 +1174,7 @@ impl Index {
         scope: &Scope,
         clock: &Clock,
         tag_labels: &mut HashMap<String, String>,
-        may_create: bool,
+        can_file: bool,
     ) -> Result<(Html, usize)> {
         let mut page = self
             .pages
@@ -1318,7 +1295,7 @@ impl Index {
                 )
                 .action(clear)
             } else {
-                if may_create && super::has_filing_company(scope) {
+                if can_file {
                     EmptyState::missing(
                         "No activities yet",
                         "Add a task, call, meeting or note to track work here.",
@@ -1333,11 +1310,6 @@ impl Index {
                         body: Html::text("New task"),
                         ..Button::default()
                     })?)
-                } else if may_create {
-                    EmptyState::missing(
-                        "No activities yet",
-                        "Activities are filed under the company on your desk. You have no desk yet.",
-                    )
                 } else {
                     EmptyState::missing(
                         "No activities yet",
@@ -1367,6 +1339,11 @@ impl LiveState<Scope, Error> for Index {
                     self.series = series(query);
                     self.display = Display::parse(query);
                     self.calendar_query = calendar_query(query);
+                    self.moving = None;
+                    self.move_errors.clear();
+                    self.board_moving = None;
+                    self.board_errors.clear();
+                    self.slot = None;
                     self.notice = None;
                 }
                 LiveInput::Event(value) => {

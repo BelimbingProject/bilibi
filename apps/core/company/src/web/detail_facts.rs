@@ -401,11 +401,10 @@ pub(super) fn activities_fact<'a>(
             let button = if editable {
                 render(&IconButton {
                     context: IconContext::Inline,
-                    kind: IconKind::Danger,
                     event: "request_remove_activity",
                     name: "index",
                     value: &index_str,
-                    ..IconButton::new("close", &remove_label)
+                    ..IconButton::delete(&remove_label)
                 })?
             } else {
                 Html::EMPTY
@@ -446,28 +445,11 @@ pub(super) fn activities_fact<'a>(
             value: value_html,
         });
     }
-    let mut field = InlineField::new(
-        "company-scope_activities",
-        "scope_activities",
-        format!("Edit {}", words.get(&fields::ACTIVITIES)),
-        value
-            .map(|v| serde_json::to_string_pretty(&v).unwrap_or_default())
-            .unwrap_or_default(),
-    )
-    .version(company.version)
-    .allow_empty()
-    .status(status);
-    field.id_value = company.id.to_string();
-    field.save_event = "save_structured_field".into();
-    field.editable = editable;
-    if editable {
-        field.hint = "JSON object (leave the field to save, Escape to cancel).".into();
-    }
-    field.class = "font-mono text-xs".into();
-    field.input_class = "font-mono text-xs".into();
     Ok(Fact {
         title: words.get(&fields::ACTIVITIES),
         id: "scope-activities-section",
-        value: render(&InlineLongText { field, rows: 5 })?,
+        value: render(&MutedValue {
+            text: "Managed by an integration",
+        })?,
     })
 }

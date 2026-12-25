@@ -192,10 +192,17 @@ impl Calendars {
             // searches the zones. A change arriving after Cancel opens nothing.
             "calendar_draft" => {
                 if self.draft.is_some() {
+                    let mut values = form(value, "calendar")?;
+                    periods::sync_week(&mut values);
                     self.draft = Some(Draft {
-                        values: form(value, "calendar")?,
+                        values,
                         errors: BTreeMap::new(),
                     });
+                }
+            }
+            name @ ("add_period" | "remove_period") => {
+                if let Some(draft) = &mut self.draft {
+                    periods::mutate(&mut draft.values, name, value)?;
                 }
             }
             "create_calendar" => self.create(db, scope, credential, value).await?,

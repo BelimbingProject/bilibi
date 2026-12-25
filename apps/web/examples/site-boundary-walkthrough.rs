@@ -233,9 +233,14 @@ async fn main() -> Result<()> {
             "Public site saved.",
         ),
         (
-            "reopen site form",
-            event(json!({"type": "edit_site"})),
-            "value=\"Boundary &#60;Portal&#62; &#38; Co.\"",
+            "update site title inline",
+            event(json!({
+                "type": "save_site_field",
+                "field": "title",
+                "value": "Boundary <Portal> & Co.",
+                "version": "1"
+            })),
+            "Boundary &#60;Portal&#62; &#38; Co.",
         ),
     ];
     check_staff_form(
@@ -252,22 +257,17 @@ async fn main() -> Result<()> {
         (
             "mount customer portal",
             json!({"type": "mount", "path": path, "params": {}}),
-            "id=\"customer-site-facts\"",
-        ),
-        (
-            "open portal options",
-            event(json!({"type": "edit_options"})),
             "id=\"customer-options-registration\"",
         ),
         (
             "enable account requests",
-            event(json!({"type": "save_options", "options[registration]": "true"})),
+            event(json!({"type": "save_options", "registration": "true"})),
             "Portal saved.",
         ),
         (
-            "reopen portal options",
-            event(json!({"type": "edit_options"})),
-            "name=\"options[registration]\" value=\"true\"",
+            "toggle reflects enabled state",
+            json!({"type": "mount", "path": path, "params": {}}),
+            "aria-checked=\"true\"",
         ),
     ];
     check_staff_form(staff_port, &staff_host, &staff_token, path, portal_steps).await?;
@@ -377,6 +377,8 @@ async fn main() -> Result<()> {
 
     staff_server.abort();
     public_server.abort();
-    println!("site boundary: staff and public routes, Host checks, per-tenant hostnames and cookie realms passed");
+    println!(
+        "site boundary: staff and public routes, Host checks, per-tenant hostnames and cookie realms passed"
+    );
     Ok(())
 }

@@ -727,9 +727,9 @@ impl Record {
         let header = render(Header {
             title: Html::text(&set.name),
             subtitle: if set.installation {
-                "Installation-wide holiday set · Available to every company"
+                "Installation-wide · Available to every company"
             } else {
-                "Holiday set"
+                ""
             },
             actions,
             ..Header::default()

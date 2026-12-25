@@ -1529,38 +1529,20 @@ impl CompanyPage {
                 self.close_zone_picker();
                 self.set_status("time_zone", status);
             }
-            "save_legal_entity_type" | "save_structured_field" if self.operation == "detail" => {
+            "save_legal_entity_type" if self.operation == "detail" => {
                 let id = get("id").parse().map_err(|_| Error::Invalid)?;
                 if self.id != Some(id) {
                     return Err(Error::Invalid);
                 }
-                let field = if get("type") == "save_legal_entity_type" {
-                    "legal_entity_type_id"
-                } else {
-                    let field = get("field");
-                    if !["metadata", "scope_activities"].contains(&field) {
-                        return Err(Error::Invalid);
-                    }
-                    field
-                };
+                let field = "legal_entity_type_id";
                 let label = Self::fact_label(field);
                 let raw = get("value");
                 let value = if raw.trim().is_empty() {
                     Ok(Value::Null)
-                } else if field == "legal_entity_type_id" {
+                } else {
                     raw.parse::<i64>()
                         .map(Value::from)
                         .map_err(|_| "is not valid")
-                } else if field == "metadata" {
-                    serde_json::from_str::<Value>(raw)
-                        .ok()
-                        .filter(Value::is_object)
-                        .ok_or("must be a valid JSON object")
-                } else {
-                    serde_json::from_str::<Value>(raw)
-                        .ok()
-                        .filter(|v| v.is_object() || v.is_array())
-                        .ok_or("must be a valid JSON object")
                 };
                 let value = match value {
                     Ok(value) => value,

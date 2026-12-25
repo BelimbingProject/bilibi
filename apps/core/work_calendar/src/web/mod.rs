@@ -15,6 +15,7 @@ mod calendars;
 mod holiday_set;
 mod holiday_sets;
 mod month;
+mod periods;
 mod week;
 
 use crate::WorkCalendars;

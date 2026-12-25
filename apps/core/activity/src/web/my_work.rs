@@ -1,18 +1,18 @@
 //! The home panel "My work": the signed-in person's open tasks and planned
 //! calls and meetings, overdue first, then today, then the next seven days.
-//! Close uses the same contract as the Activities panel.
-use super::{event, refusal, render, sentences, BrowserZone, Clock, Pages, Refusal, Region};
+//! Mark done uses the same contract as the Activities panel, with one-click Reopen.
+use super::{close_activity, event, render, reopen_activity, BrowserZone, Clock, Pages, Region};
 use crate::contributions::CALENDAR_ADDRESS;
 use crate::Reference;
 use bilibi_dashboard::{PanelArgs, PanelCache};
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    lists::RecordLink, page::*, params, ActionLink, BuiltinColumn, ConfirmDialog, FlexRow,
-    FlexTable, Html, IconButton, ListColumns, NoticeKind, PanelNotice, SectionHeading, TableEmpty,
+    lists::RecordLink, page::*, params, ActionLink, BuiltinColumn, Button, FlexRow, FlexTable,
+    Html, IconButton, ListColumns, NoticeKind, PanelNotice, SectionHeading, TableEmpty,
 };
 use jiff::{tz::TimeZone, Timestamp, ToSpan};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::HashMap;
 
 bilibi_table_columns::table_columns! { "core/activity",
@@ -30,8 +30,7 @@ pub(crate) struct MyWork {
     cache: PanelCache,
     columns: ListColumns,
     zone: BrowserZone,
-    confirm: Option<(i64, String, i64)>,
-    notice: Option<(NoticeKind, String)>,
+    notice: Option<(NoticeKind, String, Option<i64>)>,
     framed: bool,
 }
 
@@ -52,7 +51,6 @@ impl MyWork {
             )
             .map_err(|_| Error::Internal)?,
             zone: BrowserZone::new(),
-            confirm: None,
             notice: None,
             framed: request.framed,
         })
@@ -72,38 +70,19 @@ impl MyWork {
                     .map_err(Error::refused)?;
                 self.columns.handle(&values);
             }
-            "request_close" => {
-                let id = value["id"]
-                    .as_str()
-                    .and_then(|v| v.parse::<i64>().ok())
-                    .ok_or(Error::Invalid)?;
-                let activity = self.pages.activities.get(db, scope, id).await?;
-                self.confirm = Some((activity.id, activity.title, activity.version));
-            }
-            "cancel_close" => self.confirm = None,
             "close" => {
-                let Some((id, title, version)) = self.confirm.take() else {
-                    return Ok(());
-                };
-                let call = self
-                    .pages
-                    .call(scope, credential, "close", "core.activity.close");
                 self.notice = Some(
-                    match self
-                        .pages
-                        .contracts
-                        .submit(db, &call, json!({"id": id, "version": version}))
-                        .await
-                    {
-                        Ok(_) => (NoticeKind::Success, format!("“{title}” closed.")),
-                        Err(error) => match refusal(
-                            error,
-                            "close this activity",
-                            "The activity was not closed. Try again.",
-                        )? {
-                            Refusal::Message(message) => (NoticeKind::Error, message),
-                            Refusal::Fields(fields) => (NoticeKind::Error, sentences(&fields)),
-                        },
+                    match close_activity(db, &self.pages, scope, credential, value).await? {
+                        Ok((id, msg)) => (NoticeKind::Success, msg, Some(id)),
+                        Err(msg) => (NoticeKind::Error, msg, None),
+                    },
+                );
+            }
+            "reopen" => {
+                self.notice = Some(
+                    match reopen_activity(db, &self.pages, scope, credential, value).await? {
+                        Ok(msg) => (NoticeKind::Success, msg, None),
+                        Err(msg) => (NoticeKind::Error, msg, None),
                     },
                 );
             }
@@ -146,13 +125,26 @@ impl MyWork {
             description: "Overdue first, then today and the next 7 days.",
             ..SectionHeading::default()
         })?;
-        if let Some((kind, message)) = &self.notice {
+        if let Some((kind, message, closed_id)) = &self.notice {
+            let mut notice_body = Html::text(message);
+            if let Some(id) = closed_id {
+                notice_body.push(&Html::text(" "));
+                notice_body.push(&render(Button {
+                    id: "my-work-reopen",
+                    button_type: "button",
+                    event: "reopen",
+                    name: "id",
+                    value: &id.to_string(),
+                    body: Html::text("Reopen"),
+                    ..Button::default()
+                })?);
+            }
             body.push(&render(PanelNotice {
                 id: "my-work-notice",
                 kind: *kind,
                 dismiss_event: "clear_notice",
                 class: "mb-2",
-                body: Html::text(message),
+                body: notice_body,
             })?);
         }
         WORK.load(
@@ -176,17 +168,6 @@ impl MyWork {
                 href: "/activities?display=list&mine=todo",
                 body: Html::text("View all on Calendar"),
                 ..ActionLink::default()
-            })?);
-        }
-        if let Some((_, title, _)) = &self.confirm {
-            body.push(&render(ConfirmDialog {
-                id: "my-work-confirm",
-                consequence: &format!("“{title}” will be closed."),
-                detail: "A call or meeting is marked held, a task completed.",
-                confirm: "Close",
-                working: "Closing…",
-                confirm_event: "close",
-                cancel_event: "cancel_close",
             })?);
         }
         self.frame(body)
@@ -259,10 +240,12 @@ impl MyWork {
         {
             row.actions.push(&render(IconButton {
                 id: &format!("my-work-close-{id}"),
-                event: "request_close",
+                aria_label: &format!("Mark done for {}", activity.title),
+                event: "close",
                 name: "id",
                 value: &id,
-                ..IconButton::new("check-circle", "Close")
+                class: "ui-named-action",
+                ..IconButton::new("check-circle", "Mark done")
             })?);
         }
         Ok(row)

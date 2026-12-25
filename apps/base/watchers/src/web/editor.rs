@@ -1223,30 +1223,17 @@ impl Editor {
     }
 
     /// A new watcher with no trigger this reader may watch: say so and why,
-    /// with Close only, instead of a form that can never pass its review.
+    /// instead of a form that can never pass its review.
     fn nothing_to_watch() -> Result<Html> {
-        let body = render(Form {
-            id: "watcher-draft-none",
-            event: "draft_close",
-            body: render(EmptyState::missing(
-                "Nothing can be watched yet",
-                "A watcher starts from an event that an installed module offers. None offers one you can read.",
-            ))?,
-            actions: render(Button {
-                id: "watcher-draft-close",
-                variant: ButtonVariant::Primary,
-                button_type: "submit",
-                body: Html::text("Close"),
-                ..Button::default()
-            })?,
-            ..Form::default()
-        })?;
         render(Modal {
             id: "watcher-draft-dialog",
             title: "New watcher",
             cancel_event: "draft_close",
             width: ModalWidth::Compact,
-            body,
+            body: render(EmptyState::missing(
+                "Nothing can be watched yet",
+                "A watcher starts from an event that an installed module offers. None offers one you can read.",
+            ))?,
             ..Modal::default()
         })
     }

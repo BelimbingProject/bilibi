@@ -25,11 +25,12 @@ use bilibi_ui::page::{
     PageFuture, PageRequest,
 };
 use bilibi_ui::{
-    forbidden, params, stale_record, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant,
-    Cluster, CopyButton, CreateButton, EmptyState, ErrorSummary, Fact, Facts, Field, FlashMap,
-    FlexRow, FlexTable, Html, IconButton, InputKind, ListColumns, ListSpec, ListState, StatusKind,
-    TableEmpty, NO_FLASH,
+    forbidden, params, stale_record, Badge, BadgeKind, BuiltinColumn, CommitStates, CreateButton,
+    EmptyState, ErrorSummary, Field, FlashMap, FlexRow, FlexTable, Html, IconButton, InputKind,
+    ListColumns, ListSpec, ListState, StatusKind, TableEmpty, NO_FLASH,
 };
+
+mod inline;
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -126,6 +127,7 @@ struct View<'a> {
     flash: FlashMap<'a>,
     site_form: Option<SiteForm>,
     site_facts: Html,
+    logo_modal: Html,
     hostnames: Html,
     hostname_actions: Html,
     add: Option<HostnameForm>,
@@ -138,6 +140,8 @@ struct SitePage {
     list: ListState,
     columns: ListColumns,
     site: Option<SiteDraft>,
+    logo: Option<inline::LogoDraft>,
+    statuses: CommitStates,
     uploads: bilibi_ui::Uploads,
     add: Option<HostnameDraft>,
     /// The hostname a remove waits to confirm.
@@ -168,6 +172,8 @@ impl SitePage {
             columns: ListColumns::mount("public-site-hostnames", builtins())
                 .map_err(|_| Error::Internal)?,
             site: None,
+            logo: None,
+            statuses: CommitStates::default(),
             uploads: bilibi_ui::Uploads::new([bilibi_ui::UploadSpec::new(
                 "logo",
                 crate::sites::LOGO_MAX_BYTES,
@@ -257,95 +263,7 @@ impl SitePage {
         })
     }
 
-    fn site_facts(
-        &self,
-        site: Option<&Site>,
-        origin: Option<&str>,
-        can_manage: bool,
-    ) -> Result<Html> {
-        let Some(site) = site else {
-            let mut empty = EmptyState::missing(
-                "No public site yet",
-                if can_manage {
-                    "Set the address and title, then add a hostname and turn the site on."
-                } else {
-                    "Someone who manages the public site can set one."
-                },
-            )
-            .id("public-site-empty");
-            if can_manage {
-                empty = empty.action(render(Button {
-                    id: "public-site-edit",
-                    event: "edit_site",
-                    button_type: "button",
-                    variant: ButtonVariant::Primary,
-                    body: Html::text("Set up"),
-                    ..Button::default()
-                })?);
-            }
-            return render(empty);
-        };
-        let origin_value = match (origin, site.enabled, site.primary()) {
-            (Some(origin), _, _) => render(Cluster {
-                parts: vec![
-                    Html::text(origin),
-                    render(CopyButton {
-                        id: "public-site-origin-copy",
-                        text: origin,
-                        label: "Copy address",
-                    })?,
-                ],
-            })?,
-            (None, false, Some(_)) => Html::text("Turn the site on to use the primary hostname."),
-            (None, _, Some(_)) => Html::text("This installation has no public listener yet."),
-            (None, _, None) => Html::text("Add a hostname below."),
-        };
-        let mut html = render(Facts {
-            id: "public-site-facts",
-            items: vec![
-                Fact {
-                    title: "Opens at",
-                    id: "public-site-origin",
-                    value: origin_value,
-                },
-                Fact {
-                    title: fields::TITLE.label,
-                    id: "public-site-title-value",
-                    value: Html::text(&site.title),
-                },
-                Fact {
-                    title: fields::ADDRESS.label,
-                    id: "public-site-address-value",
-                    value: Html::text(&site.address),
-                },
-                Fact {
-                    title: "Site",
-                    id: "public-site-enabled-value",
-                    value: render(Badge {
-                        kind: if site.enabled {
-                            BadgeKind::Success
-                        } else {
-                            BadgeKind::Neutral
-                        },
-                        dot: true,
-                        class: "",
-                        body: Html::text(if site.enabled { "On" } else { "Off" }),
-                    })?,
-                },
-            ],
-        })?;
-        if can_manage {
-            html.push(&render(Button {
-                id: "public-site-edit",
-                event: "edit_site",
-                button_type: "button",
-                class: "mt-2",
-                body: Html::text("Change"),
-                ..Button::default()
-            })?);
-        }
-        Ok(html)
-    }
+    // `site_facts` and `logo_modal` live in `web/inline.rs`.
 
     fn hostnames(&mut self, site: Option<&Site>, can_manage: bool) -> Result<Html> {
         let rows = site.map(|site| site.hostnames.clone()).unwrap_or_default();
@@ -481,6 +399,7 @@ impl SitePage {
             flash,
             site_form: self.site_form(),
             site_facts: self.site_facts(site.as_ref(), origin.as_deref(), can_manage)?,
+            logo_modal: self.logo_modal()?,
             hostnames,
             hostname_actions,
             add: self.add_form(),
@@ -588,7 +507,14 @@ impl SitePage {
         value: &Value,
     ) -> Result<()> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
-        match get("type").ok_or(Error::Invalid)? {
+        let kind = get("type").ok_or(Error::Invalid)?;
+        if self
+            .handle_inline(db, scope, credential, kind, value)
+            .await?
+        {
+            return Ok(());
+        }
+        match kind {
             "clear-flash" => self.flash = None,
             "grid" => {
                 let params: HashMap<String, String> = value
@@ -609,14 +535,10 @@ impl SitePage {
                     return Ok(());
                 }
                 let (site, _) = self.site(db, scope).await?;
-                self.site = Some(SiteDraft {
-                    address: site.as_ref().map(|s| s.address.clone()).unwrap_or_default(),
-                    title: site.as_ref().map(|s| s.title.clone()).unwrap_or_default(),
-                    enabled: site.as_ref().is_some_and(|s| s.enabled),
-                    has_logo: site.as_ref().is_some_and(|s| s.logo_asset_id.is_some()),
-                    version: site.map(|s| s.version),
-                    ..SiteDraft::default()
-                });
+                if site.is_some() {
+                    return Ok(());
+                }
+                self.site = Some(SiteDraft::default());
             }
             "cancel_site" => {
                 self.site = None;

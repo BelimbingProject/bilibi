@@ -1,7 +1,5 @@
-//! Tasks, calls, meetings and notes on any record (`core/activity`), and
-//! their reminders. See `README.md` and ADR 24.
-//! The pages follow the Platform's list, record and record-panel patterns
-//! (Core Person), and the related record is a `base/records` reference.
+//! Tasks, calls, meetings and notes on any record (`core/activity`), and their reminders (ADR 24).
+//! Related records use `base/records` references; see `README.md`.
 mod agent_feed;
 mod agent_operations;
 mod agent_reminders;
@@ -62,11 +60,9 @@ pub const GUEST_RECORD: &str = "core.activity.guest";
 pub const TAG_RECORD: &str = "core.activity.tag";
 /// The audit kind of a repeating series' rule.
 pub const SERIES_RECORD: &str = "core.activity.series";
-/// Activities one calendar read returns at most: the calendar draws 500 and
-/// says so past that.
+/// Activities one calendar read returns at most (500 drawn).
 pub const CALENDAR_LIMIT: i64 = 501;
-/// How long a task is drawn from the time it is due, on the calendar and in
-/// the feed.
+/// Minutes a task spans from its due time on the calendar and in the feed.
 pub(crate) const TASK_MINUTES: i64 = 30;
 /// The event a shared activity that has happened records (README, Events).
 pub const HAPPENED: &str = "core/activity.happened";
@@ -195,6 +191,7 @@ impl Activity {
             reminder_minutes: self.reminder_minutes.clone(),
             reminder_email: self.reminder_email,
             tags: self.tags.clone(),
+            company: Some(self.company_id),
         }
     }
 }
