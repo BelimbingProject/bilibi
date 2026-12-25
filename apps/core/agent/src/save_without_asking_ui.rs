@@ -47,7 +47,7 @@ pub(crate) enum ConfirmOutcome {
 
 pub(crate) fn consequence(level: AgentPermission) -> &'static str {
     match level {
-        AgentPermission::Review => "AI prepares each change for you to review before saving.",
+        AgentPermission::Review => "AI prepares each change for you to review before saving. An alert to you is sent without asking.",
         AgentPermission::SkipReview => "AI saves changes directly. Separate AI Connect 2FA prompts still apply.",
         AgentPermission::Full => "AI saves changes directly and does not add AI Connect 2FA prompts. Actions that require 2FA in Bilibi still require it through AI.",
     }
