@@ -8,7 +8,7 @@
 - Repeating series: the rule (`core_activity_series`) and one activity per occurrence.
 - One Calendar page at `/activities`, opening on the week from the Core menu, with a list and task status tiles, one record page (`/activities/{id}`) and the Activities panel on record pages.
 - The home panel **My work** (`my-work`): the signed-in person's open tasks (assignee only) and planned calls and meetings (assignee, or a guest who has not declined), overdue first, then today, then the next 7 days. A repeating series shows only its next open occurrence, and View all opens the same list as the bell's See all. Each row links to the activity and names the related record. Close uses `core.activity.close`. A person who cannot view activities is not offered the panel.
-- Reminders: the bell's To do lists an open task, call or meeting as soon as it exists. A per-tenant scheduled sweep then reminds the assignee with a new bell notification at the activity's own offsets (else the creator's default, else the tenant's) and, when email is on, also emails the assignee and guests without an account. The Activities list's “My to-do activities” filter shows the same open work as the bell.
+- Reminders: the bell's To do lists an open task, call or meeting as soon as it exists. A per-tenant scheduled sweep then reminds the assignee with a new bell notification at the activity's own offsets (else the creator's default, else the tenant's) and can email that reminder ([Reminders](#reminders)). The Activities list's “My to-do activities” filter shows the same open work as the bell.
 - Invitations: Send invites, the bell notice to colleagues, the invitation email worker, and the `core/activity.invitation_gates` registry a Domain contributes its contact rules to.
 - The calendar feed: one read-only iCalendar link per person, and its key ([Calendar feed](#calendar-feed)).
 - The `core/activity.happened` event, record kind `core.activity.activity` and the agent operations.
@@ -178,7 +178,7 @@ The New dialog shows the time fields its kind saves: Starts and Ends for a call 
 4. No one has withdrawn or denied the execution principal's access on Administration › Security › Access › Automation access (`TENANT_WORK`, or `EXECUTE` in the operator tenant), nor the `scheduler`'s `EXECUTE` and tenant directory list in the operator tenant, which the fan-out needs.
 5. The app process is running, so the scheduler can claim the next minute. A missed minute is caught by the next run.
 
-Email is the extra: it is also sent only when the activity's `reminder_email`, else the creator's default, else the tenant setting (default off) turns it on.
+Email is the extra, on the conditions in step 3 of the sweep above.
 
 When 3 or 4 fails and the activity would otherwise be reminded, its page says: "Reminders are off for this site. Ask an owner to turn them on in Schedules." An activity set to no reminder does not say that.
 

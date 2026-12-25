@@ -38,7 +38,7 @@ let message = Message::text(to, text["subject"].clone(), format!("{}\n\n{link}\n
 mailer.deliver_linked_for(tenant, &message, Some(&link)).await?;
 ```
 
-- `Templates::wording` renders scoped mail with the authorised record's company. Pass the message's existing locale as the context fallback. `Templates::tenant_wording` reads the preferred language of a tenant the caller proved from its own record. `Templates::platform_wording` renders packaged security mail in its base language without a database connection.
+- `Templates::wording` renders scoped mail with the authorised record's company. Pass the message's existing locale as the context fallback. `Templates::tenant_wording` reads the preferred language of a tenant the caller proved from its own record. `Templates::platform_wording` renders packaged mail, such as security mail, in its base language without a database connection.
 - Supply full facts for mail. If the rendered subject exceeds its byte limit, delivery shortens the text facts in that slot and preserves body text.
 - A published override that cannot hold the real facts gives way to the packaged wording, with a log line, so the message is still sent.
 - **Links stay in code.** A slot is prose before or after a link; the sending module builds the link and fixes the order of the parts. Security messages use packaged wording. Publish and restore refuse those keys.
@@ -47,7 +47,7 @@ mailer.deliver_linked_for(tenant, &message, Some(&link)).await?;
 
 | Module | Templates |
 | --- | --- |
-| `core/user` | `core.user.password_reset`, `core.user.sign_in_locked`, `core.user.invitation`, `core.user.email_verification`, `core.user.new_device_sign_in`, `core.user.two_factor_reset`, `core.user.two_factor_reset_request` |
+| `core/user` | `core.user.password_reset`, `core.user.sign_in_locked`, `core.user.invitation`, `core.user.email_verification`, `core.user.new_device_sign_in`, `core.user.two_factor_reset`, `core.user.two_factor_reset_request`, `core.user.notification` |
 | `core/portal` | `core.portal.registration_confirmation`, `core.portal.invitation` |
 | `core/activity` | `core.activity.invitation`, `core.activity.guest_reminder`, `core.activity.reminder` |
 | `core/document` | `core.document.share` |
