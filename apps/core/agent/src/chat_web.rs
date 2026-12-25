@@ -66,6 +66,7 @@ struct AiConnectLink<'a> {
 #[derive(Template)]
 #[template(path = "chat_list.html")]
 struct ChatListView {
+    saved: Html,
     flash: FlashMap<'static>,
     header_actions: Html,
     tenant_ai_enabled: bool,
@@ -76,6 +77,8 @@ struct ChatListView {
 }
 
 pub(crate) struct ChatListPage {
+    requests: bilibi_ui::ListState,
+    deleted_request: Option<serde_json::Value>,
     pages: Pages,
     viewer: Option<Scope>,
     before_seq: Option<i64>,
@@ -93,6 +96,8 @@ impl ChatListPage {
         _framed: bool,
     ) -> Result<Self> {
         Ok(Self {
+            requests: crate::standing::ui::state(query)?,
+            deleted_request: None,
             pages,
             viewer,
             before_seq: parse_before_seq(query),
@@ -120,6 +125,7 @@ impl ChatListPage {
             Ok(pair) => pair,
             Err(OAuthError::AccessDenied) => {
                 return ChatListView {
+                    saved: Html::EMPTY,
                     flash: flash_map(self.flash),
                     header_actions: Html::EMPTY,
                     tenant_ai_enabled,
@@ -199,6 +205,14 @@ impl ChatListPage {
             None
         };
         ChatListView {
+            saved: crate::standing::ui::saved(
+                db,
+                scope,
+                &display,
+                &self.requests,
+                self.deleted_request.is_some(),
+            )
+            .await?,
             flash: flash_map(self.flash),
             header_actions: Html::EMPTY,
             tenant_ai_enabled,
@@ -248,6 +262,52 @@ impl LiveState<Scope, Error> for ChatListPage {
                 {
                     "clear-flash" | "dismiss_flash" => {
                         self.flash = None;
+                    }
+                    "pause_request" | "delete_request" | "undo_delete" => {
+                        let outcome = if payload["type"] == "undo_delete" {
+                            let input = self.deleted_request.clone().ok_or(Error::Invalid)?;
+                            crate::standing::ui::restore(
+                                request.db,
+                                request.scope,
+                                request.credential,
+                                input,
+                            )
+                            .await
+                            .map(|()| {
+                                self.deleted_request = None;
+                                Some("Request restored.")
+                            })
+                        } else {
+                            crate::standing::ui::change(
+                                request.db,
+                                request.scope,
+                                request.credential,
+                                payload,
+                            )
+                            .await
+                            .map(|deleted| match deleted {
+                                Some(input) => {
+                                    self.deleted_request = Some(input);
+                                    None
+                                }
+                                None => Some("Request updated."),
+                            })
+                        };
+                        self.flash = match outcome {
+                            Ok(message) => message.map(|message| LocalFlash {
+                                kind: StatusKind::Success,
+                                message,
+                            }),
+                            Err(Error::Conflict | Error::NotFound) => Some(LocalFlash {
+                                kind: StatusKind::Error,
+                                message: "The request changed. Reload and try again.",
+                            }),
+                            Err(Error::Invalid | Error::Forbidden) => Some(LocalFlash {
+                                kind: StatusKind::Error,
+                                message: "Check your connection in AI Connect.",
+                            }),
+                            Err(error) => return Err(error),
+                        };
                     }
                     "switch_on" => {
                         self.flash = Some(
@@ -681,7 +741,11 @@ fn render_thread(
                     .get(&msg.connection_id)
                     .copied()
                     .unwrap_or((false, false));
-                status_badge(&msg.status, listening, has_push)?
+                status_badge(
+                    &msg.status,
+                    listening,
+                    has_push && msg.failure_reason.is_none(),
+                )?
             } else {
                 Html::EMPTY
             };

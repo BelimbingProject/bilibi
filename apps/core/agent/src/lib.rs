@@ -32,6 +32,7 @@ mod oauth_client;
 mod plugin;
 mod portable;
 mod provider;
+mod standing;
 mod working;
 use provider::prove_provider;
 mod registration;
@@ -508,6 +509,7 @@ enum GrantLock {
 /// `core/agent.grants`: the owner API behind the device, consent,
 /// token and connection pages and the host OAuth endpoints.
 pub struct AgentAccess {
+    notices: Arc<bilibi_notifications::NotificationBoundary>,
     mutations: Arc<MutationBoundary>,
     settings: Arc<Settings>,
     authentication: Arc<Authentication>,
@@ -2936,8 +2938,8 @@ impl bilibi_tenancy::AgentVerifier for GrantVerifier {
 inventory::submit! {
     bilibi_module_registry::Module {
         id: "core/agent", layer: bilibi_module_registry::Layer::Core,
-        dependencies: &["base/table_columns", "base/database", "base/settings", "base/session", "base/tenancy", "base/integration", "base/agent_api", "base/records", "base/audit", "base/authz", "base/party_ids", "base/ui", "base/menu", "base/personal_data", "base/principal_directory", "base/datetime", "base/locale", "base/step_up", "base/queue", "base/schedule", "base/tiling", "core/user", "core/company"],
-        migrations: &[MIGRATION, SELF_REPORT_MIGRATION, ("core-agent-access-003-client-identity", include_str!("../migrations/003-client-identity.sql")), ("core-agent-access-004-client-registration", include_str!("../migrations/004-client-registration.sql")), ("core-agent-access-005-provider-access", include_str!("../migrations/005-provider-access.sql")), ("core-agent-access-006-session-switch", include_str!("../migrations/006-session-switch.sql")), ("core-agent-access-007-session-holder-id", include_str!("../migrations/007-session-holder-id.sql")), ("core-agent-access-008-pending-authorization", include_str!("../migrations/008-pending-authorization.sql")), ("core-agent-access-009-connection-end-reason", include_str!("../migrations/009-connection-end-reason.sql")), ("core-agent-access-010-approved-session", include_str!("../migrations/010-approved-session.sql")), ("core-agent-access-011-device-resource", include_str!("../migrations/011-device-resource.sql")), ("core-agent-access-012-device-expiry-index", include_str!("../migrations/012-device-expiry-index.sql")), ("core-agent-access-013-acting-membership", include_str!("../migrations/013-acting-membership.sql")), ("core-agent-access-014-save-without-asking", include_str!("../migrations/014-save-without-asking.sql")), ("core-agent-access-015-confirmations", include_str!("../migrations/015-confirmations.sql")), ("core-agent-access-016-connection-permissions", include_str!("../migrations/016-connection-permissions.sql")), ("core-agent-access-017-portable-identity", include_str!("../migrations/017-portable-identity.sql")), ("core-agent-access-018-confirmation-target", include_str!("../migrations/018-confirmation-target.sql")), ("core-agent-access-019-confirmation-cancelled-by", include_str!("../migrations/019-confirmation-cancelled-by.sql")), ("core-agent-access-020-agent-chat", include_str!("../migrations/020-agent-chat.sql")), ("core-agent-access-021-chat-view-grant", include_str!("../migrations/021-chat-view-grant.sql")), ("core-agent-access-022-refusal-details", include_str!("../migrations/022-refusal-details.sql")), ("core-agent-access-023-chat-title-derived", include_str!("../migrations/023-chat-title-derived.sql")), ("core-agent-access-024-refresh-successor", include_str!("../migrations/024-refresh-successor.sql")), ("core-agent-access-025-chat-heard", include_str!("../migrations/025-chat-heard.sql")), ("core-agent-access-026-backfill-handles", include_str!("../migrations/026-backfill-handles.sql")), ("core-agent-access-027-chat-push", include_str!("../migrations/027-chat-push.sql")), ("core-agent-access-028-company-sign-in", include_str!("../migrations/028-company-sign-in.sql"))],
+        dependencies: &["base/notifications", "base/table_columns", "base/database", "base/settings", "base/session", "base/tenancy", "base/integration", "base/agent_api", "base/records", "base/audit", "base/authz", "base/party_ids", "base/ui", "base/menu", "base/personal_data", "base/principal_directory", "base/datetime", "base/locale", "base/step_up", "base/queue", "base/schedule", "base/tiling", "core/user", "core/company"],
+        migrations: &[MIGRATION, SELF_REPORT_MIGRATION, ("core-agent-access-003-client-identity", include_str!("../migrations/003-client-identity.sql")), ("core-agent-access-004-client-registration", include_str!("../migrations/004-client-registration.sql")), ("core-agent-access-005-provider-access", include_str!("../migrations/005-provider-access.sql")), ("core-agent-access-006-session-switch", include_str!("../migrations/006-session-switch.sql")), ("core-agent-access-007-session-holder-id", include_str!("../migrations/007-session-holder-id.sql")), ("core-agent-access-008-pending-authorization", include_str!("../migrations/008-pending-authorization.sql")), ("core-agent-access-009-connection-end-reason", include_str!("../migrations/009-connection-end-reason.sql")), ("core-agent-access-010-approved-session", include_str!("../migrations/010-approved-session.sql")), ("core-agent-access-011-device-resource", include_str!("../migrations/011-device-resource.sql")), ("core-agent-access-012-device-expiry-index", include_str!("../migrations/012-device-expiry-index.sql")), ("core-agent-access-013-acting-membership", include_str!("../migrations/013-acting-membership.sql")), ("core-agent-access-014-save-without-asking", include_str!("../migrations/014-save-without-asking.sql")), ("core-agent-access-015-confirmations", include_str!("../migrations/015-confirmations.sql")), ("core-agent-access-016-connection-permissions", include_str!("../migrations/016-connection-permissions.sql")), ("core-agent-access-017-portable-identity", include_str!("../migrations/017-portable-identity.sql")), ("core-agent-access-018-confirmation-target", include_str!("../migrations/018-confirmation-target.sql")), ("core-agent-access-019-confirmation-cancelled-by", include_str!("../migrations/019-confirmation-cancelled-by.sql")), ("core-agent-access-020-agent-chat", include_str!("../migrations/020-agent-chat.sql")), ("core-agent-access-021-chat-view-grant", include_str!("../migrations/021-chat-view-grant.sql")), ("core-agent-access-022-refusal-details", include_str!("../migrations/022-refusal-details.sql")), ("core-agent-access-023-chat-title-derived", include_str!("../migrations/023-chat-title-derived.sql")), ("core-agent-access-024-refresh-successor", include_str!("../migrations/024-refresh-successor.sql")), ("core-agent-access-025-chat-heard", include_str!("../migrations/025-chat-heard.sql")), ("core-agent-access-026-backfill-handles", include_str!("../migrations/026-backfill-handles.sql")), ("core-agent-access-027-chat-push", include_str!("../migrations/027-chat-push.sql")), ("core-agent-access-028-company-sign-in", include_str!("../migrations/028-company-sign-in.sql")), ("core-agent-029-standing-requests", include_str!("../migrations/029-standing-requests.sql"))],
         services: &[bilibi_module_registry::Service { id: "core/agent.grants", factory: |services| {
             let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
             let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
@@ -2945,6 +2947,7 @@ inventory::submit! {
             authentication.bind_agents(Arc::new(GrantVerifier { users: users.clone(), settings: settings.clone() }))?;
             directory::bind(services)?;
             let access = Arc::new(AgentAccess {
+            notices: services.get("base/notifications.sink")?,
             users,
             reviews: services.get("base/agent_api.reviews")?,
             mutations: services.get("base/database.mutations")?,
@@ -2990,6 +2993,10 @@ inventory::submit! {
             records: services.get(bilibi_records::SERVICE)?,
         })))) },
         bilibi_module_registry::Service { id: retention::SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(retention::DeviceRetention {
+            schedule: services.get("base/schedule.store")?,
+            access: services.get("core/agent.grants")?,
+        })))) },
+        bilibi_module_registry::Service { id: standing::SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(standing::Sweep {
             schedule: services.get("base/schedule.store")?,
             access: services.get("core/agent.grants")?,
         })))) },

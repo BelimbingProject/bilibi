@@ -2,8 +2,8 @@
 //! are reviewed then committed in the caller's audited transaction. Pages
 //! reach the same contracts.
 use crate::{
-    definition, Definition, Draft, FilterDef, Format, Frequency, Kind, Plan, ReportError, Reports,
-    RunInput, AUTHOR, EXPORT, SCHEDULE, SHARE, VIEW,
+    definition, Definition, Draft, FilterDef, Format, Kind, Plan, ReportError, Reports, RunInput,
+    AUTHOR, EXPORT, SCHEDULE, SHARE, VIEW,
 };
 use bilibi_agent_api::{
     inline_file, inline_file_output,
@@ -13,6 +13,7 @@ use bilibi_agent_api::{
 };
 use bilibi_database::{Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
+use bilibi_schedule::Frequency;
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use std::{

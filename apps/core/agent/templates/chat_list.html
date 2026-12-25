@@ -12,5 +12,8 @@
 {% endif %}
 {{ thread }}
 {{ composer }}
+{% if !saved.is_empty() %}
+{% call ui::card(id="requests-card", title="Saved requests") %}{{ saved }}{% endcall %}
+{% endif %}
 {% endif %}
 {% endcall %}

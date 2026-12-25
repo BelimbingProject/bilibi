@@ -110,6 +110,14 @@ pub trait ChatTransport: Send + Sync {
         input: ChatReplyInput,
     ) -> ChatFuture<'a, Value>;
 
+    /// Scheduled work may leave a review for the person, never commit it.
+    fn check_chat_commit<'a>(
+        &'a self,
+        db: &'a Db,
+        scope: &'a Scope,
+        message: &'a str,
+    ) -> ChatFuture<'a, ()>;
+
     /// Recheck that `message_id` belongs to the calling connection in
     /// `scope.tenant()`. Returns `ChatError::Refusal` with code `tenant_moved`
     /// if the connection now works in a different tenant than the message.

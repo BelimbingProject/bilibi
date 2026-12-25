@@ -152,7 +152,7 @@ impl AgentAccess {
             .sql()
             .query(
                 "SELECT m.seq, m.id, m.conversation_id, m.body, m.status, \
-                        m.delivery_count, m.created_at, m.page_context \
+                        m.delivery_count, m.created_at, m.page_context, m.scheduled \
                  FROM core_agent_chat_messages m \
                  WHERE m.connection_id=$1 AND m.tenant_id=$2 AND m.user_id=$3 \
                    AND m.direction='staff' AND m.status IN ('queued','delivered') \
@@ -194,6 +194,7 @@ impl AgentAccess {
                 "delivery_count": new_count,
                 "redelivered": new_count > 1,
                 "page_context": page_context,
+                "scheduled": row.get::<_,bool>(8),
             }));
         }
         tx.mutate(move |sql| {
@@ -202,7 +203,7 @@ impl AgentAccess {
                 for (seq, id, old_status, new_count) in updates {
                     sql.execute(
                         "UPDATE core_agent_chat_messages \
-                         SET status='delivered', delivery_count=$2, delivered_at=COALESCE(delivered_at, now()) \
+                         SET status='delivered', failure_reason=NULL, delivery_count=$2, delivered_at=COALESCE(delivered_at, now()) \
                          WHERE seq=$1 AND tenant_id=$3",
                         &[&seq, &new_count, &tenant],
                     )
@@ -847,6 +848,30 @@ impl ChatTransport for AgentAccess {
                 "tenant_id": scope.tenant(),
                 "tenant_name": scope.tenant_name,
             }))
+        })
+    }
+
+    fn check_chat_commit<'a>(
+        &'a self,
+        db: &'a Db,
+        scope: &'a Scope,
+        message: &'a str,
+    ) -> ChatFuture<'a, ()> {
+        Box::pin(async move {
+            let agent = scope.agent().ok_or(ChatError::Forbidden)?;
+            let client = db.get().await.map_err(db_err)?;
+            let scheduled = client
+                .query_opt(
+                    "SELECT 1 FROM core_agent_chat_messages
+                     WHERE tenant_id=$1 AND user_id=$2 AND connection_id=$3 AND id=$4 AND scheduled",
+                    &[&scope.tenant(), &scope.user(), &agent.connection(), &message],
+                )
+                .await
+                .map_err(pg_err)?;
+            if scheduled.is_some() {
+                return Err(ChatError::Refusal(ChatRefusal::new(409,"scheduled_review_required","Leave a review with review_entries and reply with the link. A person must save it.")));
+            }
+            Ok(())
         })
     }
 

@@ -1094,6 +1094,10 @@ struct ConnectionsPage {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ConnectionsEvent {
+    SaveRequest {
+        job: String,
+        connection: String,
+    },
     Grid {
         #[serde(flatten)]
         fields: BTreeMap<String, Value>,
@@ -1218,7 +1222,9 @@ struct ConnectionStatus<'a> {
 #[derive(Template)]
 #[template(path = "connections.html")]
 struct ConnectionsView<'a> {
-    jobs: Vec<(&'static str, String)>,
+    connected: bool,
+    needs_timer: bool,
+    jobs: Vec<(&'static str, String, Html)>,
     flash: FlashMap<'a>,
     header: Html,
     table: Html,
@@ -1369,6 +1375,40 @@ impl ConnectionsPage {
         };
         // Ended connections stay under **Show earlier connections**, so the
         // table lists only the connections that can still act.
+        let can_save = error.is_none()
+            && tenant_ai_enabled
+            && bilibi_authz::holds_proof(
+                &**db.get().await?,
+                scope,
+                crate::contributions::CHAT_VIEW,
+            )
+            .await?;
+        let apps = rows
+            .iter()
+            .filter(|app| {
+                can_save
+                    && app.enabled
+                    && app.working_available
+                    && app.working_in.is_none()
+                    && app.revoked_at.is_none()
+            })
+            .collect::<Vec<_>>();
+        let connected = !apps.is_empty();
+        let needs_timer = apps.iter().any(|app| !app.chat_push_configured);
+        let jobs = self
+            .pages
+            .registry
+            .ready_jobs
+            .iter()
+            .enumerate()
+            .map(|(index, (key, job))| {
+                Ok((
+                    job.title,
+                    job.prompt(),
+                    crate::standing::ui::save_control(key, index, &apps)?,
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
         let has_earlier = rows.iter().any(|row| row.revoked_at.is_some());
         let rows = rows
             .into_iter()
@@ -1671,13 +1711,9 @@ impl ConnectionsPage {
         let prompt = setup.as_ref().map(|setup| setup.prompt.clone());
         let show_setup = prompt.is_some();
         html(ConnectionsView {
-            jobs: self
-                .pages
-                .registry
-                .ready_jobs
-                .values()
-                .map(|job| (job.title, job.prompt()))
-                .collect(),
+            connected,
+            needs_timer,
+            jobs,
             flash: flash_map(self.flash.as_ref()),
             header: render(Html::render(&bilibi_ui::Header {
                 title: Html::text("My settings"),
@@ -1768,6 +1804,32 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                     match serde_json::from_value::<ConnectionsEvent>(value.clone())
                         .map_err(|_| Error::Invalid)?
                     {
+                        ConnectionsEvent::SaveRequest { job, connection } => {
+                            self.flash = Some(
+                                match crate::standing::ui::save(
+                                    &self.pages,
+                                    request.db,
+                                    request.scope,
+                                    request.credential,
+                                    &job,
+                                    &connection,
+                                )
+                                .await
+                                {
+                                    Ok(()) => {
+                                        redirect = Some("/ai/chat#saved-requests".to_owned());
+                                        Flash::new(StatusKind::Success, "Request saved.")
+                                    }
+                                    Err(Error::Invalid | Error::Forbidden | Error::NotFound) => {
+                                        Flash::new(
+                                            StatusKind::Error,
+                                            "Choose an AI app working in this tenant. A company sign-in app needs its own company.",
+                                        )
+                                    }
+                                    Err(error) => return Err(error),
+                                },
+                            );
+                        }
                         ConnectionsEvent::Grid { fields } => {
                             let value = serde_json::to_value(fields).map_err(|_| Error::Invalid)?;
                             self.columns.handle(

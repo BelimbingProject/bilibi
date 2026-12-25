@@ -57,6 +57,37 @@ fn ready() -> bilibi_agent_api::Result<&'static Ready> {
         .ok_or_else(|| AgentError::Backend(Error::Internal))
 }
 
+pub(crate) fn access() -> bilibi_agent_api::Result<&'static AgentAccess> {
+    Ok(ready()?.access.as_ref())
+}
+
+pub(crate) async fn save_request(
+    db: &mut Db,
+    scope: &Scope,
+    credential: &str,
+    event: &'static str,
+    contract: &'static str,
+    input: Value,
+) -> Result<()> {
+    ready()
+        .map_err(map_page_error)?
+        .contracts
+        .submit(
+            db,
+            &Call {
+                scope,
+                credential,
+                service: PAGES_SERVICE,
+                event,
+                contract,
+            },
+            input,
+        )
+        .await
+        .map(|_| ())
+        .map_err(map_page_error)
+}
+
 fn map_oauth_error(error: OAuthError) -> AgentError {
     match error {
         OAuthError::NotFound => AgentError::NotFound,
@@ -624,6 +655,10 @@ inventory::submit! {
             service: PAGES_SERVICE,
             contracts: &[
                 (CONFIRM_REVOKE_EVENT, REVOKE_CONNECTION),
+                ("save_request", crate::standing::CREATE),
+                ("pause_request", crate::standing::UPDATE),
+                ("delete_request", crate::standing::DELETE),
+                ("undo_delete", crate::standing::RESTORE),
                 (SWITCH_OFF_EVENT, SWITCH_OFF_CONNECTION),
                 (
                     crate::chat_push_ops::SAVE_CHAT_PUSH_EVENT,

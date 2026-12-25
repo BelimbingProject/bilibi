@@ -28,7 +28,7 @@ pub use exports::Prepared;
 #[doc(hidden)]
 pub use inventory;
 pub use oversight::ChildOutcome;
-pub use schedules::{Frequency, Plan, Subscription};
+pub use schedules::{Plan, Subscription};
 pub use store::Report;
 
 use bilibi_agent_api::schema::FieldErrors;

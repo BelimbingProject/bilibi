@@ -19,8 +19,9 @@ use crate::{
 use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction};
 use bilibi_queue::{self as jobs, Execution, Handler, HandlerFuture, Outcome as JobOutcome};
+use bilibi_schedule::Frequency;
 use bilibi_tenancy::Scope;
-use jiff::{civil::Date, tz::TimeZone, Timestamp};
+use jiff::{tz::TimeZone, Timestamp};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -38,31 +39,6 @@ const BATCH: i64 = 100;
 const KEEP_DELIVERY_DAYS: i32 = 90;
 
 type Outcome<T> = Result<T, ReportError>;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Frequency {
-    Daily,
-    Weekly,
-    Monthly,
-}
-impl Frequency {
-    pub fn key(self) -> &'static str {
-        match self {
-            Self::Daily => "daily",
-            Self::Weekly => "weekly",
-            Self::Monthly => "monthly",
-        }
-    }
-    pub fn from_key(key: &str) -> Option<Self> {
-        match key {
-            "daily" => Some(Self::Daily),
-            "weekly" => Some(Self::Weekly),
-            "monthly" => Some(Self::Monthly),
-            _ => None,
-        }
-    }
-}
 
 /// When and how a subscription delivers.
 #[derive(Clone, Debug)]
@@ -106,30 +82,17 @@ pub struct Subscription {
     pub version: i64,
 }
 
-/// The first wall-clock occurrence of `plan` after `after`, in `zone`.
-pub fn next_run(after: Timestamp, plan: &Plan, zone: &str) -> Option<Timestamp> {
-    let tz = TimeZone::get(zone).ok()?;
-    let mut date: Date = after.to_zoned(tz.clone()).date();
-    let (hour, minute) = ((plan.at_minute / 60) as i8, (plan.at_minute % 60) as i8);
-    for _ in 0..400 {
-        let due = match plan.frequency {
-            Frequency::Daily => true,
-            Frequency::Weekly => Some(date.weekday().to_monday_one_offset() as i16) == plan.weekday,
-            Frequency::Monthly => Some(date.day() as i16) == plan.monthday,
-        };
-        if due {
-            let at = date
-                .at(hour, minute, 0, 0)
-                .to_zoned(tz.clone())
-                .ok()?
-                .timestamp();
-            if at > after {
-                return Some(at);
-            }
-        }
-        date = date.tomorrow().ok()?;
-    }
-    None
+fn next_run(after: Timestamp, plan: &Plan, zone: &str) -> Option<Timestamp> {
+    bilibi_schedule::next_run(
+        after,
+        &bilibi_schedule::LocalPlan {
+            frequency: plan.frequency,
+            at_minute: plan.at_minute,
+            weekday: plan.weekday,
+            monthday: plan.monthday,
+        },
+        zone,
+    )
 }
 
 fn check(plan: &Plan) -> Outcome<()> {
@@ -707,20 +670,16 @@ impl Reports {
         owner: i64,
         company: i64,
     ) -> Result<bool, Error> {
-        let scope = match self
-            .authentication
-            .authenticate_job(client, tenant, owner, Some(company))
-            .await
-        {
-            Ok(scope) => scope,
-            Err(Error::Unauthorized | Error::Forbidden | Error::NotFound) => return Ok(false),
-            Err(error) => return Err(error),
-        };
-        match bilibi_authz::authorize_key(client, &scope, SCHEDULE).await {
-            Ok(()) => Ok(true),
-            Err(Error::Forbidden) => Ok(false),
-            Err(error) => Err(error),
-        }
+        Ok(bilibi_schedule::subscription_owner(
+            &self.authentication,
+            client,
+            tenant,
+            owner,
+            Some(company),
+            SCHEDULE,
+        )
+        .await?
+        .is_some())
     }
 
     /// Queues each pending delivery as its recipient. A recipient whose

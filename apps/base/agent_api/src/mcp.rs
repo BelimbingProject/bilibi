@@ -535,6 +535,14 @@ async fn run_tool(
     let string = |args: &Map<String, Value>, key: &str| {
         args.get(key).and_then(Value::as_str).map(str::to_owned)
     };
+    if name == "commit" {
+        if let (Some(chat), Some(message)) = (
+            session.chat,
+            args.get(CHAT_MESSAGE_ID_ARGUMENT).and_then(Value::as_str),
+        ) {
+            chat.check_chat_commit(db, session.scope, message).await?;
+        }
+    }
     // Optional chat message guard: if the app carries the message_id it is
     // acting on and has since switched tenants, refuse with `tenant_moved`.
     if !matches!(name, "chat_next" | "chat_reply") {
@@ -1164,7 +1172,7 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "chat_next",
-            "Collect staff chat messages addressed to this AI connection in its current working tenant, which each answer names (tenant_id, tenant_name). Each message includes `page_context` when the person is viewing a Bilibi page. Connections with a push URL configured via `core.agent.connection.set_chat_push` receive signed webhook POSTs automatically; `chat_next` remains the fallback for connections without a push address. A person who chats with you from another of their tenants moves the connection there; the waiting call then answers tenant_changed. Waits up to 25 seconds for a new message without holding a database connection; delivers at least once with stable message_ids until acknowledged in ack (at most 100 IDs per call).",
+            "Collect staff chat messages addressed to this AI connection in its current working tenant, which each answer names (tenant_id, tenant_name). Carry chat_message_id on calls for a message. For scheduled messages, prepare only, share the review link via chat_reply and stop. Only interactive messages include page_context. Connections with a push URL configured via `core.agent.connection.set_chat_push` receive signed webhook POSTs automatically; `chat_next` remains the fallback for connections without a push address. A person who chats with you from another of their tenants moves the connection there; the waiting call then answers tenant_changed. Waits up to 25 seconds for a new message without holding a database connection; delivers at least once with stable message_ids until acknowledged in ack (at most 100 IDs per call).",
             json!({
                 "wait_seconds": {"type": "integer", "minimum": 0, "maximum": 25, "description": "Wait up to 25 seconds for a new message before returning."},
                 "ack": {"type": "array", "maxItems": 100, "items": {"type": "string", "pattern": "^[0-9a-f]{32}$"}, "description": "Optional message_ids previously delivered to this connection to acknowledge as Read (at most 100 per call)."},

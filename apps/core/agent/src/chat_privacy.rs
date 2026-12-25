@@ -27,6 +27,7 @@ use tokio_postgres::Client;
 
 pub const KIND: &str = "core/agent.chat_message";
 pub const CONVERSATION_KIND: &str = "core/agent.chat_conversation";
+const REQUEST_KIND: &str = "core/agent.standing_request";
 const RETENTION_WORKER: &str = "core/agent-chat-retention";
 pub(crate) const RETENTION_SERVICE: &str = "core/agent.chat_retention";
 const EXPIRED_TITLE: &str = "[expired]";
@@ -132,9 +133,27 @@ impl Handler for ChatStore {
                     row.get::<_, String>(1),
                 ),
             });
+            let saved = client
+                .query(
+                    "SELECT id,count(*) OVER() FROM core_agent_standing_requests WHERE tenant_id=$1 AND
+                 (request_text ILIKE ANY($2) OR regexp_replace(request_text,'[^0-9]','','g') LIKE ANY($3))
+                 ORDER BY id LIMIT $4",
+                    &[&scope.tenant(), &emails, &phones, &(MAX_CANDIDATES as i64)],
+                )
+                .await?;
+            let request_count: i64 = saved.first().map_or(0, |r| r.get(1));
+            let requests = saved.iter().map(|row| {
+                let id = row.get::<_, i64>(0).to_string();
+                Candidate {
+                    kind: REQUEST_KIND.into(),
+                    summary: format!("Saved AI request {id}"),
+                    id,
+                }
+            });
             let mut ranked: Vec<(usize, Candidate)> = messages
                 .enumerate()
                 .chain(conversations.enumerate())
+                .chain(requests.enumerate())
                 .collect();
             ranked.sort_by_key(|(rank, _)| *rank);
             let candidates: Vec<Candidate> = ranked
@@ -142,9 +161,14 @@ impl Handler for ChatStore {
                 .take(MAX_CANDIDATES)
                 .map(|(_, candidate)| candidate)
                 .collect();
-            let truncated = count + conv_count > candidates.len() as i64;
+            let truncated = count + conv_count + request_count > candidates.len() as i64;
             Ok(Located {
                 kinds: vec![
+                    KindCount {
+                        kind: REQUEST_KIND.into(),
+                        by_person: 0,
+                        by_identifier: request_count,
+                    },
                     KindCount {
                         kind: KIND.into(),
                         by_person: 0,
@@ -173,7 +197,8 @@ impl Handler for ChatStore {
             grant.check_subject(scope, subject)?;
             let ids = subject.confirmed_ids(KIND);
             let conv_ids = subject.confirmed_ids(CONVERSATION_KIND);
-            if ids.is_empty() && conv_ids.is_empty() {
+            let request_ids = subject.confirmed_ids(REQUEST_KIND);
+            if ids.is_empty() && conv_ids.is_empty() && request_ids.is_empty() {
                 return Ok(Exported::default());
             }
             let rows = client
@@ -225,6 +250,15 @@ impl Handler for ChatStore {
                 })
                 .collect();
             let mut records = serde_json::Map::new();
+            if !request_ids.is_empty() {
+                let saved = client
+                    .query("SELECT id,request_text,frequency,timezone,paused FROM core_agent_standing_requests
+                    WHERE tenant_id=$1 AND id=ANY($2) ORDER BY id", &[&scope.tenant(), &request_ids])
+                    .await?;
+                let requests=saved.iter().map(|r|json!({"id":r.get::<_,i64>(0),"text":r.get::<_,String>(1),
+                    "frequency":r.get::<_,String>(2),"timezone":r.get::<_,String>(3),"paused":r.get::<_,bool>(4)})).collect::<Vec<_>>();
+                records.insert("saved_requests".into(), json!(requests));
+            }
             if !ids.is_empty() {
                 records.insert("ai_chat_messages".into(), json!(messages));
             }
@@ -251,10 +285,48 @@ impl Handler for ChatStore {
             let mut erased = Erased::default();
             let ids = subject.confirmed_ids(KIND);
             let conv_ids = subject.confirmed_ids(CONVERSATION_KIND);
-            if ids.is_empty() && conv_ids.is_empty() {
+            let request_ids = subject.confirmed_ids(REQUEST_KIND);
+            if ids.is_empty() && conv_ids.is_empty() && request_ids.is_empty() {
                 return Ok(erased);
             }
             let tenant = scope.tenant();
+            if !request_ids.is_empty() {
+                let rows = tx.sql().query("SELECT id FROM core_agent_standing_requests WHERE tenant_id=$1 AND id=ANY($2) ORDER BY id FOR UPDATE", &[&tenant, &request_ids]).await?;
+                let held = holds
+                    .records(tx.sql(), grant, REQUEST_KIND, &request_ids)
+                    .await?;
+                let mut remove = Vec::new();
+                for row in rows {
+                    let id: i64 = row.get(0);
+                    if let Some(hold) = held.get(&id) {
+                        erased.kept.push(Kept::held(REQUEST_KIND, id, *hold));
+                    } else {
+                        remove.push(id);
+                    }
+                }
+                if !remove.is_empty() {
+                    let count = remove.len() as i64;
+                    tx.mutate(move |sql| {
+                        Box::pin(async move {
+                            sql.execute("DELETE FROM core_agent_standing_requests WHERE tenant_id=$1 AND id=ANY($2)", &[&tenant, &remove]).await?;
+                            Ok((
+                                (),
+                                remove
+                                    .into_iter()
+                                    .map(|id| Change {
+                                        kind: "agent_standing_request".into(),
+                                        id,
+                                        old: json!({"saved":true}),
+                                        new: Value::Null,
+                                    })
+                                    .collect(),
+                            ))
+                        })
+                    })
+                    .await?;
+                    erased.count(REQUEST_KIND, Action::Deleted, count);
+                }
+            }
             if !ids.is_empty() {
                 let rows = tx
                     .sql()
@@ -423,7 +495,7 @@ impl Handler for ChatStore {
 
 inventory::submit! { Contribution::new(PERSONAL_DATA, "core/agent.chat", provenance!(), &PersonalData {
     label: "AI chat",
-    kinds: &[KIND, CONVERSATION_KIND],
+    kinds: &[KIND, CONVERSATION_KIND, REQUEST_KIND],
     person_subjects: &[],
     handler: &CHAT_STORE,
 }) }
@@ -438,6 +510,10 @@ inventory::submit! { Contribution::new(RECORD_KINDS, CONVERSATION_KIND, provenan
     fields: &[],
     subject_identifier: false,
     person: false,
+}) }
+
+inventory::submit! { Contribution::new(RECORD_KINDS, REQUEST_KIND, provenance!(), &RecordKind {
+    kind: REQUEST_KIND, fields: &[], subject_identifier: false, person: false,
 }) }
 
 fn no_arguments(args: Value) -> Result<Value> {

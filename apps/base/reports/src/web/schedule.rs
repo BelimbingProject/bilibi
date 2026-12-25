@@ -128,9 +128,9 @@ fn when(subscription: &Subscription) -> String {
         _ => String::new(),
     };
     let frequency = match subscription.frequency {
-        crate::Frequency::Daily => "Daily",
-        crate::Frequency::Weekly => "Weekly",
-        crate::Frequency::Monthly => "Monthly",
+        bilibi_schedule::Frequency::Daily => "Daily",
+        bilibi_schedule::Frequency::Weekly => "Weekly",
+        bilibi_schedule::Frequency::Monthly => "Monthly",
     };
     format!("{frequency}{day} at {at} ({})", subscription.timezone)
 }

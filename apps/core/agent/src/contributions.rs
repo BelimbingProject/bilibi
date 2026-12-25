@@ -104,6 +104,10 @@ inventory::submit! { Contribution::new(DEFINITIONS, crate::CHAT_RETENTION_DAYS, 
     value_type: ValueType::Integer, scopes: TENANT, default: || json!(90), nullable: false, encrypted: false, minimum: Some(1.0), maximum: Some(3_650.0), validator: None,
     editor: Some(Editor { group: "AI Connect", label: "AI chat message retention (days)", help: "Days to keep staff AI chat messages.", capability: Some(crate::MANAGE_TENANT_SWITCH), reveal_duration_ms: 5_000 }),
 })) }
+inventory::submit! { Contribution::new(DEFINITIONS, "agent_chat.standing_missed_hours", provenance!(), &Setting::Definition(Definition {
+    value_type: ValueType::Integer, scopes: TENANT, default: || json!(4), nullable: false, encrypted: false, minimum: Some(1.0), maximum: Some(168.0), validator: None,
+    editor: Some(Editor { group: "AI Connect", label: "Hours before a missed request alert", help: "Tell me when my AI has not picked up a saved request.", capability: Some(crate::MANAGE_TENANT_SWITCH), reveal_duration_ms: 5_000 }),
+})) }
 inventory::submit! { Contribution::new(DEFINITIONS, crate::CHAT_REPLIES_PER_MINUTE, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Integer, scopes: TENANT, default: || json!(30), nullable: false, encrypted: false, minimum: Some(1.0), maximum: Some(1_000.0), validator: None,
     editor: Some(Editor { group: "AI Connect", label: "AI chat replies per minute", help: "Most chat replies one AI connection can send per minute, on each server.", capability: Some(crate::MANAGE_TENANT_SWITCH), reveal_duration_ms: 5_000 }),
