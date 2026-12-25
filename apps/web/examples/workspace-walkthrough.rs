@@ -88,9 +88,13 @@ impl Connector<'_> {
         self.call(db, "plan", json!({"operations":operations}))
             .await
     }
-    async fn commit(&self, db: &mut Db, operations: &Value) -> Result<()> {
-        self.call(db, "commit", json!({"operations":operations}))
-            .await?;
+    async fn commit(&self, db: &mut Db, operations: &Value, plan: &Value) -> Result<()> {
+        self.call(
+            db,
+            "commit",
+            json!({"operations":operations,"request_key":plan["request_key"]}),
+        )
+        .await?;
         Ok(())
     }
     async fn write(&self, db: &mut Db, operations: &Value) -> Result<()> {
@@ -98,7 +102,7 @@ impl Connector<'_> {
         if preview["valid"] != true {
             return Err(format!("workspace plan was refused: {}", preview["results"]).into());
         }
-        self.commit(db, operations).await
+        self.commit(db, operations, &preview).await
     }
 }
 
@@ -210,7 +214,8 @@ async fn main() -> Result<()> {
     let publish = json!([{"key":"base.tiling.publish","input":{
         "company_id":company,"label":"Service desk","slug":"service-desk","tree":tree,"roles":["viewer"],"version":""
     }}]);
-    assert_eq!(connector.plan(db, &publish).await?["valid"], true);
+    let plan = connector.plan(db, &publish).await?;
+    assert_eq!(plan["valid"], true);
     let mut wrong_slug = publish.clone();
     wrong_slug[0]["input"]["slug"] = json!("service-desk-2");
     assert_eq!(connector.plan(db, &wrong_slug).await?["valid"], false);
@@ -222,7 +227,7 @@ async fn main() -> Result<()> {
         connector.read(db, "base.tiling.manage").await?["layouts"],
         json!([])
     );
-    connector.commit(db, &publish).await?;
+    connector.commit(db, &publish, &plan).await?;
     assert_eq!(connector.plan(db, &publish).await?["valid"], false);
     let visible = pages
         .read(db, &viewer, "base.tiling.read", &json!({}))

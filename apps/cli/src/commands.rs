@@ -422,7 +422,7 @@ impl Cli {
             .and_then(Value::as_str)
             .map(str::to_owned);
         let single = operations.as_array().is_some_and(|list| list.len() == 1);
-        let preview = match self
+        let mut preview = match self
             .api("/plans", Some(&json!({"operations": operations})))
             .await
         {
@@ -455,7 +455,9 @@ impl Cli {
             self.store.save_plan(
                 &name,
                 &reference,
-                &json!({"operations": preview["operations"], "withheld": unsaved}),
+                &json!({"operations": preview["operations"], "withheld": unsaved,
+                    "request_key":preview["request_key"],
+                    "inputs":plan_ref(&address,&sign_in,&operations,&preview["request_key"])}),
             )?;
             raw["ref"] = json!(reference);
             doc = doc.put("ref", reference);
@@ -474,6 +476,10 @@ impl Cli {
                     .to_owned(),
             ]
         };
+        // The command line uses the local ref for every retry.
+        if let Some(fields) = preview.as_object_mut() {
+            fields.remove("request_key");
+        }
         doc = doc.put_some("instance", preview.pointer("/instance/notice").cloned());
         Ok(Reply {
             doc: fields(doc, &preview, &["results"]).help(&help),
@@ -536,11 +542,21 @@ impl Cli {
             bind(&mut given, &json!({"operations": saved}));
             given
         };
-        // Ask for the review again and commit only if it is the one the
-        // person saw: same sign-in, same answer.
-        let review = self
-            .api("/plans", Some(&json!({"operations": operations})))
-            .await?;
+        let (address, sign_in) = self.bound_to()?;
+        let key = &plan["request_key"];
+        if !key.is_string() || plan["inputs"] != plan_ref(&address, &sign_in, &operations, key) {
+            self.store.forget_plan(&name, &reference);
+            return Err(stale());
+        }
+        let mut body = json!({"operations": operations,"request_key":key});
+        let mut review = self.api("/plans", Some(&body)).await?;
+        // The API adds tenant and instance information to the outer reply.
+        if let Some(body) = review.as_object_mut() {
+            if let Some(Value::Object(saved)) = body.remove("committed") {
+                body.extend(saved);
+                return Self::committed(review);
+            }
+        }
         if review.get("valid").and_then(Value::as_bool) != Some(true) {
             self.store.forget_plan(&name, &reference);
             return Err(Problem::new(
@@ -553,12 +569,10 @@ impl Cli {
             )
             .help("Run `bilibi-axi plan` again and show the person the new review"));
         }
-        let (address, sign_in) = self.bound_to()?;
         if plan_ref(&address, &sign_in, &operations, &review) != reference {
             self.store.forget_plan(&name, &reference);
             return Err(stale());
         }
-        let mut body = json!({"operations": operations});
         if let Some(code) = code {
             body["step_up_code"] = json!(code);
         }
@@ -574,7 +588,10 @@ impl Cli {
                 return Err(problem);
             }
         };
-        self.store.forget_plan(&name, &reference);
+        Self::committed(committed)
+    }
+
+    fn committed(committed: Value) -> Done {
         let doc = Doc::default()
             .put("committed", true)
             .put_some("instance", committed.pointer("/instance/notice").cloned());

@@ -812,15 +812,17 @@ async fn plan_doors(door: &Door) -> Outcome {
     )
     .await?;
     // Each commit re-runs the owner's preview inside its own transaction.
+    let mut keys = Vec::new();
     for _ in 0..16 {
-        let _review = door.plan(false, &ops).await?;
+        keys.push(door.plan(false, &ops).await?["request_key"].clone());
     }
     let (door, ops) = (door.clone(), ops.clone());
     concurrently(
         "16 x /api/v1 commit of a previewed plan",
         16,
         Duration::from_secs(20),
-        move |_index| {
+        move |index| {
+            let key = keys[index].clone();
             let (door, ops) = (door.clone(), ops.clone());
             Box::pin(async move {
                 let committed = post(
@@ -829,7 +831,7 @@ async fn plan_doors(door: &Door) -> Outcome {
                     &door.api,
                     "/api/v1/plans/commit",
                     "",
-                    json!({"operations": ops}),
+                    json!({"operations": ops,"request_key":key}),
                 )
                 .await
                 .map_err(|e| e.to_string())?;
@@ -1347,7 +1349,7 @@ async fn main() -> Outcome {
         ]);
         let mcp_call = |tool: &str, arguments: Value| json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": arguments}});
         let mcp_headers = "Accept: application/json, text/event-stream\r\n";
-        let _planned = if mcp {
+        let planned = if mcp {
             post(
                 addr,
                 &host,
@@ -1385,7 +1387,10 @@ async fn main() -> Outcome {
                 &door.mcp,
                 "/mcp",
                 mcp_headers,
-                mcp_call("commit", json!({"operations": ops})),
+                mcp_call(
+                    "commit",
+                    json!({"operations": ops,"request_key":planned["request_key"]}),
+                ),
             )
             .await?["result"]["structuredContent"]
                 .clone()
@@ -1396,7 +1401,7 @@ async fn main() -> Outcome {
                 &door.api,
                 "/api/v1/plans/commit",
                 "",
-                json!({"operations": ops}),
+                json!({"operations": ops,"request_key":planned["request_key"]}),
             )
             .await?
         };

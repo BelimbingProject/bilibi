@@ -242,7 +242,7 @@ async fn check_deskless_contact_review(
         plans,
         session(),
         "commit",
-        json!({"operations":operations,"without_review":true}),
+        json!({"operations":operations,"without_review":true,"request_key":plan["request_key"]}),
     )
     .await?;
     if unreviewed["structuredContent"]["error"] != "review_required" {

@@ -379,6 +379,7 @@ async fn api_plan_and_commit(
         ));
     }
     let commit_body = serde_json::to_vec(&json!({
+        "request_key":plan.json()["request_key"],
         "operations": [{"key": operation, "input": input}],
         "without_review": true,
     }))

@@ -68,6 +68,31 @@
   let answered = 0;
   let highestAnswered = 0;
   const queued = []; // intents not yet sent: {intent, source, form, loading}
+  // Guard the form itself, including Enter and any alternate submit button.
+  // Keep this separate from the busy mirror: patches can replace attributes.
+  const pendingPress = new WeakMap();
+  const redirects = new Set();
+  // The delivery sequence protects newer drafts. Only the wire ID can be
+  // reused when a person retries an unchanged, unanswered action.
+  const unansweredActions = new WeakMap();
+  function held(control) {
+    return pendingPress.has(control) || pendingPress.has(control?.form);
+  }
+  document.addEventListener('click', (event) => {
+    const control = event.target.closest?.('button, input[type=submit], input[type=image], svg [data-event]');
+    if (control && (control.type === 'submit' || control.type === 'image' || control.hasAttribute('data-event')) && held(control)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  }, true);
+  document.addEventListener('submit', (event) => {
+    if (!pendingPress.has(event.target)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }, true);
+  window.addEventListener('pageshow', () => {
+    for (const entry of redirects) settle(entry);
+  });
   const inflight = new Map(); // request_id -> entry awaiting the server's echo
   // Change forms normally follow server values outside the focused field.
   // A transport refusal/disconnect must keep their entire draft until retry.
@@ -272,6 +297,9 @@
     const hasDraft = stepUpDraft || drafts.length || [...inflight.values()].some((entry) => entry.form)
       || [...holders].some((holds) => holds());
     for (const entry of inflight.values()) {
+      if (entry.guard && entry.intent.type === 'event') {
+        unansweredActions.set(entry.guard, {id: entry.requestId, intent: entry.intent});
+      }
       settle(entry);
       entry.onReply?.({type: 'error', message: 'The connection dropped before this change was confirmed. The draft is kept; check the stored value before retrying.'});
     }
@@ -477,8 +505,21 @@
     entry.ownerForm = entry.form || (entry.source?.tagName === 'FORM' ? entry.source : entry.source?.closest('form'));
     // A new click replaces the note about the one the drop ate.
     if (entry.asked) showUnconfirmedNote = false;
+    if (meta.guard && pendingPress.has(meta.guard)) return;
     entry.id = ++sequence;
+    entry.requestId = entry.id;
+    const last = meta.guard && unansweredActions.get(meta.guard);
+    if (last && JSON.stringify(intent) === JSON.stringify(last.intent)) {
+      entry.requestId = last.id;
+    }
     if (!entry.prepareOriginal && !encode(entry)) return;
+    if (meta.guard) {
+      // Keep a retry associated with the original action until it succeeds.
+      // A missing or expired receipt must not turn the next click into a write.
+      if (entry.requestId === entry.id) unansweredActions.delete(meta.guard);
+      entry.guard = meta.guard;
+      pendingPress.set(entry.guard, entry);
+    }
     if (entry.source) busy(entry.source);
     queued.push(entry);
     flush();
@@ -486,7 +527,7 @@
 
   function encode(entry) {
     const {intent} = entry;
-    entry.wire = JSON.stringify({...intent, request_id: entry.id});
+    entry.wire = JSON.stringify({...intent, request_id: entry.requestId, retry: entry.requestId !== entry.id || undefined});
     // Count the actual UTF-8 wire bytes, including escaping and metadata, for
     // every intent (forms, filters, panels and hooks), even while disconnected.
     if (encoder.encode(entry.wire).byteLength > eventLimit) {
@@ -515,14 +556,14 @@
           continue;
         }
       }
-      inflight.set(entry.id, entry);
+      inflight.set(entry.requestId, entry);
       socket.send(entry.wire);
     }
     loading();
   }
 
   function advanceAnswered() {
-    const waiting = [...inflight.keys(), ...queued.map((entry) => entry.id)];
+    const waiting = [...inflight.values(), ...queued].map((entry) => entry.id);
     answered = Math.max(answered, Math.min(highestAnswered, ...waiting.map((id) => id - 1)));
   }
 
@@ -536,6 +577,8 @@
   }
 
   function settle(entry) {
+    redirects.delete(entry);
+    if (entry.guard && pendingPress.get(entry.guard) === entry) pendingPress.delete(entry.guard);
     const el = entry.source;
     if (!el) return;
     if (el.hasAttribute('data-live-busy')) {
@@ -697,9 +740,14 @@
     let draftReleased = false;
     if (entry) {
       inflight.delete(message.request_id);
+      if (entry.guard && message.type !== 'error') unansweredActions.delete(entry.guard);
       highestAnswered = Math.max(highestAnswered, entry.id);
       advanceAnswered();
-      settle(entry);
+      if (message.type === 'page' && message.redirect && entry.guard) {
+        // A download or a cancelled navigation can leave this document open.
+        redirects.add(entry);
+        setTimeout(() => { if (redirects.has(entry)) settle(entry); }, 10000);
+      } else settle(entry);
       if (entry.ownerForm) {
         if (message.type === 'error') preserve(entry.ownerForm, entry.id);
         // Only a later complete form snapshot releases a refused draft. An
@@ -731,6 +779,7 @@
       // A previously sent save may redirect after a newer local refusal.
       // Its answer must not navigate away from that newer, unsent draft.
       const refusal = 'An earlier request was answered while this form changed. Your newer draft is kept. Check the stored value before trying again.';
+      settle(entry);
       showError(refusal);
       entry.onReply?.({type: 'error', message: refusal});
       loading();
@@ -747,6 +796,7 @@
           depart(expected.href);
           return;
         }
+        settle(entry);
         enqueue({type: 'navigate', path: expected.pathname, params: Object.fromEntries(expected.searchParams), step_up_complete: true}, {loading: true});
         loading();
         return;
@@ -1070,7 +1120,7 @@
     // A browser-owned subtree and a control awaiting its own reply keep their
     // state; the data-* attributes still follow the server.
     if (from.hasAttribute('data-live-ignore') || from.hasAttribute('data-live-busy') || protectDraft(from)) {
-      attributes(from, to, context, (name) => name.startsWith('data-'));
+      attributes(from, to, context, (name) => name.startsWith('data-') && name !== 'data-live-busy' && name !== 'data-working-from');
       return from;
     }
     const saved = from.bilibiSavedPreferences;
@@ -1478,17 +1528,17 @@
     }
     if (!form.dataset.event) return;
     event.preventDefault();
-    if (form.hasAttribute('data-change') && !form.dataset.submitEvent) return sendChange(form, true);
+    if (form.hasAttribute('data-change') && !form.dataset.submitEvent) return sendChange(form, true, true);
     const values = formValues(form, event.submitter);
     const target = ownerTarget(form);
     const source = event.submitter || form;
     const type = form.dataset.submitEvent || form.dataset.event;
     if (type === 'params') {
-      enqueue({type: 'params', params: values}, {source, form, loading: true, pressed: true});
+      enqueue({type: 'params', params: values}, {source, form, guard: form, loading: true, pressed: true});
     } else if (type === 'save') {
-      enqueue({type: 'event', target, payload: {type, edit: {...values, id: Number(values.id), version: Number(values.version)}}}, {source, form, asked: true, pressed: true});
+      enqueue({type: 'event', target, payload: {type, edit: {...values, id: Number(values.id), version: Number(values.version)}}}, {source, form, guard: form, asked: true, pressed: true});
     } else {
-      enqueue({type: 'event', target, payload: {type, ...values}}, {source, form, asked: true, pressed: true});
+      enqueue({type: 'event', target, payload: {type, ...values}}, {source, form, guard: form, asked: true, pressed: true});
     }
   });
 
@@ -1523,7 +1573,10 @@
     return owner ? owner.dataset.target : 'page';
   }
   function protectDraft(form) {
-    return newerDrafts.has(form) || (form.matches(draftSelector) && preservedForms.has(form));
+    // A remount may reset generated fields such as a record code. Keep the
+    // submitted values together until the first edit or explicit retry.
+    return (form.tagName === 'FORM' && unansweredActions.has(form))
+      || newerDrafts.has(form) || (form.matches(draftSelector) && preservedForms.has(form));
   }
 
   // After a mount the server state is the page again. A dialog it still
@@ -1564,7 +1617,7 @@
     if (document.querySelector(gateSelector)) return;
     for (const dialog of document.querySelectorAll('dialog[open]')) {
       for (const form of dialog.querySelectorAll('form[data-event][data-change]')) {
-        if (!form.id || ![...form.elements].some(dirty)) continue;
+        if (!form.id || unansweredActions.has(form) || ![...form.elements].some(dirty)) continue;
         const target = form.closest('[data-target]')?.dataset.target || 'page';
         const held = heldDialogs.get(target) || [];
         held.push({form: form.id, type: form.dataset.event, values: formValues(form)});
@@ -1582,7 +1635,7 @@
     }
   }
 
-  function sendChange(form, pressed = false) {
+  function sendChange(form, pressed = false, submit = false) {
     clearTimeout(changeTimers.get(form));
     // A timer that outlived its page: the form left with it.
     if (!form.isConnected) return;
@@ -1595,8 +1648,9 @@
       for (const el of form.elements) if (edits.get(el) > last.id) edits.set(el, last.id);
       return;
     }
-    if (type === 'params') enqueue({type: 'params', params: values}, {source: form, loading: true, pressed});
-    else enqueue({type: 'event', target: ownerTarget(form), payload: {type, ...values}}, {source: form, asked: true, pressed});
+    const guard = submit ? form : null;
+    if (type === 'params') enqueue({type: 'params', params: values}, {source: form, guard, loading: true, pressed});
+    else enqueue({type: 'event', target: ownerTarget(form), payload: {type, ...values}}, {source: form, guard, asked: true, pressed});
     changeSent.set(form, {key, at: performance.now(), id: sequence});
   }
   document.addEventListener('keydown', (event) => {
@@ -1605,7 +1659,7 @@
     const form = control.form;
     if (!control.hasAttribute('data-change-on-enter') || !form?.matches('[data-event][data-change]')) return;
     event.preventDefault();
-    sendChange(form, true);
+    sendChange(form, true, true);
   });
   // A field the person changes after a refusal no longer shows that refusal:
   // its error lines hide and its box leaves the invalid state until the
@@ -1648,6 +1702,7 @@
       const control = event.target;
       const form = control.form;
       if (!form || !form.dataset.event) return;
+      unansweredActions.delete(form);
       if (control.type === 'file') return;
       clearFieldErrors(control);
       if (kind === 'input' && control.dataset.editedMarker) {
@@ -1702,7 +1757,7 @@
       if (button.name) payload[button.name] = button.value;
       else if (button.value && !('value' in payload)) payload.value = button.value;
     }
-    enqueue({type: 'event', target, payload}, {source: button, asked: true, pressed: true});
+    enqueue({type: 'event', target, payload}, {source: button, guard: button, asked: true, pressed: true});
   });
 
   // Back and Forward remount the historical URL, except within a page that

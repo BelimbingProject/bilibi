@@ -186,6 +186,24 @@ fn decode_chunked(mut input: &str) -> String {
     out
 }
 
+async fn planned_call(
+    addr: &str,
+    auth: &str,
+    method: &str,
+    mut params: Value,
+) -> Result<HttpReply> {
+    let plan = mcp_call(
+        addr,
+        auth,
+        method,
+        json!({"name":"plan","arguments":{"operations":params["arguments"]["operations"]}}),
+    )
+    .await?
+    .json();
+    params["arguments"]["request_key"] = plan["result"]["structuredContent"]["request_key"].clone();
+    mcp_call(addr, auth, method, params).await
+}
+
 async fn mcp_call(addr: &str, auth: &str, method: &str, params: Value) -> Result<HttpReply> {
     let body = serde_json::to_vec(&json!({
         "jsonrpc": "2.0",
@@ -358,13 +376,37 @@ async fn main() -> Result<()> {
 
     // 2. Direct MCP commit (core.person.create) -> returns path, url, links, next & text block, and opens in browser.
     let person_ops = json!([{"key": "core.person.create", "input": {"name": "Ada Walkthrough", "kind": "human", "email": "ada.wt@example.test"}}]);
-    let mcp_commit = mcp_call(
+    let plan = mcp_call(
         &addr,
         &auth,
         "tools/call",
-        json!({"name": "commit", "arguments": {"operations": person_ops, "without_review": true}}),
+        json!({"name":"plan","arguments":{"operations":person_ops}}),
     )
-    .await?;
+    .await?
+    .json();
+    let args = json!({"name":"commit","arguments":{"operations":person_ops,"request_key":plan["result"]["structuredContent"]["request_key"],"without_review":true}});
+    let (first, second) = tokio::join!(
+        mcp_call(&addr, &auth, "tools/call", args.clone()),
+        mcp_call(&addr, &auth, "tools/call", args.clone())
+    );
+    let mcp_commit = first?;
+    let repeated = second?.json();
+    let original = mcp_commit.json();
+    run.check(
+        "Concurrent commits return the same saved contact",
+        original["result"]["isError"] == false
+            && original["result"]["structuredContent"] == repeated["result"]["structuredContent"],
+        "same receipt",
+    );
+    let mut changed = args;
+    changed["arguments"]["operations"][0]["input"]["name"] = json!("Another contact");
+    let refused = mcp_call(&addr, &auth, "tools/call", changed).await?.json();
+    run.check(
+        "A different write needs its own plan",
+        refused["result"]["isError"] == true
+            && refused["result"]["structuredContent"]["error"] == "invalid_input",
+        "different request",
+    );
     let mcp_json = mcp_commit.json();
     let structured = &mcp_json["result"]["structuredContent"];
     let person_path = structured["results"][0]["path"]
@@ -408,20 +450,22 @@ async fn main() -> Result<()> {
     let open_sc = &review_open.json()["result"]["structuredContent"];
     let review_id = open_sc["review_id"].as_str().unwrap_or_default().to_owned();
     let review_ops = json!([{"key": "core.company.create", "input": open_sc["entries"][0]}]);
-    let reviewed_commit = mcp_call(
-        &addr,
-        &auth,
-        "tools/call",
-        json!({
-            "name": "commit",
-            "arguments": {
-                "operations": review_ops,
-                "review_id": review_id,
-                "review_rows": [0],
-            }
-        }),
-    )
-    .await?;
+    let reviewed_args = json!({
+        "name": "commit",
+        "arguments": {
+            "operations": review_ops,
+            "review_id": review_id,
+            "review_rows": [0],
+        }
+    });
+    let reviewed_commit = mcp_call(&addr, &auth, "tools/call", reviewed_args.clone()).await?;
+    let again = mcp_call(&addr, &auth, "tools/call", reviewed_args).await?;
+    run.check(
+        "The review returns its saved batch",
+        again.json()["result"]["structuredContent"]
+            == reviewed_commit.json()["result"]["structuredContent"],
+        "same review receipt",
+    );
     let reviewed_json = reviewed_commit.json();
     let rc_sc = &reviewed_json["result"]["structuredContent"];
     run.check(
@@ -523,9 +567,13 @@ async fn main() -> Result<()> {
     run.check(
         "/api/v1/plans validates update plan",
         api_plan.status == 200,
-        format!("status={} body={}", api_plan.status, api_plan.body),
+        format!(
+            "status={} results={}",
+            api_plan.status,
+            api_plan.json()["results"]
+        ),
     );
-    let api_commit_body = serde_json::to_vec(&json!({
+    let api_commit_body = serde_json::to_vec(&json!({"request_key":api_plan.json()["request_key"],
         "operations": update_ops,
         "without_review": true
     }))
@@ -541,7 +589,23 @@ async fn main() -> Result<()> {
         &api_commit_body,
     )
     .await?;
+    let retry = send_http(
+        &addr,
+        "POST",
+        "/api/v1/plans/commit",
+        &[
+            ("Authorization", &auth),
+            ("Content-Type", "application/json"),
+        ],
+        &api_commit_body,
+    )
+    .await?;
     let api_json = api_commit.json();
+    run.check(
+        "The same update returns its original result",
+        retry.status == 200 && retry.json() == api_commit.json(),
+        "same update receipt",
+    );
     run.check(
         "/api/v1/plans/commit returns path, url, links and unprompted next",
         api_commit.status == 200
@@ -574,7 +638,7 @@ async fn main() -> Result<()> {
             "/companies/1#x\\y",
         ),
     ] {
-        let returned = mcp_call(
+        let returned = planned_call(
             &addr,
             &auth,
             "tools/call",
@@ -602,7 +666,7 @@ async fn main() -> Result<()> {
         )
         .await?;
     let hidden_ops = json!([{"key": "core.company.create", "input": {"name": "Hidden Company Sdn Bhd", "code": "HiddenCo"}}]);
-    let hidden_commit = mcp_call(
+    let hidden_commit = planned_call(
         &addr,
         &auth,
         "tools/call",
@@ -639,7 +703,7 @@ async fn main() -> Result<()> {
         ),
         ("a returned portal route is not linked", "/portal"),
     ] {
-        let returned = mcp_call(
+        let returned = planned_call(
             &addr,
             &auth,
             "tools/call",

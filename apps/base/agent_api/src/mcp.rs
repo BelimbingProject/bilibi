@@ -661,7 +661,7 @@ async fn run_tool(
             let operations = operations(args.remove("operations").ok_or_else(mismatch)?)?;
             Ok(match tenant {
                 Some(tenant) => plans
-                    .preview(
+                    .preview_for_door(
                         db,
                         &plans.tenant_setup(session.authority, tenant),
                         &operations,
@@ -673,10 +673,14 @@ async fn run_tool(
                         }
                         other => Invoke::Failed(other),
                     })?,
-                None => plans.preview(db, session.authority, &operations).await?,
+                None => {
+                    plans
+                        .preview_for_door(db, session.authority, &operations)
+                        .await?
+                }
             })
         }
-        "commit" if (1..=5).contains(&args.len()) => {
+        "commit" if (1..=6).contains(&args.len()) => {
             let operations = operations(args.remove("operations").ok_or_else(mismatch)?)?;
             // The account holder's step-up code, when an operation asked for it.
             let scope = match args.remove("step_up_code") {
@@ -689,6 +693,7 @@ async fn run_tool(
                 Some(Value::Bool(flag)) => flag,
                 Some(_) => return Err(mismatch()),
             };
+            let request_key = args.remove("request_key");
             let review_id = match args.remove("review_id") {
                 None => None,
                 Some(Value::String(id)) => Some(id),
@@ -709,6 +714,9 @@ async fn run_tool(
                 }
                 Some(_) => return Err(mismatch()),
             };
+            if review_id.is_some() && request_key.is_some() {
+                return Err(mismatch());
+            }
             if review_id.is_some() && without_review {
                 return Err(Invoke::Protocol(
                     -32_602,
@@ -732,7 +740,7 @@ async fn run_tool(
                 return Err(Invoke::Protocol(
                     -32_602,
                     format!(
-                        "Unknown field(s) for `commit`: {}. Accepted fields are operations, step_up_code, without_review, review_id, review_rows and tenant_id.",
+                        "Unknown field(s) for `commit`: {}. Accepted fields are operations, request_key, step_up_code, without_review, review_id, review_rows and tenant_id.",
                         names.join(", ")
                     ),
                 ));
@@ -747,6 +755,10 @@ async fn run_tool(
                     .commit_reviewed_for_door(db, &scope, session.authority, &operations, claim)
                     .await?);
             }
+            let key = request_key
+                .as_ref()
+                .and_then(Value::as_str)
+                .unwrap_or_default();
             let review = if without_review {
                 crate::plans::CommitReview::WithoutReview
             } else {
@@ -757,7 +769,14 @@ async fn run_tool(
                     let scope = plans.seal_tenant_setup_for_door(db, &scope, tenant).await?;
                     let authority = plans.tenant_setup(session.authority, tenant);
                     plans
-                        .commit_with_review_for_door(db, &scope, &authority, &operations, review)
+                        .commit_with_review_for_door(
+                            db,
+                            &scope,
+                            &authority,
+                            &operations,
+                            review,
+                            key,
+                        )
                         .await?
                 }
                 None => {
@@ -768,6 +787,7 @@ async fn run_tool(
                             session.authority,
                             &operations,
                             review,
+                            key,
                         )
                         .await?
                 }
@@ -1127,6 +1147,7 @@ pub fn tools() -> Vec<Value> {
             "Write the unchanged plan under the current permission and approval rules. Never retry automatically.",
             json!({
                 "operations": operations("Required. The exact unchanged steps from plan or review_entries."),
+                "request_key": {"type":"string","description":"Echo the key from plan on every commit and retry. Omit only for review_id."},
                 "step_up_code": {"type": "string", "description": "Optional current authenticator code passed by the inline review card or direct API clients when a commit answered step_up_required. Never ask the person to type a 2FA code into chat; use confirm_url instead."},
                 "without_review": {"type": "boolean", "description": "Set true to commit directly when hello or plan reports Save without asking or Full access, or when plan answers without_approval. Otherwise refused with review_required."},
                 "review_id": {"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "Passed by the review_entries card when the person approves in the card."},
@@ -1181,6 +1202,7 @@ fn tool(name: &str, description: &str, mut properties: Value, read: bool) -> Val
                             | "keys"
                             | "input"
                             | "reads"
+                            | "request_key"
                             | "step_up_code"
                             | "without_review"
                             | "review_id"

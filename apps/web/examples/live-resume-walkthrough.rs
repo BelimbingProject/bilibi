@@ -60,6 +60,7 @@ impl Draft {
                 self.open = false;
                 self.value.clear();
             }
+            "append" => self.value.push('!'),
             "change" => {
                 self.value = event
                     .get("value")
@@ -256,9 +257,11 @@ async fn mount(socket: &mut Socket, resume: &str, seq: u64, params: Value) -> St
     frames(socket).await
 }
 async fn event(socket: &mut Socket, target: &str, payload: Value) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(2);
     send(
         socket,
-        json!({"type": "event", "target": target, "payload": payload, "request_id": 2}),
+        json!({"type": "event", "target": target, "payload": payload, "request_id": NEXT.fetch_add(1,Ordering::Relaxed)}),
     )
     .await
     .ok();
@@ -350,6 +353,17 @@ async fn main() -> Result<()> {
         seen.contains("id=panel-dialog") && seen.contains("value=\"typed-panel\""),
         "panel dialog and value restored",
     );
+    let action =
+        json!({"type":"event","target":"page","payload":{"type":"append"},"request_id":100});
+    for _ in 0..2 {
+        send(&mut second, action.clone()).await.ok();
+        let result = frames(&mut second).await;
+        run.expect(
+            "a repeated action returns the first result",
+            result.contains("value=\"typed!\""),
+            "one appended character",
+        );
+    }
     let _ = first.close(None).await;
     drop(first);
     let _ = second.close(None).await;

@@ -110,17 +110,18 @@ impl Connector<'_> {
         self.call(db, "plan", json!({ "operations": operations }))
             .await
     }
-    async fn commit(&self, db: &mut Db, operations: &Value) -> Result<Value> {
-        self.call(db, "commit", json!({ "operations": operations }))
-            .await
-    }
     async fn write(&self, db: &mut Db, key: &str, input: Value) -> Result<Value> {
         let ops = json!([{ "key": key, "input": input }]);
         let preview = self.plan(db, &ops).await?;
         if preview["valid"] != true {
             return Err(format!("{key} preview refused: {}", preview["results"]).into());
         }
-        self.commit(db, &ops).await
+        self.call(
+            db,
+            "commit",
+            json!({"operations":ops,"request_key":preview["request_key"]}),
+        )
+        .await
     }
 }
 

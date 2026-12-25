@@ -1850,17 +1850,29 @@ async fn plan(State(app): State<App>, request: Request) -> Response {
             trace: &agent.trace,
         };
         let planned = match tenant {
+            None if fields.contains_key("request_key") => {
+                let key = fields["request_key"].as_str().ok_or_else(invalid_request)?;
+                app.api
+                    .plans
+                    .recheck(db, &agent.scope, &authority, &operations, key)
+                    .await
+            }
             Some(tenant) => {
                 app.api
                     .plans
-                    .preview(
+                    .preview_for_door(
                         db,
                         &app.api.plans.tenant_setup(&authority, tenant),
                         &operations,
                     )
                     .await
             }
-            None => app.api.plans.preview(db, &authority, &operations).await,
+            None => {
+                app.api
+                    .plans
+                    .preview_for_door(db, &authority, &operations)
+                    .await
+            }
         };
         let planned = planned.map_err(|error| match error {
             bilibi_base::agent_api::Error::Forbidden
@@ -1915,6 +1927,11 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
         };
         let tenant = setup_tenant(&mut fields)?;
         setup = tenant;
+        let request_key = fields.remove("request_key");
+        let key = request_key
+            .as_ref()
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         let review = match fields.remove("without_review") {
             None | Some(Value::Bool(false)) => {
                 bilibi_base::agent_api::plans::CommitReview::Standard
@@ -1941,7 +1958,14 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
                     let authority = app.api.plans.tenant_setup(&authority, tenant);
                     app.api
                         .plans
-                        .commit_with_review_for_door(db, &scope, &authority, &operations, review)
+                        .commit_with_review_for_door(
+                            db,
+                            &scope,
+                            &authority,
+                            &operations,
+                            review,
+                            key,
+                        )
                         .await
                 }
                 Err(error) => Err(error),
@@ -1949,7 +1973,7 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
             None => {
                 app.api
                     .plans
-                    .commit_with_review_for_door(db, &scope, &authority, &operations, review)
+                    .commit_with_review_for_door(db, &scope, &authority, &operations, review, key)
                     .await
             }
         };

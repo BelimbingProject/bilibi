@@ -352,7 +352,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "committed": false,
         "write_outcome": "rolled_back"
     });
+    let checked = plans.preview_for_door(db, &browser, &ops).await?;
     let mcp_args = json!({
+        "request_key":checked["request_key"],
         "operations": [
             {"key": "base.agent_api.reference.write", "input": {"value": 22, "expected_version": version}},
             {"key": "base.agent_api.reference.write", "input": {"value": 33, "expected_version": version}}
@@ -1283,6 +1285,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         true
     );
 
+    let desk_ops = json!([{
+        "key": "core.user.desk.set",
+        "input": {"assigned": false, "user_id": 1}
+    }]);
+    let checked = plans
+        .preview_for_door(
+            db,
+            &desk_browser,
+            &serde_json::from_value::<Vec<PlannedOperation>>(desk_ops.clone())?,
+        )
+        .await?;
     let bad_desk_commit = mcp::dispatch(
         db,
         &registry,
@@ -1295,10 +1308,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "params": {
                 "name": "commit",
                 "arguments": {
-                    "operations": [{
-                        "key": "core.user.desk.set",
-                        "input": {"assigned": false, "user_id": 1}
-                    }]
+                    "request_key":checked["request_key"], "operations":desk_ops
                 }
             }
         }),

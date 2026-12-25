@@ -256,6 +256,18 @@ async fn get_json(url: &str, bearer: &str, extra_headers: &[(&str, &str)]) -> (u
     send_http("GET", url, bearer, &[], extra_headers).await
 }
 
+async fn planned_commit(base: &str, bearer: &str, mut args: Value) -> (u16, Value) {
+    let (_, plan) = mcp_call(
+        base,
+        bearer,
+        "plan",
+        json!({"operations":args["operations"]}),
+    )
+    .await;
+    args["request_key"] = plan["result"]["structuredContent"]["request_key"].clone();
+    mcp_call(base, bearer, "commit", args).await
+}
+
 async fn mcp_call(base: &str, bearer: &str, tool: &str, arguments: Value) -> (u16, Value) {
     let payload = json!({
         "jsonrpc": "2.0",
@@ -905,7 +917,7 @@ async fn main() {
     let (st, commit_b) = post_json(
         &format!("{origin}/api/v1/plans/commit"),
         &token1,
-        &switch_to_b,
+        &json!({"operations":switch_to_b["operations"],"request_key":plan_b["request_key"]}),
         &[],
     )
     .await;
@@ -959,15 +971,34 @@ async fn main() {
     );
 
     // Move conn2 to tenant B via real MCP core.agent.tenant.switch and verify chat_message_id gets tenant_moved.
+    let rename = json!([{"key":"core.agent.connection.rename","input":{"label":"First desk"}}]);
+    let (_, planned) = mcp_call(&origin, &token2, "plan", json!({"operations":rename})).await;
+    let key = &planned["result"]["structuredContent"]["request_key"];
+    ensure(
+        key.is_string() && planned["result"]["structuredContent"]["valid"] == true,
+        "plan the connection name",
+    );
     let (st, mcp_plan_b) = mcp_call(&origin, &token2, "plan", switch_to_b.clone()).await;
     ensure(
         st == 200 && mcp_plan_b.pointer("/result/isError") != Some(&json!(true)),
         "MCP plan switch conn2 to tenant B",
     );
-    let (st, mcp_commit_b) = mcp_call(&origin, &token2, "commit", switch_to_b).await;
+    let (st, mcp_commit_b) = mcp_call(&origin, &token2, "commit", json!({"operations":switch_to_b["operations"],"request_key":mcp_plan_b["result"]["structuredContent"]["request_key"]})).await;
     ensure(
         st == 200 && mcp_commit_b.pointer("/result/isError") != Some(&json!(true)),
         "MCP commit switch conn2 to tenant B",
+    );
+    let (_, moved_write) = mcp_call(
+        &origin,
+        &token2,
+        "commit",
+        json!({"operations":rename,"request_key":key}),
+    )
+    .await;
+    ensure(
+        moved_write["result"]["isError"] == true
+            && moved_write["result"]["structuredContent"]["fields"]["request_key"].is_array(),
+        "plan belongs to the selected tenant",
     );
     let (_, moved_mcp) = mcp_call(
         &origin,
@@ -989,7 +1020,7 @@ async fn main() {
         st == 200 && mcp_plan_a.pointer("/result/isError") != Some(&json!(true)),
         "MCP plan switch conn2 back to tenant A",
     );
-    let (st, mcp_commit_a) = mcp_call(&origin, &token2, "commit", switch_to_a).await;
+    let (st, mcp_commit_a) = mcp_call(&origin, &token2, "commit", json!({"operations":switch_to_a["operations"],"request_key":mcp_plan_a["result"]["structuredContent"]["request_key"]})).await;
     ensure(
         st == 200 && mcp_commit_a.pointer("/result/isError") != Some(&json!(true)),
         "MCP commit switch conn2 back to tenant A",
@@ -3195,10 +3226,9 @@ async fn main() {
             )
             .await
             .expect("insert second desk for company 2");
-        let (st, sw_co) = mcp_call(
+        let (st, sw_co) = planned_commit(
             &origin,
             &other_co_token,
-            "commit",
             json!({
                 "operations": [{
                     "key": "core.agent.company.switch",
@@ -3263,10 +3293,9 @@ async fn main() {
                 && cross_plan["result"]["structuredContent"]["results"][0]["valid"] == false,
             &format!("agent targeting another connection in plan must be refused: {cross_plan}"),
         );
-        let (st, cross_commit) = mcp_call(
+        let (st, cross_commit) = planned_commit(
             &origin,
             &poll_token,
-            "commit",
             json!({
                 "operations": [{
                     "key": bilibi_agent::SET_CHAT_PUSH,
@@ -3283,10 +3312,9 @@ async fn main() {
             ),
         );
         let _ = poll_conn;
-        let (st, bad_http) = mcp_call(
+        let (st, bad_http) = planned_commit(
             &origin,
             &push_token,
-            "commit",
             json!({
                 "operations": [{
                     "key": bilibi_agent::SET_CHAT_PUSH,
@@ -3300,10 +3328,9 @@ async fn main() {
             st == 200 && bad_http["result"]["isError"] == true,
             &format!("unlisted http:// push_url must be refused: {bad_http}"),
         );
-        let (st, bad_app_url) = mcp_call(
+        let (st, bad_app_url) = planned_commit(
             &origin,
             &push_token,
-            "commit",
             json!({
                 "operations": [{
                     "key": bilibi_agent::SET_CHAT_PUSH,
@@ -3319,10 +3346,9 @@ async fn main() {
         );
 
         // 12b. Register push URL (defaulting id to calling connection) and capture one-time secret.
-        let (st, set_res) = mcp_call(
+        let (st, set_res) = planned_commit(
             &origin,
             &push_token,
-            "commit",
             json!({
                 "operations": [{
                     "key": bilibi_agent::SET_CHAT_PUSH,
@@ -3814,10 +3840,9 @@ async fn main() {
         }
 
         // 12h. Non-push fallback + honest status copy ("Reads messages when it next checks in", ZERO "Not listening").
-        let (st, app_url_res) = mcp_call(
+        let (st, app_url_res) = planned_commit(
             &origin,
             &poll_token,
-            "commit",
             json!({
                 "operations": [{
                     "key": bilibi_agent::SET_CHAT_PUSH,
@@ -3899,10 +3924,9 @@ async fn main() {
             &format!("bot in company 2 must NOT receive company 1 page_context: {other_next}"),
         );
         // Also verify push delivery to other_co_bot (working in company 2) drops company 1 page_context.
-        let (st, other_push_set) = mcp_call(
+        let (st, other_push_set) = planned_commit(
             &origin,
             &other_co_token,
-            "commit",
             json!({
                 "operations": [{
                     "key": bilibi_agent::SET_CHAT_PUSH,

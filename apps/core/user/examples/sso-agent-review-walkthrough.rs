@@ -347,7 +347,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             db,
             "commit",
             json!({
-                "operations": [{"key": OPERATION, "input": entered}],
+                "request_key":preview["request_key"], "operations": [{"key": OPERATION, "input": entered}],
                 "step_up_code": format!(
                     "core.user.authenticator:{}",
                     authenticator_code(&authenticator, 0)

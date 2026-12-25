@@ -410,6 +410,28 @@
     if (flash) dismissFlash(flash);
   });
 
+  // A native POST can leave its page visible while the browser navigates.
+  // Only take the guard after validation, without disabling named submitters.
+  const posting = new Set();
+  function releasePost(form) {
+    if (posting.delete(form)) {
+      form.removeAttribute('aria-busy');
+      settle(form);
+    }
+  }
+  window.addEventListener('pageshow', () => posting.forEach(releasePost));
+  window.addEventListener('submit', (event) => {
+    const form = event.target;
+    if (event.defaultPrevented || form.dataset.event || form.method !== 'post' || form.target) return;
+    if (posting.has(form)) {
+      event.preventDefault();
+      return;
+    }
+    posting.add(form);
+    form.setAttribute('aria-busy', 'true');
+    setTimeout(() => releasePost(form), 10000);
+  });
+
   // A submitting action link uses the same Origin/CSRF boundary as a form.
   // The owner returns an HTTP redirect; normal navigation then mounts that page.
   document.addEventListener('click', async (event) => {

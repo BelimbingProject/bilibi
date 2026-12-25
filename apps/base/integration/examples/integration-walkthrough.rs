@@ -998,7 +998,7 @@ async fn main() -> DbResult<()> {
             && no_list_plan["result"]["structuredContent"]["valid"] == false
             && no_list_plan["result"]["structuredContent"]["results"][0]["error"]["code"]
                 == "missing_capability",
-        format!("{no_list_plan}"),
+        no_list_plan["result"]["structuredContent"]["results"].to_string(),
     );
 
     let del_plan = mcp_call(
@@ -1016,7 +1016,7 @@ async fn main() -> DbResult<()> {
     check(
         "operator delete plan valid",
         del_plan["result"]["structuredContent"]["valid"] == true,
-        format!("{del_plan}"),
+        del_plan["result"]["structuredContent"]["results"].to_string(),
     );
     let del_commit = mcp_call(
         db,
@@ -1027,7 +1027,7 @@ async fn main() -> DbResult<()> {
         &op_agent,
         &op_auth,
         "commit",
-        json!({ "operations": [{ "key": DELETE_EXCHANGE, "input": { "id": seed_a_id } }] }),
+        json!({ "request_key":del_plan["result"]["structuredContent"]["request_key"], "operations": [{ "key": DELETE_EXCHANGE, "input": { "id": seed_a_id } }] }),
     )
     .await?;
     check(
@@ -1074,7 +1074,7 @@ async fn main() -> DbResult<()> {
             && gone_plan["result"]["structuredContent"]["valid"] == false
             && gone_plan["result"]["structuredContent"]["results"][0]["error"]["code"]
                 == "not_found",
-        format!("{gone_plan}"),
+        gone_plan["result"]["structuredContent"]["results"].to_string(),
     );
 
     let browser_scope = {
