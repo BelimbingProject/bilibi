@@ -13,6 +13,24 @@ pub fn tokens(text: &str) -> BTreeSet<String> {
         .map(stem)
         .collect()
 }
+/// Words that carry no meaning in a request ("who can sign in"). Only a request
+/// drops them: an operation or guide may still hold them.
+const FILLER: &[&str] = &[
+    "what", "which", "who", "whom", "whose", "when", "where", "how", "is", "are", "was", "were",
+    "be", "been", "am", "does", "did", "have", "has", "had", "can", "could", "we", "us", "our",
+    "you", "your", "he", "she", "his", "her", "they", "them", "their", "this", "that", "these",
+    "those", "there",
+];
+/// The words of a request that say what is wanted, or all of them when it holds
+/// nothing but filler.
+pub fn request(text: &str) -> BTreeSet<String> {
+    let mut words = tokens(text);
+    let filler: BTreeSet<String> = FILLER.iter().map(|word| stem(word)).collect();
+    if !words.is_subset(&filler) {
+        words.retain(|word| !filler.contains(word));
+    }
+    words
+}
 fn stem(word: &str) -> String {
     let mut word = word.to_owned();
     let len = word.chars().count();
@@ -38,7 +56,8 @@ fn stem(word: &str) -> String {
 }
 /// Integer scores avoid float ordering; each field scores a query token once,
 /// preferring exact identity (key/title) and multi-token coverage over loose
-/// description or single-word repeated matches.
+/// description or single-word repeated matches. A keyword of several words is an
+/// everyday phrase ("take away access") and counts as part of the title.
 pub fn score(
     query: &BTreeSet<String>,
     key: &str,
@@ -51,8 +70,11 @@ pub fn score(
         return 0;
     }
     let key_tokens = tokens(key);
-    let title_tokens = tokens(title);
-    let keyword_tokens = tokens(&keywords.join(" "));
+    let (phrases, words): (Vec<&str>, Vec<&str>) = keywords
+        .iter()
+        .partition(|keyword| keyword.contains(char::is_whitespace));
+    let title_tokens = tokens(&format!("{title} {}", phrases.join(" ")));
+    let keyword_tokens = tokens(&words.join(" "));
     let summary_tokens = tokens(summary);
     let body_tokens = body.map(tokens).unwrap_or_default();
     let fields = [

@@ -226,7 +226,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, ID, provenance!(), &Definiti
             key: FEEDBACK_SUBMIT,
             title: "Submit platform feedback",
             summary: "Send a bug report, API/UX friction note, or feature idea to the operator's private Feedback inbox. Only call when hitting real friction, a bug, or when the user asks; never include private customer names or secrets.",
-            keywords: &["feedback", "bug", "friction", "idea", "report", "issue"],
+            keywords: &["feedback", "bug", "friction", "idea", "report", "issue", "report a problem with Bilibi", "suggest an improvement"],
             capability: SIGNED_IN,
             input: schemas::feedback_submit_schema,
             output: schemas::feedback_submit_output,

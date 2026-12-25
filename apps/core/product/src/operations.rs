@@ -339,12 +339,12 @@ fn result_schema() -> Value {
     json!({"type":"object","description":"The product, dated selling price, or bounded list. A missing price is null with missing true; amounts are decimal strings."})
 }
 macro_rules! op {
-    ($key:literal,$title:literal,$summary:literal,$cap:expr,$schema:ident,$handler:expr) => {
+    ($key:literal,$title:literal,$summary:literal,$cap:expr,$schema:ident,$handler:expr $(, say: [$($say:literal),+])?) => {
         Operation {
             key: $key,
             title: $title,
             summary: $summary,
-            keywords: &["product", "selling", "price"],
+            keywords: &["product", "selling", "price" $(, $($say),+)?],
             capability: $cap,
             input: $schema,
             output: result_schema,
@@ -356,12 +356,12 @@ macro_rules! op {
 }
 inventory::submit! {Contribution::new(DEFINITIONS,"core/product.agent",Provenance{module:"core/product",source:file!(),line:line!()},&Definitions{
     operations:&[
-        op!("core.product.list","List products","Find shared goods and services, including retired products.",VIEW,list_schema,Handler::Read(&Read::List)),
+        op!("core.product.list","List products","Find shared goods and services, including retired products.",VIEW,list_schema,Handler::Read(&Read::List), say: ["what do we sell", "find an item"]),
         op!("core.product.get","Read a product","Shared product facts; earlier references remain readable after retirement.",VIEW,get_schema,Handler::Read(&Read::Get)),
-        op!("core.product.price","Find a selling price","Latest price effective on the requested date for exactly this company and currency. Missing is never zero.",VIEW,lookup_schema,Handler::Read(&Read::Price)),
-        op!("core.product.create","Create a product","Create shared product identity. Leave code empty to generate one.",MANAGE,create_schema,Handler::SafeWrite(&Write::Create)),
+        op!("core.product.price","Find a selling price","Latest price effective on the requested date for exactly this company and currency. Missing is never zero.",VIEW,lookup_schema,Handler::Read(&Read::Price), say: ["how much does it cost"]),
+        op!("core.product.create","Create a product","Create shared product identity. Leave code empty to generate one.",MANAGE,create_schema,Handler::SafeWrite(&Write::Create), say: ["add an item to sell", "new service"]),
         op!("core.product.update","Update a product","Change shared facts or retire a product using the version read. Earlier transaction snapshots stay unchanged.",MANAGE,update_schema,Handler::SafeWrite(&Write::Update)),
-        op!("core.product.price.add","Add a selling price","Add an amount per base unit from a date for an authorized selling company. Duplicate dates are refused.",PRICES_MANAGE,price_schema,Handler::SafeWrite(&Write::Price)),
+        op!("core.product.price.add","Add a selling price","Add an amount per base unit from a date for an authorized selling company. Duplicate dates are refused.",PRICES_MANAGE,price_schema,Handler::SafeWrite(&Write::Price), say: ["change a price", "raise prices"]),
         op!("core.product.import.undo","Remove an imported product","Remove an unchanged product created by an import that is currently being undone. Referenced products are left in place.",MANAGE,import_undo_schema,Handler::SafeWrite(&Write::ImportUndo)),
     ],guides:&[],
 })}

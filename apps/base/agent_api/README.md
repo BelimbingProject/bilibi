@@ -23,6 +23,8 @@ Keys start with the contributing module ID with `/` changed to `.`. Operation ke
 
 A read that lists available actions can use the write capability by returning the write key from `ReadHandler::describes_write`. The same contribution must declare that key as a `SafeWrite` with the same capability. Other reads use read capabilities or `SIGNED_IN`.
 
+**Everyday words.** People ask in their own words ("pay a supplier", "take away access"), so give each main operation two to five `keywords` of several words that say the job the way a person would. A keyword with a space in it is such a phrase, and search counts its words as part of the title. Leave them off rare operations: a phrase on everything ranks nothing.
+
 Titles have a 120-character limit, summaries 500, guide bodies 8 KiB. A guide may include `{{contract:operation.key}}` to expand the current accessible operation metadata and schemas at read time, or `{{plan_limit}}` for the current installation plan limit. The guide marks inaccessible contracts as unavailable and returns an error if it cannot resolve the plan limit. Registry
 entries retain source provenance and materialized schemas.
 
@@ -67,8 +69,8 @@ impersonation (`*.impersonate`): an agent switching to another identity would
 break "the agent acts as its person" in the audit trail, so it is never agent
 reach and no agent operation may declare it. Sensitive writes ask the person
 for a code through Base Step-up instead. Search defaults
-to ten results, clamps limits to 1–50, supports a read/write filter and optional
-unavailable entries. Rankings follow token stemming, exact and prefix field weights, multi-token coverage (preferring entries whose key or title matches every query word), and key tie breaker. Describe and guide reads also check fresh reach.
+to ten results and takes a `limit` up to `SEARCH_LIMIT` (50) at every door. The HTTP door and the command line also take a read/write filter and can include
+unavailable entries. Rankings follow token stemming, exact and prefix field weights, multi-token coverage (preferring entries whose key or title matches every query word), and key tie breaker. Words that say nothing ("we", "which", "is") are ignored in a request. Describe and guide reads also check fresh reach.
 
 Read dispatch validates the declared input, caps `page_size` at 100, asks normal
 logged Authz authorization, then calls the owner handler. Owners continue to

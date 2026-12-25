@@ -193,7 +193,7 @@ The host owns the machine endpoints; discovered pages cannot claim them
   per-sender bucket from `agent_access.oauth_requests_per_minute`. A sender past it gets `429 {"error":"rate_limited"}` with `Retry-After: 60` at registration and device authorization, and RFC 8628's `slow_down` at the token endpoint, the one place a client polls. The sender
   is the client address (see "Client address" below), counted by its IPv6 /64.
   `main.rs` serves with `ConnectInfo` for this.
-- `/api/v1`: `GET hello` (optional `message`, at most 200 characters), `GET search` (`q`, `limit` 1–50, `kind` read|write,
+- `/api/v1`: `GET hello` (optional `message`, at most 200 characters), `GET search` (`q`, `limit` 1–50, default 10, `kind` read|write,
   `include_unavailable`), `GET operations/{key}`, `GET guides/{key}`, `GET operations` and `GET guides` (`keys=a,b`), `POST reads` (`{"reads":[…]}`) for [up to 20 in one call](../base/agent_api/README.md#several-in-one-call),
   `POST operations/{key}/call` (`{"input":{…}}`), `POST plans`
   (`{"operations":[…]}`) and `POST plans/commit` (`{"operations":[…]}` with optional `step_up_code` and `without_review`, refusing `without_review: true` with `403 review_required` and `settings_url` unless the effective AI Connect permission skips review),

@@ -26,7 +26,7 @@ bilibi-axi hello
 | --- | --- | --- |
 | *(none)* | Where this machine is signed in, the instance, and what to run next | `GET /api/v1/hello` |
 | `hello [message]` | Checks the connection and the sign-in | `GET /api/v1/hello` |
-| `search <words> [--kind read\|write] [--limit N] [--unavailable] [--full]` | Operations, guides and pages for a task | `GET /api/v1/search` |
+| `search <words> [--kind read\|write] [--limit N] [--unavailable] [--full]` | The ten best operations, guides and pages for a task in your own words, or up to 50 with `--limit` | `GET /api/v1/search` |
 | `describe <key> ... [--full]` | Inputs and permissions of up to 20 operations | `GET /api/v1/operations/{key}`, or `GET /api/v1/operations?keys=…` for several |
 | `guide <key> ...` | The text of up to 20 guides | `GET /api/v1/guides/{key}`, or `GET /api/v1/guides?keys=…` for several |
 | `read <key> [field=value ...] [--input <json\|@file\|->]` | Calls a read operation | `POST /api/v1/operations/{key}/call` |

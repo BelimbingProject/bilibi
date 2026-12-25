@@ -30,7 +30,7 @@ use bilibi_base::{
     agent_api::{
         mcp::{self as protocol, Outcome, Session},
         plans::PlannedOperation,
-        AppSource,
+        AppSource, SearchOptions,
     },
     integration::Target,
 };
@@ -512,14 +512,14 @@ async fn page_hits(
     mut outcome: Outcome,
 ) -> Outcome {
     if let Outcome::Reply(reply) = &mut outcome {
+        let arguments = &message["params"]["arguments"];
         if let (Some(query), Some(content)) = (
-            message
-                .pointer("/params/arguments/query")
-                .and_then(Value::as_str),
+            arguments["query"].as_str(),
             reply.pointer_mut("/result/structuredContent"),
         ) {
             if content.get("result").is_some() {
-                match crate::page_search::hits(db, app, scope, query, 50).await {
+                let limit = SearchOptions::from_arguments(arguments).limit;
+                match crate::page_search::hits(db, app, scope, query, limit).await {
                     Ok(pages) => {
                         content["pages"] = json!(pages);
                         reply["result"] = protocol::tool_result(content.clone(), false);
