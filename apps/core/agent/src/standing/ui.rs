@@ -89,10 +89,12 @@ pub(crate) async fn saved(
     deleted: bool,
 ) -> Result<Html> {
     let client = db.get().await?;
-    let records = super::list(&**client, scope).await.map_err(|e| match e {
-        bilibi_agent_api::Error::Backend(err) => err,
-        _ => Error::Forbidden,
-    })?;
+    let records = super::list(&**client, scope, false)
+        .await
+        .map_err(|e| match e {
+            bilibi_agent_api::Error::Backend(err) => err,
+            _ => Error::Forbidden,
+        })?;
     let notice = if deleted {
         render(&Deleted {
             undo: render(&Button {
@@ -224,33 +226,7 @@ pub(crate) async fn change(
             .ok_or(Error::Invalid)?);
         ("pause_request", super::UPDATE)
     } else {
-        let client = db.get().await?;
-        let record = super::list(&**client, scope)
-            .await
-            .map_err(|e| match e {
-                bilibi_agent_api::Error::Backend(err) => err,
-                _ => Error::Forbidden,
-            })?
-            .into_iter()
-            .find(|r| r["id"] == id)
-            .ok_or(Error::NotFound)?;
-        let mut restore = serde_json::Map::new();
-        for field in [
-            "connection_id",
-            "company_id",
-            "text",
-            "frequency",
-            "at_minute",
-            "weekday",
-            "monthday",
-            "timezone",
-            "paused",
-        ] {
-            if !record[field].is_null() {
-                restore.insert(field.into(), record[field].clone());
-            }
-        }
-        deleted = Some(Value::Object(restore));
+        deleted = Some(json!({"id":id,"version":version+1}));
         ("delete_request", super::DELETE)
     };
     connections_ops::save_request(db, scope, credential, event, key, input).await?;
@@ -263,5 +239,5 @@ pub(crate) async fn restore(
     credential: &str,
     input: Value,
 ) -> Result<()> {
-    connections_ops::save_request(db, scope, credential, "undo_delete", super::CREATE, input).await
+    connections_ops::save_request(db, scope, credential, "undo_delete", super::RESTORE, input).await
 }

@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 pub(crate) const CREATE: &str = "core.agent.standing_request.create";
 pub(crate) const UPDATE: &str = "core.agent.standing_request.update";
 pub(crate) const DELETE: &str = "core.agent.standing_request.delete";
+pub(crate) const RESTORE: &str = "core.agent.standing_request.restore";
 const ID: &str = "core/agent";
 
 #[derive(Clone, Copy, PartialEq)]
@@ -18,6 +19,7 @@ pub(super) enum Action {
     Create,
     Update,
     Delete,
+    Restore,
 }
 
 struct List;
@@ -32,7 +34,7 @@ impl ReadHandler for List {
         _: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let requests = list(client.sql_client().await?, scope).await?;
+            let requests = list(client.sql_client().await?, scope, false).await?;
             Ok(Output::from(json!({"requests":requests})))
         })
     }
@@ -74,9 +76,7 @@ impl WriteHandler for Action {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let r = Request::parse(tx.sql(), scope, input, *self).await?;
-            Ok(Output::from(
-                r.save(tx, scope, *self == Self::Delete).await?,
-            ))
+            Ok(Output::from(r.save(tx, scope, *self).await?))
         })
     }
 }
@@ -93,11 +93,9 @@ fn shape(action: Action) -> Value {
     let required = if action == Action::Create {
         fields["connection_id"] =
             json!({"type":"integer","minimum":1,"description":"Defaults to this connection."});
-        fields["company_id"] =
-            json!({"type":"integer","minimum":1,"description":"Defaults to the working company."});
         json!(["text", "frequency", "at_minute"])
     } else {
-        if action == Action::Delete {
+        if matches!(action, Action::Delete | Action::Restore) {
             fields = json!({});
         }
         fields["id"] = json!({"type":"integer","minimum":1});
@@ -107,7 +105,7 @@ fn shape(action: Action) -> Value {
     json!({"type":"object","additionalProperties":false,"properties":fields,"required":required})
 }
 fn result() -> Value {
-    json!({"type":"object","properties":{"id":{"type":"integer"},"deleted":{"type":"boolean"},"request":{"type":"object","nullable":true}}})
+    json!({"type":"object","properties":{"id":{"type":"integer"},"version":{"type":"integer"},"deleted":{"type":"boolean"},"request":{"type":"object","nullable":true}}})
 }
 inventory::submit! {
     Contribution::new(
@@ -161,6 +159,18 @@ inventory::submit! {
                     input: || shape(Action::Delete),
                     output: result,
                     handler: Handler::SafeWrite(&Action::Delete),
+                    channels: Channels::Every,
+                    step_up: &[],
+                },
+                Operation {
+                    key: RESTORE,
+                    title: "Restore a deleted request",
+                    summary: "Bring back a request I deleted, with its chat. Pass the version the delete returned.",
+                    keywords: &["undo delete"],
+                    capability: CHAT_VIEW,
+                    input: || shape(Action::Restore),
+                    output: result,
+                    handler: Handler::SafeWrite(&Action::Restore),
                     channels: Channels::Every,
                     step_up: &[],
                 },

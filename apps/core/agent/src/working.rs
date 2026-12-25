@@ -529,7 +529,7 @@ fn company(input: &Value) -> bilibi_agent_api::Result<OrganisationId> {
 }
 
 /// The company's name when this account works there now.
-pub(crate) async fn work_company(
+async fn work_company(
     sql: &(impl GenericClient + bilibi_tenancy::ProofClient),
     scope: &Scope,
     company: OrganisationId,

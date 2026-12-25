@@ -3,10 +3,10 @@
 mod operations;
 mod sweep;
 pub(crate) mod ui;
-pub(crate) use operations::{CREATE, DELETE, UPDATE};
+pub(crate) use operations::{CREATE, DELETE, RESTORE, UPDATE};
 pub(crate) use sweep::{Sweep, SERVICE};
 
-use crate::{contributions::CHAT_VIEW, AgentAccess};
+use crate::{contributions::CHAT_VIEW, working::PROVIDER_CLIENT, AgentAccess};
 use bilibi_agent_api::{self as api, invalid};
 use bilibi_database::{Change, Error, MutationTransaction};
 use bilibi_party_ids::OrganisationId;
@@ -25,7 +25,11 @@ async fn authorize(client: &impl GenericClient, scope: &Scope) -> api::Result<()
     Ok(())
 }
 
-pub(crate) async fn list(client: &impl GenericClient, scope: &Scope) -> api::Result<Vec<Value>> {
+pub(crate) async fn list(
+    client: &impl GenericClient,
+    scope: &Scope,
+    deleted: bool,
+) -> api::Result<Vec<Value>> {
     authorize(client, scope).await?;
     let rows = client
         .query("SELECT r.id,r.version,r.connection_id,r.company_id,r.request_text,r.frequency,r.at_minute,
@@ -34,7 +38,7 @@ pub(crate) async fn list(client: &impl GenericClient, scope: &Scope) -> api::Res
                 r.conversation_id,m.status,COALESCE(c.display_label,c.agent_id)
          FROM core_agent_standing_requests r JOIN core_agent_connections c ON c.id=r.connection_id
          LEFT JOIN core_agent_chat_messages m ON m.id=r.message_id AND m.tenant_id=r.tenant_id
-         WHERE r.tenant_id=$1 AND r.user_id=$2 ORDER BY r.id", &[&scope.tenant(), &scope.user()])
+         WHERE r.tenant_id=$1 AND r.user_id=$2 AND (r.deleted_at IS NOT NULL)=$3 ORDER BY r.id", &[&scope.tenant(), &scope.user(), &deleted])
         .await
         .map_err(Error::from)?;
     Ok(rows.iter().map(|r| {
@@ -72,7 +76,7 @@ impl Request {
         let previous = if action == operations::Action::Create {
             None
         } else {
-            let old = list(client, scope)
+            let old = list(client, scope, action == operations::Action::Restore)
                 .await?
                 .into_iter()
                 .find(|r| r["id"] == input["id"])
@@ -91,15 +95,10 @@ impl Request {
         let paused = field("paused").as_bool().unwrap_or(false);
         let company = if previous.is_some() {
             old["company_id"].as_i64()
-        } else if let Some(id) = input["company_id"].as_i64() {
-            let company =
-                OrganisationId::new(id).map_err(|_| invalid("company_id", "Choose a company."))?;
-            crate::working::work_company(client, scope, company).await?;
-            Some(id)
         } else {
             api::default_company(scope)?.map(|c| c.get())
         };
-        if action == operations::Action::Create || (action != operations::Action::Delete && !paused)
+        if action == operations::Action::Create || (action == operations::Action::Update && !paused)
         {
             if scope.agent().is_some_and(|a| a.connection() != connection) {
                 return Err(invalid(
@@ -118,17 +117,32 @@ impl Request {
                 .into_iter()
                 .any(|c| {
                     c.id == connection
-                        && (paused
-                            || (c.enabled
-                                && c.revoked_at.is_none()
-                                && c.working_available
-                                && c.working_in.is_none()))
+                        && c.enabled
+                        && c.revoked_at.is_none()
+                        && c.working_available
+                        && c.working_in.is_none()
                 });
             if !here {
                 return Err(invalid(
                     "connection_id",
                     "Choose an AI app working in this tenant.",
                 ));
+            }
+            let target = access
+                .connection(client, connection, false)
+                .await
+                .map_err(|_| api::Error::Forbidden)?;
+            if target.client_id == PROVIDER_CLIENT {
+                let works = access
+                    .working_for_connection(client, &target)
+                    .await
+                    .map_err(|_| api::Error::Forbidden)?;
+                if works.current_company().map(|c| c.get()) != company {
+                    return Err(invalid(
+                        "connection_id",
+                        "This company sign-in app works only in its own company. Switch to that company and save again, or choose another app.",
+                    ));
+                }
             }
         }
         let text = field("text").as_str().unwrap_or_default().trim().to_owned();
@@ -161,11 +175,15 @@ impl Request {
         };
         let zone = match field("timezone").as_str() {
             Some(name) => name.to_owned(),
-            None => bilibi_datetime::company_zone(client, scope, scope.current_company())
-                .await?
-                .iana_name()
-                .unwrap_or("UTC")
-                .to_owned(),
+            None => bilibi_datetime::company_zone(
+                client,
+                scope,
+                company.and_then(|id| OrganisationId::new(id).ok()),
+            )
+            .await?
+            .iana_name()
+            .unwrap_or("UTC")
+            .to_owned(),
         };
         Ok(Self {
             id: old["id"].as_i64(),
@@ -189,8 +207,10 @@ impl Request {
         self,
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
-        delete: bool,
+        action: operations::Action,
     ) -> api::Result<Value> {
+        let delete = action == operations::Action::Delete;
+        let restore = action == operations::Action::Restore;
         let tenant = scope.tenant();
         let user = scope.user();
         let next = self.next()?;
@@ -210,8 +230,9 @@ impl Request {
                 let key = if let Some(id) = id {
                     let row = sql.query_opt(
                         "SELECT message_id FROM core_agent_standing_requests
-                         WHERE tenant_id=$1 AND user_id=$2 AND id=$3 AND version=$4 FOR UPDATE",
-                        &[&tenant, &user, &id, &version],
+                         WHERE tenant_id=$1 AND user_id=$2 AND id=$3 AND version=$4
+                         AND (deleted_at IS NOT NULL)=$5 FOR UPDATE",
+                        &[&tenant, &user, &id, &version, &restore],
                     ).await?.ok_or(Error::Conflict)?;
                     if let Some(message) = row.get::<_, Option<String>>(0) {
                         let cancelled = sql.query_opt(
@@ -230,18 +251,23 @@ impl Request {
                             });
                         }
                     }
-                    if delete {
+                    if delete || restore {
                         sql.execute(
-                            "DELETE FROM core_agent_standing_requests
+                            "UPDATE core_agent_standing_requests
+                             SET deleted_at=CASE WHEN $4 THEN now() END, next_run_at=$5, version=version+1,
+                                 uncollected_at=NULL, missed_at=NULL,
+                                 last_result=CASE WHEN last_result IN ('away','queued')
+                                     THEN NULL ELSE last_result END
                              WHERE tenant_id=$1 AND user_id=$2 AND id=$3",
-                            &[&tenant, &user, &id],
+                            &[&tenant, &user, &id, &delete, &next],
                         ).await?;
                     } else {
                         sql.execute(
                             "UPDATE core_agent_standing_requests
                              SET request_text=$4, frequency=$5, at_minute=$6, weekday=$7, monthday=$8,
                                  timezone=$9, paused=$10, next_run_at=$11, version=version+1, uncollected_at=NULL,
-                                 last_result=CASE WHEN last_result='away' OR (NOT $10 AND last_result IN
+                                 missed_at=NULL,
+                                 last_result=CASE WHEN last_result IN ('away','queued') OR (NOT $10 AND last_result IN
                                      ('access_lost','connection_off','conversation_limit'))
                                      THEN NULL ELSE last_result END
                              WHERE tenant_id=$1 AND user_id=$2 AND id=$3",
@@ -274,7 +300,7 @@ impl Request {
                     old: id.map_or(Value::Null, |_| json!({"version":version})),
                     new: new.clone(),
                 });
-                Ok((json!({"id":key,"deleted":delete,"request":new}), changes))
+                Ok((json!({"id":key,"version":version+1,"deleted":delete,"request":new}), changes))
             })
         }).await?;
         Ok(result)

@@ -285,4 +285,4 @@ task rather than starting a Tokio interval of your own.
 
 ## Local schedules
 
-Reports and saved AI requests use `LocalPlan` and `next_run` for daily, weekly and monthly occurrences in an IANA time zone. `subscription_owner` authenticates the owner in the saved company and checks the requested permission again at run time. The calling module owns the subscription, missed runs and delivery.
+Reports and saved AI requests use `LocalPlan` and `next_run` for daily, weekly and monthly occurrences in an IANA time zone. `subscription_owner` authenticates the owner in the saved company and checks the requested permission again at run time. The calling module owns the subscription, missed runs and delivery. `bilibi_reports::Frequency` is now `bilibi_schedule::Frequency`.

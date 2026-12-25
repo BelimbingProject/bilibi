@@ -19,6 +19,7 @@ use crate::{
 use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction};
 use bilibi_queue::{self as jobs, Execution, Handler, HandlerFuture, Outcome as JobOutcome};
+use bilibi_schedule::Frequency;
 use bilibi_tenancy::Scope;
 use jiff::{tz::TimeZone, Timestamp};
 use serde::Serialize;
@@ -39,7 +40,6 @@ const KEEP_DELIVERY_DAYS: i32 = 90;
 
 type Outcome<T> = Result<T, ReportError>;
 
-pub use bilibi_schedule::Frequency;
 /// When and how a subscription delivers.
 #[derive(Clone, Debug)]
 pub struct Plan {

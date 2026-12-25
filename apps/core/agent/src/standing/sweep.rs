@@ -1,7 +1,12 @@
 //! One tenant sweep. Lock one request at a time and advance its clock in the
 //! transaction that queues the message or records why it could not run.
 use super::{AgentAccess, CHAT_VIEW, KIND};
-use crate::{chat::Destination, tenant_switch, working::PROVIDER_CLIENT, OAuthError};
+use crate::{
+    chat::{Destination, REASON_TENANT_MOVED},
+    tenant_switch,
+    working::PROVIDER_CLIENT,
+    OAuthError,
+};
 use bilibi_agent_api::ChatError;
 use bilibi_database::{Change, Db, Error, Result};
 use bilibi_module_registry::{Contribution, Provenance};
@@ -119,15 +124,17 @@ impl Sweep {
                 "SELECT r.id,r.user_id,r.company_id FROM core_agent_standing_requests r
              JOIN core_agent_connections c ON c.id=r.connection_id
              LEFT JOIN core_agent_chat_messages m ON m.tenant_id=r.tenant_id AND m.id=r.message_id
-             WHERE r.tenant_id=$1 AND NOT r.paused AND
+             WHERE r.tenant_id=$1 AND NOT r.paused AND r.deleted_at IS NULL AND
              (r.next_run_at<=now()
-                OR (r.last_result='away' AND COALESCE(c.acting_tenant_id,c.tenant_id)=r.tenant_id
+                OR ((r.last_result='away' OR (r.last_result='queued' AND m.status='not_delivered'
+                        AND m.delivered_at IS NULL AND m.failure_reason=$3))
+                    AND COALESCE(c.acting_tenant_id,c.tenant_id)=r.tenant_id
                     AND COALESCE(c.acting_user_id,c.user_id)=r.user_id)
                 OR (r.uncollected_at IS NOT NULL AND m.delivered_at IS NOT NULL)
                 OR (r.missed_at IS NULL AND r.uncollected_at<=now()-make_interval(hours=>$2)
                     AND m.delivered_at IS NULL))
              ORDER BY (r.next_run_at<=now()) DESC, r.next_run_at,r.id LIMIT 100",
-                &[&tenant, &hours],
+                &[&tenant, &hours, &REASON_TENANT_MOVED],
             )
             .await?;
         let mut failed = false;
@@ -185,11 +192,13 @@ impl Sweep {
                     r.request_text,r.conversation_id,r.message_id,r.next_run_at,r.last_result,
                     r.next_run_at<=now(),r.missed_at IS NULL AND r.uncollected_at<=now()-make_interval(hours=>$4),
                     m.status,COALESCE(c.display_label,c.agent_id),r.last_run_at,r.uncollected_at,
-                    m.delivered_at IS NOT NULL,c.chat_push_url IS NOT NULL AND c.chat_push_secret IS NOT NULL
+                    m.delivered_at IS NOT NULL,c.chat_push_url IS NOT NULL AND c.chat_push_secret IS NOT NULL,
+                    r.last_result='queued' AND m.status='not_delivered' AND m.delivered_at IS NULL AND m.failure_reason=$5
              FROM core_agent_standing_requests r
              JOIN core_agent_connections c ON c.id=r.connection_id
              LEFT JOIN core_agent_chat_messages m ON m.id=r.message_id AND m.tenant_id=r.tenant_id
-             WHERE r.tenant_id=$1 AND r.user_id=$2 AND r.id=$3 AND NOT r.paused FOR UPDATE OF r SKIP LOCKED", &[&tenant, &user, &id, &hours])
+             WHERE r.tenant_id=$1 AND r.user_id=$2 AND r.id=$3 AND NOT r.paused AND r.deleted_at IS NULL
+             FOR UPDATE OF r SKIP LOCKED", &[&tenant, &user, &id, &hours, &REASON_TENANT_MOVED])
             .await?
         else {
             return tx.rollback().await;
@@ -220,7 +229,8 @@ impl Sweep {
         let settle = collected && uncollected.is_some();
         // Returning to the original tenant makes the missed request eligible
         // immediately. Keep its original time and its one reminder.
-        let retry = !run && last.as_deref() == Some("away") && last_run.is_some();
+        let lost = row.get::<_, Option<bool>>(19) == Some(true);
+        let retry = !run && (lost || last.as_deref() == Some("away")) && last_run.is_some();
         if !run && !alert && !retry && !settle {
             return tx.rollback().await;
         }
@@ -451,7 +461,8 @@ impl Sweep {
             Box::pin(async move {
                 sql.execute(
                     "UPDATE core_agent_standing_requests SET next_run_at=$3,last_run_at=$4,last_result=$5,conversation_id=$6,message_id=$7,paused=$8,
-                uncollected_at=$9,missed_at=CASE WHEN $10 THEN NULL WHEN $11 THEN now() ELSE missed_at END,version=version+1 WHERE tenant_id=$1 AND id=$2",
+                uncollected_at=$9,missed_at=CASE WHEN $10 THEN NULL WHEN $11 THEN now() ELSE missed_at END,
+                version=version+CASE WHEN paused<>$8 THEN 1 ELSE 0 END WHERE tenant_id=$1 AND id=$2",
                     &[
                         &tenant,
                         &id,

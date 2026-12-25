@@ -1822,7 +1822,7 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                                     Err(Error::Invalid | Error::Forbidden | Error::NotFound) => {
                                         Flash::new(
                                             StatusKind::Error,
-                                            "Choose an AI app working in this tenant.",
+                                            "Choose an AI app working in this tenant. A company sign-in app needs its own company.",
                                         )
                                     }
                                     Err(error) => return Err(error),

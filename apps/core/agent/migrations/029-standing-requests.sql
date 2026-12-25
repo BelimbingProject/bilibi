@@ -19,13 +19,14 @@ CREATE TABLE core_agent_standing_requests (
     message_id text REFERENCES core_agent_chat_messages(id) ON DELETE SET NULL,
     uncollected_at timestamptz,
     missed_at timestamptz,
+    deleted_at timestamptz,
     version bigint NOT NULL DEFAULT 1,
     CHECK ((frequency='weekly') = (weekday IS NOT NULL)),
     CHECK ((frequency='monthly') = (monthday IS NOT NULL)),
     FOREIGN KEY (tenant_id, user_id) REFERENCES users(tenant_id, id) ON DELETE CASCADE
 );
 CREATE INDEX core_agent_requests_owner ON core_agent_standing_requests(tenant_id,user_id,id);
-CREATE INDEX core_agent_requests_due ON core_agent_standing_requests(tenant_id,next_run_at) WHERE NOT paused;
+CREATE INDEX core_agent_requests_due ON core_agent_standing_requests(tenant_id,next_run_at) WHERE NOT paused AND deleted_at IS NULL;
 CREATE INDEX core_agent_requests_uncollected ON core_agent_standing_requests(tenant_id,uncollected_at)
-    WHERE NOT paused AND uncollected_at IS NOT NULL;
+    WHERE NOT paused AND deleted_at IS NULL AND uncollected_at IS NOT NULL;
 ALTER TABLE core_agent_chat_messages ADD COLUMN scheduled boolean NOT NULL DEFAULT false;
