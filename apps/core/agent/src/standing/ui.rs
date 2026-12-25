@@ -153,9 +153,15 @@ pub(crate) async fn saved(
                 _ => "—",
             },
         };
-        let status = if let Some(id) = r["conversation_id"].as_str() {
+        let href = match text("last_result") {
+            "access_lost" | "connection_off" => Some("/settings/ai-connections".into()),
+            _ => r["conversation_id"]
+                .as_str()
+                .map(|id| format!("/ai/chat/{id}")),
+        };
+        let status = if let Some(href) = href {
             render(&Button {
-                href: &format!("/ai/chat/{id}"),
+                href: &href,
                 body: Html::text(result),
                 ..Button::default()
             })?

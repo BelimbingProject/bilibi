@@ -348,7 +348,14 @@ impl Sweep {
                             .in_tz(&zone)
                             .map_err(|_| Error::Invalid)?;
                     let local_time = date.strftime("%a, %d %b %Y at %H:%M");
-                    let previous = status.as_deref().or(last.as_deref()).unwrap_or("first run");
+                    let previous = match status.as_deref().or(last.as_deref()) {
+                        None => "first run",
+                        Some("queued") => "still waiting",
+                        Some("delivered" | "read") => "collected",
+                        Some("replied") => "answered",
+                        Some("expired") => "chat history expired",
+                        Some(_) => "not delivered",
+                    };
                     let company_name: String = match company {
                         Some(company) => tx
                             .sql()
