@@ -9,6 +9,7 @@ pub(crate) use sweep::{Sweep, SERVICE};
 use crate::{contributions::CHAT_VIEW, AgentAccess};
 use bilibi_agent_api::{self as api, invalid};
 use bilibi_database::{Change, Error, MutationTransaction};
+use bilibi_party_ids::OrganisationId;
 use bilibi_schedule::{Frequency, LocalPlan};
 use bilibi_tenancy::Scope;
 use jiff::Timestamp;
@@ -62,7 +63,7 @@ struct Request {
 
 impl Request {
     async fn parse(
-        client: &(impl GenericClient + Sync),
+        client: &(impl GenericClient + bilibi_tenancy::ProofClient),
         scope: &Scope,
         input: &Value,
         action: operations::Action,
@@ -90,6 +91,11 @@ impl Request {
         let paused = field("paused").as_bool().unwrap_or(false);
         let company = if previous.is_some() {
             old["company_id"].as_i64()
+        } else if let Some(id) = input["company_id"].as_i64() {
+            let company =
+                OrganisationId::new(id).map_err(|_| invalid("company_id", "Choose a company."))?;
+            crate::working::work_company(client, scope, company).await?;
+            Some(id)
         } else {
             api::default_company(scope)?.map(|c| c.get())
         };
@@ -112,10 +118,11 @@ impl Request {
                 .into_iter()
                 .any(|c| {
                     c.id == connection
-                        && c.enabled
-                        && c.revoked_at.is_none()
-                        && c.working_available
-                        && c.working_in.is_none()
+                        && (paused
+                            || (c.enabled
+                                && c.revoked_at.is_none()
+                                && c.working_available
+                                && c.working_in.is_none()))
                 });
             if !here {
                 return Err(invalid(
@@ -233,8 +240,10 @@ impl Request {
                         sql.execute(
                             "UPDATE core_agent_standing_requests
                              SET request_text=$4, frequency=$5, at_minute=$6, weekday=$7, monthday=$8,
-                                 timezone=$9, paused=$10, next_run_at=$11, version=version+1, missed_at=now(),
-                                 last_result=NULLIF(last_result,'away')
+                                 timezone=$9, paused=$10, next_run_at=$11, version=version+1, uncollected_at=NULL,
+                                 last_result=CASE WHEN last_result='away' OR (NOT $10 AND last_result IN
+                                     ('access_lost','connection_off','conversation_limit'))
+                                     THEN NULL ELSE last_result END
                              WHERE tenant_id=$1 AND user_id=$2 AND id=$3",
                             &[&tenant, &user, &id, &text, &plan.frequency.key(), &plan.at_minute,
                               &plan.weekday, &plan.monthday, &zone, &paused, &next],

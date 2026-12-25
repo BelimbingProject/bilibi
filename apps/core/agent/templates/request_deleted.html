@@ -1,0 +1,2 @@
+{% import "feedback.html" as feedback %}
+{% call feedback::alert(kind=bilibi_ui::StatusKind::Success) %}<div class="flex flex-wrap items-center gap-2"><span>Request deleted.</span>{{ undo }}</div>{% endcall %}

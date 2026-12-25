@@ -17,6 +17,7 @@ CREATE TABLE core_agent_standing_requests (
     last_result text,
     conversation_id text UNIQUE REFERENCES core_agent_chat_conversations(id) ON DELETE SET NULL,
     message_id text REFERENCES core_agent_chat_messages(id) ON DELETE SET NULL,
+    uncollected_at timestamptz,
     missed_at timestamptz,
     version bigint NOT NULL DEFAULT 1,
     CHECK ((frequency='weekly') = (weekday IS NOT NULL)),
@@ -25,8 +26,6 @@ CREATE TABLE core_agent_standing_requests (
 );
 CREATE INDEX core_agent_requests_owner ON core_agent_standing_requests(tenant_id,user_id,id);
 CREATE INDEX core_agent_requests_due ON core_agent_standing_requests(tenant_id,next_run_at) WHERE NOT paused;
-CREATE INDEX core_agent_requests_missed ON core_agent_standing_requests(tenant_id,last_run_at)
-    WHERE NOT paused AND missed_at IS NULL;
+CREATE INDEX core_agent_requests_uncollected ON core_agent_standing_requests(tenant_id,uncollected_at)
+    WHERE NOT paused AND uncollected_at IS NOT NULL;
 ALTER TABLE core_agent_chat_messages ADD COLUMN scheduled boolean NOT NULL DEFAULT false;
-CREATE INDEX core_agent_scheduled_work ON core_agent_chat_messages(tenant_id,user_id,connection_id)
-    WHERE scheduled AND status IN ('queued','delivered','read');

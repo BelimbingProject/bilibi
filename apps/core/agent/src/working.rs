@@ -30,7 +30,7 @@ pub const SWITCH_TENANT: &str = "core.agent.tenant.switch";
 pub const SWITCH_COMPANY: &str = "core.agent.company.switch";
 /// The client of a company identity provider's connection, whose workplace
 /// is the one it was approved for (`src/provider.rs`).
-const PROVIDER_CLIENT: &str = "company-provider";
+pub(crate) const PROVIDER_CLIENT: &str = "company-provider";
 const AGENT_ONLY: Channels = Channels::Only {
     channels: &[Channel::Api, Channel::Mcp],
     reason: "It moves the AI connection that calls it; a browser switches from the top bar.",
@@ -529,7 +529,7 @@ fn company(input: &Value) -> bilibi_agent_api::Result<OrganisationId> {
 }
 
 /// The company's name when this account works there now.
-async fn work_company(
+pub(crate) async fn work_company(
     sql: &(impl GenericClient + bilibi_tenancy::ProofClient),
     scope: &Scope,
     company: OrganisationId,

@@ -93,6 +93,8 @@ fn shape(action: Action) -> Value {
     let required = if action == Action::Create {
         fields["connection_id"] =
             json!({"type":"integer","minimum":1,"description":"Defaults to this connection."});
+        fields["company_id"] =
+            json!({"type":"integer","minimum":1,"description":"Defaults to the working company."});
         json!(["text", "frequency", "at_minute"])
     } else {
         if action == Action::Delete {

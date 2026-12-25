@@ -122,13 +122,13 @@ The `shell.ai` embed (`src/ai_status.rs`, `templates/ai_status.html`, operation 
 
 In My settings → AI Connect, copy a job into an AI app that supports scheduled tasks. Check that the app can reach this installation when you are away. The job asks for a draft or summary. A person sends it.
 
-**Save here** uses the same job and schedule in Bilibi. Open AI Chat → Saved requests to see the next run and last result, pause a request, resume it or delete it. Deleting a request keeps existing replies in chat.
+**Save here** uses the same job and schedule in Bilibi. Open AI Chat → Saved requests to see the next run and last result, pause a request, resume it or delete it. Deleting a request keeps existing replies in chat, and **Undo** saves it again with the same words, schedule, app and company.
 
 - Ask a connected app to save a request in your own words. The four operations are `core.agent.standing_request.list`, `.create`, `.update` and `.delete`. Update and delete take the current version from the list.
-- The schedule uses local time in the selected company by default. A [shared clock](../../base/schedule/README.md) calculates the next daily, weekly or monthly occurrence. Each run checks the owner's access again. Lost access pauses the request. If the app is working elsewhere, the request waits for it to return.
+- The schedule uses local time in the selected company by default. A [shared clock](../../base/schedule/README.md) calculates the next daily, weekly or monthly occurrence. Each run checks the owner's access again. Lost access pauses the request. The message names the saved company, so the app can be working in another company of the same tenant. If the app is working in another tenant, the request waits for it to return.
 - One request uses one conversation. A later occurrence updates a message still waiting for collection. A scheduled message includes the due time and previous result and omits the active page.
-- For an app without push delivery, set one timer in the app to check Bilibi AI Chat for all requests. If the app misses a request, the bell reminds the owner once after `agent_chat.standing_missed_hours` (default 4).
-- The app prepares a review and replies with its link. The first reply rings the bell unless the app sets `quiet`. A person decides whether to save or send. The connection keeps its existing permissions and protected actions still require 2FA.
+- For an app without push delivery, set one timer in the app to check Bilibi AI Chat for all requests. If nobody collects a request, the bell reminds the owner once after `agent_chat.standing_missed_hours` (default 4).
+- The app prepares a review and replies with its link. A person decides whether to save or send. The connection keeps its existing permissions and protected actions still require 2FA.
 
 ## Connect a local agent
 

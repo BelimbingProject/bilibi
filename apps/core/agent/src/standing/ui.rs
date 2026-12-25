@@ -8,6 +8,12 @@ use bilibi_ui::{
 };
 use serde_json::{json, Value};
 
+#[derive(askama::Template)]
+#[template(path = "request_deleted.html")]
+struct Deleted {
+    undo: Html,
+}
+
 fn render(template: &impl askama::Template) -> Result<Html> {
     Html::render(template).map_err(|_| Error::Internal)
 }
@@ -80,14 +86,26 @@ pub(crate) async fn saved(
     scope: &Scope,
     display: &DisplayContext,
     state: &ListState,
+    deleted: bool,
 ) -> Result<Html> {
     let client = db.get().await?;
     let records = super::list(&**client, scope).await.map_err(|e| match e {
         bilibi_agent_api::Error::Backend(err) => err,
         _ => Error::Forbidden,
     })?;
+    let notice = if deleted {
+        render(&Deleted {
+            undo: render(&Button {
+                event: "undo_delete",
+                body: Html::text("Undo"),
+                ..Button::default()
+            })?,
+        })?
+    } else {
+        Html::EMPTY
+    };
     if records.is_empty() {
-        return Ok(Html::EMPTY);
+        return Ok(notice);
     }
     let mut rows = Vec::new();
     for r in records {
@@ -122,7 +140,7 @@ pub(crate) async fn saved(
             "access_lost" => "Check access in AI Connect.",
             "connection_off" => "Turn on the app in AI Connect.",
             "conversation_limit" => "Ask for a higher chat limit.",
-            "away" => "Switch the app back to this company.",
+            "away" => "Switch the app back to this tenant.",
             "expired" => "Chat history expired",
             "queue_full" => "Open the app to collect messages.",
             _ => match text("message_status") {
@@ -165,7 +183,9 @@ pub(crate) async fn saved(
     table.sort_by = state.sort_by.as_deref();
     table.sort_dir = state.sort_dir;
     table.phone_columns = vec!["request", "app", "next", "result", "enabled"];
-    render(&table)
+    let mut body = notice;
+    body.push(&render(&table)?);
+    Ok(body)
 }
 
 pub(crate) fn state(query: &std::collections::HashMap<String, String>) -> Result<ListState> {
@@ -184,7 +204,7 @@ pub(crate) async fn change(
     scope: &Scope,
     credential: &str,
     payload: &Value,
-) -> Result<()> {
+) -> Result<Option<Value>> {
     let token = payload["request"].as_str().ok_or(Error::Invalid)?;
     let mut parts = token.split(':');
     let id = parts
@@ -196,6 +216,7 @@ pub(crate) async fn change(
         .and_then(|v| v.parse::<i64>().ok())
         .ok_or(Error::Invalid)?;
     let mut input = json!({"id":id,"version":version});
+    let mut deleted = None;
     let (event, key) = if payload["type"] == "pause_request" {
         input["paused"] = json!(parts
             .next()
@@ -203,7 +224,44 @@ pub(crate) async fn change(
             .ok_or(Error::Invalid)?);
         ("pause_request", super::UPDATE)
     } else {
+        let client = db.get().await?;
+        let record = super::list(&**client, scope)
+            .await
+            .map_err(|e| match e {
+                bilibi_agent_api::Error::Backend(err) => err,
+                _ => Error::Forbidden,
+            })?
+            .into_iter()
+            .find(|r| r["id"] == id)
+            .ok_or(Error::NotFound)?;
+        let mut restore = serde_json::Map::new();
+        for field in [
+            "connection_id",
+            "company_id",
+            "text",
+            "frequency",
+            "at_minute",
+            "weekday",
+            "monthday",
+            "timezone",
+            "paused",
+        ] {
+            if !record[field].is_null() {
+                restore.insert(field.into(), record[field].clone());
+            }
+        }
+        deleted = Some(Value::Object(restore));
         ("delete_request", super::DELETE)
     };
-    connections_ops::save_request(db, scope, credential, event, key, input).await
+    connections_ops::save_request(db, scope, credential, event, key, input).await?;
+    Ok(deleted)
+}
+
+pub(crate) async fn restore(
+    db: &mut Db,
+    scope: &Scope,
+    credential: &str,
+    input: Value,
+) -> Result<()> {
+    connections_ops::save_request(db, scope, credential, "undo_delete", super::CREATE, input).await
 }

@@ -658,6 +658,7 @@ inventory::submit! {
                 ("save_request", crate::standing::CREATE),
                 ("pause_request", crate::standing::UPDATE),
                 ("delete_request", crate::standing::DELETE),
+                ("undo_delete", crate::standing::CREATE),
                 (SWITCH_OFF_EVENT, SWITCH_OFF_CONNECTION),
                 (
                     crate::chat_push_ops::SAVE_CHAT_PUSH_EVENT,

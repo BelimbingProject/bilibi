@@ -1908,17 +1908,16 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
         let operations = operations(fields.remove("operations").ok_or_else(invalid_request)?)?;
         named = keys(&operations);
         use bilibi_base::agent_api::ChatTransport as _;
-        agent
-            .access
-            .check_chat_commit(
-                db,
-                &agent.scope,
-                headers
-                    .get(bilibi_base::agent_api::CHAT_MESSAGE_ID_HEADER)
-                    .and_then(|value| value.to_str().ok()),
-            )
-            .await
-            .map_err(chat_error)?;
+        if let Some(message) = headers
+            .get(bilibi_base::agent_api::CHAT_MESSAGE_ID_HEADER)
+            .and_then(|value| value.to_str().ok())
+        {
+            agent
+                .access
+                .check_chat_commit(db, &agent.scope, message)
+                .await
+                .map_err(chat_error)?;
+        }
         // The account holder's step-up code, sent after a `step_up_required`.
         let scope = match fields.remove("step_up_code") {
             None => agent.scope.clone(),

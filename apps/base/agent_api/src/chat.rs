@@ -40,9 +40,6 @@ pub struct ChatReplyInput {
     pub conversation_id: Option<String>,
     /// Plain-text reply (1..=4,000 characters).
     pub text: String,
-    /// Suppress the saved request's reply notice when there is nothing to do.
-    #[serde(default)]
-    pub quiet: bool,
 }
 
 /// Structured refusal returned by [`ChatTransport`] so `/mcp` and `/api/v1`
@@ -118,7 +115,7 @@ pub trait ChatTransport: Send + Sync {
         &'a self,
         db: &'a Db,
         scope: &'a Scope,
-        message: Option<&'a str>,
+        message: &'a str,
     ) -> ChatFuture<'a, ()>;
 
     /// Recheck that `message_id` belongs to the calling connection in

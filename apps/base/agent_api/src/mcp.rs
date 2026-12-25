@@ -536,13 +536,11 @@ async fn run_tool(
         args.get(key).and_then(Value::as_str).map(str::to_owned)
     };
     if name == "commit" {
-        if let Some(chat) = session.chat {
-            chat.check_chat_commit(
-                db,
-                session.scope,
-                args.get(CHAT_MESSAGE_ID_ARGUMENT).and_then(Value::as_str),
-            )
-            .await?;
+        if let (Some(chat), Some(message)) = (
+            session.chat,
+            args.get(CHAT_MESSAGE_ID_ARGUMENT).and_then(Value::as_str),
+        ) {
+            chat.check_chat_commit(db, session.scope, message).await?;
         }
     }
     // Optional chat message guard: if the app carries the message_id it is
@@ -860,11 +858,6 @@ async fn run_tool(
                 .remove("text")
                 .and_then(|v| v.as_str().map(str::to_owned))
                 .ok_or_else(mismatch)?;
-            let quiet = match args.remove("quiet") {
-                None => false,
-                Some(Value::Bool(value)) => value,
-                Some(_) => return Err(mismatch()),
-            };
             let conversation_id = match args.remove("conversation_id") {
                 None => None,
                 Some(Value::String(cid)) => Some(cid),
@@ -878,7 +871,6 @@ async fn run_tool(
                     db,
                     session.scope,
                     ChatReplyInput {
-                        quiet,
                         message_id,
                         conversation_id,
                         text,
@@ -1173,7 +1165,6 @@ pub fn tools() -> Vec<Value> {
             json!({
                 "message_id": {"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "Required. The 32-character hex message_id returned by chat_next or a signed chat.message push webhook."},
                 "text": {"type": "string", "minLength": 1, "maxLength": 4000, "description": "Required. Plain-text reply (1 to 4,000 characters)."},
-                "quiet": {"type":"boolean","description":"Skip the bell for a scheduled reply with nothing to do."},
                 "conversation_id": {"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "Optional conversation_id; when provided it must match the message."}
             }),
             false,

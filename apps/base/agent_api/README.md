@@ -466,7 +466,7 @@ For reviews after AI switches workspace, see [browser review access](#editable-w
 
 ## Scheduled chat messages
 
-Carry `chat_message_id` on MCP calls or `X-Bilibi-Chat-Message-Id` on HTTP calls. For a message with `scheduled: true`, prepare work with `review_entries` and return the link via `chat_reply`. Set `quiet` to true to skip the first reply notification. Bilibi refuses a commit tied to a scheduled message and an untagged commit while a collected scheduled request awaits a reply. A person can save from review. An app's own external timer has no Bilibi message id and must follow the instructions in the copied job.
+Carry `chat_message_id` on MCP calls or `X-Bilibi-Chat-Message-Id` on HTTP calls. For a message with `scheduled: true`, prepare work with `review_entries` and return the link via `chat_reply`. Bilibi refuses a commit tied to a scheduled message. A commit without a message id follows the connection's usual permission. A person can save from review. An app's own external timer has no Bilibi message id and follows the instructions in the copied job.
 
 ## Agent connection context
 

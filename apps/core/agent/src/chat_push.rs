@@ -712,22 +712,23 @@ impl ChatPushHandler {
                     let updated = sql
                         .query_opt(
                             "UPDATE core_agent_chat_messages \
-                             SET failure_reason=$3, push_dispatched_at=NULL, \
-                                 status=CASE WHEN $4 THEN 'not_delivered' ELSE 'queued' END, \
-                                 ended_at=CASE WHEN $4 THEN now() END \
+                             SET failure_reason=$3, \
+                                 status=CASE WHEN scheduled AND NOT $4 THEN 'queued' ELSE 'not_delivered' END, \
+                                 ended_at=CASE WHEN scheduled AND NOT $4 THEN NULL ELSE now() END, \
+                                 push_dispatched_at=CASE WHEN scheduled AND NOT $4 THEN NULL ELSE push_dispatched_at END \
                              WHERE seq=$1 AND tenant_id=$2 AND status='queued' \
-                             RETURNING seq",
+                             RETURNING status",
                             &[&seq, &tenant, &reason_owned,&ended],
                         )
                         .await?;
-                    if updated.is_some() {
+                    if let Some(row) = updated {
                         changes.push(Change {
                             kind: "agent_chat_message".into(),
                             id: seq,
                             old: json!({"status": "queued"}),
                             new: json!({
                                 "message_id": msg_id_owned,
-                                "status": if ended {"not_delivered"} else {"queued"},
+                                "status": row.get::<_, String>(0),
                                 "failure_reason": reason_owned,
                             }),
                         });
@@ -1215,19 +1216,22 @@ impl Ending for ChatPushEnding {
                     let updated = sql
                         .query_opt(
                             "UPDATE core_agent_chat_messages \
-                             SET failure_reason=$3, push_dispatched_at=NULL \
-                             WHERE seq=$1 AND tenant_id=$2 AND status='queued' RETURNING seq",
+                             SET failure_reason=$3, \
+                                 status=CASE WHEN scheduled THEN 'queued' ELSE 'not_delivered' END, \
+                                 ended_at=CASE WHEN scheduled THEN NULL ELSE now() END, \
+                                 push_dispatched_at=CASE WHEN scheduled THEN NULL ELSE push_dispatched_at END \
+                             WHERE seq=$1 AND tenant_id=$2 AND status='queued' RETURNING status",
                             &[&seq, &tenant, &reason],
                         )
                         .await?;
-                    let changes = if updated.is_some() {
+                    let changes = if let Some(row) = updated {
                         vec![Change {
                             kind: "agent_chat_message".into(),
                             id: seq,
                             old: json!({"status": "queued"}),
                             new: json!({
                                 "message_id": msg_id_mut,
-                                "status": "queued",
+                                "status": row.get::<_, String>(0),
                                 "failure_reason": reason,
                             }),
                         }]

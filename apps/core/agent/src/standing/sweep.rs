@@ -1,11 +1,12 @@
 //! One tenant sweep. Lock one request at a time and advance its clock in the
 //! transaction that queues the message or records why it could not run.
 use super::{AgentAccess, CHAT_VIEW, KIND};
-use crate::{chat::Destination, tenant_switch, OAuthError};
+use crate::{chat::Destination, tenant_switch, working::PROVIDER_CLIENT, OAuthError};
 use bilibi_agent_api::ChatError;
 use bilibi_database::{Change, Db, Error, Result};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_notifications::Notice;
+use bilibi_party_ids::OrganisationId;
 use bilibi_queue::{
     Execution, Handler, HandlerBinding, HandlerFuture, Outcome, Worker, CAPABILITY_POLICIES,
     HANDLERS, WORKERS,
@@ -121,10 +122,10 @@ impl Sweep {
              WHERE r.tenant_id=$1 AND NOT r.paused AND
              (r.next_run_at<=now()
                 OR (r.last_result='away' AND COALESCE(c.acting_tenant_id,c.tenant_id)=r.tenant_id
-                    AND COALESCE(c.acting_user_id,c.user_id)=r.user_id
-                    AND (c.acting_company_id IS NULL OR c.acting_company_id=r.company_id))
-                OR (r.missed_at IS NULL AND r.last_run_at<=now()-make_interval(hours=>$2)
-                AND (m.status='queued' OR r.last_result IN ('away','queue_full'))))
+                    AND COALESCE(c.acting_user_id,c.user_id)=r.user_id)
+                OR (r.uncollected_at IS NOT NULL AND m.delivered_at IS NOT NULL)
+                OR (r.missed_at IS NULL AND r.uncollected_at<=now()-make_interval(hours=>$2)
+                    AND m.delivered_at IS NULL))
              ORDER BY (r.next_run_at<=now()) DESC, r.next_run_at,r.id LIMIT 100",
                 &[&tenant, &hours],
             )
@@ -182,8 +183,9 @@ impl Sweep {
             .sql()
             .query_opt("SELECT r.connection_id,r.frequency,r.at_minute,r.weekday,r.monthday,r.timezone,
                     r.request_text,r.conversation_id,r.message_id,r.next_run_at,r.last_result,
-                    r.next_run_at<=now(),r.missed_at IS NULL AND r.last_run_at<=now()-make_interval(hours=>$4),
-                    m.status,COALESCE(c.display_label,c.agent_id),r.last_run_at
+                    r.next_run_at<=now(),r.missed_at IS NULL AND r.uncollected_at<=now()-make_interval(hours=>$4),
+                    m.status,COALESCE(c.display_label,c.agent_id),r.last_run_at,r.uncollected_at,
+                    m.delivered_at IS NOT NULL,c.chat_push_url IS NOT NULL AND c.chat_push_secret IS NOT NULL
              FROM core_agent_standing_requests r
              JOIN core_agent_connections c ON c.id=r.connection_id
              LEFT JOIN core_agent_chat_messages m ON m.id=r.message_id AND m.tenant_id=r.tenant_id
@@ -210,13 +212,16 @@ impl Sweep {
         let status: Option<String> = row.get(13);
         let label: String = row.get(14);
         let last_run: Option<SystemTime> = row.get(15);
+        let mut uncollected: Option<SystemTime> = row.get(16);
+        let collected = row.get::<_, Option<bool>>(17) == Some(true);
+        let has_push: bool = row.get(18);
         let waiting = status.as_deref() == Some("queued");
-        let alert = missed.unwrap_or(false)
-            && (waiting || matches!(last.as_deref(), Some("away" | "queue_full")));
+        let alert = !collected && missed.unwrap_or(false);
+        let settle = collected && uncollected.is_some();
         // Returning to the original tenant makes the missed request eligible
         // immediately. Keep its original time and its one reminder.
         let retry = !run && last.as_deref() == Some("away") && last_run.is_some();
-        if !run && !alert && !retry {
+        if !run && !alert && !retry && !settle {
             return tx.rollback().await;
         }
         let allowed = owner.is_some()
@@ -264,6 +269,9 @@ impl Sweep {
                     .await?;
             }
             if run || retry {
+                if !waiting {
+                    message = None;
+                }
                 next = bilibi_schedule::next_run(Timestamp::now(), &plan, &zone)
                     .ok_or(Error::Invalid)?
                     .into();
@@ -283,17 +291,36 @@ impl Sweep {
                     false
                 } else {
                     match access.working_for_connection(tx.sql(), &connection).await {
-                        Ok(s) => {
-                            s.tenant() == tenant
-                                && s.user() == user
-                                && s.withheld_company().is_none()
-                                && s.current_company().map(|c| c.get()) == company
-                        }
+                        Ok(s) if s.tenant() == tenant && s.user() == user => match company {
+                            None => true,
+                            Some(company) if connection.client_id == PROVIDER_CLIENT => {
+                                s.current_company().map(|c| c.get()) == Some(company)
+                            }
+                            Some(company) => {
+                                let company =
+                                    OrganisationId::new(company).map_err(|_| Error::Internal)?;
+                                match access
+                                    .authentication
+                                    .choose_work_company(tx.sql(), &s, company)
+                                    .await
+                                {
+                                    Ok(chosen) => {
+                                        chosen.current_company() == Some(company)
+                                            && chosen.withheld_company().is_none()
+                                    }
+                                    Err(
+                                        Error::Unauthorized | Error::Forbidden | Error::NotFound,
+                                    ) => false,
+                                    Err(error) => return Err(error),
+                                }
+                            }
+                        },
+                        Ok(_) => false,
                         Err(OAuthError::Other(error)) => return Err(error),
                         Err(_) => false,
                     }
                 };
-                if retry && !ready && !paused && !alert {
+                if retry && !ready && !paused && !alert && !settle {
                     return tx.rollback().await;
                 }
                 if !ready && !paused {
@@ -312,29 +339,49 @@ impl Sweep {
                             .map_err(|_| Error::Invalid)?;
                     let local_time = date.strftime("%a, %d %b %Y at %H:%M");
                     let previous = status.as_deref().or(last.as_deref()).unwrap_or("first run");
+                    let company_name: String = match company {
+                        Some(company) => tx
+                            .sql()
+                            .query_opt(
+                                "SELECT name FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL",
+                                &[&tenant, &company],
+                            )
+                            .await?
+                            .ok_or(Error::NotFound)?
+                            .get(0),
+                        None => String::new(),
+                    };
+                    let place = if company_name.is_empty() {
+                        String::new()
+                    } else {
+                        format!("Company: {company_name}\n")
+                    };
                     let body = format!(
-                        "{words}\n{local_time} ({zone}) · Last run: {previous}\n\
+                        "{words}\n{place}{local_time} ({zone}) · Last run: {previous}\n\
                          Prepare a review for me. Never send or pay. If nothing needs doing, say so."
                     );
                     if waiting {
                         // Coalesce missed ticks into the same chat and push delivery id.
                         let current = message.clone();
-                        tx.mutate(move |sql| {
+                        let (seq, undispatched) = tx
+                        .mutate(move |sql| {
                             Box::pin(async move {
                                 let row = sql
                                     .query_opt(
-                                        "UPDATE core_agent_chat_messages SET body=$4
+                                        "UPDATE core_agent_chat_messages SET body=$4, failure_reason=NULL
                                      WHERE tenant_id=$1 AND user_id=$2 AND id=$3 AND scheduled
-                                     AND status='queued' AND erased_at IS NULL RETURNING seq",
+                                     AND status='queued' AND erased_at IS NULL
+                                     RETURNING seq, push_dispatched_at IS NULL",
                                         &[&tenant, &user, &current, &body],
                                     )
                                     .await?
                                     .ok_or(Error::Conflict)?;
+                                let seq: i64 = row.get(0);
                                 Ok((
-                                    (),
+                                    (seq, row.get::<_, bool>(1)),
                                     vec![Change {
                                         kind: "agent_chat_message".into(),
-                                        id: row.get(0),
+                                        id: seq,
                                         old: json!({"status":"queued"}),
                                         new: json!({"status":"queued","rescheduled":true}),
                                     }],
@@ -342,6 +389,18 @@ impl Sweep {
                             })
                         })
                         .await?;
+                        if has_push && undispatched {
+                            access
+                                .queue
+                                .enqueue_next(
+                                    &mut tx,
+                                    job,
+                                    actor,
+                                    crate::chat_push::PUSH_WORKER,
+                                    json!({ "message_seq": seq }),
+                                )
+                                .await?;
+                        }
                         result = Some("queued".into());
                     } else {
                         let sent = async {
@@ -382,12 +441,17 @@ impl Sweep {
             }
         }
         let last_at = if run { Some(due) } else { last_run };
-        let reset = run && !waiting;
+        if collected {
+            uncollected = None;
+        }
+        if run || (retry && result.as_deref() == Some("queued")) {
+            uncollected = uncollected.or(if run { Some(due) } else { last_run });
+        }
         tx.mutate(move |sql| {
             Box::pin(async move {
                 sql.execute(
                     "UPDATE core_agent_standing_requests SET next_run_at=$3,last_run_at=$4,last_result=$5,conversation_id=$6,message_id=$7,paused=$8,
-                missed_at=CASE WHEN $9 THEN NULL WHEN $10 THEN now() ELSE missed_at END,version=version+1 WHERE tenant_id=$1 AND id=$2",
+                uncollected_at=$9,missed_at=CASE WHEN $10 THEN NULL WHEN $11 THEN now() ELSE missed_at END,version=version+1 WHERE tenant_id=$1 AND id=$2",
                     &[
                         &tenant,
                         &id,
@@ -397,7 +461,8 @@ impl Sweep {
                         &conversation,
                         &message,
                         &paused,
-                        &reset,
+                        &uncollected,
+                        &collected,
                         &alert,
                     ],
                 )
