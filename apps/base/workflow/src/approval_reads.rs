@@ -137,7 +137,7 @@ impl bilibi_notifications::TodoSource for ApprovalTodos {
                         .map(str::parse)
                         .transpose()
                         .map_err(|_| Error::Invalid)?,
-                    since: item.submitted_at.parse().map_err(|_| Error::Invalid)?,
+                    since: item.stage_started_at.parse().map_err(|_| Error::Invalid)?,
                     next: Some(next),
                 });
             }

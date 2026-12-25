@@ -365,7 +365,7 @@ fn todo_input() -> Value {
     json!({"type":"object","properties":{
         "company_id":{"type":"integer","minimum":1,"description":"Only work for this company. Omit for all companies and account-wide work."},
         "role":{"type":"string","enum":["decide","do"]},
-        "since":{"type":"string","description":"Work pending since this instant, inclusive. Include a UTC offset, for example 2026-01-01T00:00:00Z."}
+        "since":{"type":"string","description":"Approvals whose current stage started, and other work created, at or after this instant. Include a UTC offset, for example 2026-01-01T00:00:00Z."}
     }})
 }
 fn todo_output() -> Value {

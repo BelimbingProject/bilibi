@@ -19,7 +19,8 @@ pub enum TodoRole {
 pub struct TodoQuery {
     pub company_id: Option<i64>,
     pub role: Option<TodoRole>,
-    /// Inclusive, when the work first became pending.
+    /// Inclusive: an approval's current stage started, or other work was
+    /// created, at or after this instant.
     pub since: Option<Timestamp>,
     /// The closed bell needs no previews or totals.
     pub counts_only: bool,
@@ -110,7 +111,7 @@ impl TodoBatch {
         let mut totals = BTreeMap::<String, Decimal>::new();
         if !query.counts_only {
             self.items
-                .sort_by_key(|item| (item.due_at.is_none(), item.due_at, item.since));
+                .sort_by_key(|item| (item.due_at.is_none(), item.due_at));
             if self.items.len() == self.count {
                 self.oldest_due = self.items.first().and_then(|i| i.due_at);
                 if !self.more && self.items.iter().all(|i| i.amount.is_some()) {

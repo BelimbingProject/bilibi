@@ -646,7 +646,7 @@ cargo run -p bilibi-workflow --example owner -- proof-bell 4
 
 - `proof-delivery` approves record 2, leaves its event leased as a stopped process would, and runs the real Queue executor: the job stays retryable while the lease lasts and delivers once it has run out.
 - `proof-maintenance` starts three runs: two passes over unchanged runs add no Audit row, a pass that requeues one expired lease adds one, and passes bounded to one run visit the running runs in turn and start again from the first.
-- `proof-bell` submits twelve approvals: the bell counts twelve, totals each currency and lists five. The preparer sees no decision. The reviewer uses the proposed operation and the item leaves the list. It also checks that the indexes of migration 008 exist.
+- `proof-bell` submits twelve approvals: the bell counts twelve, totals each currency and lists five. The preparer sees their own requests only while policy lets them decide. The closed bell counts them all, `since` follows the current stage, and the reviewer uses the proposed operation so the item leaves the list. AI reviews stay listed for another connection, without a next step. It also checks that the indexes of migration 008 exist.
 
 ## Shared approvals
 

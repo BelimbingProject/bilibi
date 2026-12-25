@@ -848,6 +848,8 @@ pub struct ApprovalItem {
     #[serde(skip)]
     pub(crate) amount: Option<bilibi_notifications::TodoAmount>,
     pub submitted_at: String,
+    #[serde(skip)]
+    pub(crate) stage_started_at: String,
     pub due_at: Option<String>,
     pub seats: Vec<String>,
     pub covering_for: Option<i64>,
@@ -935,10 +937,10 @@ impl Engine {
                     id: candidate.item.id,
                 };
                 next = Some(cursor);
-                let Some(row)=sql.query_opt("SELECT *,to_char(submitted_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS submitted FROM base_workflow_approval_requests WHERE tenant_id=$1 AND run_id=$2 AND state='awaiting'",&[&scope.tenant(),&candidate.item.run_id]).await? else {continue};
+                let Some(row)=sql.query_opt("SELECT *,to_char(submitted_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS submitted,to_char(activated_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS stage_started FROM base_workflow_approval_requests WHERE tenant_id=$1 AND run_id=$2 AND state='awaiting'",&[&scope.tenant(),&candidate.item.run_id]).await? else {continue};
                 let saved = request(&row)?;
                 if since.is_some_and(|since| {
-                    row.get::<_, std::time::SystemTime>("submitted_at") < since.into()
+                    row.get::<_, std::time::SystemTime>("activated_at") < since.into()
                 }) {
                     continue;
                 }
@@ -948,6 +950,7 @@ impl Engine {
                 match self.approval_item(sql, &scope, saved, &ids).await {
                     Ok(mut item) => {
                         item.submitted_at = row.get("submitted");
+                        item.stage_started_at = row.get("stage_started");
                         if query.overdue
                             && !item.due_at.as_ref().is_some_and(|due| {
                                 due.parse::<jiff::Timestamp>()
@@ -1109,6 +1112,7 @@ impl Engine {
             owner_url: facts.url,
             subject_version: subject.version,
             submitted_at: String::new(),
+            stage_started_at: String::new(),
             due_at,
             seats,
             covering_for,
