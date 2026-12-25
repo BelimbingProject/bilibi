@@ -143,11 +143,9 @@ fn audit_values(a: &Activity) -> Value {
 /// else their own company. It grants no access. A company withheld from an AI
 /// connection is not replaced by either.
 pub(crate) fn filing_company(scope: &Scope) -> Option<i64> {
-    if scope.withheld_company().is_some() {
-        return None;
-    }
     scope
-        .current_company()
+        .default_company()
+        .ok()?
         .or(scope.actor().organisation())
         .map(|company| company.get())
 }

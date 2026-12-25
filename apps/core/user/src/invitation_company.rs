@@ -141,7 +141,10 @@ pub(crate) async fn resolve_companies(
             return Ok(Vec::new());
         }
         let chosen = scope
-            .current_company()
+            .default_company()
+            .map_err(|withheld| {
+                InvitationError::Validation(vec![field_error("company_id", withheld.refusal())])
+            })?
             .map(|id| id.get())
             .filter(|id| manageable.iter().any(|company| company.id == *id))
             .or_else(|| (manageable.len() == 1).then(|| manageable[0].id));

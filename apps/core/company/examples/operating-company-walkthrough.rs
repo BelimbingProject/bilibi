@@ -187,6 +187,12 @@ async fn call_read(address: &str, token: &str, key: &str) -> Result<serde_json::
     Ok(serde_json::from_str(&body[start..=end])?)
 }
 
+async fn count(db: &mut bilibi_database::Db, sql: &str) -> Result<i64> {
+    let count = db.get().await?.query_one(sql, &[]).await?.get(0);
+    db.release();
+    Ok(count)
+}
+
 fn require(ok: bool, detail: impl Into<String>) -> Result<()> {
     if ok {
         Ok(())
@@ -965,14 +971,6 @@ async fn main() -> Result<()> {
         grants: &grants,
         claims: &admin_claims,
     };
-    let operating_name: String = {
-        let client = db.get().await?;
-        client
-            .query_one("SELECT name FROM companies WHERE tenant_id=1 AND id=1", &[])
-            .await?
-            .get(0)
-    };
-    db.release();
     // A person with desks in two companies, approved with a password and then
     // linked to the company that requires its own sign-in, which is their
     // default: nothing lands in the other company unless it is named.
@@ -1089,6 +1087,118 @@ async fn main() -> Result<()> {
         written == 1,
         "a write that names the other company is saved",
     )?;
+    // Writes that default through the current company say which one is
+    // withheld, and reach neither another company nor the whole tenant.
+    let zones = "SELECT count(*) FROM base_settings WHERE key='datetime.time_zone'";
+    let zones_before = count(db, zones).await?;
+    for (key, input) in [
+        (
+            "core.company.time_zone.set",
+            json!({"time_zone": "Asia/Kuala_Lumpur"}),
+        ),
+        (
+            "base.authz_agent.role.create",
+            json!({"name": "Unnamed company role"}),
+        ),
+    ] {
+        let write = [PlannedOperation {
+            key: key.into(),
+            input,
+        }];
+        let refused = plans.preview(db, &desks_authority, &write).await?;
+        require(
+            refused["valid"] == false
+                && refused.to_string().contains(&withheld_name)
+                && refused.to_string().contains("connect this app again"),
+            format!("{key} without a company is refused with the next step: {refused}"),
+        )?;
+        require(
+            plans
+                .commit(db, &desks_ai, &desks_authority, &write)
+                .await
+                .is_err(),
+            format!("{key} without a company is not committed"),
+        )?;
+    }
+    require(
+        count(db, zones).await? == zones_before
+            && count(
+                db,
+                "SELECT count(*) FROM roles WHERE name='Unnamed company role'",
+            )
+            .await?
+                == 0,
+        "the refused writes wrote no row",
+    )?;
+    // Writes that are tenant-wide, or name the company another way, pass.
+    let storage = std::env::current_dir()?.join("data/artifacts");
+    std::os::unix::fs::DirBuilderExt::mode(std::fs::DirBuilder::new().recursive(true), 0o700)
+        .create(&storage)?;
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) VALUES('artifacts.storage_root',0,'global',0,$1,false)",
+            &[&json!(storage)],
+        )
+        .await?;
+    db.release();
+    let slots = json!({"body": "Welcome to {{site_title}}."});
+    let operating_name: String = {
+        let client = db.get().await?;
+        client
+            .query_one("SELECT name FROM companies WHERE tenant_id=1 AND id=1", &[])
+            .await?
+            .get(0)
+    };
+    db.release();
+    for (key, input) in [
+        (
+            "core.team.create",
+            json!({"name": "Team, company omitted", "leads": [94]}),
+        ),
+        (
+            "core.team.create",
+            json!({"name": "Team, company null", "company_id": null, "leads": [94]}),
+        ),
+        (
+            "base.templates.template.publish",
+            json!({"key": "core.portal.welcome_notice", "language": "en", "revision": 0, "slots": slots}),
+        ),
+        (
+            "base.templates.template.publish",
+            json!({"key": "core.portal.welcome_notice", "language": "en", "company_id": null, "revision": 1, "slots": slots}),
+        ),
+        (
+            "core.affiliation.create",
+            json!({"person_id": 9401, "company": operating_name, "title": "By name"}),
+        ),
+        (
+            "core.affiliation.create",
+            json!({"person_id": 9401, "organisation_id": 1, "title": "By old name"}),
+        ),
+    ] {
+        plans
+            .commit(
+                db,
+                &desks_ai,
+                &desks_authority,
+                &[PlannedOperation {
+                    key: key.into(),
+                    input: input.clone(),
+                }],
+            )
+            .await
+            .map_err(|error| format!("{key} {input} was refused: {error:?}"))?;
+    }
+    require(
+        count(
+            db,
+            "SELECT count(*) FROM core_teams WHERE name LIKE 'Team, company %' AND company_id IS NULL",
+        )
+        .await?
+            == 2,
+        "both teams are saved without a company",
+    )?;
     tokio::spawn(async move {
         let _ = axum::serve(
             listener,
@@ -1167,6 +1277,29 @@ async fn main() -> Result<()> {
             "inviting a member into operating company 1 must preview valid, got {operating_invite}"
         ),
     )?;
+    for (key, input) in [
+        (
+            "base.bulk_data.import.load",
+            json!({"record_type": "core/person.contacts", "columns": ["name"], "rows": [["Bulk contact"]]}),
+        ),
+        (
+            "base.bulk_data.export.start",
+            json!({"record_type": "core/person.contacts", "filter": "{}", "columns": ["name"]}),
+        ),
+    ] {
+        plans
+            .commit(
+                db,
+                &desks_ai,
+                &desks_authority,
+                &[PlannedOperation {
+                    key: key.into(),
+                    input: input.clone(),
+                }],
+            )
+            .await
+            .map_err(|error| format!("{key} {input} was refused: {error:?}"))?;
+    }
     println!(
         "operating companies: no desk, one company, tenant-wide, partner, other tenant, deleted, company 0, sso, invite workplaces"
     );

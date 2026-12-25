@@ -112,6 +112,13 @@ impl ReadHandler for Read {
     }
 }
 
+fn named_or_default(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<Option<i64>> {
+    match input["company_id"].as_i64().filter(|id| *id > 0) {
+        Some(id) => Ok(Some(id)),
+        None => Ok(bilibi_agent_api::default_company(scope)?.map(|company| company.get())),
+    }
+}
+
 enum Write {
     Publish,
     Withdraw,
@@ -124,11 +131,8 @@ impl Write {
         scope: &Scope,
         input: &Value,
     ) -> bilibi_agent_api::Result<(Value, Value)> {
-        let company_id = input["company_id"]
-            .as_i64()
-            .filter(|id| *id > 0)
-            .or_else(|| scope.current_company().map(|company| company.get()))
-            .ok_or_else(|| invalid("company_id", "is required"))?;
+        let company_id =
+            named_or_default(scope, input)?.ok_or_else(|| invalid("company_id", "is required"))?;
         let company = bilibi_party_ids::OrganisationId::new(company_id)
             .map_err(|_| invalid("company_id", "is required"))?;
         let layouts = layouts()?;
@@ -259,11 +263,7 @@ impl WriteHandler for Write {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company_id = input["company_id"]
-                .as_i64()
-                .filter(|id| *id > 0)
-                .or_else(|| scope.current_company().map(|company| company.get()))
-                .ok_or(Error::Forbidden)?;
+            let company_id = named_or_default(scope, input)?.ok_or(Error::Forbidden)?;
             let company =
                 bilibi_party_ids::OrganisationId::new(company_id).map_err(|_| Error::Forbidden)?;
             // Serialize the read/modify/write of the company's array, including

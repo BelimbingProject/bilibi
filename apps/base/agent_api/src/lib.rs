@@ -27,8 +27,8 @@ mod input;
 pub mod job;
 pub mod json;
 pub use input::{
-    found, invalid, invalid_fields, optional_text_field, text_field, version, work_company_id,
-    FieldError, Reader,
+    default_company, found, invalid, invalid_fields, optional_text_field, text_field, version,
+    work_company_id, FieldError, Reader,
 };
 pub mod mcp;
 mod missing_capability;

@@ -626,6 +626,15 @@ impl Scope {
     pub fn withheld_company(&self) -> Option<&WithheldCompany> {
         self.withheld.as_ref()
     }
+    /// The company a write that names none goes to. A withheld company is
+    /// refused and never replaced, also when another step of the same plan
+    /// named a company this scope now works in.
+    pub fn default_company(&self) -> std::result::Result<Option<OrganisationId>, &WithheldCompany> {
+        match &self.withheld {
+            Some(withheld) => Err(withheld),
+            None => Ok(self.current_company()),
+        }
+    }
     /// Whether an AI connection's edge sealed this scope.
     pub fn is_ai_connection(&self) -> bool {
         matches!(self.sign_in, Some(SignIn::Connection(_)))

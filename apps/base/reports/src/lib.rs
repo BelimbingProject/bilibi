@@ -1577,6 +1577,12 @@ impl Reports {
     }
 }
 
+fn default_company(scope: &Scope) -> Result<Option<bilibi_party_ids::OrganisationId>, ReportError> {
+    scope
+        .default_company()
+        .map_err(|withheld| ReportError::Refused(withheld.refusal()))
+}
+
 /// Where a bound is read: the reader's current workplace, which falls back to
 /// the installation's value. An account with no desk reads the tenant's chain,
 /// as Tiling's shared layouts do.
