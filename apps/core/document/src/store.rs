@@ -25,7 +25,7 @@ use bilibi_principal_directory::{
 use bilibi_records::Records;
 use bilibi_settings::Settings;
 use bilibi_tenancy::{ProofClient, ReadClient, Scope};
-use jiff::{civil::Date, SignedDuration, Timestamp};
+use jiff::{civil::Date, tz::TimeZone, SignedDuration, Timestamp};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -480,6 +480,22 @@ impl<'c> On<'c> {
     }
 }
 
+/// The zone the filing `company` works in.
+pub(crate) async fn filing_zone(
+    client: &dyn ProofClient,
+    scope: &Scope,
+    company: i64,
+) -> Result<TimeZone> {
+    let company = OrganisationId::new(company).map_err(|_| Error::Internal)?;
+    bilibi_datetime::company_zone(client, scope, Some(company)).await
+}
+
+/// The last day a share or grant that stops at `end` works in `zone`.
+pub(crate) fn last_day(end: Timestamp, zone: &TimeZone) -> Date {
+    let last = end.checked_sub(SignedDuration::from_secs(1)).unwrap_or(end);
+    last.to_zoned(zone.clone()).date()
+}
+
 /// When a share or grant whose last day is `day` stops working: the start of
 /// the next day where the filing `company` works. An end in `held` that still
 /// works and already reads as `day` is kept.
@@ -490,17 +506,12 @@ pub(crate) async fn end_of(
     day: Date,
     held: &[Option<Timestamp>],
 ) -> WriteResult<Timestamp> {
-    let company = OrganisationId::new(company).map_err(|_| Error::Internal)?;
-    let zone = bilibi_datetime::company_zone(client, scope, Some(company)).await?;
+    let zone = filing_zone(client, scope, company).await?;
     let now = Timestamp::now();
-    let reads_as_day = |end: &Timestamp| {
-        end.checked_sub(SignedDuration::from_secs(1))
-            .is_ok_and(|last| last.to_zoned(zone.clone()).date() == day)
-    };
     if let Some(end) = held
         .iter()
         .flatten()
-        .find(|end| **end > now && reads_as_day(end))
+        .find(|end| **end > now && last_day(**end, &zone) == day)
     {
         return Ok(*end);
     }

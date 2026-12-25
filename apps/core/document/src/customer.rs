@@ -22,7 +22,7 @@ use bilibi_tenancy::{PortalScope, ProofClient, ReadClient, Scope};
 use jiff::{civil::Date, Timestamp};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{hash_map::Entry, BTreeMap, BTreeSet, HashMap},
     time::SystemTime,
 };
 use tokio_postgres::{types::ToSql, Client, Row, Transaction};
@@ -521,7 +521,7 @@ pub(crate) async fn list(
     let rows = client
         .query(
             &format!(
-                "SELECT d.id,d.name,d.publish_date::text AS publish_date,d.revision,d.last_revision_at,r.file_name,r.byte_size,r.scan_status,{SHARED_UNTIL} AS shared_until,(({SHARED_UNTIL} - interval '1 second') AT TIME ZONE base_company_zone(d.tenant_id,d.company_id))::date::text AS shared_last_day,{SHARED_AT} AS shared_at
+                "SELECT d.id,d.name,d.publish_date::text AS publish_date,d.revision,d.last_revision_at,r.file_name,r.byte_size,r.scan_status,{SHARED_UNTIL} AS shared_until,d.company_id,{SHARED_AT} AS shared_at
                  FROM core_documents d
                  LEFT JOIN core_document_revisions r ON r.tenant_id=d.tenant_id AND r.document_id=d.id AND r.revision=d.revision
                  WHERE {visible} ORDER BY {order} {direction}, d.id {direction} LIMIT {page_size} OFFSET {offset}"
@@ -529,37 +529,41 @@ pub(crate) async fn list(
             &visible_params,
         )
         .await?;
-    let entries = rows
-        .iter()
-        .map(|row| {
-            Ok(SharedDocument {
-                id: row.get("id"),
-                name: row.get("name"),
-                publish_date: row
-                    .get::<_, String>("publish_date")
-                    .parse::<Date>()
-                    .map_err(|_| Error::Internal)?,
-                revision: row.get("revision"),
-                last_revision_at: time(row.get("last_revision_at"))?,
-                file_name: row.get("file_name"),
-                byte_size: row.get("byte_size"),
-                scan_status: row
-                    .get::<_, Option<String>>("scan_status")
-                    .as_deref()
-                    .and_then(ScanStatus::parse)
-                    .unwrap_or_default(),
-                shared_until: row
-                    .get::<_, Option<SystemTime>>("shared_until")
-                    .map(time)
-                    .transpose()?,
-                shared_last_day: row
-                    .get::<_, Option<String>>("shared_last_day")
-                    .map(|day| day.parse::<Date>().map_err(|_| Error::Internal))
-                    .transpose()?,
-                shared_at: time(row.get("shared_at"))?,
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let mut zones = HashMap::new();
+    let mut entries = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let shared_until = row
+            .get::<_, Option<SystemTime>>("shared_until")
+            .map(time)
+            .transpose()?;
+        let zone = match zones.entry(row.get::<_, i64>("company_id")) {
+            Entry::Occupied(zone) => zone.into_mut(),
+            Entry::Vacant(slot) => {
+                let zone = store::filing_zone(client, portal.scope(), *slot.key()).await?;
+                slot.insert(zone)
+            }
+        };
+        entries.push(SharedDocument {
+            id: row.get("id"),
+            name: row.get("name"),
+            publish_date: row
+                .get::<_, String>("publish_date")
+                .parse::<Date>()
+                .map_err(|_| Error::Internal)?,
+            revision: row.get("revision"),
+            last_revision_at: time(row.get("last_revision_at"))?,
+            file_name: row.get("file_name"),
+            byte_size: row.get("byte_size"),
+            scan_status: row
+                .get::<_, Option<String>>("scan_status")
+                .as_deref()
+                .and_then(ScanStatus::parse)
+                .unwrap_or_default(),
+            shared_until,
+            shared_last_day: shared_until.map(|end| store::last_day(end, zone)),
+            shared_at: time(row.get("shared_at"))?,
+        });
+    }
     Ok(SharedPage { entries, total })
 }
 

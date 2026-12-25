@@ -8,8 +8,8 @@ use super::{
     event, file_path, path, render, size, Clock, Pages, Refusal, Region, INDEX,
 };
 use crate::{
-    AccessGrant, Document, Duplicate, Link, Marks, Reference, Revision, Source, LIST_CATEGORY,
-    LIST_STATUS, LIST_SUB_CATEGORY, LIST_TYPE, RECORD,
+    store, AccessGrant, Document, Duplicate, Link, Marks, Reference, Revision, Source,
+    LIST_CATEGORY, LIST_STATUS, LIST_SUB_CATEGORY, LIST_TYPE, RECORD,
 };
 use askama::Template;
 use bilibi_database::Db;
@@ -23,6 +23,7 @@ use bilibi_ui::{
     InputKind, ListColumns, PageVariant, RecordPicker, SectionHeading, StatusKind, TableEmpty,
     NO_FLASH,
 };
+use jiff::tz::TimeZone;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
@@ -1709,6 +1710,7 @@ impl Detail {
         db: &Db,
         scope: &Scope,
         clock: &Clock,
+        zone: &TimeZone,
         grants: &[AccessGrant],
     ) -> Result<Html> {
         let users: Vec<i64> = grants.iter().map(|grant| grant.user_id).collect();
@@ -1737,13 +1739,8 @@ impl Detail {
                 permissions.push("Share");
             }
             let mut value = Html::text(&permissions.join(" · "));
-            if let Some(until) = grant.expires_at {
-                value.push(&Html::text(if until <= jiff::Timestamp::now() {
-                    " · Ended "
-                } else {
-                    " · Until "
-                }));
-                value.push(&clock.html(&format!("document-access-{}-until", grant.id), until)?);
+            if let Some(end) = grant.expires_at {
+                value.push(&customers::ends(clock, end, zone));
             }
             if grant.user_id != scope.user() {
                 value.push(&render(Button {
@@ -1935,12 +1932,13 @@ impl Detail {
             let may_merge = self.pages.documents.may_merge(db, scope, &d).await?;
             body.push(&self.duplicates(&duplicates, may_merge)?);
         }
+        let zone = store::filing_zone(&**db.get().await?, scope, d.company_id).await?;
         if let Ok(grants) = self.pages.documents.access(db, scope, self.id).await {
-            body.push(&self.sharing(db, scope, &clock, &grants).await?);
+            body.push(&self.sharing(db, scope, &clock, &zone, &grants).await?);
         }
         if let Some(card) = self
             .customers
-            .render(db, &self.pages, scope, &clock, &d, self.framed)
+            .render(db, &self.pages, scope, &clock, &d, &zone, self.framed)
             .await?
         {
             body.push(&card);
