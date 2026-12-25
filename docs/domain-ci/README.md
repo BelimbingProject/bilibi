@@ -39,7 +39,7 @@ A source rule fails only on a problem your change adds. Old problems are counted
 | `Html::raw(` or `\|safe` | A shared component, `Html::text`, or an `Html` value |
 | `Pending::Temporary` | A write declared in `PageWrites` |
 
-The check compares your change with the commit it starts from. Keep `fetch-depth: 2` on the checkout step in `ci.yml`: without that commit, the check fails in CI.
+The check compares your change with the commit it starts from; for a push to `main`, the commit before the push. A Platform run that mounts your repository only reports these problems. Keep `fetch-depth: 2` on the checkout step in `ci.yml`: without that commit, the check fails in CI.
 
 ## Finance compatibility
 

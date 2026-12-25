@@ -11,9 +11,10 @@ is a pass there:
     lint      rustfmt, and Clippy with warnings as errors
 
 A source rule never fails on a problem that was already there. It reads the
-files as they are now and as they were where the branch left its main branch
-(in CI, for a commit already on the main branch, as its first parent has them),
-and fails only on what the change adds. Nothing is recorded in a file, so the
+files as they are now and as they were where the branch left its main branch,
+and fails only on what the change adds. In CI, a commit already on the main
+branch is compared with the one before the push, or else with its first parent;
+a repository the run only mounts is compared with itself, so it is only reported. Nothing is recorded in a file, so the
 number of old problems can only fall, and a rule added to the Platform later
 does not break a Domain that moves to it. A line that moved to another file, or
 was edited and still breaks the rule, is not new.
@@ -25,6 +26,7 @@ import argparse
 from collections import Counter
 from functools import cache
 import importlib.util
+import json
 import os
 from pathlib import Path
 import re
@@ -190,11 +192,19 @@ def files_at(repository, commit):
     return files
 
 
+def triggered(repository):
+    """Whether this CI run is about a change to this repository, and not one that only mounts it."""
+    origin = git(repository, "remote", "get-url", "origin", check=False).strip().removesuffix(".git").lower()
+    return origin.endswith("/" + os.environ.get("GITHUB_REPOSITORY", "").lower())
+
+
 def base_commit(repository):
     """Where this branch left its main branch, or None when this checkout cannot say.
 
-    In CI a commit already on the main branch would be compared with itself, so it is compared with its first parent.
+    In CI a repository the run only mounts has no change to judge: a released version never blocks the Platform.
     """
+    if IN_CI and not triggered(repository):
+        return "HEAD"
     head = git(repository, "rev-parse", "HEAD").strip()
     named = os.environ.get("GITHUB_BASE_REF")
     for ref in ([f"origin/{named}"] if named else []) + ["origin/HEAD", "origin/main", "main"]:
@@ -203,14 +213,16 @@ def base_commit(repository):
             return commit
     # CI checks a pull request out as one merge commit without its history. Its first parent is the main branch.
     parents = [line.split()[1] for line in git(repository, "cat-file", "-p", "HEAD").splitlines() if line.startswith("parent ")]
-    if IN_CI and not parents:
-        return EMPTY_TREE
-    if parents and (IN_CI or len(parents) == 2):
-        if not git(repository, "cat-file", "-t", parents[0], check=False):
-            git(repository, "fetch", "--quiet", "--depth=1", "origin", parents[0], check=False)
-        if git(repository, "cat-file", "-t", parents[0], check=False):
-            return parents[0]
-    return None
+    if IN_CI or len(parents) == 2:
+        earlier = parents[:1]
+        if IN_CI and os.environ.get("GITHUB_EVENT_NAME") == "push":
+            earlier.insert(0, json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["before"])
+        for commit in earlier:
+            if not git(repository, "cat-file", "-t", commit, check=False):
+                git(repository, "fetch", "--quiet", "--depth=1", "origin", commit, check=False)
+            if git(repository, "cat-file", "-t", commit, check=False):
+                return commit
+    return EMPTY_TREE if IN_CI and not parents else None
 
 
 def added(before, after):
