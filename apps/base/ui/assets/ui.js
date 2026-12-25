@@ -377,7 +377,7 @@
     if (el.hidden || el.dataset.dismissing === 'true') return;
     el.dataset.dismissing = 'true';
     if (!el.hasAttribute('data-connection') && !el.hasAttribute('data-updating') && !el.hasAttribute('data-local-flash')) {
-      emit(el, el.dataset.event || 'clear-flash', {key: el.dataset.valueKey});
+      emit(el, el.dataset.event || 'clear-flash', {key: el.dataset.valueKey, passive: true});
     }
     const bindings = toastBindings.get(el);
     if (bindings) {
@@ -1000,6 +1000,7 @@
     opening(href) {
       dropReturnTo = dropReturn(new URL(href).searchParams);
       lastActivated = null;
+      for (const instance of instances.values()) instance.opening?.();
     },
     // The live patcher reports the hooks whose attributes or subtree it rewrote.
     patched(touched) {

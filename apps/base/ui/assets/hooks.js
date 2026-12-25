@@ -119,7 +119,7 @@
         this.cancelSearch()
         this.returnFocus = returnFocus
         const payload = this.el.dataset.key ? {key: this.el.dataset.key} : {}
-        this.emit(this.el.dataset.cancelEvent, payload)
+        this.emit(this.el.dataset.cancelEvent, {...payload, passive: true})
       }
       this.onKeyDown = event => {
         if (event.isComposing) return
@@ -1355,7 +1355,7 @@
         this.paint()
         clearTimeout(this.timer)
         const query = this.input.value
-        this.timer = setTimeout(() => this.emit(this.el.dataset.searchEvent, {query}), 300)
+        this.timer = setTimeout(() => this.emit(this.el.dataset.searchEvent, {query, passive: true}), 300)
       }
       this.onFocus = () => { if (this.picked || this.quiet || this.input.disabled) return; this.open = true; this.paint() }
       this.onKey = event => {
@@ -1856,7 +1856,7 @@
         // a moment, and nothing at all when the browser refuses. Only the
         // catalogue's tiles report to the server.
         const button = tile.querySelector('[data-copy-button]');
-        if (!button) return this.emit(this.el.dataset.copyEvent || 'icon-copied', {text, copied});
+        if (!button) return this.emit(this.el.dataset.copyEvent || 'icon-copied', {text, copied, passive: true});
         if (!copied) return;
         tile.setAttribute('data-copied', '');
         button.setAttribute('aria-label', 'Copied');

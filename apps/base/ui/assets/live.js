@@ -106,13 +106,16 @@
   const address = () => location.pathname + location.search;
   let shown = address(); // The path and query the page on screen was mounted for.
   // ---- Pages opened in place: state ----------------------------------------
-  // The newest page change still unanswered: {id, href, pathname, hash, back}.
+  // The newest page change still unanswered: {id, href, pathname, hash, back, timer}.
   // Until it is answered the page on screen is the one being left, so nothing
   // it raises is sent: the server would hand it to the page that takes its place.
   let turning = null;
   let leaving = false; // its content is being taken out, its answer in hand
   const superseded = new Set(); // page changes a later click overtook
   const LEFT_PAGE = 'Not sent while another page was opening. Try again.';
+  const unsentKey = 'bilibi:unsent';
+  let unsent = false; // something pressed was not sent: the next page says so too
+  const PAGE_WAIT = 3000; // how long a page change waits for its page
   // The stylesheet and scripts this document loaded (`Assets::document_version`).
   // Once the server names others, an update replaced them: the next page then
   // loads in full, so no tab keeps running old scripts.
@@ -273,6 +276,7 @@
     unconfirmed ||= [...inflight.values()].some((entry) => entry.intent.type === 'event');
     // A page change the socket dropped under is not lost: it loads in full.
     const lost = turning;
+    clearTimeout(lost?.timer);
     turning = null;
     superseded.clear();
     inflight.clear();
@@ -370,9 +374,30 @@
   // it is, so nothing is torn down here.
   function depart(href) {
     loadingUntil = performance.now() + 10000;
-    turning = null;
-    superseded.clear();
+    overtake();
     location.assign(href);
+  }
+
+  // Ends the wait for the page change in hand: what still answers it is not drawn.
+  function overtake() {
+    if (!turning) return;
+    clearTimeout(turning.timer);
+    superseded.add(turning.id);
+    turning = null;
+  }
+  // Any other navigation the browser starts takes over from a pending one.
+  window.addEventListener('beforeunload', overtake);
+  // A full load would take the note about an unsent press with it.
+  window.addEventListener('pagehide', () => {
+    if (!unsent || performance.now() >= loadingUntil) return;
+    try { sessionStorage.setItem(unsentKey, '1'); } catch { /* storage blocked */ }
+  });
+  function sayUnsent() {
+    try {
+      if (!sessionStorage.getItem(unsentKey)) return;
+      sessionStorage.removeItem(unsentKey);
+    } catch { return; /* storage blocked */ }
+    showError(LEFT_PAGE);
   }
 
   // A tab out of view tells the server, which stops this page's 15-second
@@ -412,6 +437,10 @@
   function enqueue(intent, meta = {}) {
     if ((turning || leaving) && !meta.turn && ['event', 'params', 'upload', 'upload_cancel', 'step_up_setup'].includes(intent.type)) {
       if (meta.source) settle({source: meta.source});
+      if (meta.pressed && !leaving) {
+        unsent = true;
+        showError(LEFT_PAGE);
+      }
       if (typeof meta.onReply === 'function') {
         meta.onReply({type: 'error', target: intent.target || 'page', message: LEFT_PAGE, clear: false});
       }
@@ -630,6 +659,7 @@
     }
     const entry = message.request_id == null ? null : inflight.get(message.request_id);
     if (entry?.turn && turning?.id === entry.id) {
+      clearTimeout(turning.timer);
       turning = null;
       superseded.clear();
     }
@@ -783,6 +813,8 @@
         // Without a turn, it is a Back the page's own history step turned
         // into another page (`params`).
         arrive(entry.turn || {back: true, hash: ''});
+        if (unsent) showError(LEFT_PAGE);
+        unsent = false;
       }
       showNotice('page', message.notice, entry?.asked);
     } else if (message.type === 'fragment') {
@@ -1412,17 +1444,17 @@
     }
     if (!form.dataset.event) return;
     event.preventDefault();
-    if (form.hasAttribute('data-change') && !form.dataset.submitEvent) return sendChange(form);
+    if (form.hasAttribute('data-change') && !form.dataset.submitEvent) return sendChange(form, true);
     const values = formValues(form, event.submitter);
     const target = ownerTarget(form);
     const source = event.submitter || form;
     const type = form.dataset.submitEvent || form.dataset.event;
     if (type === 'params') {
-      enqueue({type: 'params', params: values}, {source, form, loading: true});
+      enqueue({type: 'params', params: values}, {source, form, loading: true, pressed: true});
     } else if (type === 'save') {
-      enqueue({type: 'event', target, payload: {type, edit: {...values, id: Number(values.id), version: Number(values.version)}}}, {source, form, asked: true});
+      enqueue({type: 'event', target, payload: {type, edit: {...values, id: Number(values.id), version: Number(values.version)}}}, {source, form, asked: true, pressed: true});
     } else {
-      enqueue({type: 'event', target, payload: {type, ...values}}, {source, form, asked: true});
+      enqueue({type: 'event', target, payload: {type, ...values}}, {source, form, asked: true, pressed: true});
     }
   });
 
@@ -1516,7 +1548,7 @@
     }
   }
 
-  function sendChange(form) {
+  function sendChange(form, pressed = false) {
     clearTimeout(changeTimers.get(form));
     // A timer that outlived its page: the form left with it.
     if (!form.isConnected) return;
@@ -1529,8 +1561,8 @@
       for (const el of form.elements) if (edits.get(el) > last.id) edits.set(el, last.id);
       return;
     }
-    if (type === 'params') enqueue({type: 'params', params: values}, {source: form, loading: true});
-    else enqueue({type: 'event', target: ownerTarget(form), payload: {type, ...values}}, {source: form, asked: true});
+    if (type === 'params') enqueue({type: 'params', params: values}, {source: form, loading: true, pressed});
+    else enqueue({type: 'event', target: ownerTarget(form), payload: {type, ...values}}, {source: form, asked: true, pressed});
     changeSent.set(form, {key, at: performance.now(), id: sequence});
   }
   document.addEventListener('keydown', (event) => {
@@ -1539,7 +1571,7 @@
     const form = control.form;
     if (!control.hasAttribute('data-change-on-enter') || !form?.matches('[data-event][data-change]')) return;
     event.preventDefault();
-    sendChange(form);
+    sendChange(form, true);
   });
   // A field the person changes after a refusal no longer shows that refusal:
   // its error lines hide and its box leaves the invalid state until the
@@ -1601,7 +1633,7 @@
         clearTimeout(changeTimers.get(form));
         changeTimers.set(form, setTimeout(() => sendChange(form), debounce));
       }
-      else sendChange(form);
+      else sendChange(form, true);
     });
     window.addEventListener(kind, (event) => {
       const form = event.target.form;
@@ -1636,7 +1668,7 @@
       if (button.name) payload[button.name] = button.value;
       else if (button.value && !('value' in payload)) payload.value = button.value;
     }
-    enqueue({type: 'event', target, payload}, {source: button, asked: true});
+    enqueue({type: 'event', target, payload}, {source: button, asked: true, pressed: true});
   });
 
   // Back and Forward remount the historical URL, except within a page that
@@ -1689,15 +1721,32 @@
   // when the answer arrives; `back` is a history step, whose address the
   // browser already shows.
   function turn(url, back = false) {
+    if (!back && turning?.href === url.href) {
+      giveUp();
+      return;
+    }
     if (!back) noteScroll(shown);
     settling = null;
-    if (turning) superseded.add(turning.id);
+    if (turning) overtake();
+    else unsent = false;
     const asked = {id: 0, href: url.href, pathname: url.pathname, hash: url.hash, back};
     enqueue({type: 'navigate', path: url.pathname, params: Object.fromEntries(url.searchParams), in_place: true}, {
       loading: true, navigation: true, history: back ? 'replace' : null, turn: asked,
     });
     asked.id = sequence;
+    asked.timer = setTimeout(giveUp, PAGE_WAIT);
     turning = asked;
+  }
+
+  // No page came: the socket is taken for dead, and the drop loads the page
+  // asked for the ordinary way.
+  function giveUp() {
+    if (socket) {
+      socket.onmessage = null;
+      socket.onclose = null;
+      socket.close();
+    }
+    closed();
   }
 
   // A page change the live connection cannot answer is an ordinary load. Back
@@ -1727,6 +1776,7 @@
     document.activeElement?.blur();
     document.getElementById('app-content')?.replaceChildren();
     leaving = false;
+    notices.clear();
     stepUpDraft = null;
     heldDialogs.clear();
     window.BilibiUI?.opening?.(href);
@@ -1793,7 +1843,7 @@
       if (modal && main && !main.contains(modal)) {
         modal.dispatchEvent(new CustomEvent('bilibi:event', {bubbles: true, detail: {event: modal.dataset.cancel}}));
       }
-      enqueue({type: 'step_up_setup'}, {source: setup, loading: true});
+      enqueue({type: 'step_up_setup'}, {source: setup, loading: true, pressed: true});
       return;
     }
     const link = event.target instanceof Element && event.target.closest('[data-step-up-methods] a[href]');
@@ -1817,7 +1867,7 @@
     const {path, params: values} = event.detail || {};
     if (path !== location.pathname || !document.querySelector('#app[data-live]')) return;
     event.preventDefault();
-    enqueue({type: 'params', params: values || {}}, {loading: true});
+    enqueue({type: 'params', params: values || {}}, {loading: true, pressed: true});
   });
 
   // A link marked `data-focus-link` (an error summary's link to its field)
@@ -1856,7 +1906,7 @@
     const detail = event.detail || {};
     let payload = detail.payload;
     if (!payload) {
-      const {event: type, target: _target, onReply: _onReply, history: _history, prepareOriginal: _prepareOriginal, ...values} = detail;
+      const {event: type, target: _target, onReply: _onReply, history: _history, prepareOriginal: _prepareOriginal, passive: _passive, ...values} = detail;
       if (!type) return;
       payload = {type, ...values};
     }
@@ -1864,7 +1914,7 @@
     const owner = origin && origin.closest('[data-target]');
     enqueue({type: 'event', target: detail.target || (owner && owner.dataset.target) || 'page', payload},
       {onReply: typeof detail.onReply === 'function' ? detail.onReply : null, history: detail.history,
-        asked: true,
+        asked: true, pressed: !detail.passive,
         prepareOriginal: typeof detail.prepareOriginal === 'function' ? detail.prepareOriginal : null});
   });
 
@@ -1882,7 +1932,7 @@
     },
     send(intent, meta = {}) {
       if (!['upload', 'upload_cancel'].includes(intent.type)) return;
-      enqueue(intent, {source: meta.source, onReply: typeof meta.onReply === 'function' ? meta.onReply : null});
+      enqueue(intent, {source: meta.source, pressed: true, onReply: typeof meta.onReply === 'function' ? meta.onReply : null});
     },
     sendBytes(bytes) {
       if (!socket || socket.readyState !== WebSocket.OPEN) return false;
@@ -1920,5 +1970,6 @@
 
   record();
   restoreStepUpDraft();
+  sayUnsent();
   connect();
 })();

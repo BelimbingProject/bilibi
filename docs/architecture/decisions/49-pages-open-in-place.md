@@ -30,7 +30,8 @@ The owner decided on 2026-12-25 that pages may swap only their content and that 
    - a standalone review and a page inside a workspace tile;
    - a page that asks for 2FA, because the full load records each visit and extends the 2FA window, and every link while a 2FA cover is on screen;
    - any page the server refuses or fails to mount;
-   - every page while the socket is down.
+   - every page while the socket is down;
+   - a page change with no page after 3 seconds, or whose link is pressed again while it waits, because a socket can stay open and no longer answer, and a page change must never be worse than a full load.
 6. After an update the next page loads in full. The document names the stylesheet and scripts it loaded, the server names the current ones with each page, and a difference ends opening in place for that tab, so no tab keeps running old scripts.
 7. Focus moves to the new page, to its autofocus control when it has one, and a screen reader hears the page's name. A link starts at the top or at the fragment it names. Back returns to where the page was left.
 

@@ -202,7 +202,7 @@
     },
     report() {
       this.reportedRequest = this.el.dataset.timezoneRequest
-      this.emit("browser_timezone", {timezone: browserZone(), history: "replace"})
+      this.emit("browser_timezone", {timezone: browserZone(), history: "replace", passive: true})
     },
   }
 
