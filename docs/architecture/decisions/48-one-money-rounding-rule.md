@@ -2,9 +2,9 @@
 
 **Document Type:** Architecture Decision Record
 **Status:** Accepted; the shared parts are built, and the official Domains move to them one by one
-**Agents:** claude-code/opus-5.6 (author)
+**Agents:** claude-code/opus-5.6 (author), antigravity/gemini-carbon-high (tax-inclusive lines)
 **Scope:** How every module rounds, adds up, converts, splits and shows money
-**Last Updated:** 2026-12-23
+**Last Updated:** 2026-12-25
 
 ## Context
 
@@ -19,6 +19,7 @@ Each module rounded money in its own way: some half to even, some half away from
 | Unit price or cost | Up to 4 decimals in every currency. More is refused, never rounded. |
 | Line amount | Quantity x unit price, rounded to the currency's units. |
 | Tax | From the rounded line, rounded, on each line. |
+| Tax-inclusive line | Line gross is quantity x unit price, rounded to the currency's units. Its tax is rounded once from `gross x rate / (100 + rate)`, and its net amount is `gross - tax`, so net plus tax equals the shelf total. Never convert a shelf price to a 4-decimal net price. |
 | Total | The sum of rounded lines and rounded taxes. Never rounded again, and never worked out again on a page or a document that has a stored figure. |
 | Another party's document | Their printed tax and total win over what we would work out. |
 | Conversion | Each line's amount and each line's tax is converted and rounded, then added. An inverse rate divides by the entered rate; it never multiplies by a cut-off quotient. |
@@ -28,7 +29,7 @@ Each module rounded money in its own way: some half to even, some half away from
 | Typed amount with too many decimals | Refused with the number allowed, never rounded. |
 | Shown | An amount at its currency's units with thousands groups. A unit price at least that, and up to 4. An issued figure in full. |
 
-**Where it lives.** `bilibi_locale::round_money` is the only rounding call, and `money`, `unit_price` and `money_in_full` show the result. `bilibi_currency::Places` holds the arithmetic: `line`, `tax`, `split`, `rest`, `check` and `convert`. Rounding sits in Base because Base prints documents and reports; the arithmetic sits in Core because the units come from the currency.
+**Where it lives.** `bilibi_locale::round_money` is the only rounding call, and `money`, `unit_price` and `money_in_full` show the result. `bilibi_currency::Places` holds the arithmetic: `line`, `tax`, `tax_inclusive`, `split`, `rest`, `check` and `convert`. Rounding sits in Base because Base prints documents and reports; the arithmetic sits in Core because the units come from the currency.
 
 **What stops another way.** `scripts/money-rounding.py` refuses other rounding calls (`round()` and `trunc()` included), format precisions such as `{:.2}` and typed decimals in CI; it does not read SQL. A rate, a quantity or a score that rounds for its own reason says so in a comment. A mounted Domain or Extension only gets warnings until the change that fixes it adds it to `ENFORCED`.
 
@@ -39,6 +40,7 @@ Each module rounded money in its own way: some half to even, some half away from
 - **Half to even.** It evens out over many figures, but people and the documents they compare with round 0.125 to 0.13, so single lines would look wrong.
 - **Round the total only.** The printed lines then do not add up to the printed total.
 - **Keep unrounded lines and round when shown.** The books hold rounded amounts, so the page and the ledger differ.
+- **Convert a tax-inclusive shelf price to a 4-decimal net unit price.** Some gross amounts cannot be reached by `net + round(net x rate / 100)` at any 2-decimal net (for example `24.50` at `8%`: `22.68` gives `24.49` and `22.69` gives `24.51`), so the receipt and the invoice would miss the shelf price by a unit.
 - **The last part takes the leftover of a split.** The leftover can be several units, and the last line then looks wrong by more than its share.
 - **A money type that carries its currency.** It would change every facade and stored contract at once. `Places` gives the same arithmetic beside `Decimal`.
 - **Leave it to a written guideline.** That is what allowed the differences.
