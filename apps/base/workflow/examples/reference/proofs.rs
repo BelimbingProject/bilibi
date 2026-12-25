@@ -383,7 +383,34 @@ pub async fn bell(db: &mut Db, services: &Services, engine: &Engine, scope: &Sco
 /// Approval email notifications respect tenant mail config, notification
 /// preferences and every existing approval guard (authenticated identity,
 /// self-approval refusal, required rejection reason, and audit trail).
-pub async fn email(db: &mut Db, services: &Services, engine: &Engine, scope: &Scope) -> Result<()> {
+pub async fn email(
+    pool: &bilibi_database_pool::Pool,
+    db: &mut Db,
+    services: &Services,
+    engine: &Engine,
+    scope: &Scope,
+) -> Result<()> {
+    // Each approval email is a queued job.
+    let config = bilibi_queue::Config {
+        concurrency: 2,
+        poll_interval: Duration::from_millis(100),
+        ..bilibi_queue::Config::default()
+    };
+    let executor = bilibi_queue::Executor::from_services(services, pool, config)?;
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let running = tokio::spawn(executor.run(stopped));
+    let proven = email_delivery(db, services, engine, scope).await;
+    let _ = stop.send(true);
+    running.await.map_err(|_| Error::Internal)??;
+    proven
+}
+
+async fn email_delivery(
+    db: &mut Db,
+    services: &Services,
+    engine: &Engine,
+    scope: &Scope,
+) -> Result<()> {
     let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
     let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
     let settings = services.get::<bilibi_base::settings::Settings>("base/settings.store")?;

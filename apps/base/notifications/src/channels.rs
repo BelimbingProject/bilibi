@@ -9,8 +9,8 @@ use bilibi_security::Scope;
 use std::{future::Future, pin::Pin};
 use tokio_postgres::Client;
 
-/// The key of the email channel. A [`crate::Notice`] whose owner sends its own
-/// email names it in `Notice::settled`, so nobody gets two emails.
+/// The key of the email channel. A [`crate::Notice`] with its owner's own
+/// email ([`crate::Notice::email`]) is not sent through it a second time.
 pub const EMAIL: &str = "email";
 
 /// Whom a channel is asked about.
@@ -55,6 +55,38 @@ pub struct Alert {
     /// The same on every attempt of one delivery. Pass it to a service that
     /// drops repeats: a delivery can be tried again after it arrived.
     pub key: String,
+}
+
+/// An email a notice's owner words itself, sent to the recipient's sign-in
+/// address in place of the email channel's.
+pub struct Letter {
+    pub subject: String,
+    pub body: String,
+    /// The one address in `body` an HTML layout may show as an action.
+    pub link: Option<String>,
+}
+
+/// Which email a [`crate::Notice`] carries: the queued job holds only this,
+/// so `kind` is a key such as a channel's and `record` an id.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OwnEmail {
+    pub kind: &'static str,
+    pub record: i64,
+}
+
+pub type LetterFuture<'a> = Pin<Box<dyn Future<Output = Result<Option<Letter>>> + Send + 'a>>;
+
+/// Writes an owner's email when its job runs.
+pub trait EmailWriter: Send + Sync {
+    /// Read `record` again. `None` when the recipient no longer wants the
+    /// email, or what it is about is no longer open or theirs.
+    fn write<'a>(
+        &'a self,
+        db: &'a mut Db,
+        recipient: Recipient<'a>,
+        kind: &'a str,
+        record: i64,
+    ) -> LetterFuture<'a>;
 }
 
 /// Whether a channel can reach a person now.

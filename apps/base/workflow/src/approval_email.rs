@@ -1,27 +1,27 @@
 //! Approval email notifications and per-account email preferences.
 //!
-//! Sends minimal, link-only approval emails through `base/mail` after the
-//! approval transaction commits. Every email points to the signed-in shared
+//! Writes minimal, link-only approval emails that a notice carries
+//! (`Notice::email`): they are queued in the approval transaction and written
+//! when the job runs. Every email points to the signed-in shared
 //! review page (`/workflow/approvals/{id}`), never to an unauthenticated
 //! one-click decision URL, so every approval guard (authenticated identity,
 //! step-up 2FA, self-approval refusal, single-step-per-person enforcement,
 //! required rejection reason and full audit trail) stays enforced on `/workflow/approvals/{id}`.
 use crate::Engine;
 use bilibi_agent_api::{OperationClient, OperationFuture, ReadHandler, WriteHandler};
-use bilibi_database::{Background, Db, Error, MutationTransaction, Result};
-use bilibi_mail::{Address, Mailer, Message};
+use bilibi_database::{Db, Error, MutationTransaction, Result};
 use bilibi_module_registry::{Contribution, Provenance};
-use bilibi_notifications::{NotificationBoundary, EMAIL};
+use bilibi_notifications::{EmailWriter, Letter, LetterFuture, Recipient, EMAIL};
 use bilibi_party_ids::OrganisationId;
 use bilibi_settings::{
-    Definition, Editor, ScopeKind, Setting, Settings, Target, TenantAdmin, ValueType, DEFINITIONS,
+    Definition, Editor, ScopeKind, Setting, Target, TenantAdmin, ValueType, DEFINITIONS,
     TENANT_ADMIN,
 };
 use bilibi_templates::{
     Audience, DefaultText, Output, Slot, Template, Templates, Value as TemplateValue, Variable,
     CATALOGUE,
 };
-use bilibi_tenancy::{Authentication, Channel, Scope};
+use bilibi_tenancy::{Channel, Scope};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::{Arc, OnceLock};
@@ -129,10 +129,8 @@ inventory::submit! {
 
 #[derive(Clone)]
 pub(crate) struct MailerServices {
-    pub mailer: Arc<Mailer>,
     pub templates: Arc<Templates>,
     pub locales: Arc<bilibi_locale::Locales>,
-    pub background: Arc<Background>,
     pub origin: String,
 }
 
@@ -145,6 +143,23 @@ pub(crate) enum EmailReason {
 }
 
 impl EmailReason {
+    const ALL: [Self; 4] = [
+        Self::Activated,
+        Self::Reassigned,
+        Self::Escalated,
+        Self::Reminder,
+    ];
+
+    /// The notice email this is, for `Notice::email`.
+    pub(crate) fn kind(self) -> &'static str {
+        match self {
+            Self::Activated => "approval_activated",
+            Self::Reassigned => "approval_reassigned",
+            Self::Escalated => "approval_escalated",
+            Self::Reminder => "approval_reminder",
+        }
+    }
+
     fn slot(self) -> Option<&'static str> {
         match self {
             Self::Activated => None,
@@ -162,17 +177,6 @@ impl EmailReason {
             Self::Reminder => &["reassigned_line", "escalated_line"],
         }
     }
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct EmailNotice {
-    pub tenant: i64,
-    pub company: i64,
-    pub request_id: i64,
-    pub request_label: String,
-    pub stage_label: String,
-    pub reason: EmailReason,
-    pub recipients: Vec<i64>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -210,38 +214,6 @@ pub(crate) struct EmailPreferenceView {
 }
 
 impl Engine {
-    /// Schedules approval notification emails for `notice.recipients` once `tx`
-    /// commits. Delivery runs in the background so a rolled-back write sends
-    /// nothing and a mail failure never blocks or rolls back approval state.
-    pub(crate) fn schedule_approval_emails(
-        &self,
-        tx: &mut MutationTransaction<'_>,
-        notice: EmailNotice,
-    ) {
-        if notice.recipients.is_empty() {
-            return;
-        }
-        let (Some(settings), Some(email)) =
-            (self.approval.settings.clone(), self.approval.email.clone())
-        else {
-            return;
-        };
-        let Some(notices) = self.approval.notices.clone() else {
-            return;
-        };
-        let choices = Choices {
-            authentication: self.authentication.clone(),
-            settings,
-            notices,
-        };
-        let background = email.background.clone();
-        tx.after_commit(move || {
-            background.spawn("approval notification emails", move |mut db| async move {
-                deliver_approval_emails(&mut db, &choices, &email, &notice).await;
-            });
-        });
-    }
-
     pub(crate) async fn approval_email_preference(
         &self,
         db: &mut Db,
@@ -341,137 +313,137 @@ impl Engine {
     }
 }
 
-/// What decides whether a recipient is emailed.
-struct Choices {
-    authentication: Arc<Authentication>,
-    settings: Arc<Settings>,
-    notices: Arc<NotificationBoundary>,
+struct ApprovalEmails(Arc<Engine>);
+
+pub(crate) fn register_emails(engine: Arc<Engine>) -> bilibi_module_registry::Result<()> {
+    let notices = engine.approval.notices.clone().ok_or_else(|| {
+        bilibi_module_registry::RegistryError::Service("approval notices unbound".into())
+    })?;
+    let writer = Arc::new(ApprovalEmails(engine));
+    for reason in EmailReason::ALL {
+        notices.register_email(reason.kind(), writer.clone())?;
+    }
+    Ok(())
 }
 
-async fn deliver_approval_emails(
-    db: &mut Db,
-    choices: &Choices,
-    email: &MailerServices,
-    notice: &EmailNotice,
-) {
-    let origin = email.origin.trim_end_matches('/');
-    if !(origin.starts_with("https://") || origin.starts_with("http://")) {
-        bilibi_module_registry::server_log!(
-            Warning,
-            "mail: approval email skipped for request {}: invalid APP_ORIGIN",
-            notice.request_id
-        );
-        return;
+impl EmailWriter for ApprovalEmails {
+    fn write<'a>(
+        &'a self,
+        db: &'a mut Db,
+        recipient: Recipient<'a>,
+        kind: &'a str,
+        record: i64,
+    ) -> LetterFuture<'a> {
+        Box::pin(async move {
+            let reason = EmailReason::ALL
+                .into_iter()
+                .find(|reason| reason.kind() == kind)
+                .ok_or(Error::Invalid)?;
+            self.0
+                .approval_letter(db, recipient.tenant(), recipient.user(), reason, record)
+                .await
+        })
     }
-    let link = format!("{origin}/workflow/approvals/{}", notice.request_id);
-    for &recipient_id in &notice.recipients {
-        if recipient_id <= 0 {
-            continue;
+}
+
+impl Engine {
+    /// The email about request `id` for `user`, while they want it and the
+    /// request still waits for them.
+    async fn approval_letter(
+        &self,
+        db: &mut Db,
+        tenant: i64,
+        user: i64,
+        reason: EmailReason,
+        id: i64,
+    ) -> Result<Option<Letter>> {
+        let settings = self.approval.settings.as_ref().ok_or(Error::Internal)?;
+        let notices = self.approval.notices.as_ref().ok_or(Error::Internal)?;
+        let email = self.approval.email.as_ref().ok_or(Error::Internal)?;
+        let origin = email.origin.trim_end_matches('/');
+        if !(origin.starts_with("https://") || origin.starts_with("http://")) {
+            bilibi_module_registry::server_log!(
+                Warning,
+                "mail: approval email skipped for request {id}: invalid APP_ORIGIN"
+            );
+            return Ok(None);
         }
-        let prepared =
-            prepare_recipient_email(db, choices, email, notice, recipient_id, &link).await;
-        // Release the pooled connection before talking to the mail transport (ADR 38).
-        db.release();
-        let Some(message) = prepared else {
-            continue;
-        };
-        if let Err(error) = email
-            .mailer
-            .deliver_linked_for(db, notice.tenant, &message, Some(&link))
+        let client = db.get_mut_to_read().await?;
+        // An approver who can no longer sign in is not mailed.
+        let approver = match self
+            .authentication
+            .authenticate(&**client, tenant, user, String::new())
             .await
         {
-            bilibi_module_registry::server_log!(
-                Warning,
-                "mail: approval email for request {} to account {} was not delivered: {error}",
-                notice.request_id,
-                recipient_id
-            );
+            Ok(approver) => approver,
+            Err(Error::Unauthorized | Error::Forbidden | Error::NotFound) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let preference = settings
+            .get(
+                &**client,
+                &approver,
+                Target::User { company: None },
+                EMAIL_NOTIFICATIONS,
+            )
+            .await?;
+        // The person's answer for approvals decides; without one, the
+        // workspace's or their choice to get every notification by email.
+        let enabled = preference.value.as_bool().unwrap_or(false)
+            || (!preference.overridden && notices.chose(client, tenant, user, EMAIL).await?);
+        if !enabled {
+            return Ok(None);
         }
+        let sql = client.transaction().await?;
+        let item = match self.approval_detail_on(&sql, &approver, id).await {
+            Ok(item) => item,
+            Err(Error::Forbidden | Error::NotFound | Error::Invalid | Error::Unauthorized) => {
+                return Ok(None)
+            }
+            Err(error) if error.is_conflict() => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        sql.commit().await?;
+        let stage = item
+            .request
+            .stages
+            .get(item.request.stage_index)
+            .ok_or(Error::Invalid)?;
+        let locale = email.locales.resolve(&**client, &approver, None).await?;
+        let company = OrganisationId::new(item.request.company).ok();
+        let values = [
+            ("request_label", TemplateValue::Text(&item.label)),
+            ("stage_label", TemplateValue::Text(&stage.label)),
+        ];
+        let wording = email
+            .templates
+            .wording(
+                &**client,
+                &approver,
+                EMAIL_TEMPLATE,
+                company,
+                locale.locale,
+                (&values, reason.omitted()),
+            )
+            .await?;
+        let link = format!("{origin}/workflow/approvals/{id}");
+        let body = if let Some(slot) = reason.slot() {
+            format!(
+                "{}\n{}\n\n{}\n{link}\n",
+                wording["intro"], wording[slot], wording["link_label"]
+            )
+        } else {
+            format!(
+                "{}\n\n{}\n{link}\n",
+                wording["intro"], wording["link_label"]
+            )
+        };
+        Ok(Some(Letter {
+            subject: wording["subject"].clone(),
+            body,
+            link: Some(link),
+        }))
     }
-}
-
-async fn prepare_recipient_email(
-    db: &mut Db,
-    choices: &Choices,
-    email: &MailerServices,
-    notice: &EmailNotice,
-    recipient_id: i64,
-    link: &str,
-) -> Option<Message> {
-    let client = db.get().await.ok()?;
-    // An approver who can no longer sign in is not mailed.
-    let recipient = choices
-        .authentication
-        .authenticate(&**client, notice.tenant, recipient_id, String::new())
-        .await
-        .ok()?;
-    let preference = choices
-        .settings
-        .get(
-            &**client,
-            &recipient,
-            Target::User { company: None },
-            EMAIL_NOTIFICATIONS,
-        )
-        .await
-        .ok()?;
-    // The person's answer for approvals decides; without one, the workspace's
-    // or their choice to get every notification by email.
-    let enabled = preference.value.as_bool().unwrap_or(false)
-        || (!preference.overridden
-            && choices
-                .notices
-                .chose(client, notice.tenant, recipient_id, EMAIL)
-                .await
-                .ok()?);
-    if !enabled {
-        return None;
-    }
-    let address = Address::new(Some(&recipient.user_name), &recipient.email).ok()?;
-    let locale = email
-        .locales
-        .resolve(&**client, &recipient, None)
-        .await
-        .ok()?;
-    let company = OrganisationId::new(notice.company).ok();
-    let values = [
-        ("request_label", TemplateValue::Text(&notice.request_label)),
-        ("stage_label", TemplateValue::Text(&notice.stage_label)),
-    ];
-    let wording = match email
-        .templates
-        .wording(
-            &**client,
-            &recipient,
-            EMAIL_TEMPLATE,
-            company,
-            locale.locale,
-            (&values, notice.reason.omitted()),
-        )
-        .await
-    {
-        Ok(wording) => wording,
-        Err(error) => {
-            bilibi_module_registry::server_log!(
-                Warning,
-                "mail: approval email wording failed for request {}: {error}",
-                notice.request_id
-            );
-            return None;
-        }
-    };
-    let body = if let Some(slot) = notice.reason.slot() {
-        format!(
-            "{}\n{}\n\n{}\n{link}\n",
-            wording["intro"], wording[slot], wording["link_label"]
-        )
-    } else {
-        format!(
-            "{}\n\n{}\n{link}\n",
-            wording["intro"], wording["link_label"]
-        )
-    };
-    Some(Message::text(address, wording["subject"].clone(), body))
 }
 
 struct PreferenceRead {

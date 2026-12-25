@@ -1,17 +1,18 @@
 //! Password-proved 2FA reset requests and the reviewed administrator reset.
-use super::agent::{clear_confirmed, lock_reset_target, reset_mail, reset_notice, wake, Account};
+use super::agent::{clear_confirmed, lock_reset_target, reset_notice, wake, Account};
+use super::SETTINGS_PATH;
 use crate::UserService;
 use askama::Template;
 use bilibi_agent_api::{
     Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, WriteHandler,
     DEFINITIONS,
 };
-use bilibi_database::{Change, Error, MutationTransaction, Result};
+use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
 use bilibi_mail::{Address, Message};
 use bilibi_module_registry::{Contribution, Provenance};
-use bilibi_notifications::Notice;
+use bilibi_notifications::{EmailWriter, Letter, LetterFuture, Notice, Recipient as Reader};
 use bilibi_security::Scope;
-use bilibi_templates::Value as TemplateValue;
+use bilibi_templates::{Templates, Value as TemplateValue};
 use bilibi_ui::Html;
 use serde_json::{json, Value};
 use std::{
@@ -22,6 +23,9 @@ use std::{
 pub const RESET: &str = "core.user.two_factor.reset";
 pub const CAPABILITY: &str = "admin.user.two-factor-reset";
 const MAX_RECIPIENTS: usize = 500;
+pub(super) const RESET_BY_ADMIN_EMAIL: &str = "two_factor_reset_by_admin";
+pub(super) const RESET_BY_SERVER_ADMIN_EMAIL: &str = "two_factor_reset_by_server_admin";
+const RESET_REQUEST_EMAIL: &str = "two_factor_reset_request";
 
 bilibi_step_up::declare!(
     "core/user",
@@ -139,49 +143,147 @@ async fn recipient_rows(
     Ok(recipients)
 }
 
-fn request_url(scope: &Scope, user: i64) -> String {
+fn request_url(tenant: i64, customer: bool, user: i64) -> String {
     let mut query = url::form_urlencoded::Serializer::new(String::new());
-    query.append_pair("recoveryTenant", &scope.tenant().to_string());
-    if scope.actor().kind() == bilibi_tenancy::AccountKind::Customer {
-        query.append_pair("recoveryAccount", &user.to_string());
+    query.append_pair("recoveryTenant", &tenant.to_string());
+    query.append_pair("recoveryAccount", &user.to_string());
+    if customer {
         format!(
             "/customer-portal?{}#customer-account-{user}",
             query.finish()
         )
     } else {
-        query.append_pair("recoveryAccount", &user.to_string());
         query.append_pair("resetRequested", "open");
         format!("/users?{}", query.finish())
     }
 }
 
-fn request_mail(
-    service: &UserService,
-    recipient: &Recipient,
+fn request_letter(
+    templates: &Templates,
+    origin: &str,
     account: &str,
     company: &str,
     time: &str,
     url: &str,
-) -> Option<Message> {
-    let wording = service
-        .templates
-        .platform_wording(
-            crate::wording::TWO_FACTOR_RESET_REQUEST,
-            &[
-                ("account", TemplateValue::Text(account)),
-                ("company", TemplateValue::Text(company)),
-                ("time", TemplateValue::Text(time)),
-            ],
-        )
-        .ok()?;
-    Some(Message::text(
-        Address::new(Some(&recipient.name), &recipient.email).ok()?,
-        wording["subject"].clone(),
-        format!(
-            "{}\n\n{}\n\n{}{url}\n",
-            wording["details"], wording["closing"], service.origin
+) -> Result<Letter> {
+    let wording = templates.platform_wording(
+        crate::wording::TWO_FACTOR_RESET_REQUEST,
+        &[
+            ("account", TemplateValue::Text(account)),
+            ("company", TemplateValue::Text(company)),
+            ("time", TemplateValue::Text(time)),
+        ],
+    )?;
+    Ok(Letter {
+        subject: wording["subject"].clone(),
+        body: format!(
+            "{}\n\n{}\n\n{origin}{url}\n",
+            wording["details"], wording["closing"]
         ),
-    ))
+        link: None,
+    })
+}
+
+/// The 2FA emails, worded when their queued job runs.
+struct Emails {
+    templates: Arc<Templates>,
+    origin: String,
+}
+
+pub(crate) fn register_emails(users: &UserService) -> bilibi_module_registry::Result<()> {
+    let emails = Arc::new(Emails {
+        templates: users.templates.clone(),
+        origin: users.origin.clone(),
+    });
+    for kind in [
+        RESET_BY_ADMIN_EMAIL,
+        RESET_BY_SERVER_ADMIN_EMAIL,
+        RESET_REQUEST_EMAIL,
+    ] {
+        users
+            .notification_boundary
+            .register_email(kind, emails.clone())?;
+    }
+    Ok(())
+}
+
+impl Emails {
+    /// The packaged reset email; `slot` says who reset it.
+    fn reset(&self, slot: &str) -> Result<Letter> {
+        let wording = self
+            .templates
+            .platform_wording(crate::wording::TWO_FACTOR_RESET, &[])?;
+        Ok(Letter {
+            subject: wording["subject"].clone(),
+            body: format!("{}\n\n{}{SETTINGS_PATH}\n", wording[slot], self.origin),
+            link: None,
+        })
+    }
+
+    /// A request that is still open, for someone who may still act on it.
+    async fn request(
+        &self,
+        db: &mut Db,
+        recipient: Reader<'_>,
+        request: i64,
+    ) -> Result<Option<Letter>> {
+        let tenant = recipient.tenant();
+        let client = db.get().await?;
+        let Some(row) = client
+            .query_opt(
+                "SELECT r.user_id,u.name,i.email,r.company_name,to_char(r.requested_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI UTC'),u.kind='customer',r.recipient_kind='installation_owner' FROM user_two_factor_reset_requests r JOIN users u ON u.tenant_id=r.tenant_id AND u.id=r.user_id JOIN user_identities i ON i.id=u.identity_id WHERE r.tenant_id=$1 AND r.id=$2 AND r.closed_at IS NULL",
+                &[&tenant, &request],
+            )
+            .await?
+        else {
+            return Ok(None);
+        };
+        let customer: bool = row.get(5);
+        let theirs = if row.get(6) {
+            client
+                .query_opt(
+                    "SELECT 1 FROM user_bootstrap WHERE id=1 AND tenant_id=$1 AND user_id=$2",
+                    &[&tenant, &recipient.user()],
+                )
+                .await?
+                .is_some()
+        } else {
+            notification_administrators(&**client, tenant, customer)
+                .await?
+                .contains(&recipient.user())
+        };
+        if !theirs {
+            return Ok(None);
+        }
+        let account = format!("{} <{}>", row.get::<_, String>(1), row.get::<_, String>(2));
+        request_letter(
+            &self.templates,
+            &self.origin,
+            &account,
+            row.get(3),
+            row.get(4),
+            &request_url(tenant, customer, row.get(0)),
+        )
+        .map(Some)
+    }
+}
+
+impl EmailWriter for Emails {
+    fn write<'a>(
+        &'a self,
+        db: &'a mut Db,
+        recipient: Reader<'a>,
+        kind: &'a str,
+        record: i64,
+    ) -> LetterFuture<'a> {
+        Box::pin(async move {
+            match kind {
+                RESET_BY_ADMIN_EMAIL => self.reset("by_admin").map(Some),
+                RESET_BY_SERVER_ADMIN_EMAIL => self.reset("by_server_admin").map(Some),
+                _ => self.request(db, recipient, record).await,
+            }
+        })
+    }
 }
 
 pub(crate) async fn request_in(
@@ -244,14 +346,18 @@ pub(crate) async fn request_in(
     let tenant = scope.tenant();
     let user = scope.user();
     let company_for_change = company.clone();
-    let (requested_at, time): (SystemTime, String) = tx.mutate(move |sql| Box::pin(async move {
+    let (request, requested_at, time): (i64, SystemTime, String) = tx.mutate(move |sql| Box::pin(async move {
         let row = sql.query_one("INSERT INTO user_two_factor_reset_requests(tenant_id,user_id,identity_id,company_name,recipient_kind) VALUES($1,$2,$3,$4,$5) RETURNING id,requested_at,to_char(requested_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI UTC')", &[&tenant,&user,&identity,&company_for_change,&recipient_kind]).await?;
-        Ok(((row.get(1),row.get(2)),vec![Change { kind:"user_two_factor_reset_request".into(), id:row.get(0), old:json!({}), new:json!({"user_id":user,"company":company_for_change,"requested_at":row.get::<_,SystemTime>(1),"recipient":recipient_kind}) }]))
+        Ok(((row.get(0),row.get(1),row.get(2)),vec![Change { kind:"user_two_factor_reset_request".into(), id:row.get(0), old:json!({}), new:json!({"user_id":user,"company":company_for_change,"requested_at":row.get::<_,SystemTime>(1),"recipient":recipient_kind}) }]))
     })).await?;
-    let url = request_url(scope, user);
+    let url = request_url(
+        tenant,
+        scope.actor().kind() == bilibi_tenancy::AccountKind::Customer,
+        user,
+    );
     let notice = Notice::new("2FA reset requested")
         .kind("two_factor_reset_request")
-        .settled(bilibi_notifications::EMAIL)
+        .email(RESET_REQUEST_EMAIL, request)
         .icon("shield-exclamation")
         .body(format!(
             "A person requested a 2FA reset at {time}. Open the linked account for details."
@@ -263,21 +369,27 @@ pub(crate) async fn request_in(
             .notifications
             .notify_bootstrap_owner(tx, &notice)
             .await?;
-    } else {
-        service
-            .notification_boundary
-            .notify(tx, scope, &recipient_ids, &notice)
-            .await?;
-    }
-    for recipient in recipients {
-        if let Some(message) = request_mail(service, &recipient, &account, &company, &time, &url) {
+        // A job belongs to this tenant, not the owner's: their email is sent
+        // once, after commit.
+        for owner in recipients {
+            let Ok(letter) = request_letter(
+                &service.templates,
+                &service.origin,
+                &account,
+                &company,
+                &time,
+                &url,
+            ) else {
+                continue;
+            };
+            let Ok(address) = Address::new(Some(&owner.name), &owner.email) else {
+                continue;
+            };
+            let message = Message::text(address, letter.subject, letter.body);
             let (mailer, background) = (service.mailer.clone(), service.background.clone());
             tx.after_commit(move || {
                 background.spawn("a 2FA reset request email", move |mut db| async move {
-                    if let Err(error) = mailer
-                        .deliver_for(&mut db, recipient.tenant, &message)
-                        .await
-                    {
+                    if let Err(error) = mailer.deliver_for(&mut db, owner.tenant, &message).await {
                         bilibi_module_registry::server_log!(
                             Warning,
                             "mail: 2FA reset request was not delivered: {error}"
@@ -286,6 +398,11 @@ pub(crate) async fn request_in(
                 });
             });
         }
+    } else {
+        service
+            .notification_boundary
+            .notify(tx, scope, &recipient_ids, &notice)
+            .await?;
     }
     Ok(RequestOutcome {
         created: true,
@@ -310,9 +427,9 @@ async fn account(
         bilibi_tenancy::prove_owner(client, scope).await?;
         true
     };
-    let row = client.query_opt("SELECT u.id,u.tenant_id,u.name,i.email,u.status='active',u.identity_id FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.id=$2 AND u.kind IN ('staff','customer') AND u.deleted_at IS NULL", &[&tenant,&user]).await?.ok_or(Error::NotFound)?;
+    let row = client.query_opt("SELECT u.id,u.tenant_id,u.name,u.status='active',u.identity_id FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.id=$2 AND u.kind IN ('staff','customer') AND u.deleted_at IS NULL", &[&tenant,&user]).await?.ok_or(Error::NotFound)?;
     let actor_identity = crate::sign_in_identity::id(client, scope.tenant(), scope.user()).await?;
-    if row.get::<_, i64>(5) == actor_identity {
+    if row.get::<_, i64>(4) == actor_identity {
         return Err(Error::Forbidden);
     }
     if !actor_owner
@@ -326,8 +443,7 @@ async fn account(
             id: row.get(0),
             tenant: row.get(1),
             name: row.get(2),
-            email: row.get(3),
-            active: row.get(4),
+            active: row.get(3),
         },
         actor_owner,
     ))
@@ -356,19 +472,22 @@ async fn reset_in(
                 tx,
                 account.tenant,
                 &[account.id],
-                &reset_notice(crate::wording::TWO_FACTOR_ADMIN_BODY)?,
+                &reset_notice(
+                    crate::wording::TWO_FACTOR_ADMIN_BODY,
+                    if owner {
+                        RESET_BY_SERVER_ADMIN_EMAIL
+                    } else {
+                        RESET_BY_ADMIN_EMAIL
+                    },
+                    account.id,
+                )?,
             )
             .await?;
     }
-    let mail = reset_mail(
-        service,
-        &account,
-        if owner { "by_server_admin" } else { "by_admin" },
-    );
     let tenant = account.tenant;
     let target = account.id;
     let service = USERS.get().cloned().ok_or(Error::Internal)?;
-    tx.after_commit(move || wake(&service, tenant, target, ended, mail));
+    tx.after_commit(move || wake(&service, tenant, target, ended));
     Ok(json!({"tenant_id":tenant,"user_id":user,"reset":true,"closed_requests":rows}))
 }
 

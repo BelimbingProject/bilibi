@@ -1850,21 +1850,9 @@ impl Engine {
                         &bilibi_notifications::Notice::new("Waiting for your approval")
                             .body("Approval responsibility changed. Review your waiting approvals.")
                             .url(format!("/workflow/approvals/{id}"))
-                            .settled(bilibi_notifications::EMAIL),
+                            .email(crate::approval_email::EmailReason::Reassigned.kind(), id),
                     )
                     .await?;
-                self.schedule_approval_emails(
-                    &mut tx,
-                    crate::approval_email::EmailNotice {
-                        tenant,
-                        company: facts.company,
-                        request_id: id,
-                        request_label: facts.label.clone(),
-                        stage_label: stage.label.clone(),
-                        reason: crate::approval_email::EmailReason::Reassigned,
-                        recipients: routed.clone(),
-                    },
-                );
             }
         }
         let saved = request(
@@ -1934,25 +1922,17 @@ impl Engine {
                             .body("Review your waiting approvals.")
                             .url(format!("/workflow/approvals/{id}"))
                             .icon("check")
-                            .settled(bilibi_notifications::EMAIL),
+                            .email(
+                                if escalate {
+                                    crate::approval_email::EmailReason::Escalated
+                                } else {
+                                    crate::approval_email::EmailReason::Reminder
+                                }
+                                .kind(),
+                                id,
+                            ),
                     )
                     .await?;
-                self.schedule_approval_emails(
-                    &mut tx,
-                    crate::approval_email::EmailNotice {
-                        tenant,
-                        company: facts.company,
-                        request_id: id,
-                        request_label: facts.label.clone(),
-                        stage_label: stage.label.clone(),
-                        reason: if escalate {
-                            crate::approval_email::EmailReason::Escalated
-                        } else {
-                            crate::approval_email::EmailReason::Reminder
-                        },
-                        recipients,
-                    },
-                );
             }
         }
         tx.commit().await
@@ -2177,7 +2157,6 @@ impl Engine {
         recipients.dedup();
         recipients.truncate(bilibi_notifications::MAX_RECIPIENTS);
         let tenant = scope.tenant();
-        let stage_label = stage.label.clone();
         let stage = stage.key.clone();
         let routing = saved.routing_version;
         let route_scope = scope.clone();
@@ -2201,21 +2180,9 @@ impl Engine {
                         .body("Review your waiting approvals.")
                         .url(format!("/workflow/approvals/{id}"))
                         .icon("check")
-                        .settled(bilibi_notifications::EMAIL),
+                        .email(crate::approval_email::EmailReason::Activated.kind(), id),
                 )
                 .await?;
-            self.schedule_approval_emails(
-                tx,
-                crate::approval_email::EmailNotice {
-                    tenant,
-                    company: facts.company,
-                    request_id: id,
-                    request_label: facts.label.clone(),
-                    stage_label,
-                    reason: crate::approval_email::EmailReason::Activated,
-                    recipients,
-                },
-            );
         }
         Ok(())
     }

@@ -21,12 +21,12 @@ A notification reached the bell and nothing else, so a person had to be in Bilib
 | Who decides? | Each person, for each channel, on **My settings → Notifications** or through their AI bot. One, several or none. Nobody chooses for them, and an administrator acting as them cannot. |
 | What if they choose nothing? | Nothing changes. |
 | What does a channel receive? | The title, a full link and a key that is the same on every attempt. Never the body: other services and lock screens are not Bilibi. |
-| When is it sent? | One queued job for each person and channel, in the transaction that records the notification. It retries for about an hour. |
-| What stops it? | The notification was read, the channel was turned off, the account can no longer sign in, or the module is not installed. |
+| When is it sent? | One queued job for each person and channel, in the transaction that records the notification. It retries for about an hour, and holds only ids and a short kind. |
+| What stops it? | The notification was read, the channel was turned off, the account can no longer sign in, or the module is not installed. An owner's own email also goes to someone who read the notification. |
 | What if it cannot arrive? | The person's settings say so until one arrives. The bell has the notification either way. |
 | Who does the work run as? | The system principal `notification-delivery`. An Extension offers it the one capability that reads its own token. |
 
-**Nobody gets two emails about one thing.** A module that sends its own fuller message marks the notice `settled("email")`. When that message is optional, the module also sends it to a person who turned email on (`NotificationBoundary::chose`). Approvals and activity reminders do this.
+**Nobody gets two emails about one thing, and an owner's email is as reliable as a channel's.** A module with a fuller message of its own marks the notice `email(kind, record)` and registers the writer of that kind (`NotificationBoundary::register_email`). Its job takes the place of the email channel's: it is queued and retried the same way, and reports a failure on the settings page of a person who turned email on. The writer reads the record again when the job runs, so nothing is sent about something no longer open or theirs. When the email is optional, the writer also sends it to a person who turned email on (`NotificationBoundary::chose`). Approvals, activity reminders and 2FA notices do this.
 
 **The contract fits WhatsApp and Telegram without a change.** Both need the person to connect first (`Reach::SetUp` with the Extension's own page), an operator's token (an encrypted setting offered to the principal), an HTTP call (`base/integration`), waiting when the service limits calls (`Delivery::Retry`), and stopping when the person blocks the sender (`Delivery::Refused`). A title and a link also fit a pre-approved WhatsApp template. The walkthrough `notification-channels-walkthrough` runs a stand-in Extension through all of this.
 
@@ -38,15 +38,15 @@ A notification reached the bell and nothing else, so a person had to be in Bilib
 - **An administrator's default channel.** It would send people's notifications to a place they did not choose.
 - **The body in the message.** It can hold names, amounts and reasons that belong behind a sign-in.
 - **Sending inside the transaction, or in memory after it.** The first makes a business write wait for a mail server. The second loses the message on a restart.
-- **Folding the approval and reminder emails into the email channel.** They say more, a tenant can edit their wording, and people already have settings for them.
+- **Folding the approval and reminder emails into the email channel.** They say more, a tenant can edit their wording, and people already have settings for them. Only their sending is shared.
 
 ## Consequences
 
 - A module that calls `notify` needs no change to reach every channel, now and later.
 - A message can arrive twice when a process stops between sending and recording. The key lets a service drop the second.
-- A notice for the installation owner in another tenant (a 2FA reset request) stays on the bell and its own email, because a job belongs to one tenant.
+- A notice for the installation owner in another tenant (a 2FA reset request) stays on the bell and its own email, because a job belongs to one tenant. That one email is sent once after the write, without retries or a failure on the settings page.
 - Customers read their notifications on the portal and have no channels yet.
-- An AI bot can already read notifications and to-dos and message its person outside Bilibi. An operation that lets it send an alert through these channels comes next.
+- An AI bot can read to-dos with their titles. Its notification list gives only each one's kind, time and read state, so it cannot yet say what one is about. A follow-up adds titles and links to that list, and an operation to send an alert through these channels.
 
 ## Revisit when
 

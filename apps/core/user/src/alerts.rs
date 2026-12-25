@@ -7,14 +7,18 @@
 //! notification read meanwhile, a channel turned off or an account that can no
 //! longer sign in ends it quietly. A channel receives the title and the link,
 //! never the body.
+//!
+//! A notice with its owner's own email ([`bilibi_notifications::Notice::email`])
+//! queues that instead of the email channel's: the owner's writer reads the
+//! record again and words it, and it is sent and retried the same way.
 use crate::{identity, Notifications, UserService};
 use bilibi_authz::SystemScope;
 use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
 use bilibi_mail::{Address, Mailer, Message};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_notifications::{
-    local_path, Alert, Channel, Delivery, DeliveryFuture, NotificationBoundary, Reach, ReachFuture,
-    Recipient, EMAIL,
+    channel_key, local_path, Alert, Channel, Delivery, DeliveryFuture, Letter,
+    NotificationBoundary, OwnEmail, Reach, ReachFuture, Recipient, EMAIL,
 };
 use bilibi_queue::{
     Ended, Ending, EndingBinding, EndingFuture, Execution, Handler, HandlerBinding, HandlerFuture,
@@ -50,12 +54,15 @@ macro_rules! provenance {
     };
 }
 
+/// A channel's delivery of one notification, or an owner's email to one person.
 fn arguments(args: Value) -> Result<Value> {
-    let valid = args.as_object().is_some_and(|object| object.len() == 2)
-        && args["notification_id"].as_i64().is_some_and(|id| id > 0)
-        && args["channel"]
-            .as_str()
-            .is_some_and(bilibi_notifications::channel_key);
+    let id = |name: &str| args[name].as_i64().is_some_and(|id| id > 0);
+    let key = |name: &str| args[name].as_str().is_some_and(channel_key);
+    let valid = args.as_object().is_some_and(|object| match object.len() {
+        2 => id("notification_id") && key("channel"),
+        3 => id("user_id") && key("email") && id("record"),
+        _ => false,
+    });
     if valid {
         Ok(args)
     } else {
@@ -78,31 +85,42 @@ pub(crate) async fn chose(client: &Client, tenant: i64, user: i64, channel: &str
 }
 
 impl Notifications {
-    /// One job for each channel a recipient turned on, in the notification's
-    /// transaction. Someone who chose nothing costs one indexed read.
+    /// One job for each channel a recipient turned on, and one for each
+    /// recipient of the owner's own email, in the notification's transaction.
+    /// Without an email of the owner's, someone who chose nothing costs one
+    /// indexed read.
     pub(crate) async fn queue_alerts(
         &self,
         tx: &mut MutationTransaction<'_>,
         tenant: i64,
         notifications: &[i64],
-        settled: &[&'static str],
+        recipients: &[i64],
+        email: Option<OwnEmail>,
     ) -> Result<()> {
         // A job belongs to its transaction's tenant, so a notice for an owner
-        // in another tenant (a 2FA reset request) stays on the bell.
+        // in another tenant (a 2FA reset request) queues nothing.
         if tx.context().tenant != tenant {
             return Ok(());
         }
-        let chosen: Vec<(i64, String)> = tx
+        let replaced = email.map(|_| EMAIL);
+        let mut jobs: Vec<Value> = tx
             .sql()
             .query(
-                "SELECT n.id,c.channel FROM notifications n JOIN user_notification_channels c ON c.tenant_id=n.tenant_id AND c.user_id=n.user_id WHERE n.tenant_id=$1 AND n.id=ANY($2) AND c.channel<>ALL($3) ORDER BY n.id,c.channel",
-                &[&tenant, &notifications, &settled],
+                "SELECT n.id,c.channel FROM notifications n JOIN user_notification_channels c ON c.tenant_id=n.tenant_id AND c.user_id=n.user_id WHERE n.tenant_id=$1 AND n.id=ANY($2) AND c.channel IS DISTINCT FROM $3 ORDER BY n.id,c.channel",
+                &[&tenant, &notifications, &replaced],
             )
             .await?
             .iter()
-            .map(|row| (row.get(0), row.get(1)))
+            .map(|row| json!({"notification_id": row.get::<_, i64>(0), "channel": row.get::<_, String>(1)}))
             .collect();
-        if chosen.is_empty() {
+        if let Some(email) = email {
+            jobs.extend(
+                recipients.iter().map(
+                    |user| json!({"user_id": user, "email": email.kind, "record": email.record}),
+                ),
+            );
+        }
+        if jobs.is_empty() {
             return Ok(());
         }
         let system = match SystemScope::rehydrate(tx.sql(), tenant, Some(PRINCIPAL)).await {
@@ -111,14 +129,9 @@ impl Notifications {
             Err(Error::Unauthorized | Error::Forbidden | Error::NotFound) => return Ok(()),
             Err(error) => return Err(error),
         };
-        for (notification, channel) in chosen {
+        for job in jobs {
             self.queue
-                .enqueue_system_within(
-                    tx,
-                    &system,
-                    WORKER,
-                    json!({"notification_id": notification, "channel": channel}),
-                )
+                .enqueue_system_within(tx, &system, WORKER, job)
                 .await?;
         }
         Ok(())
@@ -299,6 +312,8 @@ pub(crate) async fn forget(
 
 pub(crate) struct Deliver {
     pub notices: Arc<NotificationBoundary>,
+    /// Sends an owner's own email, with the email channel or without it.
+    pub email: Arc<Email>,
     /// The public origin links point at (`APP_ORIGIN`).
     pub origin: String,
 }
@@ -311,21 +326,20 @@ impl Handler for Deliver {
         args: Value,
     ) -> HandlerFuture<'a> {
         Box::pin(async move {
-            self.deliver(db, execution, &args)
-                .await
-                .unwrap_or_else(|error| {
-                    bilibi_module_registry::server_log!(
-                        Error,
-                        "error: notification delivery: {error}"
-                    );
-                    Outcome::Retry("delivery_not_read")
-                })
+            let attempt = match args["email"].as_str() {
+                Some(kind) => self.own_email(db, execution, kind, &args).await,
+                None => self.channel(db, execution, &args).await,
+            };
+            attempt.unwrap_or_else(|error| {
+                bilibi_module_registry::server_log!(Error, "error: notification delivery: {error}");
+                Outcome::Retry("delivery_not_read")
+            })
         })
     }
 }
 
 impl Deliver {
-    async fn deliver(&self, db: &mut Db, execution: &Execution, args: &Value) -> Result<Outcome> {
+    async fn channel(&self, db: &mut Db, execution: &Execution, args: &Value) -> Result<Outcome> {
         let scope = execution.scope().ok_or(Error::Unauthorized)?;
         let tenant = scope.tenant();
         let notification = args["notification_id"].as_i64().ok_or(Error::Invalid)?;
@@ -372,16 +386,66 @@ impl Deliver {
         )
         .await
         .unwrap_or(Delivery::Retry("channel_timeout"));
-        Ok(match sent {
-            Delivery::Delivered => {
-                if failed {
-                    recovered(db, execution, tenant, user, key).await;
-                }
-                Outcome::Completed
+        Ok(outcome(db, execution, user, key, failed, sent).await)
+    }
+
+    async fn own_email(
+        &self,
+        db: &mut Db,
+        execution: &Execution,
+        kind: &str,
+        args: &Value,
+    ) -> Result<Outcome> {
+        let scope = execution.scope().ok_or(Error::Unauthorized)?;
+        let tenant = scope.tenant();
+        let user = args["user_id"].as_i64().ok_or(Error::Invalid)?;
+        let record = args["record"].as_i64().ok_or(Error::Invalid)?;
+        let Some(writer) = self.notices.email_writer(kind)? else {
+            return Ok(Outcome::Completed);
+        };
+        let client = db.get().await?;
+        if !matches!(
+            identity::standing(&**client, tenant, user).await?,
+            identity::Standing::Live(_)
+        ) {
+            return Ok(Outcome::Completed);
+        }
+        let failed: bool = client
+            .query_one(
+                "SELECT EXISTS(SELECT 1 FROM user_notification_channels WHERE tenant_id=$1 AND user_id=$2 AND channel=$3 AND failed_at IS NOT NULL)",
+                &[&tenant, &user, &EMAIL],
+            )
+            .await?
+            .get(0);
+        let recipient = Recipient::delivery(scope, user);
+        let Some(letter) = writer.write(db, recipient, kind, record).await? else {
+            return Ok(Outcome::Completed);
+        };
+        let sent = tokio::time::timeout(SEND_BOUND, self.email.post(db, recipient, &letter))
+            .await
+            .unwrap_or(Delivery::Retry("channel_timeout"));
+        Ok(outcome(db, execution, user, EMAIL, failed, sent).await)
+    }
+}
+
+/// What Queue does with an attempt; one that arrived clears an earlier failure.
+async fn outcome(
+    db: &mut Db,
+    execution: &Execution,
+    user: i64,
+    channel: &str,
+    failed: bool,
+    sent: Delivery,
+) -> Outcome {
+    match sent {
+        Delivery::Delivered => {
+            if failed {
+                recovered(db, execution, execution.tenant(), user, channel).await;
             }
-            Delivery::Retry(code) => Outcome::Retry(code),
-            Delivery::Refused(code) => Outcome::Cancel(code),
-        })
+            Outcome::Completed
+        }
+        Delivery::Retry(code) => Outcome::Retry(code),
+        Delivery::Refused(code) => Outcome::Cancel(code),
     }
 }
 
@@ -462,23 +526,30 @@ impl Ending for Failed {
                 return Err(Error::Forbidden);
             }
             let tenant = scope.tenant();
-            let (Some(notification), Some(channel)) = (
-                job.args["notification_id"].as_i64(),
-                job.args["channel"].as_str(),
-            ) else {
-                return Ok(());
+            let (user, channel) = if job.args["email"].is_string() {
+                let Some(user) = job.args["user_id"].as_i64() else {
+                    return Ok(());
+                };
+                (user, EMAIL)
+            } else {
+                let (Some(notification), Some(channel)) = (
+                    job.args["notification_id"].as_i64(),
+                    job.args["channel"].as_str(),
+                ) else {
+                    return Ok(());
+                };
+                let Some(row) = tx
+                    .sql()
+                    .query_opt(
+                        "SELECT user_id FROM notifications WHERE tenant_id=$1 AND id=$2",
+                        &[&tenant, &notification],
+                    )
+                    .await?
+                else {
+                    return Ok(());
+                };
+                (row.get(0), channel)
             };
-            let Some(row) = tx
-                .sql()
-                .query_opt(
-                    "SELECT user_id FROM notifications WHERE tenant_id=$1 AND id=$2",
-                    &[&tenant, &notification],
-                )
-                .await?
-            else {
-                return Ok(());
-            };
-            let user: i64 = row.get(0);
             mark(tx, tenant, user, channel, true).await?;
             let notifications = self.notifications.clone();
             tx.after_commit(move || notifications.changed(tenant, &[user]));
@@ -495,15 +566,14 @@ pub(crate) struct Email {
 }
 
 impl Email {
-    fn message(&self, name: &str, address: &str, alert: &Alert) -> Result<Message> {
+    fn letter(&self, alert: &Alert) -> Result<Letter> {
         let wording = self.templates.platform_wording(
             crate::wording::NOTIFICATION,
             &[("title", Fact::Text(&alert.title))],
         )?;
-        Ok(Message::text(
-            Address::new(Some(name), address).map_err(|_| Error::Invalid)?,
-            wording["subject"].clone(),
-            format!(
+        Ok(Letter {
+            subject: wording["subject"].clone(),
+            body: format!(
                 "{}\n\n{}\n{}\n\n{}\n{}{SETTINGS_PATH}\n",
                 wording["intro"],
                 wording["link_label"],
@@ -511,7 +581,42 @@ impl Email {
                 wording["closing"],
                 self.origin
             ),
-        ))
+            link: Some(alert.link.clone()),
+        })
+    }
+
+    /// To the recipient's sign-in address, holding no connection while the
+    /// mail server answers.
+    async fn post(&self, db: &mut Db, recipient: Recipient<'_>, letter: &Letter) -> Delivery {
+        let account = match db.get().await {
+            Ok(client) => identity::standing(&**client, recipient.tenant(), recipient.user()).await,
+            Err(error) => Err(error.into()),
+        };
+        let account = match account {
+            Ok(identity::Standing::Live(account)) => account,
+            Ok(_) => return Delivery::Refused("no_live_account"),
+            Err(_) => return Delivery::Retry("account_not_read"),
+        };
+        let Ok(address) = Address::new(Some(&account.name), &account.email) else {
+            return Delivery::Refused("email_not_valid");
+        };
+        let message = Message::text(address, letter.subject.clone(), letter.body.clone());
+        db.release();
+        match self
+            .mailer
+            .deliver_linked_for(db, recipient.tenant(), &message, letter.link.as_deref())
+            .await
+        {
+            Ok(_) => Delivery::Delivered,
+            Err(bilibi_mail::Error::Invalid) => Delivery::Refused("email_not_valid"),
+            Err(error) => {
+                bilibi_module_registry::server_log!(
+                    Warning,
+                    "mail: a notification email was not delivered: {error}"
+                );
+                Delivery::Retry("email_not_sent")
+            }
+        }
     }
 }
 
@@ -546,36 +651,10 @@ impl Channel for Email {
         alert: &'a Alert,
     ) -> DeliveryFuture<'a> {
         Box::pin(async move {
-            let account = match db.get().await {
-                Ok(client) => {
-                    identity::standing(&**client, recipient.tenant(), recipient.user()).await
-                }
-                Err(error) => Err(error.into()),
-            };
-            let account = match account {
-                Ok(identity::Standing::Live(account)) => account,
-                Ok(_) => return Delivery::Refused("no_live_account"),
-                Err(_) => return Delivery::Retry("account_not_read"),
-            };
-            let Ok(message) = self.message(&account.name, &account.email, alert) else {
+            let Ok(letter) = self.letter(alert) else {
                 return Delivery::Refused("email_not_written");
             };
-            db.release();
-            match self
-                .mailer
-                .deliver_linked_for(db, recipient.tenant(), &message, Some(&alert.link))
-                .await
-            {
-                Ok(_) => Delivery::Delivered,
-                Err(bilibi_mail::Error::Invalid) => Delivery::Refused("email_not_valid"),
-                Err(error) => {
-                    bilibi_module_registry::server_log!(
-                        Warning,
-                        "mail: a notification email was not delivered: {error}"
-                    );
-                    Delivery::Retry("email_not_sent")
-                }
-            }
+            self.post(db, recipient, &letter).await
         })
     }
 }

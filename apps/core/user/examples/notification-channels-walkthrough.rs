@@ -23,8 +23,8 @@ use bilibi_database::{Db, Error, MutationBoundary};
 use bilibi_integration::{Call, Integration, Origin, Outgoing};
 use bilibi_module_registry::{Contribution, Module, Provenance, Service};
 use bilibi_notifications::{
-    Alert, Channel, Delivery, DeliveryFuture, Notice, NotificationBoundary, Reach, ReachFuture,
-    Recipient, EMAIL,
+    Alert, Channel, Delivery, DeliveryFuture, EmailWriter, Letter, LetterFuture, Notice,
+    NotificationBoundary, Reach, ReachFuture, Recipient, EMAIL,
 };
 use bilibi_settings::{Definition, ScopeKind, Settings, Target, ValueType, DEFINITIONS};
 use bilibi_tenancy::Scope;
@@ -157,6 +157,28 @@ impl Channel for Messenger {
     }
 }
 
+/// The Extension's own email, written when its job runs. Record 1 is still
+/// open; any other has been dealt with.
+struct OwnMail;
+const OWN_MAIL: &str = "specimen_own";
+impl EmailWriter for OwnMail {
+    fn write<'a>(
+        &'a self,
+        _db: &'a mut Db,
+        _recipient: Recipient<'a>,
+        _kind: &'a str,
+        record: i64,
+    ) -> LetterFuture<'a> {
+        Box::pin(async move {
+            Ok((record == 1).then(|| Letter {
+                subject: "The owner's own email".into(),
+                body: "Worded by its owner.\n".into(),
+                link: None,
+            }))
+        })
+    }
+}
+
 inventory::submit! { Module {
     id: MODULE, layer: bilibi_module_registry::Layer::Extensions,
     dependencies: &["base/authz", "base/database", "base/integration", "base/notifications", "base/settings", "base/tenancy", "core/user"],
@@ -167,7 +189,9 @@ inventory::submit! { Module {
             integration: services.get(bilibi_integration::SERVICE)?,
             accounts: Mutex::default(),
         });
-        services.get::<NotificationBoundary>("base/notifications.sink")?.register_channel(channel.clone())?;
+        let notices = services.get::<NotificationBoundary>("base/notifications.sink")?;
+        notices.register_channel(channel.clone())?;
+        notices.register_email(OWN_MAIL, Arc::new(OwnMail))?;
         Ok(channel)
     } }],
 } }
@@ -307,6 +331,37 @@ impl Walk {
             .iter()
             .map(|row| (row.get(0), row.get(1), row.get(2)))
             .collect())
+    }
+    /// The job of the owner's own email about `record`, once it reaches one of
+    /// `states`.
+    async fn own_job(&self, db: &Db, record: i64, states: &[&str]) -> AnyResult<(String, i32)> {
+        let until = Instant::now() + Duration::from_secs(60);
+        loop {
+            let row = db
+                .get()
+                .await?
+                .query_one(
+                    "SELECT state,attempt FROM base_queue_jobs WHERE worker_id='core/user-notification-delivery' AND args->>'email'=$1 AND (args->>'record')::bigint=$2 ORDER BY id DESC LIMIT 1",
+                    &[&OWN_MAIL, &record],
+                )
+                .await?;
+            let job: (String, i32) = (row.get(0), row.get(1));
+            if states.contains(&job.0.as_str()) {
+                return Ok(job);
+            }
+            if Instant::now() > until {
+                return Err(format!("the owner's email stayed {job:?}").into());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+    /// Waits until the settings page does or does not show a failed delivery.
+    async fn shows_failure(&self, db: &mut Db, channel: &str, failed: bool) -> AnyResult<bool> {
+        let until = Instant::now() + Duration::from_secs(20);
+        while self.channel(db, channel).await?["last_failed"] != failed && Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        Ok(self.channel(db, channel).await?["last_failed"] == failed)
     }
     /// Waits until every delivery of `notification` ended.
     async fn settled(&self, db: &Db, notification: i64) -> AnyResult<Vec<(String, String, i32)>> {
@@ -482,13 +537,68 @@ async fn main() -> AnyResult<()> {
             && !mail[0].contains("PRIVATE"),
     )?;
 
-    println!("== A notice whose owner sends its own email");
-    let own = notice("Owner emails this").settled(EMAIL);
-    let id = walk.notify(db, &own, true).await?;
+    println!("== A notice with its owner's own email");
+    let own = |record| notice("Owner emails this").email(OWN_MAIL, record);
+    let id = walk.notify(db, &own(1), true).await?;
     let jobs = walk.settled(db, id).await?;
+    walk.own_job(db, 1, &["completed"]).await?;
+    let mail = mails()?;
     check(
-        "goes to the messenger only",
-        jobs.len() == 1 && jobs[0].0 == CHANNEL && mails()?.len() == 1,
+        "goes to the messenger, and by email once, in the owner's words",
+        jobs.len() == 1
+            && jobs[0].0 == CHANNEL
+            && mail.len() == 2
+            && mail
+                .iter()
+                .any(|mail| mail.contains("Subject: The owner's own email")),
+    )?;
+    walk.notify(db, &own(2), true).await?;
+    walk.own_job(db, 2, &["completed"]).await?;
+    check(
+        "one about something no longer open sends no email",
+        mails()?.len() == 2,
+    )?;
+
+    // A file where the development mailbox should be: every send fails.
+    let mailbox = std::path::PathBuf::from(std::env::var("BILIBI_MAIL_DIR")?);
+    let aside = mailbox.with_extension("aside");
+    let break_mail = || -> std::io::Result<()> {
+        std::fs::rename(&mailbox, &aside)?;
+        std::fs::write(&mailbox, b"")
+    };
+    let mend_mail = || -> std::io::Result<()> {
+        std::fs::remove_file(&mailbox)?;
+        std::fs::rename(&aside, &mailbox)
+    };
+    break_mail()?;
+    walk.notify(db, &own(1), true).await?;
+    walk.own_job(db, 1, &["retryable"]).await?;
+    mend_mail()?;
+    let job = walk.own_job(db, 1, &["completed"]).await?;
+    check(
+        "a failed send is tried again and arrives",
+        job.1 == 2 && mails()?.len() == 3,
+    )?;
+    break_mail()?;
+    walk.notify(db, &own(1), true).await?;
+    walk.own_job(db, 1, &["retryable"]).await?;
+    // Its last attempt, without waiting an hour for the others.
+    db.get()
+        .await?
+        .execute(
+            "UPDATE base_queue_jobs SET attempt=max_attempts-1,available_at=clock_timestamp() WHERE state='retryable' AND args->>'email'=$1",
+            &[&OWN_MAIL],
+        )
+        .await?;
+    walk.own_job(db, 1, &["discarded"]).await?;
+    let shown = walk.shows_failure(db, EMAIL, true).await?;
+    mend_mail()?;
+    check("one given up shows on the person's settings", shown)?;
+    walk.notify(db, &own(1), true).await?;
+    walk.own_job(db, 1, &["completed"]).await?;
+    check(
+        "the next one that arrives clears it",
+        walk.shows_failure(db, EMAIL, false).await?,
     )?;
     walk.calls();
 
@@ -501,13 +611,9 @@ async fn main() -> AnyResult<()> {
         "a refusal is not tried again",
         jobs == [(CHANNEL.into(), "cancelled".into(), 1)],
     )?;
-    let until = Instant::now() + Duration::from_secs(20);
-    while walk.channel(db, CHANNEL).await?["last_failed"] != true && Instant::now() < until {
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
     check(
         "the person's settings say so",
-        walk.channel(db, CHANNEL).await?["last_failed"] == true,
+        walk.shows_failure(db, CHANNEL, true).await?,
     )?;
     let id = walk.notify(db, &notice("Working again"), true).await?;
     walk.settled(db, id).await?;

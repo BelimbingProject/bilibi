@@ -392,6 +392,7 @@ inventory::submit! {
             profile_agent::bind(users.clone())?;
             reset::bind(users.settings.clone())?;
             two_factor::bind(users.clone())?;
+            two_factor::register_emails(&users)?;
             sso::agent::bind(users.clone())?;
             Ok(users)
         }},
@@ -402,7 +403,8 @@ inventory::submit! {
             Ok(services.get::<bilibi_ui::page::PageService<bilibi_security::Scope, Error>>("core/user.pages")?)
         }}, bilibi_module_registry::Service {id:alerts::HANDLER,factory:|services| {
             let users = services.get::<UserService>("core/user.accounts")?;
-            Ok(std::sync::Arc::new(bilibi_queue::HandlerService(std::sync::Arc::new(alerts::Deliver {notices:users.notification_boundary.clone(),origin:users.origin.clone()}))))
+            let email = std::sync::Arc::new(alerts::Email { mailer: users.mailer.clone(), templates: users.templates.clone(), origin: users.origin.clone() });
+            Ok(std::sync::Arc::new(bilibi_queue::HandlerService(std::sync::Arc::new(alerts::Deliver {notices:users.notification_boundary.clone(),email,origin:users.origin.clone()}))))
         }}, bilibi_module_registry::Service {id:alerts::ENDED,factory:|services| {
             let users = services.get::<UserService>("core/user.accounts")?;
             Ok(std::sync::Arc::new(bilibi_queue::EndingService(std::sync::Arc::new(alerts::Failed {notifications:users.notifications.clone()}))))

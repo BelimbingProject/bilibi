@@ -7,13 +7,15 @@ use bilibi_database::Db;
 use bilibi_database::{Error, MutationTransaction, Result};
 use bilibi_security::Scope;
 use std::{
+    collections::BTreeMap,
     future::Future,
     pin::Pin,
     sync::{Arc, OnceLock, RwLock},
 };
 
 pub use channels::{
-    channel_key, Alert, Channel, Delivery, DeliveryFuture, Reach, ReachFuture, Recipient, EMAIL,
+    channel_key, Alert, Channel, Delivery, DeliveryFuture, EmailWriter, Letter, LetterFuture,
+    OwnEmail, Reach, ReachFuture, Recipient, EMAIL,
 };
 
 /// Recipients one write may notify; a wider audience belongs in a queued job.
@@ -29,8 +31,8 @@ pub struct Notice {
     pub body: String,
     pub url: Option<String>,
     pub icon: Option<String>,
-    /// Channels this notice is not sent to (see [`Notice::settled`]).
-    pub settled: Vec<&'static str>,
+    /// The owner's own email about this (see [`Notice::email`]).
+    pub email: Option<OwnEmail>,
 }
 impl Notice {
     pub fn new(title: impl Into<String>) -> Self {
@@ -40,7 +42,7 @@ impl Notice {
             body: String::new(),
             url: None,
             icon: None,
-            settled: Vec::new(),
+            email: None,
         }
     }
     pub fn kind(mut self, kind: impl Into<String>) -> Self {
@@ -59,12 +61,13 @@ impl Notice {
         self.icon = Some(icon.into());
         self
     }
-    /// The owner sends its own message about this through `channel`, so the
-    /// person's choice of that channel does not send a second one. An owner
-    /// whose message is optional asks [`NotificationBoundary::chose`] and
-    /// sends it to a person who chose the channel.
-    pub fn settled(mut self, channel: &'static str) -> Self {
-        self.settled.push(channel);
+    /// Also email each recipient what the owner registered under `kind`
+    /// ([`NotificationBoundary::register_email`]) writes about `record`, in
+    /// place of the email channel's message. It is queued and retried like a
+    /// channel's, whether or not the person turned email on: the writer
+    /// decides.
+    pub fn email(mut self, kind: &'static str, record: i64) -> Self {
+        self.email = Some(OwnEmail { kind, record });
         self
     }
     /// The bounds the `notifications` table also enforces. A link must stay
@@ -80,7 +83,10 @@ impl Notice {
             && self
                 .icon
                 .as_deref()
-                .is_none_or(|icon| !icon.is_empty() && icon.len() <= 64);
+                .is_none_or(|icon| !icon.is_empty() && icon.len() <= 64)
+            && self
+                .email
+                .is_none_or(|email| channel_key(email.kind) && email.record > 0);
         if valid {
             Ok(())
         } else {
@@ -146,6 +152,7 @@ pub struct NotificationBoundary {
     sink: OnceLock<Arc<dyn NotificationSink>>,
     todo_sources: RwLock<Vec<Arc<dyn TodoSource>>>,
     channels: RwLock<Vec<Arc<dyn Channel>>>,
+    emails: RwLock<BTreeMap<&'static str, Arc<dyn EmailWriter>>>,
 }
 /// An actionable row; reading notifications never changes its lifetime.
 #[derive(Clone, Debug)]
@@ -252,8 +259,39 @@ impl NotificationBoundary {
             .into_iter()
             .find(|channel| channel.key() == key))
     }
+    /// Offer the writer of one kind of owner email ([`Notice::email`]), from
+    /// the owner's service factory. Boot refuses a malformed or second kind.
+    pub fn register_email(
+        &self,
+        kind: &'static str,
+        writer: Arc<dyn EmailWriter>,
+    ) -> bilibi_module_registry::Result<()> {
+        let refuse = |why: &str| {
+            Err(bilibi_module_registry::RegistryError::Service(format!(
+                "{why} notification email {kind}"
+            )))
+        };
+        if !channel_key(kind) {
+            return refuse("invalid");
+        }
+        let Ok(mut emails) = self.emails.write() else {
+            return refuse("poisoned registry for");
+        };
+        if emails.insert(kind, writer).is_some() {
+            return refuse("duplicate");
+        }
+        Ok(())
+    }
+    pub fn email_writer(&self, kind: &str) -> Result<Option<Arc<dyn EmailWriter>>> {
+        Ok(self
+            .emails
+            .read()
+            .map_err(|_| Error::Internal)?
+            .get(kind)
+            .cloned())
+    }
     /// Whether `user` chose to have notifications sent through `channel` too:
-    /// for an owner that sends its own message there ([`Notice::settled`]).
+    /// for an [`EmailWriter`] whose email is optional.
     pub async fn chose(
         &self,
         client: &tokio_postgres::Client,

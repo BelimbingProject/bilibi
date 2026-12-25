@@ -1,8 +1,8 @@
 //! Reminders: a per-tenant scheduled sweep (ADR 17) marks each open task,
 //! call or meeting whose time has come as reminded and sends its assignee a
 //! bell notification. When email is on for the activity (its own choice,
-//! else its creator's default, else the tenant's), it also emails the
-//! assignee and queues the guests' emails (`guest_reminders.rs`). An
+//! else its creator's default, else the tenant's), the notification carries an
+//! email to the assignee ([`ReminderEmails`]) and the sweep queues the guests' emails (`guest_reminders.rs`). An
 //! activity reminds at each of its offsets (its own, its creator's default,
 //! else the tenant's lead time). The bell's To do lists the reader's open tasks, calls and meetings from the moment they
 //! exist, without waiting for this sweep; a row opens the related record.
@@ -13,7 +13,10 @@ use bilibi_authz::holds_proof;
 use bilibi_database::{Change, Db, Error, MutationBoundary, Result};
 use bilibi_datetime::{DisplayPolicy, Format, Precision};
 use bilibi_module_registry::{Contribution, Provenance};
-use bilibi_notifications::{NotificationBoundary, TodoFuture, TodoItem, TodoList, TodoSource};
+use bilibi_notifications::{
+    EmailWriter, Letter, LetterFuture, NotificationBoundary, Recipient, TodoFuture, TodoItem,
+    TodoList, TodoSource, EMAIL,
+};
 use bilibi_queue::{
     Execution, Handler, HandlerBinding, HandlerFuture, Outcome, Worker, HANDLERS, WORKERS,
 };
@@ -49,6 +52,8 @@ pub(crate) fn wants_site_reminder(activity: &crate::Activity) -> bool {
             .is_some_and(Vec::is_empty)
 }
 const WORKER: &str = "core/activity-reminders";
+/// The assignee's reminder email, for `Notice::email`.
+pub(crate) const EMAIL_KIND: &str = "activity_reminder";
 /// Reminders per transaction, and transactions per run: a run reminds at
 /// most `BATCH * BATCHES`; the next minute's run takes the rest.
 const BATCH: i64 = 200;
@@ -93,8 +98,7 @@ struct Reminded {
     /// when the assignee cannot.
     company: i64,
     creator: i64,
-    /// Whether this reminder is also emailed. An assignee who gets every
-    /// notification by email is emailed either way.
+    /// Whether this reminder is also emailed to the guests.
     email: bool,
     /// The smallest offset that came due: the reminder's own number.
     minutes: i32,
@@ -105,14 +109,8 @@ pub(crate) struct Sweep {
     pub authentication: Arc<Authentication>,
     pub notifications: Arc<NotificationBoundary>,
     pub settings: Arc<Settings>,
-    pub mailer: Arc<bilibi_mail::Mailer>,
-    pub locales: Arc<bilibi_locale::Locales>,
-    pub display: Arc<DisplayPolicy>,
-    pub templates: Arc<bilibi_templates::Templates>,
     pub mutations: Arc<MutationBoundary>,
     pub queue: Arc<bilibi_queue::Queue>,
-    /// The public origin emailed links point at (`APP_ORIGIN`).
-    pub origin: String,
 }
 impl Handler for Sweep {
     fn perform<'a>(
@@ -167,34 +165,12 @@ impl Sweep {
                 break;
             }
         }
-        // Mail goes after the reminders commit, never inside the
-        // transaction. The bell already holds each one; a refused message is
-        // logged and not sent again.
         for reminder in &reminded {
-            if reminder.email
-                || self
-                    .chose_email(db, execution.tenant(), reminder.assignee)
-                    .await
-            {
-                self.mail(db, execution.tenant(), reminder).await;
-            }
             if reminder.email && reminder.kind.timed() {
                 self.queue_guests(db, execution, reminder).await;
             }
         }
         Ok(())
-    }
-
-    /// Whether the assignee chose to get their notifications by email. A
-    /// failed read leaves the bell alone to remind them.
-    async fn chose_email(&self, db: &Db, tenant: i64, assignee: i64) -> bool {
-        let Ok(client) = db.get().await else {
-            return false;
-        };
-        self.notifications
-            .chose(client, tenant, assignee, bilibi_notifications::EMAIL)
-            .await
-            .unwrap_or(false)
     }
 
     /// One transaction: reminds up to `BATCH` activities that have an offset
@@ -322,7 +298,7 @@ impl Sweep {
                     .kind("core.activity.reminder")
                     .url(format!("/activities/{}", reminder.id))
                     .icon("calendar")
-                    .settled(bilibi_notifications::EMAIL);
+                    .email(EMAIL_KIND, reminder.id);
             self.notifications
                 .notify(&mut tx, scope, &recipients, &notice)
                 .await?;
@@ -334,7 +310,7 @@ impl Sweep {
     /// Queues the email to the guests without an account (a call or meeting
     /// with someone to remind) as the assignee, else the creator: the job
     /// asks every invitation gate as that person, as an invitation does. A
-    /// failure is logged and not retried, like the assignee's email.
+    /// failure is logged and not retried.
     async fn queue_guests(&self, db: &mut Db, execution: &Execution, reminder: &Reminded) {
         if let Err(error) = self.try_queue_guests(db, execution, reminder).await {
             bilibi_module_registry::server_log!(
@@ -394,36 +370,87 @@ impl Sweep {
         }
         Ok(())
     }
+}
 
-    /// Emails one reminder to its assignee: the kind, title and when, and a
-    /// link to the activity. Notes and the description stay in Bilibi.
-    async fn mail(&self, db: &mut Db, tenant: i64, reminder: &Reminded) {
-        let Ok(client) = db.get().await else {
-            return;
+/// The assignee's reminder email, written when its queued job runs: the kind,
+/// title and when, and a link to the activity. Notes and the description stay
+/// in Bilibi.
+pub(crate) struct ReminderEmails {
+    pub authentication: Arc<Authentication>,
+    pub notifications: Arc<NotificationBoundary>,
+    pub settings: Arc<Settings>,
+    pub locales: Arc<bilibi_locale::Locales>,
+    pub display: Arc<DisplayPolicy>,
+    pub templates: Arc<bilibi_templates::Templates>,
+    /// The public origin emailed links point at (`APP_ORIGIN`).
+    pub origin: String,
+}
+impl EmailWriter for ReminderEmails {
+    fn write<'a>(
+        &'a self,
+        db: &'a mut Db,
+        recipient: Recipient<'a>,
+        _kind: &'a str,
+        record: i64,
+    ) -> LetterFuture<'a> {
+        Box::pin(self.letter(db, recipient.tenant(), recipient.user(), record))
+    }
+}
+impl ReminderEmails {
+    /// `None` once the activity is closed, deleted or someone else's, or the
+    /// assignee is to get no email.
+    async fn letter(&self, db: &mut Db, tenant: i64, user: i64, id: i64) -> Result<Option<Letter>> {
+        let client = db.get().await?;
+        let Some(row) = client
+            .query_opt(
+                "SELECT (SELECT array_agg(t.code ORDER BY t.created_at,t.code) FROM core_activity_tags t WHERE t.tenant_id=a.tenant_id AND t.activity_id=a.id), a.subject, COALESCE(a.starts_at, a.due_at), a.company_id, a.reminder_email FROM core_activities a WHERE a.tenant_id=$1 AND a.id=$2 AND a.assignee_user_id=$3 AND a.deleted_at IS NULL AND a.closed_at IS NULL AND a.status IS NOT NULL",
+                &[&tenant, &id, &user],
+            )
+            .await?
+        else {
+            return Ok(None);
         };
+        let kind = Shape::of(&row.get::<_, Option<Vec<String>>>(0).unwrap_or_default());
+        let title: String = row.get(1);
+        let due = row
+            .get::<_, Option<SystemTime>>(2)
+            .and_then(|t| jiff::Timestamp::try_from(t).ok());
         // An assignee who can no longer sign in is not mailed.
-        let Ok(assignee) = self
+        let assignee = match self
             .authentication
-            .authenticate(&**client, tenant, reminder.assignee, String::new())
+            .authenticate(&**client, tenant, user, String::new())
             .await
-        else {
-            return;
+        {
+            Ok(assignee) => assignee,
+            Err(Error::Unauthorized | Error::Forbidden | Error::NotFound) => return Ok(None),
+            Err(error) => return Err(error),
         };
-        let Ok(address) = bilibi_mail::Address::new(Some(&assignee.user_name), &assignee.email)
-        else {
-            return;
+        let wanted = match row.get::<_, Option<bool>>(4) {
+            Some(own) => own,
+            None => self
+                .settings
+                .get(&**client, &assignee, Target::Tenant, REMINDER_EMAIL)
+                .await?
+                .value
+                .as_bool()
+                .unwrap_or(false),
         };
-        let Ok(locale) = self.locales.resolve(&**client, &assignee, None).await else {
-            return;
-        };
-        let Ok(company) = bilibi_party_ids::OrganisationId::new(reminder.company) else {
-            return;
-        };
+        if !wanted
+            && !self
+                .notifications
+                .chose(client, tenant, user, EMAIL)
+                .await?
+        {
+            return Ok(None);
+        }
+        let locale = self.locales.resolve(&**client, &assignee, None).await?;
+        let company =
+            bilibi_party_ids::OrganisationId::new(row.get(3)).map_err(|_| Error::Internal)?;
         // The mail has no browser to format `Local`: the display context reads
         // it as the site zone, and Company and UTC stay themselves. A failed
         // preference read falls back to the stored UTC text rather than
         // dropping the mail.
-        let when = match reminder.due {
+        let when = match due {
             Some(at) => match self
                 .display
                 .display(&**client, &assignee, Some(company), locale.locale)
@@ -434,7 +461,7 @@ impl Sweep {
             },
             None => String::new(),
         };
-        let (timing, unused) = if reminder.kind == Shape::Task {
+        let (timing, unused) = if kind == Shape::Task {
             ("due_line", "starts_line")
         } else {
             ("starts_line", "due_line")
@@ -449,44 +476,23 @@ impl Sweep {
                 locale.locale,
                 (
                     &[
-                        ("what", bilibi_templates::Value::Text(what(reminder.kind))),
-                        ("title", bilibi_templates::Value::Text(&reminder.title)),
+                        ("what", bilibi_templates::Value::Text(what(kind))),
+                        ("title", bilibi_templates::Value::Text(&title)),
                         ("when", bilibi_templates::Value::Text(&when)),
                     ],
                     &[unused],
                 ),
             )
-            .await;
-        db.release();
-        let Ok(wording) = wording else {
-            bilibi_module_registry::server_log!(
-                Error,
-                "error: activity reminder {} could not be written",
-                reminder.id
-            );
-            return;
-        };
-        let link = format!("{}/activities/{}", self.origin, reminder.id);
-        let message = bilibi_mail::Message::text(
-            address,
-            wording["subject"].clone(),
-            format!(
+            .await?;
+        let link = format!("{}/activities/{id}", self.origin);
+        Ok(Some(Letter {
+            subject: wording["subject"].clone(),
+            body: format!(
                 "{}\n{}\n\n{}\n{link}\n",
                 wording["intro"], wording[timing], wording["link_label"]
             ),
-        );
-        if self
-            .mailer
-            .deliver_linked_for(db, tenant, &message, Some(&link))
-            .await
-            .is_err()
-        {
-            bilibi_module_registry::server_log!(
-                Error,
-                "error: activity reminder {} could not be emailed",
-                reminder.id
-            );
-        }
+            link: Some(link),
+        }))
     }
 }
 

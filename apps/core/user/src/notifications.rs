@@ -260,8 +260,9 @@ impl Notifications {
         recipients: &[i64],
         notice: &Notice,
     ) -> DbResult<()> {
-        let recipients = recipients.to_vec();
-        let settled = notice.settled.clone();
+        let users = recipients.to_vec();
+        let recipients = users.clone();
+        let email = notice.email;
         let notice = notice.clone();
         let ids: Vec<i64> = tx.mutate(move |sql| {
         Box::pin(async move {
@@ -294,7 +295,7 @@ impl Notifications {
         })
     })
     .await?;
-        self.queue_alerts(tx, tenant, &ids, &settled).await
+        self.queue_alerts(tx, tenant, &ids, &users, email).await
     }
 }
 

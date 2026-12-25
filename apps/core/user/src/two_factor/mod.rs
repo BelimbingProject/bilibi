@@ -28,6 +28,7 @@ pub(crate) fn bind(users: std::sync::Arc<UserService>) -> bilibi_module_registry
 }
 pub use agent::{TwoFactorEmailError, TwoFactorEmailReset};
 pub use provider::{Authenticator, METHOD};
+pub(crate) use recovery::register_emails;
 pub use recovery::{
     customer_reset_requests, recovery_customer_account, RequestOutcome, RESET as RESET_OPERATION,
 };

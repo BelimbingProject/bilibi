@@ -34,6 +34,7 @@ The page, bell and AI Connect use `core.user.notification.mark_read` or `core.us
 | Retried | Up to 12 attempts, about an hour. |
 | Given up | `failed_at` is set and the page says the last notification did not arrive. The next one that arrives, or turning the channel on again, clears it. |
 | Email | The sign-in address, through `base/mail`, with the platform wording `core.user.notification`. |
+| Owner's own email | A notice with `Notice::email` queues one job for each recipient in place of the email channel's, whether or not they turned email on. The owner's writer decides what it says and whether it still goes; retries and failures work as above. |
 
 `examples/notification-channels-walkthrough.rs` shows all of this with a stand-in messaging Extension.
 
@@ -392,7 +393,7 @@ Security rules:
 
 **Reset 2FA.** After the password is verified, **Lost your phone? Ask for a reset** files a ticket and keeps the sign-in pending. Ordinary staff with memberships in one tenant notify eligible user administrators by bell and email. Requests for administrator, owner, multi-tenant and customer identities go to the installation owner. The owner also receives requests when a tenant has no eligible administrator. SSO sign-ins recover through their identity provider. A repeat within 24 hours reports the first request time.
 
-The existing **Users** grid is the staff worklist: **Asked for a 2FA reset** filters open tickets, a row shows the request time, and eligible rows offer **Reset 2FA**. Capability `admin.user.two-factor-reset` is on User Editor and Tenant Owner. A tenant administrator may reset a staff identity with memberships only in that tenant, except for their own identity, administrators and the installation owner. The installation owner may reset eligible staff and portal accounts in their current tenant. Customer requests appear under **Customer accounts** on the **Customer portal** administration page. Every web or agent reset requires the acting administrator's own fresh 2FA, signs the identity out everywhere, emails the person and closes all open requests for the identity.
+The existing **Users** grid is the staff worklist: **Asked for a 2FA reset** filters open tickets, a row shows the request time, and eligible rows offer **Reset 2FA**. Capability `admin.user.two-factor-reset` is on User Editor and Tenant Owner. A tenant administrator may reset a staff identity with memberships only in that tenant, except for their own identity, administrators and the installation owner. The installation owner may reset eligible staff and portal accounts in their current tenant. Customer requests appear under **Customer accounts** on the **Customer portal** administration page. Every web or agent reset requires the acting administrator's own fresh 2FA, signs the identity out everywhere, emails the person and closes all open requests for the identity. The reset and request emails are queued and retried ([Notification channels](#notification-channels)), except a request to an installation owner in another tenant, which is sent once.
 
 If the installation owner cannot sign in, they run `bilibi-web two-factor-reset --email <address>` (or `scripts/install-server.sh two-factor-reset <instance> --email <address>`) on the server. It is audited as **System · two-factor-reset** and remains the last resort. See `docs/server-install.md`.
 
