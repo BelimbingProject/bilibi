@@ -182,7 +182,7 @@ impl Request {
             )
             .await?
             .iana_name()
-            .unwrap_or("UTC")
+            .ok_or(Error::Internal)?
             .to_owned(),
         };
         Ok(Self {
