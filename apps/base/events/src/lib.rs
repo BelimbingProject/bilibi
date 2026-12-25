@@ -173,7 +173,7 @@ pub struct Event {
     /// The publisher's idempotency key; use it as the subscriber's own key.
     pub key: String,
     pub payload: Value,
-    /// When the publisher recorded it, in UTC. The day it happened on is the
+    /// When the publisher recorded it. The day it happened on is the
     /// company's: `(recorded_at::timestamptz AT TIME ZONE
     /// base_company_zone(tenant, company))::date`.
     pub recorded_at: String,

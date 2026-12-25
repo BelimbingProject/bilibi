@@ -1302,7 +1302,8 @@ impl Detail {
         ));
         let expiry = {
             let mut html = self.date(words, clock, d, "expires_on", d.expires_on, editable)?;
-            if d.expires_on.is_some_and(|on| on < clock.today()) {
+            let today = pages.filing_today(db, scope, d.company_id).await?;
+            if d.expires_on.is_some_and(|on| on < today) {
                 html.push(&Html::text(" · Expired"));
             }
             html
@@ -1784,7 +1785,7 @@ impl Detail {
                 .id("document-share-until")
                 .label("Access until")
                 .kind(InputKind::Date)
-                .hint("Optional last day (UTC) before access ends."),
+                .hint("Optional last day of access, by the filing company's date."),
         )?);
         for (key, label, checked) in [
             ("download", "Allow downloads", true),

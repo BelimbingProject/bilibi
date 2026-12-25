@@ -115,11 +115,7 @@ pub fn pool_with(url: &str, limits: PoolLimits) -> Result<Pool> {
     if limits.size == 0 || limits.wait.is_zero() || limits.independent == 0 {
         return Err(Error::Invalid);
     }
-    let mut config: tokio_postgres::Config = url.parse().map_err(|_| Error::Invalid)?;
-    // Every session reads and prints time in UTC, whatever zone the database
-    // server was set up in, so a site behaves as CI does. The last option wins.
-    let options = config.get_options().unwrap_or_default();
-    config.options(format!("{options} -c TimeZone=UTC").trim());
+    let config: tokio_postgres::Config = url.parse().map_err(|_| Error::Invalid)?;
     let build = |size| {
         Raw::builder(Manager::new(config.clone(), NoTls))
             .max_size(size)

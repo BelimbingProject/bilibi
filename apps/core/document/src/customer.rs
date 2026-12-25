@@ -77,7 +77,8 @@ pub struct CustomerShare {
     pub shared_at: Timestamp,
 }
 
-/// A share to make or replace. `until` is the last day (UTC) it works.
+/// A share to make or replace. `until` is the last day it works on the filing
+/// company's calendar.
 #[derive(Clone, Copy, Debug)]
 pub struct CustomerShareInput {
     pub recipient: Recipient,
@@ -100,6 +101,8 @@ pub struct SharedDocument {
     /// The latest end among the shares that reach this customer; `None`
     /// when one of them does not end.
     pub shared_until: Option<Timestamp>,
+    /// The last day `shared_until` covers where the filing company works.
+    pub shared_last_day: Option<Date>,
     /// When the document was shared with this customer: the latest
     /// `shared_at` among the unended shares that reach them (their Person's
     /// and their Company's). Sharing again with the same recipient moves it
@@ -206,22 +209,6 @@ fn share_values(document: i64, share: &CustomerShare) -> Value {
     })
 }
 
-/// The end of `until` in UTC: the share stops working after that day.
-fn end_of(until: Option<Date>) -> WriteResult<Option<Timestamp>> {
-    let Some(day) = until else {
-        return Ok(None);
-    };
-    let end = day
-        .checked_add(jiff::Span::new().days(1))
-        .and_then(|next| next.at(0, 0, 0, 0).to_zoned(jiff::tz::TimeZone::UTC))
-        .map(|zoned| zoned.timestamp())
-        .map_err(|_| WriteError::field("until", "is not a usable date"))?;
-    if end <= Timestamp::now() {
-        return Err(WriteError::field("until", "must be today or later"));
-    }
-    Ok(Some(end))
-}
-
 impl Store<'_> {
     /// The document a customer share changes: one the actor may manage and
     /// share, that keeps a file.
@@ -267,7 +254,24 @@ impl Store<'_> {
                 format!("The customer {}.", refusal.message()),
             ));
         }
-        Ok((document, end_of(input.until)?))
+        let expires_at = match input.until {
+            None => None,
+            Some(day) => {
+                let (person, company) = input.recipient.ids();
+                let held = on
+                    .client()
+                    .query_opt(
+                        "SELECT expires_at FROM core_document_customer_shares WHERE tenant_id=$1 AND document_id=$2 AND person_id IS NOT DISTINCT FROM $3 AND company_id IS NOT DISTINCT FROM $4",
+                        &[&scope.tenant(), &id, &person, &company],
+                    )
+                    .await?
+                    .and_then(|row| row.get::<_, Option<SystemTime>>(0))
+                    .map(time)
+                    .transpose()?;
+                Some(store::end_of(on.client(), scope, document.company_id, day, &[held]).await?)
+            }
+        };
+        Ok((document, expires_at))
     }
 
     pub(crate) async fn preview_share_customer(
@@ -517,7 +521,7 @@ pub(crate) async fn list(
     let rows = client
         .query(
             &format!(
-                "SELECT d.id,d.name,d.publish_date::text AS publish_date,d.revision,d.last_revision_at,r.file_name,r.byte_size,r.scan_status,{SHARED_UNTIL} AS shared_until,{SHARED_AT} AS shared_at
+                "SELECT d.id,d.name,d.publish_date::text AS publish_date,d.revision,d.last_revision_at,r.file_name,r.byte_size,r.scan_status,{SHARED_UNTIL} AS shared_until,(({SHARED_UNTIL} - interval '1 second') AT TIME ZONE base_company_zone(d.tenant_id,d.company_id))::date::text AS shared_last_day,{SHARED_AT} AS shared_at
                  FROM core_documents d
                  LEFT JOIN core_document_revisions r ON r.tenant_id=d.tenant_id AND r.document_id=d.id AND r.revision=d.revision
                  WHERE {visible} ORDER BY {order} {direction}, d.id {direction} LIMIT {page_size} OFFSET {offset}"
@@ -547,6 +551,10 @@ pub(crate) async fn list(
                 shared_until: row
                     .get::<_, Option<SystemTime>>("shared_until")
                     .map(time)
+                    .transpose()?,
+                shared_last_day: row
+                    .get::<_, Option<String>>("shared_last_day")
+                    .map(|day| day.parse::<Date>().map_err(|_| Error::Internal))
                     .transpose()?,
                 shared_at: time(row.get("shared_at"))?,
             })

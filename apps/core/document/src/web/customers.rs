@@ -248,7 +248,7 @@ impl Sharing {
                 .kind(InputKind::Date)
                 .value(&self.until)
                 .hint(
-                    "Optional last day (UTC) before access ends, set before choosing the customer.",
+                    "Optional last day of access, by the filing company's date. Set it before choosing the customer.",
                 ),
         )?);
         body.push(&render(Form {

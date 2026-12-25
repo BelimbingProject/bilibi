@@ -32,7 +32,7 @@ use bilibi_ui::{
 };
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{hash_map, BTreeMap, HashMap},
     sync::{Arc, LazyLock},
 };
 
@@ -358,13 +358,17 @@ impl Panel {
     fn dom(&self, part: &str) -> String {
         format!("{}-{part}", self.anchor)
     }
-    async fn today(&self, db: &Db, scope: &Scope) -> Result<String> {
-        Ok(self
-            .pages
-            .display(db, scope)
+    /// The business date of an affiliation with `company`, the day sign-in
+    /// judges it on; `None` is the tenant's day.
+    async fn today(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company: Option<OrganisationId>,
+    ) -> Result<String> {
+        let client = db.get().await?;
+        Ok(bilibi_datetime::company_today(&**client, scope, company)
             .await?
-            .clock(None, jiff::Timestamp::now())
-            .today
             .to_string())
     }
     /// Whether the host record accepts new affiliations: a live company that
@@ -385,14 +389,16 @@ impl Panel {
         })
     }
     /// The host's affiliations through the owner's bounded search: current
-    /// ones on the display calendar's day, or the dated history including
+    /// ones on each affiliation company's day, or the dated history including
     /// unlinked records.
-    async fn load(&self, db: &Db, scope: &Scope, today: &str) -> Result<Vec<Entry>> {
+    async fn load(&self, db: &Db, scope: &Scope) -> Result<Vec<Entry>> {
         let history = self.list.filters.get("history").map(String::as_str) == Some("all");
-        let on = if history {
-            None
-        } else {
-            Some(CalendarDate::try_from(today.to_owned()).map_err(|_| Error::Internal)?)
+        let on = match self.host {
+            Host::Organisation(id) if !history => Some(
+                CalendarDate::try_from(self.today(db, scope, Some(id)).await?)
+                    .map_err(|_| Error::Internal)?,
+            ),
+            _ => None,
         };
         let mut found = Vec::new();
         let mut page = 1;
@@ -420,6 +426,13 @@ impl Panel {
             page += 1;
         }
         found.truncate(CEILING);
+        let mut days = HashMap::new();
+        for affiliation in &found {
+            let company = affiliation.affiliation.organisation_id;
+            if let hash_map::Entry::Vacant(day) = days.entry(company.get()) {
+                day.insert(self.today(db, scope, Some(company)).await?);
+            }
+        }
         let client = db.get().await?;
         let mut labels: HashMap<i64, String> = HashMap::new();
         match self.host {
@@ -465,6 +478,7 @@ impl Panel {
                     Host::Organisation(_) => affiliation.affiliation.person_id.get(),
                 };
                 let dates = &affiliation.affiliation.dates;
+                let today = days[&affiliation.affiliation.organisation_id.get()].as_str();
                 let status = if affiliation.unlinked_at.is_some() {
                     "unlinked"
                 } else if dates.to().is_some_and(|to| to.as_str() < today) {
@@ -481,6 +495,7 @@ impl Panel {
                     status,
                 }
             })
+            .filter(|entry| history || entry.status == "current")
             .collect())
     }
     fn arrange(&self, entries: Vec<Entry>) -> Vec<Entry> {
@@ -562,7 +577,6 @@ impl Panel {
         &self,
         db: &Db,
         scope: &Scope,
-        today: &str,
         words: &bilibi_grid::RecordWords,
     ) -> Result<Html> {
         let client = db.get().await?;
@@ -671,9 +685,18 @@ impl Panel {
                 .errors(errors(key, label));
             if key == "effective_from" {
                 // The one date format of every page ("8 Dec 2026"), not ISO.
+                let company = match self.host {
+                    Host::Organisation(id) => Some(id),
+                    Host::Person(_) => self
+                        .form
+                        .get("organisation_id")
+                        .and_then(|id| id.parse().ok())
+                        .and_then(|id| OrganisationId::new(id).ok()),
+                };
+                let today = self.today(db, scope, company).await?;
                 let today = match today.parse::<jiff::civil::Date>() {
                     Ok(date) => self.pages.display(db, scope).await?.render_date(date),
-                    Err(_) => today.to_owned(),
+                    Err(_) => today,
                 };
                 field = field.hint(format!("Start day of this affiliation (today is {today})."));
             }
@@ -734,7 +757,6 @@ impl Panel {
 
         let client = db.get().await?;
         bilibi_authz::authorize_key(&**client, scope, VIEW).await?;
-        let today = self.today(db, scope).await?;
         let display = self.pages.display(db, scope).await?;
         let editable = self.pages.allowed(db, scope, UPDATE).await?;
         let can_unlink = self.pages.allowed(db, scope, UNLINK).await?;
@@ -747,7 +769,7 @@ impl Panel {
             self.statuses.clear_saved();
         }
         self.list.search = self.list.search.trim().chars().take(200).collect();
-        let entries = self.arrange(self.load(db, scope, &today).await?);
+        let entries = self.arrange(self.load(db, scope).await?);
         let total = entries.len() as u64;
         let total_pages = total.div_ceil(self.list.page_size);
         self.list.clamp_to_last_page(total_pages, true);
@@ -951,7 +973,7 @@ impl Panel {
             ..Card::default()
         })?;
         let dialog = if self.adding && can_create {
-            self.add_form(db, scope, &today, &words).await?
+            self.add_form(db, scope, &words).await?
         } else if let Some(pending) = &self.pending_unlink {
             render(ConfirmDialog{ id: &self.dom("unlink-confirm"),
                 consequence: &format!("The affiliation with {} will be unlinked.", pending.label),
@@ -1515,17 +1537,18 @@ impl Panel {
                 if self.pages.allowed(db, scope, UPDATE).await? {
                     let current = self.owned(db, scope, get("key")).await?;
                     if current.unlinked_at.is_none() {
-                        let entries = self.load(db, scope, &self.today(db, scope).await?).await?;
+                        let entries = self.load(db, scope).await?;
                         let label = entries
                             .iter()
                             .find(|e| e.affiliation.id == current.id)
                             .map(|e| e.party_label.clone())
                             .unwrap_or_default();
+                        let company = current.affiliation.organisation_id;
                         self.pending_end = Some(PendingEnd {
                             id: current.id,
                             version: current.version,
                             label,
-                            date: self.today(db, scope).await?,
+                            date: self.today(db, scope, Some(company)).await?,
                             error: String::new(),
                         });
                     }
@@ -1583,7 +1606,7 @@ impl Panel {
                 if self.pages.allowed(db, scope, UNLINK).await? {
                     let current = self.owned(db, scope, get("key")).await?;
                     if current.unlinked_at.is_none() {
-                        let entries = self.load(db, scope, &self.today(db, scope).await?).await?;
+                        let entries = self.load(db, scope).await?;
                         let label = entries
                             .iter()
                             .find(|e| e.affiliation.id == current.id)

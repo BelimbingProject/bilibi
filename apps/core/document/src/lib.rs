@@ -188,7 +188,7 @@ impl EmailOutcome {
 }
 
 /// An explicit grant to give one active account. `until` is the last day it
-/// works, in the actor's zone; `email` sends the person a link to the
+/// works on the filing company's calendar; `email` sends the person a link to the
 /// document after the change commits.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ShareInput {
@@ -1497,7 +1497,7 @@ impl Documents {
     }
 
     /// Adds or replaces one explicit user grant, optionally ending after a
-    /// day (`until`, UTC). With `email`, the request to mail the person a link
+    /// day (`until`). With `email`, the request to mail the person a link
     /// to the document is recorded (audited) and queued as a durable job
     /// unless a limit is reached (`EmailOutcome::RateLimited`; the grant still
     /// stands). The link carries no token: it opens the document only for

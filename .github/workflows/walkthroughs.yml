@@ -232,8 +232,8 @@ jobs:
       # cloning a template, so the migrations are proved on a clean one.
       WALKTHROUGH_NO_TEMPLATES: ${{ needs.decide.outputs.clean_database == 'true' && '1' || '' }}
       # The nightly run is also a site in Malaysia. It starts at 19:41 UTC, when
-      # it is already tomorrow there, so a business date read from the UTC day,
-      # or from the database's, is wrong and fails. Every other run is in UTC.
+      # it is already tomorrow there, so a business date read from the UTC day
+      # is wrong and fails. Every other run is in UTC.
       WALKTHROUGH_ZONE: ${{ inputs.zone || needs.decide.outputs.clean_database == 'true' && 'Asia/Kuala_Lumpur' || '' }}
 
     services:

@@ -17,8 +17,8 @@ pub struct WorkContactMatch {
 }
 
 impl AffiliationService {
-    /// Current means linked and within inclusive UTC calendar dates. Retired
-    /// Persons and archived companies retain readable work history; this is
+    /// Current means linked and within inclusive dates on the tenant's day.
+    /// Retired Persons and archived companies retain readable work history; this is
     /// not a proof that either endpoint is writable. Reproves the caller on
     /// this client and refuses missing source/list/detail or field access.
     pub async fn match_contact_in(

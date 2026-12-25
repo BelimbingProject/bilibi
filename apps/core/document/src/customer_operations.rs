@@ -193,7 +193,7 @@ fn share_schema() -> Value {
             "kind":{"type":"string","enum":["person","company"]},
             "id":{"type":"string","maxLength":64}
         }},
-        "until":{"type":"string","format":"date","description":"The last day (UTC) the customer sees the document; it does not end when omitted."}
+        "until":{"type":"string","format":"date","description":"The last day the customer sees the document, on the filing company's calendar; it does not end when omitted."}
     }})
 }
 fn unshare_schema() -> Value {

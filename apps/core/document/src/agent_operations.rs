@@ -1587,7 +1587,7 @@ fn share_schema() -> Value {
         "download":{"type":"boolean","description":"Allow file downloads as well as metadata viewing; only when your own access allows downloads."},
         "manage":{"type":"boolean","description":"Allow document changes; only when your own access allows managing."},
         "share":{"type":"boolean","description":"Allow changing this document's access."},
-        "until":{"type":"string","format":"date","description":"The last day (UTC) the access works; it does not expire when omitted. Required, and no later than your own last day, when your own access ends."},
+        "until":{"type":"string","format":"date","description":"The last day the access works, on the filing company's calendar; it does not expire when omitted. Required, and no later than your own last day, when your own access ends."},
         "email":{"type":"boolean","description":"Email the person a link to the document after the change commits. The link opens it only for their account, while the access lasts."}
     }})
 }

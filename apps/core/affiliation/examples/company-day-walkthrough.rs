@@ -1,8 +1,8 @@
 //! A business date is the company's local day, whatever zone the database
 //! server or the process runs in. Every check runs in a zone whose date
 //! differs from the UTC date right now, so one that reads the UTC day fails:
-//! the pool's session zone, the shared `company_today`, and the dated rules
-//! that decide sign-in, role access and trading relationships.
+//! the shared `company_today` and the dated rules that decide sign-in, role
+//! access and trading relationships.
 use bilibi_affiliation::{identity, AffiliationId, OrganisationId};
 use bilibi_datetime::{company_today, company_zone, TIMEZONE_KEY};
 use bilibi_party::{PartyId, RelationshipRoleId};
@@ -49,17 +49,6 @@ async fn main() -> Result<(), Failure> {
     let pool = bilibi_database_pool::pool(&url)?;
     let mut unit = pool.open();
     let db = &mut unit;
-    let session: String = db
-        .get()
-        .await?
-        .query_one("SHOW TimeZone", &[])
-        .await?
-        .get(0);
-    check(
-        session == "UTC",
-        "the app reads the database in UTC on a server in another zone",
-    )?;
-
     bilibi_walkthrough_fixture::install(db).await?;
     let app = bilibi_web::App::new(&pool, "http://localhost:35582")?;
     app.services

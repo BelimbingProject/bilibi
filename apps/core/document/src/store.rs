@@ -25,7 +25,7 @@ use bilibi_principal_directory::{
 use bilibi_records::Records;
 use bilibi_settings::Settings;
 use bilibi_tenancy::{ProofClient, ReadClient, Scope};
-use jiff::{civil::Date, Timestamp};
+use jiff::{civil::Date, SignedDuration, Timestamp};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -480,6 +480,41 @@ impl<'c> On<'c> {
     }
 }
 
+/// When a share or grant whose last day is `day` stops working: the start of
+/// the next day where the filing `company` works. An end in `held` that still
+/// works and already reads as `day` is kept.
+pub(crate) async fn end_of(
+    client: &dyn ProofClient,
+    scope: &Scope,
+    company: i64,
+    day: Date,
+    held: &[Option<Timestamp>],
+) -> WriteResult<Timestamp> {
+    let company = OrganisationId::new(company).map_err(|_| Error::Internal)?;
+    let zone = bilibi_datetime::company_zone(client, scope, Some(company)).await?;
+    let now = Timestamp::now();
+    let reads_as_day = |end: &Timestamp| {
+        end.checked_sub(SignedDuration::from_secs(1))
+            .is_ok_and(|last| last.to_zoned(zone.clone()).date() == day)
+    };
+    if let Some(end) = held
+        .iter()
+        .flatten()
+        .find(|end| **end > now && reads_as_day(end))
+    {
+        return Ok(*end);
+    }
+    let end = day
+        .checked_add(jiff::Span::new().days(1))
+        .and_then(|next| next.at(0, 0, 0, 0).to_zoned(zone.clone()))
+        .map(|zoned| zoned.timestamp())
+        .map_err(|_| WriteError::field("until", "is not a usable date"))?;
+    if end <= now {
+        return Err(WriteError::field("until", "must be today or later"));
+    }
+    Ok(end)
+}
+
 /// A checked new document, ready to insert.
 pub(crate) struct CreatePlan {
     company: i64,
@@ -615,8 +650,8 @@ impl Store<'_> {
         ).await?.into_iter().map(|row| grant(&row)).collect::<Result<Vec<_>>>()?)
     }
 
-    /// Checks a share and returns when the grant ends (the end of `until`,
-    /// UTC) and the document it is on. A sharer never changes their own
+    /// Checks a share and returns when the grant ends (`end_of` its `until`)
+    /// and the document it is on. A sharer never changes their own
     /// grant, never gives more than their own grant holds (download, manage,
     /// or a later end), and changes the creator's grant only as the creator.
     async fn check_share(
@@ -674,15 +709,17 @@ impl Store<'_> {
         let expires_at = match input.until {
             None => None,
             Some(day) => {
-                let end = day
-                    .checked_add(jiff::Span::new().days(1))
-                    .and_then(|next| next.at(0, 0, 0, 0).to_zoned(jiff::tz::TimeZone::UTC))
-                    .map(|zoned| zoned.timestamp())
-                    .map_err(|_| WriteError::field("until", "is not a usable date"))?;
-                if end <= Timestamp::now() {
-                    return Err(WriteError::field("until", "must be today or later"));
-                }
-                Some(end)
+                let held = client
+                    .query_opt(
+                        "SELECT expires_at FROM core_document_access WHERE tenant_id=$1 AND document_id=$2 AND user_id=$3",
+                        &[&scope.tenant(), &id, &input.user_id],
+                    )
+                    .await?
+                    .and_then(|row| row.get::<_, Option<SystemTime>>(0))
+                    .map(time)
+                    .transpose()?;
+                let held = [held, own.expires_at];
+                Some(end_of(client, scope, document.company_id, day, &held).await?)
             }
         };
         if let Some(own_end) = own.expires_at {
