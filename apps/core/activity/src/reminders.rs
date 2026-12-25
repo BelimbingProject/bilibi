@@ -14,8 +14,8 @@ use bilibi_database::{Change, Db, Error, MutationBoundary, Result};
 use bilibi_datetime::{DisplayPolicy, Format, Precision};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_notifications::{
-    EmailWriter, Letter, LetterFuture, NotificationBoundary, Recipient, TodoFuture, TodoItem,
-    TodoList, TodoSource, EMAIL,
+    EmailWriter, Letter, LetterFuture, NotificationBoundary, Recipient, TodoBatch, TodoFuture,
+    TodoItem, TodoQuery, TodoRole, TodoSource, TodoStep, EMAIL,
 };
 use bilibi_queue::{
     Execution, Handler, HandlerBinding, HandlerFuture, Outcome, Worker, HANDLERS, WORKERS,
@@ -512,11 +512,11 @@ pub(crate) const NEXT_OPEN: &str = "(a.series_id IS NULL OR a.id IN (SELECT DIST
        AND (n.assignee_user_id=$2 OR (n.starts_at IS NOT NULL AND EXISTS (SELECT 1 FROM core_activity_guests g WHERE g.tenant_id=n.tenant_id AND g.activity_id=n.id AND g.guest_user_id=$2 AND g.response<>'declined'))) \
      ORDER BY n.series_id, COALESCE(n.starts_at, n.due_at) NULLS LAST, n.id))";
 
-/// The bell's To do rows and their count in one read, on every page. What is
+/// The bell's To do rows. What is
 /// assigned to the reader and what they are invited to are two reads, each
 /// through its own index: joined by an OR, PostgreSQL reads every open
 /// activity of the tenant. A series keeps its next open occurrence, as
-/// [`NEXT_OPEN`] does for the lists. `$1` tenant, `$2` user, `$3` rows.
+/// [`NEXT_OPEN`] does for the lists. `$1` tenant, `$2` user, `$3` company, `$4` since.
 const TODO: &str = "WITH mine AS MATERIALIZED (
         SELECT a.id, a.series_id, COALESCE(a.starts_at, a.due_at) AS at FROM core_activities a
         WHERE a.tenant_id=$1 AND a.assignee_user_id=$2 AND a.deleted_at IS NULL AND a.closed_at IS NULL AND a.status IS NOT NULL
@@ -527,10 +527,17 @@ const TODO: &str = "WITH mine AS MATERIALIZED (
         SELECT id, at FROM mine WHERE series_id IS NULL
         UNION ALL
         (SELECT DISTINCT ON (series_id) id, at FROM mine WHERE series_id IS NOT NULL ORDER BY series_id, at NULLS LAST, id)
-    ), shown AS (
-        SELECT id, at, count(*) OVER () AS total FROM upcoming ORDER BY at NULLS LAST, id LIMIT $3
+    ), filtered AS (
+        SELECT u.id, u.at FROM upcoming u
+        JOIN core_activities a ON a.tenant_id=$1 AND a.id=u.id
+        WHERE ($3::bigint IS NULL OR a.company_id=$3)
+          AND ($4::timestamptz IS NULL OR a.created_at >= $4)
+    )";
+
+const PREVIEW: &str = ", shown AS (
+        SELECT id, at, count(*) OVER () AS total FROM filtered ORDER BY at NULLS LAST, id LIMIT $5
     )
-    SELECT a.id, (SELECT array_agg(t.code ORDER BY t.created_at,t.code) FROM core_activity_tags t WHERE t.tenant_id=a.tenant_id AND t.activity_id=a.id), a.subject, a.related_kind, a.related_id, COALESCE(s.at < now(), false), s.total
+    SELECT a.id, (SELECT array_agg(t.code ORDER BY t.created_at,t.code) FROM core_activity_tags t WHERE t.tenant_id=a.tenant_id AND t.activity_id=a.id), a.subject, a.related_kind, a.related_id, s.at, s.total, a.company_id, a.created_at, a.assignee_user_id=$2
     FROM shown s JOIN core_activities a ON a.tenant_id=$1 AND a.id=s.id ORDER BY s.at NULLS LAST, s.id";
 
 /// The bell's To do: the reader's open tasks, calls and meetings, soonest
@@ -543,23 +550,56 @@ pub(crate) struct Todos {
     pub records: Arc<Records>,
 }
 impl TodoSource for Todos {
+    fn key(&self) -> &'static str {
+        "core.activity"
+    }
+    fn role(&self) -> TodoRole {
+        TodoRole::Do
+    }
     fn label(&self) -> &'static str {
         "Activities"
     }
-    fn read<'a>(&'a self, db: &'a mut Db, scope: &'a Scope) -> TodoFuture<'a> {
+    fn read<'a>(&'a self, db: &'a mut Db, scope: &'a Scope, query: TodoQuery) -> TodoFuture<'a> {
         Box::pin(async move {
             let rows = {
                 let client = db.get().await?;
                 let scope = self.authentication.reprove(&**client, scope).await?;
                 if !holds_proof(&**client, &scope, VIEW).await? {
-                    return Ok(TodoList::default());
+                    return Err(Error::Forbidden);
+                }
+                let since = query.since.map(SystemTime::from);
+                if query.counts_only {
+                    let count: i64 = client.query_one(
+                        &format!("{TODO} SELECT count(*) FROM (SELECT 1 FROM filtered LIMIT $5) counted"),
+                        &[&scope.tenant(), &scope.user(), &query.company_id, &since, &(TODO_COUNT + 1)],
+                    ).await?.get(0);
+                    return Ok(TodoBatch {
+                        count: count.min(TODO_COUNT) as usize,
+                        more: count > TODO_COUNT,
+                        ..Default::default()
+                    });
                 }
                 client
-                    .query(TODO, &[&scope.tenant(), &scope.user(), &TODO_ROWS])
+                    .query(
+                        &format!("{TODO}{PREVIEW}"),
+                        &[
+                            &scope.tenant(),
+                            &scope.user(),
+                            &query.company_id,
+                            &since,
+                            &TODO_ROWS,
+                        ],
+                    )
                     .await?
             };
             // Each row carries the whole count.
             let count: i64 = rows.first().map_or(0, |row| row.get(6));
+            let batch = TodoBatch {
+                count: count.min(TODO_COUNT) as usize,
+                more: count > TODO_COUNT,
+                see_all: Some("/activities?display=list&mine=todo".into()),
+                ..Default::default()
+            };
             let related: Vec<Reference> = rows
                 .iter()
                 .filter_map(|row| {
@@ -585,17 +625,35 @@ impl TodoSource for Todos {
                     None
                 };
                 items.push(TodoItem {
-                    title: format!("{}: {}", what(kind), row.get::<_, String>(2)),
+                    title: format!("{}: {}", kind.label(), row.get::<_, String>(2)),
                     url: path.unwrap_or_else(|| format!("/activities/{id}")),
-                    overdue: row.get(5),
+                    record_kind: RECORD.into(),
+                    record_id: id.to_string(),
+                    company_id: Some(row.get(7)),
+                    reason: if row.get::<_, Option<bool>>(9) == Some(true) {
+                        "Assigned to you"
+                    } else {
+                        "You’re invited"
+                    }
+                    .into(),
+                    amount: None,
+                    due_at: row
+                        .get::<_, Option<SystemTime>>(5)
+                        .map(jiff::Timestamp::try_from)
+                        .transpose()
+                        .map_err(|_| Error::Invalid)?,
+                    since: jiff::Timestamp::try_from(row.get::<_, SystemTime>(8))
+                        .map_err(|_| Error::Invalid)?,
+                    next: Some(TodoStep {
+                        operation: "core.activity.get",
+                        input: json!({"id":id}),
+                    }),
                 });
             }
-            Ok(TodoList {
-                label: self.label().into(),
+            Ok(TodoBatch {
+                oldest_due: items.first().and_then(|item| item.due_at),
                 items,
-                count: count.min(TODO_COUNT) as usize,
-                more: count > TODO_COUNT,
-                see_all: Some("/activities?display=list&mine=todo".into()),
+                ..batch
             })
         })
     }

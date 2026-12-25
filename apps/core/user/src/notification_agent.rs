@@ -102,24 +102,42 @@ impl ReadHandler for Todos {
         &'a self,
         db: &'a mut Db,
         scope: &'a Scope,
-        _input: &'a Value,
+        input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let read = users()?.notification_boundary.todos(db, scope).await?;
-            let mut lists = read.lists;
-            lists.retain(|list| list.count > 0 || list.more);
+            let query = bilibi_notifications::TodoQuery {
+                company_id: input["company_id"].as_i64(),
+                role: input
+                    .get("role")
+                    .map(|r| serde_json::from_value(r.clone()))
+                    .transpose()
+                    .map_err(|_| bilibi_agent_api::invalid("role", "use decide, do or watch"))?,
+                since: input["since"]
+                    .as_str()
+                    .map(str::parse)
+                    .transpose()
+                    .map_err(|_| {
+                        bilibi_agent_api::invalid("since", "give a timestamp with its UTC offset")
+                    })?,
+                counts_only: false,
+            };
+            let read = users()?
+                .notification_boundary
+                .todos(db, scope, query)
+                .await?;
             Ok(json!({
-                "count":lists.iter().map(|list| list.count).sum::<usize>(),
-                "more":lists.iter().any(|list| list.more),
-                "incomplete":read.skipped,
-                "lists":lists.into_iter().map(|list| json!({
-                    "label":list.label,"count":list.count,"more":list.more,"path":list.see_all,
+                "count":read.count, "more":read.more, "incomplete":read.skipped, "denied":read.denied,
+                "lists":read.lists.into_iter().map(|list| json!({
+                    "key":list.key,"label":list.label,"role":list.role,"count":list.count,"more":list.more,"path":list.see_all,
+                    "totals":list.totals,"oldest_due":list.oldest_due.map(|d| d.to_string()),
                     "items":list.items.into_iter().map(|item| json!({
-                        "title":item.title,"path":item.url,"overdue":item.overdue
+                        "title":item.title,"path":item.url,"overdue":item.due_at.is_some_and(|d| d <= read.now),
+                        "record":{"kind":item.record_kind,"id":item.record_id},
+                        "company_id":item.company_id,"reason":item.reason,"amount":item.amount,
+                        "due_at":item.due_at.map(|d| d.to_string()),"since":item.since.to_string(),"next":item.next,
                     })).collect::<Vec<_>>()
                 })).collect::<Vec<_>>()
-            })
-            .into())
+            }).into())
         })
     }
 }
@@ -343,18 +361,34 @@ fn channels_output() -> Value {
         "last_failed":{"type":"boolean","description":"The last notification sent there did not arrive."}
     }}}}})
 }
+fn todo_input() -> Value {
+    json!({"type":"object","properties":{
+        "company_id":{"type":"integer","minimum":1,"description":"Only work for this company. Omit for all companies and account-wide work."},
+        "role":{"type":"string","enum":["decide","do","watch"]},
+        "since":{"type":"string","description":"Work pending since this instant, inclusive. Include a UTC offset, for example 2026-01-01T00:00:00Z."}
+    }})
+}
 fn todo_output() -> Value {
     let list = json!({"type":"object","properties":{
+        "key":{"type":"string"},"role":{"type":"string","enum":["decide","do","watch"]},
         "label":{"type":"string"},
+        "totals":{"type":"object","description":"Exact decimal strings by currency for the counted work. Partial when more is true."},
+        "oldest_due":{"type":"string","nullable":true},
         "count":{"type":"integer","description":"All open items of this list, up to 99."},
         "more":{"type":"boolean","description":"The read stopped early, so count is a lower bound and there may be more; with count 0, it is not known whether anything waits."},
         "path":{"type":"string","nullable":true,"description":"The page that lists them all."},
         "items":{"type":"array","description":"The first few, in the order the bell shows them.","items":{"type":"object","properties":{
-            "title":{"type":"string"},"path":{"type":"string"},"overdue":{"type":"boolean"}
+            "title":{"type":"string"},"path":{"type":"string"},"overdue":{"type":"boolean"},
+            "record":{"type":"object","properties":{"kind":{"type":"string"},"id":{"type":"string"}}},
+            "company_id":{"type":"integer","nullable":true},"reason":{"type":"string"},
+            "amount":{"type":"object","nullable":true,"properties":{"currency":{"type":"string"},"value":{"type":"string"}}},
+            "due_at":{"type":"string","nullable":true},"since":{"type":"string"},
+            "next":{"type":"object","nullable":true,"description":"Suggested operation and input. Confirm the decision, seat and any required reason before planning a write.","properties":{"operation":{"type":"string"},"input":{"type":"object"}}}
         }}}
     }});
     json!({"type":"object","properties":{
-        "count":{"type":"integer"},"more":{"type":"boolean","description":"The read stopped early, so count is a lower bound and there may be more; with count 0, it is not known whether anything waits."},
+        "denied":{"type":"array","description":"Lists this caller cannot read.","items":{"type":"string"}},
+        "count":{"type":"integer","description":"Decide and do only. Watch summaries do not add to this count."},"more":{"type":"boolean","description":"The read stopped early, so count is a lower bound and there may be more; with count 0, it is not known whether anything waits."},
         "incomplete":{"type":"array","description":"Lists that could not be read, so count and lists leave them out. While any is named, do not say nothing waits.","items":{"type":"string"}},
         "lists":{"type":"array","items":list}
     }})
@@ -362,7 +396,7 @@ fn todo_output() -> Value {
 
 inventory::submit! { Contribution::new(DEFINITIONS,"core/user.notifications",Provenance{module:"core/user",source:file!(),line:line!()},&Definitions{
     operations:&[
-        Operation{key:"core.user.todo.list",title:"What waits for me",summary:"Everything that needs you now, as on the bell's To do tab: approvals to decide, AI reviews to finish, and your open tasks, calls and meetings. Each list gives its count and first items; base.workflow.approvals.list and core.activity.list read the rest.",keywords:&["to do","todo","today","waiting","pending","need","attention","approve","task","overdue", "what needs my attention", "anything to approve", "what must I do today", "waiting for me"],capability:SIGNED_IN,input:empty_schema,output:todo_output,handler:Handler::Read(&Todos),channels:Channels::Every,step_up:&[]},
+        Operation{key:"core.user.todo.list",title:"What waits for me",summary:"What needs me on the bell’s To do tab. Filter by company, role or time. Late decisions come first, then late work, upcoming items and watch summaries.",keywords:&["to do","todo","today","waiting","pending","need","attention","approve","task","overdue", "what needs my attention", "anything to approve", "what must I do today", "waiting for me"],capability:SIGNED_IN,input:todo_input,output:todo_output,handler:Handler::Read(&Todos),channels:Channels::Every,step_up:&[]},
         Operation{key:"core.user.notification.list",title:"List my notifications",summary:"List your own notifications, newest first, with when each came and whether it was read. What one is about and the record it opens are given only where this connection may open that record.",keywords:&["notification","inbox","unread","alert","new", "what is new", "any news for me"],capability:SIGNED_IN,input:list_schema,output:list_output,handler:Handler::Read(&List),channels:Channels::Every,step_up:&[]},
         Operation{key:MARK_READ,title:"Mark a notification as read",summary:"Mark one of your own notifications as read.",keywords:&["notification","read","inbox"],capability:SIGNED_IN,input:one_schema,output,handler:Handler::SafeWrite(&Write::One),channels:Channels::Every,step_up:&[]},
         Operation{key:MARK_ALL_READ,title:"Mark all notifications as read",summary:"Mark every unread notification of your account as read.",keywords:&["notification","read","inbox","all"],capability:SIGNED_IN,input:empty_schema,output,handler:Handler::SafeWrite(&Write::All),channels:Channels::Every,step_up:&[]},

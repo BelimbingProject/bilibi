@@ -3,7 +3,7 @@
 //! each recipient only after that transaction commits.
 mod channels;
 
-use bilibi_database::Db;
+mod todos;
 use bilibi_database::{Error, MutationTransaction, Result};
 use bilibi_security::Scope;
 use std::{
@@ -11,6 +11,10 @@ use std::{
     future::Future,
     pin::Pin,
     sync::{Arc, OnceLock, RwLock},
+};
+pub use todos::{
+    TodoAmount, TodoBatch, TodoFuture, TodoItem, TodoList, TodoQuery, TodoRead, TodoRole,
+    TodoSource, TodoStep,
 };
 
 pub use channels::{
@@ -154,35 +158,6 @@ pub struct NotificationBoundary {
     channels: RwLock<Vec<Arc<dyn Channel>>>,
     emails: RwLock<BTreeMap<&'static str, Arc<dyn EmailWriter>>>,
 }
-/// An actionable row; reading notifications never changes its lifetime.
-#[derive(Clone, Debug)]
-pub struct TodoItem {
-    pub title: String,
-    pub url: String,
-    /// The owner's work is already late. The bell marks it; it does not sort by this.
-    pub overdue: bool,
-}
-/// One owner's bounded, live-authorized worklist.
-#[derive(Default)]
-pub struct TodoList {
-    pub label: String,
-    pub items: Vec<TodoItem>,
-    pub count: usize,
-    pub more: bool,
-    pub see_all: Option<String>,
-}
-/// Every source's list, and the labels of those that could not be read.
-pub struct TodoRead {
-    pub lists: Vec<TodoList>,
-    pub skipped: Vec<&'static str>,
-}
-pub type TodoFuture<'a> = Pin<Box<dyn Future<Output = Result<TodoList>> + Send + 'a>>;
-pub trait TodoSource: Send + Sync {
-    /// The list's name as the bell shows it, known even when `read` fails.
-    fn label(&self) -> &'static str;
-    /// The reader's open items, read on the bell's unit of work (ADR 38).
-    fn read<'a>(&'a self, db: &'a mut bilibi_database::Db, scope: &'a Scope) -> TodoFuture<'a>;
-}
 impl NotificationBoundary {
     /// Re-read the acting person's bell after this transaction commits, without
     /// creating a notification or changing read state.
@@ -210,19 +185,6 @@ impl NotificationBoundary {
         let sink = self.sink.get().cloned().ok_or(Error::Internal)?;
         let tenant = tx.context().tenant;
         tx.after_commit(move || sink.committed(tenant, &recipients));
-        Ok(())
-    }
-    /// Install an owner adapter at boot, without coupling the bell to that owner.
-    pub fn register_todos(
-        &self,
-        source: Arc<dyn TodoSource>,
-    ) -> bilibi_module_registry::Result<()> {
-        self.todo_sources
-            .write()
-            .map_err(|_| {
-                bilibi_module_registry::RegistryError::Service("to-do sources poisoned".into())
-            })?
-            .push(source);
         Ok(())
     }
     /// Offer a delivery channel, from the service factory of the module that
@@ -300,37 +262,6 @@ impl NotificationBoundary {
         channel: &str,
     ) -> Result<bool> {
         self.sink()?.chose(client, tenant, user, channel).await
-    }
-    pub async fn todos(&self, db: &mut Db, scope: &Scope) -> Result<TodoRead> {
-        let sources = self
-            .todo_sources
-            .read()
-            .map_err(|_| Error::Internal)?
-            .clone();
-        let mut lists = Vec::new();
-        let mut skipped = Vec::new();
-        for source in sources {
-            let list = match source.read(db, scope).await {
-                Ok(list) => list,
-                Err(error) => {
-                    bilibi_module_registry::server_log!(Warning, "To-do source failed: {error}");
-                    skipped.push(source.label());
-                    continue;
-                }
-            };
-            if list.items.iter().any(|item| !local_path(&item.url))
-                || list.see_all.as_deref().is_some_and(|url| !local_path(url))
-            {
-                bilibi_module_registry::server_log!(
-                    Warning,
-                    "To-do source returned a non-local link"
-                );
-                skipped.push(source.label());
-                continue;
-            }
-            lists.push(list);
-        }
-        Ok(TodoRead { lists, skipped })
     }
     pub fn bind(&self, sink: Arc<dyn NotificationSink>) -> bilibi_module_registry::Result<()> {
         self.sink.set(sink).map_err(|_| {

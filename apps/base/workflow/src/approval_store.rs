@@ -845,6 +845,8 @@ pub struct ApprovalItem {
     pub approval_reason_required: bool,
     pub owner_url: String,
     pub subject_version: i64,
+    #[serde(skip)]
+    pub(crate) amount: Option<bilibi_notifications::TodoAmount>,
     pub submitted_at: String,
     pub due_at: Option<String>,
     pub seats: Vec<String>,
@@ -887,7 +889,7 @@ impl Engine {
     ) -> Result<ApprovalPage> {
         let client = db.get_mut_to_read().await?;
         let sql = client.transaction().await?;
-        let page = self.my_approvals_on(&sql, scope, query).await?;
+        let page = self.my_approvals_on(&sql, scope, query, None).await?;
         sql.commit().await?;
         Ok(page)
     }
@@ -897,6 +899,7 @@ impl Engine {
         sql: &tokio_postgres::Transaction<'_>,
         scope: &Scope,
         query: &ApprovalQuery,
+        todo: Option<bilibi_notifications::TodoQuery>,
     ) -> Result<ApprovalPage> {
         if !(1..=100).contains(&query.limit) {
             return Err(Error::Invalid);
@@ -904,13 +907,14 @@ impl Engine {
         let mut next = query.after;
         let mut entries = Vec::new();
         // At most 500 candidates per call; empty filtered pages still advance.
-        for _ in 0..5 {
+        let badge = todo.is_some_and(|t| t.counts_only);
+        for _ in 0..if badge { 1 } else { 5 } {
             let page = self
                 .pending_work_on(
                     sql,
                     scope,
                     &crate::PendingQuery {
-                        limit: 100,
+                        limit: if badge { 10 } else { 100 },
                         after: next,
                         definition_key: query.case.clone(),
                         executor_keys: Some(vec!["approval.wait".into()]),
@@ -934,6 +938,16 @@ impl Engine {
                 next = Some(cursor);
                 let Some(row)=sql.query_opt("SELECT *,to_char(submitted_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS submitted FROM base_workflow_approval_requests WHERE tenant_id=$1 AND run_id=$2 AND state='awaiting'",&[&scope.tenant(),&candidate.item.run_id]).await? else {continue};
                 let saved = request(&row)?;
+                if let Some(filter) = todo {
+                    let submitted: std::time::SystemTime = row.get("submitted_at");
+                    if saved.initiator == scope.user()
+                        || filter
+                            .since
+                            .is_some_and(|since| submitted < std::time::SystemTime::from(since))
+                    {
+                        continue;
+                    }
+                }
                 if query.company.is_some_and(|c| c != saved.company) {
                     continue;
                 }
@@ -1091,6 +1105,9 @@ impl Engine {
             None
         };
         Ok(ApprovalItem {
+            amount: adapter
+                .notice_details(&facts)
+                .and_then(|(_, amount)| amount),
             request: saved,
             label: facts.label,
             summary: facts.summary,
@@ -1848,7 +1865,7 @@ impl Engine {
                         &scope,
                         &routed,
                         &bilibi_notifications::Notice::new("Waiting for your approval")
-                            .body("Approval responsibility changed. Review your waiting approvals.")
+                            .body(self.approval_notice_body(&case, &facts, id)?)
                             .url(format!("/workflow/approvals/{id}"))
                             .email(crate::approval_email::EmailReason::Reassigned.kind(), id),
                     )
@@ -1919,7 +1936,7 @@ impl Engine {
                         &scope,
                         &recipients,
                         &bilibi_notifications::Notice::new("Waiting for your approval")
-                            .body("Review your waiting approvals.")
+                            .body(self.approval_notice_body(&case, &facts, id)?)
                             .url(format!("/workflow/approvals/{id}"))
                             .icon("check")
                             .email(
@@ -2098,6 +2115,25 @@ impl Engine {
         }
         Ok(recipients)
     }
+    fn approval_notice_body(
+        &self,
+        case: &ApprovalCase,
+        facts: &ApprovalSubject,
+        id: i64,
+    ) -> Result<String> {
+        let Some((name, amount)) = self.adapter(case.key)?.notice_details(facts) else {
+            return Ok(format!("{} #{}", case.label, id));
+        };
+        Ok(match amount {
+            Some(money) => format!(
+                "{name} · {} {}",
+                money.currency,
+                bilibi_locale::money_in_full(money.value, money.value.scale())
+            ),
+            None => name,
+        })
+    }
+
     async fn notify_approval_stage_in(
         &self,
         tx: &mut MutationTransaction<'_>,
@@ -2177,7 +2213,7 @@ impl Engine {
                     scope,
                     &recipients,
                     &bilibi_notifications::Notice::new("Waiting for your approval")
-                        .body("Review your waiting approvals.")
+                        .body(self.approval_notice_body(&case, facts, id)?)
                         .url(format!("/workflow/approvals/{id}"))
                         .icon("check")
                         .email(crate::approval_email::EmailReason::Activated.kind(), id),

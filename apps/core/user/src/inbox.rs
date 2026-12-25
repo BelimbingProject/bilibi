@@ -6,7 +6,7 @@
 //! on the page underneath is never touched by a notification.
 use crate::{
     notification_agent::{MARK_ALL_READ, MARK_READ},
-    notifications::{self, Item, Status},
+    notifications::{self, Status},
     web::Pages,
     UserService,
 };
@@ -46,8 +46,6 @@ const STAFF_PATH: &str = "/notifications";
 pub const PORTAL_PATH: &str = "/portal/notifications";
 const PORTAL_MARK_READ: &str = "core.user.portal.notification.mark_read";
 const PORTAL_MARK_ALL_READ: &str = "core.user.portal.notification.mark_all_read";
-/// The bell lists this many of the newest notifications.
-const RECENT: i64 = 5;
 const PAGE_SIZES: [u64; 4] = [25, 50, 100, 300];
 const ALL_READ: &str = "All notifications marked as read.";
 
@@ -83,90 +81,12 @@ fn contract_error(error: ContractError) -> Error {
 
 // ---- Bell -------------------------------------------------------------------
 
-#[derive(Template)]
-#[template(path = "bell.html")]
-struct BellView {
-    unread: i64,
-    badge: String,
-    aria_label: String,
-    items: Vec<Item>,
-    todos: Vec<bilibi_notifications::TodoList>,
-    todo_count: usize,
-    todo_tab: bool,
-    tabs: Tabs<'static>,
-}
-
-async fn bell_html(
-    db: &mut Db,
-    users: &UserService,
-    scope: &Scope,
-    todo_tab: bool,
-) -> Result<String> {
-    let (unread, items) = {
-        let client = db.get().await?;
-        notifications::unread_and_recent(&**client, scope, RECENT).await?
-    };
-    // Owner adapters acquire their own connections. Never hold one of ours
-    // while invoking them: concurrent bells could otherwise exhaust the pool.
-    let todos = users.notification_boundary.todos(db, scope).await?.lists;
-    let todo_count: usize = todos.iter().map(|list| list.count).sum();
-    let todo_more = todos.iter().any(|list| list.more);
-    let todo_badge = if todo_count > 99 {
-        "99+".to_owned()
-    } else {
-        format!("{todo_count}{}", if todo_more { "+" } else { "" })
-    };
-    let unread_badge = if unread > 99 {
-        "99+".to_owned()
-    } else {
-        unread.to_string()
-    };
-    let total = todo_count.saturating_add(unread.max(0) as usize);
-    let badge = if total > 99 {
-        "99+".to_owned()
-    } else {
-        format!("{total}{}", if todo_more { "+" } else { "" })
-    };
-    let tabs = Tabs {
-        id: "bell-tabs",
-        tabs: vec![
-            Tab {
-                count: if todo_count > 0 {
-                    todo_badge.clone()
-                } else {
-                    String::new()
-                },
-                ..Tab::button("todo_tab", "", "To do", todo_tab)
-            },
-            Tab {
-                count: if unread > 0 {
-                    unread_badge.clone()
-                } else {
-                    String::new()
-                },
-                ..Tab::button("notifications_tab", "", "Notifications", !todo_tab)
-            },
-        ],
-        ..Tabs::default()
-    };
-    let aria_label = format!("{todo_badge} to do, {unread_badge} unread notifications");
-    BellView {
-        todos,
-        todo_count,
-        todo_tab,
-        tabs,
-        unread,
-        badge,
-        aria_label,
-        items,
-    }
-    .render()
-    .map_err(|_| Error::Internal)
-}
+mod bell;
+use bell::bell_html;
 
 pub(crate) async fn render_bell(db: &mut Db, pages: &Pages, scope: &Scope) -> Result<PageBody> {
     Ok(PageBody {
-        html: bell_html(db, &pages.users, scope, true).await?,
+        html: bell_html(db, &pages.users, scope, true, false).await?,
         live: true,
         title: None,
     })
@@ -177,6 +97,7 @@ pub(crate) fn mount_bell(pages: &Pages) -> Box<dyn LiveState<Scope, Error>> {
         users: pages.users.clone(),
         contracts: pages.contracts.clone(),
         todo_tab: true,
+        loaded: false,
     })
 }
 
@@ -184,6 +105,7 @@ struct Bell {
     users: Arc<UserService>,
     contracts: Arc<bilibi_agent_api::page::PageContracts>,
     todo_tab: bool,
+    loaded: bool,
 }
 
 #[derive(Deserialize)]
@@ -205,8 +127,11 @@ impl LiveState<Scope, Error> for Bell {
                 LiveInput::Params(_) => return Err(Error::Invalid),
                 LiveInput::Event(value) => {
                     match BellEvent::deserialize(value).map_err(|_| Error::Invalid)? {
-                        BellEvent::RefreshTodos => {}
-                        BellEvent::TodoTab => self.todo_tab = true,
+                        BellEvent::RefreshTodos => self.loaded = true,
+                        BellEvent::TodoTab => {
+                            self.todo_tab = true;
+                            self.loaded = true;
+                        }
                         BellEvent::NotificationsTab => self.todo_tab = false,
                         BellEvent::MarkAllRead => {
                             self.contracts
@@ -246,7 +171,14 @@ impl LiveState<Scope, Error> for Bell {
                 }
             }
             Ok(LiveBody {
-                html: bell_html(request.db, &self.users, request.scope, self.todo_tab).await?,
+                html: bell_html(
+                    request.db,
+                    &self.users,
+                    request.scope,
+                    self.todo_tab,
+                    self.loaded,
+                )
+                .await?,
                 redirect,
                 ..LiveBody::default()
             })
