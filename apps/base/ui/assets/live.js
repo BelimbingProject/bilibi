@@ -1751,7 +1751,7 @@
     if (!(relative || (type === 'sort' && field !== undefined))) {
       // Preserve module values.
       for (const [key, value] of Object.entries(button.dataset)) {
-        if (['event', 'target', 'working', 'workingFrom', 'hook', 'liveBusy'].includes(key)) continue;
+        if (['event', 'target', 'role', 'working', 'workingFrom', 'hook', 'liveBusy'].includes(key)) continue;
         payload[key.startsWith('value') && key.length > 5 ? key[5].toLowerCase() + key.slice(6) : key] = value;
       }
       if (button.name) payload[button.name] = button.value;
