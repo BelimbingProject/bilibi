@@ -58,7 +58,7 @@ pub struct Context {
     /// records it as the row's `actor_tenant_id`; `None` for an actor of this
     /// tenant. Evidence only, never authority.
     pub actor_tenant: Option<i64>,
-    /// The AI Connect permission used for a direct save. Evidence only, never authority.
+    /// The AI Connect permission of an unapproved save. Evidence only, never authority.
     pub agent_permission: Option<String>,
 }
 impl Context {

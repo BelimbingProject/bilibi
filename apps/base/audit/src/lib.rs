@@ -103,7 +103,7 @@ pub struct Attribution {
     /// platform operator console (ADR 36), recorded as `actor_tenant_id` on
     /// both ledgers; `None` for an actor of `tenant`.
     pub actor_tenant: Option<i64>,
-    /// The AI Connect permission used for a direct save.
+    /// The AI Connect permission used for a save the person did not approve.
     pub agent_permission: Option<String>,
     /// The durable AI connection ID when an AI bot acted on behalf of a person.
     pub agent_connection: Option<i64>,

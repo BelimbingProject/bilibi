@@ -72,7 +72,7 @@ A non-numeric record ID or actor ID, a record ID without a kind, or an actor ID 
 | Value | Nested objects flatten into dotted fields so diffs never dump raw JSON blobs. A flag reads Yes or No; access rules read Granted, Denied or No saved rule; reach reads Mine, My team's or All. An id or id list pointing at a registered record or user (including setting `scope_id`) reads as that record's or person's name when the reader may see it. A value shaped like an instant renders through the page's clock with seconds. A key naming a password, secret, token, key or hash is capture-redacted and reads muted |
 
 `src/diff.rs` is the one diff model both this screen and the history panel render, so a change reads the same on both, field labels and named values included. Actor labels are the person's directory name, or the durable `User 7` / `Employee 3` / `Customer 3` when the directory has none (`System · Invitation accept` with `system · invitation-accept` underneath, `… · impersonated by User 5`).
-When a change came through AI Connect, Data Mutations and Audit Actions resolve the durable AI connection through `PrincipalKind::AgentConnection` (`core/agent`) and show the **AI Connect** badge (with the permission level for direct writes), the AI connection (`Name (@handle) #id`, or `AI connection #id` when unresolved), and `on behalf of <user> (#id)`. A subject whose record resolves is a
+When a change came through AI Connect, Data Mutations and Audit Actions resolve the durable AI connection through `PrincipalKind::AgentConnection` (`core/agent`) and show the **AI Connect** badge (with the permission level for writes the person did not approve), the AI connection (`Name (@handle) #id`, or `AI connection #id` when unresolved), and `on behalf of <user> (#id)`. A subject whose record resolves is a
 link to that record. Actor labels are `src/present.rs`, shared with Actions.
 
 ### Withheld fields
@@ -161,7 +161,7 @@ values and as `staff` for "Restricted" in their place (the walkthrough fixture a
 restricts the company tax ID and revenue for staff, which the Companies rows
 show the same way); open `/companies/1` and press History for the trail.
 
-Actions, Data Mutations and record history show "Client identity" separately from "Model (as reported)". Both are evidence; neither replaces the account attribution or grants permissions. Direct AI writes also show the effective permission as **AI Connect · Save without asking** or **AI Connect · Full access** (`apps/base/audit/README.md`).
+Actions, Data Mutations and record history show "Client identity" separately from "Model (as reported)". Both are evidence; neither replaces the account attribution or grants permissions. AI writes the person did not approve also show the permission level ([Audit](../audit/README.md) lists the labels).
 
 `examples/bounded-evidence.rs` checks the chain per tenant, the list bounds and verification as a queued job; it fails when one does not hold.
 

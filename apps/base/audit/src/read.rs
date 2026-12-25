@@ -184,7 +184,7 @@ pub struct ActionEntry {
     /// The actor's own tenant when it acted on this tenant's setup from the
     /// platform operator console (ADR 36) or read it under oversight.
     pub actor_tenant_id: Option<i64>,
-    /// Effective AI Connect permission for a direct write without a review card.
+    /// Effective AI Connect permission for a write the person did not approve.
     pub agent_permission: Option<String>,
     /// The durable AI connection ID when an AI bot acted on behalf of the actor.
     pub agent_connection_id: Option<i64>,
@@ -534,7 +534,7 @@ pub struct MutationEntry {
     /// The actor's own tenant when it changed this tenant's setup from the
     /// platform operator console (ADR 36).
     pub actor_tenant_id: Option<i64>,
-    /// Effective AI Connect permission for a direct write without a review card.
+    /// Effective AI Connect permission for a write the person did not approve.
     pub agent_permission: Option<String>,
     /// The durable AI connection ID when an AI bot acted on behalf of the actor.
     pub agent_connection_id: Option<i64>,

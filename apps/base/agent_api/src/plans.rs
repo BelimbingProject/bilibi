@@ -32,16 +32,17 @@ pub(super) async fn max_operations(settings: &Settings, client: &dyn ReadClient)
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum CommitReview {
     /// Reviewed in a browser page, CLI or chat flow. If the agent connection
-    /// can skip review and no review card owns this commit, the audit facet
-    /// records the connection's permission level.
+    /// can skip review, or every step needs no approval, and no review card
+    /// owns this commit, the audit facet records the connection's permission
+    /// level.
     #[default]
     Standard,
     /// Committed from an active review card (`review_entries` or browser
-    /// review page). Always recorded as reviewed (no direct-save permission facet).
+    /// review page). Always recorded as reviewed (no saved-permission facet).
     ReviewedCard,
     /// Explicitly commits without a review card. Hard-refused with
-    /// `Error::ReviewRequired` unless the connection's live
-    /// permission skips review on initial and final proof.
+    /// `Error::ReviewRequired` unless the connection's live permission skips
+    /// review on initial and final proof, or every step needs no approval.
     WithoutReview,
 }
 
