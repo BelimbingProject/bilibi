@@ -1,10 +1,10 @@
 # System pages
 
-**Use it for:** the instance identity (Dev, Staging, Production) and the System Info, Localization and Menu Inspector pages.
+**Use it for:** the instance identity (Dev, Staging, Production; read it through `bilibi_system_instance`) and the System Info, Localization and Menu Inspector pages.
 
 **Not for:** reading `BILIBI_ENV` or the origin to decide which instance this is, or operation contracts (use `base/system_agent`).
 
-The `/system/*` page routes and write contracts live in [`base/system_agent`](../system_agent/README.md) because `base/system` sits below `base/agent_api`. Both the live pages and AI Connect invoke the same `Instances` and `Locales` owner methods.
+The `/system/*` page routes and write contracts live in [`base/system_agent`](../system_agent/README.md) so `base/system` stays independent of `base/agent_api`. Both the live pages and AI Connect invoke the same `Instances` and `Locales` owner methods.
 
 ## Installation policy (`src/installation_editor.rs`)
 
@@ -67,6 +67,8 @@ under the task's `data/bilibi-o5/` directory. Follow `docs/runtime-parity.md`
 from the repository root for disposable database and browser procedures.
 
 ## Instance identity (`src/instance.rs`)
+
+`Instance`, `Role`, `InstallationMode`, `valid_instance_name`, `INSTANCE_ROLE_KEY`, `INSTALLATION_MODE_KEY`, `INSTANCE_MANAGE` and `core_administrator` live in the page-free `bilibi-system-instance` crate (`apps/base/system/instance`), which callers depend on directly; `bilibi_system` does not re-export them. `src/instance.rs` registers their settings definitions and production seed. Modules that only read `Instance` (`base/agent_api`, `base/software`, `core/agent`) depend on `bilibi-system-instance` rather than `bilibi-system`, keeping the System pages, `base/perf` and `base/residents` out of their dependency graph. This also keeps `base/mail` out of `base/agent_api` and `base/software`; `core/agent` still reaches it through `core/user`.
 
 `Instance::resolve(settings, client)` reads the stored server role from global settings. **`instance.role` is the single source of the role**, read only where behavior depends on it: step-up enforcement, mail relay, software installs and promotion evidence, and whether an agent address is public. No page banner or notice announces it, and there is no instance label or colour setting; the status bar shows only a `Dev` or `Staging` badge (omitted in Production).
 

@@ -12,7 +12,7 @@ use crate::{
 };
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
-use bilibi_system::Instance;
+use bilibi_system_instance::Instance;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, Subscription},

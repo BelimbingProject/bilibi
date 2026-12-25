@@ -5,7 +5,7 @@
 use crate::{cancel_state, jobs, release_proof, review, transport, Software, MANAGE, VIEW};
 use bilibi_authz::{authorize_operator, effective_capabilities};
 use bilibi_database::{Db, Error, Result};
-use bilibi_system::Instance;
+use bilibi_system_instance::Instance;
 use bilibi_tenancy::Scope;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

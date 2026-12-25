@@ -19,7 +19,7 @@ use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_integration::{Summary, Target};
 use bilibi_records::Reference;
-use bilibi_system::Instance;
+use bilibi_system_instance::Instance;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, Subscription},

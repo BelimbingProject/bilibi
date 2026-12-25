@@ -8,10 +8,8 @@ use axum::{
     middleware::Next,
     response::Response,
 };
-use bilibi_base::{
-    perf::{Finish, Kind, Outcome, Recorder},
-    system::Role,
-};
+use bilibi_base::perf::{Finish, Kind, Outcome, Recorder};
+use bilibi_system_instance::Role;
 use std::{
     sync::Arc,
     time::{Duration, Instant},

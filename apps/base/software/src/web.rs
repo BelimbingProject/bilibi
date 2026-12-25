@@ -23,7 +23,7 @@ use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy, Format, Precision};
 use bilibi_locale::Locales;
 use bilibi_settings::Settings;
-use bilibi_system::Instance;
+use bilibi_system_instance::{Instance, Role};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{
@@ -1073,7 +1073,7 @@ impl View {
         let undo_offered =
             can_manage && undo["available"] == true && (failed || undo["job"].as_i64() == Some(id));
         if state == "done" && kind == "install" {
-            if instance.role == bilibi_system::Role::Staging {
+            if instance.role == Role::Staging {
                 notes.push("Next: try it here.".to_owned());
             }
             if undo_offered {
@@ -1300,7 +1300,7 @@ impl View {
             })?);
         }
         body.push(&form);
-        if instance.role == bilibi_system::Role::Production {
+        if instance.role == Role::Production {
             body.push(&render(Alert {
                 kind: StatusKind::Warning,
                 id: "software-upload-production",

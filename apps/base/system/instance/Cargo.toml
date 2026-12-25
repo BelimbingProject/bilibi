@@ -1,0 +1,20 @@
+# Instance identity (role, address and server name) without the System pages,
+# so agent_api, software and core/agent do not pull in perf or residents, and
+# agent_api and software not mail (core/agent reaches it through core/user).
+[package]
+name = "bilibi-system-instance"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+bilibi-authz.workspace = true
+bilibi-database.workspace = true
+bilibi-settings.workspace = true
+bilibi-tenancy.workspace = true
+sha2.workspace = true
+tokio-postgres.workspace = true
+
+[lints]
+workspace = true

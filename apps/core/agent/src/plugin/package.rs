@@ -10,7 +10,7 @@
 use super::PluginError;
 use crate::{https_origin, OAUTH_SCOPE};
 use bilibi_agent_api::{mcp, Registry, BUSINESS_CONTEXT, REVIEW_INSTRUCTIONS};
-use bilibi_system::Instance;
+use bilibi_system_instance::Instance;
 use bilibi_tenancy::SelfReport;
 use serde_json::Value;
 use std::fmt::Write;

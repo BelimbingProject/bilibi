@@ -15,7 +15,7 @@ bilibi-tenancy = { path = "../tenancy" }
 bilibi-settings = { path = "../settings" }
 bilibi-session.workspace = true
 bilibi-step-up.workspace = true
-bilibi-system.workspace = true
+bilibi-system-instance.workspace = true
 bilibi-queue.workspace = true
 bilibi-ui.workspace = true
 bilibi-notifications.workspace = true

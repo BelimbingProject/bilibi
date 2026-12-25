@@ -7,7 +7,8 @@ use bilibi_agent_api::{invalid, text_field, OperationClient, OperationFuture, Wr
 use bilibi_authz::authorize_operator;
 use bilibi_database::MutationTransaction;
 use bilibi_principal_directory::{PrincipalDirectory, PrincipalKind, PrincipalRef, Query};
-use bilibi_system::{InstallationMode, InstanceSettings, Instances, Role, LOCALIZATION_MANAGE};
+use bilibi_system::{InstanceSettings, Instances, LOCALIZATION_MANAGE};
+use bilibi_system_instance::{InstallationMode, Role};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use tokio_postgres::GenericClient;

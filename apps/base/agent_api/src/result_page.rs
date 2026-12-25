@@ -341,7 +341,7 @@ impl ViewerAccess {
         let mut work_checks: BTreeSet<&'static str> = BTreeSet::new();
         for (_, route, _) in candidates {
             match route.access.base() {
-                Access::OperatorCapability(bilibi_system::INSTANCE_MANAGE) => {
+                Access::OperatorCapability(bilibi_system_instance::INSTANCE_MANAGE) => {
                     need_core_admin = true;
                 }
                 Access::OperatorCapability(GLOBAL_SETTINGS_MANAGE) => {
@@ -364,7 +364,7 @@ impl ViewerAccess {
             }
         }
         let core_admin = if need_core_admin && operator {
-            bilibi_system::Instances::core_administrator(tx, scope).await?
+            bilibi_system_instance::core_administrator(tx, scope).await?
         } else {
             false
         };
@@ -401,9 +401,11 @@ impl ViewerAccess {
             Access::Capability(key) => held(key),
             Access::AnyOf(keys) => keys.iter().any(|key| held(key)),
             Access::Operator => self.operator,
-            Access::OperatorCapability(bilibi_system::INSTANCE_MANAGE) => {
+            Access::OperatorCapability(bilibi_system_instance::INSTANCE_MANAGE) => {
                 self.operator
-                    && self.capabilities.contains(bilibi_system::INSTANCE_MANAGE)
+                    && self
+                        .capabilities
+                        .contains(bilibi_system_instance::INSTANCE_MANAGE)
                     && self.core_admin
             }
             Access::OperatorCapability(GLOBAL_SETTINGS_MANAGE) => {

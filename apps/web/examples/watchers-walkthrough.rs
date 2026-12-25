@@ -35,10 +35,11 @@ use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity, PlannedOperation, Pla
 use bilibi_authz::grants::Grants;
 use bilibi_base::events::Events;
 use bilibi_base::queue::{Config, Executor};
-use bilibi_base::system::{InstallationMode, Instances};
+use bilibi_base::system::Instances;
 use bilibi_base::watchers::{Watchers, SERVICE};
 use bilibi_database::{Db, Error, MutationBoundary, Result};
 use bilibi_module_registry::{Composition, Container, ExtensionCode, Layer, PinState, Services};
+use bilibi_system_instance::InstallationMode;
 use bilibi_tenancy::{Authentication, ProofFuture, Scope};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicUsize, Ordering};

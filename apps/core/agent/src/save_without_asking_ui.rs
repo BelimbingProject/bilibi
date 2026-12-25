@@ -2,7 +2,7 @@
 use crate::{web::Pages, OAuthError};
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
-use bilibi_system::Instance;
+use bilibi_system_instance::Instance;
 use bilibi_tenancy::{AgentPermission, Scope};
 use bilibi_ui::{Alert, Button, ButtonVariant, Choice, Html, RadioGroup, StatusKind};
 

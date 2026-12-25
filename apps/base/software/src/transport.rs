@@ -65,7 +65,7 @@ impl Paths {
         let name = dir
             .file_name()
             .and_then(|name| name.to_str())
-            .filter(|name| bilibi_system::valid_instance_name(name))
+            .filter(|name| bilibi_system_instance::valid_instance_name(name))
             .ok_or_else(|| format!("{} is not an instance folder", dir.display()))?
             .to_owned();
         Ok(Self { name, dir })

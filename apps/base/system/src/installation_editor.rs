@@ -1,10 +1,9 @@
 //! Installation-owner policy for admitting customer code Extensions (ADR 28).
-use super::{
-    render, InstallationMode, Instances, SystemPages, INSTALLATION_MODE_KEY, INSTALLATION_MODE_SET,
-};
+use super::{render, Instances, SystemPages, INSTALLATION_MODE_SET};
 use bilibi_database::Db;
 use bilibi_database::{Error, MutationTransaction, Result};
 use bilibi_settings::Target;
+use bilibi_system_instance::{InstallationMode, INSTALLATION_MODE_KEY};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},

@@ -9,7 +9,7 @@ use bilibi_party_ids::{OrganisationId, PersonId};
 pub use bilibi_session::CredentialHold;
 use bilibi_session::Sessions;
 use bilibi_settings::Settings;
-use bilibi_system::Instance;
+use bilibi_system_instance::Instance;
 use bilibi_tenancy::{
     reaches_work_company, Authentication, Channel, PartyProofs, ProofFuture, ReadClient, Scope,
 };

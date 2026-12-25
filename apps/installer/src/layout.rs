@@ -266,7 +266,7 @@ impl Layout {
     }
 }
 
-/// The same rule `scripts/install-server.sh` and `bilibi_system` apply.
+/// The same rule `scripts/install-server.sh` and `bilibi_system_instance` apply.
 pub fn valid_instance_name(name: &str) -> bool {
     (1..=32).contains(&name.len())
         && name

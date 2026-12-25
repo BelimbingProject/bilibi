@@ -9,7 +9,7 @@ use bilibi_agent_api::{
 };
 use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
-use bilibi_system::Instance;
+use bilibi_system_instance::Instance;
 use bilibi_tenancy::{AgentPermission, Channel, Scope};
 use serde_json::{json, Value};
 use std::sync::{Arc, OnceLock};

@@ -4,7 +4,7 @@
 //! Keep the connection contract here without tying it to host-specific commands.
 use askama::Template;
 use bilibi_database::{Error, Result};
-use bilibi_system::Instance;
+use bilibi_system_instance::Instance;
 use bilibi_ui::Html;
 
 const MANAGE: &str = "/settings/ai-connections";

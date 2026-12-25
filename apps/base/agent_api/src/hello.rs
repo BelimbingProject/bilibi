@@ -1,7 +1,7 @@
 //! The connection check every agent door answers.
 use bilibi_database::Db;
 use bilibi_party_ids::OrganisationId;
-use bilibi_system::Instance;
+use bilibi_system_instance::Instance;
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 

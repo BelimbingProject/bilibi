@@ -16,7 +16,7 @@ pub use harness::{Harness, PackageFile};
 use bilibi_agent_api::Registry;
 use bilibi_database::{Db, Error};
 use bilibi_settings::Settings;
-use bilibi_system::Instance;
+use bilibi_system_instance::Instance;
 use bilibi_tenancy::Scope;
 use package::{Connection, Package};
 use std::{path::Path, sync::Arc};
