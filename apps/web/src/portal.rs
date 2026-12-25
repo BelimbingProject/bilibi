@@ -336,9 +336,9 @@ impl live::Side for Portal {
         path: &str,
         _framed: bool,
         html: &str,
-    ) -> Result<String> {
+    ) -> Result<live::Chrome> {
         let (site, logo) = site_brand(db, app, context).await?;
-        layout(
+        let html = layout(
             db,
             app,
             context,
@@ -348,7 +348,8 @@ impl live::Side for Portal {
             crate::shell::LiveMode::Live { body_digest: None },
             html,
         )
-        .await
+        .await?;
+        Ok(live::Chrome { html, brand: None })
     }
     async fn prompt(app: &App, context: &PortalScope, back: &str) -> Option<String> {
         app.step_up

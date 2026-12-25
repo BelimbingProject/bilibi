@@ -42,6 +42,11 @@
 // Back within a page marked `data-history="params"` is a params update in
 // place; inside a workspace tile no address change adds a history entry.
 //
+// Pages open in place (ADR 49, "Pages opened in place" below): a plain link
+// to another workspace page, Back and Forward ask for the page over the open
+// socket, and the reply replaces the page's content inside the shell that is
+// already there. Whatever the server cannot show that way loads in full.
+//
 // Hooks: ui.js mounts and destroys `data-hook` controllers from DOM mutations;
 // this patcher reports the hooks whose attributes or subtree it touched through
 // BilibiUI.patched so each receives exactly one `updated` per patch.
@@ -100,6 +105,31 @@
   const params = () => Object.fromEntries(new URLSearchParams(location.search));
   const address = () => location.pathname + location.search;
   let shown = address(); // The path and query the page on screen was mounted for.
+  // ---- Pages opened in place: state ----------------------------------------
+  // The newest page change still unanswered: {id, href, pathname, hash, back}.
+  // Until it is answered the page on screen is the one being left, so nothing
+  // it raises is sent: the server would hand it to the page that takes its place.
+  let turning = null;
+  let leaving = false; // its content is being taken out, its answer in hand
+  const superseded = new Set(); // page changes a later click overtook
+  const LEFT_PAGE = 'Not sent while another page was opening. Try again.';
+  // The stylesheet and scripts this document loaded (`Assets::document_version`).
+  // Once the server names others, an update replaced them: the next page then
+  // loads in full, so no tab keeps running old scripts.
+  const ownAssets = document.querySelector('meta[name="bilibi-assets"]')?.content || '';
+  let outdated = false;
+  // Paths the server answered with a full load, so the next click goes straight there.
+  const inFull = new Set();
+  // Where each page was scrolled to when it was left, for Back and Forward.
+  const scrolls = new Map();
+  let loadingUntil = 0; // when a full load the browser is making would long be done
+  let settling = null; // {top, until}: a Back still waiting for panels to restore its scroll
+  // Says the new page's name to a screen reader, as a loaded document would.
+  const announcer = document.createElement('div');
+  announcer.id = 'page-announcer';
+  announcer.className = 'sr-only';
+  announcer.setAttribute('aria-live', 'polite');
+  if (document.querySelector('#app-shell[data-hook="AppShell"]')) document.body.append(announcer);
   // Names this page instance across a dropped socket. The server keeps what it
   // last mounted under this name for a short while, so a reconnect resumes the
   // page (an open dialog and its typed values) instead of mounting it anew.
@@ -241,9 +271,14 @@
       entry.onReply?.({type: 'error', message: 'The connection dropped before this change was confirmed. The draft is kept; check the stored value before retrying.'});
     }
     unconfirmed ||= [...inflight.values()].some((entry) => entry.intent.type === 'event');
+    // A page change the socket dropped under is not lost: it loads in full.
+    const lost = turning;
+    turning = null;
+    superseded.clear();
     inflight.clear();
     advanceAnswered();
     loading();
+    if (lost) loadInFull(lost);
     return hasDraft;
   }
 
@@ -331,6 +366,15 @@
     }, retryDelay);
   }
 
+  // Leaves for `href` by an ordinary load. A download leaves the page where
+  // it is, so nothing is torn down here.
+  function depart(href) {
+    loadingUntil = performance.now() + 10000;
+    turning = null;
+    superseded.clear();
+    location.assign(href);
+  }
+
   // A tab out of view tells the server, which stops this page's 15-second
   // refresh until the tab is shown again; the answer to that is a fresh page.
   function reportVisibility() {
@@ -366,8 +410,15 @@
   window.addEventListener('bilibi:tenant-switched', reconnectTenant);
 
   function enqueue(intent, meta = {}) {
+    if ((turning || leaving) && !meta.turn && ['event', 'params', 'upload', 'upload_cancel', 'step_up_setup'].includes(intent.type)) {
+      if (meta.source) settle({source: meta.source});
+      if (typeof meta.onReply === 'function') {
+        meta.onReply({type: 'error', target: intent.target || 'page', message: LEFT_PAGE, clear: false});
+      }
+      return;
+    }
     const form = meta.form || null;
-    const entry = {intent, source: meta.source || null, form,
+    const entry = {intent, source: meta.source || null, form, turn: meta.turn || null,
       submitDialog: form ? form.closest('dialog') : null,
       loading: !!meta.loading, navigation: !!meta.navigation, onReply: meta.onReply,
       prepareOriginal: meta.prepareOriginal, asked: !!meta.asked,
@@ -567,7 +618,25 @@
   }
 
   function receive(message) {
+    // Every reply to a page change a later one overtook: the page it carries
+    // is already being replaced, so neither it nor its panels are drawn.
+    if (superseded.has(message.request_id)) {
+      if (inflight.delete(message.request_id)) {
+        highestAnswered = Math.max(highestAnswered, message.request_id);
+        advanceAnswered();
+        loading();
+      }
+      return;
+    }
     const entry = message.request_id == null ? null : inflight.get(message.request_id);
+    if (entry?.turn && turning?.id === entry.id) {
+      turning = null;
+      superseded.clear();
+    }
+    // Back moved the address before its page arrived. Until then nothing about
+    // the page being left is drawn, nor may it take the address back.
+    const late = !!turning?.back && !message.redirect && ['page', 'fragment'].includes(message.type);
+    if (ownAssets && message.assets && message.assets !== ownAssets) outdated = true;
     // Acknowledge before patching: the busy mirror lifts and the control shows
     // whatever the reply renders for it.
     let draftReleased = false;
@@ -620,13 +689,22 @@
       const actionCompleted = !gate.dataset.stepUpPrompt && !destination.search;
       if (destination.origin === expected.origin && destination.pathname === expected.pathname && (sameQuery || actionCompleted)) {
         if (location.pathname !== expected.pathname) {
-          location.assign(expected.href);
+          depart(expected.href);
           return;
         }
         enqueue({type: 'navigate', path: expected.pathname, params: Object.fromEntries(expected.searchParams), step_up_complete: true}, {loading: true});
         loading();
         return;
       }
+    }
+    if (entry?.turn && message.type === 'error') {
+      loadInFull(entry.turn);
+      return;
+    }
+    if (late) {
+      entry?.onReply?.(message);
+      loading();
+      return;
     }
     if (message.type === 'tenant_switch') {
       forgetStepUpDraft();
@@ -638,10 +716,34 @@
       tenantReconnectTimer = setTimeout(reconnectTenant, 400);
       return;
     }
+    // A page opened in place replaces the page it leaves; any other reply is
+    // reconciled into the page it belongs to.
+    const fresh = !!(message.type === 'page' && message.mounted && !message.body_only && entry
+      && (entry.turn || entry.intent.type === 'params'));
     if (message.type === 'page') {
-      // Consent replies can hand the browser back to an OAuth client.
-      if (message.redirect) { location.assign(message.redirect); return; }
+      if (message.redirect) {
+        // The server cannot show this page in place: it loads in full, and so
+        // does the next link to it. A Back already stands on that address.
+        if (entry?.turn && message.in_full) {
+          if (inFull.size > 200) inFull.clear();
+          inFull.add(entry.turn.pathname);
+          loadInFull(entry.turn);
+          return;
+        }
+        // The browser is loading another document, and a reconnect for the
+        // page it leaves was told to reload that page: let the load finish.
+        if (!entry && performance.now() < loadingUntil
+          && new URL(message.redirect, location.href).pathname === location.pathname) return;
+        // Consent replies can hand the browser back to an OAuth client.
+        depart(message.redirect);
+        return;
+      }
       leaveNotices(message.url);
+      // The address moves first, so the new page's hooks read their own.
+      if (fresh) {
+        followAddress(message, entry);
+        leavePage(entry.turn?.href || location.href);
+      }
       if (entry?.intent.type === 'mount') holdDialogs();
       const saved = document.getElementById('app-shell')?.bilibiSavedPreferences;
       let released = false;
@@ -665,9 +767,9 @@
           });
           lastHTML = null;
         }
-      } else if (released || draftReleased || message.flash || message.html !== lastHTML) {
+      } else if (fresh || released || draftReleased || message.flash || message.html !== lastHTML) {
         patch(document.getElementById('app'), message.html, {
-          ...options, flash: message.flash, pageUrl: message.url || address(),
+          ...options, fresh, flash: message.flash, pageUrl: message.url || address(),
           stepUpComplete: entry?.intent.step_up_complete,
         });
         lastHTML = message.html;
@@ -676,14 +778,22 @@
       }
       if (entry?.intent.type === 'mount') replayDialogs('page');
       panelPath = message.panel_params ? new URL(message.url || location.href, location.href).pathname : null;
+      if (fresh) {
+        if (message.title) document.title = tabTitle(message.title);
+        // Without a turn, it is a Back the page's own history step turned
+        // into another page (`params`).
+        arrive(entry.turn || {back: true, hash: ''});
+      }
       showNotice('page', message.notice, entry?.asked);
     } else if (message.type === 'fragment') {
       // A panel's action can open a local page (a notification's link).
-      if (message.redirect) { location.assign(message.redirect); return; }
+      if (message.redirect) { depart(message.redirect); return; }
       const target = document.getElementById(message.target);
       if (target) patch(target, message.html, options);
       replayDialogs(message.target);
       showNotice(message.target, message.notice, entry?.asked);
+      // A page restored by Back grows as its panels arrive: keep its place.
+      if (settling) settleScroll();
     } else if (message.type === 'chunk') {
       // The upload hook that streams this entry reads its progress or error.
       window.dispatchEvent(new CustomEvent('bilibi:upload', {detail: message}));
@@ -712,23 +822,8 @@
         }
       }
     }
-    // The record's return address belongs to shared navigation, not the page's
-    // query state. Keep it when a live render canonicalizes that same page.
-    if (['page', 'fragment'].includes(message.type) && message.url) {
-      const current = new URL(location.href);
-      const next = new URL(message.url, location.href);
-      const returnTo = current.searchParams.get('return_to');
-      if (returnTo && next.origin === current.origin && next.pathname === current.pathname && !next.searchParams.has('return_to')) {
-        next.searchParams.set('return_to', returnTo);
-        message.url = next.pathname + next.search + next.hash;
-      }
-    }
-    if (['page', 'fragment'].includes(message.type) && message.url && message.url !== address()) {
-      // Framed pages and background/history corrections replace; a person's
-      // action pushes unless the intent explicitly asks to replace.
-      const push = message.history === 'push' && !framed && !(entry && entry.history === 'replace');
-      history[push ? 'pushState' : 'replaceState'](null, '', message.url);
-      shown = address();
+    if (fresh) window.dispatchEvent(new CustomEvent('bilibi:location'));
+    else if (['page', 'fragment'].includes(message.type) && followAddress(message, entry)) {
       window.dispatchEvent(new CustomEvent('bilibi:location'));
     }
     // Owner pushes (LiveBody.events) reach hooks once the patch is in place.
@@ -740,6 +835,31 @@
     if (showUnconfirmedNote && (message.type === 'page' || message.type === 'fragment')) noteUnconfirmedDialogs();
     if (entry?.prepareOriginal) flush();
     loading();
+  }
+
+  // Shows the address a reply names. Says whether it changed.
+  function followAddress(message, entry) {
+    if (!message.url) return false;
+    // A link opened in place is not the address yet: it is the one asked for,
+    // and it keeps the fragment it named.
+    const asked = new URL(entry?.turn ? entry.turn.href : location.href);
+    const next = new URL(message.url, location.href);
+    // The record's return address belongs to shared navigation, not the page's
+    // query state. Keep it when a live render canonicalizes that same page.
+    const returnTo = asked.searchParams.get('return_to');
+    if (returnTo && next.origin === asked.origin && next.pathname === asked.pathname && !next.searchParams.has('return_to')) {
+      next.searchParams.set('return_to', returnTo);
+    }
+    const url = next.pathname + next.search + next.hash;
+    const hash = entry?.turn?.hash || '';
+    if (url === address() && (!entry?.turn || hash === location.hash)) return false;
+    // Framed pages and background/history corrections replace; a person's
+    // action pushes unless the intent explicitly asks to replace.
+    const push = message.history === 'push' && !framed && entry?.history !== 'replace';
+    if (push && !entry?.turn) noteScroll(shown);
+    history[push ? 'pushState' : 'replaceState'](null, '', url + hash);
+    shown = address();
+    return true;
   }
 
   // ---- Keyed DOM patch -----------------------------------------------------
@@ -816,11 +936,13 @@
       form.reset();
     }
     const anchor = options.anchor && document.getElementById(options.anchor);
-    restoreScroll(scroll, options.navigation, anchor && root.contains(anchor) ? anchor : null);
+    // The shell around a page opened in place keeps its scroll (the menu);
+    // `arrive` places the new content.
+    restoreScroll(scroll, options.navigation && !options.fresh, anchor && root.contains(anchor) ? anchor : null);
     restoreFocus(focus);
     // A navigation replaces the page without parsing it, so the browser never
     // honours autofocus. Focus that control when the new page has none.
-    if (options.navigation) focusAutofocus(root);
+    if (options.navigation && !options.fresh) focusAutofocus(root);
     let revealedDuplicate = false;
     if (!hadReveal) {
       const reveal = document.getElementById(revealId);
@@ -1396,6 +1518,8 @@
 
   function sendChange(form) {
     clearTimeout(changeTimers.get(form));
+    // A timer that outlived its page: the form left with it.
+    if (!form.isConnected) return;
     const type = form.dataset.event;
     const values = formValues(form);
     const key = JSON.stringify(values);
@@ -1525,12 +1649,138 @@
   // leaves the page as it is: remounting it would drop what was typed.
   window.addEventListener('popstate', () => {
     if (address() === shown) return;
+    noteScroll(shown);
     shown = address();
-    if (!document.querySelector(gateSelector) && (panelPath === location.pathname || document.querySelector('#app [data-history="params"]'))) {
+    if (!turning && !document.querySelector(gateSelector) && (panelPath === location.pathname || document.querySelector('#app [data-history="params"]'))) {
       enqueue({type: 'params', path: location.pathname, params: params()}, {loading: true});
       return;
     }
+    if (opensInPlace()) {
+      turn(new URL(location.href), true);
+      return;
+    }
+    // A workspace page that cannot ask now (no connection, newer scripts
+    // waiting, a 2FA cover up) loads the address it stands on.
+    if (workspace()) {
+      location.reload();
+      return;
+    }
     enqueue(addressIntent(), {loading: true, navigation: true});
+  });
+
+  // ---- Pages opened in place ------------------------------------------------
+  // The workspace shell (not a tile's, a standalone review's or the portal's).
+  const workspace = () => !framed && !!document.querySelector('#app[data-live] #app-shell[data-hook="AppShell"] #app-content');
+  function opensInPlace() {
+    return workspace() && !outdated && !stopped && !!socket && socket.readyState === WebSocket.OPEN
+      && !document.querySelector(gateSelector);
+  }
+
+  function noteScroll(left) {
+    const main = document.getElementById('app-content');
+    // A page change under way already noted the page it leaves.
+    if (!main || turning) return;
+    scrolls.delete(left);
+    scrolls.set(left, main.scrollTop);
+    if (scrolls.size > 50) scrolls.delete(scrolls.keys().next().value);
+  }
+
+  // Asks for the page at `url`. The address and the content change together
+  // when the answer arrives; `back` is a history step, whose address the
+  // browser already shows.
+  function turn(url, back = false) {
+    if (!back) noteScroll(shown);
+    settling = null;
+    if (turning) superseded.add(turning.id);
+    const asked = {id: 0, href: url.href, pathname: url.pathname, hash: url.hash, back};
+    enqueue({type: 'navigate', path: url.pathname, params: Object.fromEntries(url.searchParams), in_place: true}, {
+      loading: true, navigation: true, history: back ? 'replace' : null, turn: asked,
+    });
+    asked.id = sequence;
+    turning = asked;
+  }
+
+  // A page change the live connection cannot answer is an ordinary load. Back
+  // already stands on its address, where assigning it again could only jump
+  // to its fragment.
+  function loadInFull(turned) {
+    if (turned.back) {
+      loadingUntil = performance.now() + 10000;
+      location.reload();
+    } else depart(turned.href);
+  }
+
+  // The tab's title as a loaded document carries it: the page's own name, or
+  // the heading of a page that shows one record.
+  function tabTitle({page, product}) {
+    const name = page || document.querySelector('#app-content h1')?.textContent.trim();
+    return !name || name === product ? product : `${name} \u00b7 ${product}`;
+  }
+
+  // The page being left goes whole, with its drafts, dialogs and hooks, before
+  // the one at `href` is put in. Reconciling one page into another would hand a
+  // typed value to a field of the next. Focus leaves first, so the new page
+  // finds none, as in a loaded document. Losing focus can commit a field, and
+  // the server already shows the new page, so nothing raised here is sent.
+  function leavePage(href) {
+    leaving = true;
+    document.activeElement?.blur();
+    document.getElementById('app-content')?.replaceChildren();
+    leaving = false;
+    stepUpDraft = null;
+    heldDialogs.clear();
+    window.BilibiUI?.opening?.(href);
+  }
+
+  // The new page is in: place it as a loaded document would be. A link starts
+  // at the top or at the fragment it names; Back returns to where the page
+  // was left. Focus goes to the page (its autofocus control when it has one),
+  // and a screen reader hears the page's name.
+  function arrive(turned) {
+    const main = document.getElementById('app-content');
+    if (!main) return;
+    const left = turned.back ? scrolls.get(address()) : undefined;
+    const anchor = left === undefined && turned.hash ? fragmentTarget(turned.hash) : null;
+    const top = left || 0;
+    if (anchor) anchor.scrollIntoView();
+    else main.scrollTop = top;
+    settling = top ? {top, until: performance.now() + 3000} : null;
+    const target = !anchor && [...main.querySelectorAll('[autofocus]')].find((el) => el.getClientRects().length);
+    (target || main).focus({preventScroll: true});
+    announcer.textContent = document.title;
+  }
+  function fragmentTarget(hash) {
+    try {
+      return document.getElementById(decodeURIComponent(hash.slice(1)));
+    } catch {
+      return null; // a fragment that is not valid text names nothing
+    }
+  }
+  function settleScroll() {
+    const main = document.getElementById('app-content');
+    if (!main || performance.now() > settling.until) { settling = null; return; }
+    main.scrollTop = settling.top;
+    if (main.scrollTop >= settling.top) settling = null;
+  }
+  // The person scrolling ends the restoring.
+  for (const name of ['wheel', 'touchmove', 'keydown', 'pointerdown']) {
+    window.addEventListener(name, () => { settling = null; }, {passive: true, capture: true});
+  }
+
+  // A plain click on a link to another page of this site opens it in place.
+  // Listening on `window` lets every other click handler speak first: one
+  // that takes the click (a tab's patch, a post, a tile) leaves nothing here.
+  window.addEventListener('click', (event) => {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const link = event.target instanceof Element && event.target.closest('a[href]');
+    if (!(link instanceof HTMLAnchorElement) || !opensInPlace()) return;
+    if (link.hasAttribute('download') || link.dataset.method || (link.target && link.target !== '_self')) return;
+    const url = new URL(link.href, location.href);
+    if (url.origin !== location.origin || inFull.has(url.pathname)) return;
+    // A fragment of the page on screen stays the browser's own jump.
+    if (url.hash && url.pathname === location.pathname && url.search === location.search) return;
+    event.preventDefault();
+    turn(url);
   });
 
   document.addEventListener('click', event => {
@@ -1554,7 +1804,10 @@
   });
 
   document.addEventListener('bilibi:navigate', ({detail}) => {
-    enqueue({type: 'navigate', path: detail.path, params: detail.params || {}}, {loading: true, navigation: true});
+    const url = new URL(detail.path, location.origin);
+    for (const [name, value] of Object.entries(detail.params || {})) url.searchParams.set(name, value);
+    if (opensInPlace()) turn(url);
+    else location.assign(url.href);
   });
 
   // The live page's own address with other params: the
