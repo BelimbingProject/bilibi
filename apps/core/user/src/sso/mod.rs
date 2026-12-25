@@ -12,7 +12,7 @@ mod provider;
 pub(crate) mod web;
 use crate::{Login, UserService};
 use bilibi_database::{Change, Context, Error, MutationTransaction, Result};
-use bilibi_tenancy::{AccountKind, Scope};
+use bilibi_tenancy::Scope;
 use config::Connection;
 pub use config::{ConfigurationError, IdentityConfiguration};
 pub(super) use provider::Registry;
@@ -427,7 +427,6 @@ impl UserService {
                 .map(|(_, domain)| domain.to_ascii_lowercase());
             if config::claim(&identity.claims, &c.config.email_verified_claim) != Some(&json!(true))
                 || !domain.is_some_and(|domain| c.config.allowed_email_domains.contains(&domain))
-                || crate::accounts::email_taken(tx.sql(), &email, None).await?
             {
                 return Err(Error::Forbidden);
             }
@@ -460,7 +459,7 @@ impl UserService {
                         organisation_id: bilibi_party_ids::OrganisationId::new(company)
                             .map_err(|_| Error::Invalid)?,
                         title: None,
-                        work_email: Some(email.clone()),
+                        work_email: Some(email),
                         work_phone: None,
                         dates: bilibi_affiliation::EffectiveDates::new(None, None)
                             .map_err(|_| Error::Invalid)?,
@@ -471,7 +470,7 @@ impl UserService {
             let person = person.id.get();
             let affiliation = affiliation.id.get();
             let id=tx.mutate(move|sql|Box::pin(async move{
-    let created=crate::sign_in_identity::create(sql,tenant,AccountKind::Staff,&email,&password,true).await?;
+    let created=crate::sign_in_identity::provision(sql,tenant,&password).await?;
     let id=created.user;
     sql.execute("INSERT INTO users(id,tenant_id,identity_id,name,person_id) VALUES($1,$2,$3,$4,$5)",&[&id,&tenant,&created.identity,&name,&person]).await?;
     Ok((id,vec![created.change,change("user",id,json!(null),json!({"name":name,"identity_id":created.identity,"person_id":person,"affiliation_id":affiliation,"organisation_id":company,"provisioned_by":"sso"}))]))

@@ -12,6 +12,25 @@ pub(crate) struct Created {
     pub change: Change,
 }
 
+/// A company provider supplies contact details for its tenant. The staff
+/// identity gets a separate, unverified internal address.
+pub(crate) async fn provision(
+    sql: &(impl GenericClient + Sync),
+    tenant: i64,
+    password_hash: &str,
+) -> Result<Created> {
+    let address = format!("{}@provisioned.invalid", uuid::Uuid::new_v4().simple());
+    create(
+        sql,
+        tenant,
+        AccountKind::Staff,
+        &address,
+        password_hash,
+        false,
+    )
+    .await
+}
+
 /// Reserves the account id and creates its credential identity. Staff
 /// identities are installation-owned; customer identities retain a tenant.
 pub(crate) async fn create(

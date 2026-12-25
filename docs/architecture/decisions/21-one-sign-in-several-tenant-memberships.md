@@ -4,7 +4,7 @@
 **Status:** Accepted; implemented
 **Agents:** codex/gpt-5
 **Scope:** Staff identity across tenant boundaries
-**Last Updated:** 2026-11-22
+**Last Updated:** 2026-12-26
 
 ## Decision
 
@@ -19,7 +19,7 @@
 - Removing any membership removes only that membership. The last removal starts the installation operator's configurable unused-identity retention clock; a later invitation cancels it. Exceptional mailbox recovery, immediate orphan deletion and the final retention sweep are server-owner commands, never tenant operations.
 - Customer portal accounts remain tenant-bound identities and never become portable staff memberships.
 
-The dedicated first-owner invitation remains defence in depth. An identity first created through SSO can establish portable proof through verified-mail recovery before entering a tenant with no suitable SSO.
+The dedicated first-owner invitation remains defence in depth. SSO and SCIM provision staff with an unverified internal sign-in address. The work email belongs to the tenant’s contact records. The holder can accept a separate invitation at that mailbox for a portable sign-in.
 
 ## Why
 
