@@ -255,6 +255,15 @@ async fn main() -> Outcome {
         .login(&mut db, "ai@agent.my", bilibi_walkthrough_fixture::PASSWORD)
         .await?;
     let human = app.security.guard(&db, &login.token).await?;
+    let administrator_login = app
+        .user
+        .login(
+            &mut db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await?;
+    let administrator = app.security.guard(&db, &administrator_login.token).await?;
     let access = app.services.get::<AgentAccess>("core/agent.grants")?;
     let device = access
         .start_device(&db, CLIENT_ID, "Authz parity walkthrough")
@@ -1038,7 +1047,13 @@ async fn main() -> Outcome {
     )?;
     db.release();
     grants
-        .set_direct(&mut db, &human, human.user(), "admin.authz.role.list", None)
+        .set_direct(
+            &mut db,
+            &administrator,
+            human.user(),
+            "admin.authz.role.list",
+            None,
+        )
         .await?;
     let selected = vec![fields[0].clone()];
     let expected = {
@@ -1081,7 +1096,7 @@ async fn main() -> Outcome {
     grants
         .set_direct(
             &mut db,
-            &human,
+            &administrator,
             human.user(),
             "admin.authz.field.manage",
             None,
@@ -1108,7 +1123,7 @@ async fn main() -> Outcome {
     grants
         .set_direct(
             &mut db,
-            &human,
+            &administrator,
             human.user(),
             "admin.authz.role.create",
             None,
@@ -1195,7 +1210,7 @@ async fn main() -> Outcome {
     grants
         .set_direct(
             &mut db,
-            &human,
+            &administrator,
             human.user(),
             "admin.authz.step-up.manage",
             None,
@@ -1262,7 +1277,7 @@ async fn main() -> Outcome {
     grants
         .set_direct(
             &mut db,
-            &human,
+            &administrator,
             human.user(),
             "admin.authz.step-up.manage",
             None,
@@ -1384,7 +1399,7 @@ async fn main() -> Outcome {
     grants
         .set_direct(
             &mut db,
-            &human,
+            &administrator,
             human.user(),
             "admin.authz.field.manage",
             None,

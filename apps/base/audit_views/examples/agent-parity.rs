@@ -242,6 +242,11 @@ async fn main() -> Outcome {
         )
         .await?;
     let admin = app.security.guard(&db, &login.token).await?;
+    let restorer_login = app
+        .user
+        .login(&mut db, "ai@agent.my", bilibi_walkthrough_fixture::PASSWORD)
+        .await?;
+    let restorer = app.security.guard(&db, &restorer_login.token).await?;
     let operator = bilibi_tenancy::platform_operator(&**db.get().await?).await?;
     db.release();
     check(
@@ -385,7 +390,7 @@ async fn main() -> Outcome {
     grants
         .set_direct(
             &mut db,
-            &admin,
+            &restorer,
             admin.user(),
             "admin.audit.log.manage",
             None,
@@ -479,7 +484,13 @@ async fn main() -> Outcome {
             && unchanged,
     )?;
     grants
-        .set_direct(&mut db, &admin, admin.user(), "admin.audit.log.list", None)
+        .set_direct(
+            &mut db,
+            &restorer,
+            admin.user(),
+            "admin.audit.log.list",
+            None,
+        )
         .await?;
     let pages = app
         .services
@@ -639,7 +650,13 @@ async fn main() -> Outcome {
         .await?;
     let refused = verify_click(&mut integrity, &mut db, &admin, &login.token).await?;
     grants
-        .set_direct(&mut db, &admin, admin.user(), "admin.audit.log.list", None)
+        .set_direct(
+            &mut db,
+            &restorer,
+            admin.user(),
+            "admin.audit.log.list",
+            None,
+        )
         .await?;
     check(
         "Verify click without permission says so, not impersonation",

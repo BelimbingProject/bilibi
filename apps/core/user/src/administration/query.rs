@@ -31,7 +31,7 @@ fn escape_like(text: &str) -> String {
 }
 
 const STATEMENT: &str = "WITH filtered_users AS (
-  SELECT u.id,u.name,COALESCE(i.email,v.email) AS email,u.created_at,
+  SELECT u.id,u.name,COALESCE(u.work_email,i.email,v.email) AS email,u.created_at,
     u.status AS membership,
     v.id AS invitation_id,
     v.delivery AS invitation_delivery,
@@ -45,7 +45,7 @@ const STATEMENT: &str = "WITH filtered_users AS (
   CROSS JOIN LATERAL (SELECT ($9::bool AND u.id<>$10 AND u.identity_id IS NOT NULL AND ($11::bool OR (NOT {owner_only} AND NOT u.id=ANY($12::bigint[])))) AS can_reset) eligibility
   WHERE u.tenant_id = $1 AND u.kind = 'staff' AND u.deleted_at IS NULL
     AND ((u.status IN ('active','disabled') AND i.id IS NOT NULL) OR (u.status='invited' AND u.identity_id IS NULL AND v.id IS NOT NULL))
-    AND ($2::text IS NULL OR u.name ILIKE $2 OR COALESCE(i.email,v.email) ILIKE $2)
+    AND ($2::text IS NULL OR u.name ILIKE $2 OR COALESCE(u.work_email,i.email,v.email) ILIKE $2)
     AND (cardinality($3::bigint[]) = 0 OR EXISTS (
       SELECT 1 FROM effective_principal_roles pr WHERE pr.tenant_id = u.tenant_id AND pr.user_id = u.id AND pr.role_id = ANY($3)))
     AND ($7::text IS NULL OR u.status=$7)
@@ -188,7 +188,7 @@ pub(super) async fn recovery_entry(
     let actor_identity = crate::sign_in_identity::id(client, scope.tenant(), scope.user()).await?;
     client
         .query_opt(
-            "SELECT u.id,u.name,i.email,u.created_at,u.status,\
+            "SELECT u.id,u.name,COALESCE(u.work_email,i.email),u.created_at,u.status,\
              (SELECT company_name FROM user_two_factor_reset_requests r WHERE r.tenant_id=u.tenant_id AND r.user_id=u.id AND r.closed_at IS NULL ORDER BY r.requested_at DESC LIMIT 1),\
              (SELECT max(requested_at) FROM user_two_factor_reset_requests r WHERE r.tenant_id=u.tenant_id AND r.user_id=u.id AND r.closed_at IS NULL),\
              EXISTS(SELECT 1 FROM user_two_factor f WHERE f.identity_id=u.identity_id AND f.confirmed_at IS NOT NULL)\

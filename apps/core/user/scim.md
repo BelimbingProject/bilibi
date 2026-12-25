@@ -18,7 +18,7 @@ The token is generated with 244 random bits, stored sealed with the installation
 
 ## People and sign-in
 
-`userName` is the provider's email-shaped tenant provisioning identifier. Creation provisions a membership with an unverified internal identity address, plus the Person, business affiliation and first desk in one audited transaction. SCIM keeps `userName` in the tenant's document on creation and updates. Contact changes update tenant-owned Person and affiliation facts. Display name updates the Person and membership. SCIM supplies no password. Staff use their linked company sign-in.
+`userName` is the provider's email-shaped tenant provisioning identifier. Creation provisions a membership with an unverified internal identity address, plus the Person, business affiliation and first desk in one audited transaction. SCIM keeps `userName` in the tenant's document on creation and updates. The account uses the provider's first email, or `userName`, for this tenant's mail and display. Contact changes update tenant-owned Person and affiliation facts. Display name updates the Person and membership. SCIM supplies no password. Staff use their linked company sign-in.
 
 An existing local account is never adopted by matching an email. A duplicate sign-in address returns 409. A provisioned account's Person and business affiliation remain bound to the original provisioning record; a later local Person reassignment cannot let the old connection edit a different identity. Removing the provider company's desk does not stop that provider from updating or deactivating its own provisioned record.
 

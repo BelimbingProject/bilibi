@@ -283,6 +283,9 @@ async fn walkthrough() -> Result<()> {
     let mut admin = auth
         .authenticate(&**client, 1, 4, "watchers-domains".into())
         .await?;
+    let operator = auth
+        .authenticate(&**client, 1, 6, "watchers-domains".into())
+        .await?;
     db.release();
     let plans = services.get::<Plans>("base/agent_api.plans")?;
     // The fixture administrator starts without a Person or desk. Give this
@@ -438,7 +441,7 @@ async fn walkthrough() -> Result<()> {
                 .get(0);
             check(inactive, "refused approval leaves the draft inactive")?;
             grants
-                .set_direct(db, &admin, admin.user(), bilibi_activity::MANAGE, None)
+                .set_direct(db, &operator, admin.user(), bilibi_activity::MANAGE, None)
                 .await?;
         }
 
@@ -491,7 +494,7 @@ async fn walkthrough() -> Result<()> {
                 .get(0);
             check(disabled, "refused re-enabling leaves the watcher off")?;
             grants
-                .set_direct(db, &admin, admin.user(), bilibi_activity::MANAGE, None)
+                .set_direct(db, &operator, admin.user(), bilibi_activity::MANAGE, None)
                 .await?;
             write(
                 db,

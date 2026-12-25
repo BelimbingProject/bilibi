@@ -612,7 +612,7 @@ impl UserService {
         let scope = self.fresh(client, scope).await?;
         bilibi_authz::authorize_key(client, &scope, INVITE).await?;
         operator_own_sign_in(&scope, &email)?;
-        if self.already_member(client, &scope, &email).await? {
+        if crate::sign_in_identity::in_tenant(client, scope.tenant(), &email).await? {
             return Err(InvitationError::Validation(vec![field_error(
                 "email",
                 "already belongs to this workspace",
@@ -682,21 +682,6 @@ impl UserService {
             .collect())
     }
 
-    async fn already_member(
-        &self,
-        client: &(impl tokio_postgres::GenericClient + Sync),
-        scope: &Scope,
-        email: &str,
-    ) -> Result<bool> {
-        Ok(client
-            .query_opt(
-                "SELECT 1 FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.kind='staff' AND i.deleted_at IS NULL WHERE u.tenant_id=$1 AND lower(i.email)=$2 AND u.deleted_at IS NULL",
-                &[&scope.tenant(), &email],
-            )
-            .await?
-            .is_some())
-    }
-
     /// [`UserService::invite_member`] inside the caller's audited transaction
     /// (an agent plan's commit, which may carry several invitations): the same
     /// checks, role grants with their step-up, and the email once the caller
@@ -727,7 +712,7 @@ impl UserService {
         // operator, as it names a deployment's first-owner invitation.
         let inviter = scope.setup_operator().is_none().then(|| scope.user());
         operator_own_sign_in(&scope, &email)?;
-        if self.already_member(tx.sql(), &scope, &email).await? {
+        if crate::sign_in_identity::in_tenant(tx.sql(), tenant, &email).await? {
             return Err(InvitationError::Validation(vec![field_error(
                 "email",
                 "already belongs to this workspace",

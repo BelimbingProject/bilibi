@@ -564,7 +564,7 @@ impl UserService {
                     organisation_id: bilibi_party_ids::OrganisationId::new(c.company)
                         .map_err(|_| ScimError::invalid())?,
                     title: None,
-                    work_email: Some(email),
+                    work_email: Some(email.clone()),
                     work_phone: None,
                     dates: bilibi_affiliation::EffectiveDates::new(None, None)
                         .map_err(|_| ScimError::invalid())?,
@@ -587,9 +587,9 @@ impl UserService {
         let user=tx.mutate(move|sql|Box::pin(async move{
             let created=crate::sign_in_identity::provision(sql,tenant,&password).await?;
             let user=created.user;
-            sql.execute("INSERT INTO users(id,tenant_id,identity_id,name,person_id) VALUES($1,$2,$3,$4,$5)",&[&user,&tenant,&created.identity,&name,&person]).await?;
+            sql.execute("INSERT INTO users(id,tenant_id,identity_id,name,person_id,work_email) VALUES($1,$2,$3,$4,$5,$6)",&[&user,&tenant,&created.identity,&name,&person,&email]).await?;
             let row:i64=sql.query_one("INSERT INTO user_scim_users(tenant_id,provider_id,resource_id,user_id,document,person_id,affiliation_id) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id",&[&tenant,&provider,&id,&user,&saved,&person,&affiliation]).await?.get(0);
-            Ok((user,vec![created.change,change("user",user,Value::Null,json!({"name":name,"identity_id":created.identity,"person_id":person,"affiliation_id":affiliation,"organisation_id":company,"provisioned_by":"scim"})),change("user.scim_user",row,Value::Null,saved)]))
+            Ok((user,vec![created.change,change("user",user,Value::Null,json!({"name":name,"work_email":email,"identity_id":created.identity,"person_id":person,"affiliation_id":affiliation,"organisation_id":company,"provisioned_by":"scim"})),change("user.scim_user",row,Value::Null,saved)]))
         })).await?;
         crate::desks::provision_in(tx, company, person).await?;
         // The provisioning administrator explicitly controls the immutable subject.
@@ -678,7 +678,7 @@ impl UserService {
         let saved = doc.clone();
         tx.mutate(move|sql|Box::pin(async move{
             let previous=sql.query_one("SELECT u.name FROM users u WHERE u.tenant_id=$1 AND u.id=$2 FOR UPDATE OF u",&[&tenant,&user]).await?;
-            sql.execute("UPDATE users SET name=$3,version=version+1,updated_at=now() WHERE tenant_id=$1 AND id=$2",&[&tenant,&user,&name]).await?;
+            sql.execute("UPDATE users SET name=$3,work_email=$4,version=version+1,updated_at=now() WHERE tenant_id=$1 AND id=$2",&[&tenant,&user,&name,&email]).await?;
             sql.execute("UPDATE user_scim_users SET document=$3,active=$4 WHERE tenant_id=$1 AND id=$2",&[&tenant,&record,&saved,&active]).await?;
             Ok(((),vec![
                 change("user",user,json!({"name":previous.get::<_,String>(0)}),json!({"name":name})),

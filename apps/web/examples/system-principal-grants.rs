@@ -103,6 +103,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
     let manager = app.security.guard(db, &manager_login.token).await?;
+    let operator_login = app
+        .user
+        .login(db, "ai@agent.my", bilibi_walkthrough_fixture::PASSWORD)
+        .await?;
+    let operator = app.security.guard(db, &operator_login.token).await?;
     let manager_browser = Browser {
         app: &app,
         token: &manager_login.token,
@@ -229,7 +234,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "list offers to clear a deny without {held_back}"
         );
         grants
-            .set_direct(db, &admin, admin.user(), held_back, None)
+            .set_direct(db, &operator, admin.user(), held_back, None)
             .await?;
         println!("clearing a deny refused without {held_back}");
     }
@@ -298,7 +303,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await;
     grants
-        .set_direct(db, &admin, admin.user(), CAPABILITY, None)
+        .set_direct(db, &operator, admin.user(), CAPABILITY, None)
         .await?;
     // Disposable configuration only: enable the real host's step-up enforcement,
     // then restore Dev. No policy or credential bypass is added to the product.
@@ -343,7 +348,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     grants
         .set_direct(
             db,
-            &admin,
+            &operator,
             admin.user(),
             "admin.authz.system-principal.revoke",
             None,

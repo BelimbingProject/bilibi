@@ -135,7 +135,7 @@ async fn recipient_rows(
     };
     let mut recipients = Vec::new();
     for (tenant, user) in pairs {
-        if let Some(row) = tx.sql().query_opt("SELECT u.name,i.email FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.status='active' AND i.deleted_at IS NULL WHERE u.tenant_id=$1 AND u.id=$2 AND u.kind='staff' AND u.status='active' AND u.deleted_at IS NULL AND NOT EXISTS(SELECT 1 FROM user_scim_users scim WHERE scim.tenant_id=u.tenant_id AND scim.user_id=u.id AND NOT scim.active)", &[&tenant,&user]).await? {
+        if let Some(row) = tx.sql().query_opt("SELECT u.name,COALESCE(u.work_email,i.email) FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.status='active' AND i.deleted_at IS NULL WHERE u.tenant_id=$1 AND u.id=$2 AND u.kind='staff' AND u.status='active' AND u.deleted_at IS NULL AND NOT EXISTS(SELECT 1 FROM user_scim_users scim WHERE scim.tenant_id=u.tenant_id AND scim.user_id=u.id AND NOT scim.active)", &[&tenant,&user]).await? {
             recipients.push(Recipient { tenant, user, name: row.get(0), email: row.get(1) });
             if recipients.len() == MAX_RECIPIENTS { break; }
         }
@@ -197,7 +197,7 @@ pub(crate) async fn security_address(
 ) -> Result<Option<(String, String)>> {
     Ok(client
         .query_opt(
-            "SELECT u.name,i.email FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.id=$2 AND u.anonymised_at IS NULL AND i.deleted_at IS NULL",
+            "SELECT u.name,COALESCE(u.work_email,i.email) FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.id=$2 AND u.anonymised_at IS NULL AND i.deleted_at IS NULL",
             &[&tenant, &user],
         )
         .await?
@@ -285,7 +285,7 @@ impl Emails {
         let client = db.get().await?;
         let Some(row) = client
             .query_opt(
-                "SELECT r.user_id,u.name,i.email,r.company_name,to_char(r.requested_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI UTC'),u.kind='customer',r.recipient_kind='installation_owner' FROM user_two_factor_reset_requests r JOIN users u ON u.tenant_id=r.tenant_id AND u.id=r.user_id JOIN user_identities i ON i.id=u.identity_id WHERE r.tenant_id=$1 AND r.id=$2 AND r.closed_at IS NULL",
+                "SELECT r.user_id,u.name,COALESCE(u.work_email,i.email),r.company_name,to_char(r.requested_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI UTC'),u.kind='customer',r.recipient_kind='installation_owner' FROM user_two_factor_reset_requests r JOIN users u ON u.tenant_id=r.tenant_id AND u.id=r.user_id JOIN user_identities i ON i.id=u.identity_id WHERE r.tenant_id=$1 AND r.id=$2 AND r.closed_at IS NULL",
                 &[&tenant, &request],
             )
             .await?
@@ -344,7 +344,7 @@ pub(crate) async fn request_in(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
 ) -> Result<RequestOutcome> {
-    let row = tx.sql().query_one("SELECT u.identity_id,u.name,i.email,u.organisation_id FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.id=$2", &[&scope.tenant(),&scope.user()]).await?;
+    let row = tx.sql().query_one("SELECT u.identity_id,u.name,COALESCE(u.work_email,i.email),u.organisation_id FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.id=$2", &[&scope.tenant(),&scope.user()]).await?;
     let identity: i64 = row.get(0);
     let name: String = row.get(1);
     let email: String = row.get(2);

@@ -210,7 +210,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let client = db.get().await?;
             let user: i64 = client
                 .query_one(
-                    "SELECT u.id FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND i.email=$2",
+                    "SELECT id FROM users WHERE tenant_id=$1 AND work_email=$2",
                     &[&1_i64, &"bilibi-a-new@example.test"],
                 )
                 .await?
@@ -230,8 +230,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let client = db.get().await?;
             let user: i64 = client
                 .query_one(
-                    "SELECT u.id FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND i.email=$2",
+                    "SELECT id FROM users WHERE tenant_id=$1 AND work_email=$2",
                     &[&1_i64, &"bilibi-a-new@example.test"],
+                )
+                .await?
+                .get(0);
+            let address: String = client
+                .query_one(
+                    "SELECT i.email FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.id=$2",
+                    &[&1_i64, &user],
                 )
                 .await?
                 .get(0);
@@ -240,10 +247,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             set_fixture_password(db, user, &fallback).await?;
             println!(
                 "linked password admitted: {}",
-                users
-                    .login(db, "bilibi-a-new@example.test", &fallback)
-                    .await
-                    .is_ok()
+                users.login(db, &address, &fallback).await.is_ok()
             );
             println!(
                 "emergency password admitted: {}",
@@ -311,8 +315,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let client = db.get().await?;
             let member: i64 = client
                 .query_one(
-                    "SELECT u.id FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND i.email=$2",
+                    "SELECT id FROM users WHERE tenant_id=$1 AND work_email=$2",
                     &[&1_i64, &"bilibi-a-new@example.test"],
+                )
+                .await?
+                .get(0);
+            let address: String = client
+                .query_one(
+                    "SELECT i.email FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.id=$2",
+                    &[&1_i64, &member],
                 )
                 .await?
                 .get(0);
@@ -336,9 +347,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!(
                 "enforced member refused with the company sign-in reason: {}",
                 matches!(
-                    users
-                        .login(db, "bilibi-a-new@example.test", &fallback)
-                        .await,
+                    users.login(db, &address, &fallback).await,
                     Err(bilibi_user::CredentialError::CompanySignInRequired)
                 )
             );

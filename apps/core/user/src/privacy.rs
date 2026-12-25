@@ -186,7 +186,7 @@ impl Handler for Accounts {
             grant.check_subject(scope, subject)?;
             let accounts = client
                 .query(
-                    "SELECT u.id,u.name,i.email,u.status,i.email_verified_at::text,u.deleted_at::text,\
+                    "SELECT u.id,u.name,COALESCE(u.work_email,i.email),u.status,i.email_verified_at::text,u.deleted_at::text,\
                      coalesce((SELECT jsonb_agg(jsonb_build_object('type',n.type,'title',n.title,'body',n.body,'url',n.url,'read_at',n.read_at::text,'created_at',n.created_at::text) ORDER BY n.id) \
                        FROM notifications n WHERE n.tenant_id=u.tenant_id AND n.user_id=u.id),'[]'::jsonb), \
                      coalesce((SELECT jsonb_agg(s.document ORDER BY s.id) FROM user_scim_users s \
@@ -606,7 +606,7 @@ impl Handler for Accounts {
                             let mut other: Vec<(&'static str, i64)> = Vec::new();
                             if !done {
                                 sql.execute(
-                                    "UPDATE users SET name=$3,status='deleted',deleted_at=coalesce(deleted_at,now()),anonymised_at=now(),version=version+1,updated_at=now() WHERE tenant_id=$1 AND id=$2",
+                                    "UPDATE users SET name=$3,work_email=NULL,status='deleted',deleted_at=coalesce(deleted_at,now()),anonymised_at=now(),version=version+1,updated_at=now() WHERE tenant_id=$1 AND id=$2",
                                     &[&tenant, &user, &ERASED],
                                 )
                                 .await?;

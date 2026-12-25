@@ -92,7 +92,7 @@ pub async fn standing(client: &dyn ProofClient, tenant: i64, user: i64) -> Resul
     }
     let Some(row) = client
         .query_opt(
-            "SELECT u.name,i.email,u.person_id,u.affiliation_id,u.organisation_id,u.kind FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.deleted_at IS NULL AND i.status='active' WHERE u.tenant_id=$1 AND u.id=$2 AND u.deleted_at IS NULL AND u.status='active' AND NOT EXISTS(SELECT 1 FROM user_scim_users s WHERE s.tenant_id=u.tenant_id AND s.user_id=u.id AND NOT s.active)",
+            "SELECT u.name,COALESCE(u.work_email,i.email),u.person_id,u.affiliation_id,u.organisation_id,u.kind FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.deleted_at IS NULL AND i.status='active' WHERE u.tenant_id=$1 AND u.id=$2 AND u.deleted_at IS NULL AND u.status='active' AND NOT EXISTS(SELECT 1 FROM user_scim_users s WHERE s.tenant_id=u.tenant_id AND s.user_id=u.id AND NOT s.active)",
             &[&tenant, &user],
         )
         .await?
@@ -503,7 +503,7 @@ pub enum LinkError {
     #[error(transparent)]
     Access(#[from] Error),
 }
-const ACCOUNT_COLUMNS: &str = "u.id AS user_id,u.name,i.email,u.status,i.email_verified_at,u.person_id,u.version,u.created_at,u.updated_at,i.id AS identity_id,i.status='active' AND i.deleted_at IS NULL AS identity_active";
+const ACCOUNT_COLUMNS: &str = "u.id AS user_id,u.name,COALESCE(u.work_email,i.email) AS email,u.status,CASE WHEN u.work_email IS NULL THEN i.email_verified_at END AS email_verified_at,u.person_id,u.version,u.created_at,u.updated_at,i.id AS identity_id,i.status='active' AND i.deleted_at IS NULL AS identity_active";
 
 fn account_from_row(row: &Row) -> Result<Account> {
     let email_verified_at: Option<std::time::SystemTime> = row.get(4);
@@ -557,7 +557,7 @@ pub(crate) async fn list_accounts_on(
         return Err(Error::Invalid);
     }
     bilibi_authz::authorize_key(client, scope, LIST).await?;
-    let filter = "u.tenant_id=$1 AND u.kind='staff' AND u.status='active' AND u.deleted_at IS NULL AND i.status='active' AND i.deleted_at IS NULL AND ($2::text IS NULL OR strpos(lower(u.name), lower($2))>0 OR strpos(lower(i.email), lower($2))>0)";
+    let filter = "u.tenant_id=$1 AND u.kind='staff' AND u.status='active' AND u.deleted_at IS NULL AND i.status='active' AND i.deleted_at IS NULL AND ($2::text IS NULL OR strpos(lower(u.name), lower($2))>0 OR strpos(lower(COALESCE(u.work_email,i.email)), lower($2))>0)";
     // One statement: the page and its total read the same snapshot, and an
     // out-of-range page still reports the total through the left join.
     let rows = client

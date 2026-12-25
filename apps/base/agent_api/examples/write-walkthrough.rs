@@ -290,6 +290,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         app: &app,
         token: &login.token,
     };
+    let operator_login = app
+        .user
+        .login(db, "ai@agent.my", bilibi_walkthrough_fixture::PASSWORD)
+        .await?;
+    let operator = app.security.guard(db, &operator_login.token).await?;
     let viewer_login = app
         .user
         .login(
@@ -642,7 +647,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     grants
         .set_direct(
             db,
-            &admin,
+            &operator,
             admin.user(),
             "base.agent-api.reference.update",
             None,

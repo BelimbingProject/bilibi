@@ -106,6 +106,7 @@ pub(super) struct Panel {
     attached: Vec<AttachedAddress>,
     countries: Vec<Choice>,
     can_manage: bool,
+    on_other_desk: bool,
     read_only: bool,
     notice: Option<(NoticeKind, String)>,
     attach: Option<AttachDraft>,
@@ -149,6 +150,7 @@ impl Panel {
             attached: Vec::new(),
             countries: Vec::new(),
             can_manage: false,
+            on_other_desk: false,
             read_only: false,
             notice: None,
             attach: None,
@@ -177,18 +179,20 @@ impl Panel {
     }
     async fn reload(&mut self, db: &Db, scope: &Scope) -> Result<()> {
         self.read_only = self.owner_read_only(db, scope).await?;
-        self.can_manage = !self.read_only && {
+        let (holds, here) = {
             let client = db.get().await?;
             let keys = effective_capabilities(&**client, scope).await?;
-            keys.contains(self.profile.capability)
-                && match self.owner {
-                    PartyId::Organisation(id) => {
-                        scope.current_company() == Some(id)
-                            || keys.contains(bilibi_company::TENANT_WIDE)
-                    }
-                    PartyId::Person(_) => true,
+            let here = match self.owner {
+                PartyId::Organisation(id) => {
+                    scope.current_company() == Some(id)
+                        || keys.contains(bilibi_company::TENANT_WIDE)
                 }
+                PartyId::Person(_) => true,
+            };
+            (keys.contains(self.profile.capability), here)
         };
+        self.can_manage = !self.read_only && holds && here;
+        self.on_other_desk = holds && !here;
         self.attached = self.pages.addresses.attached(db, scope, self.owner).await?;
         sort(&mut self.attached, &self.sort_by, self.sort_dir);
         self.columns
