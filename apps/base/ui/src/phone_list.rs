@@ -36,6 +36,20 @@ impl PhoneRole {
     }
 }
 
+/// How one column reads on a narrow screen. Desktop ignores it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PhoneColumn {
+    /// Sort key that orders the columns.
+    pub rank: usize,
+    /// The place on the phone card, or `None` in phone-table mode.
+    pub role: Option<PhoneRole>,
+    /// Left out below 640 px because the caller narrowed a phone table with
+    /// [`FlexTable::phone_columns`].
+    pub hidden: bool,
+    /// The frozen first column of a phone table.
+    pub sticky: bool,
+}
+
 const DEFAULT_MAX_FIELDS: usize = 2;
 const EXPLICIT_MAX_FIELDS: usize = 4;
 
@@ -310,29 +324,6 @@ fn default_layout(table: &FlexTable<'_>) -> Layout {
     }
 }
 
-pub fn role(table: &FlexTable<'_>, column: &FlexColumn) -> Option<PhoneRole> {
-    let layout = layout(table)?;
-    let index = table
-        .columns
-        .iter()
-        .position(|candidate| candidate.id == column.id)?;
-    layout
-        .role(index)
-        .or(column.added.then_some(PhoneRole::Field))
-}
-
-pub fn rank(table: &FlexTable<'_>, column: &FlexColumn) -> usize {
-    let Some(layout) = layout(table) else {
-        return 0;
-    };
-    table
-        .columns
-        .iter()
-        .position(|candidate| candidate.id == column.id)
-        .map(|index| layout.rank(index))
-        .unwrap_or(999)
-}
-
 fn declared_phone_indices(table: &FlexTable<'_>) -> Vec<usize> {
     let mut indices = Vec::new();
     for spec in &table.phone_columns {
@@ -373,79 +364,49 @@ impl<'a> FlexTable<'a> {
         self
     }
 
-    /// Where this column sits on the phone card, or `None` in phone-table mode.
-    pub fn phone_role(&self, column: &FlexColumn) -> Option<PhoneRole> {
+    /// Where each column sits on a narrow screen, in column order. Choosing a
+    /// card's status reads every row, so the template asks once for the table
+    /// and hands the answer to each row, never once per cell.
+    pub fn phone(&self) -> Vec<PhoneColumn> {
         if self.phone_table {
-            return None;
+            let declared = declared_phone_indices(self);
+            let first = declared.first().copied().unwrap_or(0);
+            return self
+                .columns
+                .iter()
+                .enumerate()
+                .map(|(index, column)| {
+                    let place = declared.iter().position(|&shown| shown == index);
+                    PhoneColumn {
+                        rank: place.unwrap_or(declared.len() + index),
+                        role: None,
+                        hidden: !declared.is_empty() && !column.added && place.is_none(),
+                        sticky: index == first,
+                    }
+                })
+                .collect();
         }
-        role(self, column)
-    }
-
-    /// Sort key that orders columns on a narrow screen. Desktop order ignores it.
-    pub fn phone_rank(&self, column: &FlexColumn) -> usize {
-        if !self.phone_table {
-            return rank(self, column);
-        }
-        let Some(index) = self
-            .columns
-            .iter()
-            .position(|candidate| candidate.id == column.id)
-        else {
-            return 999;
+        let Some(layout) = layout(self) else {
+            return Vec::new();
         };
-        let declared = declared_phone_indices(self);
-        if declared.is_empty() {
-            return index;
-        }
-        declared
-            .iter()
-            .position(|&candidate| candidate == index)
-            .unwrap_or(declared.len() + index)
-    }
-
-    /// Whether a column is hidden below 640 px in phone-table mode because the
-    /// caller narrowed the phone columns with [`Self::phone_columns`].
-    pub fn phone_hidden(&self, column: &FlexColumn) -> bool {
-        if !self.phone_table || self.phone_columns.is_empty() || column.added {
-            return false;
-        }
-        let declared = declared_phone_indices(self);
-        if declared.is_empty() {
-            return false;
-        }
-        let Some(index) = self
-            .columns
-            .iter()
-            .position(|candidate| candidate.id == column.id)
-        else {
-            return false;
-        };
-        !declared.contains(&index)
-    }
-
-    /// Whether this column is the frozen first column in phone-table mode.
-    pub fn phone_sticky(&self, column: &FlexColumn) -> bool {
-        if !self.phone_table {
-            return false;
-        }
-        let declared = declared_phone_indices(self);
-        let first = declared.first().copied().unwrap_or(0);
         self.columns
-            .get(first)
-            .is_some_and(|candidate| candidate.id == column.id)
+            .iter()
+            .enumerate()
+            .map(|(index, column)| PhoneColumn {
+                rank: layout.rank(index),
+                role: layout
+                    .role(index)
+                    .or(column.added.then_some(PhoneRole::Field)),
+                hidden: false,
+                sticky: false,
+            })
+            .collect()
     }
 
     /// Whether a phone table shows four or more columns below 640 px, so the
     /// frozen first column caps its width and leaves room to swipe sideways.
     pub fn phone_wide(&self) -> bool {
-        if !self.phone_table {
-            return false;
-        }
-        self.columns
-            .iter()
-            .filter(|column| !self.phone_hidden(column))
-            .count()
-            >= 4
+        self.phone_table && self.phone().iter().filter(|column| !column.hidden).count() >= 4
     }
 
     /// Whether the table has any summary or total rows for `<tfoot>`.

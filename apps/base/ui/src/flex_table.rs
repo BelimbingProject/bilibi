@@ -27,7 +27,7 @@
 //! The desktop table is unchanged. Tapping a card follows the row's record link.
 use crate::list_state::SortDir;
 use crate::lists::{Column, Pagination, SortView, TableEmpty};
-pub use crate::phone_list::PhoneRole;
+pub use crate::phone_list::{PhoneColumn, PhoneRole};
 use crate::Html;
 use askama::Template;
 use std::collections::{BTreeMap, BTreeSet};
