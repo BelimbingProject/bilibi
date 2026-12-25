@@ -81,8 +81,9 @@ pub fn found(error: bilibi_database::Error) -> Error {
     }
 }
 
-/// [`Scope::default_company`] for an operation: the company a write that names
-/// none goes to, refused on `company_id` when it is withheld.
+/// The company a write that names none goes to; refused when an AI connection's default is withheld for its required sign-in. Use it for every write that falls back to the current company.
+///
+/// Shared helper: `let company = bilibi_agent_api::default_company(scope)?;`
 pub fn default_company(scope: &Scope) -> crate::Result<Option<OrganisationId>> {
     scope
         .default_company()
