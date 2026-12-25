@@ -313,6 +313,8 @@ impl BrowserReviewPage {
                         "Review cancelled",
                         if review.cancelled_by_tenant_switch {
                             crate::tenant_switch::TENANT_OFF_REVIEW_REASON
+                        } else if review.cancelled_by_upgrade {
+                            "This review ended when Bilibi was updated. Anything already saved stays saved. Ask your AI again for the rest."
                         } else {
                             "This review ended when its AI connection was switched off, moved or ended. Start a new review from the AI bot if the changes are still needed."
                         },

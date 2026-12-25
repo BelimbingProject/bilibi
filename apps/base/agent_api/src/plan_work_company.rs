@@ -1,12 +1,142 @@
-//! Reports the operating company an agent plan or `hello` check works in when
-//! the scope carries no selected desk (ADR 19), without mutating
-//! `Scope::current_company`.
-use crate::{plans::PlannedOperation, Handler, Registry, Result};
+//! Keep the workplace used by write owners separate from the company
+//! inferred for display on a deskless plan or `hello` (ADR 19).
+use crate::{plans::PlannedOperation, Error, Handler, Registry, Result};
 use bilibi_party_ids::OrganisationId;
-use bilibi_tenancy::{PartyProofs, ReadClient, Scope};
+use bilibi_tenancy::{reaches_work_company, PartyProofs, ReadClient, Scope};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 use tokio_postgres::Transaction;
+
+/// The workplace used by owners, never the display-only inference below.
+/// Keep a deskless review distinct from one that has yet to choose a desk.
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Workplace {
+    tenant: i64,
+    company: Option<OrganisationId>,
+}
+
+impl Workplace {
+    pub(crate) fn capture(scope: &Scope) -> Self {
+        Self {
+            tenant: scope.tenant(),
+            company: scope.current_company(),
+        }
+    }
+
+    pub(crate) fn load(value: Option<Value>) -> Result<Self> {
+        value
+            .and_then(|v| serde_json::from_value(v).ok())
+            .ok_or_else(replan)
+    }
+}
+
+pub(crate) fn replan() -> Error {
+    crate::invalid(
+        "company_id",
+        "This change cannot use its company now. Ask your AI for a new review.",
+    )
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum WorkplaceSource<'a> {
+    Current,
+    Plan(Workplace),
+    Card(&'a str),
+}
+
+impl WorkplaceSource<'_> {
+    pub(crate) async fn resolve(
+        self,
+        tx: &Transaction<'_>,
+        registry: &Registry,
+        scope: &Scope,
+        credential_scope: &Scope,
+        operations: &[PlannedOperation],
+    ) -> Result<Option<OrganisationId>> {
+        // ADR 19: a write needs no desk. A company named on the record (or
+        // the session's desk, for a write that acts there) is re-proved so
+        // the owner sees it as the plan's workplace; with neither, the plan
+        // runs on the tenant and an owner whose record belongs to one
+        // company refuses in its own preview.
+        let desk = self.selected(tx, scope).await?;
+        let has_selection = desk.is_some()
+            || (scope.current_company().is_none() && scope.withheld_company().is_none());
+        let mut workplace = None;
+        for op in operations {
+            let owner = registry
+                .operations
+                .get(op.key.as_str())
+                .and_then(|registered| match registered.definition.handler {
+                    Handler::SafeWrite(owner) => Some(owner),
+                    _ => None,
+                });
+            // A withheld company leaves no selected one, so the step's named
+            // company is where the plan works.
+            let selected =
+                has_selection && owner.is_some_and(|owner| owner.uses_selected_work_company());
+            let requested = if selected {
+                if scope.current_company() != credential_scope.current_company() {
+                    return Err(bilibi_database::Error::Conflict.into());
+                }
+                desk
+            } else {
+                if owner.is_some_and(|owner| owner.reduces_agent_permission()) {
+                    continue;
+                }
+                let Some(company) = op
+                    .input
+                    .get("company_id")
+                    .and_then(Value::as_i64)
+                    .and_then(|id| OrganisationId::new(id).ok())
+                else {
+                    continue;
+                };
+                if !reaches_work_company(tx, scope, company).await? {
+                    continue;
+                }
+                Some(company)
+            };
+            if workplace.is_some_and(|selected| selected != requested) {
+                return Err(Error::InvalidInput(std::collections::BTreeMap::from([(
+                    "operations".into(),
+                    vec!["must use one workplace per plan".into()],
+                )])));
+            }
+            workplace = Some(requested);
+        }
+        let company = workplace.unwrap_or(desk);
+        // An ordinary plan already resolved its inputs. A change in reach
+        // must not select a different workplace on a later proof.
+        if matches!(self, Self::Plan(reviewed) if reviewed.company != company)
+            || (company.is_none() && scope.current_company().is_some())
+        {
+            return Err(replan());
+        }
+        Ok(company)
+    }
+
+    async fn selected(self, tx: &Transaction<'_>, scope: &Scope) -> Result<Option<OrganisationId>> {
+        let reviewed = match self {
+            Self::Current => return Ok(scope.current_company()),
+            Self::Plan(workplace) => workplace,
+            Self::Card(id) => {
+                let agent = scope.agent().ok_or(Error::Forbidden)?;
+                let session = agent
+                    .browser_session_fingerprint()
+                    .ok_or(Error::Forbidden)?;
+                let row = tx.query_opt(
+                    "SELECT card->'workplace' FROM base_agent_api_reviews WHERE tenant_id=$1 AND user_id=$2 AND connection_id=$3 AND browser_session_hash=$4 AND id=$5 AND status IN ('open','refused') AND erased_at IS NULL",
+                    &[&scope.tenant(), &scope.user(), &agent.connection(), &session, &id],
+                ).await.map_err(bilibi_database::Error::from)?.ok_or(Error::Forbidden)?;
+                Workplace::load(row.get(0))?
+            }
+        };
+        if reviewed.tenant != scope.tenant() {
+            return Err(replan());
+        }
+        Ok(reviewed.company)
+    }
+}
 
 /// The `work_company_id` shown in a plan preview: the proved desk on `scope`
 /// when present, else (for a valid deskless agent plan) the single active

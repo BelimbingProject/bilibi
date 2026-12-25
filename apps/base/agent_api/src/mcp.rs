@@ -665,6 +665,13 @@ async fn run_tool(
                 crate::BATCH_LIMIT
             ),
         )),
+        "plan" if tenant.is_none() && args.len() == 2 && args.contains_key("review_id") => {
+            let id = string(&args, "review_id").ok_or_else(mismatch)?;
+            let operations = operations(args.remove("operations").ok_or_else(mismatch)?)?;
+            Ok(plans
+                .preview_card(db, session.authority, &operations, &id)
+                .await?)
+        }
         "plan" if args.len() == 1 => {
             let operations = operations(args.remove("operations").ok_or_else(mismatch)?)?;
             Ok(match tenant {
@@ -1147,7 +1154,7 @@ pub fn tools() -> Vec<Value> {
         tool(
             "plan",
             "Validate all proposed operations together before saving. Show the complete preview.",
-            json!({"operations": operations("Required. One or more ordered steps to check; nothing is written."), "tenant_id": tenant_argument()}),
+            json!({"operations": operations("Required. One or more ordered steps to check; nothing is written."), "review_id":{"type":"string","pattern":"^[0-9a-f]{32}$","description":"The open review whose entries the card is checking."}, "tenant_id": tenant_argument()}),
             false,
         ),
         tool(

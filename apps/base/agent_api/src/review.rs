@@ -125,6 +125,8 @@ pub struct BrowserReview {
     pub status: String,
     /// True only when Bilibi cancelled this review because the tenant AI Connect switch turned off.
     pub cancelled_by_tenant_switch: bool,
+    /// True only when an upgrade cancelled this review.
+    pub cancelled_by_upgrade: bool,
     pub agent_self_report: Option<String>,
     pub client_identity: Option<String>,
 }
@@ -268,7 +270,7 @@ impl Reviews {
             .ok_or(Error::Forbidden)?;
         let client = db.get().await.map_err(bilibi_database::Error::from)?;
         let row = client.query_opt(
-            "SELECT connection_id,tenant_id,user_id,card,status,agent_self_report,client_identity,committed_batches,COALESCE(outcome->>'cancelled_by' = 'tenant_ai_switch', false) FROM base_agent_api_reviews WHERE id=$1 AND ((tenant_id=$2 AND user_id=$3) OR browser_session_hash=sha256(convert_to(encode($4,'hex'),'UTF8')))",
+            "SELECT connection_id,tenant_id,user_id,card,status,agent_self_report,client_identity,committed_batches,COALESCE(outcome->>'cancelled_by' = 'tenant_ai_switch', false),COALESCE(outcome->>'cancelled_by' = 'upgrade', false) FROM base_agent_api_reviews WHERE id=$1 AND ((tenant_id=$2 AND user_id=$3) OR browser_session_hash=sha256(convert_to(encode($4,'hex'),'UTF8')))",
             &[&id, &scope.tenant(), &scope.user(), &session],
         ).await.map_err(bilibi_database::Error::from)?.ok_or(Error::Forbidden)?;
         let mut card: Value = row.get(3);
@@ -287,6 +289,7 @@ impl Reviews {
             card,
             status: row.get(4),
             cancelled_by_tenant_switch: row.get(8),
+            cancelled_by_upgrade: row.get(9),
             agent_self_report: row.get(5),
             client_identity: row.get(6),
         })
@@ -913,6 +916,7 @@ pub(crate) async fn open(
         "meta":{"content_notice":crate::CONTENT_NOTICE}});
     let review_id = uuid::Uuid::new_v4().simple().to_string();
     card["review_id"] = json!(review_id);
+    card["workplace"] = json!(crate::plan_work_company::Workplace::capture(session.scope));
     card["review_url"] = json!(format!(
         "{origin}/ai/reviews/{}",
         card["review_id"].as_str().unwrap_or_default()

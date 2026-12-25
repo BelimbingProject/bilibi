@@ -4,6 +4,7 @@
 //! A daily task deletes unused receipts after one day and saved answers after
 //! 30 days.
 use crate::{
+    plan_work_company::Workplace,
     plans::{PlanIdentity, PlannedOperation, Plans},
     review_batches::ReviewCommit,
     Error, Result,
@@ -27,6 +28,7 @@ pub(crate) struct Receipt {
     hash: Vec<u8>,
     binding: Vec<u8>,
     cipher: Encryption,
+    pub(crate) workplace: Option<Workplace>,
 }
 
 fn mismatch() -> Error {
@@ -51,6 +53,7 @@ impl Receipt {
             hash: Sha256::digest(key).to_vec(),
             binding,
             cipher,
+            workplace: None,
         })
     }
 
@@ -58,6 +61,7 @@ impl Receipt {
         tx: &Transaction<'_>,
         identity: &PlanIdentity,
         encoded: &str,
+        scope: &Scope,
     ) -> Result<String> {
         let key = format!(
             "{}{}",
@@ -66,8 +70,8 @@ impl Receipt {
         );
         let receipt = Self::new(&key, identity, encoded)?;
         tx.execute(
-            "INSERT INTO base_agent_api_commits(tenant_id,request_hash,binding) VALUES($1,$2,$3)",
-            &[&identity.scope.tenant(), &receipt.hash, &receipt.binding],
+            "INSERT INTO base_agent_api_commits(tenant_id,request_hash,binding,workplace) VALUES($1,$2,$3,$4)",
+            &[&identity.scope.tenant(), &receipt.hash, &receipt.binding, &json!(Workplace::capture(scope))],
         )
         .await
         .map_err(Database::from)?;
@@ -145,9 +149,9 @@ impl Plans {
         // The key finds the tenant it was planned in: the write may since have
         // moved the connection to another one.
         let sql = if lock {
-            "SELECT tenant_id,binding,answer FROM base_agent_api_commits WHERE request_hash=$1 FOR UPDATE"
+            "SELECT tenant_id,binding,answer,workplace FROM base_agent_api_commits WHERE request_hash=$1 FOR UPDATE"
         } else {
-            "SELECT tenant_id,binding,answer FROM base_agent_api_commits WHERE request_hash=$1"
+            "SELECT tenant_id,binding,answer,workplace FROM base_agent_api_commits WHERE request_hash=$1"
         };
         let row = tx
             .query_opt(sql, &[&receipt.hash])
@@ -170,11 +174,14 @@ impl Plans {
             if row.get::<_, i64>(0) != tenant {
                 return Err(mismatch());
             }
+            if review.is_none() {
+                receipt.workplace = Some(Workplace::load(row.get(3))?);
+            }
             return Ok((Some(receipt), None));
         };
         if let Some(review) = review {
             let agent = scope.agent().ok_or(Error::Forbidden)?;
-            if tx.query_opt("SELECT 1 FROM base_agent_api_reviews WHERE tenant_id=$1 AND user_id=$2 AND connection_id=$3 AND id=$4 AND browser_session_hash=$5 AND erased_at IS NULL AND status NOT IN ('cancelled','replaced')",
+            if tx.query_opt("SELECT 1 FROM base_agent_api_reviews WHERE tenant_id=$1 AND user_id=$2 AND connection_id=$3 AND id=$4 AND browser_session_hash=$5 AND erased_at IS NULL AND (status NOT IN ('cancelled','replaced') OR outcome->>'cancelled_by'='upgrade')",
                 &[&tenant,&scope.user(),&agent.connection(),&review.id,&agent.browser_session_fingerprint()])
                 .await.map_err(Database::from)?.is_none() {
                 return Err(Error::Forbidden);
