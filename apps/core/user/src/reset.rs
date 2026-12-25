@@ -373,7 +373,7 @@ impl ResetMail {
         let client = db.get().await?;
         let Some(row) = client
             .query_opt(
-                "SELECT u.name,COALESCE(CASE WHEN i.email LIKE '%.invalid' THEN u.recovery_email END,i.email) FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.deleted_at IS NULL AND i.status='active' WHERE u.tenant_id=$1 AND u.id=$2 AND u.deleted_at IS NULL AND u.status='active'",
+                "SELECT u.name,COALESCE(c.recovery_email,i.email) FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.deleted_at IS NULL AND i.status='active' LEFT JOIN user_company_sign_ins c ON c.user_id=u.id WHERE u.tenant_id=$1 AND u.id=$2 AND u.deleted_at IS NULL AND u.status='active'",
                 &[&tenant, &user],
             )
             .await?

@@ -11,17 +11,28 @@ pub(super) async fn lock_reset_identity(
     user: i64,
     address: &str,
 ) -> Result<Option<i64>, Error> {
-    Ok(sql
+    let Some(row) = sql
         .query_opt(
             "SELECT i.id FROM users u JOIN user_identities i ON i.id=u.identity_id
          WHERE u.tenant_id=$1 AND u.id=$2 AND u.deleted_at IS NULL AND u.status='active'
-           AND i.deleted_at IS NULL AND i.status='active'
-           AND (lower(i.email)=lower($3) OR (i.kind='staff' AND i.email LIKE '%.invalid' AND u.recovery_email=lower($3)))
-           FOR UPDATE OF i",
-            &[&tenant, &user, &address],
+           AND i.deleted_at IS NULL AND i.status='active' FOR UPDATE OF i",
+            &[&tenant, &user],
         )
         .await?
-        .map(|row| row.get(0)))
+    else {
+        return Ok(None);
+    };
+    let identity: i64 = row.get(0);
+    // A new statement: it sees memberships committed before the lock was won.
+    let named = sql
+        .query_opt(
+            "SELECT 1 FROM user_identities i LEFT JOIN user_company_sign_ins c ON c.identity_id=i.id
+         WHERE i.id=$1 AND (i.email NOT LIKE '%.invalid' OR c.identity_id IS NOT NULL)
+           AND (lower(i.email)=lower($2) OR c.recovery_email=lower($2))",
+            &[&identity, &address],
+        )
+        .await?;
+    Ok(named.map(|_| identity))
 }
 
 /// Candidate memberships for a forgotten-password request or link redemption:
@@ -29,7 +40,7 @@ pub(super) async fn lock_reset_identity(
 /// platform operator, then lowest live tenant), so a removed, suspended or
 /// frozen last tenant falls through to a live membership. Columns: account,
 /// tenant, account name, address, identity, live token digest, workspace.
-const RESET_CANDIDATES: &str = "SELECT u.id,u.tenant_id,u.name,COALESCE(CASE WHEN i.email LIKE '%.invalid' THEN u.recovery_email END,i.email),i.id,r.token_hash,t.name FROM user_identities i JOIN users u ON u.identity_id=i.id JOIN tenants t ON t.id=u.tenant_id LEFT JOIN platform_operator o ON o.singleton AND o.tenant_id=u.tenant_id LEFT JOIN password_reset_tokens r ON r.identity_id=i.id AND r.expires_at>now() WHERE (lower(i.email)=$1 OR (i.kind='staff' AND i.email LIKE '%.invalid' AND u.recovery_email=$1)) AND i.kind=$2 AND u.kind=$2 AND ($3::bigint IS NULL OR i.tenant_id=$3) AND i.deleted_at IS NULL AND i.status='active' AND u.deleted_at IS NULL AND u.status='active' AND t.deleted_at IS NULL AND t.status='active' ORDER BY i.id,(u.tenant_id=i.last_tenant_id) DESC,(o.tenant_id IS NOT NULL) DESC,u.tenant_id";
+const RESET_CANDIDATES: &str = "SELECT u.id,u.tenant_id,u.name,COALESCE(c.recovery_email,i.email),i.id,r.token_hash,t.name FROM (SELECT id,true AS own FROM user_identities WHERE lower(email)=$1 AND deleted_at IS NULL AND kind=$2 AND ($3::bigint IS NULL OR tenant_id=$3) UNION ALL SELECT identity_id,false FROM user_company_sign_ins WHERE recovery_email=$1) m JOIN user_identities i ON i.id=m.id LEFT JOIN user_company_sign_ins c ON c.identity_id=i.id JOIN users u ON u.identity_id=i.id JOIN tenants t ON t.id=u.tenant_id LEFT JOIN platform_operator o ON o.singleton AND o.tenant_id=u.tenant_id LEFT JOIN password_reset_tokens r ON r.identity_id=i.id AND r.expires_at>now() WHERE (i.email NOT LIKE '%.invalid' OR c.identity_id IS NOT NULL) AND i.kind=$2 AND u.kind=$2 AND ($3::bigint IS NULL OR i.tenant_id=$3) AND i.deleted_at IS NULL AND i.status='active' AND u.deleted_at IS NULL AND u.status='active' AND t.deleted_at IS NULL AND t.status='active' ORDER BY i.id,(u.tenant_id=i.last_tenant_id) DESC,(o.tenant_id IS NOT NULL) DESC,u.tenant_id";
 
 pub(super) struct ResetCandidate {
     pub user: i64,

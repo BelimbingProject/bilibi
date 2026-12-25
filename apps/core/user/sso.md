@@ -66,6 +66,7 @@ A company account can set a password through the mailbox its provider verified.
 - When the same address also belongs to another sign-in, **Forgot your password?** sends one link per sign-in and names the workspace. Choose a different password for each.
 - A connection that still enforces company sign-in refuses the password until enforcement or the connection is turned off.
 - An account that has not signed in with the provider since this was added has no recorded address yet.
+- Once the same person also belongs to another tenant, the address no longer counts and company accounts accept no password. Their account page says what to do: invite them at a different email, or ask the server owner to run `identity-recover` for the sign-in it names.
 
 ## Trust provider 2FA
 

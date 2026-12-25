@@ -5,6 +5,7 @@
 //! Desks are managed through the shared panel. Every write asks Authz and the
 //! owners again; the mount-time flags only decide what renders.
 use super::detail_desk::{self, FirstDeskModal};
+use super::recovery_note;
 use super::*;
 use crate::account_agent::{LINK_SELF, UNLINK_SELF, UPDATE_ACCOUNT};
 use crate::{
@@ -1138,7 +1139,7 @@ impl Detail {
                 id: "flash-group",
                 flash: self.flash.map(),
             })?,
-            header,
+            header: recovery_note::append(header, account, loaded.can_edit(), scope)?,
             details,
             access,
             links,

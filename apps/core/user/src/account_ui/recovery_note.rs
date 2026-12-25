@@ -1,0 +1,36 @@
+//! What to do when a company account cannot be sent a recovery email.
+use super::render;
+use crate::Account;
+use bilibi_database::Result;
+use bilibi_security::Scope;
+use bilibi_ui::{Alert, Html, StatusKind};
+
+/// `header`, followed by the next step when `account` has no recovery address.
+pub(super) fn append(
+    mut header: Html,
+    account: &Account,
+    can_edit: bool,
+    scope: &Scope,
+) -> Result<Html> {
+    let Some(sign_in) = account.company_sign_in.as_deref() else {
+        return Ok(header);
+    };
+    if !can_edit
+        || scope.impersonator().is_some()
+        || account.status != "active"
+        || !account.identity_active
+        || account.recoverable()
+    {
+        return Ok(header);
+    }
+    let note = Alert {
+        kind: StatusKind::Info,
+        id: "user-recovery-unavailable",
+        class: "mb-4",
+        body: Html::text(&format!(
+            "Recovery email is unavailable. Invite them at a different email, or ask the server owner to recover sign-in {sign_in}."
+        )),
+    };
+    header.push(&render(&note)?);
+    Ok(header)
+}

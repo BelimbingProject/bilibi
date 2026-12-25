@@ -131,7 +131,7 @@ pub(crate) async fn own_sign_in(
     let row = sql
         .query_opt(
             &format!(
-                "SELECT i.id,u.name,i.email FROM users u JOIN user_identities i ON i.id=u.identity_id
+                "SELECT i.id,u.name,COALESCE(u.work_email,i.email) FROM users u JOIN user_identities i ON i.id=u.identity_id
                  WHERE u.tenant_id=$1 AND u.id=$2 AND u.kind='staff' AND u.status='active' AND u.deleted_at IS NULL
                    AND i.kind='staff' AND i.status='active' AND i.deleted_at IS NULL{}",
                 if lock { " FOR SHARE OF u,i" } else { "" }

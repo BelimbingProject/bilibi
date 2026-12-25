@@ -464,5 +464,102 @@ async fn main() -> Outcome<()> {
             .is_none(),
         "a locked account refuses the right password",
     )?;
+
+    println!("\n== a sign-in that gains a second workspace ==");
+    client
+        .execute("DELETE FROM user_credential_attempts", &[])
+        .await?;
+    client
+        .execute("DELETE FROM password_reset_tokens", &[])
+        .await?;
+    let before = mailbox.entries()?.len();
+    users.request_password_reset(db, SHARED).await?;
+    let sent = mails(&mailbox, before, 2).await?;
+    let earlier = sent
+        .iter()
+        .find(|mail| {
+            mail.subject
+                .as_deref()
+                .is_some_and(|subject| subject.ends_with(&format!("({workspace})")))
+        })
+        .ok_or("no company link")?;
+    let internal: String = client
+        .query_one(
+            "SELECT i.email FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.id=$1",
+            &[&pat],
+        )
+        .await?
+        .get(0);
+    let second: i64 = client
+        .query_one(
+            "INSERT INTO users(tenant_id,name,status,identity_id) SELECT 2,name,'active',identity_id FROM users WHERE id=$1 RETURNING id",
+            &[&pat],
+        )
+        .await?
+        .get(0);
+    let held = password_of(pat).await?;
+    let mut refused = true;
+    for address in [SHARED, internal.as_str()] {
+        refused &= users
+            .reset_password(db, address, &token(earlier)?, "third-company-pass")
+            .await
+            .is_err();
+    }
+    check(
+        refused && password_of(pat).await? == held,
+        "a link issued before cannot be used",
+    )?;
+    let before = mailbox.entries()?.len();
+    check(
+        !recover(db, &plans, &browser, &scope, pat)
+            .await
+            .unwrap_or(false)
+            && mails(&mailbox, before, 0).await?.is_empty(),
+        "administrator recovery is not offered",
+    )?;
+    client
+        .execute("DELETE FROM password_reset_tokens", &[])
+        .await?;
+    let before = mailbox.entries()?.len();
+    users.request_password_reset(db, SHARED).await?;
+    users.request_password_reset(db, &internal).await?;
+    let sent = mails(&mailbox, before, 1).await?;
+    check(
+        recipients(&sent) == [SHARED]
+            && !sent[0]
+                .subject
+                .as_deref()
+                .is_some_and(|subject| subject.contains(&workspace)),
+        "only the independent sign-in is mailed",
+    )?;
+    let mut refused = true;
+    for address in [SHARED, internal.as_str()] {
+        refused &= world
+            .lands_in(db, &app, address, "second-company-pass")
+            .await
+            .is_none();
+    }
+    check(refused, "the company password no longer signs in")?;
+    check(
+        world
+            .lands_in(db, &app, SHARED, bilibi_walkthrough_fixture::PASSWORD)
+            .await
+            == Some((2, 5))
+            && password_of(5).await? == unrelated,
+        "the independent sign-in is unaffected",
+    )?;
+    client
+        .execute("UPDATE users SET deleted_at=now() WHERE id=$1", &[&second])
+        .await?;
+    client
+        .execute("DELETE FROM user_credential_attempts", &[])
+        .await?;
+    check(
+        world
+            .lands_in(db, &app, SHARED, "second-company-pass")
+            .await
+            == Some((1, pat)),
+        "with one workspace again it signs in",
+    )?;
     Ok(())
 }

@@ -8,6 +8,7 @@ mod detail_desk;
 mod invite;
 mod ownership;
 mod profile;
+mod recovery_note;
 
 pub(crate) use detail::Detail;
 pub(crate) use invite::Invite;
