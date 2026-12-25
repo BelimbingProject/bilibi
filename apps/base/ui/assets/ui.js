@@ -377,7 +377,7 @@
     if (el.hidden || el.dataset.dismissing === 'true') return;
     el.dataset.dismissing = 'true';
     if (!el.hasAttribute('data-connection') && !el.hasAttribute('data-updating') && !el.hasAttribute('data-local-flash')) {
-      emit(el, el.dataset.event || 'clear-flash', {key: el.dataset.valueKey});
+      emit(el, el.dataset.event || 'clear-flash', {key: el.dataset.valueKey, passive: true});
     }
     const bindings = toastBindings.get(el);
     if (bindings) {
@@ -504,10 +504,11 @@
   }
 
   // A page opened via an AddToMenu link carries `?drop=...&return_to=...`.
-  // Capture the return address once before live mount canonicalizes the URL,
-  // so cancelling that initial review dialog returns to the source list.
-  const initialParams = new URL(location.href).searchParams;
-  let dropReturnTo = initialParams.has('drop') ? safeReturnTo(initialParams.get('return_to')) : null;
+  // Capture the return address as the page opens, before live mount
+  // canonicalizes the URL, so cancelling that initial review dialog returns to
+  // the source list.
+  const dropReturn = (query) => (query.has('drop') ? safeReturnTo(query.get('return_to')) : null);
+  let dropReturnTo = dropReturn(new URL(location.href).searchParams);
 
   document.addEventListener('pointerdown', ({target}) => {
     lastActivated = target instanceof Element ? target.closest(ACTIVATION_TARGETS) : null;
@@ -993,6 +994,14 @@
     emit,
     settle,
     isToastDelegated,
+    // live.js is about to put the page asked for at `href` in place of this
+    // one: what a loaded document reads from its address is read again, and a
+    // click on the page being left opens none of the new page's dialogs.
+    opening(href) {
+      dropReturnTo = dropReturn(new URL(href).searchParams);
+      lastActivated = null;
+      for (const instance of instances.values()) instance.opening?.();
+    },
     // The live patcher reports the hooks whose attributes or subtree it rewrote.
     patched(touched) {
       process(observer.takeRecords(), touched);

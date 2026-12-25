@@ -2619,6 +2619,11 @@ dialog .ui-form > [data-form-actions] {
   border-color: transparent;
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-brand-strong) 60%, transparent);
 }
+/* The page takes focus when it opens in place, so Tab starts in it. It is not
+ * a control, and the shell clips a ring around it to a line beside the menu. */
+#app-content:focus-visible {
+  outline: none;
+}
 #app-content:has(#workspace) {
   padding: 0.125rem;
 }

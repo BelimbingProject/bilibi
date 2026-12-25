@@ -483,13 +483,19 @@ pub trait Side: Send + Sync + 'static {
         path: &str,
         framed: bool,
         html: &str,
-    ) -> impl std::future::Future<Output = Result<String>> + Send;
+    ) -> impl std::future::Future<Output = Result<Chrome>> + Send;
     /// Where a step-up the page's facade asked for is confirmed, if anywhere.
     fn prompt(
         app: &App,
         context: &Self::Context,
         back: &str,
     ) -> impl std::future::Future<Output = Option<String>> + Send;
+}
+/// A page reply's html inside its chrome.
+pub struct Chrome {
+    pub html: String,
+    /// The brand whose name ends the tab's title, where pages open in place.
+    pub brand: Option<bilibi_ui::Brand>,
 }
 /// The staff application's side: the shell around every page.
 pub struct Staff;
@@ -548,10 +554,10 @@ impl Side for Staff {
         path: &str,
         framed: bool,
         html: &str,
-    ) -> Result<String> {
+    ) -> Result<Chrome> {
         let bound = routes::resolve(app, path)?.0;
         let topbar_actions = routes::topbar_actions(&bound, framed);
-        Ok(crate::shell::render(
+        let shell = crate::shell::render(
             db,
             app,
             Some(context),
@@ -565,8 +571,11 @@ impl Side for Staff {
             html,
             topbar_actions,
         )
-        .await?
-        .html)
+        .await?;
+        Ok(Chrome {
+            html: shell.html,
+            brand: Some(shell.brand),
+        })
     }
     async fn prompt(app: &App, context: &Scope, back: &str) -> Option<String> {
         app.step_up.prompt(context, back).await.ok()
@@ -608,6 +617,12 @@ enum Event {
         params: HashMap<String, String>,
         #[serde(default)]
         step_up_complete: bool,
+        /// A link, Back or Forward the browser opens in place (ADR 49). A
+        /// page that cannot be shown that way is answered with a full load of
+        /// its address, where HTTP draws the refusal, the 2FA cover or the
+        /// page itself.
+        #[serde(default)]
+        in_place: bool,
     },
     /// `path` is the browser's pathname after Back or Forward inside a page
     /// marked `data-history="params"`; the host keeps the mounted state when
@@ -1141,6 +1156,9 @@ struct Session<S: Side> {
     /// holds: a body patch keeps what they show, so an event that wrote
     /// nothing need not refresh them.
     anchored: HashSet<String>,
+    /// Set while the page on its way to the browser has yet to get its panels
+    /// ([`Self::owed_panels`]).
+    owed: Option<Owed>,
 }
 impl<S: Side> Session<S> {
     /// Hands this socket's page state to the resume cache, if it is one a
@@ -1260,8 +1278,17 @@ fn body_digest(body: &LiveBody) -> u64 {
 }
 enum PageReply {
     Full,
-    InitialMount(Option<String>),
+    /// The page a loaded document already shows, by the digest of its body.
+    InitialMount(String),
     BodyOnly,
+    /// A page opened in place: shown at once, its panels after it.
+    InPlace,
+}
+/// What a page sent ahead of its panels still owes: the page's own query, to
+/// settle the address once the panels have named theirs, and its row count.
+struct Owed {
+    query: HashMap<String, String>,
+    rows: usize,
 }
 
 impl<S: Side> Session<S> {
@@ -1401,7 +1428,7 @@ impl<S: Side> Session<S> {
         path: String,
         query: HashMap<String, String>,
         step_up_return: Option<String>,
-        body_digest: Option<String>,
+        reply: PageReply,
         resume: Option<Resume>,
     ) -> Result<(Vec<Value>, S::Context)> {
         let bound = S::resolve(app, &path)?;
@@ -1409,17 +1436,21 @@ impl<S: Side> Session<S> {
         if self.framed && !bound.route.framed {
             return Err(Error::Forbidden);
         }
+        let address = params::address(&path, &query);
         let scope = self
-            .admit(
-                db,
-                app,
-                bound.route,
-                token,
-                &path,
-                params::address(&path, &query),
-            )
+            .admit(db, app, bound.route, token, &path, address.clone())
             .await?;
-        let scope = self.bound(scope)?;
+        let scope = match self.bound(scope) {
+            Ok(scope) => scope,
+            // The session switched company elsewhere: the reload goes to the
+            // page asked for, not back to the one on screen.
+            Err(error) => {
+                self.path = address;
+                self.canonical.clear();
+                self.query.clear();
+                return Err(error);
+            }
+        };
         let step_up = if let Some(return_to) = step_up_return {
             let (return_path, _) = routes::local_address(&return_to)?;
             let return_path = return_path.to_owned();
@@ -1556,9 +1587,10 @@ impl<S: Side> Session<S> {
             self.route = bound.route.path.to_owned();
             self.page_route = Some(bound.route);
             self.sync_shell(db, app, &scope).await?;
-            let reply = match body_digest.filter(|digest| !digest.is_empty()) {
-                Some(digest) if self.step_up.is_none() => PageReply::InitialMount(Some(digest)),
-                _ => PageReply::Full,
+            let reply = if self.step_up.is_none() {
+                reply
+            } else {
+                PageReply::Full
             };
             self.update_with_scope(db, app, token, &scope, "page", LiveInput::Refresh, reply)
                 .await
@@ -1748,6 +1780,15 @@ impl<S: Side> Session<S> {
             } else {
                 HashSet::new()
             };
+            if matches!(reply, PageReply::InPlace)
+                && body.redirect.is_none()
+                && self
+                    .page
+                    .as_ref()
+                    .is_some_and(|page| !page.state.panels().is_empty())
+            {
+                return Ok(vec![self.page_ahead(db, app, scope, body).await?]);
+            }
             // Canonicalize child namespaces before the combined URL, but send
             // the parent first so its anchors exist when fragments arrive.
             let fragments = self.sync_panels(db, app, token, scope, &untouched).await?;
@@ -1773,24 +1814,14 @@ impl<S: Side> Session<S> {
             if !unchanged {
                 let can_skip_chrome = self.step_up.is_none() && !moved && body.redirect.is_none();
                 match reply {
-                    PageReply::InitialMount(Some(ref client_digest))
+                    PageReply::InitialMount(ref client_digest)
                         if can_skip_chrome
                             && !has_notice(&body.notice)
                             && body.events.is_empty()
                             && client_digest == &bilibi_ui::body_digest(&body.html) =>
                     {
                         let (url, panel_params) = self.finalize_page_url(scope, &mut body)?;
-                        messages.push(json!({
-                            "type": "page",
-                            "target": "app",
-                            "unchanged": true,
-                            "url": url,
-                            "panel_params": panel_params,
-                            "notice": Value::Null,
-                            "rows": body.rows,
-                            "redirect": Value::Null,
-                            "events": []
-                        }));
+                        messages.push(unchanged_page(url, panel_params, body.rows));
                         self.sent.insert("page".into(), digest);
                     }
                     PageReply::BodyOnly
@@ -1841,6 +1872,73 @@ impl<S: Side> Session<S> {
             message["url"] = json!(self.url());
         }
         Ok(vec![message])
+    }
+    /// The page a link opens, before its panels are drawn: they can take
+    /// longer than the page itself, and a loaded document does not wait for
+    /// them either. The socket loop sends them next ([`Self::owed_panels`]).
+    async fn page_ahead(
+        &mut self,
+        db: &mut Db,
+        app: &App,
+        scope: &S::Context,
+        mut body: LiveBody,
+    ) -> Result<Value> {
+        let digest = body_digest(&body);
+        let anchors: HashSet<String> = self
+            .page
+            .as_ref()
+            .ok_or(Error::Invalid)?
+            .state
+            .panels()
+            .into_iter()
+            .map(|spec| spec.id)
+            .filter(|id| anchored(&body.html, id))
+            .collect();
+        let owed = Owed {
+            query: body.query.clone(),
+            rows: body.rows,
+        };
+        // Which values of the address belong to a panel is known once the
+        // panels are mounted. Until then the address keeps all it asked for.
+        let (query, address) = (self.query.clone(), self.address.clone());
+        for (key, value) in &query {
+            body.query
+                .entry(key.clone())
+                .or_insert_with(|| value.clone());
+        }
+        let message = self.page_message(db, app, scope, body).await?;
+        self.query = query;
+        self.address = address;
+        self.sent.clear();
+        self.sent.insert("page".into(), digest);
+        self.anchored = anchors;
+        self.owed = Some(owed);
+        Ok(message)
+    }
+    /// The panels of the page last sent ahead of them, and then the address
+    /// the page and its panels settle on together.
+    async fn owed_panels(
+        &mut self,
+        db: &mut Db,
+        app: &App,
+        token: &str,
+        owed: Owed,
+    ) -> Result<Vec<Value>> {
+        let scope = self.scope(db, app, token).await?;
+        crate::render_fields(db, Some(S::scope(&scope)), async |db| {
+            let mut messages = self
+                .sync_panels(db, app, token, &scope, &HashSet::new())
+                .await?;
+            self.anchored.retain(|id| self.panels.contains_key(id));
+            let mut body = LiveBody {
+                query: owed.query,
+                ..LiveBody::default()
+            };
+            let (url, panel_params) = self.finalize_page_url(&scope, &mut body)?;
+            messages.push(unchanged_page(url, panel_params, owed.rows));
+            Ok(messages)
+        })
+        .await
     }
     async fn refresh_shell_panel(
         &mut self,
@@ -1970,16 +2068,42 @@ impl<S: Side> Session<S> {
             }
             None => (self.path.as_str(), body.html.clone()),
         };
-        let html = S::chrome(db, app, scope, path, self.framed, &page_html).await?;
+        let Chrome { html, brand } =
+            S::chrome(db, app, scope, path, self.framed, &page_html).await?;
         if self.step_up.is_some() {
             return Ok(
                 json!({"type":"page", "target":"app", "html":html, "url":Value::Null, "panel_params":false, "notice":notice_value(&body.notice), "rows":body.rows, "redirect":body.redirect, "events":events(&body.events)}),
             );
         }
+        // What the tab is called once the page is opened in place. A page of
+        // one record leaves its name out: the browser takes it from the
+        // page's heading, as it does for a pin.
+        let title = brand.map(|brand| {
+            let page = S::resolve(app, &self.path).ok();
+            let name = page
+                .as_ref()
+                .filter(|bound| bound.params.is_empty())
+                .and_then(|bound| bound.page.0.title(bound.route.operation));
+            json!({"page": name, "product": brand.product()})
+        });
         let (url, panel_params) = self.finalize_page_url(scope, &mut body)?;
         Ok(
-            json!({"type":"page", "target":"app", "html":html, "url":url, "panel_params":panel_params, "notice":notice_value(&body.notice), "rows":body.rows, "redirect":body.redirect, "events":events(&body.events)}),
+            json!({"type":"page", "target":"app", "html":html, "title":title, "assets":bilibi_ui::Assets::document_version(), "url":url, "panel_params":panel_params, "notice":notice_value(&body.notice), "rows":body.rows, "redirect":body.redirect, "events":events(&body.events)}),
         )
+    }
+    /// Whether a link from the page on screen to `path` may open in place:
+    /// both are workspace pages of a side with a shell, outside a frame and
+    /// with no 2FA cover up. Anything else keeps its full load. So does a
+    /// page behind 2FA, whose HTTP guard audits each visit and extends the
+    /// 2FA window; this socket only reads the window.
+    fn opens_in_place(&self, app: &App, path: &str) -> bool {
+        S::SHELL
+            && S::resolve(app, path).is_ok_and(|bound| bound.route.access.step_up().is_none())
+            && !self.framed
+            && self.page.is_some()
+            && self.step_up.is_none()
+            && S::supports_body_only(app, path, false)
+            && S::supports_body_only(app, &self.path, false)
     }
     /// Replace exactly one panel's namespace; never let a child overwrite its
     /// parent or another panel. Shell state deliberately has no URL ownership.
@@ -2563,7 +2687,8 @@ impl<S: Side> Session<S> {
         token: &str,
         event: Event,
     ) -> Result<Vec<Value>> {
-        let (messages, scope) = match event {
+        let held = self.page.as_ref().map(|page| page.generation);
+        let (mut messages, scope) = match event {
             Event::Mount {
                 path,
                 params,
@@ -2590,7 +2715,10 @@ impl<S: Side> Session<S> {
                     path,
                     params,
                     step_up_return,
-                    body_digest,
+                    match body_digest {
+                        Some(digest) if !digest.is_empty() => PageReply::InitialMount(digest),
+                        _ => PageReply::Full,
+                    },
                     resume,
                 )
                 .await?
@@ -2599,10 +2727,53 @@ impl<S: Side> Session<S> {
                 path,
                 params,
                 step_up_complete,
+                in_place,
             } => {
-                let (mut messages, scope) = self
-                    .mount(db, app, token, path.clone(), params, None, None, None)
-                    .await?;
+                let address = params::address(&path, &params);
+                if in_place && !self.opens_in_place(app, &path) {
+                    return Ok(vec![in_full(&address)]);
+                }
+                let held = self.generation;
+                let reply = if in_place {
+                    PageReply::InPlace
+                } else {
+                    PageReply::Full
+                };
+                let mounted = self
+                    .mount(db, app, token, path.clone(), params, None, reply, None)
+                    .await;
+                let (mut messages, scope) = match mounted {
+                    Ok(mounted) => mounted,
+                    // An ended session or an owed 2FA check already reloads
+                    // through the address (`admit`).
+                    Err(Error::Unauthorized) => return Err(Error::Unauthorized),
+                    // Whatever else stops a page opening in place is HTTP's
+                    // to draw: a refusal's card, a missing record's redirect,
+                    // a 2FA cover the page's facade asked for, or a page with
+                    // no live state.
+                    Err(error) if in_place => {
+                        if crate::server_fault(&error) {
+                            bilibi_module_registry::server_log!(
+                                Error,
+                                "error: live page {} failed to open in place: {error:?}",
+                                crate::redacted(&app.credential_paths, &path)
+                            );
+                        }
+                        if self.generation == held {
+                            // Nothing was mounted: the page on screen stays
+                            // usable until the browser leaves it.
+                            return Ok(vec![in_full(&address)]);
+                        }
+                        // The state here is no longer the page on screen, so
+                        // this socket ends with the reload.
+                        self.path = address;
+                        self.canonical.clear();
+                        self.query.clear();
+                        self.stale = true;
+                        return Err(Error::Unauthorized);
+                    }
+                    Err(error) => return Err(error),
+                };
                 if step_up_complete {
                     if let Some(page) = messages
                         .iter_mut()
@@ -2632,7 +2803,7 @@ impl<S: Side> Session<S> {
                     {
                         // A child query belongs to this record, not another
                         // record served by the same page service/operation.
-                        self.mount(db, app, token, path, params, None, None, None)
+                        self.mount(db, app, token, path, params, None, PageReply::Full, None)
                             .await?
                     }
                     Some(path) => {
@@ -2660,8 +2831,17 @@ impl<S: Side> Session<S> {
                                 (messages, scope)
                             }
                             None => {
-                                self.mount(db, app, token, path, params, None, None, None)
-                                    .await?
+                                self.mount(
+                                    db,
+                                    app,
+                                    token,
+                                    path,
+                                    params,
+                                    None,
+                                    PageReply::Full,
+                                    None,
+                                )
+                                .await?
                             }
                         }
                     }
@@ -2729,7 +2909,7 @@ impl<S: Side> Session<S> {
                     path.to_owned(),
                     query,
                     gate_return,
-                    None,
+                    PageReply::Full,
                     None,
                 )
                 .await?
@@ -2737,9 +2917,27 @@ impl<S: Side> Session<S> {
             // Answered by the socket loop; it never reaches a page.
             Event::Visibility { .. } => return Err(Error::Invalid),
         };
+        // A page mounted anew by this event: the browser replaces the page
+        // it leaves instead of reconciling one page into another.
+        if self.page.as_ref().map(|page| page.generation) != held {
+            for message in &mut messages {
+                if message["type"] == "page" && message["redirect"].is_null() {
+                    message["mounted"] = json!(true);
+                }
+            }
+        }
         S::touch(db, app, token, &scope).await?;
         Ok(messages)
     }
+}
+/// The answer to a page the browser already shows: only its address may move.
+fn unchanged_page(url: Option<String>, panel_params: bool, rows: usize) -> Value {
+    json!({"type":"page", "target":"app", "unchanged":true, "assets":bilibi_ui::Assets::document_version(), "url":url, "panel_params":panel_params, "notice":Value::Null, "rows":rows, "redirect":Value::Null, "events":[]})
+}
+/// The answer to a page that cannot be opened in place: the browser loads
+/// `address` in full.
+fn in_full(address: &str) -> Value {
+    json!({"type":"page", "target":"app", "html":"", "url":Value::Null, "notice":Value::Null, "rows":0, "redirect":address, "in_full":true})
 }
 /// Holds the message a redirecting reply carries for the page it lands on.
 fn hold_flash(app: &App, token: &str, body: &mut LiveBody) {
@@ -2809,6 +3007,30 @@ async fn heard(
     message
 }
 
+/// Sends one request's replies, or as many as the browser is there to take.
+async fn deliver<S: Side>(
+    socket: &mut WebSocket,
+    session: &mut Session<S>,
+    messages: Vec<Value>,
+    request_id: Option<u64>,
+    history: &str,
+    deflate: bool,
+) {
+    for mut message in messages {
+        if !session.changed(&message) {
+            continue;
+        }
+        message["request_id"] = json!(request_id);
+        if message["type"] == "page" || message["type"] == "fragment" {
+            message["history"] = json!(history);
+        }
+        let reply = live_frame::frame(message.to_string(), &session.identity.csrf, deflate);
+        if socket.send(reply).await.is_err() {
+            break;
+        }
+    }
+}
+
 pub async fn run<S: Side>(
     app: App,
     token: String,
@@ -2853,6 +3075,7 @@ pub async fn run<S: Side>(
         background: false,
         sent: HashMap::new(),
         anchored: HashSet::new(),
+        owed: None,
     };
     // Whether the browser said its tab is out of view (`Event::Visibility`).
     let mut hidden = false;
@@ -3059,6 +3282,7 @@ pub async fn run<S: Side>(
         if result.is_err() {
             session.sent.clear();
             session.anchored.clear();
+            session.owed = None;
         }
         // An owner's facade asked for step-up during this event: the
         // browser confirms (or enrolls) and comes back to this address, where
@@ -3075,7 +3299,7 @@ pub async fn run<S: Side>(
                                 path.to_owned(),
                                 query,
                                 Some(return_to),
-                                None,
+                                PageReply::Full,
                                 None,
                             )
                             .await
@@ -3097,7 +3321,7 @@ pub async fn run<S: Side>(
             reload(&mut socket, &session.reload_address()).await;
             break;
         }
-        let (mut messages, close) = match result {
+        let (messages, close) = match result {
             Ok(messages) => (messages, false),
             Err(error) => {
                 if crate::server_fault(&error) {
@@ -3135,17 +3359,60 @@ pub async fn run<S: Side>(
         drop(unit);
         // After a failed panel is gone, so its entries' staging goes too.
         session.prune_staged().await;
-        for message in &mut messages {
-            if !session.changed(message) {
-                continue;
-            }
-            message["request_id"] = json!(request_id);
-            if message["type"] == "page" || message["type"] == "fragment" {
-                message["history"] = json!(history);
-            }
-            let reply = live_frame::frame(message.to_string(), &session.identity.csrf, deflate);
-            if socket.send(reply).await.is_err() {
-                break;
+        deliver(
+            &mut socket,
+            &mut session,
+            messages,
+            request_id,
+            history,
+            deflate,
+        )
+        .await;
+        // The page is on its way; its panels follow. Whatever stops them is
+        // HTTP's to draw, as it is for the page itself.
+        if let Some(owed) = session.owed.take() {
+            let mut unit = app.pool.open();
+            let identity = format!("event:{}", session.route);
+            let panels = app
+                .perf
+                .observe(
+                    Kind::Event,
+                    Some(&identity),
+                    session.owed_panels(&mut unit, &app, &token, owed),
+                    |result| {
+                        Finish::outcome(if result.is_ok() {
+                            Outcome::Ok
+                        } else {
+                            Outcome::Error
+                        })
+                    },
+                )
+                .await;
+            drop(unit);
+            match panels {
+                Ok(panels) => {
+                    deliver(
+                        &mut socket,
+                        &mut session,
+                        panels,
+                        request_id,
+                        "replace",
+                        deflate,
+                    )
+                    .await;
+                }
+                Err(error) => {
+                    if crate::server_fault(&error) {
+                        bilibi_module_registry::server_log!(
+                            Error,
+                            "error: live panels of {} failed: {error:?}",
+                            crate::redacted(&app.credential_paths, &session.path)
+                        );
+                    }
+                    keep = false;
+                    reload(&mut socket, &session.reload_address()).await;
+                    break;
+                }
             }
         }
         if close {

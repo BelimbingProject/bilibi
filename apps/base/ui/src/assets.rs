@@ -33,6 +33,32 @@ impl Assets {
         &Self::get(path).expect("registered UI asset").url
     }
 
+    /// One name for the stylesheet and scripts `templates/document.html`
+    /// loads, stamped on that document as `<meta name="bilibi-assets">`. A
+    /// page opened in place keeps the document it was loaded with, so the
+    /// live transport sends this with a page and the browser loads the next
+    /// page in full once it differs (an update replaced the scripts).
+    pub fn document_version() -> &'static str {
+        static VERSION: OnceLock<String> = OnceLock::new();
+        VERSION.get_or_init(|| {
+            let mut digest = Sha256::new();
+            for path in [
+                "/assets/app.css",
+                "/assets/live.js",
+                "/assets/ui.js",
+                "/assets/hooks.js",
+                "/assets/shell.js",
+                "/assets/topbar.js",
+            ] {
+                digest.update(Self::url(path).as_bytes());
+            }
+            digest.finalize()[..8]
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect()
+        })
+    }
+
     /// Returns the versioned URL for an SVG icon sprite without initializing
     /// the full asset catalogue (which renders templates that call `ui::icon`).
     pub fn sprite_url(path: &str) -> &'static str {

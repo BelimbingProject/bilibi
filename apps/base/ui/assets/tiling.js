@@ -318,7 +318,7 @@
       if (this.reported.get(frame) === key) return;
       this.reported.set(frame, key);
       this.recordTileHistory(frame, path);
-      this.emit('tile_navigated', {id: frame.dataset.tileFrame, path, title, history: 'replace'});
+      this.emit('tile_navigated', {id: frame.dataset.tileFrame, path, title, history: 'replace', passive: true});
     },
 
     recordTileHistory(frame, path) {
@@ -412,7 +412,7 @@
       }
       if (!data || data.type !== FACT || !isKind(data.kind) || !isRecordId(data.id)) return;
       if (!this.frames().some((frame) => frame.contentWindow === event.source)) return;
-      this.emit('record_selected', {kind: data.kind, id: data.id, history: 'replace'});
+      this.emit('record_selected', {kind: data.kind, id: data.id, history: 'replace', passive: true});
     },
 
     // What some tile drags, for every tile (including the one dragging). The
@@ -938,7 +938,7 @@
       if (w > 0 && h > 0 && (w !== this.lastW || h !== this.lastH)) {
         this.lastW = w;
         this.lastH = h;
-        this.emit('viewport', {w, h});
+        this.emit('viewport', {w, h, passive: true});
       }
     },
   };

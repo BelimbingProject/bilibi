@@ -3,7 +3,7 @@
 **Document Type:** Index of architecture decision records
 **Status:** Active
 **Scope:** Decisions that shape Bilibi's architecture
-**Last Updated:** 2026-12-23
+**Last Updated:** 2026-12-25
 
 Each record states one decision, its context and its consequences. The architecture overview is [`../README.md`](../README.md).
 
@@ -125,6 +125,7 @@ Every record has these parts, in this order: Context, Decision, Rejected alterna
 | --- | --- |
 | [34 Staff and public pages are separate sites, and the listener is the boundary](./34-two-sites-listener-boundary.md) | Accepted |
 | [41 A reconnect resumes the live state its page mounted](./41-live-state-resumes-after-reconnect.md) | Accepted; implemented |
+| [49 Pages open in place, and a page already shown is kept](./49-pages-open-in-place.md) | Accepted; opening in place is built, keeping pages is not yet |
 
 ### Personal data
 

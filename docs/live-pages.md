@@ -42,7 +42,7 @@ Client intents use these shapes (an optional unsigned `request_id` is echoed):
 
 ```json
 {"type":"mount","path":"/companies","params":{"q":"Company"},"request_id":1}
-{"type":"navigate","path":"/companies/1","params":{},"request_id":2}
+{"type":"navigate","path":"/companies/1","params":{},"in_place":true,"request_id":2}
 {"type":"params","params":{"page":"2"},"path":"/companies","request_id":3}
 {"type":"event","target":"page","payload":{"type":"sort","field":"name"},"request_id":4}
 {"type":"event","target":"counter-a","payload":{"type":"increment"},"request_id":5}
@@ -60,7 +60,7 @@ operation, guards the new route's access and refuses any other page's path. `pag
 be a mounted panel ID: a server-declared page panel, or a shell panel. Outside
 framed pages Web mounts permitted `EmbedContext::Shell` contributions once per socket under the element ID derived from each slot. For example, `shell.search.records` maps to `#app-search-records`. The optional `shell.diagnostics` embed has a two-second budget for shell rendering, mounting and refresh. A failed diagnostics mount skips the embed. A failed diagnostics refresh, including an access refusal, sends an empty panel. Web drops other shell panels when access is refused. Client payloads cannot choose an embed, operation, service, tenant, account or record binding.
 
-Responses are `page` (complete `#app`, an `unchanged: true` acknowledgement when the initial mount carried a matching `body_digest`, a `body_only: true` `#app-content` update on same-path `params` updates and on a person's event that wrote nothing, canonical URL, notice and row count), `fragment` (one panel's complete root element with its existing ID), or `error` (message, target and clear flag). Accepted user events echo the request ID; background updates use null, and one that would repeat what the browser already holds is not sent. A rejected intent with a valid request ID also acknowledges that ID. Canonical query values are encoded by Web, never supplied as a client URL. A mount or Back keeps the browser's address while the page's canonical query only adds values it left out, so a list opened at its bare path stays there; a page that drops or corrects a value the address carries replaces it with the canonical one. After that the URL is written only when the canonical address changes: user navigation/query changes push history, background refresh and history corrections replace it. A popstate that changes only the fragment leaves the page as mounted, since a remount would drop what was typed, so an ordinary `href="#id"` link keeps its native behaviour. A link marked `data-focus-link` (an error summary's link to its field) takes focus to its target instead, opening any closed `details` around it, with no history entry. Browser Back remounts the historical URL, except within a page that owns panel query namespaces (same pathname only) or marks an element `data-history="params"` (the tiled workspace): there a Back or Forward is a `params` update of the mounted state, so the DOM it keeps is reconciled rather than rebuilt. A page inside a workspace frame never adds a history entry: its address changes are replaced, a plain same-origin link click becomes `location.replace`, and `bilibi:location` is raised on its `window` after each address change so the workspace can record where the tile went.
+Responses are `page` (complete `#app`, an `unchanged: true` acknowledgement when the initial mount carried a matching `body_digest` or to close a [page opened in place](#pages-opened-in-place), a `body_only: true` `#app-content` update on same-path `params` updates and on a person's event that wrote nothing, canonical URL, notice and row count), `fragment` (one panel's complete root element with its existing ID), or `error` (message, target and clear flag). Accepted user events echo the request ID; background updates use null, and one that would repeat what the browser already holds is not sent. A rejected intent with a valid request ID also acknowledges that ID. Canonical query values are encoded by Web, never supplied as a client URL. A mount or Back keeps the browser's address while the page's canonical query only adds values it left out, so a list opened at its bare path stays there; a page that drops or corrects a value the address carries replaces it with the canonical one. After that the URL is written only when the canonical address changes: user navigation/query changes push history, background refresh and history corrections replace it. A popstate that changes only the fragment leaves the page as mounted, since a remount would drop what was typed, so an ordinary `href="#id"` link keeps its native behaviour. A link marked `data-focus-link` (an error summary's link to its field) takes focus to its target instead, opening any closed `details` around it, with no history entry. Browser Back opens the historical URL [in place](#pages-opened-in-place), except within a page that owns panel query namespaces (same pathname only) or marks an element `data-history="params"` (the tiled workspace): there a Back or Forward is a `params` update of the mounted state, so the DOM it keeps is reconciled rather than rebuilt. A page inside a workspace frame never adds a history entry: its address changes are replaced, a plain same-origin link click becomes `location.replace`, and `bilibi:location` is raised on its `window` after each address change so the workspace can record where the tile went.
 `page` and `fragment` also carry the owner's `LiveBody.events`, which the
 browser dispatches after patching as `window` events `bilibi:<name>` with the
 pushed detail; the stored-secret reveal uses
@@ -96,6 +96,31 @@ Web rechecks the encoded length before decoding a module event. A stale or custo
 
 Form authors follow [Shared UI's form-size rule](../apps/base/ui/README.md#form-size): field limits must match owner validation, and their combined encoded content must fit the event budget. A per-field character maximum alone cannot bound a repeating form's event.
 
+## Pages opened in place
+
+**A plain link to another workspace page, Back and Forward open the page inside the shell already on screen** ([ADR 49](architecture/decisions/49-pages-open-in-place.md)). The browser sends `navigate` with `in_place`, the server mounts the page as for any mount, and the reply replaces the old page's content.
+
+A page author does nothing for this. What to know:
+
+| Question | Answer |
+| --- | --- |
+| Which links? | Every same-site `<a href>` clicked plainly. A modified click, `download`, `data-method`, `target` and another site keep the browser's own behaviour. |
+| Which pages? | Live pages in the workspace shell. A page with no live state, a page that asks for 2FA, a standalone review, a workspace tile, the portal and public pages load in full. |
+| What if the server cannot mount it? | It answers `{"type":"page","redirect":"<address>","in_full":true}` and the browser loads the address. HTTP then draws the refusal card, the 2FA cover or the missing record's redirect. The browser remembers the path and sends the next click straight there. |
+| When do the page's panels come? | Right after the page. A page with panels is sent as soon as its own body is drawn, and its panels follow in a second reply to the same request, so a slow panel never holds the page back. An `unchanged: true` page ends that reply and carries the settled address. |
+| The tab's title? | A workspace page's full `page` reply carries `title: {page, product}`. `page` is the name from `Page::title`. It is null for a route with path parameters, and the browser then takes the page's `h1`, so a record page shows the record's name as its heading. |
+| Scroll and focus? | A link starts at the top, or at the fragment it names. Back returns to where the page was left. Focus goes to the page's visible `autofocus` control, else to `#app-content`, and `#page-announcer` says the title. |
+| Drafts and dialogs of the page left? | They go with it. The old content is removed whole before the new page is put in, and until the reply arrives the old page's events, params and uploads are not sent. A submit, button or other press that is not sent says so, also on the page that follows. Debounced typing and the browser's own reports (`passive: true` on a hook's `bilibi:event`) are dropped quietly. |
+| No answer? | A page change never waits longer than a full load would need to start. With no page after 3 seconds, or when the same link is pressed again, `live.js` drops the socket and loads the address the ordinary way (Back and Forward reload it). A late answer is not drawn. |
+| Another navigation while a page is opening? | When the page on screen may stay (a download, a mail link), `live.js` drops the socket and reconnects, so the server holds the page shown before anything more is sent from it. Back or Forward to a page that cannot be drawn in place is an ordinary load instead: the page left closes its socket for good and sends nothing more, and a press on it after 10 seconds loads the address shown. |
+| After an update? | A full `page` reply carries `assets` (`bilibi_ui::Assets::document_version`). When it differs from the document's `<meta name="bilibi-assets">`, the next link and Back load in full. |
+| A dropped socket, or an error instead of the page? | The page change in flight loads its address in full. While the socket is down every link is an ordinary link. |
+| When does the address change? | With the content, just before the new page is put in, so its hooks read their own address. `bilibi:location` follows once the page is in. |
+
+A reply to `navigate`, or to a `params` Back that named another page, carries `mounted: true`. That flag is what tells the browser to replace the content. A reconnect's `mount` reply is still reconciled into the page on screen, so drafts stay.
+
+`bilibi:navigate` opens its page the same way, and falls back to a full load when the page on screen cannot ask.
+
 ## Compressed replies
 
 **A live reply of 1 KB or more goes out compressed, about a tenth of its size.** `live.js` asks for it (`deflate=1` on the socket address) when the browser has `DecompressionStream`; any other client, such as a walkthrough or an old browser, keeps getting plain JSON text. A compressed reply is the same JSON as raw deflate in one binary frame. The page unpacks replies in the order they were sent, and handles the close of the socket after the last of them.
@@ -116,12 +141,14 @@ Web applies credential protections in `apps/web/src/live_frame.rs`:
 
 - **Queue and request IDs.** Every intent is appended to a queue and sent in
   order with the next `request_id`; nothing waits for or is dropped by an
-  in-flight round trip, because the server processes one socket sequentially
-  and echoes the ID on each reply. Intents raised before the socket is open or
+  in-flight round trip (except while a [page is opening](#pages-opened-in-place)),
+  because the server processes one socket sequentially and echoes the ID on each
+  reply. Intents raised before the socket is open or
   while it is down are sent after the next mount. A reply or error whose
   `request_id` matches acknowledges the intent before anything is patched.
-- **Keyed patch.** A `page` reply is reconciled into the existing `#app`, a
-  `fragment` into its panel root. Elements with an `id` keep their identity (a
+- **Keyed patch.** A `page` reply is reconciled into the existing `#app` (a
+  [page opened in place](#pages-opened-in-place) replaces the old content
+  instead), a `fragment` into its panel root. Elements with an `id` keep their identity (a
   keyed element found elsewhere under the root is moved, not recreated);
   unkeyed siblings pair by position, and only attributes and text that differ
   are written. The browser's own dirty flags keep typed values, so an unfinished
@@ -137,7 +164,7 @@ Web applies credential protections in `apps/web/src/live_frame.rs`:
   around it rather than it being moved, since a moved frame reloads). Focus and selection are restored by id when the focused element was
   replaced; scroll positions of `id`-bearing containers and the window are
   restored after ordinary patches. When an explicit form submission answers with validation errors or an error alert inside that form or its open dialog, the browser opens any closed fold around the error, scrolls the error summary and first invalid control (or the refusal alert) into view, and moves focus to the first invalid control. A new mount scrolls to the URL fragment
-  when it names an element on the page. Other navigations start at the top. Hooks are
+  when it names an element on the page. Other navigations start at the top, except [Back to a page opened in place](#pages-opened-in-place). Hooks are
   mounted and destroyed by the `ui.js` mutation observer; the patcher reports the
   hooks whose attributes it rewrote through `BilibiUI.patched`, so each receives
   one `updated` per patch.

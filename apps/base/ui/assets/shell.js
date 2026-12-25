@@ -653,7 +653,7 @@
       if (query === this.asked && !again) return;
       this.asked = query;
       document.dispatchEvent(new CustomEvent('bilibi:event', {
-        detail: {target: records.id, payload: {type: 'query', q: query}},
+        detail: {target: records.id, payload: {type: 'query', q: query}, passive: true},
       }));
     }
 
@@ -923,7 +923,7 @@
       finally { this.pending = false; }
     }
     layoutPinResult(outcome) {
-      this.root.dispatchEvent(new CustomEvent('bilibi:event', {bubbles: true, detail: {event: 'pin_result', outcome}}));
+      this.root.dispatchEvent(new CustomEvent('bilibi:event', {bubbles: true, detail: {event: 'pin_result', outcome, passive: true}}));
     }
     canonical(address) {
       const url = new URL(address, window.location.origin);
@@ -1036,6 +1036,8 @@
       this.apply();
       captureDeviceZone(this.root);
     },
+
+    opening() { this.controls?.baselines.clear(); },
 
     destroyed() {
       this.tenantChannel?.close();
