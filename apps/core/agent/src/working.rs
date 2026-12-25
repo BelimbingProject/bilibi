@@ -88,9 +88,17 @@ impl AgentAccess {
         tenant: i64,
         user: i64,
     ) -> std::result::Result<Scope, OAuthError> {
+        let link: Option<i64> = GenericClient::query_opt(
+            client,
+            "SELECT COALESCE(provider_link,sign_in_link_id) FROM core_agent_connections WHERE id=$1 AND tenant_id=$2 AND user_id=$3",
+            &[&connection_id, &tenant, &user],
+        )
+        .await
+        .map_err(Error::from)?
+        .and_then(|row| row.get(0));
         let mut scope = self
             .authentication
-            .authenticate(client, tenant, user, String::new())
+            .authenticate_connection(client, tenant, user, None, link)
             .await
             .map_err(crate::refused)?;
         if let Some(company) = crate::prove_provider(&self.users, client, &scope, connection_id)
@@ -99,9 +107,12 @@ impl AgentAccess {
         {
             scope = self
                 .authentication
-                .reprove_work_company(client, &scope, company)
+                .choose_work_company(client, &scope, company)
                 .await
                 .map_err(crate::refused)?;
+            if scope.current_company() != Some(company) {
+                return Err(crate::refused(Error::Forbidden));
+            }
         }
         Ok(scope)
     }
@@ -116,17 +127,10 @@ impl AgentAccess {
             return Ok(scope);
         };
         let company = OrganisationId::new(company).map_err(|_| Error::Internal)?;
-        match self
-            .authentication
-            .reprove_work_company(client, &scope, company)
+        self.authentication
+            .choose_work_company(client, &scope, company)
             .await
-        {
-            Ok(chosen) => Ok(chosen),
-            Err(Error::Unauthorized | Error::Forbidden | Error::NotFound | Error::Invalid) => {
-                Ok(scope)
-            }
-            Err(error) => Err(error.into()),
-        }
+            .map_err(crate::refused)
     }
 
     async fn working_from(
@@ -530,6 +534,9 @@ async fn work_company(
     scope: &Scope,
     company: OrganisationId,
 ) -> bilibi_agent_api::Result<String> {
+    if !bilibi_tenancy::satisfies_sign_in(sql, scope, company).await? {
+        return Err(field("company_id", bilibi_tenancy::REQUIRES_OWN_SIGN_IN));
+    }
     if !bilibi_tenancy::reaches_work_company(sql, scope, company).await? {
         return Err(field(
             "company_id",

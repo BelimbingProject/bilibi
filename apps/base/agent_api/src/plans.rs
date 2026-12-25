@@ -1,8 +1,8 @@
 //! Dry-run reviews and writes, with same-request record references.
 //! Owners validate/lock reference facts and write through the outer audit transaction.
 use crate::{
-    plan_prepare::PreviewFacts, DoorError, Error, Handler, MissingCapability, Registry, Result,
-    CONTENT_NOTICE,
+    input::step_scope, plan_prepare::PreviewFacts, DoorError, Error, Handler, MissingCapability,
+    Registry, Result, CONTENT_NOTICE,
 };
 use bilibi_database::{Context, Db, MutationBoundary};
 use bilibi_party_ids::{OrganisationId, PersonId};
@@ -323,7 +323,11 @@ impl Plans {
                         _ => None,
                     },
                 );
-            let requested = if owner.is_some_and(|owner| owner.uses_selected_work_company()) {
+            // A withheld company leaves no selected one, so the step's named
+            // company is where the plan works.
+            let selected = scope.withheld_company().is_none()
+                && owner.is_some_and(|owner| owner.uses_selected_work_company());
+            let requested = if selected {
                 if scope.current_company() != credential_scope.current_company() {
                     return Err(bilibi_database::Error::Conflict.into());
                 }
@@ -1002,7 +1006,7 @@ impl Plans {
             ordered_locks.sort_by(|a, b| a.0.cmp(b.0).then(a.1.cmp(&b.1)));
             for (_, _, owner, op) in ordered_locks {
                 owner
-                    .lock_before_plan(tx.sql(), &work_scope, &op.input)
+                    .lock_before_plan(tx.sql(), &step_scope(&work_scope, &op.input), &op.input)
                     .await?;
             }
             self.lock_plan_credentials(
@@ -1036,43 +1040,53 @@ impl Plans {
                 let input =
                     crate::plan_references::resolve(&registered.input, &op.input, &committed)?;
                 crate::schema::validate(&registered.input, &input).map_err(Error::InvalidInput)?;
-                let map_owner_error = |error| match error {
-                    source @ (Error::Forbidden | Error::Backend(bilibi_database::Error::Forbidden)) => {
-                        DoorError::missing(
-                            MissingCapability::for_owner_refusal(
-                                registered.definition.key,
-                                registered.definition.capability,
-                                Some(&input),
-                                &work_scope,
-                            ),
-                            source,
-                        )
-                    }
-                    other => DoorError::Other(other),
-                };
+                let scope = step_scope(&work_scope, &op.input);
                 // After a rolled-back simulation preview, the fresh write
                 // transaction has none of the simulation's transaction-local state.
                 // Re-run each non-simulated step's preview_for_commit right before
                 // commit_prepared so handlers checking a transaction-local review
                 // fence see prior steps' writes and their own live review here.
                 if preview_before_step && !owner.simulates_preview() {
-                    owner
+                    if let Err(error) = owner
                         .preview_for_commit(
                             &crate::TransactionRead(tx.sql(), &step_reservations),
-                            &work_scope,
+                            &scope,
                             &input,
                             preview_prepared[index].value(),
                         )
                         .await
-                        .map_err(map_owner_error)?;
+                    {
+                        return Err(MissingCapability::owner_error(
+                            tx.sql(),
+                            registered.definition.key,
+                            registered.definition.capability,
+                            Some(&input),
+                            &scope,
+                            error,
+                        )
+                        .await);
+                    }
                 }
                 let staged = prepared[index].as_ref();
                 crate::file::require_staged(owner, &input, staged)?;
                 let staged = staged.or(preview_prepared[index].value());
-                let result = owner
-                    .commit_prepared(&mut tx, &work_scope, &input, staged)
+                let result = match owner
+                    .commit_prepared(&mut tx, &scope, &input, staged)
                     .await
-                    .map_err(map_owner_error)?;
+                {
+                    Ok(result) => result,
+                    Err(error) => {
+                        return Err(MissingCapability::owner_error(
+                            tx.sql(),
+                            registered.definition.key,
+                            registered.definition.capability,
+                            Some(&input),
+                            &scope,
+                            error,
+                        )
+                        .await);
+                    }
+                };
                 if let Some(event) = owner.audit_event(&op.key) {
                     audit_events.push(event);
                 }

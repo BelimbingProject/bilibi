@@ -443,7 +443,12 @@ impl UserService {
         if !self.password_sso_allowed(sql, &scope).await? || !authority.admits_tenant(target) {
             return Err(AgentEntryRefusal::BrowserSignIn);
         }
-        Ok(scope)
+        // The policy above is decided on the person's own desk; the scope the
+        // connection works in then carries no company sign-in of that tenant.
+        self.authentication
+            .authenticate_connection(sql, target, user, None, None)
+            .await
+            .map_err(|_| AgentEntryRefusal::Unavailable)
     }
 
     /// The target tenant's sign-in second-factor policy for an AI entering
@@ -480,7 +485,7 @@ impl UserService {
             return Err(Error::Unauthorized);
         }
         self.authentication
-            .authenticate(sql, tenant, user, String::new())
+            .authenticate_connection(sql, tenant, user, None, None)
             .await
     }
 

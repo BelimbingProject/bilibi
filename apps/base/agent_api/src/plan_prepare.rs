@@ -1,5 +1,6 @@
 //! Out-of-transaction preparation for plan previews and commits (ADR 38).
 use crate::{
+    input::step_scope,
     plans::{CommitReview, PlanAuthority, PlannedOperation, Plans, PreviewTransaction},
     ContractFileRef, Error, Handler, Result, WriteHandler, MAX_CONTRACT_FILES,
 };
@@ -170,7 +171,7 @@ impl Plans {
                 }
                 if crate::authorize_target(
                     &tx,
-                    &work_scope,
+                    &step_scope(&work_scope, &op.input),
                     registered.definition.capability,
                     &op.input,
                 )
@@ -196,7 +197,8 @@ impl Plans {
                 continue;
             };
             db.release();
-            let answer = owner.prepare_preview(db, &work_scope, &op.input).await;
+            let scope = step_scope(&work_scope, &op.input);
+            let answer = owner.prepare_preview(db, &scope, &op.input).await;
             *slot = PreviewFacts::from_answer(owner, answer)?;
             db.release();
         }
@@ -332,8 +334,9 @@ impl Plans {
         for ((slot, owner), op) in prepared.iter_mut().zip(stagers).zip(operations) {
             if let Some(owner) = owner {
                 db.release();
+                let scope = step_scope(&work_scope, &op.input);
                 *slot = owner
-                    .prepare_with_files(db, &work_scope, &op.input, authority, &[])
+                    .prepare_with_files(db, &scope, &op.input, authority, &[])
                     .await?;
             }
         }

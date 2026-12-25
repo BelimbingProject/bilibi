@@ -1192,6 +1192,12 @@ impl Agent {
                     body.insert("tenant_id".into(), json!(self.scope.tenant()));
                     body.insert("tenant_name".into(), json!(self.scope.tenant_name));
                 }
+                if let Some(withheld) = self.scope.withheld_company() {
+                    body.insert(
+                        bilibi_base::agent_api::mcp::COMPANY_LEFT_OUT_FIELD.into(),
+                        bilibi_base::agent_api::mcp::company_left_out(withheld),
+                    );
+                }
             }
         }
         match &result {

@@ -239,6 +239,7 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
             if reply.pointer("/result/structuredContent").is_some() {
                 let waiting = edge.access.chat_waiting(db, &scope).await;
                 protocol::note_chat_waiting(reply, waiting);
+                protocol::note_company_left_out(reply, &scope);
                 // A platform operator's call on another tenant's setup names
                 // that tenant in its own `tenant_id` argument: no note.
                 if message.pointer("/params/arguments/tenant_id").is_none() {

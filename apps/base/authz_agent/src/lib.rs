@@ -337,7 +337,7 @@ fn new_role(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<roles::New
         code => code.to_owned(),
     };
     let company_id = match input.get("company_id") {
-        None | Some(Value::Null) => scope.current_company().map(|id| id.get()),
+        None | Some(Value::Null) => bilibi_agent_api::default_company(scope)?.map(|id| id.get()),
         Some(_) => Some(positive(input, "company_id")?),
     };
     Ok(roles::NewRole {

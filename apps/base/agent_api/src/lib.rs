@@ -29,8 +29,8 @@ mod input;
 pub mod job;
 pub mod json;
 pub use input::{
-    found, invalid, invalid_fields, optional_text_field, text_field, version, work_company_id,
-    FieldError, Reader,
+    default_company, found, invalid, invalid_fields, optional_text_field, text_field, version,
+    work_company_id, FieldError, Reader,
 };
 pub mod mcp;
 mod missing_capability;
@@ -1644,15 +1644,22 @@ impl Registry {
         } else {
             handler.call_unit(db, scope, input).await
         };
-        let output = output.map_err(|error| match error {
-            source @ (Error::Forbidden | Error::Backend(bilibi_database::Error::Forbidden)) => {
-                DoorError::missing(
-                    MissingCapability::for_owner_refusal(op.key, op.capability, Some(input), scope),
-                    source,
+        let output = match output {
+            Ok(output) => output,
+            Err(error @ (Error::Forbidden | Error::Backend(bilibi_database::Error::Forbidden))) => {
+                let client = db.get().await.map_err(bilibi_database::Error::from)?;
+                return Err(MissingCapability::owner_error(
+                    &**client,
+                    op.key,
+                    op.capability,
+                    Some(input),
+                    scope,
+                    error,
                 )
+                .await);
             }
-            other => DoorError::Other(other),
-        })?;
+            Err(error) => return Err(error.into()),
+        };
         Ok(output.envelope(key))
     }
     /// Operation `key` when `scope`'s channel may call it and `input` fits

@@ -66,21 +66,14 @@ impl UserService {
         let client = db.get_mut().await?;
         let tx = client.transaction().await?;
         let row = tx.query_opt("SELECT id,user_id FROM user_external_identities WHERE tenant_id=$1 AND company_id=$2 AND provider_id=$3 AND issuer=$4 AND subject=$5", &[&c.tenant,&c.company,&c.id,&issuer,&subject]).await?.ok_or(Error::Unauthorized)?;
+        let link: i64 = row.get(0);
         let scope = self
             .authentication
-            .authenticate_session(
-                &*tx,
-                c.tenant,
-                row.get(1),
-                None,
-                Some(c.company),
-                String::new(),
-            )
+            .authenticate_connection(&*tx, c.tenant, row.get(1), Some(c.company), Some(link))
             .await?;
         if scope.current_company().map(OrganisationId::get) != Some(c.company) {
             return Err(Error::Unauthorized);
         }
-        let link = row.get(0);
         let company = self
             .prove_provider_access(&*tx, &scope, public, c.version, link)
             .await?;
@@ -95,6 +88,21 @@ impl UserService {
             link,
             expires_at,
         })
+    }
+
+    /// The external account link behind `scope`'s browser session, `None`
+    /// when the person did not sign in through a company. An AI connection
+    /// keeps it from its approval, so the company's sign-in policy covers the
+    /// connection after that browser session ends.
+    pub async fn sign_in_link(
+        &self,
+        client: &dyn ProofClient,
+        scope: &Scope,
+    ) -> Result<Option<i64>> {
+        let Some(session) = scope.browser_session_fingerprint() else {
+            return Ok(None);
+        };
+        Ok(client.query_opt("SELECT i.id FROM user_external_sessions e JOIN user_external_identities i ON i.tenant_id=e.tenant_id AND i.provider_id=e.provider_id AND i.user_id=e.user_id AND i.subject=e.subject WHERE e.tenant_id=$1 AND e.user_id=$2 AND e.session_hash=$3 ORDER BY e.id DESC LIMIT 1", &[&scope.tenant(),&scope.user(),&session]).await?.map(|row| row.get(0)))
     }
 
     /// Recheck the exact link and saved trust version on the caller's

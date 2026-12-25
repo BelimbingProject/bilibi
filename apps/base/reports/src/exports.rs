@@ -196,8 +196,7 @@ impl Reports {
     ) -> Result<i64, ReportError> {
         authorize(tx.sql(), scope, EXPORT).await?;
         let companies = export_companies(tx.sql(), scope).await?;
-        let company = scope
-            .current_company()
+        let company = crate::default_company(scope)?
             .map(|company| company.get())
             .filter(|id| companies.contains(id))
             .or_else(|| (companies.len() == 1).then(|| companies[0]))

@@ -607,6 +607,7 @@ struct PendingAuthorization {
     identity: Option<i64>,
     organisation: Option<i64>,
     person: Option<i64>,
+    sign_in_link: Option<i64>,
     agent_id: String,
     client_id: String,
     resource: String,
@@ -623,6 +624,7 @@ impl PendingAuthorization {
             identity: row.get("identity_id"),
             organisation: row.get("organisation_id"),
             person: row.get("person_id"),
+            sign_in_link: row.get("sign_in_link_id"),
             agent_id: row.get("agent_id"),
             client_id: row.get("client_id"),
             resource: row.get("resource"),
@@ -925,6 +927,7 @@ impl AgentAccess {
         };
         let organisation = scope.actor().organisation().map(OrganisationId::get);
         let person = scope.actor().person().map(PersonId::get);
+        let sign_in_link = self.users.sign_in_link(tx.sql(), scope).await?;
         let replace = replace.to_vec();
         let enabled_session = browser.id.clone();
         tx.mutate(move |sql| {
@@ -936,8 +939,8 @@ impl AgentAccess {
                     &[&tenant,&user,&request.client_id,&request.redirect_uri,&resource,&request.code_challenge],
                 ).await?;
                 let auth = sql.query_one(
-                    "INSERT INTO core_agent_authorization_codes(connection_id,code_hash,code_challenge,redirect_uri,expires_at,tenant_id,user_id,identity_id,organisation_id,person_id,agent_id,client_id,resource,oauth_scope,approved_client,replace_connection_ids,enabled_session_id) VALUES(NULL,$1,$2,$3,now()+make_interval(secs => $4::double precision),$5,$6,$16,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id,expires_at::text",
-                    &[&code_hash,&request.code_challenge,&request.redirect_uri,&code_seconds,&tenant,&user,&organisation,&person,&request.client_name,&request.client_id,&resource,&OAUTH_SCOPE,&browser.name,&replace,&enabled_session,&identity],
+                    "INSERT INTO core_agent_authorization_codes(connection_id,code_hash,code_challenge,redirect_uri,expires_at,tenant_id,user_id,identity_id,organisation_id,person_id,agent_id,client_id,resource,oauth_scope,approved_client,replace_connection_ids,enabled_session_id,sign_in_link_id) VALUES(NULL,$1,$2,$3,now()+make_interval(secs => $4::double precision),$5,$6,$16,$7,$8,$9,$10,$11,$12,$13,$14,$15,$17) RETURNING id,expires_at::text",
+                    &[&code_hash,&request.code_challenge,&request.redirect_uri,&code_seconds,&tenant,&user,&organisation,&person,&request.client_name,&request.client_id,&resource,&OAUTH_SCOPE,&browser.name,&replace,&enabled_session,&identity,&sign_in_link],
                 ).await?;
                 let mut changes = replaced
                     .iter()
@@ -1003,7 +1006,7 @@ impl AgentAccess {
             let client = db.get_mut().await?;
             let found = client
                 .query_opt(
-                    "SELECT id,connection_id,tenant_id,user_id,identity_id,organisation_id,person_id,agent_id,client_id,resource,oauth_scope,approved_client,replace_connection_ids,enabled_session_id FROM core_agent_authorization_codes WHERE code_hash=$1",
+                    "SELECT id,connection_id,tenant_id,user_id,identity_id,organisation_id,person_id,agent_id,client_id,resource,oauth_scope,approved_client,replace_connection_ids,enabled_session_id,sign_in_link_id FROM core_agent_authorization_codes WHERE code_hash=$1",
                     &[&secrets::digest(&params.code)],
                 )
                 .await?
@@ -1065,7 +1068,7 @@ impl AgentAccess {
             context.client_identity = client_identity.map(|client| client.as_str().to_owned());
             let mut tx = self.mutations.begin(&mut *client, context).await?;
             let auth = match tx.sql().query_opt(
-                "SELECT id,connection_id,tenant_id,user_id,identity_id,organisation_id,person_id,agent_id,client_id,resource,oauth_scope,approved_client,replace_connection_ids,enabled_session_id,code_challenge,redirect_uri,expires_at>now() AS live,used_at IS NOT NULL AS used FROM core_agent_authorization_codes WHERE id=$1 FOR UPDATE",
+                "SELECT id,connection_id,tenant_id,user_id,identity_id,organisation_id,person_id,agent_id,client_id,resource,oauth_scope,approved_client,replace_connection_ids,enabled_session_id,sign_in_link_id,code_challenge,redirect_uri,expires_at>now() AS live,used_at IS NOT NULL AS used FROM core_agent_authorization_codes WHERE id=$1 FOR UPDATE",
                 &[&code_id],
             ).await? {
                 Some(auth) => auth,
@@ -1107,6 +1110,7 @@ impl AgentAccess {
             let enabled_session = pending.enabled_session.clone();
             let organisation = pending.organisation;
             let person = pending.person;
+            let sign_in_link = pending.sign_in_link;
             let replace = pending.replace.clone();
             let (connection_id, cancelled) = tx.mutate(move |sql| {
                 Box::pin(async move {
@@ -1114,8 +1118,8 @@ impl AgentAccess {
                         replace_connections(sql, tenant, user, identity, &agent_id, &replace).await?;
                     let handle = crate::chat::allocate_handle_in(sql, tenant, user, identity, &agent_id).await?;
                     let row = sql.query_one(
-                        "INSERT INTO core_agent_connections(tenant_id,user_id,identity_id,organisation_id,person_id,agent_id,handle,client_id,resource,oauth_scope,expires_at,approved_client,enabled_session_id,permission_level) VALUES($1,$2,$11,$3,$4,$5,$12,$6,$7,$8,'infinity',$9,$10,'full') RETURNING id",
-                        &[&tenant,&user,&organisation,&person,&agent_id,&client_id,&resource,&oauth_scope,&approved_client,&enabled_session,&identity,&handle],
+                        "INSERT INTO core_agent_connections(tenant_id,user_id,identity_id,organisation_id,person_id,agent_id,handle,client_id,resource,oauth_scope,expires_at,approved_client,enabled_session_id,permission_level,sign_in_link_id) VALUES($1,$2,$11,$3,$4,$5,$12,$6,$7,$8,'infinity',$9,$10,'full',$13) RETURNING id",
+                        &[&tenant,&user,&organisation,&person,&agent_id,&client_id,&resource,&oauth_scope,&approved_client,&enabled_session,&identity,&handle,&sign_in_link],
                     ).await?;
                     let connection_id: i64 = row.get(0);
                     sql.execute(
@@ -1369,6 +1373,7 @@ impl AgentAccess {
         };
         let organisation = scope.actor().organisation().map(OrganisationId::get);
         let person = scope.actor().person().map(PersonId::get);
+        let sign_in_link = self.users.sign_in_link(tx.sql(), scope).await?;
         let replace = replace.to_vec();
         let enabled_session = browser.id.clone();
         let denied = (decision == Decision::Deny).then(|| (client_id.clone(), agent_id.clone()));
@@ -1394,8 +1399,8 @@ impl AgentAccess {
                     replace_connections(sql, tenant, user, identity, &agent_id, &replace).await?;
                 let handle = crate::chat::allocate_handle_in(sql, tenant, user, identity, &agent_id).await?;
                 let row = sql.query_one(
-                    "INSERT INTO core_agent_connections(tenant_id,user_id,identity_id,organisation_id,person_id,agent_id,handle,client_id,resource,oauth_scope,expires_at,approved_client,enabled_session_id,permission_level) VALUES($1,$2,$11,$3,$4,$5,$12,$6,$7,$8,'infinity',$9,$10,'full') RETURNING id,expires_at::text",
-                    &[&tenant,&user,&organisation,&person,&agent_id,&client_id,&resource,&oauth_scope,&browser.name,&enabled_session,&identity,&handle],
+                    "INSERT INTO core_agent_connections(tenant_id,user_id,identity_id,organisation_id,person_id,agent_id,handle,client_id,resource,oauth_scope,expires_at,approved_client,enabled_session_id,permission_level,sign_in_link_id) VALUES($1,$2,$11,$3,$4,$5,$12,$6,$7,$8,'infinity',$9,$10,'full',$13) RETURNING id,expires_at::text",
+                    &[&tenant,&user,&organisation,&person,&agent_id,&client_id,&resource,&oauth_scope,&browser.name,&enabled_session,&identity,&handle,&sign_in_link],
                 ).await?;
                 let connection: i64 = row.get(0);
                 sql.execute(
@@ -2932,7 +2937,7 @@ inventory::submit! {
     bilibi_module_registry::Module {
         id: "core/agent", layer: bilibi_module_registry::Layer::Core,
         dependencies: &["base/table_columns", "base/database", "base/settings", "base/session", "base/tenancy", "base/integration", "base/agent_api", "base/records", "base/audit", "base/authz", "base/party_ids", "base/ui", "base/menu", "base/personal_data", "base/principal_directory", "base/datetime", "base/locale", "base/system", "base/step_up", "base/queue", "base/schedule", "base/tiling", "core/user", "core/company"],
-        migrations: &[MIGRATION, SELF_REPORT_MIGRATION, ("core-agent-access-003-client-identity", include_str!("../migrations/003-client-identity.sql")), ("core-agent-access-004-client-registration", include_str!("../migrations/004-client-registration.sql")), ("core-agent-access-005-provider-access", include_str!("../migrations/005-provider-access.sql")), ("core-agent-access-006-session-switch", include_str!("../migrations/006-session-switch.sql")), ("core-agent-access-007-session-holder-id", include_str!("../migrations/007-session-holder-id.sql")), ("core-agent-access-008-pending-authorization", include_str!("../migrations/008-pending-authorization.sql")), ("core-agent-access-009-connection-end-reason", include_str!("../migrations/009-connection-end-reason.sql")), ("core-agent-access-010-approved-session", include_str!("../migrations/010-approved-session.sql")), ("core-agent-access-011-device-resource", include_str!("../migrations/011-device-resource.sql")), ("core-agent-access-012-device-expiry-index", include_str!("../migrations/012-device-expiry-index.sql")), ("core-agent-access-013-acting-membership", include_str!("../migrations/013-acting-membership.sql")), ("core-agent-access-014-save-without-asking", include_str!("../migrations/014-save-without-asking.sql")), ("core-agent-access-015-confirmations", include_str!("../migrations/015-confirmations.sql")), ("core-agent-access-016-connection-permissions", include_str!("../migrations/016-connection-permissions.sql")), ("core-agent-access-017-portable-identity", include_str!("../migrations/017-portable-identity.sql")), ("core-agent-access-018-confirmation-target", include_str!("../migrations/018-confirmation-target.sql")), ("core-agent-access-019-confirmation-cancelled-by", include_str!("../migrations/019-confirmation-cancelled-by.sql")), ("core-agent-access-020-agent-chat", include_str!("../migrations/020-agent-chat.sql")), ("core-agent-access-021-chat-view-grant", include_str!("../migrations/021-chat-view-grant.sql")), ("core-agent-access-022-refusal-details", include_str!("../migrations/022-refusal-details.sql")), ("core-agent-access-023-chat-title-derived", include_str!("../migrations/023-chat-title-derived.sql")), ("core-agent-access-024-refresh-successor", include_str!("../migrations/024-refresh-successor.sql")), ("core-agent-access-025-chat-heard", include_str!("../migrations/025-chat-heard.sql")), ("core-agent-access-026-backfill-handles", include_str!("../migrations/026-backfill-handles.sql")), ("core-agent-access-027-chat-push", include_str!("../migrations/027-chat-push.sql"))],
+        migrations: &[MIGRATION, SELF_REPORT_MIGRATION, ("core-agent-access-003-client-identity", include_str!("../migrations/003-client-identity.sql")), ("core-agent-access-004-client-registration", include_str!("../migrations/004-client-registration.sql")), ("core-agent-access-005-provider-access", include_str!("../migrations/005-provider-access.sql")), ("core-agent-access-006-session-switch", include_str!("../migrations/006-session-switch.sql")), ("core-agent-access-007-session-holder-id", include_str!("../migrations/007-session-holder-id.sql")), ("core-agent-access-008-pending-authorization", include_str!("../migrations/008-pending-authorization.sql")), ("core-agent-access-009-connection-end-reason", include_str!("../migrations/009-connection-end-reason.sql")), ("core-agent-access-010-approved-session", include_str!("../migrations/010-approved-session.sql")), ("core-agent-access-011-device-resource", include_str!("../migrations/011-device-resource.sql")), ("core-agent-access-012-device-expiry-index", include_str!("../migrations/012-device-expiry-index.sql")), ("core-agent-access-013-acting-membership", include_str!("../migrations/013-acting-membership.sql")), ("core-agent-access-014-save-without-asking", include_str!("../migrations/014-save-without-asking.sql")), ("core-agent-access-015-confirmations", include_str!("../migrations/015-confirmations.sql")), ("core-agent-access-016-connection-permissions", include_str!("../migrations/016-connection-permissions.sql")), ("core-agent-access-017-portable-identity", include_str!("../migrations/017-portable-identity.sql")), ("core-agent-access-018-confirmation-target", include_str!("../migrations/018-confirmation-target.sql")), ("core-agent-access-019-confirmation-cancelled-by", include_str!("../migrations/019-confirmation-cancelled-by.sql")), ("core-agent-access-020-agent-chat", include_str!("../migrations/020-agent-chat.sql")), ("core-agent-access-021-chat-view-grant", include_str!("../migrations/021-chat-view-grant.sql")), ("core-agent-access-022-refusal-details", include_str!("../migrations/022-refusal-details.sql")), ("core-agent-access-023-chat-title-derived", include_str!("../migrations/023-chat-title-derived.sql")), ("core-agent-access-024-refresh-successor", include_str!("../migrations/024-refresh-successor.sql")), ("core-agent-access-025-chat-heard", include_str!("../migrations/025-chat-heard.sql")), ("core-agent-access-026-backfill-handles", include_str!("../migrations/026-backfill-handles.sql")), ("core-agent-access-027-chat-push", include_str!("../migrations/027-chat-push.sql")), ("core-agent-access-028-company-sign-in", include_str!("../migrations/028-company-sign-in.sql"))],
         services: &[bilibi_module_registry::Service { id: "core/agent.grants", factory: |services| {
             let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
             let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;

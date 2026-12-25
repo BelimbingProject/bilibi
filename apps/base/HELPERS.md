@@ -6,6 +6,7 @@ Before writing a small helper, use one of these. To add one, give a public Base 
 
 | Helper | Purpose | Example | Source |
 |---|---|---|---|
+| `bilibi_agent_api::default_company` | The company a write that names none goes to; refused when an AI connection's default is withheld for its required sign-in. Use it for every write that falls back to the current company. | `let company = bilibi_agent_api::default_company(scope)?;` | [agent_api/src/input.rs](agent_api/src/input.rs) |
 | `bilibi_agent_api::found` | Map a missing record to the agent door's not-found refusal. | `query.await.map_err(bilibi_agent_api::found)?;` | [agent_api/src/input.rs](agent_api/src/input.rs) |
 | `bilibi_agent_api::invalid` | Refuse one input field with a message the caller can show. | `return Err(bilibi_agent_api::invalid("code", "is already taken"));` | [agent_api/src/input.rs](agent_api/src/input.rs) |
 | `bilibi_agent_api::invalid_fields` | Turn field refusals into the operation's input error, preserving their order per field. | `return Err(bilibi_agent_api::invalid_fields(errors));` | [agent_api/src/input.rs](agent_api/src/input.rs) |

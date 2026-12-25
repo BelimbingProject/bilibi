@@ -249,7 +249,7 @@ impl Reports {
     ) -> Outcome<i64> {
         authorize(tx.sql(), scope, SCHEDULE).await?;
         check(plan)?;
-        let company = scope.current_company().ok_or_else(|| {
+        let company = crate::default_company(scope)?.ok_or_else(|| {
             ReportError::Refused(
                 "Scheduled reports are kept with a desk, and you have none. Ask your administrator for one."
                     .into(),
@@ -456,8 +456,7 @@ impl Reports {
                     &scope.tenant(),
                     &id,
                     &scope.user(),
-                    &scope
-                        .current_company()
+                    &crate::default_company(scope)?
                         .ok_or(ReportError::NotFound)?
                         .get(),
                 ],

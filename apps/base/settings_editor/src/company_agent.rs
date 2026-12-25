@@ -86,7 +86,7 @@ fn requested_company(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<O
             })?;
         return Ok(id);
     }
-    scope.current_company().ok_or_else(|| {
+    bilibi_agent_api::default_company(scope)?.ok_or_else(|| {
         bilibi_agent_api::invalid(
             "company_id",
             "You have no desk. Pass company_id, or ask your administrator for a desk.",

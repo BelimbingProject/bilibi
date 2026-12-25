@@ -1401,7 +1401,9 @@ impl Store<'_> {
             let proved = crate::filing::admit_create(client, scope, id, on.locks()).await?;
             Some(OrganisationId::new(proved).map_err(|_| Error::Internal)?)
         } else {
-            let company = scope.current_company();
+            let company = scope
+                .default_company()
+                .map_err(|withheld| WriteError::field("company", withheld.refusal()))?;
             if company.is_none() {
                 errors.push(FieldError::new("company", model::NO_DESK));
             }

@@ -2,6 +2,7 @@
 //! checked the input against the operation's schema, so these readers only
 //! settle absent, blank and padded text; a handler never re-checks types.
 use crate::{schema::FieldErrors, Error};
+use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::Scope;
 use serde_json::Value;
 
@@ -80,6 +81,15 @@ pub fn found(error: bilibi_database::Error) -> Error {
     }
 }
 
+/// The company a write that names none goes to; refused when an AI connection's default is withheld for its required sign-in. Use it for every write that falls back to the current company.
+///
+/// Shared helper: `let company = bilibi_agent_api::default_company(scope)?;`
+pub fn default_company(scope: &Scope) -> crate::Result<Option<OrganisationId>> {
+    scope
+        .default_company()
+        .map_err(|withheld| invalid("company_id", withheld.refusal()))
+}
+
 /// Read `company_id` from `input`, falling back to `scope.current_company()`.
 ///
 /// Shared helper: `let company_id = bilibi_agent_api::work_company_id(scope, input)?;`
@@ -89,7 +99,7 @@ pub fn work_company_id(scope: &Scope, input: &Value) -> crate::Result<i64> {
             .as_i64()
             .filter(|id| *id > 0)
             .ok_or_else(|| invalid("company_id", "must be a positive company ID")),
-        _ => scope.current_company().map(|id| id.get()).ok_or_else(|| {
+        _ => default_company(scope)?.map(|id| id.get()).ok_or_else(|| {
             invalid(
                 "company_id",
                 "Pass company_id, or switch to a working company with core.agent.company.switch.",
@@ -103,6 +113,13 @@ pub(crate) fn explicit_company_id(input: Option<&Value>) -> Option<i64> {
         .and_then(|value| value.get("company_id"))
         .and_then(Value::as_i64)
         .filter(|id| *id > 0)
+}
+
+/// The scope a plan step is prepared, previewed and committed on. It reads the
+/// input as planned, so a later `$ref` value cannot change the answer between
+/// preview and commit.
+pub(crate) fn step_scope(scope: &Scope, input: &Value) -> Scope {
+    scope.for_step(explicit_company_id(Some(input)).and_then(|id| OrganisationId::new(id).ok()))
 }
 
 pub(crate) fn resolved_company_id(scope: &Scope, input: Option<&Value>) -> Option<i64> {

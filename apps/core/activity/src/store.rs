@@ -140,10 +140,12 @@ fn audit_values(a: &Activity) -> Value {
 }
 
 /// The company an activity is filed under: the desk the creator works at,
-/// else their own company. It grants no access.
+/// else their own company. It grants no access. A company withheld from an AI
+/// connection is not replaced by either.
 pub(crate) fn filing_company(scope: &Scope) -> Option<i64> {
     scope
-        .current_company()
+        .default_company()
+        .ok()?
         .or(scope.actor().organisation())
         .map(|company| company.get())
 }
@@ -710,7 +712,10 @@ impl Store<'_> {
         if filing_company(scope).is_none() {
             return Err(WriteError::Invalid(vec![FieldError::new(
                 "company",
-                "Your account has no company to file activities under.",
+                scope.withheld_company().map_or_else(
+                    || "Your account has no company to file activities under.".to_owned(),
+                    |withheld| withheld.refusal(),
+                ),
             )]));
         }
         let mut errors = Vec::new();

@@ -1273,6 +1273,38 @@ pub fn note_tenant(reply: &mut Value, tenant_id: i64, tenant_name: &str) {
     }
 }
 
+/// The field an answer carries when the connection's company is left out for
+/// its required sign-in.
+pub const COMPANY_LEFT_OUT_FIELD: &str = "company_left_out";
+
+pub fn company_left_out(withheld: &bilibi_tenancy::WithheldCompany) -> Value {
+    json!({"id": withheld.id.get(), "name": withheld.name, "message": withheld.refusal()})
+}
+
+/// Says in a successful tool answer which company was left out, in
+/// `structuredContent` and one extra text line.
+pub fn note_company_left_out(reply: &mut Value, scope: &bilibi_tenancy::Scope) {
+    let Some(withheld) = scope.withheld_company() else {
+        return;
+    };
+    if reply.pointer("/result/isError").and_then(Value::as_bool) != Some(false) {
+        return;
+    }
+    let Some(result) = reply.get_mut("result") else {
+        return;
+    };
+    let Some(structured) = result
+        .get_mut("structuredContent")
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    structured.insert(COMPANY_LEFT_OUT_FIELD.into(), company_left_out(withheld));
+    if let Some(content) = result.get_mut("content").and_then(Value::as_array_mut) {
+        content.push(json!({"type": "text", "text": withheld.refusal()}));
+    }
+}
+
 /// Structured content plus the same JSON as text, for clients without
 /// structured-content support.
 pub fn tool_result(value: Value, failed: bool) -> Value {

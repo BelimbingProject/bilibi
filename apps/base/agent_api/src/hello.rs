@@ -48,6 +48,9 @@ pub(crate) fn with_work_company(
                 body["settings_url"] = json!(crate::settings_url(instance));
             }
         }
+        if let Some(withheld) = scope.and_then(Scope::withheld_company) {
+            body[crate::mcp::COMPANY_LEFT_OUT_FIELD] = crate::mcp::company_left_out(withheld);
+        }
         if let Some(company) = work_company_id {
             body["work_company_id"] = json!(company);
         }

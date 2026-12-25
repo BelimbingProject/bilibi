@@ -297,7 +297,7 @@ impl BulkData {
             }
             return Ok(company);
         }
-        if let Some(desk) = scope.current_company() {
+        if let Some(desk) = default_company(scope)? {
             return Ok(desk);
         }
         match self
@@ -357,7 +357,8 @@ impl BulkData {
         registered: &Registered,
         named: Option<i64>,
     ) -> std::result::Result<OrganisationId, WriteError> {
-        let chosen = named.is_some() || scope.current_company().is_some();
+        let chosen =
+            named.is_some() || (registered.company_scoped && default_company(scope)?.is_some());
         if !registered.company_scoped || chosen {
             return crate::files::filing_company(client, scope, registered.company_scoped, named)
                 .await;
@@ -728,4 +729,10 @@ impl BulkData {
             }
         }
     }
+}
+
+fn default_company(scope: &Scope) -> std::result::Result<Option<OrganisationId>, WriteError> {
+    scope
+        .default_company()
+        .map_err(|withheld| crate::refused("company_id", &withheld.refusal()))
 }

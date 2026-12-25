@@ -2,17 +2,113 @@
 //!
 //! A role reaches the tenant's operating companies. A trading partner, another
 //! tenant's company, a soft-deleted company and company 0 do not. A browser
-//! session still has to satisfy a company that enforces SSO.
+//! session, and an AI connection through the sign-in it was approved with,
+//! still has to satisfy a company that enforces SSO.
+use bilibi_activity::{Activities, Common, Draft, EventInput};
 use bilibi_agent_api::{
     plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
-    Registry,
+    Channels, Definitions, DoorError, Handler, Operation, OperationClient, OperationFuture,
+    Registry, WriteHandler, DEFINITIONS,
 };
-use bilibi_core::agent::{AgentAccess, AgentClaims, Decision, OAuthError, CLIENT_ID};
-use bilibi_database::Error;
+use bilibi_core::agent::{
+    code_challenge, AgentAccess, AgentClaims, AuthorizeParams, ClientRegistration, CodeExchange,
+    Decision, OAuthError, CLIENT_ID,
+};
+use bilibi_database::{Error, MutationTransaction};
+use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::{ProofFuture, Scope};
-use serde_json::json;
+use serde_json::{json, Value};
+use std::sync::{Arc, OnceLock};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_postgres::Transaction;
+
+static ACTIVITIES: OnceLock<Arc<Activities>> = OnceLock::new();
+
+/// A write that names its company and files an activity along with itself, as a
+/// Domain write does.
+struct CompanyNote;
+
+impl CompanyNote {
+    fn activities() -> bilibi_agent_api::Result<&'static Activities> {
+        ACTIVITIES
+            .get()
+            .map(Arc::as_ref)
+            .ok_or(Error::Internal.into())
+    }
+    fn draft(input: &Value) -> Draft {
+        Draft::event(&EventInput {
+            common: Common {
+                title: bilibi_agent_api::text_field(input, "title"),
+                ..Common::default()
+            },
+            ..EventInput::default()
+        })
+    }
+}
+
+impl WriteHandler for CompanyNote {
+    fn owner(&self) -> &'static str {
+        "core/company"
+    }
+    fn preview<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            Self::activities()?
+                .preview_create(client, scope, &Self::draft(input))
+                .await
+                .map_err(|error| bilibi_agent_api::invalid("title", error.to_string()))?;
+            Ok(json!({"after": input}).into())
+        })
+    }
+    fn commit<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let filed = Self::activities()?
+                .create(tx, scope, &Self::draft(input))
+                .await
+                .map_err(|error| bilibi_agent_api::invalid("title", error.to_string()))?;
+            Ok(json!({"company_id": filed.company_id}).into())
+        })
+    }
+}
+
+inventory::submit! {
+    Contribution::new(
+        DEFINITIONS,
+        "core.company.walkthrough-note",
+        Provenance {
+            module: "core/company",
+            source: file!(),
+            line: line!(),
+        },
+        &Definitions {
+            operations: &[Operation {
+                key: "core.company.walkthrough_note.file",
+                title: "Note an activity for a company",
+                summary: "Walkthrough-only write that files an activity along with itself",
+                keywords: &["walkthrough"],
+                capability: "core.activity.manage",
+                input: || json!({"type":"object","required":["company_id","title"],"properties":{
+                    "company_id":{"type":"integer","minimum":1},
+                    "title":{"type":"string"}
+                }}),
+                output: || json!({"type":"object"}),
+                handler: Handler::SafeWrite(&CompanyNote),
+                channels: Channels::Every,
+                step_up: &[],
+            }],
+            guides: &[],
+        },
+    )
+}
 
 struct AgentPlan<'a> {
     grants: &'a AgentAccess,
@@ -43,6 +139,20 @@ async fn connect_full_access(
     browser_scope: &Scope,
     label: &str,
 ) -> Result<(AgentClaims, Scope)> {
+    let (claims, _) = connect_device(db, grants, browser_scope, label).await?;
+    let scope = grants
+        .seal(db, &claims, "operating-company-walkthrough", None)
+        .await
+        .map_err(|error| format!("seal failed: {error:?}"))?;
+    Ok((claims, scope))
+}
+
+async fn connect_device(
+    db: &mut bilibi_database::Db,
+    grants: &AgentAccess,
+    browser_scope: &Scope,
+    label: &str,
+) -> Result<(AgentClaims, String)> {
     let device = grants
         .start_device(db, CLIENT_ID, label)
         .await
@@ -60,11 +170,67 @@ async fn connect_full_access(
         .authenticate(db, &tokens.access_token, None)
         .await
         .map_err(|error| format!("authenticate failed: {error:?}"))?;
-    let scope = grants
-        .seal(db, &claims, "operating-company-walkthrough", None)
+    Ok((claims, tokens.access_token))
+}
+
+/// Connects an app the way most AI apps do: the person approves it in the
+/// browser and the app redeems the returned code.
+async fn connect_by_code(
+    db: &mut bilibi_database::Db,
+    grants: &AgentAccess,
+    browser_scope: &Scope,
+) -> Result<AgentClaims> {
+    let (callback, resource) = (
+        "https://app.example.test/callback",
+        "https://bilibi.localhost/mcp",
+    );
+    let verifier = "walkthrough-company-sign-in-verifier-with-enough-entropy";
+    let failed = |error: OAuthError| format!("connect by code failed: {error:?}");
+    let client = grants
+        .register_client(
+            db,
+            &serde_json::from_value::<ClientRegistration>(
+                json!({"client_name":"Company sign-in app","redirect_uris":[callback]}),
+            )?,
+        )
         .await
-        .map_err(|error| format!("seal failed: {error:?}"))?;
-    Ok((claims, scope))
+        .map_err(failed)?;
+    let client_id = client["client_id"]
+        .as_str()
+        .ok_or("no client_id")?
+        .to_owned();
+    let params = AuthorizeParams {
+        client_id: client_id.clone(),
+        redirect_uri: callback.into(),
+        response_type: "code".into(),
+        resource: resource.into(),
+        scope: None,
+        code_challenge: code_challenge(verifier),
+        code_challenge_method: "S256".into(),
+        state: None,
+    };
+    let code = grants
+        .authorize(db, browser_scope, &params, resource)
+        .await
+        .map_err(failed)?;
+    let tokens = grants
+        .exchange_code(
+            db,
+            &CodeExchange {
+                code,
+                client_id,
+                redirect_uri: callback.into(),
+                code_verifier: verifier.into(),
+                resource: resource.into(),
+            },
+            resource,
+        )
+        .await
+        .map_err(failed)?;
+    Ok(grants
+        .authenticate(db, &tokens.access_token, Some(resource))
+        .await
+        .map_err(failed)?)
 }
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
@@ -89,6 +255,34 @@ async fn exchange(address: &str, token: &str, path: &str) -> Result<(u16, String
         .and_then(|status| status.parse().ok())
         .ok_or("no response status")?;
     Ok((status, body.to_owned()))
+}
+
+/// A read as an AI app sends it, through the `/api/v1` door.
+async fn call_read(address: &str, token: &str, key: &str) -> Result<serde_json::Value> {
+    let mut stream = tokio::net::TcpStream::connect(address).await?;
+    let body = json!({"input": {}}).to_string();
+    let request = format!(
+        "POST /api/v1/operations/{key}/call HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(request.as_bytes()).await?;
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await?;
+    let text = String::from_utf8_lossy(&raw);
+    let (head, body) = text.split_once("\r\n\r\n").ok_or("no response head")?;
+    require(
+        head.contains(" 200 "),
+        format!("{key} did not answer: {text}"),
+    )?;
+    let start = body.find('{').ok_or("no JSON body")?;
+    let end = body.rfind('}').ok_or("no JSON body")?;
+    Ok(serde_json::from_str(&body[start..=end])?)
+}
+
+async fn count(db: &mut bilibi_database::Db, sql: &str) -> Result<i64> {
+    let count = db.get().await?.query_one(sql, &[]).await?.get(0);
+    db.release();
+    Ok(count)
 }
 
 fn require(ok: bool, detail: impl Into<String>) -> Result<()> {
@@ -145,7 +339,7 @@ async fn main() -> Result<()> {
             .await?;
         client
             .execute(
-                "INSERT INTO base_picklist_values(tenant_id,list,code,label,position,is_default) VALUES(1,'core.team.kind','team','Team',1,true) ON CONFLICT DO NOTHING",
+                "INSERT INTO base_picklist_values(tenant_id,list,code,label,position,is_default) VALUES(1,'core.team.kind','team','Team',1,true),(1,'core.activity.tags','note','Note',1,false) ON CONFLICT DO NOTHING",
                 &[],
             )
             .await?;
@@ -280,29 +474,107 @@ async fn main() -> Result<()> {
         )
         .await?;
     let company = bilibi_party_ids::OrganisationId::new(2)?;
-    let hash = b"walkthrough-session".to_vec();
-    let refused = bilibi_tenancy::enforce_sso(&**client, &wide_scope, company, &hash).await?;
     require(
-        !refused,
-        "enforce_sso refuses a session the provider does not know",
+        matches!(
+            bilibi_company::authorize_work_target(&**client, &wide_scope, 2, key).await,
+            Err(Error::Forbidden)
+        ),
+        "a password session is refused when the company requires its own sign-in",
     )?;
-    if wide_scope.browser_session_fingerprint().is_some() {
+    let grants = app.services.get::<AgentAccess>("core/agent.grants")?;
+    let (password_claims, password_ai) =
+        connect_full_access(db, &grants, &wide_scope, "Password approval").await?;
+    let sso_token = "walkthrough-company-sign-in";
+    let sso_session = bilibi_base::session::session_id(sso_token);
+    let client = db.get().await?;
+    client
+        .execute(
+            "INSERT INTO sessions(id,tenant_id,user_id,csrf,expires_at,authentication_authority,authentication_tenant_id,authentication_provider_id,authentication_company_id) VALUES($1,1,92,'sso-csrf',now()+interval '1 hour','tenant_sso',1,$2,2)",
+            &[&sso_session, &provider],
+        )
+        .await?;
+    client
+        .execute(
+            "INSERT INTO user_external_sessions(tenant_id,provider_id,user_id,subject,session_hash) VALUES(1,$1,92,'wide',decode($2,'hex'))",
+            &[&provider, &sso_session],
+        )
+        .await?;
+    let sso_scope = app.security.sessions.check(&**client, sso_token).await?;
+    let refused = bilibi_company::authorize_work_target(&**client, &password_ai, 2, key).await;
+    require(
+        matches!(refused, Err(Error::Forbidden))
+            && !bilibi_tenancy::satisfies_sign_in(&**client, &password_ai, company).await?
+            && bilibi_company::authorize_work_target(&**client, &password_ai, 1, key)
+                .await
+                .is_ok(),
+        "an AI connection approved with a password follows the same company rule",
+    )?;
+    let switch = app
+        .services
+        .get::<Plans>("base/agent_api.plans")?
+        .preview(
+            db,
+            &AgentPlan {
+                grants: &grants,
+                claims: &password_claims,
+            },
+            &[PlannedOperation {
+                key: "core.agent.company.switch".into(),
+                input: json!({"company_id": 2}),
+            }],
+        )
+        .await?;
+    require(
+        switch["valid"] == false && switch.to_string().contains("connect this app again"),
+        format!("switching to that company says how to get there: {switch}"),
+    )?;
+    let client = db.get().await?;
+    require(
+        bilibi_company::authorize_work_target(&**client, &sso_scope, 2, key)
+            .await
+            .is_ok(),
+        "a company sign-in session works in that company",
+    )?;
+    let (sso_claims, _) =
+        connect_full_access(db, &grants, &sso_scope, "Company sign-in approval").await?;
+    let code_claims = connect_by_code(db, &grants, &sso_scope).await?;
+    // The connection outlives the browser session that approved it (ADR 43).
+    let client = db.get().await?;
+    client
+        .batch_execute("DELETE FROM user_external_sessions WHERE user_id=92")
+        .await?;
+    client
+        .execute("DELETE FROM sessions WHERE id=$1", &[&sso_session])
+        .await?;
+    let sso_ai = grants
+        .seal(db, &sso_claims, "operating-company-walkthrough", None)
+        .await
+        .map_err(|error| format!("seal failed: {error:?}"))?;
+    let code_ai = grants
+        .seal(db, &code_claims, "operating-company-walkthrough", None)
+        .await
+        .map_err(|error| format!("seal failed: {error:?}"))?;
+    let client = db.get().await?;
+    for ai in [&sso_ai, &code_ai] {
         require(
-            matches!(
-                bilibi_company::authorize_work_target(&**client, &wide_scope, 2, key).await,
-                Err(Error::Forbidden)
-            ),
-            "a browser session is refused when the company enforces SSO",
+            bilibi_company::authorize_work_target(&**client, ai, 2, key)
+                .await
+                .is_ok(),
+            "an AI connection approved through the company sign-in keeps working there",
         )?;
     }
     client
-        .execute(
-            "INSERT INTO user_external_sessions(tenant_id,provider_id,user_id,subject,session_hash) VALUES(1,$1,92,'wide',$2)",
-            &[&provider, &hash],
-        )
+        .batch_execute("DELETE FROM user_external_identities WHERE user_id=92; INSERT INTO user_external_identities(tenant_id,provider_id,company_id,user_id,issuer,subject) SELECT 1,id,2,92,'https://example.test','another' FROM user_identity_providers WHERE public_id='wt-sso'")
         .await?;
-    let allowed = bilibi_tenancy::enforce_sso(&**client, &wide_scope, company, &hash).await?;
-    require(allowed, "enforce_sso allows the provider's session")?;
+    for ai in [&sso_ai, &code_ai] {
+        require(
+            matches!(
+                bilibi_company::authorize_work_target(&**client, ai, 2, key).await,
+                Err(Error::Forbidden)
+            ),
+            "the connection stops there when the account link it was approved under is removed",
+        )?;
+    }
     // Tenant 2 has one primary operating company (100); add a customer trading
     // partner (9003) and a deskless tenant-wide admin (93) to prove that
     // trading partners do not break sole-operating-company resolution,
@@ -365,7 +637,6 @@ async fn main() -> Result<()> {
     db.release();
 
     // Full access AI connections without desks (ADR 19 + ADR 43):
-    let grants = app.services.get::<AgentAccess>("core/agent.grants")?;
     let registry = app.services.get::<Registry>("base/agent_api.registry")?;
     let plans = app.services.get::<Plans>("base/agent_api.plans")?;
 
@@ -792,6 +1063,252 @@ async fn main() -> Result<()> {
         grants: &grants,
         claims: &admin_claims,
     };
+    // A person with desks in two companies, approved with a password and then
+    // linked to the company that requires its own sign-in, which is their
+    // default: nothing lands in the other company unless it is named.
+    {
+        let client = db.get().await?;
+        client
+            .batch_execute(
+                "INSERT INTO persons(id,tenant_id,code,name,kind) OVERRIDING SYSTEM VALUE VALUES(9401,1,'WT-DESKS','Two desks','human'); \
+                 INSERT INTO user_identities(id,kind,email,password_hash,last_tenant_id) OVERRIDING SYSTEM VALUE SELECT 94, kind, 'two-desks@example.test', password_hash, 1 FROM user_identities WHERE id = 4; \
+                 INSERT INTO users(id,tenant_id,identity_id,name,person_id) VALUES(94,1,94,'Two desks',9401); \
+                 INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,9401,1),(1,9401,2); \
+                 UPDATE users SET last_desk_id=2 WHERE id=94; \
+                 INSERT INTO principal_roles(tenant_id,user_id,role_id) SELECT 1, 94, id FROM roles WHERE tenant_id = 1 AND grant_all AND name = 'admin'",
+            )
+            .await?;
+    }
+    db.release();
+    let desks_token = app
+        .user
+        .login(db, "two-desks@example.test", password)
+        .await?
+        .token;
+    let desks_browser = {
+        let client = db.get().await?;
+        app.security.sessions.check(&**client, &desks_token).await?
+    };
+    db.release();
+    let (desks_claims, desks_bearer) =
+        connect_device(db, &grants, &desks_browser, "Two desks").await?;
+    let withheld_name: String = {
+        let client = db.get().await?;
+        client
+            .execute(
+                "INSERT INTO user_external_identities(tenant_id,provider_id,company_id,user_id,issuer,subject) SELECT 1,id,2,94,'https://example.test','two-desks' FROM user_identity_providers WHERE public_id='wt-sso'",
+                &[],
+            )
+            .await?;
+        client
+            .query_one("SELECT name FROM companies WHERE tenant_id=1 AND id=2", &[])
+            .await?
+            .get(0)
+    };
+    db.release();
+    let desks_ai = grants
+        .seal(db, &desks_claims, "operating-company-walkthrough", None)
+        .await
+        .map_err(|error| format!("seal failed: {error:?}"))?;
+    let hello = plans
+        .hello(db, &desks_ai, None)
+        .await?
+        .ok_or("two-desk hello returned None")?;
+    require(
+        desks_ai.current_company().is_none()
+            && hello.get("work_company_id").is_none()
+            && hello["company_left_out"]["id"] == 2,
+        format!("the withheld default company is not replaced: {hello}"),
+    )?;
+    let desks_authority = AgentPlan {
+        grants: &grants,
+        claims: &desks_claims,
+    };
+    let unnamed = [PlannedOperation {
+        key: "base.authz_agent.role.create".into(),
+        input: json!({"name": "Unnamed company role"}),
+    }];
+    let refused = plans.preview(db, &desks_authority, &unnamed).await?;
+    let message = refused["results"][0]["error"]["fields"]["company_id"][0]
+        .as_str()
+        .unwrap_or("");
+    require(
+        refused["valid"] == false
+            && refused["work_company_id"].is_null()
+            && message.contains(&withheld_name)
+            && message.contains("connect this app again"),
+        format!("a write naming no company is refused with the next step: {refused}"),
+    )?;
+    let committed = plans
+        .commit(db, &desks_ai, &desks_authority, &unnamed)
+        .await;
+    let written: i64 = {
+        let client = db.get().await?;
+        client
+            .query_one(
+                "SELECT count(*) FROM roles WHERE tenant_id=1 AND name='Unnamed company role'",
+                &[],
+            )
+            .await?
+            .get(0)
+    };
+    db.release();
+    require(
+        committed.is_err() && written == 0,
+        format!("the refused write wrote {written} rows: {committed:?}"),
+    )?;
+    let named = [PlannedOperation {
+        key: "base.authz_agent.role.create".into(),
+        input: json!({"name": "Named company role", "company_id": 1}),
+    }];
+    plans
+        .commit(db, &desks_ai, &desks_authority, &named)
+        .await?;
+    let written: i64 = {
+        let client = db.get().await?;
+        client
+            .query_one(
+                "SELECT count(*) FROM roles WHERE tenant_id=1 AND name='Named company role' AND company_id=1",
+                &[],
+            )
+            .await?
+            .get(0)
+    };
+    db.release();
+    require(
+        written == 1,
+        "a write that names the other company is saved",
+    )?;
+    let zones = "SELECT count(*) FROM base_settings WHERE key='datetime.time_zone'";
+    let zones_before = count(db, zones).await?;
+    // A write that names the other company files its own records there.
+    ACTIVITIES
+        .set(app.services.get(bilibi_activity::SERVICE)?)
+        .map_err(|_| "the activity owner is already bound")?;
+    let note = |title: &str| PlannedOperation {
+        key: "core.company.walkthrough_note.file".into(),
+        input: json!({"company_id": 1, "title": title}),
+    };
+    plans
+        .commit(db, &desks_ai, &desks_authority, &[note("Filed by name")])
+        .await?;
+    require(
+        count(
+            db,
+            "SELECT count(*) FROM core_activities WHERE subject='Filed by name' AND company_id=1",
+        )
+        .await?
+            == 1,
+        "the activity is filed under the company the write names",
+    )?;
+    // A later step that names none does not follow the company another named.
+    let mixed = [
+        note("Refused with its plan"),
+        PlannedOperation {
+            key: "core.company.time_zone.set".into(),
+            input: json!({"time_zone": "Asia/Kuala_Lumpur"}),
+        },
+    ];
+    let refused = plans.preview(db, &desks_authority, &mixed).await?;
+    require(
+        refused["valid"] == false
+            && refused["results"][0]["valid"] == true
+            && refused["results"][1]["error"]["fields"]["company_id"][0]
+                .as_str()
+                .is_some_and(|message| message.contains(&withheld_name)),
+        format!("only the step naming no company is refused: {refused}"),
+    )?;
+    require(
+        plans
+            .commit(db, &desks_ai, &desks_authority, &mixed)
+            .await
+            .is_err()
+            && count(
+                db,
+                "SELECT count(*) FROM core_activities WHERE subject='Refused with its plan'",
+            )
+            .await?
+                == 0
+            && count(db, zones).await? == zones_before,
+        "the refused plan wrote no row",
+    )?;
+    // Writes that default through the current company say which one is
+    // withheld, and reach neither another company nor the whole tenant.
+    for (key, input) in [
+        (
+            "core.company.time_zone.set",
+            json!({"time_zone": "Asia/Kuala_Lumpur"}),
+        ),
+        (
+            "base.authz_agent.role.create",
+            json!({"name": "Unnamed company role"}),
+        ),
+    ] {
+        let write = [PlannedOperation {
+            key: key.into(),
+            input,
+        }];
+        let refused = plans.preview(db, &desks_authority, &write).await?;
+        require(
+            refused["valid"] == false
+                && refused.to_string().contains(&withheld_name)
+                && refused.to_string().contains("connect this app again"),
+            format!("{key} without a company is refused with the next step: {refused}"),
+        )?;
+        require(
+            plans
+                .commit(db, &desks_ai, &desks_authority, &write)
+                .await
+                .is_err(),
+            format!("{key} without a company is not committed"),
+        )?;
+    }
+    require(
+        count(db, zones).await? == zones_before
+            && count(
+                db,
+                "SELECT count(*) FROM roles WHERE name='Unnamed company role'",
+            )
+            .await?
+                == 0,
+        "the refused writes wrote no row",
+    )?;
+    // The withheld company is still the connection's own: it stays open.
+    let own = "SELECT version FROM companies WHERE tenant_id=1 AND id=2 AND status='active'";
+    let version = count(db, own).await?;
+    let suspend = [PlannedOperation {
+        key: "core.company.company.change_status".into(),
+        input: json!({"id": 2, "version": version, "operation": "suspend"}),
+    }];
+    let refused = plans.preview(db, &desks_authority, &suspend).await?;
+    require(
+        refused["valid"] == false
+            && refused
+                .to_string()
+                .contains("You cannot archive or suspend your current company"),
+        format!("the connection may not suspend its own company: {refused}"),
+    )?;
+    require(
+        plans
+            .commit(db, &desks_ai, &desks_authority, &suspend)
+            .await
+            .is_err()
+            && count(db, own).await? == version,
+        "the withheld company stays active",
+    )?;
+    // Writes that are tenant-wide, or name the company another way, pass.
+    let storage = std::env::current_dir()?.join("data/artifacts");
+    std::os::unix::fs::DirBuilderExt::mode(std::fs::DirBuilder::new().recursive(true), 0o700)
+        .create(&storage)?;
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) VALUES('artifacts.storage_root',0,'global',0,$1,false)",
+            &[&json!(storage)],
+        )
+        .await?;
+    db.release();
+    let slots = json!({"body": "Welcome to {{site_title}}."});
     let operating_name: String = {
         let client = db.get().await?;
         client
@@ -800,6 +1317,84 @@ async fn main() -> Result<()> {
             .get(0)
     };
     db.release();
+    for (key, input) in [
+        (
+            "core.team.create",
+            json!({"name": "Team, company omitted", "leads": [94]}),
+        ),
+        (
+            "core.team.create",
+            json!({"name": "Team, company null", "company_id": null, "leads": [94]}),
+        ),
+        (
+            "base.templates.template.publish",
+            json!({"key": "core.portal.welcome_notice", "language": "en", "revision": 0, "slots": slots}),
+        ),
+        (
+            "base.templates.template.publish",
+            json!({"key": "core.portal.welcome_notice", "language": "en", "company_id": null, "revision": 1, "slots": slots}),
+        ),
+        (
+            "core.affiliation.create",
+            json!({"person_id": 9401, "company": operating_name, "title": "By name"}),
+        ),
+        (
+            "core.affiliation.create",
+            json!({"person_id": 9401, "organisation_id": 1, "title": "By old name"}),
+        ),
+    ] {
+        plans
+            .commit(
+                db,
+                &desks_ai,
+                &desks_authority,
+                &[PlannedOperation {
+                    key: key.into(),
+                    input: input.clone(),
+                }],
+            )
+            .await
+            .map_err(|error| format!("{key} {input} was refused: {error:?}"))?;
+    }
+    require(
+        count(
+            db,
+            "SELECT count(*) FROM core_teams WHERE name LIKE 'Team, company %' AND company_id IS NULL",
+        )
+        .await?
+            == 2,
+        "both teams are saved without a company",
+    )?;
+    // A refused target names the required sign-in only where that refused it.
+    let consent_hint =
+        async |db: &mut bilibi_database::Db, scope: &Scope, company: i64| match registry
+            .read_for_door(
+                db,
+                scope,
+                "core.consent.for_person",
+                &json!({"person_id": 9401, "company_id": company}),
+            )
+            .await
+        {
+            Err(DoorError::MissingCapability { details, .. }) => Ok(details.hint),
+            other => Err(format!("company {company} consent is refused: {other:?}")),
+        };
+    let hint = consent_hint(db, &desks_ai, 2).await?;
+    require(
+        hint == format!("{withheld_name} requires its own sign-in. Ask the person to sign in to Bilibi through that company, then connect this app again."),
+        format!("a refused target in that company says so: {hint}"),
+    )?;
+    let (_, roleless_ai) = connect_full_access(db, &grants, &one_scope, "No consent role").await?;
+    for (ai, company, case) in [
+        (&desks_ai, 9001, "a trading partner target"),
+        (&roleless_ai, 2, "a missing role"),
+    ] {
+        let hint = consent_hint(db, ai, company).await?;
+        require(
+            !hint.contains("sign in") && !hint.contains("sign-in"),
+            format!("{case} does not mention company sign-in: {hint}"),
+        )?;
+    }
     tokio::spawn(async move {
         let _ = axum::serve(
             listener,
@@ -808,6 +1403,11 @@ async fn main() -> Result<()> {
         )
         .await;
     });
+    let listed = call_read(&address, &desks_bearer, "base.authz_agent.role.list").await?;
+    require(
+        listed["company_left_out"]["name"] == withheld_name.as_str(),
+        format!("a read answers and says which company was left out: {listed}"),
+    )?;
     let (status, html) = exchange(&address, &one, "/imports").await?;
     require(
         status != 403
@@ -873,6 +1473,29 @@ async fn main() -> Result<()> {
             "inviting a member into operating company 1 must preview valid, got {operating_invite}"
         ),
     )?;
+    for (key, input) in [
+        (
+            "base.bulk_data.import.load",
+            json!({"record_type": "core/person.contacts", "columns": ["name"], "rows": [["Bulk contact"]]}),
+        ),
+        (
+            "base.bulk_data.export.start",
+            json!({"record_type": "core/person.contacts", "filter": "{}", "columns": ["name"]}),
+        ),
+    ] {
+        plans
+            .commit(
+                db,
+                &desks_ai,
+                &desks_authority,
+                &[PlannedOperation {
+                    key: key.into(),
+                    input: input.clone(),
+                }],
+            )
+            .await
+            .map_err(|error| format!("{key} {input} was refused: {error:?}"))?;
+    }
     println!(
         "operating companies: no desk, one company, tenant-wide, partner, other tenant, deleted, company 0, sso, invite workplaces"
     );

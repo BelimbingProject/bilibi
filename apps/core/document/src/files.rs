@@ -645,7 +645,8 @@ async fn resolve_store_company(
         Ok(OrganisationId::new(proved).map_err(|_| Error::Internal)?)
     } else {
         scope
-            .current_company()
+            .default_company()
+            .map_err(|withheld| WriteError::field("company", withheld.refusal()))?
             .ok_or(WriteError::field("company", model::NO_DESK))
     }
 }
@@ -1295,7 +1296,8 @@ async fn upload_link_terms<C: tokio_postgres::GenericClient + Sync>(
         )
     })?;
     let company = scope
-        .current_company()
+        .default_company()
+        .map_err(|withheld| WriteError::field("company", withheld.refusal()))?
         .ok_or(WriteError::field("company", model::NO_DESK))?;
     let mut errors = Vec::new();
     let file_name = model::file_name(&mut errors, file_name);
