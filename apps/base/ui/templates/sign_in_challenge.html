@@ -26,7 +26,7 @@
 {% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, class="w-full", button_type="submit", name="action", value="verify", id="sign-in-verify", working="Signing in…") %}Sign in{% endcall %}
 </form>
 {% else %}
-{% call feedback::alert(kind=bilibi_ui::StatusKind::Warning) %}No 2FA method is set up, so ask an administrator for help.{% endcall %}
+{% call feedback::alert(kind=bilibi_ui::StatusKind::Warning) %}2FA is not set up for your account. Ask your administrator for help.{% endcall %}
 {% endif %}
 {% if password_origin %}
 <form method="post" action="{{ action }}" class="flex justify-center">

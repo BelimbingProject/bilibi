@@ -134,6 +134,29 @@ async fn main() -> Result<()> {
         .await
         .map_err(|error| Error::Refused(format!("invite failed: {error}")))?;
     let joining_token = invitation_token(&mailbox, joining_before).await?;
+    let late_before = mailbox.entries().map(|entries| entries.len()).unwrap_or(0);
+    users
+        .invite_member(
+            db,
+            &inviter,
+            &InvitationInput {
+                name: "Late Member".into(),
+                email: "late@example.test".into(),
+                roles: Vec::new(),
+                companies: Vec::new(),
+            },
+        )
+        .await
+        .map_err(|error| Error::Refused(format!("invite failed: {error}")))?;
+    let late_token = invitation_token(&mailbox, late_before).await?;
+    db.get()
+        .await?
+        .execute(
+            "UPDATE user_invitations v SET expires_at=clock_timestamp() FROM users u \
+             WHERE u.tenant_id=v.tenant_id AND u.id=v.user_id AND u.name='Late Member'",
+            &[],
+        )
+        .await?;
     {
         let client = db.get().await?;
         client
@@ -168,6 +191,16 @@ async fn main() -> Result<()> {
     db.release();
 
     let mut run = Run { failures: 0 };
+    // The expected sentences on this page and the sign-in page below are the
+    // wording the maintainer picked for the copy PR #1800 changed.
+    let late = get(&addr, &origin, &format!("/accept/{late_token}"), "").await;
+    run.expect(
+        "an expired invitation says so and offers a new link",
+        late.status == 200
+            && late.body.contains("This invitation link has expired.")
+            && late.body.contains("Send me a new link"),
+        late.status,
+    );
     let joined = post(
         &addr,
         &origin,
@@ -572,6 +605,14 @@ async fn main() -> Result<()> {
             cookie(&reloaded, "bilibi_flash"),
             decode_return(&cookie(&reloaded, "bilibi_return"))
         ),
+    );
+    let sign_in = get(&addr, &origin, "/", "bilibi_flash=expired").await;
+    run.expect(
+        "the sign-in page tells an expired session what to do",
+        sign_in
+            .body
+            .contains("Your session expired. Sign in to continue."),
+        sign_in.status,
     );
 
     if run.failures > 0 {

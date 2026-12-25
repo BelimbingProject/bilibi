@@ -1391,7 +1391,7 @@ async fn invitation_unavailable(
         "Invitation unavailable",
         InvitationResultPage {
             heading: "Invitation unavailable",
-            message: "",
+            message: "This invitation link has expired.",
             href: &href,
             action: "Send me a new link",
             resend: true,
@@ -1752,7 +1752,7 @@ pub async fn sso_callback(
         Ok(bilibi_user::IdentityOutcome::SignIn(login)) if login.pending=>{let mut response=Redirect::to("/login/challenge").into_response();set_pending(&app,&mut response,&login.token)?;response},
         Ok(bilibi_user::IdentityOutcome::SignIn(login))=>admitted(db, &app,&headers,peer,login,true,None).await?,
         Ok(bilibi_user::IdentityOutcome::Proof{code,back})=>{
-            let secret=bilibi_ui::SecretInput::new("provider-proof","provider-proof","Confirmation code").label("Confirmation code").value(code).hint("Single-use code that expires in two minutes.");
+            let secret=bilibi_ui::SecretInput::new("provider-proof","provider-proof","Confirmation code").label("Confirmation code").value(code).hint("Use this code once for the action you requested. It expires in two minutes.");
             let link=bilibi_ui::Button{href:&back,body:Html::text("Continue"),..Default::default()};
             let mut body=Html::render(&secret).map_err(|_|Error::Internal)?;body.push(&Html::render(&link).map_err(|_|Error::Internal)?);
             card(db, &app,"Security check",bilibi_ui::Card{body,..Default::default()},None,FlashMap::default(),StatusCode::OK).await?
