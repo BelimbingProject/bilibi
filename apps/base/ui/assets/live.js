@@ -111,7 +111,7 @@
   // it raises is sent: the server would hand it to the page that takes its place.
   let turning = null;
   let leaving = false; // its content is being taken out, its answer in hand
-  const superseded = new Set(); // page changes a later click overtook
+  const superseded = new Set(); // page changes sent, overtaken and not yet replaced by a drawn page
   const LEFT_PAGE = 'Not sent while another page was opening. Try again.';
   const unsentKey = 'bilibi:unsent';
   let unsent = false; // something pressed was not sent: the next page says so too
@@ -276,8 +276,7 @@
     unconfirmed ||= [...inflight.values()].some((entry) => entry.intent.type === 'event');
     // A page change the socket dropped under is not lost: it loads in full.
     const lost = turning;
-    clearTimeout(lost?.timer);
-    turning = null;
+    overtake();
     superseded.clear();
     inflight.clear();
     advanceAnswered();
@@ -374,7 +373,7 @@
   // it is, so nothing is torn down here.
   function depart(href) {
     loadingUntil = performance.now() + 10000;
-    overtake();
+    keepPage();
     location.assign(href);
   }
 
@@ -382,11 +381,20 @@
   function overtake() {
     if (!turning) return;
     clearTimeout(turning.timer);
-    superseded.add(turning.id);
+    const held = queued.findIndex((entry) => entry.turn);
+    if (held < 0) superseded.add(turning.id);
+    else queued.splice(held, 1);
     turning = null;
   }
+  // The page on screen may stay (a download, a mail link). If a page change was
+  // sent from it, the server holds that other page: the socket starts over,
+  // which mounts this one before anything more is sent from here.
+  function keepPage() {
+    overtake();
+    if (superseded.size) startOver();
+  }
   // Any other navigation the browser starts takes over from a pending one.
-  window.addEventListener('beforeunload', overtake);
+  window.addEventListener('beforeunload', keepPage);
   // A full load would take the note about an unsent press with it.
   window.addEventListener('pagehide', () => {
     if (!unsent || performance.now() >= loadingUntil) return;
@@ -661,11 +669,13 @@
     if (entry?.turn && turning?.id === entry.id) {
       clearTimeout(turning.timer);
       turning = null;
-      superseded.clear();
     }
     // Back moved the address before its page arrived. Until then nothing about
-    // the page being left is drawn, nor may it take the address back.
-    const late = !!turning?.back && !message.redirect && ['page', 'fragment'].includes(message.type);
+    // the page being left is drawn, nor may it take the address back. Nor is
+    // what the server says unasked about a page that was overtaken.
+    const late = !message.redirect && (
+      (!!turning?.back && ['page', 'fragment'].includes(message.type))
+      || (message.request_id == null && superseded.size > 0 && ['page', 'fragment', 'error'].includes(message.type)));
     if (ownAssets && message.assets && message.assets !== ownAssets) outdated = true;
     // Acknowledge before patching: the busy mirror lifts and the control shows
     // whatever the reply renders for it.
@@ -771,6 +781,7 @@
       leaveNotices(message.url);
       // The address moves first, so the new page's hooks read their own.
       if (fresh) {
+        if (entry.turn) superseded.clear();
         followAddress(message, entry);
         leavePage(entry.turn?.href || location.href);
       }
@@ -816,7 +827,7 @@
         if (unsent) showError(LEFT_PAGE);
         unsent = false;
       }
-      showNotice('page', message.notice, entry?.asked);
+      if (!message.unchanged || entry?.intent.type === 'mount') showNotice('page', message.notice, entry?.asked);
     } else if (message.type === 'fragment') {
       // A panel's action can open a local page (a notification's link).
       if (message.redirect) { depart(message.redirect); return; }
@@ -1722,7 +1733,7 @@
   // browser already shows.
   function turn(url, back = false) {
     if (!back && turning?.href === url.href) {
-      giveUp();
+      startOver();
       return;
     }
     if (!back) noteScroll(shown);
@@ -1734,13 +1745,13 @@
       loading: true, navigation: true, history: back ? 'replace' : null, turn: asked,
     });
     asked.id = sequence;
-    asked.timer = setTimeout(giveUp, PAGE_WAIT);
+    asked.timer = setTimeout(startOver, PAGE_WAIT);
     turning = asked;
   }
 
-  // No page came: the socket is taken for dead, and the drop loads the page
-  // asked for the ordinary way.
-  function giveUp() {
+  // Drops the socket and reconnects, as after a lost connection. A page change
+  // still waiting (no page came) then loads the ordinary way.
+  function startOver() {
     if (socket) {
       socket.onmessage = null;
       socket.onclose = null;

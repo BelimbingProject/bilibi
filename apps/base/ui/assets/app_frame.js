@@ -57,7 +57,7 @@
           return;
         }
         if (message.method === 'tools/call') {
-          this.emit('app-frame', {bridge: JSON.stringify(message), frame: this.el.id, passive: true});
+          this.emit('app-frame', {bridge: JSON.stringify(message), frame: this.el.id});
         }
       };
       this.reply = event => {
