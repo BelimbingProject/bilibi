@@ -976,7 +976,6 @@ impl Store<'_> {
         client: &tokio_postgres::Client,
         scope: &Scope,
         filter: &Filter,
-        today: Date,
     ) -> Result<Page> {
         let reader = reader(client, scope).await?;
         // A record filter narrows documents the reader already has access to.
@@ -1028,6 +1027,14 @@ impl Store<'_> {
         } else {
             "$10::text IS NULL"
         };
+        let (days, expiry_condition) = if filter.expiry.is_some() {
+            (
+                "WITH days AS MATERIALIZED (SELECT company_id, base_company_today($1, company_id) AS today FROM (SELECT DISTINCT company_id FROM core_documents WHERE tenant_id=$1) filing)",
+                "EXISTS (SELECT 1 FROM days f WHERE f.company_id=d.company_id AND (($11::text = 'expired' AND d.expires_on < f.today) OR ($11::text = 'soon' AND d.expires_on >= f.today AND d.expires_on <= f.today + 30)))",
+            )
+        } else {
+            ("", "$11::text IS NULL")
+        };
         let conditions = format!("d.tenant_id=$1 AND d.deleting_at IS NULL
              AND EXISTS (SELECT 1 FROM core_document_access a WHERE a.tenant_id=d.tenant_id AND a.document_id=d.id AND a.can_view AND (a.expires_at IS NULL OR a.expires_at > now()) AND a.user_id=$2)
              AND {related_condition}
@@ -1035,13 +1042,12 @@ impl Store<'_> {
              AND ($7::text IS NULL OR d.category = $7)
              AND ($8::text IS NULL OR d.document_type = $8)
              AND ($9::text IS NULL OR d.status = $9)
-             AND ($11::text IS NULL OR ($11 = 'expired' AND d.expires_on < $12::text::date) OR ($11 = 'soon' AND d.expires_on >= $12::text::date AND d.expires_on <= $12::text::date + 30))
+             AND {expiry_condition}
              AND {marked_condition}
-             AND ($13::bigint[] IS NULL OR d.id=ANY($13))");
+             AND ($12::bigint[] IS NULL OR d.id=ANY($12))");
         let marked = filter.marked.map(|m| m.code());
         let expiry = filter.expiry.map(|e| e.code());
-        let today = today.to_string();
-        let params: [&(dyn ToSql + Sync); 13] = [
+        let params: [&(dyn ToSql + Sync); 12] = [
             &reader.tenant,
             &reader.user,
             &related_kind,
@@ -1053,12 +1059,11 @@ impl Store<'_> {
             &filter.status,
             &marked,
             &expiry,
-            &today,
             &due_ids,
         ];
         let total: i64 = client
             .query_opt(
-                &format!("SELECT count(*) FROM core_documents d WHERE {conditions}"),
+                &format!("{days} SELECT count(*) FROM core_documents d WHERE {conditions}"),
                 &params,
             )
             .await?
@@ -1072,7 +1077,7 @@ impl Store<'_> {
         };
         let direction = if filter.descending { "DESC" } else { "ASC" };
         let sql = format!(
-            "SELECT {COLUMNS} FROM core_documents d WHERE {conditions} ORDER BY {order} {direction}, d.id {direction} LIMIT {page_size} OFFSET {offset}"
+            "{days} SELECT {COLUMNS} FROM core_documents d WHERE {conditions} ORDER BY {order} {direction}, d.id {direction} LIMIT {page_size} OFFSET {offset}"
         );
         let entries = client
             .query(&sql, &params)
