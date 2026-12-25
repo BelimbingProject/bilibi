@@ -355,6 +355,7 @@ pub(crate) fn as_of(cached_at: Option<SystemTime>) -> String {
     cached_at
         .and_then(|at| jiff::Timestamp::try_from(at).ok())
         .map(|at| {
+            // company-day: the publisher's file date, the same for every company.
             let date = at.to_zoned(jiff::tz::TimeZone::UTC).date();
             format!(
                 ", so this data is from {}",

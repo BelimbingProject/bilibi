@@ -78,9 +78,10 @@ async fn main() -> Result<()> {
         .authenticate(&**connection, 1, 2, String::new())
         .await?;
     let person = people.create(db, &manager, &personal()).await?;
-    let today = jiff::Timestamp::now()
-        .to_zoned(jiff::tz::TimeZone::UTC)
-        .date();
+    let today = {
+        let client = db.get().await?;
+        bilibi_datetime::company_today(&**client, &manager, None).await?
+    };
     let date = |day: jiff::civil::Date| -> CalendarDate { day.to_string().try_into().unwrap() };
     let input = AffiliationInput {
         person_id: person.id,

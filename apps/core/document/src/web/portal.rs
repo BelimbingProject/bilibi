@@ -85,6 +85,7 @@ fn portal_display() -> DisplayContext {
 }
 
 /// The last day a share works: it ends at the start of the next day.
+// company-day: a share is stored to end at midnight UTC (README, Share), so its day is read back in UTC.
 fn last_day(end: Timestamp) -> jiff::civil::Date {
     end.checked_sub(jiff::SignedDuration::from_secs(1))
         .unwrap_or(end)

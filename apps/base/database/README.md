@@ -87,6 +87,7 @@ Use [`Error::diagnostic_class()`](src/lib.rs) for database and pool failures in 
 - **Never** keep a `Db` in a field, clone one (it cannot be cloned), or hand one to a spawned task: the task is another unit, opened by a host.
 - **One page load keeps its access answers** ([src/page_load.rs](src/page_load.rs)). `get_mut`, a `MutationTransaction`, `Independent` and `Background` forget them, and none is used again until the unit is next asked for its connection to read. Module code never calls this module; it asks through `Scope::remembered` ([the rule](../authz/README.md#one-page-load-asks-once)).
 - When you add a use of `Independent`, `Background` or `Notifications`, explain why it needs separate database work under `## Exceptions` in the pull request (`scripts/exceptions.py`).
+- **Every pooled connection runs in UTC**, whatever zone its server is in, so `now()::text` and `CURRENT_DATE` answer the same on every site. The day where a company works is [`bilibi_datetime::company_today`](../datetime/README.md#company-days).
 - `bilibi_database` re-exports the connection types a module sees (`ClientWrapper`, `UnitTransaction`, `PoolError`), so no module depends on `deadpool-postgres`.
 
 ## Who opens units

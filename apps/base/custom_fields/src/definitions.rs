@@ -908,20 +908,25 @@ impl CustomFields {
     }
     async fn set_status(
         tx: &mut MutationTransaction<'_>,
-        tenant: i64,
+        scope: &Scope,
         before: Definition,
         step: Step,
     ) -> Result<Definition> {
+        let tenant = scope.tenant();
+        let archived_on = match step {
+            Step::Archive => Some(
+                bilibi_datetime::company_today(tx.sql(), scope, scope.current_company())
+                    .await?
+                    .to_string(),
+            ),
+            Step::Restore => None,
+        };
         tx.mutate(move |sql| {
             Box::pin(async move {
-                let set = match step {
-                    Step::Archive => "archived_on=current_date",
-                    Step::Restore => "archived_on=NULL",
-                };
                 let row = sql
                     .query_one(
-                        &format!("UPDATE base_custom_fields SET {set},version=version+1,updated_at=now() WHERE tenant_id=$1 AND id=$2 RETURNING {COLUMNS}"),
-                        &[&tenant, &before.id],
+                        &format!("UPDATE base_custom_fields SET archived_on=$3::text::date,version=version+1,updated_at=now() WHERE tenant_id=$1 AND id=$2 RETURNING {COLUMNS}"),
+                        &[&tenant, &before.id, &archived_on],
                     )
                     .await?;
                 let saved = Definition::from_row(&row)?;
@@ -971,13 +976,7 @@ impl CustomFields {
             Ok(before) => before,
             Err(errors) => return Ok(Err(errors)),
         };
-        Ok(Ok(Self::set_status(
-            tx,
-            scope.tenant(),
-            before,
-            Step::Archive,
-        )
-        .await?))
+        Ok(Ok(Self::set_status(tx, scope, before, Step::Archive).await?))
     }
     pub async fn preview_restore(
         &self,
@@ -1018,13 +1017,7 @@ impl CustomFields {
             Ok(before) => before,
             Err(errors) => return Ok(Err(errors)),
         };
-        Ok(Ok(Self::set_status(
-            tx,
-            scope.tenant(),
-            before,
-            Step::Restore,
-        )
-        .await?))
+        Ok(Ok(Self::set_status(tx, scope, before, Step::Restore).await?))
     }
 }
 

@@ -1066,7 +1066,7 @@ impl WorkCalendars {
         Ok(zone
             .as_str()
             .filter(|zone| bilibi_datetime::valid_timezone(zone))
-            .unwrap_or("UTC")
+            .unwrap_or(bilibi_datetime::DEFAULT_TIMEZONE)
             .to_owned())
     }
     async fn check_place(

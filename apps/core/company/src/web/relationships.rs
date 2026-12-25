@@ -1507,10 +1507,10 @@ impl LinksPage {
                     return Ok(());
                 }
                 // The form opens with today as the start.
-                let today: String = client
-                    .query_one("SELECT CURRENT_DATE::text", &[])
-                    .await?
-                    .get(0);
+                let today =
+                    bilibi_datetime::company_today(&**client, scope, scope.current_company())
+                        .await?
+                        .to_string();
                 db.release();
                 let roles = self.roles(db, scope).await?;
                 self.modal = Some(LinkModal {
@@ -1534,10 +1534,9 @@ impl LinksPage {
                 }
                 let end_date = if kind == "end" {
                     Some(
-                        client
-                            .query_one("SELECT CURRENT_DATE::text", &[])
+                        bilibi_datetime::company_today(&**client, scope, scope.current_company())
                             .await?
-                            .get::<_, String>(0),
+                            .to_string(),
                     )
                 } else {
                     None

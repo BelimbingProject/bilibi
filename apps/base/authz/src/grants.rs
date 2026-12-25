@@ -37,7 +37,8 @@ pub enum Direct {
     Deny,
 }
 
-/// Bounds on one role assignment. Dates are inclusive UTC calendar dates.
+/// Bounds on one role assignment. Dates are inclusive
+/// days where the company works (the tenant's for a tenant-wide one).
 /// A missing company is tenant-wide; dates never create company reach.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]

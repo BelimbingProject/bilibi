@@ -225,10 +225,7 @@ impl Clock {
     }
     /// Today in the reader's company zone.
     pub fn today(&self) -> Date {
-        Timestamp::now().in_tz(&self.0.timezone).map_or_else(
-            |_| Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC).date(),
-            |z| z.date(),
-        )
+        self.0.clock(None, Timestamp::now()).today
     }
     pub fn date(&self, date: Date) -> String {
         self.0.render_date(date)

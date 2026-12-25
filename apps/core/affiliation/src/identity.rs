@@ -356,7 +356,7 @@ pub async fn account_standing(
     .transpose()
 }
 
-/// Whether a linked affiliation is in effect today (UTC) by its
+/// Whether a linked affiliation is in effect today, on its company's day, by its
 /// `effective_from` and `effective_to` dates; an open end counts as current.
 /// A customer account stands only while this holds (ADR 16); staff accounts
 /// keep [`account_standing`] alone.
@@ -366,7 +366,7 @@ pub async fn current(client: &dyn ProofClient, tenant: i64, id: AffiliationId) -
     }
     Ok(client
         .query_opt(
-            "SELECT 1 FROM person_affiliations, LATERAL (SELECT (clock_timestamp() AT TIME ZONE 'UTC')::date AS today) d WHERE tenant_id=$1 AND id=$2 AND unlinked_at IS NULL AND (effective_from IS NULL OR effective_from<=d.today) AND (effective_to IS NULL OR effective_to>=d.today)",
+            "SELECT 1 FROM person_affiliations, LATERAL (SELECT base_company_today(tenant_id,organisation_id) AS today) d WHERE tenant_id=$1 AND id=$2 AND unlinked_at IS NULL AND (effective_from IS NULL OR effective_from<=d.today) AND (effective_to IS NULL OR effective_to>=d.today)",
             &[&tenant, &id.get()],
         )
         .await?

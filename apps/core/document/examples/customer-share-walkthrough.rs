@@ -604,7 +604,7 @@ async fn main() -> Result<()> {
     db.get()
         .await?
         .execute(
-            "UPDATE core_documents SET expires_on = (now() AT TIME ZONE 'UTC')::date - 1 WHERE tenant_id=1 AND id=$1",
+            "UPDATE core_documents SET expires_on = base_company_today(tenant_id, company_id) - 1 WHERE tenant_id=1 AND id=$1",
             &[&ids["expired"]],
         )
         .await?;

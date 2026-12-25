@@ -428,11 +428,12 @@ pub async fn retire(
         )]));
     }
     let tenant = scope.tenant();
+    let company = scope.current_company().map(|company| company.get());
     let retired_on = retired_on.map(|date| date.as_str().to_owned());
     let saved = tx
         .mutate(move |sql| {
             Box::pin(async move {
-                let row = sql.query_one(&format!("UPDATE company_relationship_roles SET retired_on=coalesce($3::text::date,CURRENT_DATE),version=version+1,updated_at=now() WHERE tenant_id=$1 AND id=$2 RETURNING {COLUMNS}"), &[&tenant,&id.get(),&retired_on]).await?;
+                let row = sql.query_one(&format!("UPDATE company_relationship_roles SET retired_on=coalesce($3::text::date,base_company_today($1,$4)),version=version+1,updated_at=now() WHERE tenant_id=$1 AND id=$2 RETURNING {COLUMNS}"), &[&tenant,&id.get(),&retired_on,&company]).await?;
                 let saved = RelationshipRole::from_row(&row)?;
                 let change = Change { kind: "company.relationship_role".into(), id: id.get(), old: before.to_json(), new: saved.to_json() };
                 Ok((saved, vec![change]))

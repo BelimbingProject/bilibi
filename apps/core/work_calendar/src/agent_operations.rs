@@ -115,6 +115,7 @@ fn listing(input: &Value) -> bilibi_agent_api::Result<Listing> {
 }
 /// The UTC date of an instant: a window around it covers its civil date in
 /// any zone.
+// company-day: the bound of a search over every zone, never shown or stored.
 fn utc_date(at: Timestamp) -> Date {
     at.to_zoned(jiff::tz::TimeZone::UTC).date()
 }

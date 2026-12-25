@@ -268,6 +268,7 @@ pub(crate) async fn get(
 pub(crate) async fn system_budget_used(client: &dyn ReadClient, tenant: i64) -> Result<i64> {
     let used = client
         .query_opt(
+            // company-day: a daily allowance that resets at midnight UTC for every company.
             "SELECT CASE WHEN day=(clock_timestamp() AT TIME ZONE 'UTC')::date THEN used ELSE 0 END \
              FROM base_ai_system_budget WHERE tenant_id=$1",
             &[&tenant],
@@ -293,6 +294,7 @@ pub(crate) async fn spend_system_budget(
     }
     let spent = client
         .query_opt(
+            // company-day: a daily allowance that resets at midnight UTC for every company.
             "INSERT INTO base_ai_system_budget(tenant_id, day, used) \
              VALUES ($1, (clock_timestamp() AT TIME ZONE 'UTC')::date, 1) \
              ON CONFLICT (tenant_id) DO UPDATE SET \

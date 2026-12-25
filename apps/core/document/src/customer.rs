@@ -149,7 +149,7 @@ pub struct SharedPage {
 /// `$3` the Company they sign in for (NULL for a private individual, which
 /// matches no company share).
 const SHARED: &str = "d.tenant_id=$1 AND d.deleting_at IS NULL AND d.source='internal'
-    AND (d.expires_on IS NULL OR d.expires_on >= (now() AT TIME ZONE 'UTC')::date)
+    AND (d.expires_on IS NULL OR d.expires_on >= base_company_today(d.tenant_id, d.company_id))
     AND EXISTS (SELECT 1 FROM core_document_customer_shares s WHERE s.tenant_id=d.tenant_id AND s.document_id=d.id
         AND (s.expires_at IS NULL OR s.expires_at > now()) AND (s.person_id=$2 OR s.company_id=$3))";
 const SHARED_UNTIL: &str = "(SELECT CASE WHEN bool_or(s.expires_at IS NULL) THEN NULL ELSE max(s.expires_at) END FROM core_document_customer_shares s
@@ -562,7 +562,7 @@ async fn refusal(client: &Client, portal: &PortalScope, id: i64) -> Result<&'sta
         .query_one(
             "SELECT EXISTS (SELECT 1 FROM core_document_customer_shares s WHERE s.tenant_id=$1 AND s.document_id=$4 AND (s.person_id=$2 OR s.company_id=$3)),
                     EXISTS (SELECT 1 FROM core_document_customer_shares s WHERE s.tenant_id=$1 AND s.document_id=$4 AND (s.person_id=$2 OR s.company_id=$3) AND (s.expires_at IS NULL OR s.expires_at > now())),
-                    EXISTS (SELECT 1 FROM core_documents d WHERE d.tenant_id=$1 AND d.id=$4 AND d.expires_on < (now() AT TIME ZONE 'UTC')::date)",
+                    EXISTS (SELECT 1 FROM core_documents d WHERE d.tenant_id=$1 AND d.id=$4 AND d.expires_on < base_company_today(d.tenant_id, d.company_id))",
             &[&tenant, &person, &company, &id],
         )
         .await?;

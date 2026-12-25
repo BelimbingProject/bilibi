@@ -83,6 +83,17 @@ pub async fn install(db: &mut Db) -> Result<()> {
         .await?;
     }
     tx.batch_execute(include_str!("operator.sql")).await?;
+    // The nightly run is a site in another zone (scripts/run-walkthroughs.sh).
+    if let Some(zone) = std::env::var("WALKTHROUGH_ZONE")
+        .ok()
+        .filter(|zone| !zone.is_empty())
+    {
+        tx.execute(
+            "INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) SELECT 'localization.timezone',id,'tenant',id,to_jsonb($1::text),false FROM tenants WHERE id IN (1,2) ON CONFLICT DO NOTHING",
+            &[&zone],
+        )
+        .await?;
+    }
     tx.commit().await?;
     Ok(())
 }

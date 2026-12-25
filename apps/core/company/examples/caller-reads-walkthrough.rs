@@ -376,7 +376,7 @@ async fn main() -> Result<(), Failure> {
         .await?
         .ok_or("vendor role missing")?;
     let today: String = client
-        .query_one("SELECT CURRENT_DATE::text", &[])
+        .query_one("SELECT base_company_today(1,NULL)::text", &[])
         .await?
         .get(0);
     db.release();

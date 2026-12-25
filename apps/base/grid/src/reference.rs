@@ -115,7 +115,9 @@ INSERT INTO base_grid_ref_items(id,tenant_id,group_id,name,category,quantity,reo
 INSERT INTO base_grid_ref_movements(id,tenant_id,item_id,delta,moved_on,recorded_at)
 SELECT 9400 + row_number() OVER (ORDER BY i.id, k), 1, i.id,
        (((i.id * 7 + k * 13) % 41) - 12)::int,
+       -- company-day: reference rows for a walkthrough, not a business date.
        (date_trunc('month', current_date AT TIME ZONE 'UTC')::date - make_interval(months => k))::date + ((i.id + k) % 27)::int,
+       -- company-day: reference rows for a walkthrough, not a business date.
        ((date_trunc('month', current_date AT TIME ZONE 'UTC')::date - make_interval(months => k))::date + ((i.id + k) % 27)::int)::timestamp AT TIME ZONE 'UTC' + make_interval(hours => ((i.id * 5 + k) % 24)::int, mins => ((k * 7) % 60)::int)
 FROM base_grid_ref_items i CROSS JOIN generate_series(0, 13) k
 WHERE i.tenant_id = 1 AND i.id <> 9322 AND (i.id + k) % 3 <> 0;";

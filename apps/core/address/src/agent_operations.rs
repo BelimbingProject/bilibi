@@ -335,12 +335,11 @@ impl AddressService {
                         .map_err(WriteError::Invalid)
                         .map_err(invalid)?;
                     if matches!(action, Action::CreateAttached(_)) && link.dates.from().is_none() {
-                        let today: String = client
-                            .query_one("SELECT CURRENT_DATE::text", &[])
-                            .await
-                            .map_err(Error::from)?
-                            .get(0);
-                        let today = CalendarDate::try_from(today).map_err(|_| Error::Internal)?;
+                        let today =
+                            bilibi_datetime::company_today(client, &scope, scope.current_company())
+                                .await?;
+                        let today = CalendarDate::try_from(today.to_string())
+                            .map_err(|_| Error::Internal)?;
                         if link.dates.to().is_none_or(|to| to >= &today) {
                             link.dates = EffectiveDates::new(Some(today), link.dates.to().cloned())
                                 .map_err(|_| Error::Invalid)?;

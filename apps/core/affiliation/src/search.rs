@@ -41,7 +41,7 @@ impl SublineProvider for AffiliationSublines {
                 .await?
                 .contains("title");
             let wanted: Vec<i64> = by_id.keys().copied().collect();
-            // Current means linked and within inclusive UTC calendar dates, as
+            // Current means linked and within inclusive dates on the tenant's day, as
             // in the Contacts Grid link. Erased contacts and soft-deleted
             // companies are excluded; company names are never read here and
             // are resolved per reader through `base/records`.
@@ -61,8 +61,8 @@ impl SublineProvider for AffiliationSublines {
                      WHERE a.tenant_id = $1 \
                        AND a.person_id = ANY($2) \
                        AND a.unlinked_at IS NULL \
-                       AND (a.effective_from IS NULL OR a.effective_from <= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date) \
-                       AND (a.effective_to IS NULL OR a.effective_to >= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date) \
+                       AND (a.effective_from IS NULL OR a.effective_from <= (SELECT base_company_today($1,NULL))) \
+                       AND (a.effective_to IS NULL OR a.effective_to >= (SELECT base_company_today($1,NULL))) \
                      ORDER BY \
                        a.person_id, \
                        (c.status = 'archived') ASC, \

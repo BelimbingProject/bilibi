@@ -52,8 +52,8 @@ impl AffiliationService {
             "WITH source AS NOT MATERIALIZED (
                 SELECT id,person_id,{field} AS original,{expression} AS key FROM person_affiliations
                 WHERE tenant_id=$1 AND unlinked_at IS NULL
-                AND (effective_from IS NULL OR effective_from <= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date)
-                AND (effective_to IS NULL OR effective_to >= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date)),
+                AND (effective_from IS NULL OR effective_from <= (SELECT base_company_today($1,NULL)))
+                AND (effective_to IS NULL OR effective_to >= (SELECT base_company_today($1,NULL)))),
              candidates AS (SELECT id,person_id FROM source WHERE key=$2 ORDER BY id LIMIT $3),
              status AS (SELECT {uncomparable} AS uncomparable)
              SELECT candidates.id,candidates.person_id,status.uncomparable FROM status LEFT JOIN candidates ON true ORDER BY candidates.id"

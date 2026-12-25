@@ -462,6 +462,7 @@ impl Board {
                 self.browser_zone = Some(
                     get("timezone")
                         .filter(|zone| zone.len() <= 64 && bilibi_datetime::valid_timezone(zone))
+                        // company-day: a filter over run times in the reader's own zone.
                         .unwrap_or("Etc/UTC")
                         .to_owned(),
                 );

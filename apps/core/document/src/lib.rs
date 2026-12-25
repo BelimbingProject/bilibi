@@ -524,7 +524,6 @@ impl Documents {
             authentication: &self.authentication,
             records: &self.records,
             picklists: &self.picklists,
-            display: &self.display,
             directory: &self.directory,
             notifications: &self.notifications,
             settings: &self.settings,
@@ -1758,7 +1757,6 @@ inventory::submit! { Module {
     }}, Service { id: expiry::HANDLER, factory: |s| {
         Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(expiry::Sweep {
             schedule: s.get("base/schedule.store")?,
-            settings: s.get("base/settings.store")?,
         }))))
     }}, Service { id: web::SERVICE, factory: |s| {
         Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages::new(s)?))))

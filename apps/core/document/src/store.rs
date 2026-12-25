@@ -16,7 +16,6 @@ use bilibi_activity::Activities;
 use bilibi_authz::{authorize_proof, decide_proof};
 use bilibi_custom_fields::CustomFields;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
-use bilibi_datetime::DisplayPolicy;
 use bilibi_notifications::NotificationBoundary;
 use bilibi_party_ids::OrganisationId;
 use bilibi_picklists::PickLists;
@@ -557,7 +556,6 @@ pub(crate) struct Store<'s> {
     pub authentication: &'s bilibi_tenancy::Authentication,
     pub records: &'s Records,
     pub picklists: &'s PickLists,
-    pub display: &'s DisplayPolicy,
     pub directory: &'s PrincipalDirectory,
     pub notifications: &'s NotificationBoundary,
     pub settings: &'s Settings,
@@ -906,7 +904,12 @@ impl Store<'_> {
                                         let company = OrganisationId::new(company)
                                             .map_err(|_| Error::Internal)?;
                                         entry.insert(
-                                            self.company_timezone(client, scope, company).await?,
+                                            bilibi_datetime::company_zone(
+                                                client,
+                                                scope,
+                                                Some(company),
+                                            )
+                                            .await?,
                                         )
                                     }
                                 };
@@ -1332,26 +1335,6 @@ impl Store<'_> {
         }
     }
 
-    /// Today in the actor's own zone.
-    async fn today(&self, tx: &Transaction<'_>, scope: &Scope) -> Result<Date> {
-        // A system principal has no desk and no saved zone. The filing
-        // company's zone is not this principal's setting, so the date is UTC.
-        if scope.principal().is_some() {
-            return Timestamp::now()
-                .in_tz("UTC")
-                .map(|now| now.date())
-                .map_err(|_| Error::Internal);
-        }
-        let display = self
-            .display
-            .display(tx, scope, scope.current_company(), "en")
-            .await?;
-        Timestamp::now()
-            .in_tz(&display.timezone)
-            .map(|now| now.date())
-            .map_err(|_| Error::Internal)
-    }
-
     pub(crate) async fn attach(
         &self,
         tx: &mut MutationTransaction<'_>,
@@ -1508,7 +1491,9 @@ impl Store<'_> {
         // A preview leaves an omitted date to the commit: today then.
         let publish_date = match (draft.publish_date, on) {
             (Some(date), _) => Some(date),
-            (None, On::Commit(tx)) => Some(self.today(tx, scope).await?),
+            (None, On::Commit(tx)) => {
+                Some(bilibi_datetime::company_today(tx, scope, company).await?)
+            }
             (None, On::Preview(_)) => None,
         };
         let stored = self
