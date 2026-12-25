@@ -809,7 +809,7 @@ restore_checkout() {
 # The walkthroughs running now: worker process ID -> its WALKTHROUGHS line.
 declare -A running=()
 finish() {
-  local status=$? template
+  local status=$? template entry folder example
   trap - EXIT INT TERM
   if [[ ${#running[@]} -gt 0 ]]; then
     kill "${!running[@]}" 2>/dev/null || true
@@ -818,6 +818,14 @@ finish() {
   for template in "${prepared_templates[@]}"; do
     psql "$admin_url" -qc "DROP DATABASE IF EXISTS $template WITH (FORCE)" >/dev/null 2>&1 || true
   done
+  # Here, not after the last walkthrough: a failed build or a stopped run would
+  # otherwise leave every program it linked, hundreds of megabytes each.
+  if [[ $build_only == 1 || -z ${WALKTHROUGH_KEEP:-} ]]; then
+    for entry in "${entries[@]}"; do
+      IFS='|' read -r _ _ folder example _ <<<"$entry"
+      remove_program "$(program_of "$folder" "$example")" "$example"
+    done
+  fi
   restore_checkout || status=1
   exit "$status"
 }
@@ -922,9 +930,6 @@ if [[ $build_only == 1 ]]; then
   done
   step 'Build the dependencies of the selected walkthroughs'
   build_examples "${pairs[@]}"
-  for pair in "${pairs[@]}"; do
-    remove_program "$(program_of "${pair%|*}" "${pair#*|}")" "${pair#*|}"
-  done
   echo 'Built the app, the fixture and the dependencies of the selected walkthroughs'
   rm -rf "$work"
   exit 0
@@ -1369,11 +1374,6 @@ while ((index < ${#mounted[@]})); do
   while ((${#running[@]} > 0)); do report; done
   index=$((index + 1))
 done
-if [[ -z ${WALKTHROUGH_KEEP:-} ]]; then
-  for pair in "${pairs[@]}"; do
-    remove_program "$(program_of "${pair%|*}" "${pair#*|}")" "${pair#*|}"
-  done
-fi
 
 printf '\n%s passed' "$passed"
 [[ ${#known[@]} -gt 0 ]] && printf '; known failures, still failing: %s' "${known[*]}"
