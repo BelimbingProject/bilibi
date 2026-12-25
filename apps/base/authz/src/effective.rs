@@ -1,4 +1,4 @@
-//! The capabilities an actor holds right now, in one fresh read, for filtering
+//! The capabilities an actor holds right now, in one read, for filtering
 //! catalogs and navigation. It applies the same rules as `decide` (live tenant,
 //! direct deny wins, then direct allow, grant-all, role grants; a capability
 //! outside the account's audience never counts (ADR 16); a platform
@@ -317,6 +317,28 @@ async fn holding_pairs(
     if companies.is_empty() || keys.is_empty() {
         return Ok(Vec::new());
     }
+    let question = crate::answers::HeldIn {
+        companies: companies.to_vec(),
+        keys: keys.iter().map(|key| (*key).to_owned()).collect(),
+        limit,
+        with_bound,
+    };
+    scope
+        .remembered(
+            question,
+            holding_pairs_now(client, scope, companies, keys, limit, with_bound),
+        )
+        .await
+}
+
+async fn holding_pairs_now(
+    client: &dyn bilibi_tenancy::ReadClient,
+    scope: &Scope,
+    companies: &[i64],
+    keys: &[&str],
+    limit: Option<i64>,
+    with_bound: bool,
+) -> Result<Vec<(i64, String)>> {
     if let Some(principal) = scope.principal() {
         let Some(sql) = client.connection() else {
             return Ok(Vec::new());
@@ -413,7 +435,7 @@ async fn holding_pairs(
         let Some(sql) = client.connection() else {
             return Ok(Vec::new());
         };
-        crate::is_operator(sql, scope.tenant()).await?
+        crate::is_operator_scope(sql, scope).await?
     } else {
         false
     };
@@ -685,7 +707,12 @@ pub async fn effective_capabilities_in_company(
     user: i64,
     company: Option<i64>,
 ) -> Result<Effective> {
-    effective_in_company(client, scope, user, company, None).await
+    scope
+        .remembered(
+            crate::answers::Held { user, company },
+            effective_in_company(client, scope, user, company, None),
+        )
+        .await
 }
 /// How far `user` would reach `key` tenant-wide without its direct rule on
 /// `key`: what clearing that rule leaves (#683). `None` when not held then.

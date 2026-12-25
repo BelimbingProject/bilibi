@@ -2,6 +2,7 @@
 //! transactional mutation capture. The process pool itself lives in
 //! `bilibi-database-pool`, which only hosts depend on.
 mod notifications;
+pub mod page_load;
 pub mod page_write;
 pub mod seeds;
 pub mod timing;

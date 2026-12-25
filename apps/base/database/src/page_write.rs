@@ -72,8 +72,10 @@ pub async fn watched<F: Future + Unpin>(future: F) -> (F::Output, bool) {
 /// Tells the host this event may have changed what the page around it shows.
 /// Already called for everything `watched` lists: call it only for a change
 /// none of them sees, such as a write on the shared connection (`Db::get`)
-/// or state kept in memory.
+/// or state kept in memory. A page load also forgets the access answers it
+/// remembered ([`page_load`](crate::page_load)).
 pub fn note() {
+    crate::page_load::write();
     let _ = WROTE.try_with(|wrote| wrote.store(true, Ordering::Relaxed));
 }
 

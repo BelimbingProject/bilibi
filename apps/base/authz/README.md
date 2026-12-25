@@ -66,7 +66,7 @@ writes no denial row for the others while one opens it. Unknown keys deny even g
 
 **Audiences** ([ADR 16](../../../docs/architecture/decisions/16-customer-accounts-and-portal.md)). A customer account holds only portal capabilities and staff never hold one: `decide`, `decide_proof`, `holds_proof` and the effective sets deny a capability outside the actor's audience (`Actor::kind()`) with reason `denied_audience`, before any direct grant, role grant or grant-all. Grant-all never satisfies a portal capability: a customer needs a direct allow or a role that lists the key. `Grants` administer staff only: it refuses a customer account, a portal key as a direct allow or on a custom role, and assigning a role that lists a portal key. Boot refuses a contributed role that mixes portal and staff keys, a grant-all role with portal keys, and a system principal that declares a portal key. `holders` lists tenant capabilities only; its caller keeps only staff accounts. `effective_capabilities_of` reads another account as staff, since only staff administration screens read another account. A Domain's portal facade asks for its key with `authorize_portal(client, &PortalScope, key)`, which refuses a key that is not a portal capability before deciding it. A customer's portal role is assigned only by the portal's owner: `Grants::assign_portal_role_in` gives a contributed, all-portal, non-grant-all role inside Core Portal's transaction when an invitation is redeemed, and `Grants::set_customer_portal_role_in` lets staff (through Core Portal behind `admin.portal.manage`, audited as the staff member) give or remove a contributed, reconciled, non-grant-all, all-portal role on a customer account while keeping every audience rule intact (`Grants::portal_roles`, `Grants::portal_role` and `Grants::customer_portal_roles` inspect them).
 Direct deny wins over direct allow, role grants and grant-all. Permission reads
-are fresh.
+are fresh, but for [one page load](#one-page-load-asks-once).
 
 An impersonated scope holds only the live intersection of permissions for the viewed account and operator in the same company. Logged decisions, proof-only checks and effective capability lists all apply this rule, so a permission granted to the viewed account or revoked from the operator cannot widen an open impersonated session; a direct deny on either account wins.
 
@@ -142,6 +142,25 @@ that catalog as data, with no Authz→Grid dependency.
 **Tenant fields.** A tenant's custom fields are data, so they cannot be in the deployment snapshot. `base/custom_fields` binds the one `field_catalog::TenantFields` hook, and `field_catalog::tenant_catalog(client, scope)` (what the Field Restrictions screen and `put_many` check against) adds the tenant's active `cf_<key>` fields to their tables. They are withheld only: none is personal, so mask mode is refused. An archived field's restriction stays listed and can be removed.
 
 A `CatalogField` may declare alternate restriction identities for the same record value. Each alias names its target table, field and that table's audit record types. A restriction on either identity withholds both names, including a protected target field that cannot itself receive a new restriction. Use `restrictions_for` for one table, or use `fields::for_table` to resolve aliases from restrictions already loaded with `fields::restricted` or `fields::restricted_read`. For audit views, `withheld_by_record_type` resolves the same aliases by audit record type.
+
+## One page load asks once
+
+**While a page opens, each access question goes to the database once. A permission removed meanwhile counts from the next click or load; a save always asks again.**
+
+| Work | Access answers |
+| --- | --- |
+| Opening a page, or a live page mounting, moving to another address or refreshing itself | Asked once, kept until that load ends |
+| A live action or upload, a posted form, a download, an agent call, a webhook, a job, a command | Asked every time |
+| Any write, also one inside a page load: from its start until it ends | Asked every time, in its transaction |
+
+- **What tells two answers apart** is everything they depend on: the tenant, account, person, desk, session, impersonator, agent connection and its permission, system principal, and then the capability, company or record asked about. Two people, or one person at two desks, never share an answer.
+- **A write forgets them.** What the same load asks after a write is asked again.
+- **Errors are not kept.** A refusal is an answer and is kept.
+- **The decision log** gets one row per identical decision within one page load, allowed or denied. Every check that acts (a live action, a posted form, a save's transaction, an agent call, a job) writes its row each time, as does every other logged check outside a load.
+- **To keep an answer of your own**, declare a `bilibi_tenancy::AccessQuestion` that names all it depends on and ask through `Scope::remembered`. It is for access answers only, not for names, lists or totals. Never keep one in a field, a static or a page's state: it would outlast the load.
+- **Read with `Db::get_mut_to_read`, not `get_mut`**, when a page needs one snapshot: `get_mut` counts as a write, so the load forgets its answers.
+
+The web host marks a load with `bilibi_database::page_load::during`; [`page_load.rs`](../database/src/page_load.rs) holds when an answer may be used again. Proof: `apps/web/examples/page-load-answers.rs`.
 
 ## Company and engagement assignments
 
@@ -258,7 +277,7 @@ A group another module owns (a Core team) can carry roles; its members hold them
 - **A grant check guards every widening.** Giving a role, adding a member to a group that carries roles, and moving such a group to another company each need `admin.authz.role.update`, every permission the roles give in the group's company (the subset rule of `validate_assignment`) and step-up `base.authz.principal_role.set`. Taking a role away needs role-update permission and step-up. Removing a member is never checked: it only narrows.
 - **Never grant-all, never engagement.** A group cannot carry a full-access role or an engagement role, and `effective_principal_roles` ignores one that became so later.
 - **Company scope (ADR 20).** A group with a company grants its roles there only (`company_id` on the effective row), so its roles may hold only keys that support company scope.
-- **Live.** Decisions read the rows; there is no cache, job or sign-in step.
+- **Live.** Decisions read the rows ([once in a page load](#one-page-load-asks-once)); there is no job or sign-in step.
 - **Explainable.** `effective_principal_roles` and `authz_roles_for` carry `via` ("team:12", the group's source and id, never its name; null for manual and provider memberships). A decision only a group's role allowed logs reason `group_role_capability` with `via`. The decision log resolves it when shown: the group's name when the reader works in its company, otherwise "a team in a company you do not work in".
 - Direct denies win over group roles, as over every other grant.
 
@@ -275,7 +294,7 @@ A role gives a capability with a reach: **mine** (`own`), **my team's** (`team`)
 - **Opt in.** Only a key declared `CapabilityDefinition::tenant(KEY).with_reach()` may carry less than all; `Grants` refuses the rest ("always reaches all records"). Opt in only after every read of the records applies the reach and every write rechecks it.
 - **Widest wins.** An account's reach is the widest grant that gives it the key, in the same company context as the decision. Grant-all reaches all; a team role carries its role's reach.
 - **A restriction on the user wins over the team.** A direct deny removes the key. A direct allow's reach is the account's reach for the key: it caps what roles and team roles give, and gives the key at that reach.
-- **Reach only narrows.** It applies on top of the owner's tenant and company filters ([ADR 19](../../../docs/architecture/decisions/19-company-work-access-and-page-scope.md)), never instead of them. Read live; nothing is cached.
+- **Reach only narrows.** It applies on top of the owner's tenant and company filters ([ADR 19](../../../docs/architecture/decisions/19-company-work-access-and-page-scope.md)), never instead of them. Read live, [once in a page load](#one-page-load-asks-once).
 - **Apply it.** A Grid table names its owner field (`TableDecl::owner`, optional `team`) and Grid filters every read (`apps/base/grid/README.md`, "Record reach"). Your own SQL uses `Reach::predicate(owner, team)` with tenant `$1` and reader `$2`, after `reach_proof(client, scope, key)`; a write rechecks `reach_admits(client, scope, key, owner, team)` in its transaction. `effective_grants` returns the held keys and `Effective::reach_of` for a catalog.
 - **A grant gives no more reach than the actor holds.** `set_role_capability_in` (`grant: Option<Reach>`), `set_direct_in` (`Direct::Allow(reach)`), `validate_assignment`, group roles, new members of a group that carries roles, and provider role bounds need the actor to hold each key at least as far as it reaches (`Effective::reaches`). Giving a role (`validate_assignment`, group roles, provider role bounds, and the role choices the invite form and a user's page offer) checks `Effective::may_give`, which also passes a platform key outside the operator's tenant: it grants nothing there, so a customer tenant's owner can give Tenant Owner to a second owner. A system principal's grant needs all.
 - **Joining a team gives the member the team's reach.** Team management defines who shares "my team's" records; a membership change is not a grant and runs no reach check. A direct deny or a narrower direct allow on the user caps what the team gives.

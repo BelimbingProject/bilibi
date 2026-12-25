@@ -172,13 +172,19 @@ async fn enforce_sign_in(client: &dyn ProofClient, scope: &Scope, company: i64) 
 /// Holds the company row so an archive waits for the transaction this proof
 /// runs in. The directory already decided the company; this is the fence.
 async fn fence(client: &dyn ProofClient, scope: &Scope, company: i64) -> Result<()> {
-    bilibi_tenancy::held_row(
-        client,
-        "SELECT id FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL",
-        "FOR KEY SHARE",
-        &[&scope.tenant(), &company],
-    )
-    .await?
-    .ok_or(Error::NotFound)?;
-    Ok(())
+    let live = async {
+        Ok(bilibi_tenancy::held_row(
+            client,
+            "SELECT id FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL",
+            "FOR KEY SHARE",
+            &[&scope.tenant(), &company],
+        )
+        .await?
+        .is_some())
+    };
+    scope
+        .remembered(crate::answers::Live { company }, live)
+        .await?
+        .then_some(())
+        .ok_or(Error::NotFound)
 }

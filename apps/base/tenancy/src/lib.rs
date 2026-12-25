@@ -1,6 +1,7 @@
 //! Sealed identities for a single unit of work. No Base query of Core tables.
 //! Core Tenant composes its pages.
 mod admin;
+mod answers;
 mod held_row;
 mod oversight;
 mod parties;
@@ -12,6 +13,8 @@ pub use admin::{
     TenantIdentity, TenantPage, TenantStatus, Tenants, CREATE, LIST, NAME_MAX, PRINCIPAL_PAGE_MAX,
     REACTIVATE, REASON_MAX, RENAME, SETUP, SUSPEND, VIEW,
 };
+pub use answers::AccessQuestion;
+use answers::{OperatorTenant, OwnerReceipt, Reproof, SignInPolicy, Workplace};
 use bilibi_database::{Context, Error, Result};
 use bilibi_party_ids::{AffiliationId, OrganisationId, PersonId};
 pub use held_row::held_row;
@@ -1225,7 +1228,32 @@ impl Authentication {
         self.reprove_inner(client, scope, None).await
     }
 
+    /// One page load proves the same standing once; the request's own facts,
+    /// which are no part of it, come from `scope` each time.
     async fn reprove_inner(
+        &self,
+        client: &dyn ProofClient,
+        scope: &Scope,
+        target_company: Option<OrganisationId>,
+    ) -> Result<Scope> {
+        // These carry an operator's, an agent's or a principal's own facts,
+        // which a kept scope would bring along.
+        if scope.setup.is_some() || scope.agent.is_some() || scope.principal().is_some() {
+            return self.reprove_now(client, scope, target_company).await;
+        }
+        let mut proved = scope
+            .remembered(
+                Reproof {
+                    company: target_company.map(OrganisationId::get),
+                },
+                self.reprove_now(client, scope, target_company),
+            )
+            .await?;
+        proved.csrf.clone_from(&scope.csrf);
+        proved.step_up.clone_from(&scope.step_up);
+        Ok(proved)
+    }
+    async fn reprove_now(
         &self,
         client: &dyn ProofClient,
         scope: &Scope,
@@ -1313,8 +1341,14 @@ pub async fn enforce_sso(
         .verifier
         .get()
         .ok_or(Error::Unauthorized)?;
-    verifier
-        .enforce_sso(client, scope, company, session_hash)
+    scope
+        .remembered(
+            SignInPolicy {
+                company: company.get(),
+                session: session_hash.to_vec(),
+            },
+            verifier.enforce_sso(client, scope, company, session_hash),
+        )
         .await
 }
 
@@ -1328,18 +1362,24 @@ pub async fn reaches_work_company(
         .verifier
         .get()
         .ok_or(Error::Unauthorized)?;
-    match scope
-        .session_hash
-        .as_deref()
-        .filter(|_| !scope.job && scope.impersonator().is_none())
-    {
-        Some(session_hash) => {
-            verifier
-                .reaches_session_company(client, scope, company, session_hash)
-                .await
+    let reaches = async {
+        match scope
+            .session_hash
+            .as_deref()
+            .filter(|_| !scope.job && scope.impersonator().is_none())
+        {
+            Some(session_hash) => {
+                verifier
+                    .reaches_session_company(client, scope, company, session_hash)
+                    .await
+            }
+            None => verifier.reaches_company(client, scope, company).await,
         }
-        None => verifier.reaches_company(client, scope, company).await,
-    }
+    };
+    let question = Workplace {
+        company: company.get(),
+    };
+    scope.remembered(question, reaches).await
 }
 
 /// Explicit persistent operator identity; tenant IDs and grant_all do not imply it.
@@ -1448,11 +1488,17 @@ impl Authorization {
             .await
     }
 }
-async fn require_operator_marker(client: &dyn ProofClient, tenant: i64) -> Result<()> {
-    client
-        .query_opt("SELECT t.id FROM tenants t JOIN platform_operator o ON o.tenant_id=t.id WHERE o.singleton=true AND t.id=$1 AND t.status='active' AND t.deleted_at IS NULL", &[&tenant])
+async fn require_operator_marker(client: &dyn ProofClient, scope: &Scope) -> Result<()> {
+    let marked = async {
+        Ok(client
+            .query_opt("SELECT t.id FROM tenants t JOIN platform_operator o ON o.tenant_id=t.id WHERE o.singleton=true AND t.id=$1 AND t.status='active' AND t.deleted_at IS NULL", &[&scope.tenant()])
+            .await?
+            .is_some())
+    };
+    scope
+        .remembered(OperatorTenant, marked)
         .await?
-        .map(|_| ())
+        .then_some(())
         .ok_or(Error::Forbidden)
 }
 pub async fn prove_operator(client: &dyn ProofClient, scope: &Scope) -> Result<OperatorProof> {
@@ -1463,7 +1509,7 @@ pub async fn prove_operator(client: &dyn ProofClient, scope: &Scope) -> Result<O
     if scope.principal().is_some() || scope.actor.kind != AccountKind::Staff {
         return Err(Error::Forbidden);
     }
-    require_operator_marker(client, scope.tenant()).await?;
+    require_operator_marker(client, scope).await?;
     let fresh = scope.authentication.reprove(client, scope).await?;
     Ok(OperatorProof { scope: fresh })
 }
@@ -1481,7 +1527,7 @@ impl OwnerProof {
 /// Owner standing belongs to the person named by the live bootstrap receipt,
 /// including an agent acting for that person. Impersonation never holds it.
 /// Reproof checks account eligibility and agent revocation on this connection;
-/// no cached flag, role or capability confers ownership.
+/// no stored flag, role or capability confers ownership.
 pub async fn prove_owner(client: &dyn ProofClient, scope: &Scope) -> Result<OwnerProof> {
     // Owner standing belongs to a person; neither an operator behind an
     // impersonated session nor a system principal holds it, and a customer
@@ -1492,15 +1538,25 @@ pub async fn prove_owner(client: &dyn ProofClient, scope: &Scope) -> Result<Owne
     {
         return Err(Error::Forbidden);
     }
-    require_operator_marker(client, scope.tenant()).await?;
+    require_operator_marker(client, scope).await?;
     let verifier = scope
         .authentication
         .verifier
         .get()
         .ok_or(Error::Unauthorized)?;
-    verifier
-        .lock_owner(client, scope.tenant(), scope.user())
-        .await?;
+    let named = async {
+        match verifier
+            .lock_owner(client, scope.tenant(), scope.user())
+            .await
+        {
+            Ok(()) => Ok(true),
+            Err(Error::Forbidden) => Ok(false),
+            Err(error) => Err(error),
+        }
+    };
+    if !scope.remembered(OwnerReceipt, named).await? {
+        return Err(Error::Forbidden);
+    }
     let fresh = scope.authentication.reprove(client, scope).await?;
     if fresh.actor().kind() != AccountKind::Staff {
         return Err(Error::Forbidden);

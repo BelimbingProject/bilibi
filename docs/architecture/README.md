@@ -205,9 +205,9 @@ See also: `apps/base/database/README.md` and `apps/base/audit/README.md`.
 | Session cookie | `HttpOnly`, `SameSite=Lax`, `Secure` on HTTPS |
 | CSRF | Non-GET requests need the configured Origin. An authenticated scope also needs `X-CSRF-Token`. The token rotates on impersonation |
 | Authorization | Declared capability vocabulary. Unknown key denies. Direct deny beats every grant. Platform capabilities need operator proof |
-| Decisions | Each capability check writes a tenant-scoped decision-log row |
+| Decisions | The tenant-scoped decision log gets one row per identical decision in a page load, and one per check everywhere else ([Authz](../../apps/base/authz/README.md#one-page-load-asks-once)) |
 | Field masking | Operator-set restrictions mask fields before rendering, in audit values and JSON projections |
-| Re-check | Access is read afresh. The owner re-authorizes inside its transaction |
+| Re-check | Access is read afresh, except that one page load asks each access question once ([Authz](../../apps/base/authz/README.md#one-page-load-asks-once)). The owner re-authorizes inside its transaction |
 | Headers | Strict CSP: same-origin scripts and styles only, no inline script |
 | Files | Private disks, content-type checks, signed streams, `nosniff` |
 | Agents | Machine access goes through `agent_api` with the same `Scope` rules. System scopes cannot enter |

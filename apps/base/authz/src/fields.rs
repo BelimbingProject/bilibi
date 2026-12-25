@@ -13,7 +13,7 @@ pub(crate) fn holds_no_roles(scope: &Scope) -> bool {
     scope.principal().is_some() || scope.setup_operator().is_some()
 }
 
-/// All restrictions for an actor, in one fresh database read. Any restricting
+/// All restrictions for an actor, in one database read (once in a page load). Any restricting
 /// role wins, including alongside an admin/grant_all role. A named principal
 /// holds no roles, so every restriction in its tenant applies to it, as for
 /// the operator running the tenant's setup.
@@ -21,19 +21,7 @@ pub async fn restricted(
     client: &impl GenericClient,
     scope: &Scope,
 ) -> Result<BTreeMap<String, HashSet<String>>> {
-    let rows = if holds_no_roles(scope) {
-        client
-            .query(SYSTEM_RESTRICTIONS, &[&scope.tenant()])
-            .await?
-    } else {
-        client
-            .query(
-                USER_RESTRICTIONS,
-                &[&scope.tenant(), &restricted_users(scope)],
-            )
-            .await?
-    };
-    Ok(restriction_rows(rows))
+    restricted_read(client.client(), scope).await
 }
 pub async fn restriction_modes(
     client: &impl GenericClient,
@@ -73,6 +61,14 @@ pub async fn restriction_modes(
 /// The same live restrictions on a reviewed operation's read connection.
 /// Queries stay on the caller's connection, including an uncommitted transaction.
 pub async fn restricted_read(
+    client: &dyn ReadClient,
+    scope: &Scope,
+) -> Result<BTreeMap<String, HashSet<String>>> {
+    scope
+        .remembered(crate::answers::Withheld, restricted_now(client, scope))
+        .await
+}
+async fn restricted_now(
     client: &dyn ReadClient,
     scope: &Scope,
 ) -> Result<BTreeMap<String, HashSet<String>>> {

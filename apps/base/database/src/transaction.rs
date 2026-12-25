@@ -255,6 +255,8 @@ pub struct MutationTransaction<'a> {
     poisoned: bool,
     simulated: bool,
     continuation_failed: Arc<std::sync::atomic::AtomicBool>,
+    /// Until this ends, a page load answers no access question from memory.
+    _writing: crate::page_load::Writing,
 }
 
 async fn simulate<T>(
@@ -296,6 +298,7 @@ impl<'a> MutationTransaction<'a> {
             poisoned: false,
             simulated: false,
             continuation_failed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            _writing: crate::page_load::Writing::begin(),
         }
     }
     pub fn context(&self) -> &Context {

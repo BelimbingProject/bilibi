@@ -198,6 +198,7 @@ impl Db {
     #[track_caller]
     pub fn get(&self) -> impl Future<Output = Result<&ClientWrapper, PoolError>> + Send + '_ {
         let site = Location::caller();
+        self.reading(false);
         async move {
             let held = self
                 .connection
@@ -210,6 +211,7 @@ impl Db {
     #[track_caller]
     pub fn try_get(&self) -> impl Future<Output = Result<&ClientWrapper, PoolError>> + Send + '_ {
         let site = Location::caller();
+        self.reading(false);
         async move {
             let held = self
                 .connection
@@ -239,7 +241,15 @@ impl Db {
     pub fn get_mut_to_read(
         &mut self,
     ) -> impl Future<Output = Result<&mut ClientWrapper, PoolError>> + Send + '_ {
+        self.reading(true);
         self.exclusive(Location::caller())
+    }
+    /// Tells a page load that this unit is about to read (`page_load`). An
+    /// independent unit runs beside the pooled one, so it says nothing.
+    fn reading(&self, transaction: bool) {
+        if self.kind == Kind::Pooled {
+            crate::page_load::read(transaction);
+        }
     }
     async fn exclusive(&mut self, site: Site) -> Result<&mut ClientWrapper, PoolError> {
         // A guard that could not end its session lock closes the
@@ -303,8 +313,10 @@ impl Db {
                 child.cancel_on_drop = true;
                 let work = work.clone();
                 let watch = crate::page_write::watch();
+                let load = crate::page_load::share();
                 tasks.spawn(async move {
-                    let result = crate::page_write::watched_by(watch, work(&mut child, item)).await;
+                    let work = Box::pin(crate::page_load::shared_by(load, work(&mut child, item)));
+                    let result = crate::page_write::watched_by(watch, work).await;
                     child.finish_parallel();
                     result
                 });

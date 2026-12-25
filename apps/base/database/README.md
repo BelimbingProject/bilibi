@@ -85,6 +85,7 @@ Use [`Error::diagnostic_class()`](src/lib.rs) for database and pool failures in 
 | To refresh a page when PostgreSQL reports a commit | Subscribe to a code-declared channel through `Notifications` (`bilibi_database::NOTIFICATIONS`). The host shares one listener per channel and passes subscribers a payload or a refresh hint. |
 
 - **Never** keep a `Db` in a field, clone one (it cannot be cloned), or hand one to a spawned task: the task is another unit, opened by a host.
+- **One page load keeps its access answers** ([src/page_load.rs](src/page_load.rs)). `get_mut`, a `MutationTransaction`, `Independent` and `Background` forget them, and none is used again until the unit is next asked for its connection to read. Module code never calls this module; it asks through `Scope::remembered` ([the rule](../authz/README.md#one-page-load-asks-once)).
 - When you add a use of `Independent`, `Background` or `Notifications`, explain why it needs separate database work under `## Exceptions` in the pull request (`scripts/exceptions.py`).
 - `bilibi_database` re-exports the connection types a module sees (`ClientWrapper`, `UnitTransaction`, `PoolError`), so no module depends on `deadpool-postgres`.
 

@@ -20,7 +20,7 @@
 - **My team's** is: records I own, records owned by someone who shares a Core team with me, and records filed under one of my teams. It reads `authz_group_members`, Authz's own copy of team members, so Base never reads Core tables.
 - **The widest grant wins**, as grants already union. Grant-all and a system principal's grant reach all.
 - **A restriction on the user wins over the team.** A member sees what the team can see, unless restricted on the user: a direct deny removes the key, and a direct allow's reach is the account's reach for the key, capping what its roles and team roles give.
-- **Reach only narrows.** It is applied on top of the owner's tenant and company filters, never instead of them ([ADR 19](./19-company-work-access-and-page-scope.md)). It is read live with each decision; nothing is cached.
+- **Reach only narrows.** It is applied on top of the owner's tenant and company filters, never instead of them ([ADR 19](./19-company-work-access-and-page-scope.md)). It is read live with each decision, [once in a page load](../../../apps/base/authz/README.md#one-page-load-asks-once).
 
 **A grant gives no more reach than the actor holds.** Giving a role a key, assigning a role, giving a team a role or adding members to a team that carries roles, setting a provider's role bound, and a direct allow each need the actor to hold every key at least as far as it reaches. A system principal's grant needs `all`.
 

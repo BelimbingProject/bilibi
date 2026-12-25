@@ -12,8 +12,8 @@
 //! checked inside the write's own transaction; only fields the installed catalog
 //! offers may be restricted, and only roles of the actor's tenant named. Each
 //! write records one mutation per role row and the action itself, committing
-//! together; a capture failure prevents the write. Reads are fresh: a role
-//! revoked or a restriction removed takes effect at the next check.
+//! together; a capture failure prevents the write. A role
+//! revoked or a restriction removed takes effect at the next page load or action.
 use crate::{authorize_key, field_catalog::FieldCatalog};
 use bilibi_database::{Change, Db, Error, MutationBoundary, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
