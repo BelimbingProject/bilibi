@@ -20,14 +20,9 @@ comment on the line or just above it: `// money-rounding: <reason>`. Walkthrough
 It does not read SQL `round(`, or a literal format precision other than 2 or 3
 (those show sizes, times and percentages); review catches money cut that way.
 
-Checks the repository in the current directory. `./bilibi check` applies the
-same rule to a mounted Domain or Extension, where only new calls fail.
-Usage: money-rounding.py
+A rule of `scripts/check.py`: `./bilibi check rules` fails on what a change adds.
 """
-from pathlib import Path
 import re
-import subprocess
-import sys
 
 SHARED = {"apps/base/locale/src/money.rs"}
 SUFFIXES = (".rs", ".html")
@@ -96,22 +91,3 @@ def problems(path, text):
                 continue
             found.setdefault(index + 1, message + ESCAPE)
     return sorted(found.items())
-
-
-def main():
-    files = subprocess.run(["git", "ls-files", "-z"], check=True, capture_output=True).stdout.decode().split("\0")
-    failures = 0
-    for path in filter(None, files):
-        try:
-            text = Path(path).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            continue
-        for line, message in problems(path, text):
-            print(f"::error file={path},line={line}::{message}")
-            failures += 1
-    print(f"money-rounding: {failures} call(s) outside the shared rule.")
-    sys.exit(1 if failures else 0)
-
-
-if __name__ == "__main__":
-    main()

@@ -11,7 +11,8 @@ is a pass there:
     lint      rustfmt, and Clippy with warnings as errors
 
 A source rule never fails on a problem that was already there. It reads the
-files as they are now and as they were where the branch left its main branch,
+files as they are now and as they were where the branch left its main branch
+(in CI, for a commit already on the main branch, as its first parent has them),
 and fails only on what the change adds. Nothing is recorded in a file, so the
 number of old problems can only fall, and a rule added to the Platform later
 does not break a Domain that moves to it. A line that moved to another file, or
@@ -27,6 +28,7 @@ import importlib.util
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import tomllib
@@ -38,6 +40,7 @@ STEPS = ("prepare", "rules", "lint")
 CONTAINER_FILE = "bilibi.container.toml"
 SUFFIXES = (".rs", ".html", ".sql", ".js", ".mjs", ".ts", "Cargo.toml")
 COMMENT = ("//", "/*", "*")
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 IN_CI = os.environ.get("GITHUB_ACTIONS") == "true"
 
 
@@ -124,9 +127,10 @@ def lints(files):
         for path, text in files.items():
             if path.startswith(folder) and path.endswith(".rs"):
                 for number, line in enumerate(text.splitlines(), 1):
-                    if ESCAPES.search(line) and not line.strip().startswith(COMMENT):
-                        yield Problem(path, number, line.strip(), "Use `#[expect(<lint>, reason = \"<why>\")]` instead of "
-                                      "`#[allow]`, and no unsafe code: an `expect` fails once it is no longer needed.")
+                    if (escape := ESCAPES.search(line)) and not line.strip().startswith(COMMENT):
+                        yield Problem(path, number, line.strip(),
+                                      "Use `#[expect(<lint>, reason = \"<why>\")]` instead of `#[allow]`: an `expect` fails "
+                                      "once it is no longer needed." if escape[0].startswith("#") else "Write this without unsafe code.")
 
 
 UI = ("apps/base/ui/",)
@@ -187,14 +191,21 @@ def files_at(repository, commit):
 
 
 def base_commit(repository):
-    """Where this branch left its main branch, or None when this checkout cannot say."""
+    """Where this branch left its main branch, or None when this checkout cannot say.
+
+    In CI a commit already on the main branch would be compared with itself, so it is compared with its first parent.
+    """
+    head = git(repository, "rev-parse", "HEAD").strip()
     named = os.environ.get("GITHUB_BASE_REF")
     for ref in ([f"origin/{named}"] if named else []) + ["origin/HEAD", "origin/main", "main"]:
-        if commit := git(repository, "merge-base", ref, "HEAD", check=False).strip():
+        commit = git(repository, "merge-base", ref, "HEAD", check=False).strip()
+        if commit and not (IN_CI and commit == head):
             return commit
     # CI checks a pull request out as one merge commit without its history. Its first parent is the main branch.
     parents = [line.split()[1] for line in git(repository, "cat-file", "-p", "HEAD").splitlines() if line.startswith("parent ")]
-    if len(parents) == 2:
+    if IN_CI and not parents:
+        return EMPTY_TREE
+    if parents and (IN_CI or len(parents) == 2):
         if not git(repository, "cat-file", "-t", parents[0], check=False):
             git(repository, "fetch", "--quiet", "--depth=1", "origin", parents[0], check=False)
         if git(repository, "cat-file", "-t", parents[0], check=False):
@@ -203,8 +214,8 @@ def base_commit(repository):
 
 
 def added(before, after):
-    """The problems in `after` with no match in `before`: the same line, the line moved, or a line edited in its file."""
-    for same in (lambda p: (p.path, p.text)), (lambda p: p.text), (lambda p: p.path):
+    """The problems in `after` with no match in `before`: the same line, the line moved, or a line edited in its file that still breaks the same way."""
+    for same in (lambda p: (p.path, p.text)), (lambda p: p.text), (lambda p: (p.path, p.message)):
         both = Counter(map(same, before)) & Counter(map(same, after))
         rest = []
         for problems in before, after:
@@ -240,13 +251,14 @@ def check_rules(list_all):
         if repository != ROOT and Path(git(repository, "rev-parse", "--show-toplevel").strip()) != repository.resolve():
             raise SystemExit(f"check: {name} is not its own Git checkout. Mount it with git clone.")
         now, base = files_now(repository), base_commit(repository)
+        if IN_CI and not base:
+            raise SystemExit(f"check: {name}: this checkout does not have the commit your change starts from, so new "
+                             "problems cannot be told apart. Set `fetch-depth: 2` on the checkout step.")
         then = files_at(repository, base) if base else now
         summary = [f"### {name}: source rules", "| Problem | Before | Now |", "| --- | --- | --- |"]
         print(f"{name}, " + (f"compared with {base[:12]}:" if base else "old and new problems together:"))
         if not base:
-            message = ("This checkout does not have the commit your change starts from, so new problems are not told apart. "
-                       "Set `fetch-depth: 2` on the checkout step.")
-            print(f"::warning::{message}" if IN_CI else f"  {message}")
+            print("  This checkout does not have the commit your change starts from, so new problems are not told apart.")
         for label, find in RULES:
             before, after = list(find(then)), list(find(now))
             new = added(before, after)
@@ -285,12 +297,14 @@ def prepare():
     # Built once here. Without it the UI crate builds the stylesheet itself and
     # recompiles whenever a file under apps changes.
     os.environ.setdefault("BILIBI_DEV_CSS", str(ROOT / ".local/dev/app.css"))
-    python("Every mounted Domain and Extension has the shape the Platform accepts", "discover-modules")
+    if containers():
+        python("Every mounted Domain and Extension has the shape the Platform accepts", "discover-modules")
     python("The Platform's own composition is committed unmounted", "discover-modules", "--check")
     run("The stylesheet builds and covers every class used", SCRIPTS / "build-assets.sh", "--check", "--output",
         os.environ["BILIBI_DEV_CSS"])
-    # --locked cannot add mounted crates to Cargo.lock; this does.
-    run("Cargo.lock resolves", "cargo", "metadata", "--format-version", "1", quiet=True)
+    if containers():
+        # --locked cannot add mounted crates to Cargo.lock; this does.
+        run("Cargo.lock resolves", "cargo", "metadata", "--format-version", "1", quiet=True)
 
 
 def rules(list_all):
@@ -337,6 +351,8 @@ def lint():
 def main():
     sys.stdout.reconfigure(line_buffering=True)
     os.chdir(ROOT)
+    for stop in signal.SIGTERM, signal.SIGHUP:
+        signal.signal(stop, lambda number, _: sys.exit(128 + number))
     parser = argparse.ArgumentParser(prog="./bilibi check", description="Check your change the way CI does.")
     parser.add_argument("steps", nargs="*", metavar="step", help=f"only these steps: {', '.join(STEPS)}")
     parser.add_argument("--all", action="store_true", help="also list the old problems, to fix them")

@@ -22,14 +22,9 @@ A place that is right as it is (a daily budget, a bound over every zone) says so
 in a comment on the line or just above it: `// company-day: <reason>`.
 Walkthroughs (`examples/`, `fixtures/`) and applied migrations are not read.
 
-Checks the repository in the current directory. `./bilibi check` applies the
-same rule to a mounted Domain or Extension, where only new dates fail.
-Usage: company-day.py
+A rule of `scripts/check.py`: `./bilibi check rules` fails on what a change adds.
 """
-from pathlib import Path
 import re
-import subprocess
-import sys
 
 SUFFIXES = (".rs", ".sql")
 SKIPPED = {"examples", "fixtures", "migrations", "target", "node_modules"}
@@ -74,30 +69,11 @@ def found(text):
         if lines[first].strip().startswith(COMMENT):
             continue
         if not explained(lines, first, last):
-            yield first + 1, " ".join(match.group(0).split())
+            yield first + 1
 
 
 def problems(path, text):
     """(line, message) for each business date read from a clock other than the company's, in one file."""
     if not path.endswith(SUFFIXES) or SKIPPED & set(path.split("/")):
         return []
-    return [(line, f"`{what}`: {MESSAGE}") for line, what in found(text)]
-
-
-def main():
-    files = subprocess.run(["git", "ls-files", "-z"], check=True, capture_output=True).stdout.decode().split("\0")
-    failures = 0
-    for path in filter(None, files):
-        try:
-            text = Path(path).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            continue
-        for line, message in problems(path, text):
-            print(f"::error file={path},line={line}::{message}")
-            failures += 1
-    print(f"company-day: {failures} date(s) outside the company's day.")
-    sys.exit(1 if failures else 0)
-
-
-if __name__ == "__main__":
-    main()
+    return [(line, MESSAGE) for line in found(text)]

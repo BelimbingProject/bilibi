@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Fail on code the project forbids outright, with a message that says what to do instead.
 
-Scans every tracked file of the repository in the current directory (so a
-Domain or Extension runs the Platform's copy over its own checkout):
+A rule of `scripts/check.py`: `./bilibi check rules` fails on what a change adds. It refuses:
 
 - `#[test]`, `#[cfg(test)]` and `#[tokio::test]` in Rust: Bilibi has no unit tests.
 - `window.confirm` in Rust, templates and scripts: use `ConfirmDialog`.
@@ -12,11 +11,9 @@ Domain or Extension runs the Platform's copy over its own checkout):
   `let Ok(…) = … else`, `.ok()`, `.unwrap_or…`): the save then runs on the values the
   form was opened with, not on what the person typed.
 
-Comment lines are skipped. Usage: forbidden-code.py
+Comment lines are skipped.
 """
 import re
-import subprocess
-import sys
 
 RULES = [
     (
@@ -64,22 +61,3 @@ def problems(path, text):
     if path.endswith(".rs"):
         found += [(text.count("\n", 0, match.start()) + 1, SKIPPED_READ_MESSAGE) for match in SKIPPED_READ.finditer(text)]
     return found
-
-
-def main():
-    files = subprocess.run(["git", "ls-files", "-z"], check=True, capture_output=True).stdout.decode().split("\0")
-    failures = 0
-    for path in filter(None, files):
-        try:
-            text = open(path, encoding="utf-8").read()
-        except (OSError, UnicodeDecodeError):
-            continue
-        for number, message in problems(path, text):
-            print(f"::error file={path},line={number}::{message}")
-            failures += 1
-    print(f"forbidden-code: {failures} forbidden use(s).")
-    sys.exit(1 if failures else 0)
-
-
-if __name__ == "__main__":
-    main()
