@@ -1,6 +1,6 @@
 # System pages
 
-**Use it for:** the instance identity (Dev, Staging, Production) and the System Info, Localization and Menu Inspector pages.
+**Use it for:** the instance identity (Dev, Staging, Production; read it through `bilibi_system_instance`) and the System Info, Localization and Menu Inspector pages.
 
 **Not for:** reading `BILIBI_ENV` or the origin to decide which instance this is, or operation contracts (use `base/system_agent`).
 
