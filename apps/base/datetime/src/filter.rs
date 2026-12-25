@@ -58,6 +58,7 @@ impl PeriodFilter {
             period,
             timezone: clock.timezone.clone(),
             financial_years: None,
+            // company-day: the reader's day bounds the filter's presets over instants.
             today: clock.today,
             open: false,
             draft_from: String::new(),
@@ -82,6 +83,7 @@ impl PeriodFilter {
     /// and draft, if open, are kept.
     pub fn set(&mut self, period: Period, clock: &Clock) {
         self.period = period;
+        // company-day: the reader's day bounds the filter's presets over instants.
         self.today = clock.today;
         self.timezone = clock.timezone.clone();
     }

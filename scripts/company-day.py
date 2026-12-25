@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail on a business date read from the UTC day or the database's day.
+"""Fail on a business date read from the UTC day, the database's or the reader's.
 
 A date a person sees or the books keep is the day where the company works. The
 UTC day is yesterday until 08:00 in Kuala Lumpur, and on 1 January it is last
@@ -13,7 +13,10 @@ already happened. This refuses, in Rust and in SQL:
   `TimeZone::system()`, `CURRENT_DATE`, `now()::date`;
 - the first ten characters of an instant (`recorded_at.get(..10)`);
 - UTC when no zone was found: `zone.unwrap_or(TimeZone::UTC)`,
-  `unwrap_or("Etc/UTC")`.
+  `unwrap_or("Etc/UTC")`;
+- the reader's day on their display clock: `clock.today`,
+  `.clock(zone, now).today`. A period filter over instants may read it: an
+  argument of `Period::parse…` or `financial_years` passes.
 
 A place that is right as it is (a daily budget, a bound over every zone) says so
 in a comment on the line or just above it: `// company-day: <reason>`.
@@ -35,13 +38,18 @@ SUFFIXES = (".rs", ".sql")
 SKIPPED = {"examples", "fixtures", "migrations"}
 UTC = r"(?:(?:jiff::)?tz::)?TimeZone::UTC"
 NOW = r"(?:now\(\)|clock_timestamp\(\)|statement_timestamp\(\)|current_timestamp)"
+# A call's arguments, parentheses nested up to two deep.
+ARGS = r"(?:[^()]|\((?:[^()]|\([^()]*\))*\))*"
+# A period filter over instants reads the reader's clock, rightly.
+PERIOD = r"(?P<period>\bPeriod::parse\w*\([^;]*?,\s*|\bfinancial_years\(\s*)"
 DAY = re.compile(
     rf"\.to_zoned\(\s*{UTC}\s*\)\s*(?:\.date\(\)|\.strftime\(\s*\"%Y-%m-%d\"\s*\))"
     rf"|\.in_tz\(\s*\"(?:Etc/)?UTC\"\s*\)[^;]{{0,80}}?\.date\(\)"
     rf"|\(\s*{NOW}\s+at\s+time\s+zone\s+'(?:Etc/)?UTC'\s*\)\s*::\s*date"
     rf"|\bcurrent_date\b|\b{NOW}\s*::\s*date|\bZoned::now\(\)|\bTimeZone::system\(\)"
     rf"|_at(?:\.to_string\(\))?(?:\.get\(\.\.10\)|\[\.\.10\])|\bat\.to_string\(\)\[\.\.10\]"
-    rf"|(?<!\))\.unwrap_or\(\s*{UTC}\s*\)|\.unwrap_or\(\s*\"(?:Etc/)?UTC\"\s*\)",
+    rf"|(?<!\))\.unwrap_or\(\s*{UTC}\s*\)|\.unwrap_or\(\s*\"(?:Etc/)?UTC\"\s*\)"
+    rf"|{PERIOD}?(?:\bclock\.today\b|\.clock\({ARGS}\)\s*\.today\b)",
     re.IGNORECASE,
 )
 REASON = re.compile(r"company-day:\s*(\S.{9,})")
@@ -62,6 +70,8 @@ def explained(lines, first, last):
 def problems(text):
     lines = text.splitlines()
     for match in DAY.finditer(text):
+        if match["period"]:
+            continue
         first = text.count("\n", 0, match.start())
         last = text.count("\n", 0, match.end())
         if lines[first].strip().startswith(COMMENT):

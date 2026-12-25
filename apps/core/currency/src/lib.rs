@@ -101,8 +101,6 @@ inventory::submit! {
                 settings: services.get("base/settings.store")?,
                 addresses: services.get("core/address.addresses")?,
                 contracts: services.get(bilibi_agent_api::page::SERVICE)?,
-                display: services.get("base/datetime.display")?,
-                locales: services.get("base/locale.locales")?,
             })))) },
         ],
     }

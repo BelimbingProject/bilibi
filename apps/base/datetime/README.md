@@ -82,7 +82,7 @@ tenant 1 operator and resets only the keys it uses).
 
 - The company is the one the record belongs to, or `scope.current_company()` for a record of the whole tenant. `None` (NULL in SQL) is the tenant's own day.
 - The zone is the company's `localization.timezone`, else its tenant's, else UTC. A stored zone PostgreSQL does not know is passed over.
-- `scripts/company-day.py` refuses the other ways. A date that is right in UTC, such as a daily allowance, says so in a comment: `// company-day: <reason>`.
+- `scripts/company-day.py` refuses the other ways, a display clock's `.today` among them: that is the reader's day. A period filter over instants may read it (`Period::parse…` and `financial_years` pass). Any other use that is right, such as a daily allowance in UTC, says so in a comment: `// company-day: <reason>`.
 
 `company-day-walkthrough` in `core/affiliation` proves the rule in a zone whose date differs from UTC when it runs, and the nightly walkthroughs run as a site in Kuala Lumpur.
 

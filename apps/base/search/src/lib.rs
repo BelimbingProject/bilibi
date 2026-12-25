@@ -676,6 +676,7 @@ impl Search {
                     let value = match (&display, plan.and_then(|p| p.subtitle_type(index))) {
                         (Some(display), Some(FieldType::DateTime)) => {
                             let at = value.parse().map_err(|_| Error::Internal)?;
+                            // company-day: the day a stored instant fell on for the reader.
                             display.render_date(display.clock(None, at).today)
                         }
                         (Some(display), Some(FieldType::Date)) => {

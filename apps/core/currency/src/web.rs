@@ -27,8 +27,6 @@ use bilibi_agent_api::{
 };
 use bilibi_authz::effective_capabilities;
 use bilibi_database::{Db, Error, Result};
-use bilibi_datetime::{DisplayPolicy, Mode};
-use bilibi_locale::Locales;
 use bilibi_party_ids::{OrganisationId, PartyId};
 use bilibi_settings::Settings;
 use bilibi_tenancy::Scope;
@@ -40,7 +38,6 @@ use bilibi_ui::{
     params, Button, Card, CommitStates, CommitStatus, Fact, Facts, FlashMap, Fold, Header, Html,
     InlineChoice, InlineField, StatusKind, Tab, Tabs, NO_FLASH,
 };
-use jiff::civil::Date;
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc};
 
@@ -56,8 +53,6 @@ pub(crate) struct Pages {
     pub settings: Arc<Settings>,
     pub addresses: Arc<AddressService>,
     pub contracts: Arc<PageContracts>,
-    pub display: Arc<DisplayPolicy>,
-    pub locales: Arc<Locales>,
 }
 
 fn render(fragment: impl Template) -> Result<Html> {
@@ -184,24 +179,6 @@ struct MutedText<'a> {
 struct TabBody {
     body: Html,
     dialog: Html,
-}
-
-impl Pages {
-    /// The calendar day in the reader's display zone, the default for a date a
-    /// person types. `None` in the browser-local mode, where only the browser
-    /// knows the day.
-    async fn today(
-        &self,
-        client: &(impl tokio_postgres::GenericClient + Sync),
-        scope: &Scope,
-    ) -> Result<Option<Date>> {
-        let locale = self.locales.resolve(client, scope, None).await?.locale;
-        let display = self.display.display(client, scope, None, locale).await?;
-        Ok(
-            (display.mode != Mode::Local)
-                .then(|| display.clock(None, jiff::Timestamp::now()).today),
-        )
-    }
 }
 
 // ----------------------------------------------------------- the base tab
