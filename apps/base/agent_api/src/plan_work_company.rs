@@ -17,11 +17,11 @@ pub(crate) struct Workplace {
 }
 
 impl Workplace {
-    pub(crate) fn capture(scope: &Scope) -> Self {
+    pub(crate) fn capture(connection: &Scope, company: Option<OrganisationId>) -> Self {
         Self {
-            tenant: scope.tenant(),
-            company: scope.current_company(),
-            withheld: scope.withheld_company().is_some(),
+            tenant: connection.tenant(),
+            company,
+            withheld: connection.withheld_company().is_some(),
         }
     }
 

@@ -374,5 +374,56 @@ pub(super) async fn reviewed_company(
         plans.commit(db, &after, &authority, &switch(1)).await?;
     }
     println!("Desk reviews kept the chosen company for implicit, explicit and card writes");
+    let before = grants.seal(db, &claims, "desk-review", None).await?;
+    plans
+        .commit(
+            db,
+            &before,
+            &authority,
+            &[PlannedOperation {
+                key: "core.agent.company.switch".into(),
+                input: json!({"company_id":2}),
+            }],
+        )
+        .await?;
+    let provider: i64 = db
+        .get()
+        .await?
+        .query_one("INSERT INTO user_identity_providers(tenant_id,company_id,public_id,configured_by,method,enabled,enforce_sso) VALUES(1,2,'desk-review-sso',6,'oidc',true,true) RETURNING id", &[])
+        .await?
+        .get(0);
+    db.get()
+        .await?
+        .execute("INSERT INTO user_external_identities(tenant_id,provider_id,company_id,user_id,issuer,subject) VALUES(1,$1,2,6,'https://id.example.test','desk-review')", &[&provider])
+        .await?;
+    let withheld = grants.seal(db, &claims, "desk-review", None).await?;
+    if withheld.withheld_company().map(|c| c.id.get()) != Some(2) {
+        return Err("expected the current desk to require its own sign-in".into());
+    }
+    let operations = [PlannedOperation {
+        key: "core.user.desk.set".into(),
+        input: json!({"company_id":1,"person_id":2,"assigned":true}),
+    }];
+    let review = plans.preview_for_door(db, &authority, &operations).await?;
+    let key = review["request_key"].as_str().ok_or("missing plan key")?;
+    let saved = plans
+        .commit_with_review_for_door(
+            db,
+            &withheld,
+            &authority,
+            &operations,
+            CommitReview::Standard,
+            key,
+        )
+        .await
+        .map_err(|err| err.into_error())?;
+    if saved["results"][0]["result"]["result"]["company_id"] != 1 {
+        return Err("expected the named company to save beside a withheld desk".into());
+    }
+    db.get()
+        .await?
+        .batch_execute(&format!("DELETE FROM user_external_identities WHERE provider_id={provider}; DELETE FROM user_identity_providers WHERE id={provider}; DELETE FROM user_desks WHERE tenant_id=1 AND person_id=2 AND company_id=1"))
+        .await?;
+    println!("A named company saved while the current desk required its own sign-in");
     Ok(())
 }

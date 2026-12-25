@@ -71,7 +71,7 @@ impl Receipt {
         let receipt = Self::new(&key, identity, encoded)?;
         tx.execute(
             "INSERT INTO base_agent_api_commits(tenant_id,request_hash,binding,workplace) VALUES($1,$2,$3,$4)",
-            &[&identity.scope.tenant(), &receipt.hash, &receipt.binding, &json!(Workplace::capture(scope))],
+            &[&identity.scope.tenant(), &receipt.hash, &receipt.binding, &json!(Workplace::capture(&identity.scope, scope.current_company()))],
         )
         .await
         .map_err(Database::from)?;
