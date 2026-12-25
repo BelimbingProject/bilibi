@@ -7,7 +7,8 @@
 //   * An intent queue with request IDs. Every intent is sent in order and
 //     acknowledged by the echoed `request_id`; the server processes a socket
 //     sequentially, so rapid input is never dropped while a round trip is in
-//     flight. Intents raised while the socket is down wait for the remount.
+//     flight (a page change is the exception, below). Intents raised while the
+//     socket is down wait for the remount.
 //   * A keyed DOM patch. A `page` or `fragment` reply is reconciled into the
 //     existing tree: elements with an `id` keep their identity, unkeyed siblings
 //     match by position, attributes and text are written only where they
