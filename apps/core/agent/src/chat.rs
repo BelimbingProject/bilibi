@@ -338,6 +338,22 @@ pub struct ChatMessage {
     pub created_at: SystemTime,
 }
 
+pub(crate) struct Destination<'a> {
+    pub connection_id: i64,
+    pub handle: &'a str,
+    pub label: &'a str,
+}
+
+impl<'a> From<&'a AddressableApp> for Destination<'a> {
+    fn from(app: &'a AddressableApp) -> Self {
+        Self {
+            connection_id: app.connection_id,
+            handle: &app.handle,
+            label: &app.label,
+        }
+    }
+}
+
 impl AgentAccess {
     /// Live-page subscription for chat updates (new messages, delivery status changes).
     pub fn subscribe_chat(&self) -> bilibi_ui::page::Subscription {
@@ -717,32 +733,8 @@ impl AgentAccess {
         let moved = self
             .bring_here(&mut tx, scope, target, session.as_deref())
             .await?;
-        let conv_id = random_hex_id();
-        let title = conversation_title_from_message(trimmed);
-        let conv_for_mut = conv_id.clone();
-        tx.mutate(move |sql| {
-            Box::pin(async move {
-                let seq: i64 = sql
-                    .query_one(
-                        "INSERT INTO core_agent_chat_conversations(id, tenant_id, user_id, title, title_derived) \
-                         VALUES($1, $2, $3, $4, true) RETURNING seq",
-                        &[&conv_for_mut, &tenant, &user, &title],
-                    )
-                    .await?
-                    .get(0);
-                Ok((
-                    (),
-                    vec![Change {
-                        kind: "agent_chat_conversation".into(),
-                        id: seq,
-                        old: Value::Null,
-                        new: json!({"conversation_id": conv_for_mut}),
-                    }],
-                ))
-            })
-        })
-        .await?;
-        self.insert_staff_message(&mut tx, scope, &conv_id, target, trimmed)
+        let conv_id = self.new_chat(&mut tx, scope, trimmed).await?;
+        self.insert_staff_message(&mut tx, scope, &conv_id, target.into(), trimmed, None)
             .await?;
         tx.commit().await?;
         if let Some(moved) = moved {
@@ -906,7 +898,14 @@ impl AgentAccess {
             .bring_here(&mut tx, scope, target, session.as_deref())
             .await?;
         let message = self
-            .insert_staff_message(&mut tx, scope, conversation_id, target, trimmed)
+            .insert_staff_message(
+                &mut tx,
+                scope,
+                conversation_id,
+                target.into(),
+                trimmed,
+                None,
+            )
             .await?;
         tx.commit().await?;
         if let Some(moved) = moved {
@@ -991,7 +990,42 @@ impl AgentAccess {
         Ok(tx)
     }
 
-    async fn reserve_conversation_slot(
+    pub(crate) async fn new_chat(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        body: &str,
+    ) -> std::result::Result<String, ChatError> {
+        let (tenant, user) = (scope.tenant(), scope.user());
+        let conv_id = random_hex_id();
+        let title = conversation_title_from_message(body);
+        let conv_for_mut = conv_id.clone();
+        tx.mutate(move |sql| {
+            Box::pin(async move {
+                let seq: i64 = sql
+                    .query_one(
+                        "INSERT INTO core_agent_chat_conversations(id, tenant_id, user_id, title, title_derived) \
+                         VALUES($1, $2, $3, $4, true) RETURNING seq",
+                        &[&conv_for_mut, &tenant, &user, &title],
+                    )
+                    .await?
+                    .get(0);
+                Ok((
+                    (),
+                    vec![Change {
+                        kind: "agent_chat_conversation".into(),
+                        id: seq,
+                        old: Value::Null,
+                        new: json!({"conversation_id": conv_for_mut}),
+                    }],
+                ))
+            })
+        })
+        .await?;
+        Ok(conv_id)
+    }
+
+    pub(crate) async fn reserve_conversation_slot(
         &self,
         sql: &Transaction<'_>,
         tenant: i64,
@@ -1033,13 +1067,14 @@ impl AgentAccess {
 
     /// Rechecks `target` and its queue depth under lock, then queues the staff
     /// message in the caller's send transaction.
-    async fn insert_staff_message(
+    pub(crate) async fn insert_staff_message(
         &self,
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
         conversation_id: &str,
-        target: &AddressableApp,
+        target: Destination<'_>,
         body: &str,
+        execution: Option<&bilibi_queue::Execution>,
     ) -> std::result::Result<ChatMessage, ChatError> {
         let tenant = scope.tenant();
         let user = scope.user();
@@ -1077,7 +1112,7 @@ impl AgentAccess {
             None => (false, false),
         };
         if !conn_ok {
-            return Err(no_longer_on(&target.handle));
+            return Err(no_longer_on(target.handle));
         }
         let max_queued = self
             .settings
@@ -1108,12 +1143,16 @@ impl AgentAccess {
                 ),
             )));
         }
-        let page_context = self
-            .capture_page_context(tx.sql(), scope)
-            .await
-            .ok()
-            .flatten()
-            .and_then(|ctx| serde_json::to_value(ctx).ok());
+        let scheduled = execution.is_some();
+        let page_context = if scheduled {
+            None
+        } else {
+            self.capture_page_context(tx.sql(), scope)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|ctx| serde_json::to_value(ctx).ok())
+        };
         let msg_id = random_hex_id();
         let conv_id = conversation_id.to_owned();
         let conn_id = target.connection_id;
@@ -1127,10 +1166,10 @@ impl AgentAccess {
                     let row = sql
                         .query_one(
                             "INSERT INTO core_agent_chat_messages \
-                             (id, conversation_id, tenant_id, user_id, direction, connection_id, body, status, page_context) \
-                             VALUES ($1, $2, $3, $4, 'staff', $5, $6, 'queued', $7) \
+                             (id, conversation_id, tenant_id, user_id, direction, connection_id, body, status, page_context, scheduled) \
+                             VALUES ($1, $2, $3, $4, 'staff', $5, $6, 'queued', $7, $8) \
                              RETURNING seq, created_at",
-                            &[&msg_id_for_mut, &conv_id_for_mut, &tenant, &user, &conn_id, &body_owned, &page_context],
+                            &[&msg_id_for_mut, &conv_id_for_mut, &tenant, &user, &conn_id, &body_owned, &page_context, &scheduled],
                         )
                         .await?;
                     let seq: i64 = row.get(0);
@@ -1164,15 +1203,15 @@ impl AgentAccess {
             })
             .await?;
         if push_enabled {
-            self.queue
-                .enqueue_for(
-                    tx,
-                    scope,
-                    crate::chat_push::PUSH_WORKER,
-                    json!({ "message_seq": seq }),
-                )
-                .await
-                .map_err(ChatError::Backend)?;
+            let args = json!({"message_seq":seq});
+            let worker = crate::chat_push::PUSH_WORKER;
+            if let Some(job) = execution {
+                self.queue
+                    .enqueue_next(tx, job, scope, worker, args)
+                    .await?;
+            } else {
+                self.queue.enqueue_for(tx, scope, worker, args).await?;
+            }
         }
         let chat_changes = self.chat_changes.clone();
         tx.after_commit(move || {
@@ -1187,8 +1226,8 @@ impl AgentAccess {
             conversation_id: conv_id,
             direction: "staff".into(),
             connection_id: conn_id,
-            app_handle: target.handle.clone(),
-            app_label: target.label.clone(),
+            app_handle: target.handle.to_owned(),
+            app_label: target.label.to_owned(),
             in_reply_to_id: None,
             body: body.to_owned(),
             status: "queued".into(),

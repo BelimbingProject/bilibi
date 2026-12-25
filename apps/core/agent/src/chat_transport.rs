@@ -152,7 +152,7 @@ impl AgentAccess {
             .sql()
             .query(
                 "SELECT m.seq, m.id, m.conversation_id, m.body, m.status, \
-                        m.delivery_count, m.created_at, m.page_context \
+                        m.delivery_count, m.created_at, m.page_context, m.scheduled \
                  FROM core_agent_chat_messages m \
                  WHERE m.connection_id=$1 AND m.tenant_id=$2 AND m.user_id=$3 \
                    AND m.direction='staff' AND m.status IN ('queued','delivered') \
@@ -194,6 +194,7 @@ impl AgentAccess {
                 "delivery_count": new_count,
                 "redelivered": new_count > 1,
                 "page_context": page_context,
+                "scheduled": row.get::<_,bool>(8),
             }));
         }
         tx.mutate(move |sql| {
@@ -202,7 +203,7 @@ impl AgentAccess {
                 for (seq, id, old_status, new_count) in updates {
                     sql.execute(
                         "UPDATE core_agent_chat_messages \
-                         SET status='delivered', delivery_count=$2, delivered_at=COALESCE(delivered_at, now()) \
+                         SET status='delivered', failure_reason=NULL, delivery_count=$2, delivered_at=COALESCE(delivered_at, now()) \
                          WHERE seq=$1 AND tenant_id=$3",
                         &[&seq, &new_count, &tenant],
                     )
@@ -684,7 +685,7 @@ impl ChatTransport for AgentAccess {
                 .sql()
                 .query_opt(
                     "SELECT seq, conversation_id, tenant_id, user_id, direction, status, \
-                            delivered_at IS NOT NULL, push_dispatched_at IS NOT NULL \
+                            delivered_at IS NOT NULL, push_dispatched_at IS NOT NULL, scheduled \
                      FROM core_agent_chat_messages WHERE id=$1 AND connection_id=$2 FOR UPDATE",
                     &[&input.message_id, &conn_id],
                 )
@@ -767,6 +768,17 @@ impl ChatTransport for AgentAccess {
                     "This message already has the maximum number of replies.",
                 )));
             }
+            if row.get::<_, bool>(8) && reply_count == 0 && !input.quiet {
+                self.notices
+                    .notify(
+                        &mut tx,
+                        scope,
+                        &[msg_user],
+                        &bilibi_notifications::Notice::new("Your AI replied to a saved request")
+                            .url(format!("/ai/chat/{conv_id}")),
+                    )
+                    .await?;
+            }
             let reply_id = random_hex_id();
             let reply_id_mut = reply_id.clone();
             let conv_id_mut = conv_id.clone();
@@ -847,6 +859,28 @@ impl ChatTransport for AgentAccess {
                 "tenant_id": scope.tenant(),
                 "tenant_name": scope.tenant_name,
             }))
+        })
+    }
+
+    fn check_chat_commit<'a>(
+        &'a self,
+        db: &'a Db,
+        scope: &'a Scope,
+        message: Option<&'a str>,
+    ) -> ChatFuture<'a, ()> {
+        Box::pin(async move {
+            let agent = scope.agent().ok_or(ChatError::Forbidden)?;
+            let client = db.get().await.map_err(db_err)?;
+            // Older hosts can omit the message id. Do not let that turn a
+            // collected request into permission to commit unattended.
+            let scheduled = client.query_opt(
+                "SELECT 1 FROM core_agent_chat_messages WHERE tenant_id=$1 AND user_id=$2 AND connection_id=$3 AND scheduled
+                 AND (id=$4 OR ($4 IS NULL AND (status IN ('delivered','read') OR (status='queued' AND push_dispatched_at IS NOT NULL)))) LIMIT 1",
+                &[&scope.tenant(),&scope.user(),&agent.connection(),&message]).await.map_err(pg_err)?;
+            if scheduled.is_some() {
+                return Err(ChatError::Refusal(ChatRefusal::new(409,"scheduled_review_required","Leave a review with review_entries and reply with the link. A person must save it.")));
+            }
+            Ok(())
         })
     }
 

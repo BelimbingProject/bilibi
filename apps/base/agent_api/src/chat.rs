@@ -40,6 +40,9 @@ pub struct ChatReplyInput {
     pub conversation_id: Option<String>,
     /// Plain-text reply (1..=4,000 characters).
     pub text: String,
+    /// Suppress the saved request's reply notice when there is nothing to do.
+    #[serde(default)]
+    pub quiet: bool,
 }
 
 /// Structured refusal returned by [`ChatTransport`] so `/mcp` and `/api/v1`
@@ -109,6 +112,14 @@ pub trait ChatTransport: Send + Sync {
         scope: &'a Scope,
         input: ChatReplyInput,
     ) -> ChatFuture<'a, Value>;
+
+    /// Scheduled work may leave a review for the person, never commit it.
+    fn check_chat_commit<'a>(
+        &'a self,
+        db: &'a Db,
+        scope: &'a Scope,
+        message: Option<&'a str>,
+    ) -> ChatFuture<'a, ()>;
 
     /// Recheck that `message_id` belongs to the calling connection in
     /// `scope.tenant()`. Returns `ChatError::Refusal` with code `tenant_moved`

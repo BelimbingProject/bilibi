@@ -8,6 +8,8 @@ pub mod cron;
 mod decisions;
 pub mod definition;
 mod fan_out;
+mod local;
+pub use local::{next_run, subscription_owner, Frequency, LocalPlan};
 mod occurrence;
 mod phrase;
 mod principals;

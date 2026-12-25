@@ -1,0 +1,419 @@
+//! One tenant sweep. Lock one request at a time and advance its clock in the
+//! transaction that queues the message or records why it could not run.
+use super::{AgentAccess, CHAT_VIEW, KIND};
+use crate::{chat::Destination, tenant_switch, OAuthError};
+use bilibi_agent_api::ChatError;
+use bilibi_database::{Change, Db, Error, Result};
+use bilibi_module_registry::{Contribution, Provenance};
+use bilibi_notifications::Notice;
+use bilibi_queue::{
+    Execution, Handler, HandlerBinding, HandlerFuture, Outcome, Worker, CAPABILITY_POLICIES,
+    HANDLERS, WORKERS,
+};
+use bilibi_schedule::{
+    worker, Definition, Frequency, LocalPlan, Misfire, Overlap, Reach, Schedule, DEFINITIONS,
+    EXECUTE, TENANT_POLICY,
+};
+use jiff::Timestamp;
+use serde_json::{json, Value};
+use std::{sync::Arc, time::SystemTime};
+
+pub(crate) const SERVICE: &str = "core/agent.standing_requests";
+const WORKER: &str = "core/agent-standing-requests";
+macro_rules! source {
+    () => {
+        Provenance {
+            module: "core/agent",
+            source: file!(),
+            line: line!(),
+        }
+    };
+}
+inventory::submit! {
+    Contribution::new(
+        WORKERS,
+        WORKER,
+        source!(),
+        &Worker {
+            max_attempts: 5,
+            validate: |args| {
+                worker::validate(args, |args| {
+                    if args == json!({}) {
+                        Ok(args)
+                    } else {
+                        Err(Error::Invalid)
+                    }
+                })
+            },
+        },
+    )
+}
+inventory::submit! {
+    Contribution::new(
+        HANDLERS,
+        WORKER,
+        source!(),
+        &HandlerBinding {
+            service: SERVICE,
+            capability: EXECUTE,
+        },
+    )
+}
+inventory::submit! {
+    Contribution::new(CAPABILITY_POLICIES, WORKER, source!(), &TENANT_POLICY)
+}
+inventory::submit! {
+    Contribution::new(
+        DEFINITIONS,
+        SERVICE,
+        source!(),
+        &Definition {
+            name: "Saved AI requests",
+            expression: "* * * * *",
+            timezone: "Etc/UTC",
+            task_name: "Send due requests to AI Chat",
+            worker: WORKER,
+            args: || json!({}),
+            overlap: Overlap::Forbid,
+            misfire: Misfire::Coalesce,
+            reach: Reach::EachTenant,
+            owner_route: None,
+        },
+    )
+}
+
+pub(crate) struct Sweep {
+    pub schedule: Arc<Schedule>,
+    pub access: Arc<AgentAccess>,
+}
+impl Handler for Sweep {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
+        Box::pin(self.schedule.run(db, execution, args, async |db, _| {
+            match self.run(db, execution).await {
+                Ok(()) => Outcome::Completed,
+                Err(_) => Outcome::Retry("standing_request_unavailable"),
+            }
+        }))
+    }
+}
+
+impl Sweep {
+    async fn run(&self, db: &mut Db, job: &Execution) -> Result<()> {
+        let tenant = job.tenant();
+        let client = db.get().await?;
+        let hours = self
+            .access
+            .settings
+            .get_tenant(&**client, tenant, "agent_chat.standing_missed_hours")
+            .await?
+            .as_i64()
+            .unwrap_or(4) as i32;
+        let rows = client
+            .query(
+                "SELECT r.id,r.user_id,r.company_id FROM core_agent_standing_requests r
+             JOIN core_agent_connections c ON c.id=r.connection_id
+             LEFT JOIN core_agent_chat_messages m ON m.tenant_id=r.tenant_id AND m.id=r.message_id
+             WHERE r.tenant_id=$1 AND NOT r.paused AND
+             (r.next_run_at<=now()
+                OR (r.last_result='away' AND COALESCE(c.acting_tenant_id,c.tenant_id)=r.tenant_id
+                    AND COALESCE(c.acting_user_id,c.user_id)=r.user_id
+                    AND (c.acting_company_id IS NULL OR c.acting_company_id=r.company_id))
+                OR (r.missed_at IS NULL AND r.last_run_at<=now()-make_interval(hours=>$2)
+                AND (m.status='queued' OR r.last_result IN ('away','queue_full'))))
+             ORDER BY (r.next_run_at<=now()) DESC, r.next_run_at,r.id LIMIT 100",
+                &[&tenant, &hours],
+            )
+            .await?;
+        let mut failed = false;
+        for row in rows {
+            if self.one(db, job, &row, hours).await.is_err() {
+                failed = true;
+            }
+        }
+        if failed {
+            return Err(Error::Internal);
+        }
+        Ok(())
+    }
+
+    async fn one(
+        &self,
+        db: &mut Db,
+        job: &Execution,
+        key: &tokio_postgres::Row,
+        hours: i32,
+    ) -> Result<()> {
+        let tenant = job.tenant();
+        let id: i64 = key.get(0);
+        let user: i64 = key.get(1);
+        let company: Option<i64> = key.get(2);
+        let client = db.get_mut().await?;
+        let access = &self.access;
+        let owner = bilibi_schedule::subscription_owner(
+            &access.authentication,
+            &**client,
+            tenant,
+            user,
+            company,
+            CHAT_VIEW,
+        )
+        .await?;
+        let actor = owner
+            .as_ref()
+            .or_else(|| job.scope())
+            .ok_or(Error::Unauthorized)?;
+        let mut tx = access
+            .mutations
+            .begin(
+                client,
+                actor.mutation_context("agent_chat.standing_request.run"),
+            )
+            .await?;
+        access
+            .settings
+            .lock_tenant_override_shared(tx.sql(), tenant, tenant_switch::TENANT_AI_ENABLED)
+            .await?;
+        let Some(row) = tx
+            .sql()
+            .query_opt("SELECT r.connection_id,r.frequency,r.at_minute,r.weekday,r.monthday,r.timezone,
+                    r.request_text,r.conversation_id,r.message_id,r.next_run_at,r.last_result,
+                    r.next_run_at<=now(),r.missed_at IS NULL AND r.last_run_at<=now()-make_interval(hours=>$4),
+                    m.status,COALESCE(c.display_label,c.agent_id),r.last_run_at
+             FROM core_agent_standing_requests r
+             JOIN core_agent_connections c ON c.id=r.connection_id
+             LEFT JOIN core_agent_chat_messages m ON m.id=r.message_id AND m.tenant_id=r.tenant_id
+             WHERE r.tenant_id=$1 AND r.user_id=$2 AND r.id=$3 AND NOT r.paused FOR UPDATE OF r SKIP LOCKED", &[&tenant, &user, &id, &hours])
+            .await?
+        else {
+            return tx.rollback().await;
+        };
+        let conn: i64 = row.get(0);
+        let plan = LocalPlan {
+            frequency: Frequency::from_key(row.get(1)).ok_or(Error::Invalid)?,
+            at_minute: row.get(2),
+            weekday: row.get(3),
+            monthday: row.get(4),
+        };
+        let zone: String = row.get(5);
+        let words: String = row.get(6);
+        let mut conversation: Option<String> = row.get(7);
+        let mut message: Option<String> = row.get(8);
+        let due: SystemTime = row.get(9);
+        let last: Option<String> = row.get(10);
+        let run: bool = row.get(11);
+        let missed: Option<bool> = row.get(12);
+        let status: Option<String> = row.get(13);
+        let label: String = row.get(14);
+        let last_run: Option<SystemTime> = row.get(15);
+        let waiting = status.as_deref() == Some("queued");
+        let alert = missed.unwrap_or(false)
+            && (waiting || matches!(last.as_deref(), Some("away" | "queue_full")));
+        // Returning to the original tenant makes the missed request eligible
+        // immediately. Keep its original time and its one reminder.
+        let retry = !run && last.as_deref() == Some("away") && last_run.is_some();
+        if !run && !alert && !retry {
+            return tx.rollback().await;
+        }
+        let allowed = owner.is_some()
+            && bilibi_schedule::subscription_owner(
+                &access.authentication,
+                tx.sql(),
+                tenant,
+                user,
+                company,
+                CHAT_VIEW,
+            )
+            .await?
+            .is_some()
+            && tenant_switch::is_enabled(tx.sql(), &access.settings, tenant).await?;
+        let mut paused = !allowed;
+        let mut result = last.clone();
+        let mut next = due;
+        if !allowed {
+            result = Some("access_lost".into());
+        } else {
+            if alert {
+                let when = match plan.weekday {
+                    Some(1) => "Monday",
+                    Some(2) => "Tuesday",
+                    Some(3) => "Wednesday",
+                    Some(4) => "Thursday",
+                    Some(5) => "Friday",
+                    Some(6) => "Saturday",
+                    Some(7) => "Sunday",
+                    _ => "saved",
+                };
+                let path = conversation.as_ref().map_or_else(
+                    || "/settings/ai-connections".into(),
+                    |c| format!("/ai/chat/{c}"),
+                );
+                access
+                    .notices
+                    .notify(
+                        &mut tx,
+                        actor,
+                        &[user],
+                        &Notice::new(format!("Open {label} to start your {when} request."))
+                            .url(path),
+                    )
+                    .await?;
+            }
+            if run || retry {
+                next = bilibi_schedule::next_run(Timestamp::now(), &plan, &zone)
+                    .ok_or(Error::Invalid)?
+                    .into();
+                let connection = access
+                    .connection(tx.sql(), conn, true)
+                    .await
+                    .map_err(|_| Error::Unauthorized)?;
+                let here = connection
+                    .acting
+                    .unwrap_or((connection.tenant, connection.user))
+                    == (tenant, user);
+                let ready = if !connection.live || connection.enabled_session.is_none() {
+                    paused = true;
+                    result = Some("connection_off".into());
+                    false
+                } else if !here {
+                    false
+                } else {
+                    match access.working_for_connection(tx.sql(), &connection).await {
+                        Ok(s) => {
+                            s.tenant() == tenant
+                                && s.user() == user
+                                && s.withheld_company().is_none()
+                                && s.current_company().map(|c| c.get()) == company
+                        }
+                        Err(OAuthError::Other(error)) => return Err(error),
+                        Err(_) => false,
+                    }
+                };
+                if retry && !ready && !paused && !alert {
+                    return tx.rollback().await;
+                }
+                if !ready && !paused {
+                    result = Some("away".into());
+                }
+                if ready {
+                    let target = Destination {
+                        connection_id: conn,
+                        handle: connection.handle.as_deref().unwrap_or_default(),
+                        label: &label,
+                    };
+                    let date =
+                        Timestamp::try_from(if retry { last_run.unwrap_or(due) } else { due })
+                            .map_err(|_| Error::Invalid)?
+                            .in_tz(&zone)
+                            .map_err(|_| Error::Invalid)?;
+                    let local_time = date.strftime("%a, %d %b %Y at %H:%M");
+                    let previous = status.as_deref().or(last.as_deref()).unwrap_or("first run");
+                    let body = format!(
+                        "{words}\n{local_time} ({zone}) · Last run: {previous}\n\
+                         Prepare a review for me. Never send or pay. If nothing needs doing, say so."
+                    );
+                    if waiting {
+                        // Coalesce missed ticks into the same chat and push delivery id.
+                        let current = message.clone();
+                        tx.mutate(move |sql| {
+                            Box::pin(async move {
+                                let row = sql
+                                    .query_opt(
+                                        "UPDATE core_agent_chat_messages SET body=$4
+                                     WHERE tenant_id=$1 AND user_id=$2 AND id=$3 AND scheduled
+                                     AND status='queued' AND erased_at IS NULL RETURNING seq",
+                                        &[&tenant, &user, &current, &body],
+                                    )
+                                    .await?
+                                    .ok_or(Error::Conflict)?;
+                                Ok((
+                                    (),
+                                    vec![Change {
+                                        kind: "agent_chat_message".into(),
+                                        id: row.get(0),
+                                        old: json!({"status":"queued"}),
+                                        new: json!({"status":"queued","rescheduled":true}),
+                                    }],
+                                ))
+                            })
+                        })
+                        .await?;
+                        result = Some("queued".into());
+                    } else {
+                        let sent = async {
+                            if conversation.is_none() {
+                                access
+                                    .reserve_conversation_slot(tx.sql(), tenant, user)
+                                    .await?;
+                                conversation = Some(access.new_chat(&mut tx, actor, &words).await?);
+                            }
+                            access
+                                .insert_staff_message(
+                                    &mut tx,
+                                    actor,
+                                    conversation.as_deref().ok_or(ChatError::NotFound)?,
+                                    target,
+                                    &body,
+                                    Some(job),
+                                )
+                                .await
+                        }
+                        .await;
+                        match sent {
+                            Ok(m) => {
+                                message = Some(m.id);
+                                result = Some("queued".into());
+                            }
+                            Err(ChatError::Backend(error)) => return Err(error),
+                            Err(ChatError::Invalid { .. }) => {
+                                paused = true;
+                                result = Some("conversation_limit".into());
+                            }
+                            Err(_) => {
+                                result = Some("queue_full".into());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let last_at = if run { Some(due) } else { last_run };
+        let reset = run && !waiting;
+        tx.mutate(move |sql| {
+            Box::pin(async move {
+                sql.execute(
+                    "UPDATE core_agent_standing_requests SET next_run_at=$3,last_run_at=$4,last_result=$5,conversation_id=$6,message_id=$7,paused=$8,
+                missed_at=CASE WHEN $9 THEN NULL WHEN $10 THEN now() ELSE missed_at END,version=version+1 WHERE tenant_id=$1 AND id=$2",
+                    &[
+                        &tenant,
+                        &id,
+                        &next,
+                        &last_at,
+                        &result,
+                        &conversation,
+                        &message,
+                        &paused,
+                        &reset,
+                        &alert,
+                    ],
+                )
+                .await?;
+                Ok((
+                    (),
+                    vec![Change {
+                        kind: KIND.into(),
+                        id,
+                        old: json!({"result":last}),
+                        new: json!({"result":result,"paused":paused,"alert":alert}),
+                    }],
+                ))
+            })
+        })
+        .await?;
+        tx.commit().await
+    }
+}

@@ -66,6 +66,7 @@ struct AiConnectLink<'a> {
 #[derive(Template)]
 #[template(path = "chat_list.html")]
 struct ChatListView {
+    saved: Html,
     flash: FlashMap<'static>,
     header_actions: Html,
     tenant_ai_enabled: bool,
@@ -76,6 +77,7 @@ struct ChatListView {
 }
 
 pub(crate) struct ChatListPage {
+    requests: bilibi_ui::ListState,
     pages: Pages,
     viewer: Option<Scope>,
     before_seq: Option<i64>,
@@ -93,6 +95,7 @@ impl ChatListPage {
         _framed: bool,
     ) -> Result<Self> {
         Ok(Self {
+            requests: crate::standing::ui::state(query)?,
             pages,
             viewer,
             before_seq: parse_before_seq(query),
@@ -120,6 +123,7 @@ impl ChatListPage {
             Ok(pair) => pair,
             Err(OAuthError::AccessDenied) => {
                 return ChatListView {
+                    saved: Html::EMPTY,
                     flash: flash_map(self.flash),
                     header_actions: Html::EMPTY,
                     tenant_ai_enabled,
@@ -199,6 +203,7 @@ impl ChatListPage {
             None
         };
         ChatListView {
+            saved: crate::standing::ui::saved(db, scope, &display, &self.requests).await?,
             flash: flash_map(self.flash),
             header_actions: Html::EMPTY,
             tenant_ai_enabled,
@@ -248,6 +253,36 @@ impl LiveState<Scope, Error> for ChatListPage {
                 {
                     "clear-flash" | "dismiss_flash" => {
                         self.flash = None;
+                    }
+                    "pause_request" | "delete_request" => {
+                        self.flash = Some(
+                            match crate::standing::ui::change(
+                                request.db,
+                                request.scope,
+                                request.credential,
+                                payload,
+                            )
+                            .await
+                            {
+                                Ok(()) => LocalFlash {
+                                    kind: StatusKind::Success,
+                                    message: if payload["type"] == "delete_request" {
+                                        "Request deleted."
+                                    } else {
+                                        "Request updated."
+                                    },
+                                },
+                                Err(Error::Conflict | Error::NotFound) => LocalFlash {
+                                    kind: StatusKind::Error,
+                                    message: "The request changed. Reload and try again.",
+                                },
+                                Err(Error::Invalid | Error::Forbidden) => LocalFlash {
+                                    kind: StatusKind::Error,
+                                    message: "Check your connection in AI Connect.",
+                                },
+                                Err(error) => return Err(error),
+                            },
+                        );
                     }
                     "switch_on" => {
                         self.flash = Some(
@@ -681,7 +716,11 @@ fn render_thread(
                     .get(&msg.connection_id)
                     .copied()
                     .unwrap_or((false, false));
-                status_badge(&msg.status, listening, has_push)?
+                status_badge(
+                    &msg.status,
+                    listening,
+                    has_push && msg.failure_reason.is_none(),
+                )?
             } else {
                 Html::EMPTY
             };

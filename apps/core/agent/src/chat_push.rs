@@ -381,6 +381,7 @@ struct PushTarget {
     handle: String,
     body: String,
     created_at: SystemTime,
+    scheduled: bool,
     page_context: Option<Value>,
     push_url: String,
     host: String,
@@ -416,7 +417,7 @@ impl ChatPushHandler {
                         c.id, c.tenant_id, c.user_id, c.identity_id, c.revoked_at IS NOT NULL, \
                         c.enabled_session_id, c.acting_tenant_id, c.acting_user_id, \
                         c.acting_company_id, COALESCE(c.handle, ''), \
-                        c.chat_push_url, c.chat_push_secret, t.name \
+                        c.chat_push_url, c.chat_push_secret, t.name, m.scheduled \
                  FROM core_agent_chat_messages m \
                  JOIN core_agent_connections c ON c.id = m.connection_id \
                  JOIN tenants t ON t.id = m.tenant_id \
@@ -437,6 +438,7 @@ impl ChatPushHandler {
         if direction != "staff" || erased || status != "queued" {
             return Ok(LoadDecision::Done);
         }
+        let scheduled = row.get::<_, bool>(23);
         let body: String = row.get(7);
         let created_at: SystemTime = row.get(8);
         let stored_context: Option<Value> = row.get(9);
@@ -652,6 +654,7 @@ impl ChatPushHandler {
             handle,
             body,
             created_at,
+            scheduled,
             page_context,
             push_url,
             host,
@@ -661,7 +664,7 @@ impl ChatPushHandler {
         })))
     }
 
-    async fn settle_not_delivered(
+    async fn record_push_failure(
         &self,
         db: &mut Db,
         execution: &Execution,
@@ -692,6 +695,14 @@ impl ChatPushHandler {
             return Ok(());
         }
         let msg_id_owned = message_id.to_owned();
+        let ended = matches!(
+            reason,
+            REASON_TENANT_OFF
+                | REASON_REVOKED
+                | REASON_SWITCHED_OFF
+                | REASON_TENANT_MOVED
+                | REASON_TENANT_UNAVAILABLE
+        );
         let reason_owned = reason.to_owned();
         let last_err_owned = last_error.map(str::to_owned);
         tx.mutate(move |sql| {
@@ -701,10 +712,12 @@ impl ChatPushHandler {
                     let updated = sql
                         .query_opt(
                             "UPDATE core_agent_chat_messages \
-                             SET status='not_delivered', failure_reason=$3, ended_at=now() \
+                             SET failure_reason=$3, push_dispatched_at=NULL, \
+                                 status=CASE WHEN $4 THEN 'not_delivered' ELSE 'queued' END, \
+                                 ended_at=CASE WHEN $4 THEN now() END \
                              WHERE seq=$1 AND tenant_id=$2 AND status='queued' \
                              RETURNING seq",
-                            &[&seq, &tenant, &reason_owned],
+                            &[&seq, &tenant, &reason_owned,&ended],
                         )
                         .await?;
                     if updated.is_some() {
@@ -714,7 +727,7 @@ impl ChatPushHandler {
                             old: json!({"status": "queued"}),
                             new: json!({
                                 "message_id": msg_id_owned,
-                                "status": "not_delivered",
+                                "status": if ended {"not_delivered"} else {"queued"},
                                 "failure_reason": reason_owned,
                             }),
                         });
@@ -889,7 +902,7 @@ impl QueueHandler for ChatPushHandler {
                     cancel_code,
                 }) => {
                     let _ = self
-                        .settle_not_delivered(
+                        .record_push_failure(
                             db,
                             execution,
                             seq,
@@ -919,7 +932,7 @@ impl QueueHandler for ChatPushHandler {
                 Ok(Ok(dest)) => dest,
                 Ok(Err(_)) => {
                     let _ = self
-                        .settle_not_delivered(
+                        .record_push_failure(
                             db,
                             execution,
                             target.seq,
@@ -1031,6 +1044,7 @@ impl QueueHandler for ChatPushHandler {
                 "handle": target.handle,
                 "text": target.body,
                 "created_at": crate::confirmations::utc_rfc3339(target.created_at),
+                "scheduled": target.scheduled,
                 "page_context": target.page_context,
             });
             let Ok(body_bytes) = serde_json::to_vec(&payload) else {
@@ -1093,7 +1107,7 @@ impl QueueHandler for ChatPushHandler {
                         format!("Push address returned HTTP {}.", reply.status)
                     };
                     let _ = self
-                        .settle_not_delivered(
+                        .record_push_failure(
                             db,
                             execution,
                             target.seq,
@@ -1119,7 +1133,7 @@ impl QueueHandler for ChatPushHandler {
                     let msg = format!("Push delivery failed ({class}).");
                     if class == "redirect" {
                         let _ = self
-                            .settle_not_delivered(
+                            .record_push_failure(
                                 db,
                                 execution,
                                 target.seq,
@@ -1140,7 +1154,7 @@ impl QueueHandler for ChatPushHandler {
                 }
                 Err(Failure::Invalid) => {
                     let _ = self
-                        .settle_not_delivered(
+                        .record_push_failure(
                             db,
                             execution,
                             target.seq,
@@ -1201,7 +1215,7 @@ impl Ending for ChatPushEnding {
                     let updated = sql
                         .query_opt(
                             "UPDATE core_agent_chat_messages \
-                             SET status='not_delivered', failure_reason=$3, ended_at=now() \
+                             SET failure_reason=$3, push_dispatched_at=NULL \
                              WHERE seq=$1 AND tenant_id=$2 AND status='queued' RETURNING seq",
                             &[&seq, &tenant, &reason],
                         )
@@ -1213,7 +1227,7 @@ impl Ending for ChatPushEnding {
                             old: json!({"status": "queued"}),
                             new: json!({
                                 "message_id": msg_id_mut,
-                                "status": "not_delivered",
+                                "status": "queued",
                                 "failure_reason": reason,
                             }),
                         }]

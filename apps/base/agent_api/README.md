@@ -464,6 +464,10 @@ For reviews after AI switches workspace, see [browser review access](#editable-w
 | Sign out | The browser ends its own session. Session administration remains an ADR 01 gap. |
 | Save preferences, toggle or reorder pins | These change the signed-in person's view state. |
 
+## Scheduled chat messages
+
+Carry `chat_message_id` on MCP calls or `X-Bilibi-Chat-Message-Id` on HTTP calls. For a message with `scheduled: true`, prepare work with `review_entries` and return the link via `chat_reply`. Set `quiet` to true to skip the first reply notification. Bilibi refuses a commit tied to a scheduled message and an untagged commit while a collected scheduled request awaits a reply. A person can save from review. An app's own external timer has no Bilibi message id and must follow the instructions in the copied job.
+
 ## Agent connection context
 
 MCP initialization and generated plugin workflow skills use `BUSINESS_CONTEXT` from [src/lib.rs](src/lib.rs): Bilibi is the person's business system, and agents search its operations and guides before answering or claiming a field or action is missing. `REVIEW_INSTRUCTIONS` supplies the same review and approval rule to initialization and the plugin workflow. MCP `serverInfo.name` is `Instance::server_name` (the address with hyphens, the name the connection prompt and the plugin use) and `serverInfo.title` names the address. Plan and commit results carry no instance identity. MCP checks every variant of the opening instructions at startup and requires each to be shorter than 4,000 characters.
