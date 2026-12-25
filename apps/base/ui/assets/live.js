@@ -128,6 +128,7 @@
   const scrolls = new Map();
   let loadingUntil = 0; // when a full load the browser is making would long be done
   let ownUnload = false; // the next `beforeunload` is raised by a load started here
+  let loadTimer = null; // ends that wait on a page still here: the load was a file
   let settling = null; // {top, until}: a Back still waiting for panels to restore its scroll
   // Says the new page's name to a screen reader, as a loaded document would.
   const announcer = document.createElement('div');
@@ -380,6 +381,11 @@
   function startLoad() {
     loadingUntil = performance.now() + 10000;
     ownUnload = true;
+    clearTimeout(loadTimer);
+    loadTimer = setTimeout(() => {
+      loadingUntil = 0;
+      if (undrawn() && socket) startOver();
+    }, 10000);
     keepPage();
   }
 
@@ -407,6 +413,7 @@
       return;
     }
     loadingUntil = 0;
+    clearTimeout(loadTimer);
     keepPage();
     if (stepped && socket) startOver();
   });
@@ -1845,8 +1852,8 @@
     window.addEventListener(name, () => { settling = null; }, {passive: true, capture: true});
   }
 
-  // Once a Back or Forward step's answer is in but no page is drawn for it,
-  // only the browser's own navigation replaces what is under way.
+  // Once a Back or Forward step's answer is in but no page is drawn for it, a
+  // page link is a full load.
   const undrawn = () => !!stepped && !turning;
 
   // A plain click on a link to another page of this site opens it in place.
@@ -1855,14 +1862,15 @@
   window.addEventListener('click', (event) => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     const link = event.target instanceof Element && event.target.closest('a[href]');
-    if (!(link instanceof HTMLAnchorElement) || !opensInPlace() || undrawn()) return;
+    if (!(link instanceof HTMLAnchorElement) || !(opensInPlace() || undrawn())) return;
     if (link.hasAttribute('download') || link.dataset.method || (link.target && link.target !== '_self')) return;
     const url = new URL(link.href, location.href);
-    if (url.origin !== location.origin || inFull.has(url.pathname)) return;
+    if (url.origin !== location.origin || (inFull.has(url.pathname) && !undrawn())) return;
     // A fragment of the page on screen stays the browser's own jump.
     if (url.hash && url.pathname === location.pathname && url.search === location.search) return;
     event.preventDefault();
-    turn(url);
+    if (undrawn()) depart(url.href);
+    else turn(url);
   });
 
   document.addEventListener('click', event => {
@@ -1889,7 +1897,7 @@
     const url = new URL(detail.path, location.origin);
     for (const [name, value] of Object.entries(detail.params || {})) url.searchParams.set(name, value);
     if (opensInPlace() && !undrawn()) turn(url);
-    else location.assign(url.href);
+    else depart(url.href);
   });
 
   // The live page's own address with other params: the
