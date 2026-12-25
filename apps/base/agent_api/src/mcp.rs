@@ -811,14 +811,12 @@ async fn run_tool(
         "review_status" if (1..=2).contains(&args.len()) => {
             let review_id = string(&args, "review_id").ok_or_else(mismatch)?;
             let wait_seconds = args.remove("wait_seconds").map_or(Ok(0), |value| {
-                value
-                    .as_u64()
-                    .filter(|seconds| *seconds <= 25)
-                    .ok_or_else(mismatch)
+                value.as_u64().filter(|s| *s <= 25).ok_or_else(mismatch)
             })?;
+            let origin = plans.instance(db).await?.origin;
             Ok(session
                 .reviews
-                .status(db, session.scope, &review_id, wait_seconds)
+                .status_at(db, session.scope, &review_id, wait_seconds, &origin)
                 .await?)
         }
         "review_outcome" if args.len() == 3 => {

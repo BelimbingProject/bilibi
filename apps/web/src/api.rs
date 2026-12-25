@@ -11,6 +11,8 @@
 //! the account and its party facets (`AgentAccess::seal`), then seals a fresh
 //! scope carrying the agent facet. Nothing is cached across requests.
 use crate::{agent_targets, App};
+#[path = "api_reviews.rs"]
+mod reviews;
 use axum::{
     body::Body,
     extract::{ConnectInfo, FromRequest, Path, Query, Request, State},
@@ -156,6 +158,8 @@ pub fn router(app: App) -> Router<App> {
         .route("/api/v1/operations/{key}/call", post(call))
         .route("/api/v1/plans", post(plan))
         .route("/api/v1/plans/commit", post(commit))
+        .route("/api/v1/reviews", post(reviews::create))
+        .route("/api/v1/reviews/{id}", get(reviews::status))
         .route("/api/v1/bulk-data/uploads", post(bulk_upload))
         .route("/api/v1/chat/next", post(chat_next))
         .route("/api/v1/chat/reply", post(chat_reply))
@@ -163,14 +167,8 @@ pub fn router(app: App) -> Router<App> {
         .route("/api/v1/{*rest}", any(not_found));
     Router::new()
         .route("/.well-known/oauth-authorization-server", get(metadata))
-        .route(
-            "/.well-known/oauth-protected-resource",
-            get(protected_resource),
-        )
-        .route(
-            "/.well-known/oauth-protected-resource/mcp",
-            get(protected_resource),
-        )
+        .route("/.well-known/oauth-protected-resource", get(protected_resource))
+        .route("/.well-known/oauth-protected-resource/mcp", get(protected_resource))
         .route("/.well-known/bilibi", get(descriptor))
         .route("/oauth/device_authorization", post(device))
         .route("/oauth/token", post(token))
@@ -658,6 +656,7 @@ async fn descriptor(State(app): State<App>) -> Response {
             "api_version": "1",
             "plan_endpoint": format!("{base}/api/v1/plans"),
             "commit_endpoint": format!("{base}/api/v1/plans/commit"),
+            "reviews_endpoint": format!("{base}/api/v1/reviews"),
             "server_name": instance.server_name(),
             "mcp_endpoint": mcp_resource(&app),
             "device_authorization_endpoint": format!("{base}/oauth/device_authorization"),

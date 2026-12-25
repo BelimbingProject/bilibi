@@ -1,0 +1,171 @@
+//! CLI commands for editable write reviews (`review` and `review-status`) and
+//! local plan reference hashing (`input_ref` and `plan_ref`).
+use crate::{commands::fields, option, toon::Doc, wire, Cli, Done, Problem, Reply};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+fn canonical(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut fields: Vec<(&String, &Value)> = map.iter().collect();
+            fields.sort_by(|a, b| a.0.cmp(b.0));
+            Value::Object(
+                fields
+                    .into_iter()
+                    .map(|(name, value)| (name.clone(), canonical(value)))
+                    .collect(),
+            )
+        }
+        Value::Array(items) => Value::Array(items.iter().map(canonical).collect()),
+        other => other.clone(),
+    }
+}
+
+fn digest(bound: &Value) -> String {
+    Sha256::digest(canonical(bound).to_string().as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+pub(crate) fn input_ref(
+    address: &str,
+    sign_in: &str,
+    operations: &Value,
+    request_key: &Value,
+) -> String {
+    digest(&json!({"version":1,"address":address,"sign_in":sign_in,"operations":operations,"request_key":request_key}))
+}
+
+pub(crate) fn plan_ref(
+    address: &str,
+    sign_in: &str,
+    operations: &Value,
+    review: &Value,
+) -> Option<String> {
+    let request_key = review.get("request_key")?.as_str()?;
+    let review_digest = review.get("review_digest")?.as_str()?;
+    Some(digest(&json!({
+        "version": 2,
+        "address": address,
+        "sign_in": sign_in,
+        "operations": operations,
+        "request_key": request_key,
+        "review_digest": review_digest,
+    })))
+}
+
+impl Cli {
+    pub(crate) async fn review(&mut self, mut args: Vec<String>) -> Done {
+        let replaces = option(&mut args, "--replaces")?;
+        let mut body = if let Some(file) = option(&mut args, "--file")? {
+            if !args.is_empty() {
+                return Err(Problem::usage("give --file or one operation, not both"));
+            }
+            let source = if file == "-" {
+                file
+            } else {
+                format!("@{file}")
+            };
+            match serde_json::from_str::<Value>(&self.text(&source)?) {
+                Ok(list @ Value::Array(_)) => json!({"operations": list}),
+                Ok(object @ Value::Object(_)) => object,
+                _ => {
+                    return Err(Problem::usage(
+                        "the file must be a JSON list of {\"key\":..,\"input\":{..}} steps or a {\"key\":..,\"entries\":[..]} object",
+                    ))
+                }
+            }
+        } else {
+            if args.is_empty() {
+                return Err(Problem::usage(
+                    "name the operation: review <key> [field=value ...] [--replaces <review_id>]",
+                ));
+            }
+            let key = args.remove(0);
+            let input = self.input(&mut args)?;
+            json!({"key": key, "entries": [input]})
+        };
+        if let Some(replaces) = replaces {
+            body["replaces"] = json!(replaces);
+        }
+        let first_key = body
+            .get("key")
+            .and_then(Value::as_str)
+            .or_else(|| body.pointer("/operations/0/key").and_then(Value::as_str))
+            .map(str::to_owned);
+        let single = body
+            .get("entries")
+            .and_then(Value::as_array)
+            .is_some_and(|list| list.len() == 1)
+            || body
+                .get("operations")
+                .and_then(Value::as_array)
+                .is_some_and(|list| list.len() == 1);
+        let card = match self.api("/reviews", Some(&body)).await {
+            Ok(card) => card,
+            Err(problem) => {
+                return Err(match first_key {
+                    Some(key) if single => self.with_inputs(&key, problem).await,
+                    _ => problem,
+                })
+            }
+        };
+        let review_id = card
+            .get("review_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let review_url = card
+            .get("review_url")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let doc = Doc::default()
+            .put("review_id", review_id)
+            .put("review_url", review_url)
+            .put_some("key", card.get("key").cloned())
+            .put_some("replaces", card.get("replaces").cloned())
+            .help(&[
+                format!("Share {review_url} with the person so they can edit and save in Bilibi"),
+                format!("Run `bilibi-axi review-status {review_id} --wait 25` to check the outcome"),
+            ]);
+        Ok(Reply { doc, raw: card })
+    }
+
+    pub(crate) async fn review_status(&self, mut args: Vec<String>) -> Done {
+        let wait = option(&mut args, "--wait")?;
+        let [review_id] = args.as_slice() else {
+            return Err(Problem::usage(
+                "give the review_id: review-status <review_id> [--wait <seconds>]",
+            ));
+        };
+        let mut path = format!("/reviews/{}", wire::query(review_id));
+        if let Some(wait) = wait {
+            path.push_str(&format!("?wait_seconds={}", wire::query(&wait)));
+        }
+        let status = self.api(&path, None).await?;
+        let state = status
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let help = if matches!(state, "open" | "refused") {
+            vec![format!(
+                "Still {state}; run `bilibi-axi review-status {review_id} --wait 25` again while waiting"
+            )]
+        } else if matches!(state, "saved" | "edited_and_saved") {
+            vec![
+                "Tell the person what was saved and include the returned Bilibi links in your reply without waiting to be asked; never invent a URL".to_owned(),
+            ]
+        } else {
+            Vec::new()
+        };
+        Ok(Reply {
+            doc: fields(
+                Doc::default(),
+                &status,
+                &["review_id", "status", "links", "outcome"],
+            )
+            .help(&help),
+            raw: status,
+        })
+    }
+}

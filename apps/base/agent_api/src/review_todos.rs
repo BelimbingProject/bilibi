@@ -40,7 +40,7 @@ impl bilibi_notifications::TodoSource for Reviews {
                    COALESCE(connection_id=$4 AND browser_session_hash=$5, false)
                  FROM base_agent_api_reviews WHERE tenant_id=$1 AND user_id=$2 AND status IN ('open','refused')
                    AND ($3::timestamptz IS NULL OR created_at >= $3)
-                 ORDER BY created_at DESC, id DESC LIMIT 100",
+                 ORDER BY created_at DESC, seq DESC LIMIT 100",
                 &[&scope.tenant(), &scope.user(), &since, &connection, &session, &query.counts_only],
             ).await?;
             let mut batch = TodoBatch {

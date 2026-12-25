@@ -744,12 +744,12 @@ impl Plans {
             if let Some(why) = self.without_approval(operations) {
                 response["without_approval"] = json!(why);
             }
+            crate::plan_review::attach_digest(&plan_scope, &instance.origin, &mut response);
         }
         tx.commit().await.map_err(bilibi_database::Error::from)?;
         Ok(response)
     }
-    /// Recheck and write the supplied operations in one transaction. Authority,
-    /// schemas, capabilities and owner previews are all fresh for this write.
+    /// Recheck and write the supplied operations in one fresh transaction.
     pub async fn commit(
         &self,
         db: &mut Db,

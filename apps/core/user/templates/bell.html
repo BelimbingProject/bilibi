@@ -19,7 +19,7 @@
 {% for list in todos %}
 <li class="px-3 py-2 text-xs font-semibold text-ink-muted">{{ list.heading }}</li>
 {% for item in list.rows %}<li><a href="{{ item.url }}" class="flex items-center gap-2 px-3 py-2 text-sm text-link hover:bg-surface-sunken"><span class="min-w-0 flex-1 wrap-anywhere">{{ item.title }}{% if let Some(at) = item.due %}<span class="block text-xs text-ink-subtle">{% call flex::instant(id="", i=at) %}{% endcall %}</span>{% endif %}</span>{% if item.overdue %}{% call ui::badge(kind=bilibi_ui::BadgeKind::Danger, dot=false) %}Overdue{% endcall %}{% endif %}</a></li>{% endfor %}
-{% if let Some(url) = list.see_all %}<li><a href="{{ url }}" class="block px-3 py-2 text-sm text-link">See all</a></li>{% endif %}
+{% if let Some(url) = list.see_all %}<li><a href="{{ url }}" class="block px-3 py-2 text-sm text-link">See all {{ list.label }}</a></li>{% endif %}
 {% endfor %}
 {% for label in skipped %}<li class="ui-inset px-3 text-xs text-ink-muted">Couldn’t load {{ label }}. {% call ui::button(event="refresh_todos") %}Try again{% endcall %}</li>{% endfor %}
 {% if !loaded %}<li class="ui-inset px-3 text-center text-xs text-ink-subtle">Loading…</li>{% else if todos.is_empty() && skipped.is_empty() %}<li class="ui-inset px-3 text-center text-xs text-ink-subtle">Nothing to do right now.</li>{% endif %}

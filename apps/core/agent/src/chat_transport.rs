@@ -869,7 +869,7 @@ impl ChatTransport for AgentAccess {
                 .await
                 .map_err(pg_err)?;
             if scheduled.is_some() {
-                return Err(ChatError::Refusal(ChatRefusal::new(409,"scheduled_review_required","Leave a review with review_entries and reply with the link. A person must save it.")));
+                return Err(ChatError::Refusal(ChatRefusal::new(409,"scheduled_review_required","Prepare a review with review_entries or POST /api/v1/reviews and reply with review_url. A person must save it.")));
             }
             Ok(())
         })

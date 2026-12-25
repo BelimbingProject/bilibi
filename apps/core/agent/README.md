@@ -88,7 +88,7 @@ The browser's AI Connect settings also show the app name and source tenant of th
 
 ## Pages
 
-`core/agent.pages` serves the five signed-in routes (`/oauth/device`, `/oauth/authorize`, `/settings/ai-connections`, `/ai/reviews/{review}` and `/ai/confirm/{confirm}`) through the discovered page contract; `src/web.rs` and `src/confirm_page.rs` implement them, and the templates compose the shared Base UI macros in place (`askama.toml` adds `base/ui/templates` to the template path).
+`core/agent.pages` serves the signed-in routes (`/oauth/device`, `/oauth/authorize`, `/settings/ai-connections`, `/ai/reviews`, `/ai/reviews/{review}`, `/ai/confirm/{confirm}`, `/ai/chat` and `/ai/chat/{id}`) through the discovered page contract; `src/web.rs`, `src/reviews_ui.rs`, `src/confirm_page.rs` and `src/chat_web.rs` implement them, and the templates compose the shared Base UI macros in place (`askama.toml` adds `base/ui/templates` to the template path). `/ai/reviews` and `core.agent.review.list` list pending (`open` and `refused`) AI reviews for the signed-in person, distinguishing entries with the permitted record label (`Records::resolve`), app name and formatted time, and supply the bell's `AI reviews` To do link and continuation.
 
 Both consent pages use the host's standalone review layout: the wordmark and the review card, without the workspace menu, top bar or status bar. The authorization review also shows the configured public origin (`APP_ORIGIN`) as the address, separately from the client's return address. Its shared form groups the connection facts, access explanation and primary approval action; AI Connect stays available in the page header.
 

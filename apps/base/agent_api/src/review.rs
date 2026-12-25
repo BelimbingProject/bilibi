@@ -113,6 +113,7 @@ pub struct Reviews {
     pub(crate) changed: broadcast::Sender<String>,
     /// Wakes a live page that shows this person's open review cards.
     pages: broadcast::Sender<bilibi_ui::page::Change>,
+    notices: Option<std::sync::Arc<bilibi_notifications::NotificationBoundary>>,
 }
 
 #[derive(Clone)]
@@ -142,6 +143,16 @@ impl Reviews {
         Self {
             changed: broadcast::channel(128).0,
             pages: broadcast::channel(64).0,
+            notices: None,
+        }
+    }
+
+    pub fn with_notices(
+        notices: std::sync::Arc<bilibi_notifications::NotificationBoundary>,
+    ) -> Self {
+        Self {
+            notices: Some(notices),
+            ..Self::new()
         }
     }
 
@@ -150,6 +161,9 @@ impl Reviews {
             tenant,
             user: Some(user),
         });
+        if let Some(notices) = &self.notices {
+            notices.todos_changed_now(tenant, &[user]);
+        }
     }
 
     /// The chat page subscribes so a new review card appears without waiting
@@ -421,16 +435,30 @@ impl Reviews {
         id: &str,
         wait_seconds: u64,
     ) -> Result<Value> {
+        let origin = std::env::var("APP_ORIGIN").unwrap_or_default();
+        self.status_at(db, scope, id, wait_seconds, &origin).await
+    }
+
+    pub async fn status_at(
+        &self,
+        db: &mut Db,
+        scope: &bilibi_tenancy::Scope,
+        id: &str,
+        wait_seconds: u64,
+        origin: &str,
+    ) -> Result<Value> {
         let agent = scope.agent().ok_or(Error::Forbidden)?;
         let session = agent
             .browser_session_fingerprint()
             .ok_or(Error::Forbidden)?;
+        let origin = origin.trim_end_matches('/').to_owned();
         async fn read(
             db: &Db,
             scope: &bilibi_tenancy::Scope,
             id: &str,
             connection: i64,
             session: &[u8],
+            origin: &str,
         ) -> Result<Value> {
             let client = db.get().await.map_err(bilibi_database::Error::from)?;
             let row = client.query_opt(
@@ -444,11 +472,7 @@ impl Reviews {
             let outcome: Option<Value> = row.get(1);
             let mut answer = json!({"review_id": id, "status": status, "outcome": outcome});
             if matches!(status.as_str(), "saved" | "edited_and_saved") {
-                let origin = std::env::var("APP_ORIGIN")
-                    .unwrap_or_default()
-                    .trim_end_matches('/')
-                    .to_owned();
-                let links = outcome_links(answer.get("outcome"), &origin);
+                let links = outcome_links(answer.get("outcome"), origin);
                 answer["next"] = json!(crate::result_page::next_instruction(&links));
                 if !links.is_empty() {
                     answer["links"] = json!(links);
@@ -457,7 +481,7 @@ impl Reviews {
             Ok::<Value, Error>(answer)
         }
         let mut receiver = self.changed.subscribe();
-        let first = read(db, scope, id, agent.connection(), session).await?;
+        let first = read(db, scope, id, agent.connection(), session, &origin).await?;
         if !matches!(first["status"].as_str(), Some("open" | "refused")) || wait_seconds == 0 {
             return Ok(first);
         }
@@ -471,7 +495,7 @@ impl Reviews {
             }
         })
         .await;
-        read(db, scope, id, agent.connection(), session).await
+        read(db, scope, id, agent.connection(), session, &origin).await
     }
 }
 
@@ -479,6 +503,13 @@ impl Default for Reviews {
     fn default() -> Self {
         Self::new()
     }
+}
+
+pub fn valid_review_id(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn outcome_links(outcome: Option<&Value>, origin: &str) -> Vec<Value> {
@@ -498,7 +529,6 @@ fn outcome_links(outcome: Option<&Value>, origin: &str) -> Vec<Value> {
             .and_then(Value::as_str)
             .filter(|url| !url.trim().is_empty())
             .map(str::to_owned)
-            // The operation returned where the record is; make the link.
             .or_else(|| {
                 path.filter(|path| {
                     !origin.is_empty() && path.starts_with('/') && !path.starts_with("//")
@@ -549,13 +579,6 @@ fn outcome_links(outcome: Option<&Value>, origin: &str) -> Vec<Value> {
         one(item, operation, origin, &mut seen, &mut links);
     }
     links
-}
-
-pub(crate) fn valid_review_id(id: &str) -> bool {
-    id.len() == 32
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn redact_review(registry: &Registry, card: &mut Value, operations: &mut Value) {
@@ -743,7 +766,7 @@ fn draft(input: Value) -> Result<(Vec<crate::plans::PlannedOperation>, bool)> {
         )),
     }
 }
-pub(crate) async fn open(
+pub async fn open(
     db: &mut bilibi_database::Db,
     registry: &Registry,
     plans: &Plans,

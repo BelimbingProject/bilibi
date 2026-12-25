@@ -129,6 +129,10 @@ impl ReadHandler for Todos {
                 "count":read.count, "more":read.more, "incomplete":read.skipped, "denied":read.denied,
                 "lists":read.lists.into_iter().map(|list| json!({
                     "key":list.key,"label":list.label,"role":list.role,"count":list.count,"more":list.more,"path":list.see_all,
+                    "count_capped":list.more && list.count == 99,
+                    "has_more_items":list.more || list.count > list.items.len(),
+                    "undisplayed_count":(!list.more).then(|| list.count.saturating_sub(list.items.len())),
+                    "next_operation":list.next_operation,
                     "totals":list.totals,"oldest_due":list.oldest_due.map(|d| d.to_string()),
                     "items":list.items.into_iter().map(|item| json!({
                         "title":item.title,"path":item.url,"overdue":item.due_at.is_some_and(|d| d <= read.now),
@@ -373,6 +377,10 @@ fn todo_output() -> Value {
         "key":{"type":"string"},"role":{"type":"string","enum":["decide","do"]},
         "label":{"type":"string"},
         "totals":{"type":"object","description":"Exact decimal strings by currency. Empty unless every item of the list was counted and has an amount."},
+        "count_capped":{"type":"boolean"},
+        "has_more_items":{"type":"boolean"},
+        "undisplayed_count":{"type":"integer","nullable":true},
+        "next_operation":{"type":"string","nullable":true},
         "oldest_due":{"type":"string","nullable":true},
         "count":{"type":"integer","description":"All open items of this list, up to 99."},
         "more":{"type":"boolean","description":"The read stopped early, so count is a lower bound and there may be more; with count 0, it is not known whether anything waits."},

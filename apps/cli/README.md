@@ -33,6 +33,8 @@ bilibi-axi hello
 | `read --file <path\|->` | Calls up to 20 reads at once; each entry of `results` has its own answer or `error` | `POST /api/v1/reads` |
 | `plan <key> [field=value ...]` or `plan --file <path\|->` | Checks writes without writing; prints the review and a `ref` | `POST /api/v1/plans` |
 | `commit <ref> [--code-stdin] [--without-review]` (plus `plan`'s arguments when values were not saved) | Sends the operations `plan` saved under the ref: asks for their review again, and writes when it is still the one reviewed (`--without-review` sends `without_review: true` when Permissions is **Save without asking** or **Full access**, or when `plan` answers `without_approval`) | `POST /api/v1/plans`, then `POST /api/v1/plans/commit` |
+| `review <key> [field=value ...]` or `review --file <path\|-> [--replaces <id>]` | Opens a Bilibi review link the person can edit and approve | `POST /api/v1/reviews` |
+| `review-status <review_id> [--wait <seconds>]` | Reads the outcome of a Bilibi review (waiting up to 25 seconds) | `GET /api/v1/reviews/{id}` |
 
 - **Values.** `field=value` reads the value as JSON when it parses (`3`, `true`, `[1,2]`) and as text otherwise; write `field='"3"'` for the text 3. A `--file` is a JSON list of `{"key":…,"input":{…}}` steps, for `plan` and for `read`.
 - **Output** is [TOON](https://toonformat.dev): `key: value` lines, `name[N]{columns}:` tables and a `help[N]:` list of the next commands. `--json` prints the server's JSON instead.
@@ -47,7 +49,7 @@ bilibi-axi hello
 | --- | --- |
 | The address and the sign-in the plan was made with | A ref cannot be used on another Bilibi, or under another sign-in to the same one |
 | The ordered operations and their inputs, with the values the review filled in | What is written is what was reviewed, such as a call's default times |
-| The server's review itself: every preview, the company it resolved, the instance | A record that changed since, or a different company, is another plan |
+| The server's review itself (`review_digest` and `request_key`): every preview, warning, permission and resolved company | A record that changed since, or a different company, is another plan, while unrelated delivery counts (`chat_waiting`) leave the ref valid |
 
 `commit <ref>` rechecks the saved operations with the server. If the write is pending, it goes ahead only when the new review gives the same ref. If the ref has changed, it answers `STALE_REF` and writes nothing. `plan` keeps the reviewed operations in an owner-only file beside the sign-in. It never saves write-only values, which include secrets and file contents, only their field names: give `commit <ref>` the same operation arguments as `plan` again, and a missing one is refused as `MISSING_INPUT` before anything is sent. The file includes the server's request key. Repeating a committed ref returns [the server's saved-write receipt](../base/agent_api/README.md#reviewed-safe-writes). In JSON output, the CLI places the receipt fields at the top level alongside any waiting-chat count. `STALE_REF`, `PLAN_REJECTED`, sign-out or the next run after a day removes the file. The server still rechecks every operation when it commits: the ref is this door's guard, not an approval Bilibi relies on.
 

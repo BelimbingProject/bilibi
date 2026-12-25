@@ -45,6 +45,7 @@ mod receipt;
 pub const INLINE_FILE_BYTES: usize = 8 << 20;
 pub const INLINE_FILE_BASE64: usize = INLINE_FILE_BYTES.div_ceil(3) * 4;
 mod plan_references;
+mod plan_review;
 mod plan_submit;
 mod plan_work_company;
 pub mod plans;
@@ -63,10 +64,12 @@ mod privacy;
 pub use privacy::ErasedCompany;
 mod result_page;
 mod review;
-pub use result_page::{links_text, next_instruction, retarget_origin, PageParam, ResultPage};
 mod review_batches;
+mod review_list;
 mod review_todos;
-pub use review::{BrowserReview, Reviews};
+pub use result_page::{links_text, next_instruction, retarget_origin, PageParam, ResultPage};
+pub use review::{open as open_review, valid_review_id, BrowserReview, Reviews};
+pub use review_list::PendingReview;
 pub mod schema;
 mod search;
 
@@ -1924,11 +1927,7 @@ inventory::submit! { bilibi_module_registry::Module {
         Ok(Arc::new(Registry::from_catalog(&catalog, services.get("base/settings.store")?)?))
     }},
     bilibi_module_registry::Service {id:"base/agent_api.plans",factory:|services|Ok(Arc::new(plans::Plans::new(services.get("base/database.mutations")?,services.get("base/agent_api.registry")?,services.get("base/settings.store")?,services.get("base/tenancy.authentication")?,services.get("base/tenancy.parties")?,services.get("base/session.sessions")?)))},
-    bilibi_module_registry::Service {id:"base/agent_api.reviews",factory:|services|{
-        let reviews = Arc::new(Reviews::new());
-        services.get::<bilibi_notifications::NotificationBoundary>("base/notifications.sink")?.register_todos(reviews.clone())?;
-        Ok(reviews)
-    }},
+    bilibi_module_registry::Service {id:"base/agent_api.reviews",factory:|services|Ok(Arc::new(Reviews::with_notices(services.get("base/notifications.sink")?)))},
     bilibi_module_registry::Service {id:receipt::PURGE_SERVICE,factory:|services|Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(receipt::Purge { schedule: services.get("base/schedule.store")? }))))},
     bilibi_module_registry::Service {id:job::SERVICE,factory:|services|Ok(Arc::new(job::JobContracts::new(services.get("base/agent_api.registry")?,services.get("base/database.mutations")?)))},
     bilibi_module_registry::Service {id:page::SERVICE,factory:|services|Ok(Arc::new(page::PageContracts::new(services.get("base/agent_api.registry")?,services.get("base/agent_api.plans")?,services.get("base/session.sessions")?,Catalog::discover(&bilibi_module_registry::discover()?)?.as_ref())?))}],

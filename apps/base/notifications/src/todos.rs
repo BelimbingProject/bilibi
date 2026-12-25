@@ -65,6 +65,7 @@ pub struct TodoBatch {
 }
 
 pub struct TodoList {
+    pub next_operation: Option<&'static str>,
     pub key: &'static str,
     pub label: &'static str,
     pub role: TodoRole,
@@ -87,6 +88,7 @@ pub struct TodoRead {
 
 pub type TodoFuture<'a> = Pin<Box<dyn Future<Output = Result<TodoBatch>> + Send + 'a>>;
 pub trait TodoSource: Send + Sync {
+    fn next_operation(&self) -> Option<&'static str> { None }
     fn key(&self) -> &'static str;
     fn label(&self) -> &'static str;
     fn role(&self) -> TodoRole;
@@ -124,6 +126,7 @@ impl TodoBatch {
             self.items.truncate(5);
         }
         Ok(TodoList {
+            next_operation: source.next_operation(),
             key: source.key(),
             label: source.label(),
             role: source.role(),

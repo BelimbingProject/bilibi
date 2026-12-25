@@ -1,49 +1,12 @@
 //! The commands: each sends one request to the versioned API and prints the
 //! answer, with the next commands worth running.
-use crate::{flag, now, option, toon::Doc, wire, Cli, Done, Problem, Reply};
+use crate::{
+    flag, now, option,
+    reviews::{input_ref, plan_ref},
+    toon::Doc,
+    wire, Cli, Done, Problem, Reply,
+};
 use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
-
-/// The same value with every object's fields in name order, so two spellings
-/// of one plan hash alike.
-fn canonical(value: &Value) -> Value {
-    match value {
-        Value::Object(map) => {
-            let mut fields: Vec<(&String, &Value)> = map.iter().collect();
-            fields.sort_by(|a, b| a.0.cmp(b.0));
-            Value::Object(
-                fields
-                    .into_iter()
-                    .map(|(name, value)| (name.clone(), canonical(value)))
-                    .collect(),
-            )
-        }
-        Value::Array(items) => Value::Array(items.iter().map(canonical).collect()),
-        other => other.clone(),
-    }
-}
-
-/// The ref `plan` prints and `commit` asks back: the whole SHA-256 of what
-/// the person reviewed and where. It binds the address and the sign-in the
-/// plan was made with, the ordered operations, and the server's review
-/// itself (every preview, the company it resolved and the instance), so
-/// `commit` goes ahead only when the same sign-in would still get the same
-/// review for the operations saved under the ref. The digest is not cut short: a ref that
-/// two different plans share must not be findable. The server rechecks every
-/// operation when it commits whatever the ref says.
-fn plan_ref(address: &str, sign_in: &str, operations: &Value, review: &Value) -> String {
-    let bound = json!({
-        "version": 1,
-        "address": address,
-        "sign_in": sign_in,
-        "operations": operations,
-        "review": review,
-    });
-    Sha256::digest(canonical(&bound).to_string().as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
 
 impl Cli {
     pub(crate) async fn home(&self) -> Done {
@@ -443,7 +406,8 @@ impl Cli {
         let help = if valid {
             let (address, sign_in) = self.bound_to()?;
             bind(&mut operations, &preview);
-            let reference = plan_ref(&address, &sign_in, &operations, &preview);
+            let reference = plan_ref(&address, &sign_in, &operations, &preview)
+                .ok_or_else(|| Problem::from("plan omitted request_key or review_digest".to_owned()))?;
             let name = self.name().ok_or_else(Self::not_signed_in)?;
             let mut unsaved = Vec::new();
             withheld(&operations, &preview["operations"], "", &mut unsaved);
@@ -457,7 +421,7 @@ impl Cli {
                 &reference,
                 &json!({"operations": preview["operations"], "withheld": unsaved,
                     "request_key":preview["request_key"],
-                    "inputs":plan_ref(&address,&sign_in,&operations,&preview["request_key"])}),
+                    "inputs":input_ref(&address,&sign_in,&operations,&preview["request_key"])}),
             )?;
             raw["ref"] = json!(reference);
             doc = doc.put("ref", reference);
@@ -479,6 +443,7 @@ impl Cli {
         // The command line uses the local ref for every retry.
         if let Some(fields) = preview.as_object_mut() {
             fields.remove("request_key");
+            fields.remove("review_digest");
         }
         doc = doc.put_some("instance", preview.pointer("/instance/notice").cloned());
         Ok(Reply {
@@ -544,7 +509,7 @@ impl Cli {
         };
         let (address, sign_in) = self.bound_to()?;
         let key = &plan["request_key"];
-        if !key.is_string() || plan["inputs"] != plan_ref(&address, &sign_in, &operations, key) {
+        if !key.is_string() || plan["inputs"] != input_ref(&address, &sign_in, &operations, key) {
             self.store.forget_plan(&name, &reference);
             return Err(stale());
         }
@@ -571,7 +536,8 @@ impl Cli {
             )
             .help("Run `bilibi-axi plan` again and show the person the new review"));
         }
-        if plan_ref(&address, &sign_in, &operations, &review) != reference {
+        if plan_ref(&address, &sign_in, &operations, &review).as_deref() != Some(reference.as_str())
+        {
             self.store.forget_plan(&name, &reference);
             return Err(stale());
         }
@@ -706,7 +672,7 @@ fn bind(operations: &mut Value, review: &Value) {
 /// The fields of a server answer: the named ones first, then the rest that
 /// the caller has not printed already. `instance` is left to the caller, who
 /// prints its notice.
-fn fields(mut doc: Doc, answer: &Value, first: &[&str]) -> Doc {
+pub(crate) fn fields(mut doc: Doc, answer: &Value, first: &[&str]) -> Doc {
     let Some(map) = answer.as_object() else {
         return doc.put("result", answer.clone());
     };
