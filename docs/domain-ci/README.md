@@ -35,6 +35,7 @@ A source rule fails only on a problem your change adds. Old problems are counted
 | A list that does not name its table | `// columns: NAME`, or `// no table: <reason>` ([table columns](../../apps/base/table_columns/README.md#checks)) |
 | A page template with its own vertical gap | `page`, `stack`, `card` or `form` ([Spacing](../../DESIGN.md#spacing)) |
 | Money rounded outside the shared rule | `bilibi_locale::round_money` or `bilibi_currency::Places`, or `// money-rounding: <reason>` ([ADR 48](../architecture/decisions/48-one-money-rounding-rule.md)) |
+| A business date read from the UTC day or the database's | `bilibi_datetime::company_today`, or `// company-day: <reason>` ([company days](../../apps/base/datetime/README.md#company-days)) |
 | `Html::raw(` or `\|safe` | A shared component, `Html::text`, or an `Html` value |
 | `Pending::Temporary` | A write declared in `PageWrites` |
 
