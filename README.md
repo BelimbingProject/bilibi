@@ -238,7 +238,7 @@ CI warns about a Rust file over 800 lines that is new or got longer in your pull
 
 ### Guard rails
 
-The [contribution guard rails](CONTRIBUTING.md#guard-rails) describe the Clippy policy, escape-hatch ratchets and required PR explanations.
+The [contribution guard rails](CONTRIBUTING.md#guard-rails) describe the Clippy policy, the source rules and required PR explanations.
 
 ### Shared helpers
 
