@@ -374,56 +374,115 @@ pub(super) async fn reviewed_company(
         plans.commit(db, &after, &authority, &switch(1)).await?;
     }
     println!("Desk reviews kept the chosen company for implicit, explicit and card writes");
+    let switch = |to| {
+        [PlannedOperation {
+            key: "core.agent.company.switch".into(),
+            input: json!({"company_id":to}),
+        }]
+    };
     let before = grants.seal(db, &claims, "desk-review", None).await?;
-    plans
-        .commit(
-            db,
-            &before,
-            &authority,
-            &[PlannedOperation {
-                key: "core.agent.company.switch".into(),
-                input: json!({"company_id":2}),
-            }],
-        )
-        .await?;
+    plans.commit(db, &before, &authority, &switch(2)).await?;
     let provider: i64 = db
         .get()
         .await?
-        .query_one("INSERT INTO user_identity_providers(tenant_id,company_id,public_id,configured_by,method,enabled,enforce_sso) VALUES(1,2,'desk-review-sso',6,'oidc',true,true) RETURNING id", &[])
+        .query_one("INSERT INTO user_identity_providers(tenant_id,company_id,public_id,configured_by,method,enabled) VALUES(1,2,'desk-review-sso',6,'oidc',true) RETURNING id", &[])
         .await?
         .get(0);
     db.get()
         .await?
         .execute("INSERT INTO user_external_identities(tenant_id,provider_id,company_id,user_id,issuer,subject) VALUES(1,$1,2,6,'https://id.example.test','desk-review')", &[&provider])
         .await?;
-    let withheld = grants.seal(db, &claims, "desk-review", None).await?;
-    if withheld.withheld_company().map(|c| c.id.get()) != Some(2) {
-        return Err("expected the current desk to require its own sign-in".into());
-    }
-    let operations = [PlannedOperation {
-        key: "core.user.desk.set".into(),
-        input: json!({"company_id":1,"person_id":2,"assigned":true}),
-    }];
-    let review = plans.preview_for_door(db, &authority, &operations).await?;
-    let key = review["request_key"].as_str().ok_or("missing plan key")?;
-    let saved = plans
-        .commit_with_review_for_door(
+    let require = async |db: &mut Db, on: bool| -> Checked<()> {
+        run(
             db,
-            &withheld,
-            &authority,
-            &operations,
-            CommitReview::Standard,
-            key,
+            &format!("UPDATE user_identity_providers SET enforce_sso={on} WHERE id={provider}"),
         )
         .await
-        .map_err(|err| err.into_error())?;
-    if saved["results"][0]["result"]["result"]["company_id"] != 1 {
-        return Err("expected the named company to save beside a withheld desk".into());
+    };
+    let desks = async |db: &mut Db, company: i64| -> Checked<i64> {
+        Ok(db
+            .get()
+            .await?
+            .query_one(
+                "SELECT count(*) FROM user_desks WHERE tenant_id=1 AND person_id=2 AND company_id=$1",
+                &[&company],
+            )
+            .await?
+            .get(0))
+    };
+    // A desk write works at the reviewed desk, or at the company it names when
+    // that desk was withheld. Whichever it is must pass sign-in at save.
+    for (named, at_review, at_save) in [
+        (1, true, true),
+        (1, true, false),
+        (1, false, true),
+        (2, false, true),
+    ] {
+        for card in [false, true] {
+            require(db, at_review).await?;
+            let scope = grants.seal(db, &claims, "desk-review", None).await?;
+            if scope.withheld_company().is_some() != at_review {
+                return Err("unexpected sign-in standing at review".into());
+            }
+            let assigned = named == 1 || desks(db, named).await? == 0;
+            let operations = [PlannedOperation {
+                key: "core.user.desk.set".into(),
+                input: json!({"company_id":named,"person_id":2,"assigned":assigned}),
+            }];
+            let review = if card {
+                tool(
+                    db,
+                    &scope,
+                    "review_entries",
+                    json!({"key":operations[0].key,"entries":[operations[0].input]}),
+                )
+                .await?
+            } else {
+                plans.preview_for_door(db, &authority, &operations).await?
+            };
+            let before = desks(db, named).await?;
+            require(db, at_save).await?;
+            let scope = grants.seal(db, &claims, "desk-review", None).await?;
+            let saved: Checked<Value> = if card {
+                let args = json!({"operations":operations,"review_id":review["review_id"]});
+                tool(db, &scope, "commit", args).await
+            } else {
+                let key = review["request_key"].as_str().ok_or("missing plan key")?;
+                plans
+                    .commit_with_review_for_door(
+                        db,
+                        &scope,
+                        &authority,
+                        &operations,
+                        CommitReview::Standard,
+                        key,
+                    )
+                    .await
+                    .map_err(|err| err.into_error().into())
+            };
+            let protected = at_save && (named == 2 || !at_review);
+            if saved.is_ok() == protected || (desks(db, named).await? == before) != protected {
+                return Err(format!(
+                    "company {named}, sign-in {at_review} then {at_save}, card {card}: {saved:?}"
+                )
+                .into());
+            }
+            if named == 1 {
+                run(
+                    db,
+                    "DELETE FROM user_desks WHERE tenant_id=1 AND person_id=2 AND company_id=1",
+                )
+                .await?;
+            }
+        }
     }
-    db.get()
-        .await?
-        .batch_execute(&format!("DELETE FROM user_external_identities WHERE provider_id={provider}; DELETE FROM user_identity_providers WHERE id={provider}; DELETE FROM user_desks WHERE tenant_id=1 AND person_id=2 AND company_id=1"))
-        .await?;
-    println!("A named company saved while the current desk required its own sign-in");
+    run(
+        db,
+        &format!("DELETE FROM user_external_identities WHERE provider_id={provider}; DELETE FROM user_identity_providers WHERE id={provider}"),
+    )
+    .await?;
+    println!(
+        "Reviews saved where the workplace admits the sign-in, and refused where it requires another"
+    );
     Ok(())
 }

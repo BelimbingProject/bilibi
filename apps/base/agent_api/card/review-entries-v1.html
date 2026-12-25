@@ -1175,6 +1175,8 @@ async function check() {
       if(state.cancelled)return;
       if(revision!==state.revision){stale=true;break;}
       if(state.stopRequested){stopped=true;break;}
+      const company=answer.failed&&answer.body.fields?.company_id;
+      if(company)throw Object.assign(new Error([].concat(company).join(' ')),{newReview:true});
       if(answer.failed)throw new Error(errorText(answer.body));
       const plan=answer.body;
       for(const result of plan.results||[]) {
@@ -1209,7 +1211,9 @@ async function check() {
   }catch(error){
     if(revision!==state.revision){stale=true;return;}
     if(!await stillCurrent())return;
-    discardPlans();state.checkFailed=error.message;status('The check could not finish: '+error.message+' Your edits are kept. Press Check again.','danger');
+    discardPlans();
+    if(error.newReview){state.checkProblem=error.message;status(error.message,'warning');return;}
+    state.checkFailed=error.message;status('The check could not finish: '+error.message+' Your edits are kept. Press Check again.','danger');
   }
   finally{
     if(state.plans!==plans)discardPlans(plans);

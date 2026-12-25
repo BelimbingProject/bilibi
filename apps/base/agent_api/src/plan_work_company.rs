@@ -13,15 +13,13 @@ use tokio_postgres::Transaction;
 pub(crate) struct Workplace {
     tenant: i64,
     company: Option<OrganisationId>,
-    withheld: bool,
 }
 
 impl Workplace {
-    pub(crate) fn capture(connection: &Scope, company: Option<OrganisationId>) -> Self {
+    pub(crate) fn capture(scope: &Scope) -> Self {
         Self {
-            tenant: connection.tenant(),
-            company,
-            withheld: connection.withheld_company().is_some(),
+            tenant: scope.tenant(),
+            company: scope.current_company(),
         }
     }
 
@@ -33,7 +31,10 @@ impl Workplace {
 }
 
 pub(crate) fn replan() -> Error {
-    crate::invalid("company_id", "Check the company and ask for a new review.")
+    crate::invalid(
+        "company_id",
+        "This change cannot use its company now. Ask your AI for a new review.",
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -58,6 +59,8 @@ impl WorkplaceSource<'_> {
         // runs on the tenant and an owner whose record belongs to one
         // company refuses in its own preview.
         let desk = self.selected(tx, scope).await?;
+        let has_selection = desk.is_some()
+            || (scope.current_company().is_none() && scope.withheld_company().is_none());
         let mut workplace = None;
         for op in operations {
             let owner = registry
@@ -69,8 +72,8 @@ impl WorkplaceSource<'_> {
                 });
             // A withheld company leaves no selected one, so the step's named
             // company is where the plan works.
-            let selected = scope.withheld_company().is_none()
-                && owner.is_some_and(|owner| owner.uses_selected_work_company());
+            let selected =
+                has_selection && owner.is_some_and(|owner| owner.uses_selected_work_company());
             let requested = if selected {
                 if scope.current_company() != credential_scope.current_company() {
                     return Err(bilibi_database::Error::Conflict.into());
@@ -104,7 +107,9 @@ impl WorkplaceSource<'_> {
         let company = workplace.unwrap_or(desk);
         // An ordinary plan already resolved its inputs. A change in reach
         // must not select a different workplace on a later proof.
-        if matches!(self, Self::Plan(reviewed) if reviewed.company != company) {
+        if matches!(self, Self::Plan(reviewed) if reviewed.company != company)
+            || (company.is_none() && scope.current_company().is_some())
+        {
             return Err(replan());
         }
         Ok(company)
@@ -126,10 +131,7 @@ impl WorkplaceSource<'_> {
                 Workplace::load(row.get(0))?
             }
         };
-        if reviewed.tenant != scope.tenant()
-            || reviewed.withheld != scope.withheld_company().is_some()
-            || (reviewed.company.is_none() && scope.current_company().is_some())
-        {
+        if reviewed.tenant != scope.tenant() {
             return Err(replan());
         }
         Ok(reviewed.company)

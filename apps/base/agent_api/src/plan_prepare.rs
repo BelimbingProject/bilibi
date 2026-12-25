@@ -135,17 +135,20 @@ impl Plans {
                 }
             };
             self.shape(&tx, operations).await?;
-            let connection = scope.unwrap_or(&identity.scope);
             let work_scope = self
                 .workplace_proof(
                     &tx,
-                    self.plan_scope(&tx, connection, &identity.scope, operations, *source),
+                    self.plan_scope(
+                        &tx,
+                        scope.unwrap_or(&identity.scope),
+                        &identity.scope,
+                        operations,
+                        *source,
+                    ),
                 )
                 .await?;
-            *source = WorkplaceSource::Plan(crate::plan_work_company::Workplace::capture(
-                connection,
-                work_scope.current_company(),
-            ));
+            *source =
+                WorkplaceSource::Plan(crate::plan_work_company::Workplace::capture(&work_scope));
             if review == Some(CommitReview::WithoutReview)
                 && !self.may_skip_review(&work_scope, operations)
             {
