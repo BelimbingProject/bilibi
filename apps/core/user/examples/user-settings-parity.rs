@@ -397,6 +397,219 @@ async fn action_count(client: &tokio_postgres::Client, key: &str) -> Result<i64>
         .get(0))
 }
 
+const ALERT_ME: &str = "core.user.notification.alert_me";
+const ALERT_COLLEAGUE: &str = "core.user.notification.alert_colleague";
+const COLLEAGUES: &str = "core.user.notification.colleague.list";
+
+/// Alerts an AI connection sends: to its person, to a colleague, and what
+/// stops one. The staff colleague holds the permission through the Staff role.
+async fn alerts(
+    db: &mut Db,
+    app: &bilibi_web::App,
+    contracts: &PageContracts,
+    plans: &Plans,
+    administrator: &Scope,
+    owner: &Agent<'_>,
+    colleague: &Account,
+    colleague_agent: &Agent<'_>,
+) -> Result<()> {
+    owner
+        .commit(
+            db,
+            plans,
+            "core.user.notification.channel.set",
+            json!({"channel":"email","on":true}),
+            None,
+        )
+        .await?;
+    let sent = owner
+        .commit(
+            db,
+            plans,
+            ALERT_ME,
+            json!({"title":"Stock of blue paint is low","details":"3 tins left","path":"/activities"}),
+            None,
+        )
+        .await?;
+    println!("alerted: {}", sent["results"][0]);
+    let scope = owner.request(None).scope(db).await?;
+    let listed = contracts
+        .read(db, &scope, "core.user.notification.list", &json!({}))
+        .await?;
+    let newest = &listed["result"]["notifications"][0];
+    println!("listed: {newest}");
+    ensure(
+        newest["title"] == "Stock of blue paint is low"
+            && newest["path"] == "/activities"
+            && newest["read"] == false
+            && newest["kind"] == "core.user.alert",
+        "an alert to its own person arrives in that person's notifications",
+    )?;
+
+    let checker = bilibi_walkthrough_fixture::checking().await?;
+    let queued: i64 = checker
+        .query_one(
+            "SELECT count(*) FROM base_queue_jobs WHERE worker_id='core/user-notification-delivery' AND args->>'channel'='email' AND (args->>'notification_id')::bigint=$1",
+            &[&newest["id"].as_i64()],
+        )
+        .await?
+        .get(0);
+    ensure(
+        queued == 1,
+        "and goes to the email channel that person turned on",
+    )?;
+
+    // A colleague, found by name by someone in the Staff role, not before.
+    let without = colleague_agent.request(None).scope(db).await?;
+    ensure(
+        contracts
+            .read(db, &without, COLLEAGUES, &json!({}))
+            .await
+            .is_err(),
+        "without the permission a colleague cannot be looked up",
+    )?;
+    checker
+        .execute(
+            "INSERT INTO principal_roles(tenant_id,user_id,role_id) SELECT 1,$1,id FROM roles WHERE tenant_id=1 AND is_system AND code='staff'",
+            &[&colleague.scope.user()],
+        )
+        .await?;
+    let staff = colleague_agent.request(None).scope(db).await?;
+    let found = contracts
+        .read(db, &staff, COLLEAGUES, &json!({"name":"profile"}))
+        .await?;
+    println!("found: {}", found["result"]);
+    ensure(
+        found["result"]["colleagues"][0]["user_id"] == scope.user(),
+        "staff find a colleague by the start of a name",
+    )?;
+    ensure(
+        !found.to_string().contains('@'),
+        "the colleague search shows no address",
+    )?;
+    colleague_agent
+        .commit(
+            db,
+            plans,
+            ALERT_COLLEAGUE,
+            json!({"user_id":scope.user(),"title":"The visitor is here"}),
+            None,
+        )
+        .await?;
+    let listed = contracts
+        .read(db, &scope, "core.user.notification.list", &json!({}))
+        .await?;
+    let title = listed["result"]["notifications"][0]["title"].clone();
+    println!("from a colleague: {title}");
+    ensure(
+        title == "Kim Contractor: The visitor is here",
+        "an alert to a colleague starts with the sender's name",
+    )?;
+    let audited: i64 = checker
+        .query_one(
+            "SELECT count(*) FROM base_audit_mutations WHERE tenant_id=1 AND auditable_type='notification' AND new_values->>'title'='Kim Contractor: The visitor is here'",
+            &[],
+        )
+        .await?
+        .get(0);
+    ensure(audited == 1, "the alert is in the audit history once")?;
+
+    // What is refused, before anything is sent.
+    for (agent, key, input, field) in [
+        (owner, ALERT_ME, json!({"title":"Two\nlines"}), "title"),
+        (
+            owner,
+            ALERT_ME,
+            json!({"title":"Look","path":"//elsewhere.test"}),
+            "path",
+        ),
+        (
+            colleague_agent,
+            ALERT_COLLEAGUE,
+            json!({"user_id":987_654,"title":"Look"}),
+            "user_id",
+        ),
+    ] {
+        let preview = plans
+            .preview(
+                db,
+                &agent.request(None),
+                &[PlannedOperation {
+                    key: key.into(),
+                    input,
+                }],
+            )
+            .await?;
+        println!("refused {field}: {}", preview["results"][0]);
+        ensure(
+            preview["valid"] == false && preview["results"][0].to_string().contains(field),
+            &format!("a wrong {field} is refused in the review"),
+        )?;
+    }
+
+    let grants = app
+        .services
+        .get::<bilibi_authz::grants::Grants>("base/authz.grants")?;
+    grants
+        .set_direct(
+            db,
+            administrator,
+            colleague.scope.user(),
+            "core.user.notification.send",
+            Some(bilibi_authz::grants::Direct::Deny),
+        )
+        .await?;
+    let staff = colleague_agent.request(None).scope(db).await?;
+    ensure(
+        contracts
+            .read(db, &staff, COLLEAGUES, &json!({}))
+            .await
+            .is_err(),
+        "someone denied the permission cannot search colleagues",
+    )?;
+    let denied = colleague_agent
+        .commit(
+            db,
+            plans,
+            ALERT_COLLEAGUE,
+            json!({"user_id":scope.user(),"title":"Again"}),
+            None,
+        )
+        .await;
+    ensure(denied.is_err(), "nor alert one")?;
+    colleague_agent
+        .commit(db, plans, ALERT_ME, json!({"title":"Still mine"}), None)
+        .await?;
+
+    // The hourly limit: Kim has sent two.
+    checker
+        .execute(
+            "INSERT INTO notifications(tenant_id,user_id,type,title,sent_by) SELECT 1,$1,'core.user.alert','Earlier',$1 FROM generate_series(1,58)",
+            &[&colleague.scope.user()],
+        )
+        .await?;
+    let request = colleague_agent.request(None);
+    let operations = [PlannedOperation {
+        key: ALERT_ME.into(),
+        input: json!({"title":"One too many"}),
+    }];
+    let preview = plans.preview(db, &request, &operations).await?;
+    println!("at the limit: {}", preview["results"][0]);
+    ensure(
+        preview["valid"] == false && preview.to_string().contains("60 alerts in the last hour"),
+        "the hourly limit refuses the next alert and says when it can go",
+    )?;
+    let committing = request.scope(db).await?;
+    ensure(
+        plans
+            .commit(db, &committing, &request, &operations)
+            .await
+            .is_err(),
+        "the write itself keeps the limit too",
+    )?;
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     if std::env::var("BILIBI_USER_SETTINGS_PARITY").as_deref() != Ok("disposable") {
@@ -863,14 +1076,19 @@ async fn main() -> Result<()> {
         ensure(
             item["read"] == false
                 && item["kind"] == kind
-                && item.get("created_at").is_some()
-                && item.get("title").is_none()
-                && item.get("body").is_none()
-                && item.get("url").is_none(),
-            "AI discovery lists unread notice metadata without title, body or destination",
+                && item["created_at"]
+                    .as_str()
+                    .is_some_and(|at| at.ends_with('Z'))
+                && item["title"] == title
+                && item.get("body").is_none(),
+            "an AI connection reads what each notice is about, without its message",
         )?;
         ids.push(id);
     }
+    ensure(
+        find_notice(&listed, ids[1])?["path"] == "/settings/profile",
+        "an AI connection reads the page a notice opens",
+    )?;
     let visit = page_submit(
         db,
         &contracts,
@@ -930,6 +1148,17 @@ async fn main() -> Result<()> {
     plans
         .commit(db, &mixed_scope, &mixed_request, &mixed_notifications)
         .await?;
+    alerts(
+        db,
+        &app,
+        &contracts,
+        &plans,
+        &administrator.scope,
+        &owner_agent,
+        &next,
+        &next_agent,
+    )
+    .await?;
 
     let client = db.get().await?;
     client.execute("INSERT INTO user_bootstrap(id,tenant_name,company_name,company_code,admin_email,tenant_id,user_id,company_id,affiliation_settled_at) SELECT 1,t.name,c.name,c.code,i.email,t.id,u.id,c.id,now() FROM tenants t JOIN platform_operator o ON o.tenant_id=t.id AND o.singleton JOIN tenant_primary_companies pc ON pc.tenant_id=t.id JOIN companies c ON c.tenant_id=t.id AND c.id=pc.company_id JOIN users u ON u.tenant_id=t.id AND u.id=1 JOIN user_identities i ON i.id=u.identity_id ON CONFLICT(id) DO NOTHING", &[]).await?;

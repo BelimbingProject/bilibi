@@ -25,7 +25,7 @@ pub(crate) fn bind(users: Arc<UserService>) -> bilibi_module_registry::Result<()
     })
 }
 
-fn users() -> bilibi_agent_api::Result<&'static Arc<UserService>> {
+pub(crate) fn users() -> bilibi_agent_api::Result<&'static Arc<UserService>> {
     USERS.get().ok_or_else(|| Error::Internal.into())
 }
 
@@ -58,9 +58,13 @@ impl ReadHandler for List {
                 notifications::page(sql, scope, status, PAGE_SIZE, (page - 1) * PAGE_SIZE).await?;
             Ok(json!({
                 "page":page,"page_size":PAGE_SIZE,"count":count,
-                "notifications":items.into_iter().map(|item| json!({
-                    "id":item.id,"kind":item.kind,"created_at":item.created_at,"read":item.read
-                })).collect::<Vec<_>>()
+                "notifications":items.into_iter().map(|item| {
+                    let at = jiff::Timestamp::try_from(item.created_at).map_err(|_| Error::Internal)?;
+                    Ok(json!({
+                        "id":item.id,"kind":item.kind,"title":item.title,"path":item.url,
+                        "created_at":at.to_string(),"read":item.read
+                    }))
+                }).collect::<bilibi_database::Result<Vec<_>>>()?
             })
             .into())
         })
@@ -295,6 +299,16 @@ fn empty_schema() -> Value {
 fn output() -> Value {
     json!({"type":"object"})
 }
+fn list_output() -> Value {
+    json!({"type":"object","properties":{
+        "page":{"type":"integer"},"page_size":{"type":"integer"},"count":{"type":"integer"},
+        "notifications":{"type":"array","items":{"type":"object","properties":{
+            "id":{"type":"integer"},"kind":{"type":"string"},"title":{"type":"string"},
+            "path":{"type":"string","nullable":true,"description":"The page it opens. Its full message is on /notifications."},
+            "created_at":{"type":"string","description":"UTC."},"read":{"type":"boolean"}
+        }}}
+    }})
+}
 fn channel_schema() -> Value {
     json!({"type":"object","required":["channel","on"],"properties":{
         "channel":{"type":"string","maxLength":64,"description":"A channel from core.user.notification.channel.list."},
@@ -331,7 +345,7 @@ fn todo_output() -> Value {
 inventory::submit! { Contribution::new(DEFINITIONS,"core/user.notifications",Provenance{module:"core/user",source:file!(),line:line!()},&Definitions{
     operations:&[
         Operation{key:"core.user.todo.list",title:"What waits for me",summary:"Everything that needs you now, as on the bell's To do tab: approvals to decide, AI reviews to finish, and your open tasks, calls and meetings. Each list gives its count and first items; base.workflow.approvals.list and core.activity.list read the rest.",keywords:&["to do","todo","today","waiting","pending","need","attention","approve","task","overdue", "what needs my attention", "anything to approve", "what must I do today", "waiting for me"],capability:SIGNED_IN,input:empty_schema,output:todo_output,handler:Handler::Read(&Todos),channels:Channels::Every,step_up:&[]},
-        Operation{key:"core.user.notification.list",title:"List my notifications",summary:"List your own notifications and their read state.",keywords:&["notification","inbox","unread"],capability:SIGNED_IN,input:list_schema,output,handler:Handler::Read(&List),channels:Channels::Every,step_up:&[]},
+        Operation{key:"core.user.notification.list",title:"List my notifications",summary:"List your own notifications, newest first, with what each is about, the page it opens and whether it was read.",keywords:&["notification","inbox","unread","alert","new", "what is new", "any news for me"],capability:SIGNED_IN,input:list_schema,output:list_output,handler:Handler::Read(&List),channels:Channels::Every,step_up:&[]},
         Operation{key:MARK_READ,title:"Mark a notification as read",summary:"Mark one of your own notifications as read.",keywords:&["notification","read","inbox"],capability:SIGNED_IN,input:one_schema,output,handler:Handler::SafeWrite(&Write::One),channels:Channels::Every,step_up:&[]},
         Operation{key:MARK_ALL_READ,title:"Mark all notifications as read",summary:"Mark every unread notification of your account as read.",keywords:&["notification","read","inbox","all"],capability:SIGNED_IN,input:empty_schema,output,handler:Handler::SafeWrite(&Write::All),channels:Channels::Every,step_up:&[]},
         Operation{key:"core.user.notification.channel.list",title:"Where I get my notifications",summary:"List the channels that can also send you your notifications, such as email, and which are on. The bell always has them.",keywords:&["notification","alert","channel","email","message"],capability:SIGNED_IN,input:empty_schema,output:channels_output,handler:Handler::Read(&ReadChannels),channels:Channels::Every,step_up:&[]},

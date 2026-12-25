@@ -1,7 +1,7 @@
 # ADR 50: People choose where their notifications reach them, and any module can add a way
 
 **Document Type:** Architecture Decision Record
-**Status:** Accepted; the channel contract, the email channel and the settings page are built. Sending an alert from an AI bot is not.
+**Status:** Accepted and built: the channel contract, the email channel, the settings page and alerts from an AI bot.
 **Agents:** claude-code/opus-5.6 (author)
 **Scope:** How a notification leaves Bilibi, who decides that, and what a module that adds a messaging app must provide
 **Last Updated:** 2026-12-25
@@ -31,8 +31,18 @@ A notification reached the bell and nothing else, so a person had to be in Bilib
 
 **The contract fits WhatsApp and Telegram without a change.** Both need the person to connect first (`Reach::SetUp` with the Extension's own page), an operator's token (an encrypted setting offered to the principal), an HTTP call (`base/integration`), waiting when the service limits calls (`Delivery::Retry`), and stopping when the person blocks the sender (`Delivery::Refused`). A title and a link also fit a pre-approved WhatsApp template. The walkthrough `notification-channels-walkthrough` runs a stand-in Extension through all of this.
 
+**An AI bot sends an alert through the same channels.** An alert is an ordinary notification, so the recipient's choices decide where it goes and the bot never learns them.
+
+| Question | Answer |
+| --- | --- |
+| To its own person? | Any AI connection may. It is telling its person something, not acting on anyone else. |
+| To a colleague? | With `core.user.notification.send`. The Staff role holds it, because telling a colleague something is everyday work; an administrator can deny it to a person. The title starts with the sender's name, so nobody can pose as someone else. |
+| How many? | A tenant setting, 60 an hour for each sender by default, so a bot in a loop cannot flood anyone. |
+| What can an AI read? | Its own person's notifications with their titles and links, so it can say what waits. The longer message stays on the page, as it does for every channel. |
+
 ## Rejected alternatives
 
+- **One alert operation for both.** Its permission would depend on what is sent, so an AI could not tell beforehand whether it may.
 - **WhatsApp and Telegram in Core.** Each vendor's rules and prices change, and most installations need neither.
 - **Base Events as the way out.** An event is a business fact with subscribers per tenant. Where one person wants to be told is that person's setting.
 - **A channel chosen for each kind of notification.** More to decide before anything works. The table can gain a kind later without a new contract.
@@ -47,7 +57,7 @@ A notification reached the bell and nothing else, so a person had to be in Bilib
 - A message can arrive twice when a process stops between sending and recording. The key lets a service drop the second.
 - A notice for the installation owner in another tenant (a 2FA reset request) stays on the bell and its own email, because a job belongs to one tenant. That one email is sent once after the write, without retries or a failure on the settings page. So is a 2FA reset email where no job could run: the tenant is suspended or denied the delivery principal `core.user.notice-email.deliver`.
 - Customers read their notifications on the portal and have no channels yet.
-- An AI bot can read to-dos with their titles. Its notification list gives only each one's kind, time and read state, so it cannot yet say what one is about. A follow-up adds titles and links to that list, and an operation to send an alert through these channels.
+- An AI connection reads the titles of all its person's notifications, including one about a record that connection may not open. The link still checks its access.
 
 ## Revisit when
 
