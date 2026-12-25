@@ -111,7 +111,8 @@
   // it raises is sent: the server would hand it to the page that takes its place.
   let turning = null;
   let leaving = false; // its content is being taken out, its answer in hand
-  let stepped = 0;
+  let stepped = 0; // the request number of a Back or Forward step, until a page is drawn for its address
+  let tried = 0; // the step a full load was last tried for
   const superseded = new Set(); // page changes sent, overtaken and not yet replaced by a drawn page
   const LEFT_PAGE = 'Not sent while another page was opening. Try again.';
   const unsentKey = 'bilibi:unsent';
@@ -392,7 +393,7 @@
   // which mounts this one before anything more is sent from here.
   function keepPage() {
     overtake();
-    if (superseded.size) startOver();
+    if (superseded.size || (stepped && socket)) startOver();
   }
   // Any other navigation the browser starts takes over from a pending one.
   window.addEventListener('beforeunload', keepPage);
@@ -739,8 +740,8 @@
         return;
       }
     }
-    if (entry?.turn && message.type === 'error') {
-      loadInFull(entry.turn);
+    if (message.type === 'error' && (entry?.turn || (arrives && tried !== stepped))) {
+      loadInFull(entry.turn || {back: true});
       return;
     }
     if (late) {
@@ -1706,7 +1707,7 @@
     if (workspace()) {
       stepped = ++sequence;
       if (opensInPlace()) turn(new URL(location.href), true);
-      else location.reload();
+      else loadInFull({back: true});
       return;
     }
     enqueue(addressIntent(), {loading: true, navigation: true});
@@ -1766,6 +1767,7 @@
   // to its fragment.
   function loadInFull(turned) {
     if (turned.back) {
+      tried = stepped;
       loadingUntil = performance.now() + 10000;
       location.reload();
     } else depart(turned.href);
