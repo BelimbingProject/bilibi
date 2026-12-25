@@ -290,18 +290,83 @@ pub async fn billing_address(
         &format!("SELECT {COLUMNS} FROM addresses WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL"),
         &[&scope.tenant(), &attachment.address_id.get()],
     ).await? else { return Ok(None); };
-    // A masked phone keeps its partial value, as on every other read.
-    let restrictions = Restrictions {
+    let restrictions = read_fields(client, scope).await?;
+    Ok(Some(AttachedAddress {
+        address: Address::from_row(&row)?.redact(&restrictions),
+        attachment,
+    }))
+}
+/// A masked phone keeps its partial value, as on every other read.
+async fn read_fields(
+    client: &dyn bilibi_tenancy::ReadClient,
+    scope: &Scope,
+) -> Result<Restrictions> {
+    Ok(Restrictions {
         fields: bilibi_authz::fields::restricted_read(client, scope)
             .await?
             .remove("addresses")
             .unwrap_or_default(),
         masks: bilibi_authz::fields::masks_for_read(client, scope, "addresses").await?,
+    })
+}
+/// [`billing_address`] for a list of owners, in a fixed number of reads. The
+/// owner is each result's `attachment.owner`; one without an address, or that
+/// no longer exists, is left out. A list holding a person needs the view of
+/// people, as one person does.
+pub async fn billing_addresses(
+    client: &dyn bilibi_tenancy::ReadClient,
+    scope: &Scope,
+    owners: &[PartyId],
+    as_of: &CalendarDate,
+) -> Result<Vec<AttachedAddress>> {
+    bilibi_authz::authorize_proof(client, scope, VIEW).await?;
+    let companies: Vec<OrganisationId> = owners
+        .iter()
+        .filter_map(|owner| match owner {
+            PartyId::Organisation(id) => Some(*id),
+            PartyId::Person(_) => None,
+        })
+        .collect();
+    let organisations: Vec<i64> = {
+        use bilibi_tenancy::OrganisationDirectory;
+        bilibi_company::Directory
+            .named(client, scope, &companies)
+            .await?
+            .iter()
+            .map(|company| company.id.get())
+            .collect()
     };
-    Ok(Some(AttachedAddress {
-        address: Address::from_row(&row)?.redact(&restrictions),
-        attachment,
-    }))
+    let people: Vec<i64> = owners.iter().filter_map(|o| owner_columns(*o).1).collect();
+    if !people.is_empty() {
+        bilibi_authz::authorize_proof(client, scope, bilibi_person::VIEW).await?;
+    }
+    let attachments: Vec<Attachment> = client.query(
+        &format!("SELECT DISTINCT ON (t.organisation_id,t.person_id) {ATTACHMENT_COLUMNS} FROM address_attachments t WHERE t.tenant_id=$1 AND (t.organisation_id=ANY($2) OR t.person_id=ANY($3)) AND (t.valid_from IS NULL OR t.valid_from<=$4::text::date) AND (t.valid_to IS NULL OR t.valid_to>=$4::text::date) AND EXISTS(SELECT 1 FROM addresses a WHERE a.tenant_id=t.tenant_id AND a.id=t.address_id AND a.deleted_at IS NULL) ORDER BY t.organisation_id,t.person_id,('billing'=ANY(t.kinds)) DESC,t.is_primary DESC,t.priority,t.address_id,t.id"),
+        &[&scope.tenant(), &organisations, &people, &as_of.as_str()],
+    ).await?.iter().map(Attachment::from_row).collect::<Result<_>>()?;
+    let ids: Vec<i64> = attachments.iter().map(|a| a.address_id.get()).collect();
+    let restrictions = read_fields(client, scope).await?;
+    let mut addresses: HashMap<AddressId, Address> = HashMap::new();
+    for row in client
+        .query(
+            &format!("SELECT {COLUMNS} FROM addresses WHERE tenant_id=$1 AND id=ANY($2) AND deleted_at IS NULL"),
+            &[&scope.tenant(), &ids],
+        )
+        .await?
+    {
+        let address = Address::from_row(&row)?.redact(&restrictions);
+        addresses.insert(address.id, address);
+    }
+    Ok(attachments
+        .into_iter()
+        .filter_map(|attachment| {
+            let address = addresses.get(&attachment.address_id)?.clone();
+            Some(AttachedAddress {
+                address,
+                attachment,
+            })
+        })
+        .collect())
 }
 
 /// Live addresses not yet attached to `owner`, for its attach picker.

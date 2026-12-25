@@ -150,6 +150,37 @@ async fn main() -> Result<(), Box<dyn Failure>> {
         .parties_by_codes(&**client, &manager, &large)
         .await?
         .is_empty());
+    // A list answers what one read answers, and leaves out what it refuses.
+    let organisation = PartyId::Organisation(OrganisationId::new(10)?);
+    let list = [
+        PartyId::Person(person.id),
+        organisation,
+        PartyId::Person(PersonId::new(999999)?),
+        organisation,
+    ];
+    let mut many = parties.party_identities(&**client, &manager, &list).await?;
+    many.sort_by_key(|p| p.record_kind());
+    assert_eq!(many, [company, named]);
+    assert!(parties
+        .party_identities(&**client, &other, &list)
+        .await?
+        .is_empty());
+    assert!(parties
+        .party_identities(&**client, &manager, &[])
+        .await?
+        .is_empty());
+    let beyond: Vec<_> = (1..=PARTY_CODE_LOOKUP_LIMIT as i64 + 1)
+        .map(|n| PersonId::new(n).map(PartyId::Person))
+        .collect::<Result<_, _>>()?;
+    assert!(parties
+        .party_identities(&**client, &manager, &beyond)
+        .await?
+        .iter()
+        .any(|p| p.record_id() == person.id.get()));
+    assert!(matches!(
+        bilibi_person::read_persons(&**client, &manager, &[person.id]).await,
+        Err(Error::Forbidden)
+    ));
     grants
         .set_direct(db, &admin, manager.user(), bilibi_person::VIEW, None)
         .await?;
@@ -161,6 +192,6 @@ async fn main() -> Result<(), Box<dyn Failure>> {
         .await?;
     assert_eq!(identity.status, "retired");
     assert_eq!(identity.code, person.code);
-    println!("PASS: Company/Person code collision keeps typed references; identity readable with Core views denied; personal contacts still refused; unknown/cross-tenant IDs refused; lookup deduplicates and accepts 10000 codes, rejects 10001; retired identity keeps its code");
+    println!("PASS: Company/Person code collision keeps typed references; identity readable with Core views denied; personal contacts still refused; unknown/cross-tenant IDs refused; lookup deduplicates and accepts 10000 codes, rejects 10001; retired identity keeps its code; a list of 10001 parties names the same records and refuses the same ones");
     Ok(())
 }

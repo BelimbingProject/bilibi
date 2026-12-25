@@ -22,7 +22,7 @@ pub use model::{
     WriteResult,
 };
 use std::sync::{Arc, OnceLock};
-pub use store::{billing_address, ValidAddress};
+pub use store::{billing_address, billing_addresses, ValidAddress};
 use tokio::sync::broadcast;
 
 pub const SERVICE: &str = "core/address.addresses";

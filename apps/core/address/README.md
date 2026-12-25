@@ -96,6 +96,8 @@ Only attachments effective on `as_of` qualify: both endpoints are inclusive and 
 
 The returned `AttachedAddress` includes the chosen attachment and masked address facts. The caller owns document snapshotting and transaction completion. Existing `attached` and `primary` reads keep their current behavior; this date-aware selection is explicit.
 
+`billing_addresses(client, scope, owners, as_of)` makes the same choice for a list, such as the rows of a page, in a fixed number of reads. The owner is each result's `attachment.owner`; one with no address, or that no longer exists, is left out.
+
 ## Platform-operator locale bootstrap
 
 `platform_operator_bootstrap()` (`src/bootstrap.rs`) returns the

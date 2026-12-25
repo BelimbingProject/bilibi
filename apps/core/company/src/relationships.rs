@@ -120,6 +120,25 @@ pub async fn current(
     ).await?.as_ref().map(Relationship::from_row).transpose()
 }
 
+/// [`current`] for a list of targets, with one permission check and one read:
+/// at most one relationship for each target, and none for a target without one.
+pub async fn current_among(
+    client: &dyn bilibi_tenancy::ReadClient,
+    scope: &Scope,
+    source: OrganisationId,
+    targets: &[PartyId],
+    role: RelationshipRoleId,
+) -> Result<Vec<Relationship>> {
+    crate::setup::refuse(scope)?;
+    bilibi_authz::authorize_proof(client, scope, VIEW).await?;
+    let organisations: Vec<i64> = targets.iter().filter_map(|t| split(*t).0).collect();
+    let people: Vec<i64> = targets.iter().filter_map(|t| split(*t).1).collect();
+    client.query(
+        &format!("SELECT DISTINCT ON (r.target_organisation_id,r.target_person_id) {COLUMNS} FROM company_relationships r JOIN companies s ON s.tenant_id=r.tenant_id AND s.id=r.source_organisation_id LEFT JOIN companies o ON o.tenant_id=r.tenant_id AND o.id=r.target_organisation_id WHERE r.tenant_id=$1 AND r.source_organisation_id=$2 AND (r.target_organisation_id=ANY($3) OR r.target_person_id=ANY($4)) AND r.role_id=$5 AND r.unlinked_at IS NULL AND (r.effective_from IS NULL OR r.effective_from<=CURRENT_DATE) AND (r.effective_to IS NULL OR r.effective_to>=CURRENT_DATE) AND s.deleted_at IS NULL AND (r.target_organisation_id IS NULL OR o.deleted_at IS NULL) ORDER BY r.target_organisation_id,r.target_person_id,r.effective_from DESC NULLS LAST,r.id DESC"),
+        &[&scope.tenant(), &source.get(), &organisations, &people, &role.get()],
+    ).await?.iter().map(Relationship::from_row).collect()
+}
+
 /// Which way a link runs relative to the party whose page lists it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]

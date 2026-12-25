@@ -23,21 +23,18 @@ fn identity(value: &Value) -> Result<PartyIdentity> {
 }
 const FACTS:&str="json_build_object('id',id,'code',code,'name',name,'status',CASE WHEN retired_at IS NULL THEN 'active' ELSE 'retired' END)";
 impl PartyIdentityProvider for Provider {
-    fn by_id<'a>(
+    fn by_ids<'a>(
         &'a self,
         client: &'a dyn ProofClient,
         scope: &'a Scope,
-        id: i64,
-    ) -> ProofFuture<'a, Option<PartyIdentity>> {
+        ids: &'a [i64],
+    ) -> ProofFuture<'a, Vec<PartyIdentity>> {
         Box::pin(async move {
-            client
-                .query_opt(
-                    &format!("SELECT {FACTS} FROM persons WHERE tenant_id=$1 AND id=$2"),
-                    &[&scope.tenant(), &id],
-                )
-                .await?
-                .map(|row| identity(&row.get::<_, Value>(0)))
-                .transpose()
+            let row=client.query_opt(&format!("SELECT COALESCE(json_agg({FACTS}),'[]'::json) FROM persons WHERE tenant_id=$1 AND id=ANY($2)"),&[&scope.tenant(),&ids]).await?.ok_or(Error::Internal)?;
+            let Value::Array(values) = row.get::<_, Value>(0) else {
+                return Err(Error::Internal);
+            };
+            values.iter().map(identity).collect()
         })
     }
     fn by_codes<'a>(

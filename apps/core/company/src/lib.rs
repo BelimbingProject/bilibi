@@ -91,8 +91,9 @@ pub use relationship_roles::{
 };
 pub use relationships::{
     assign as assign_relationship, current as current_relationship,
-    Direction as RelationshipDirection, Entry as RelationshipEntry, Links as RelationshipLinks,
-    Relationship, RelationshipUpdate, Window as RelationshipWindow,
+    current_among as current_relationships, Direction as RelationshipDirection,
+    Entry as RelationshipEntry, Links as RelationshipLinks, Relationship, RelationshipUpdate,
+    Window as RelationshipWindow,
 };
 
 /// Company-scoped Media image shown by the authenticated shell.
@@ -321,6 +322,24 @@ pub async fn detail(
     let masked = field_contributions::effective_restrictions_read(client, scope).await?;
     let row = client.query_opt(&format!("SELECT {COLUMNS} FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL"), &[&scope.tenant(),&id]).await?.ok_or(Error::NotFound)?;
     Ok((Company::from_row(&row, &masked), masked))
+}
+
+/// [`detail`] for a list, with one permission check and one read, in no
+/// particular order. A company `detail` would refuse or not find is left out.
+pub async fn details(
+    client: &dyn bilibi_tenancy::ReadClient,
+    scope: &Scope,
+    ids: &[i64],
+) -> Result<(Vec<Company>, HashSet<String>)> {
+    bilibi_authz::authorize_proof(client, scope, VIEW).await?;
+    let own = setup::own_companies(client, scope).await?;
+    let masked = field_contributions::effective_restrictions_read(client, scope).await?;
+    let rows = client.query(&format!("SELECT {COLUMNS} FROM companies WHERE tenant_id=$1 AND id=ANY($2) AND ($3::bigint[] IS NULL OR id=ANY($3)) AND deleted_at IS NULL"), &[&scope.tenant(),&ids,&own]).await?;
+    let companies = rows
+        .iter()
+        .map(|row| Company::from_row(row, &masked))
+        .collect();
+    Ok((companies, masked))
 }
 
 /// The columns whose empty value is stored as NULL.
