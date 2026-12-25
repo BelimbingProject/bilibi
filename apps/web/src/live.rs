@@ -12,7 +12,7 @@ use bilibi_base::agent_api::page::{self, PageContracts};
 use bilibi_base::media::{Media, StagedUpload, Staging, StagingRequest};
 use bilibi_base::perf::{Finish, Kind, Outcome};
 use bilibi_database::Db;
-use bilibi_database::{page_write, Error, Result};
+use bilibi_database::{page_load, page_write, Error, Result};
 use bilibi_module_registry::contributions::{Access, Embed, Route, EMBEDS};
 use bilibi_security::Scope;
 use bilibi_ui::inline::InlineRead;
@@ -648,6 +648,16 @@ enum Event {
     /// tab's page is not refreshed on the timer; coming back refreshes it at
     /// once. Transport state only: no page sees it and it is not activity.
     Visibility { hidden: bool },
+}
+impl Event {
+    /// Whether it only opens or moves a page: one page load. An action, and
+    /// the redraw that answers it, asks every access question again.
+    fn opens_page(&self) -> bool {
+        matches!(
+            self,
+            Self::Mount { .. } | Self::Navigate { .. } | Self::Params { .. }
+        )
+    }
 }
 
 fn decode(text: &str) -> (Option<u64>, Result<Event>) {
@@ -2905,7 +2915,7 @@ pub async fn run<S: Side>(
                                 Ok(vec![json!({"type":"ack", "target":"page"})])
                             } else {
                                 // Back in view: the page catches up at once.
-                                session.update(db, &app, &token, "page", LiveInput::Refresh).await
+                                page_load::during(true, session.update(db, &app, &token, "page", LiveInput::Refresh)).await
                             }
                         },
                         Ok(event) if tenant_switched => {
@@ -2945,7 +2955,8 @@ pub async fn run<S: Side>(
                             }
                             if matches!(event, Event::Navigate {..} | Event::Params {path: None, ..} | Event::Action {..}) {history = "push";}
                             let identity = session.identity(&app, &event);
-                            app.perf.observe(Kind::Event, identity.as_deref(), session.event(db, &app, &token, event), |result| {
+                            let work = page_load::during(event.opens_page(), session.event(db, &app, &token, event));
+                            app.perf.observe(Kind::Event, identity.as_deref(), work, |result| {
                                 Finish::outcome(if result.is_ok() { Outcome::Ok } else { Outcome::Error })
                             }).await
                         },
@@ -2977,18 +2988,24 @@ pub async fn run<S: Side>(
                 let mounted = if wake.target == "page" { session.page.as_ref() } else { session.shell.get(&wake.target).or_else(|| session.panels.get(&wake.target)).map(|p| &p.mounted) };
                 if !mounted.is_some_and(|m| m.generation == wake.generation) {continue;}
                 target = wake.target;
-                match session.scope(db, &app, &token).await {
-                    Ok(scope) => {
-                        let audience = S::scope(&scope);
-                        if wake.change.as_ref().is_some_and(|c| c.tenant != audience.tenant() || c.user.is_some_and(|user| user != audience.user())) {continue;}
-                        session.background = true;
-                        if session.shell.contains_key(&target) {
-                            session.refresh_shell_panel(db, &app, &token, &scope, &target).await
-                        } else {
-                            session.update_with_scope(db, &app, &token, &scope, &target, LiveInput::Refresh, PageReply::Full).await
-                        }
-                    },
-                    Err(error) => Err(error),
+                let drawn = page_load::during(true, async {
+                    let scope = match session.scope(db, &app, &token).await {
+                        Ok(scope) => scope,
+                        Err(error) => return Some(Err(error)),
+                    };
+                    let audience = S::scope(&scope);
+                    if wake.change.as_ref().is_some_and(|c| c.tenant != audience.tenant() || c.user.is_some_and(|user| user != audience.user())) {return None;}
+                    session.background = true;
+                    Some(if session.shell.contains_key(&target) {
+                        session.refresh_shell_panel(db, &app, &token, &scope, &target).await
+                    } else {
+                        session.update_with_scope(db, &app, &token, &scope, &target, LiveInput::Refresh, PageReply::Full).await
+                    })
+                }).await;
+                match drawn {
+                    Some(drawn) => drawn,
+                    // The change was another person's.
+                    None => continue,
                 }
             },
             _ = keepalive.tick() => {
@@ -3001,7 +3018,7 @@ pub async fn run<S: Side>(
                 // A hidden tab waits: coming back into view refreshes it.
                 if session.page.is_none() || hidden {continue;}
                 session.background = true;
-                session.refresh(db, &app, &token).await
+                page_load::during(true, session.refresh(db, &app, &token)).await
             },
             _ = async { let _ = stopping.wait_for(|stopping| *stopping).await; } => {
                 // The server is stopping on purpose (an update, a release

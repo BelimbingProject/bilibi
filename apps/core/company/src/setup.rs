@@ -29,11 +29,14 @@ pub(crate) const HIERARCHY_SQL: &str = "WITH RECURSIVE primary_company AS (\
 /// The primary company and its parent chain and descendants. Empty when the
 /// tenant has no primary company. This is the group the tenant trades as.
 pub(crate) async fn hierarchy_ids(client: &dyn ProofClient, scope: &Scope) -> Result<Vec<i64>> {
-    let row = client
-        .query_opt(HIERARCHY_SQL, &[&scope.tenant()])
-        .await?
-        .ok_or(Error::Internal)?;
-    Ok(row.get(0))
+    let ask = async {
+        let row = client
+            .query_opt(HIERARCHY_SQL, &[&scope.tenant()])
+            .await?
+            .ok_or(Error::Internal)?;
+        Ok(row.get(0))
+    };
+    scope.remembered(crate::answers::Hierarchy, ask).await
 }
 
 /// The tenant's own company ids for a tenant-setup scope, or `None` for any

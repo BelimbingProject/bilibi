@@ -4,7 +4,7 @@
 //! or prospect relationship marks a trading partner, and a role never reaches
 //! one. The primary company and its hierarchy stay reachable: that group is
 //! who the tenant trades as. A desk is not part of this decision.
-use crate::organisation::Directory;
+use crate::{answers, organisation::Directory};
 use bilibi_database::{Error, Result};
 use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::{OrganisationDirectory, ProofClient, Scope};
@@ -21,11 +21,14 @@ const TRADING_SQL: &str = "SELECT COALESCE(ARRAY(SELECT DISTINCT r.target_organi
 
 /// Companies a current customer, vendor or prospect relationship points at.
 pub(crate) async fn trading_targets(client: &dyn ProofClient, scope: &Scope) -> Result<Vec<i64>> {
-    let row = client
-        .query_opt(TRADING_SQL, &[&scope.tenant(), &TRADING])
-        .await?
-        .ok_or(Error::Internal)?;
-    Ok(row.get(0))
+    let ask = async {
+        let row = client
+            .query_opt(TRADING_SQL, &[&scope.tenant(), &TRADING])
+            .await?
+            .ok_or(Error::Internal)?;
+        Ok(row.get(0))
+    };
+    scope.remembered(answers::Trading, ask).await
 }
 
 /// `Operating` is a company the tenant trades as. `Trading` is a customer,
@@ -54,19 +57,22 @@ pub async fn operating_standing(
     let Ok(id) = OrganisationId::new(company) else {
         return Ok(OperatingStanding::Missing);
     };
-    if Directory.lookup(client, scope, id).await?.is_none() {
-        return Ok(OperatingStanding::Missing);
-    }
-    let hierarchy = crate::setup::hierarchy_ids(client, scope).await?;
-    if hierarchy.contains(&company) {
-        return Ok(OperatingStanding::Operating);
-    }
-    let trading = trading_targets(client, scope).await?;
-    Ok(if trading.contains(&company) {
-        OperatingStanding::Trading
-    } else {
-        OperatingStanding::Operating
-    })
+    let ask = async {
+        if Directory.lookup(client, scope, id).await?.is_none() {
+            return Ok(OperatingStanding::Missing);
+        }
+        let hierarchy = crate::setup::hierarchy_ids(client, scope).await?;
+        if hierarchy.contains(&company) {
+            return Ok(OperatingStanding::Operating);
+        }
+        let trading = trading_targets(client, scope).await?;
+        Ok(if trading.contains(&company) {
+            OperatingStanding::Trading
+        } else {
+            OperatingStanding::Operating
+        })
+    };
+    scope.remembered(answers::Standing { company }, ask).await
 }
 
 /// Live, unarchived operating companies of the tenant, excluding trading
@@ -124,16 +130,19 @@ pub(crate) async fn named(
     client: &dyn ProofClient,
     scope: &Scope,
 ) -> Result<Vec<bilibi_tenancy::NamedOrganisation>> {
-    let listed = Directory.in_scope(client, scope).await?;
-    let hierarchy = crate::setup::hierarchy_ids(client, scope).await?;
-    let trading = trading_targets(client, scope).await?;
-    Ok(listed
-        .into_iter()
-        .filter(|company| {
-            let id = company.id.get();
-            hierarchy.contains(&id) || !trading.contains(&id)
-        })
-        .collect())
+    let ask = async {
+        let listed = Directory.in_scope(client, scope).await?;
+        let hierarchy = crate::setup::hierarchy_ids(client, scope).await?;
+        let trading = trading_targets(client, scope).await?;
+        Ok(listed
+            .into_iter()
+            .filter(|company| {
+                let id = company.id.get();
+                hierarchy.contains(&id) || !trading.contains(&id)
+            })
+            .collect())
+    };
+    scope.remembered(answers::Operated, ask).await
 }
 
 pub(crate) fn require_operating(standing: OperatingStanding) -> Result<()> {

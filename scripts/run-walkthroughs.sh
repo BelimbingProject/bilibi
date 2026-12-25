@@ -341,6 +341,7 @@ WALKTHROUGHS=(
   'web|records-batch-authz|apps/web|records-batch-authz|none|BILIBI_BATCH_AUTHZ=disposable DATABASE_POOL_SIZE=1|-'
   'web|records-equivalence|apps/web|records-equivalence|none||-'
   'web|role-assignment-bounds|apps/web|role-assignment-bounds|seed|BILIBI_ASSIGNMENT_PROOF=disposable|-'
+  'web|page-load-answers|apps/web|page-load-answers|fixture-seed|BILIBI_PAGE_LOAD_ANSWERS=disposable|-'
   'web|record-reach|apps/web|record-reach|fixture-seed|BILIBI_RECORD_REACH=disposable|-'
   'web|report-subjects|apps/web|report-subjects|none|BILIBI_REPORT_SUBJECTS=disposable|-'
   'web|system-principal-grants|apps/web|system-principal-grants|seed-app|BILIBI_PRINCIPAL_PROOF=disposable|-'

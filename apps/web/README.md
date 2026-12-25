@@ -9,6 +9,7 @@ Bilibi serves one staff router and, when `PUBLIC_ORIGIN` and `PUBLIC_BIND_ADDR` 
 - A page, download, link or action gets it as `request.db`; a live page gets one per event, refresh or wake, ended before the answer is written to the socket.
 - A door check that runs before the route (the public site's lookup and budget, trusted proxies, the agent rate gate) uses a short unit of its own that ends before the request's begins. Error pages read branding on a fresh unit after the handler's has ended.
 - A webhook handler runs on its delivery's unit with its panic caught there (`Db::isolated`), never in a task of its own; the body is read with no connection held.
+- Opening a page, and a live page mounting, moving or refreshing itself, is one page load: it runs inside `bilibi_database::page_load::during`, so each access question is asked once ([the rule](../base/authz/README.md#one-page-load-asks-once)). A live action, a posted form, a download and every agent or webhook call run outside it.
 - The visitor socket opens a short unit for each check and each channel call, never one for the socket's life.
 - Commands (`migrate`, `seed`, `create-owner`, ...) open one unit; the server then hands the pool to Queue, Schedule, Residents and Perf, and each Software loop gets its own unit.
 

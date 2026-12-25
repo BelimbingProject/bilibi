@@ -10,7 +10,7 @@
 //! (`base.authz.principal_role.set`). A group never carries a full-access or
 //! an engagement role. A group with a company grants its roles in that
 //! company only (ADR 20). Removing a member only narrows, so it is never
-//! checked here. Decisions read the rows live; nothing is cached.
+//! checked here. Decisions read the rows live.
 use super::Grants;
 use crate::{authorize_key, roles::RoleSummary};
 use bilibi_database::{Change, Error, MutationTransaction, Result};

@@ -14,7 +14,7 @@ use axum::{
     Router,
 };
 use bilibi_database::Db;
-use bilibi_database::{Error, Result};
+use bilibi_database::{page_load, Error, Result};
 use bilibi_module_registry::{
     contributions::{
         Access, Download, Method, PageSection, Route, DOWNLOADS, PAGE_SECTIONS, ROUTES,
@@ -400,15 +400,12 @@ pub fn install_public(
                       Path(path): Path<HashMap<String, String>>,
                       Query(query): Query<HashMap<String, String>>,
                       body: Bytes| {
-                    crate::portal::dispatch(
-                        app,
-                        bound,
-                        uri,
-                        headers,
-                        path,
-                        query,
-                        body,
-                        method == axum::http::Method::POST,
+                    let posted = method == axum::http::Method::POST;
+                    page_load::during(
+                        opens_page(bound.route, posted),
+                        crate::portal::dispatch(
+                            app, bound, uri, headers, path, query, body, posted,
+                        ),
                     )
                 },
             ),
@@ -450,22 +447,31 @@ pub fn install_staff(
                       Path(path): Path<HashMap<String, String>>,
                       Query(query): Query<HashMap<String, String>>,
                       body: Bytes| {
-                    dispatch(
-                        app,
-                        bound,
-                        uri,
-                        headers,
-                        path,
-                        query,
-                        body,
-                        method == axum::http::Method::HEAD,
-                        method == axum::http::Method::POST,
+                    let posted = method == axum::http::Method::POST;
+                    page_load::during(
+                        opens_page(bound.route, posted),
+                        dispatch(
+                            app,
+                            bound,
+                            uri,
+                            headers,
+                            path,
+                            query,
+                            body,
+                            method == axum::http::Method::HEAD,
+                            posted,
+                        ),
                     )
                 },
             ),
         );
     }
     router
+}
+/// Whether a request only opens a page, which then asks each access question
+/// once (`bilibi_database::page_load`). A form it posts back is a save.
+fn opens_page(route: &Route, posted: bool) -> bool {
+    route.method == Method::Get && !posted
 }
 pub(crate) fn method_filter(method: Method) -> MethodFilter {
     match method {

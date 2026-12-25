@@ -9,7 +9,7 @@
 //!
 //! Reach only narrows: it is applied on top of the owner's own tenant and
 //! company filters (ADR 19), never instead of them. It is read live with the
-//! decision; nothing is cached.
+//! decision.
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::{ProofClient, Scope};
 

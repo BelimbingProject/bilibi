@@ -1,4 +1,5 @@
 //! Live authorization, immutable contributed vocabulary, and field withholding.
+mod answers;
 pub mod capabilities;
 mod capabilities_web;
 mod capability_names;
@@ -45,7 +46,8 @@ pub use vocabulary::{
     ENGAGEMENT_ROLES, OFFERED_CAPABILITIES, OPTIONAL_CAPABILITIES, STAFF_ROLE, VOCABULARY,
 };
 
-/// Immutable deployment snapshot. Database grants/restrictions are never cached.
+/// Immutable deployment snapshot. Database grants and
+/// restrictions are not part of it: a page load reads them once, a write always.
 /// Never call this from a contribution validator: catalog discovery runs every
 /// validator while this snapshot initializes, so the call deadlocks. Prove
 /// capability references in a service factory instead.
@@ -156,16 +158,7 @@ pub async fn decide_in_company(
         return system_decision(client, scope.tenant(), Some(principal), key).await;
     }
     let (decision, via) = user_decision_proof(client.client(), scope, key, company, false).await?;
-    log(
-        client,
-        scope.tenant(),
-        scope.user(),
-        None,
-        key,
-        decision,
-        via.as_deref(),
-    )
-    .await?;
+    answers::log(client.client(), scope, key, company, decision, via).await?;
     Ok(decision)
 }
 /// `decide` for an owner adapter that holds only Tenancy's sealed proof
@@ -195,23 +188,7 @@ pub async fn decide_company_proof(
         return system_decision(&Proof(client), scope.tenant(), Some(principal), key).await;
     }
     let (decision, via) = user_decision_proof(client, scope, key, company, false).await?;
-    let kind = "user";
-    let principal: Option<&str> = None;
-    client
-        .query_opt(
-            LOG_RETURNING_SQL,
-            &[
-                &scope.tenant(),
-                &scope.user(),
-                &key,
-                &decision.allowed,
-                &decision.reason,
-                &kind,
-                &principal,
-                &via,
-            ],
-        )
-        .await?;
+    answers::log(client, scope, key, company, decision, via).await?;
     Ok(decision)
 }
 /// Whether a page may display an action, without writing a decision log row.
@@ -253,6 +230,7 @@ async fn user_decision_proof(
     Ok((judged.decision, judged.via))
 }
 /// One live user decision and the reach it carries.
+#[derive(Clone)]
 pub(crate) struct Judged {
     pub(crate) decision: Decision,
     /// The group a role came from, for the decision log.
@@ -270,12 +248,37 @@ pub(crate) struct Judged {
 /// key that supports reach is refused unless the operator reaches all of it
 /// (`denied_impersonation_reach`): the viewed account's records are not the
 /// operator's own or team's.
+///
+/// A page load decides one key in one company once ([`Scope::remembered`]).
 pub(crate) async fn user_judgement(
     client: &dyn ProofClient,
     scope: &Scope,
     key: &str,
     company: Option<i64>,
     include_bound_roles: bool,
+) -> Result<Judged> {
+    // A company-bound role grants a tenant key only when the caller names that
+    // company (`authorize_company_proof`). A desk, `decide` and
+    // `decide_in_company` still see it for a company-scoped key.
+    let company = if include_bound_roles {
+        company
+    } else {
+        let known = vocabulary()?.capabilities.get(key);
+        company.filter(|_| known.is_some_and(|cap| cap.definition.company_scoped))
+    };
+    let question = answers::Judgement {
+        key: key.to_owned(),
+        company,
+    };
+    scope
+        .remembered(question, judge_now(client, scope, key, company))
+        .await
+}
+async fn judge_now(
+    client: &dyn ProofClient,
+    scope: &Scope,
+    key: &str,
+    company: Option<i64>,
 ) -> Result<Judged> {
     let denied = |reason| Judged {
         decision: Decision::deny(reason),
@@ -288,14 +291,6 @@ pub(crate) async fn user_judgement(
     Ok(match vocabulary()?.capabilities.get(key) {
         None => denied("denied_unknown_capability"),
         Some(cap) => {
-            // A company-bound role grants a tenant key only when the caller
-            // names that company (`authorize_company_proof`). A desk, `decide`
-            // and `decide_in_company` still see it for a company-scoped key.
-            let company = if include_bound_roles {
-                company
-            } else {
-                company.filter(|_| cap.definition.company_scoped)
-            };
             let row = client
                 .query_opt(
                     GRANTS_SQL,
@@ -388,23 +383,7 @@ pub async fn authorize_company_proof(
             .require();
     }
     let (decision, via) = user_decision_proof(client, scope, key, Some(company), true).await?;
-    let kind = "user";
-    let principal: Option<&str> = None;
-    client
-        .query_opt(
-            LOG_RETURNING_SQL,
-            &[
-                &scope.tenant(),
-                &scope.user(),
-                &key,
-                &decision.allowed,
-                &decision.reason,
-                &kind,
-                &principal,
-                &via,
-            ],
-        )
-        .await?;
+    answers::log(client, scope, key, Some(company), decision, via).await?;
     decision.require()
 }
 /// `authorize_key` on a sealed proof connection.
@@ -583,6 +562,12 @@ pub async fn in_operator_tenant(client: &impl GenericClient, tenant: i64) -> Res
 }
 pub(crate) async fn is_operator(client: &impl GenericClient, tenant: i64) -> Result<bool> {
     Ok(client.query_opt(OPERATOR_SQL, &[&tenant]).await?.is_some())
+}
+/// [`is_operator`] for the scope's own tenant, asked once in a page load.
+pub(crate) async fn is_operator_scope(client: &impl GenericClient, scope: &Scope) -> Result<bool> {
+    scope
+        .remembered(answers::OperatorTenant, is_operator(client, scope.tenant()))
+        .await
 }
 async fn log(
     client: &impl GenericClient,
@@ -794,7 +779,7 @@ pub async fn authorize_operator(
     scope: &Scope,
     key: &str,
 ) -> Result<bilibi_tenancy::OperatorProof> {
-    if !is_operator(client, scope.tenant()).await? {
+    if !is_operator_scope(client, scope).await? {
         if key.is_empty() || key.len() > 200 {
             return Err(Error::Invalid);
         }

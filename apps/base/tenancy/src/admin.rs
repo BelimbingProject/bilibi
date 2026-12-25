@@ -385,7 +385,7 @@ impl Tenants {
             return Err(bilibi_database::Error::Invalid);
         }
         let client = db.get().await?;
-        require_operator_marker(&**client, scope.tenant()).await?;
+        require_operator_marker(&**client, scope).await?;
         self.authorization
             .authorize_scope(&**client, scope, LIST)
             .await?;
