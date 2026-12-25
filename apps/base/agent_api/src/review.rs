@@ -893,22 +893,20 @@ pub(crate) async fn open(
             let review_schema = review_schemas
                 .entry(&op.key)
                 .or_insert_with(|| description["input"].clone());
-            owner
+            if let Err(error) = owner
                 .check_review_draft(&client, session.scope, &op.input, review_schema)
                 .await
-                .map_err(|error| match error {
-                    source @ (Error::Forbidden
-                    | Error::Backend(bilibi_database::Error::Forbidden)) => DoorError::missing(
-                        MissingCapability::for_owner_refusal(
-                            registered.definition.key,
-                            registered.definition.capability,
-                            Some(&op.input),
-                            session.scope,
-                        ),
-                        source,
-                    ),
-                    other => DoorError::Other(other),
-                })?;
+            {
+                return Err(MissingCapability::owner_error(
+                    &client,
+                    registered.definition.key,
+                    registered.definition.capability,
+                    Some(&op.input),
+                    session.scope,
+                    error,
+                )
+                .await);
+            }
             let draft_path = if linked {
                 format!("operations[{}].input", descriptions.len() + 1)
             } else {

@@ -8,7 +8,8 @@
 //! own sealed scope.
 use crate::Error;
 use bilibi_authz::{Audience, CapabilityDefinition};
-use bilibi_tenancy::Scope;
+use bilibi_party_ids::OrganisationId;
+use bilibi_tenancy::{ProofClient, Scope};
 use serde_json::{json, Value};
 
 /// Structured context attached to `missing_capability` errors returned to
@@ -312,11 +313,38 @@ impl MissingCapability {
         }
     }
 
+    /// The door's answer to an owner handler's error. A refused target names
+    /// the company's required sign-in when the connection does not satisfy it.
+    pub(crate) async fn owner_error(
+        client: &dyn ProofClient,
+        operation_key: &str,
+        capability: &'static str,
+        input: Option<&Value>,
+        scope: &Scope,
+        error: Error,
+    ) -> DoorError {
+        if !matches!(
+            error,
+            Error::Forbidden | Error::Backend(bilibi_database::Error::Forbidden)
+        ) {
+            return DoorError::Other(error);
+        }
+        let mut details = Self::for_owner_refusal(operation_key, capability, input, scope);
+        if let Some(company) = input_company_id(input).and_then(|id| OrganisationId::new(id).ok()) {
+            if let Ok(Some(refusal)) =
+                bilibi_tenancy::connection_sign_in_refusal(client, scope, company).await
+            {
+                details.hint = refusal;
+            }
+        }
+        DoorError::missing(details, error)
+    }
+
     /// Context when the top-level capability check passed, and the owner
     /// handler refused access to the target (for example, another tenant,
     /// another company, or an additional owner-checked capability). Never
     /// confirms whether the target record or company exists.
-    pub(crate) fn for_owner_refusal(
+    fn for_owner_refusal(
         operation_key: &str,
         capability: &'static str,
         input: Option<&Value>,
@@ -338,11 +366,11 @@ impl MissingCapability {
             )
         } else if let Some(company) = input_company {
             format!(
-                "Access to this target was refused for {operation_key} (requires {capability}, company_id {company}). Check that the target record and company are within your allowed scope, or ask an administrator to check your roles. If that company requires company sign-in, ask the person to sign in to Bilibi through it and connect this app again."
+                "Access to this target was refused for {operation_key} (requires {capability}, company_id {company}). Check that the target record and company are within your allowed scope, or ask an administrator to check your roles."
             )
         } else {
             format!(
-                "Access to this target was refused for {operation_key} (requires {capability}). Check that the target belongs to a tenant or company your account can access, or ask an administrator to check your roles and any additional permissions required. If the company requires company sign-in, ask the person to sign in to Bilibi through it and connect this app again."
+                "Access to this target was refused for {operation_key} (requires {capability}). Check that the target belongs to a tenant or company your account can access, or ask an administrator to check your roles and any additional permissions required."
             )
         };
 

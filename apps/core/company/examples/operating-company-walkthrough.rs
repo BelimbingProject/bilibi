@@ -7,8 +7,8 @@
 use bilibi_activity::{Activities, Common, Draft, EventInput};
 use bilibi_agent_api::{
     plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
-    Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, Registry,
-    WriteHandler, DEFINITIONS,
+    Channels, Definitions, DoorError, Handler, Operation, OperationClient, OperationFuture,
+    Registry, WriteHandler, DEFINITIONS,
 };
 use bilibi_core::agent::{
     code_challenge, AgentAccess, AgentClaims, AuthorizeParams, ClientRegistration, CodeExchange,
@@ -1342,6 +1342,36 @@ async fn main() -> Result<()> {
             == 2,
         "both teams are saved without a company",
     )?;
+    // A refused target names the required sign-in only where that refused it.
+    let consent_hint =
+        async |db: &mut bilibi_database::Db, scope: &Scope, company: i64| match registry
+            .read_for_door(
+                db,
+                scope,
+                "core.consent.for_person",
+                &json!({"person_id": 9401, "company_id": company}),
+            )
+            .await
+        {
+            Err(DoorError::MissingCapability { details, .. }) => Ok(details.hint),
+            other => Err(format!("company {company} consent is refused: {other:?}")),
+        };
+    let hint = consent_hint(db, &desks_ai, 2).await?;
+    require(
+        hint == format!("{withheld_name} requires its own sign-in. Ask the person to sign in to Bilibi through that company, then connect this app again."),
+        format!("a refused target in that company says so: {hint}"),
+    )?;
+    let (_, roleless_ai) = connect_full_access(db, &grants, &one_scope, "No consent role").await?;
+    for (ai, company, case) in [
+        (&desks_ai, 9001, "a trading partner target"),
+        (&roleless_ai, 2, "a missing role"),
+    ] {
+        let hint = consent_hint(db, ai, company).await?;
+        require(
+            !hint.contains("sign in") && !hint.contains("sign-in"),
+            format!("{case} does not mention company sign-in: {hint}"),
+        )?;
+    }
     tokio::spawn(async move {
         let _ = axum::serve(
             listener,

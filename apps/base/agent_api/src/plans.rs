@@ -1041,27 +1041,13 @@ impl Plans {
                     crate::plan_references::resolve(&registered.input, &op.input, &committed)?;
                 crate::schema::validate(&registered.input, &input).map_err(Error::InvalidInput)?;
                 let scope = step_scope(&work_scope, &op.input);
-                let map_owner_error = |error| match error {
-                    source @ (Error::Forbidden | Error::Backend(bilibi_database::Error::Forbidden)) => {
-                        DoorError::missing(
-                            MissingCapability::for_owner_refusal(
-                                registered.definition.key,
-                                registered.definition.capability,
-                                Some(&input),
-                                &scope,
-                            ),
-                            source,
-                        )
-                    }
-                    other => DoorError::Other(other),
-                };
                 // After a rolled-back simulation preview, the fresh write
                 // transaction has none of the simulation's transaction-local state.
                 // Re-run each non-simulated step's preview_for_commit right before
                 // commit_prepared so handlers checking a transaction-local review
                 // fence see prior steps' writes and their own live review here.
                 if preview_before_step && !owner.simulates_preview() {
-                    owner
+                    if let Err(error) = owner
                         .preview_for_commit(
                             &crate::TransactionRead(tx.sql(), &step_reservations),
                             &scope,
@@ -1069,15 +1055,38 @@ impl Plans {
                             preview_prepared[index].value(),
                         )
                         .await
-                        .map_err(map_owner_error)?;
+                    {
+                        return Err(MissingCapability::owner_error(
+                            tx.sql(),
+                            registered.definition.key,
+                            registered.definition.capability,
+                            Some(&input),
+                            &scope,
+                            error,
+                        )
+                        .await);
+                    }
                 }
                 let staged = prepared[index].as_ref();
                 crate::file::require_staged(owner, &input, staged)?;
                 let staged = staged.or(preview_prepared[index].value());
-                let result = owner
+                let result = match owner
                     .commit_prepared(&mut tx, &scope, &input, staged)
                     .await
-                    .map_err(map_owner_error)?;
+                {
+                    Ok(result) => result,
+                    Err(error) => {
+                        return Err(MissingCapability::owner_error(
+                            tx.sql(),
+                            registered.definition.key,
+                            registered.definition.capability,
+                            Some(&input),
+                            &scope,
+                            error,
+                        )
+                        .await);
+                    }
+                };
                 if let Some(event) = owner.audit_event(&op.key) {
                     audit_events.push(event);
                 }

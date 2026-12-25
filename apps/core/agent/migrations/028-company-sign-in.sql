@@ -23,7 +23,7 @@ SET sign_in_link_id = (
     LIMIT 1)
 WHERE c.revoked_at IS NULL AND c.identity_id IS NULL AND c.provider_link IS NULL;
 
--- After that session ended, the approval is taken to have used the account's
+-- Once that session is gone, the approval is taken to have used the account's
 -- only link in the tenant, when that link already existed then. Otherwise the
 -- person connects the app again once.
 UPDATE core_agent_connections c
@@ -33,4 +33,5 @@ SET sign_in_link_id = (
     WHERE i.tenant_id = c.tenant_id AND i.user_id = c.user_id
     HAVING count(*) = 1 AND min(i.created_at) <= c.created_at)
 WHERE c.revoked_at IS NULL AND c.identity_id IS NULL AND c.provider_link IS NULL
-  AND c.sign_in_link_id IS NULL;
+  AND c.sign_in_link_id IS NULL
+  AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id = c.enabled_session_id);

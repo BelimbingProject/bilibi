@@ -1484,6 +1484,26 @@ async fn select_company(
     Ok(())
 }
 
+/// The refusal for `company` when it requires a sign-in this AI connection
+/// does not satisfy; `None` otherwise.
+pub async fn connection_sign_in_refusal(
+    client: &dyn ProofClient,
+    scope: &Scope,
+    company: OrganisationId,
+) -> Result<Option<String>> {
+    if !scope.is_ai_connection() || satisfies_sign_in(client, scope, company).await? {
+        return Ok(None);
+    }
+    let name = scope
+        .authentication
+        .verifier
+        .get()
+        .ok_or(Error::Unauthorized)?
+        .company_name(client, scope, company)
+        .await?;
+    Ok(Some(WithheldCompany { id: company, name }.refusal()))
+}
+
 /// Whether the way this request's person signed in satisfies `company`'s
 /// sign-in policy: the browser session, or the sign-in recorded on the AI
 /// connection. A job, a system principal and an operator viewing as someone

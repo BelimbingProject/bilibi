@@ -215,7 +215,7 @@ impl Plans {
                         &op.input,
                     )
                     .await?;
-                let output = match (tx, call.carry_simulated) {
+                let output = match (&mut *tx, call.carry_simulated) {
                     (PreviewTransaction::Mutation(sim_tx), true) => {
                         let context = step_context(scope, owner, &op.input, &op.key)?;
                         sim_tx
@@ -278,20 +278,18 @@ impl Plans {
                     json!({"result":{"owner_preview":preview["result"],"references":&step.references},"meta":preview["meta"]})
                 })
         };
-        preview.map_err(|error| match error {
-            source @ (Error::Forbidden | Error::Backend(bilibi_database::Error::Forbidden)) => {
-                DoorError::missing(
-                    MissingCapability::for_owner_refusal(
-                        step.registered.definition.key,
-                        step.registered.definition.capability,
-                        Some(&op.input),
-                        scope,
-                    ),
-                    source,
-                )
-            }
-            other => DoorError::Other(other),
-        })
+        match preview {
+            Ok(preview) => Ok(preview),
+            Err(error) => Err(MissingCapability::owner_error(
+                tx.sql(),
+                step.registered.definition.key,
+                step.registered.definition.capability,
+                Some(&op.input),
+                scope,
+                error,
+            )
+            .await),
+        }
     }
 
     /// Re-run Phase 1 admission and capability checks on the real write
