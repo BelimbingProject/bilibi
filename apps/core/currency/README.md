@@ -64,6 +64,7 @@ Never keep a free-text currency code, your own minor-units list or your own rate
 | --- | --- |
 | A line's amount | `line(quantity, unit_price)` |
 | Its tax | `tax(line, rate_percent)`, from the rounded line |
+| Net and tax inside a tax-inclusive line | `tax_inclusive(gross, rate_percent)`: tax rounded once from `gross * rate / (100 + rate)`, net `gross - tax`, so `net + tax == gross` |
 | A total | Add the rounded lines; never round it again |
 | A fixed total shared over lines | `split(total, &weights)`: the parts add up, and the units left over go to the largest remainders |
 | The next delivery or return of a line | `rest(whole, already_taken, Share { done, of })`: the part that completes it takes what is left |

@@ -148,6 +148,36 @@ fn arithmetic() {
         assert_eq!(worked_out, Some(money(expected)), "{what}");
         println!("{what} = {expected}");
     }
+    for (what, places, gross, rate, expected_net, expected_tax) in [
+        ("12.00 incl. 6 %", ringgit, "12.00", "6", "11.32", "0.68"),
+        ("24.50 incl. 8 %", ringgit, "24.50", "8", "22.69", "1.81"),
+        ("15.00 incl. 0 %", ringgit, "15.00", "0", "15.00", "0.00"),
+        ("1650 yen incl. 10 %", yen, "1650", "10", "1500", "150"),
+        (
+            "1.050 dinar incl. 5 %",
+            dinar,
+            "1.050",
+            "5",
+            "1.000",
+            "0.050",
+        ),
+        (
+            "-12.00 incl. 6 %",
+            ringgit,
+            "-12.00",
+            "6",
+            "-11.32",
+            "-0.68",
+        ),
+    ] {
+        let (net, tax) = places.tax_inclusive(money(gross), money(rate)).expect(what);
+        assert_eq!(net, money(expected_net), "{what} net");
+        assert_eq!(tax, money(expected_tax), "{what} tax");
+        assert_eq!(net + tax, money(gross), "{what} sum");
+        println!("{what} = {net} + {tax}");
+    }
+    assert_eq!(ringgit.tax_inclusive(money("12.005"), money("6")), None);
+    assert_eq!(ringgit.tax_inclusive(money("12.00"), money("-6")), None);
     for (total, weights, expected) in [
         ("100", vec!["1", "1", "1"], vec!["33.34", "33.33", "33.33"]),
         ("0.05", vec!["1", "1", "3"], vec!["0.01", "0.01", "0.03"]),

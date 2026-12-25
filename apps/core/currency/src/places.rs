@@ -14,6 +14,7 @@ use std::fmt;
 /// let places = currency.places();
 /// let line = places.line(quantity, unit_price)?; // 1.5 x 0.33 = 0.50
 /// let tax = places.tax(line, rate)?;             // from the rounded line
+/// let (net, tax) = places.tax_inclusive(gross, rate)?; // net + tax == gross
 /// let total = lines.iter().sum::<Decimal>();     // never rounded again
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,6 +72,22 @@ impl Places {
     pub fn tax(self, line: Decimal, rate: Decimal) -> Option<Decimal> {
         let tax = line.checked_mul(rate)?.checked_div(Decimal::ONE_HUNDRED)?;
         Some(round_money(tax, self.0))
+    }
+
+    /// The net amount and tax inside a rounded tax-inclusive line `gross` at
+    /// `rate` percent. The tax is rounded once from `gross * rate / (100 + rate)`
+    /// and the net amount is `gross - tax`, so `net + tax == gross` always holds.
+    ///
+    /// `None` also when `gross` is finer than these places or `rate` is negative.
+    pub fn tax_inclusive(self, gross: Decimal, rate: Decimal) -> Option<(Decimal, Decimal)> {
+        let gross = self.check(gross).ok()?;
+        if rate.is_sign_negative() && !rate.is_zero() {
+            return None;
+        }
+        let divisor = Decimal::ONE_HUNDRED.checked_add(rate)?;
+        let tax = round_money(gross.checked_mul(rate)?.checked_div(divisor)?, self.0);
+        let net = gross.checked_sub(tax)?;
+        Some((net, tax))
     }
 
     /// `total` shared over `weights`, one part per weight, always adding up to

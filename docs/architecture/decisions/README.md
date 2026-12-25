@@ -162,6 +162,7 @@ Every record has these parts, in this order: Context, Decision, Rejected alterna
 | [23 Shared documents in Core, business workflows in Domains](./23-shared-documents-in-core.md) | Accepted |
 | [24 Shared activities in Core, private by default, reminded in the same module](./24-shared-activities-in-core.md) | Accepted; implemented |
 | [48 Money is rounded once, on the line, by one shared rule](./48-one-money-rounding-rule.md) | Accepted |
+| [51 Retail counter sales reuse Sales orders and cross Domains by events](./51-retail-counter-events-and-four-root-split.md) | Accepted |
 | [38 One connection per unit of work, held by the host and passed down](./38-one-connection-per-unit-of-work.md) | Proposed |
 
 ### Business time
