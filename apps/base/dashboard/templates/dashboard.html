@@ -32,7 +32,7 @@
 {% call ui::icon_button(icon="close", label="Remove {}"|format(widget.label), context=bilibi_ui::IconContext::Inline, kind=bilibi_ui::IconKind::Danger, id="remove-{}"|format(widget.id), data_role="write", event="remove_widget", name="id", value=widget.id, title="Remove widget", class="ml-1") %}{% endcall %}
 </div>
 </div>{% endif %}
-<div id="slot-{{ widget.id }}" data-live-ignore data-live-panel-slot><div id="{{ widget.panel }}"></div></div>
+<div id="slot-{{ widget.id }}" class="ui-panel-empty" data-live-ignore data-live-panel-slot><div id="{{ widget.panel }}"></div></div>
 </div>
 {% endfor %}
 </div>
@@ -53,13 +53,13 @@
 {% endif %}
 
 {% for section in sections %}
-<div id="section-{{ section.id }}" data-section-id="{{ section.id }}" class="relative">
+<div id="section-{{ section.id }}" data-section-id="{{ section.id }}"{% if editing %} data-editing{% endif %} class="relative ui-panel-empty">
 {% if editing %}<div id="controls-{{ section.id }}" class="absolute right-1 top-1 z-10 flex gap-0.5">
 {% call ui::icon_button(icon="chevron-up", label="Move {} up"|format(section.label), context=bilibi_ui::IconContext::Inline, id="move-section-up-{}"|format(section.id), event="move_section_up", name="id", value=section.id, title="Move up") %}{% endcall %}
 {% call ui::icon_button(icon="chevron-down", label="Move {} down"|format(section.label), context=bilibi_ui::IconContext::Inline, id="move-section-down-{}"|format(section.id), event="move_section_down", name="id", value=section.id, title="Move down") %}{% endcall %}
 {% call ui::icon_button(icon="close", label="Remove {}"|format(section.label), context=bilibi_ui::IconContext::Inline, kind=bilibi_ui::IconKind::Danger, id="remove-section-{}"|format(section.id), data_role="write", event="remove_section", name="id", value=section.id, title="Remove section") %}{% endcall %}
 </div>{% endif %}
-<div id="slot-{{ section.id }}" data-live-ignore data-live-panel-slot><div id="{{ section.panel }}"></div></div>
+<div id="slot-{{ section.id }}" class="ui-panel-empty" data-live-ignore data-live-panel-slot><div id="{{ section.panel }}"></div></div>
 </div>
 {% endfor %}
 {% endcall %}

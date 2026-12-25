@@ -930,7 +930,11 @@
           const placeholder = document.createElement('div');
           placeholder.id = message.target;
           const current = document.getElementById(message.target);
-          if (current) current.replaceWith(placeholder);
+          if (current) {
+            const slot = current.closest(slotSelector);
+            current.replaceWith(placeholder);
+            if (slot) markPanel(slot);
+          }
         } else {
           stopped = true;
           const app = document.getElementById('app');
@@ -1039,9 +1043,12 @@
       const id = key(el);
       if (id) context.lookup.set(id, el);
     }
+    const slot = root.closest(slotSelector);
     const slots = panelSlots(root);
     morph(root, next, context);
     keepPanels(root, slots);
+    if (slot) markPanel(slot);
+    root.querySelectorAll(slotSelector).forEach(markPanel);
     if (context.submitted && context.submitted.isConnected) {
       const form = context.submitted;
       if (form.hasAttribute('data-draft-saved')) {
@@ -1077,9 +1084,10 @@
   }
 
   // A live panel's target, by the panel it holds (`live_panel_anchor`).
+  const slotSelector = '[data-live-panel-slot]';
   function panelSlots(root) {
     const slots = new Map();
-    for (const slot of root.querySelectorAll('[data-live-panel-slot]')) {
+    for (const slot of root.querySelectorAll(slotSelector)) {
       const panel = slot.firstElementChild;
       if (panel && key(panel)) slots.set(key(panel), slot);
     }
@@ -1095,6 +1103,17 @@
       const held = before.get(id);
       if (held && held !== slot && !held.isConnected) slot.replaceWith(held);
     }
+  }
+
+  // A panel with nothing in it takes no room (`.ui-panel-empty`). A class says
+  // so, because a page patch writes the server's data-* over a kept target's.
+  // The stylesheet cannot ask with :has(): the browser would then check the
+  // whole page again on every change to it.
+  function markPanel(slot) {
+    const empty = !!slot.firstElementChild?.matches(':empty');
+    slot.classList.toggle('ui-panel-empty', empty);
+    const section = slot.parentElement;
+    if (section?.matches('[data-section-id]')) section.classList.toggle('ui-panel-empty', empty);
   }
 
   function touch(node, context) {

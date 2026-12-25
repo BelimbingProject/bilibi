@@ -48,6 +48,8 @@ pub mod list_state;
 pub mod lists;
 mod markdown;
 pub use markdown::Markdown;
+mod markup;
+pub use markup::opens_with_table as card_opens_with_table;
 mod file_preview;
 mod live_transport;
 mod mail_frame;
