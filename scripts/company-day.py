@@ -22,16 +22,13 @@ A place that is right as it is (a daily budget, a bound over every zone) says so
 in a comment on the line or just above it: `// company-day: <reason>`.
 Walkthroughs (`examples/`, `fixtures/`) and applied migrations are not read.
 
-Without arguments it checks the repository in the current directory (0 allowed;
-with `--base REF`, it ratchets so the count at HEAD cannot exceed the merge base
-of REF). With `--mounted` it checks each Domain and Extension mounted in this
-Platform: where its main branch is mounted, those in ENFORCED allow 0 and those
-in CEILINGS allow at most their recorded baseline (which may only fall). A
-release tag, another branch or a copy without git history only warns. Any other
-mounted checkout with git history ratchets against its merge base.
-Usage: company-day.py [--mounted | --base REF]
+Without arguments it checks the repository in the current directory (0 allowed).
+With `--mounted` it checks each Domain and Extension mounted in this Platform:
+those in ENFORCED allow 0, those in CEILINGS allow at most their recorded
+baseline (which may only fall), and any other ratchets against its merge base.
+A mounted copy without `.git`, or with a `v*` tag at HEAD, only warns.
+Usage: company-day.py [--mounted]
 """
-import argparse
 from pathlib import Path
 import re
 import subprocess
@@ -112,8 +109,8 @@ def git_in(cwd, *args):
     return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
 
 
-def resolve_base(cwd, requested=None):
-    for ref in [requested] if requested else ["origin/main", "main"]:
+def resolve_base(cwd):
+    for ref in ["origin/main", "main"]:
         try:
             return git_in(cwd, "merge-base", ref, "HEAD").stdout.decode().strip()
         except subprocess.CalledProcessError:
@@ -138,13 +135,11 @@ def count_at_ref(cwd, ref):
     return total
 
 
-def on_main(container):
-    """True for a commit of the container's main branch that is not a release."""
-    try:
-        git_in(container, "merge-base", "--is-ancestor", "HEAD", "origin/main")
-    except subprocess.CalledProcessError:
-        return False
-    return not git_in(container, "tag", "--points-at", "HEAD", "--list", "v*").stdout.strip()
+def unreleased(container):
+    """True for a git checkout with no release tag at HEAD."""
+    return (container / ".git").exists() and not git_in(
+        container, "tag", "--points-at", "HEAD", "--list", "v*"
+    ).stdout.strip()
 
 
 def mounted():
@@ -159,15 +154,13 @@ def mounted():
                 for path in container.rglob("*")
                 if path.suffix in SUFFIXES and not SKIPPED & set(path.parts)
             )
-            ceiling = 0 if name in ENFORCED else CEILINGS.get(name)
-            if not (container / ".git").exists():
-                ceiling = None
-            elif ceiling is None:
-                base = resolve_base(container)
-                if base is not None:
-                    ceiling = count_at_ref(container, base)
-            elif not on_main(container):
-                ceiling = None
+            ceiling = None
+            if unreleased(container):
+                ceiling = 0 if name in ENFORCED else CEILINGS.get(name)
+                if ceiling is None:
+                    base = resolve_base(container)
+                    if base is not None:
+                        ceiling = count_at_ref(container, base)
             level = "error" if (ceiling == 0) else "warning"
             count = check(container, paths, level)
             if ceiling is None:
@@ -188,33 +181,13 @@ def mounted():
 
 
 def main():
-    parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument("--mounted", action="store_true")
-    parser.add_argument("--base")
-    parser.add_argument("-h", "--help", action="store_true")
-    args, extra = parser.parse_known_args()
-    if args.help or extra or (args.mounted and args.base):
-        sys.exit(__doc__)
-    if args.mounted:
+    if sys.argv[1:] == ["--mounted"]:
         sys.exit(1 if mounted() else 0)
+    if sys.argv[1:]:
+        sys.exit(__doc__)
     cwd = Path(".")
     files = git_in(cwd, "ls-files", "-z").stdout.decode().split("\0")
-    tracked = [Path(p) for p in files if p and p.endswith(SUFFIXES)]
-    if args.base is not None:
-        base = resolve_base(cwd, args.base)
-        if not base:
-            sys.exit("company-day: no base ref found; fetch full history or pass --base")
-        before = count_at_ref(cwd, base)
-        after = check(cwd, tracked, "error" if before == 0 else "warning")
-        print(f"company-day: {before} -> {after} date(s) outside the company's day.")
-        if after > before:
-            print(
-                f"::error::company-day grew from {before} to {after} date(s) outside the company's day; "
-                f"it may only fall. {MESSAGE}"
-            )
-            sys.exit(1)
-        sys.exit(0)
-    failures = check(cwd, tracked, "error")
+    failures = check(cwd, [Path(p) for p in files if p and p.endswith(SUFFIXES)], "error")
     print(f"company-day: {failures} date(s) outside the company's day.")
     sys.exit(1 if failures else 0)
 
