@@ -987,7 +987,9 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
       height: 100%;
     }
 
-    & > :nth-last-child(
+    /* The opening `:is()` is tested first, so a page outside a tile never
+     * looks inside its elements for a table. */
+    :is(& > *):nth-last-child(
       1 of :has(> [data-table-region]),
       :has(> [data-table-frame] > [data-table-region]),
       [data-card]:has(> * > [data-table-region]),
@@ -1072,30 +1074,30 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
   margin-top: 0;
 }
 
-[data-live-panel-slot]:has(> :empty) {
+[data-live-panel-slot].ui-panel-empty {
   display: none;
 }
 
 /* 16 px between groups in a wide stack. Unlayered and important so a card's
  * own margin cannot widen one gap. Empty panel slots take no space. */
-.ui-wide-stack > :not([hidden], [data-live-panel-slot]:has(> :empty)) {
+.ui-wide-stack > :not([hidden], [data-live-panel-slot].ui-panel-empty) {
   margin-top: 0 !important;
 }
 
-.ui-wide-stack > :nth-last-child(n + 2 of :not([hidden], [data-live-panel-slot]:has(> :empty))) {
+.ui-wide-stack > :nth-last-child(n + 2 of :not([hidden], [data-live-panel-slot].ui-panel-empty)) {
   margin-bottom: --spacing(4) !important;
 }
 
 .ui-wide-stack > :is(
   [data-table-frame][data-unframed],
-  [data-card]:has(> [data-card-body]:first-child > :is([data-table-frame][data-unframed]:first-child, .sr-only:first-child + [data-table-frame][data-unframed]))
+  [data-card][data-opens-table]
 ) {
   margin-top: --spacing(4) !important;
 }
 
-.ui-wide-stack > :not([hidden], [data-live-panel-slot]:has(> :empty)) ~ :is(
+.ui-wide-stack > :not([hidden], [data-live-panel-slot].ui-panel-empty) ~ :is(
   [data-table-frame][data-unframed],
-  [data-card]:has(> [data-card-body]:first-child > :is([data-table-frame][data-unframed]:first-child, .sr-only:first-child + [data-table-frame][data-unframed]))
+  [data-card][data-opens-table]
 ) {
   margin-top: --spacing(7) !important;
 }
@@ -1110,28 +1112,28 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
   margin-bottom: 0 !important;
 }
 
-[data-page] > :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot]:has(> :empty))) ~ :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot]:has(> :empty))) {
+[data-page] > :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot].ui-panel-empty)) ~ :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot].ui-panel-empty)) {
   margin-top: --spacing(4) !important;
 }
 
-[data-page] > [data-page-header] + :where(:not(dialog, [hidden], [data-live-panel-slot]:has(> :empty))) {
+[data-page] > [data-page-header] + :where(:not(dialog, [hidden], [data-live-panel-slot].ui-panel-empty)) {
   margin-top: 0 !important;
 }
 
-[data-page] > [data-section-heading] + :where(:not(dialog, [hidden], [data-live-panel-slot]:has(> :empty))) {
+[data-page] > [data-section-heading] + :where(:not(dialog, [hidden], [data-live-panel-slot].ui-panel-empty)) {
   margin-top: --spacing(3) !important;
 }
 
 [data-page] > :is(
   [data-table-frame][data-unframed],
-  [data-card]:has(> [data-card-body]:first-child > :is([data-table-frame][data-unframed]:first-child, .sr-only:first-child + [data-table-frame][data-unframed]))
+  [data-card][data-opens-table]
 ) {
   margin-top: --spacing(4) !important;
 }
 
-[data-page] > :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot]:has(> :empty))) ~ :is(
+[data-page] > :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot].ui-panel-empty)) ~ :is(
   [data-table-frame][data-unframed],
-  [data-card]:has(> [data-card-body]:first-child > :is([data-table-frame][data-unframed]:first-child, .sr-only:first-child + [data-table-frame][data-unframed]))
+  [data-card][data-opens-table]
 ) {
   margin-top: --spacing(7) !important;
 }
@@ -1150,14 +1152,14 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
 
 [data-page] > :not([data-page-header], [data-card], form, dialog, .ui-stack, .ui-wide-stack, .ui-form, .ui-surface, .ui-dashboard) > :is(
   [data-table-frame][data-unframed],
-  [data-card]:has(> [data-card-body]:first-child > :is([data-table-frame][data-unframed]:first-child, .sr-only:first-child + [data-table-frame][data-unframed]))
+  [data-card][data-opens-table]
 ) {
   margin-top: --spacing(4) !important;
 }
 
-[data-page] > :not([data-page-header], [data-card], form, dialog, .ui-stack, .ui-wide-stack, .ui-form, .ui-surface, .ui-dashboard) > :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot]:has(> :empty))) ~ :is(
+[data-page] > :not([data-page-header], [data-card], form, dialog, .ui-stack, .ui-wide-stack, .ui-form, .ui-surface, .ui-dashboard) > :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot].ui-panel-empty)) ~ :is(
   [data-table-frame][data-unframed],
-  [data-card]:has(> [data-card-body]:first-child > :is([data-table-frame][data-unframed]:first-child, .sr-only:first-child + [data-table-frame][data-unframed]))
+  [data-card][data-opens-table]
 ) {
   margin-top: --spacing(7) !important;
 }
@@ -1176,7 +1178,7 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
 }
 
 .ui-form > [data-form-actions],
-.ui-form > :last-child:is(div):has(> button, > a),
+:is(.ui-form > div:last-child):has(> button, > a),
 .ui-form > :last-child:not(:first-child):is(button, .ui-button) {
   margin-top: --spacing(1) !important;
 }
@@ -1240,7 +1242,7 @@ dialog .ui-form > [data-form-actions] {
 
 :is(.ui-stack, .ui-surface, .ui-form) > :is(
   [data-table-frame][data-unframed],
-  [data-card]:has(> [data-card-body]:first-child > :is([data-table-frame][data-unframed]:first-child, .sr-only:first-child + [data-table-frame][data-unframed]))
+  [data-card][data-opens-table]
 ) {
   margin-top: 0.875rem !important;
 }
@@ -1262,37 +1264,37 @@ dialog .ui-form > [data-form-actions] {
 
   .ui-wide-stack > :is(
     [data-table-frame][data-unframed],
-    [data-card]:has(> [data-card-body]:first-child > :is([data-table-frame][data-unframed]:first-child, .sr-only:first-child + [data-table-frame][data-unframed]))
+    [data-card][data-opens-table]
   ),
   [data-page] > :is(
     [data-table-frame][data-unframed],
-    [data-card]:has(> [data-card-body]:first-child > :is([data-table-frame][data-unframed]:first-child, .sr-only:first-child + [data-table-frame][data-unframed]))
+    [data-card][data-opens-table]
   ),
   [data-page] > :not([data-page-header], [data-card], form, dialog, .ui-stack, .ui-wide-stack, .ui-form, .ui-surface, .ui-dashboard) > :is(
     [data-table-frame][data-unframed],
-    [data-card]:has(> [data-card-body]:first-child > :is([data-table-frame][data-unframed]:first-child, .sr-only:first-child + [data-table-frame][data-unframed]))
+    [data-card][data-opens-table]
   ) {
     margin-top: calc(var(--spacing-control) + 0.125rem) !important;
   }
 
-  .ui-wide-stack > :not([hidden], [data-live-panel-slot]:has(> :empty)) ~ :is(
+  .ui-wide-stack > :not([hidden], [data-live-panel-slot].ui-panel-empty) ~ :is(
     [data-table-frame][data-unframed],
-    [data-card]:has(> [data-card-body]:first-child > :is([data-table-frame][data-unframed]:first-child, .sr-only:first-child + [data-table-frame][data-unframed]))
+    [data-card][data-opens-table]
   ),
-  [data-page] > :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot]:has(> :empty))) ~ :is(
+  [data-page] > :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot].ui-panel-empty)) ~ :is(
     [data-table-frame][data-unframed],
-    [data-card]:has(> [data-card-body]:first-child > :is([data-table-frame][data-unframed]:first-child, .sr-only:first-child + [data-table-frame][data-unframed]))
+    [data-card][data-opens-table]
   ),
-  [data-page] > :not([data-page-header], [data-card], form, dialog, .ui-stack, .ui-wide-stack, .ui-form, .ui-surface, .ui-dashboard) > :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot]:has(> :empty))) ~ :is(
+  [data-page] > :not([data-page-header], [data-card], form, dialog, .ui-stack, .ui-wide-stack, .ui-form, .ui-surface, .ui-dashboard) > :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot].ui-panel-empty)) ~ :is(
     [data-table-frame][data-unframed],
-    [data-card]:has(> [data-card-body]:first-child > :is([data-table-frame][data-unframed]:first-child, .sr-only:first-child + [data-table-frame][data-unframed]))
+    [data-card][data-opens-table]
   ) {
     margin-top: calc(var(--spacing-control) + 0.875rem) !important;
   }
 
   :is(.ui-stack, .ui-surface, .ui-form) > :is(
     [data-table-frame][data-unframed],
-    [data-card]:has(> [data-card-body]:first-child > :is([data-table-frame][data-unframed]:first-child, .sr-only:first-child + [data-table-frame][data-unframed]))
+    [data-card][data-opens-table]
   ) {
     margin-top: var(--spacing-control) !important;
   }
@@ -1357,7 +1359,7 @@ dialog .ui-form > [data-form-actions] {
   }
 }
 
-[data-section-id]:not(:has(> [id^="controls-"])):has(> [data-live-ignore] > :empty) {
+[data-section-id].ui-panel-empty:not([data-editing]) {
   display: none;
 }
 
@@ -1365,13 +1367,13 @@ dialog .ui-form > [data-form-actions] {
  * floating reorder/remove toolbar never overlaps a panel's subtitle on
  * narrow (1/3 desktop or phone) cards. */
 .ui-dashboard[data-sort-enabled="true"] [data-section-heading],
-[data-section-id]:has(> [id^="controls-"]) [data-section-heading] {
+[data-section-id][data-editing] [data-section-heading] {
   padding-right: calc(4 * var(--spacing-button) + 1.5rem);
 }
 
 @media (pointer: coarse) {
   .ui-dashboard[data-sort-enabled="true"] [data-section-heading],
-  [data-section-id]:has(> [id^="controls-"]) [data-section-heading] {
+  [data-section-id][data-editing] [data-section-heading] {
     padding-right: calc(4 * var(--spacing-control) + 1.5rem);
   }
 }
@@ -1420,7 +1422,7 @@ dialog .ui-form > [data-form-actions] {
     flex-direction: column;
   }
 
-  .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr:has([data-phone-role="name"]) {
+  .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr[data-phone-row~="card"] {
     position: relative;
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
@@ -1431,21 +1433,21 @@ dialog .ui-form > [data-form-actions] {
     padding: 0.5rem 0.75rem;
   }
 
-  .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr:has([data-phone-role="select"]):has([data-phone-role="name"]) {
+  .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr[data-phone-row~="card"][data-phone-row~="select"] {
     grid-template-columns: auto minmax(0, 1fr) auto;
   }
 
   /* Compact icon-only row actions (1–2 icon buttons, no named or text buttons) sit
    * beside the card's status on row 1 instead of wasting an empty bottom row. */
-  .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr:has([data-phone-role="name"]):has(> td[data-phone-role="status"]):has(> td[data-phone-role="actions"] :is(button, a)):not(:has(> td[data-phone-role="actions"] .ui-named-action)):not(:has(> td[data-phone-role="actions"] .ui-button)):not(:has(> td[data-phone-role="actions"] > div > :nth-child(3))) {
+  .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr[data-phone-row~="status"][data-phone-row~="inline"] {
     grid-template-columns: minmax(0, 1fr) auto auto;
   }
 
-  .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr:has([data-phone-role="select"]):has([data-phone-role="name"]):has(> td[data-phone-role="status"]):has(> td[data-phone-role="actions"] :is(button, a)):not(:has(> td[data-phone-role="actions"] .ui-named-action)):not(:has(> td[data-phone-role="actions"] .ui-button)):not(:has(> td[data-phone-role="actions"] > div > :nth-child(3))) {
+  .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr[data-phone-row~="select"][data-phone-row~="status"][data-phone-row~="inline"] {
     grid-template-columns: auto minmax(0, 1fr) auto auto;
   }
 
-  .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr:not(:has([data-phone-role])) {
+  .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr:not([data-phone-row]) {
     display: none;
   }
 
@@ -1475,7 +1477,7 @@ dialog .ui-form > [data-form-actions] {
     overflow-wrap: break-word;
   }
 
-  .flex-table:not([data-phone-table]) [data-viewport] tr:has([data-phone-role="select"]) td[data-phone-role="name"] {
+  .flex-table:not([data-phone-table]) [data-viewport] tr[data-phone-row~="select"] td[data-phone-role="name"] {
     grid-column: 2;
   }
 
@@ -1487,14 +1489,14 @@ dialog .ui-form > [data-form-actions] {
     align-items: center;
   }
 
-  .flex-table:not([data-phone-table]) [data-viewport] tr:has(> td[data-phone-role="actions"] :is(button, a)):not(:has(> td[data-phone-role="actions"] .ui-named-action)):not(:has(> td[data-phone-role="actions"] .ui-button)):not(:has(> td[data-phone-role="actions"] > div > :nth-child(3))) td[data-phone-role="status"] {
+  .flex-table:not([data-phone-table]) [data-viewport] tr[data-phone-row~="inline"] td[data-phone-role="status"] {
     grid-column: -3;
   }
 
   /* Keep connection status toggles aligned in the right header column while
    * secondary metadata (such as "Working in …") flows
    * calmly onto its own full-width subtitle row beneath the card header. */
-  .flex-table:not([data-phone-table]) [data-viewport] td[data-phone-role="status"]:has(> .ui-connection-status),
+  .flex-table:not([data-phone-table]) [data-viewport] td[data-phone-role="status"][data-phone-slot="parts"],
   .flex-table:not([data-phone-table]) [data-viewport] td[data-phone-role="status"] > .ui-connection-status {
     display: contents;
   }
@@ -1507,7 +1509,7 @@ dialog .ui-form > [data-form-actions] {
     z-index: 1;
   }
 
-  .flex-table:not([data-phone-table]) [data-viewport] tr:has(> td[data-phone-role="actions"] :is(button, a)):not(:has(> td[data-phone-role="actions"] .ui-named-action)):not(:has(> td[data-phone-role="actions"] .ui-button)):not(:has(> td[data-phone-role="actions"] > div > :nth-child(3))) td[data-phone-role="status"] .ui-connection-toggle {
+  .flex-table:not([data-phone-table]) [data-viewport] tr[data-phone-row~="inline"] td[data-phone-role="status"] .ui-connection-toggle {
     grid-column: -3;
   }
 
@@ -1578,14 +1580,14 @@ dialog .ui-form > [data-form-actions] {
     min-width: 0;
   }
 
-  .flex-table:not([data-phone-table]) [data-viewport] td[data-phone-role="actions"]:has(button, a):not(:has(.ui-named-action)):not(:has(.ui-button)):not(:has(> div > :nth-child(3))) {
+  .flex-table:not([data-phone-table]) [data-viewport] td[data-phone-role="actions"][data-phone-actions="inline"] {
     grid-column: -2;
     grid-row: 1;
     align-self: center;
     padding-top: 0;
   }
 
-  .flex-table:not([data-phone-table]) [data-viewport] td[data-phone-role="actions"]:not(:has(button, a)) {
+  .flex-table:not([data-phone-table]) [data-viewport] td[data-phone-role="actions"][data-phone-actions="none"] {
     display: none;
   }
 
@@ -1608,11 +1610,11 @@ dialog .ui-form > [data-form-actions] {
     padding: 1rem 0.5rem;
   }
 
-  .flex-table:not([data-phone-table]) [data-viewport] tr:has([data-phone-role="empty"]) {
+  .flex-table:not([data-phone-table]) [data-viewport] tr[data-phone-row~="empty"] {
     display: block;
   }
 
-  .flex-table:not([data-phone-table]) [data-viewport] tr:has(a[data-record-link], [data-record-select]) :is(a[data-record-link], [data-record-select])::after {
+  .flex-table:not([data-phone-table]) [data-viewport] tr :is(a[data-record-link], [data-record-select])::after {
     content: "";
     position: absolute;
     inset: 0;
@@ -1773,7 +1775,7 @@ dialog .ui-form > [data-form-actions] {
 
   /* Rows that open a record keep a 44 px tap target without inflating plain rows,
    * and keep the name (up to two lines) stacked cleanly over its muted code. */
-  .flex-table[data-phone-table] [data-viewport] > table > tbody > tr > td:has(a[href], [data-record-select]) {
+  .flex-table[data-phone-table] [data-viewport] > table > tbody > tr > td[data-phone-slot="link"] {
     padding-block: 0;
   }
 
@@ -1852,8 +1854,12 @@ dialog .ui-form > [data-form-actions] {
  *
  * An editor nested deeper in a fact's value (a list with an "Add" line) and
  * every editor outside a fact (a table cell, a panel line) keep their own
- * look. Do not size an editor to fit a fact from the page. */
-[data-fact]:has(> dd > [data-hook^="Inline"]) {
+ * look. Do not size an editor to fit a fact from the page.
+ *
+ * The attribute is doubled so these rules outrank the editor's own. A
+ * `:has()` in front of them all would make every change of a page restyle
+ * each fact with everything in it. */
+[data-fact][data-fact] {
   & > dd > [data-hook^="Inline"] {
     position: static;
     font-size: inherit;
@@ -1892,13 +1898,13 @@ dialog .ui-form > [data-form-actions] {
     }
   }
 
-  &:has([data-role="trigger"]:hover) {
+  &:has(> dd > [data-hook^="Inline"] [data-role="trigger"]:hover) {
     @media (hover: hover) {
       background-color: var(--color-surface-muted);
     }
   }
 
-  &:has([data-role="trigger"]:focus-visible) {
+  &:has(> dd > [data-hook^="Inline"] [data-role="trigger"]:focus-visible) {
     box-shadow: 0 0 0 1px var(--color-brand-strong);
   }
 
@@ -2181,16 +2187,11 @@ dialog .ui-form > [data-form-actions] {
 .app-nav-menu .app-nav-parent.text-brand-ink,
 .app-nav-menu .app-nav-parent.text-brand-ink .app-nav-container,
 .app-nav-menu .app-nav-parent.text-brand-ink .app-nav-parent-link,
-.app-nav-menu .app-nav-parent.text-brand-ink .app-nav-label,
-.app-nav-menu .app-nav-branch:has([aria-current="page"]) > .app-nav-parent,
-.app-nav-menu .app-nav-branch:has([aria-current="page"]) > .app-nav-parent .app-nav-container,
-.app-nav-menu .app-nav-branch:has([aria-current="page"]) > .app-nav-parent .app-nav-parent-link,
-.app-nav-menu .app-nav-branch:has([aria-current="page"]) > .app-nav-parent .app-nav-label {
+.app-nav-menu .app-nav-parent.text-brand-ink .app-nav-label {
   color: var(--color-brand-ink);
 }
 
-.app-nav-menu .app-nav-parent.text-brand-ink .app-nav-caret,
-.app-nav-menu .app-nav-branch:has([aria-current="page"]) > .app-nav-parent .app-nav-caret {
+.app-nav-menu .app-nav-parent.text-brand-ink .app-nav-caret {
   color: var(--color-brand-strong);
 }
 
@@ -2821,7 +2822,7 @@ dialog .ui-form > [data-form-actions] {
 }
 /* Heroicons' 24px pencil extends to the corners of its viewBox; at 14px its
  * tips touch an 18px circle's inner edge, so scale it slightly to keep a gap. */
-.ui-history-circle > .ui-icon:has(use[href$="#pencil"]) {
+.ui-history-circle > .ui-history-pencil {
   width: 0.6875rem;
   height: 0.6875rem;
 }

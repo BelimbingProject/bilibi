@@ -13,6 +13,10 @@
 //! names, and a frozen first column when more columns exist than fit.
 
 use crate::flex_table::{ColumnType, FlexColumn, FlexRow, FlexTable};
+use crate::markup::{
+    find_tag_end, has_connection_status, opens_record as cell_opens_record, RowActions,
+};
+use crate::Html;
 
 /// Where a column sits on the phone card.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -177,23 +181,6 @@ fn html_has_word_badge(html: &str) -> bool {
     false
 }
 
-fn find_tag_end(html: &str, from: usize) -> Option<usize> {
-    let bytes = html.as_bytes();
-    let mut quote = 0u8;
-    for (i, &b) in bytes.iter().enumerate().skip(from) {
-        if quote != 0 {
-            if b == quote {
-                quote = 0;
-            }
-        } else if b == b'"' || b == b'\'' {
-            quote = b;
-        } else if b == b'>' {
-            return Some(i);
-        }
-    }
-    None
-}
-
 fn tag_matches(html: &str, pos: usize, tag: &str) -> bool {
     let rest = &html[pos..];
     if rest.len() < tag.len() || !rest[..tag.len()].eq_ignore_ascii_case(tag) {
@@ -343,6 +330,11 @@ impl FlexRow {
         self.total = true;
         self
     }
+
+    /// Where a phone card puts this row's actions.
+    pub fn phone_actions(&self) -> RowActions {
+        RowActions::of(self.actions.as_str())
+    }
 }
 
 impl<'a> FlexTable<'a> {
@@ -401,6 +393,40 @@ impl<'a> FlexTable<'a> {
                 sticky: false,
             })
             .collect()
+    }
+
+    /// What a row's phone card holds, as the words its grid is styled by:
+    /// `card`, then `select`, `status` and `inline` (icon actions on the name's
+    /// line). `None` for a table that stays a table on a phone.
+    pub fn phone_row(&self, row: &FlexRow, columns: &[PhoneColumn]) -> Option<String> {
+        if self.phone_table || columns.is_empty() {
+            return None;
+        }
+        let mut parts = String::from("card");
+        if self.selection.is_some() {
+            parts.push_str(" select");
+        }
+        if columns
+            .iter()
+            .any(|column| column.role == Some(PhoneRole::Status))
+        {
+            parts.push_str(" status");
+        }
+        if self.actions && row.phone_actions() == RowActions::Inline {
+            parts.push_str(" inline");
+        }
+        Some(parts)
+    }
+
+    /// What a cell's own markup asks of the phone layout: `link` when a phone
+    /// table's cell opens its record, `parts` when a card's cell gives its
+    /// pieces places of their own.
+    pub fn phone_slot(&self, slot: &Html) -> Option<&'static str> {
+        if self.phone_table {
+            cell_opens_record(slot.as_str()).then_some("link")
+        } else {
+            has_connection_status(slot.as_str()).then_some("parts")
+        }
     }
 
     /// Whether a phone table shows four or more columns below 640 px, so the

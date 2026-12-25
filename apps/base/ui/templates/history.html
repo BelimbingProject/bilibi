@@ -30,6 +30,7 @@
       {% when bilibi_ui::history::Circle::Step(number) %}<span aria-hidden="true">{{ number }}</span>
       {% when bilibi_ui::history::Circle::Attention %}<span aria-hidden="true">!</span>
       {% when bilibi_ui::history::Circle::Neutral %}
+      {% when bilibi_ui::history::Circle::Edit %}{% call ui::icon(name=event.circle.icon(), class="ui-history-pencil size-3.5") %}{% endcall %}
       {% else %}{% call ui::icon(name=event.circle.icon(), class="size-3.5") %}{% endcall %}
       {% endmatch %}
     </span>

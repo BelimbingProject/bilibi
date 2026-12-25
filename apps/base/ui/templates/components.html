@@ -203,7 +203,7 @@ ui-icon-button grid shrink-0 place-items-center transition focus-visible:outline
 {#- The ignored wrapper preserves the mounted fragment across parent patches.
     A missing or refused mount leaves an empty target and takes no space. -#}
 {% macro live_panel_anchor(id) -%}
-<div id="{{ id }}-slot" data-live-ignore data-live-panel-slot><div id="{{ id }}"></div></div>
+<div id="{{ id }}-slot" class="ui-panel-empty" data-live-ignore data-live-panel-slot><div id="{{ id }}"></div></div>
 {%- endmacro %}
 
 {#- Keep the section gap between in-flow children, including mounted panels.
@@ -238,7 +238,8 @@ ui-icon-button grid shrink-0 place-items-center transition focus-visible:outline
     Askama refuses a macro nested in its own body, so a card inside a card
     renders the inner one through the typed `bilibi_ui::Card` model as Html. -#}
 {% macro card(id="", title="", card_actions="", class="", inner_class="", role="", labelledby="", in_section=false) %}
-<div{% if !id.is_empty() %} id="{{ id }}"{% endif %} data-card class="bg-surface{% if !bilibi_ui::card_outer_class(class).is_empty() %} {{ bilibi_ui::card_outer_class(class) }}{% endif %}"{% if !role.is_empty() %} role="{{ role }}"{% endif %}{% if !labelledby.is_empty() %} aria-labelledby="{{ labelledby }}"{% endif %}>{% if !title.is_empty() || !card_actions.is_empty() %}<div data-card-header class="flex flex-wrap items-center justify-between gap-2 border-b border-line px-panel py-2">{% if !title.is_empty() %}{% if in_section %}<h3 class="text-sm font-semibold text-ink">{{ title }}</h3>{% else %}<h2 class="text-sm font-semibold text-ink">{{ title }}</h2>{% endif %}{% endif %}<div data-card-actions class="flex flex-wrap items-center gap-2">{{ card_actions|safe }}</div></div>{% endif %}<div data-card-body class="{{ bilibi_ui::card_body_class(inner_class) }}">{{ caller() }}</div></div>
+{%- set card_body_html %}{{ caller() }}{% endset -%}
+<div{% if !id.is_empty() %} id="{{ id }}"{% endif %} data-card{% if title.is_empty() && card_actions.is_empty() && bilibi_ui::card_opens_with_table(card_body_html) %} data-opens-table{% endif %} class="bg-surface{% if !bilibi_ui::card_outer_class(class).is_empty() %} {{ bilibi_ui::card_outer_class(class) }}{% endif %}"{% if !role.is_empty() %} role="{{ role }}"{% endif %}{% if !labelledby.is_empty() %} aria-labelledby="{{ labelledby }}"{% endif %}>{% if !title.is_empty() || !card_actions.is_empty() %}<div data-card-header class="flex flex-wrap items-center justify-between gap-2 border-b border-line px-panel py-2">{% if !title.is_empty() %}{% if in_section %}<h3 class="text-sm font-semibold text-ink">{{ title }}</h3>{% else %}<h2 class="text-sm font-semibold text-ink">{{ title }}</h2>{% endif %}{% endif %}<div data-card-actions class="flex flex-wrap items-center gap-2">{{ card_actions|safe }}</div></div>{% endif %}<div data-card-body class="{{ bilibi_ui::card_body_class(inner_class) }}">{{ card_body_html|safe }}</div></div>
 {% endmacro %}
 
 {#- Numbered steps of a process (bilibi_ui::StepList, ADR 44): an ordered
