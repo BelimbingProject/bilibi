@@ -57,6 +57,9 @@ pub struct Account {
     /// The internal sign-in address of a company account.
     #[serde(skip)]
     pub(crate) company_sign_in: Option<String>,
+    /// An enabled connection can still record the recovery address.
+    #[serde(skip)]
+    pub(crate) company_sign_in_pending: bool,
     pub id: i64,
     pub name: String,
     pub email: String,
@@ -374,7 +377,7 @@ pub enum LinkError {
     #[error(transparent)]
     Access(#[from] Error),
 }
-const ACCOUNT_COLUMNS: &str = "u.id AS user_id,u.name,COALESCE(u.work_email,i.email) AS email,u.status,CASE WHEN u.work_email IS NULL THEN i.email_verified_at WHEN lower(u.work_email)=u.recovery_email THEN u.recovery_verified_at END AS email_verified_at,u.person_id,u.version,u.created_at,u.updated_at,i.id AS identity_id,i.status='active' AND i.deleted_at IS NULL AS identity_active,CASE WHEN i.email LIKE '%.invalid' THEN (SELECT c.recovery_email FROM user_company_sign_ins c WHERE c.user_id=u.id) WHEN i.email_verified_at IS NOT NULL THEN i.email END AS recovery_address,CASE WHEN i.email LIKE '%.invalid' THEN i.email END AS company_sign_in";
+const ACCOUNT_COLUMNS: &str = "u.id AS user_id,u.name,COALESCE(u.work_email,i.email) AS email,u.status,CASE WHEN u.work_email IS NULL THEN i.email_verified_at WHEN lower(u.work_email)=u.recovery_email THEN u.recovery_verified_at END AS email_verified_at,u.person_id,u.version,u.created_at,u.updated_at,i.id AS identity_id,i.status='active' AND i.deleted_at IS NULL AS identity_active,CASE WHEN i.email LIKE '%.invalid' THEN (SELECT c.recovery_email FROM user_company_sign_ins c WHERE c.user_id=u.id) WHEN i.email_verified_at IS NOT NULL THEN i.email END AS recovery_address,CASE WHEN i.email LIKE '%.invalid' THEN i.email END AS company_sign_in,EXISTS(SELECT 1 FROM user_company_sign_ins c JOIN user_external_identities l ON l.tenant_id=u.tenant_id AND l.user_id=c.user_id JOIN user_identity_providers p ON p.tenant_id=l.tenant_id AND p.id=l.provider_id AND p.enabled WHERE c.user_id=u.id AND c.recovery_email IS NULL AND NOT EXISTS(SELECT 1 FROM user_scim_users s WHERE s.tenant_id=u.tenant_id AND s.user_id=u.id AND NOT s.active)) AS company_sign_in_pending";
 
 fn account_from_row(row: &Row) -> Result<Account> {
     let email_verified_at: Option<std::time::SystemTime> = row.get(4);
@@ -383,6 +386,7 @@ fn account_from_row(row: &Row) -> Result<Account> {
         identity_active: row.get(10),
         recovery_address: row.get(11),
         company_sign_in: row.get(12),
+        company_sign_in_pending: row.get(13),
         id: row.get(0),
         name: row.get(1),
         email: row.get(2),

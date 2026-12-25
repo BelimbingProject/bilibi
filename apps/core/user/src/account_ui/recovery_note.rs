@@ -23,12 +23,17 @@ pub(super) fn append(
     {
         return Ok(header);
     }
+    let next = if account.company_sign_in_pending {
+        "Ask them to sign in with company sign-in once to set up recovery email"
+    } else {
+        "Invite them at a different email"
+    };
     let note = Alert {
         kind: StatusKind::Info,
         id: "user-recovery-unavailable",
         class: "mb-4",
         body: Html::text(&format!(
-            "Recovery email is unavailable. Invite them at a different email, or ask the server owner to recover sign-in {sign_in}."
+            "Recovery email is unavailable. {next}, or ask the server owner to recover sign-in {sign_in}."
         )),
     };
     header.push(&render(&note)?);

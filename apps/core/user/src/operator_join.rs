@@ -67,16 +67,18 @@ impl UserService {
         let JoinReview { name, email } = self.review_operator_join(tx.sql(), scope, owner).await?;
         let (identity, _, _) = own_sign_in(tx.sql(), scope, true).await?;
         let user_name = name.clone();
+        let (own_tenant, own_user) = (scope.tenant(), scope.user());
         let user = tx
             .mutate(move |sql| {
                 Box::pin(async move {
-                    let user: i64 = sql
+                    let row = sql
                         .query_one(
-                            "INSERT INTO users(tenant_id,name,status,identity_id) VALUES($1,$2,'active',$3) RETURNING id",
-                            &[&tenant, &user_name, &identity],
+                            "INSERT INTO users(tenant_id,name,status,identity_id,work_email) SELECT $1,$2,'active',$3,work_email FROM users WHERE tenant_id=$4 AND id=$5 RETURNING id,work_email",
+                            &[&tenant, &user_name, &identity, &own_tenant, &own_user],
                         )
-                        .await?
-                        .get(0);
+                        .await?;
+                    let user: i64 = row.get(0);
+                    let work_email: Option<String> = row.get(1);
                     sql.execute(
                         "INSERT INTO user_operator_joins(tenant_id,user_id,company_id) VALUES($1,$2,$3)",
                         &[&tenant, &user, &company],
@@ -89,7 +91,7 @@ impl UserService {
                                 kind: "user".into(),
                                 id: user,
                                 old: json!(null),
-                                new: json!({"tenant_id": tenant, "name": user_name, "status": "active", "identity_id": identity, "source": "operator_join"}),
+                                new: json!({"tenant_id": tenant, "name": user_name, "status": "active", "identity_id": identity, "work_email": work_email, "source": "operator_join"}),
                             },
                             Change {
                                 kind: "user.operator_join".into(),
