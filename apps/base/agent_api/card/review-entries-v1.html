@@ -1158,7 +1158,7 @@ async function check() {
         if(!await waitUntilRequest(state.nextToolAt,checked,rows.length)){stopped=true;break planning;}
         if(revision!==state.revision){stale=true;break planning;}
         reserveRequest();
-        try {answer=await tool('plan',{operations});}
+        try {answer=await tool('plan',{operations,review_id:state.data.review_id});}
         catch(error) {
           if(!rateLimited(error))throw error;
           state.nextToolAt=Date.now()+60_000;

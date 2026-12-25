@@ -2285,6 +2285,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             &[],
         )
         .await?;
+    first_desk::reviewed_company(db, &sessions, &grants, &plans, &services).await?;
     let remembered_provider_actor = authentication
         .authenticate(&**db.get().await?, 1, 6, "walkthrough".into())
         .await?;

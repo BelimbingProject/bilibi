@@ -952,6 +952,7 @@ pub(crate) async fn open(
         "meta":{"content_notice":crate::CONTENT_NOTICE}});
     let review_id = uuid::Uuid::new_v4().simple().to_string();
     card["review_id"] = json!(review_id);
+    card["workplace"] = json!(crate::plan_work_company::Workplace::capture(session.scope));
     card["review_url"] = json!(format!(
         "{origin}/ai/reviews/{}",
         card["review_id"].as_str().unwrap_or_default()

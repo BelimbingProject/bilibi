@@ -1,6 +1,7 @@
 //! Out-of-transaction preparation for plan previews and commits (ADR 38).
 use crate::{
     input::step_scope,
+    plan_work_company::WorkplaceSource,
     plans::{CommitReview, PlanAuthority, PlannedOperation, Plans, PreviewTransaction},
     ContractFileRef, Error, Handler, Result, WriteHandler, MAX_CONTRACT_FILES,
 };
@@ -107,6 +108,7 @@ impl Plans {
         authority: &dyn PlanAuthority,
         operations: &[PlannedOperation],
         review: Option<CommitReview>,
+        source: &mut WorkplaceSource<'_>,
     ) -> Result<Vec<PreviewFacts>> {
         let stagers = self.preview_stagers(operations);
         let mut prepared = vec![PreviewFacts::default(); operations.len()];
@@ -141,9 +143,12 @@ impl Plans {
                         scope.unwrap_or(&identity.scope),
                         &identity.scope,
                         operations,
+                        *source,
                     ),
                 )
                 .await?;
+            *source =
+                WorkplaceSource::Plan(crate::plan_work_company::Workplace::capture(&work_scope));
             if review == Some(CommitReview::WithoutReview)
                 && !self.may_skip_review(&work_scope, operations)
             {
@@ -268,6 +273,7 @@ impl Plans {
         review: CommitReview,
         review_commit: Option<&crate::review_batches::ReviewCommit<'_>>,
         preview_prepared: &[PreviewFacts],
+        source: WorkplaceSource<'_>,
     ) -> Result<Vec<Option<Value>>> {
         let stagers = self.stagers(operations);
         let mut prepared = vec![None; operations.len()];
@@ -291,7 +297,7 @@ impl Plans {
             let work_scope = self
                 .workplace_proof(
                     &tx,
-                    self.plan_scope(&tx, scope, &identity.scope, operations),
+                    self.plan_scope(&tx, scope, &identity.scope, operations, source),
                 )
                 .await?;
             if review == CommitReview::WithoutReview

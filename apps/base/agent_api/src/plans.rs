@@ -1,5 +1,6 @@
 //! Dry-run reviews and writes, with same-request record references.
 //! Owners validate/lock reference facts and write through the outer audit transaction.
+use crate::plan_work_company::{Workplace, WorkplaceSource};
 use crate::receipt::Receipt;
 use crate::{
     input::step_scope, plan_prepare::PreviewFacts, DoorError, Error, Handler, MissingCapability,
@@ -11,9 +12,7 @@ pub use bilibi_session::CredentialHold;
 use bilibi_session::Sessions;
 use bilibi_settings::Settings;
 use bilibi_system_instance::Instance;
-use bilibi_tenancy::{
-    reaches_work_company, Authentication, Channel, PartyProofs, ProofFuture, ReadClient, Scope,
-};
+use bilibi_tenancy::{Authentication, Channel, PartyProofs, ProofFuture, ReadClient, Scope};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{future::Future, sync::Arc};
@@ -304,67 +303,30 @@ impl Plans {
         scope: &Scope,
         credential_scope: &Scope,
         operations: &[PlannedOperation],
+        source: WorkplaceSource<'_>,
     ) -> Result<Scope> {
         // A tenant-setup scope has no workplace in the tenant it sets up: the
         // setup capabilities are tenant-wide (ADR 36).
         if scope.agent().is_none() || scope.setup_operator().is_some() {
             return Ok(scope.clone());
         }
-        // ADR 19: a write needs no desk. A company named on the record (or
-        // the session's desk, for a write that acts there) is re-proved so
-        // the owner sees it as the plan's workplace; with neither, the plan
-        // runs on the tenant and an owner whose record belongs to one
-        // company refuses in its own preview.
-        let mut workplace = None;
-        for op in operations {
-            let owner =
-                self.registry.operations.get(op.key.as_str()).and_then(
-                    |registered| match registered.definition.handler {
-                        Handler::SafeWrite(owner) => Some(owner),
-                        _ => None,
-                    },
-                );
-            // A withheld company leaves no selected one, so the step's named
-            // company is where the plan works.
-            let selected = scope.withheld_company().is_none()
-                && owner.is_some_and(|owner| owner.uses_selected_work_company());
-            let requested = if selected {
-                if scope.current_company() != credential_scope.current_company() {
-                    return Err(bilibi_database::Error::Conflict.into());
-                }
-                scope.current_company()
-            } else {
-                if owner.is_some_and(|owner| owner.reduces_agent_permission()) {
-                    continue;
-                }
-                let Some(company) = op
-                    .input
-                    .get("company_id")
-                    .and_then(Value::as_i64)
-                    .and_then(|id| OrganisationId::new(id).ok())
-                else {
-                    continue;
-                };
-                if !reaches_work_company(tx, scope, company).await? {
-                    continue;
-                }
-                Some(company)
-            };
-            if workplace.is_some_and(|selected| selected != requested) {
-                return Err(Error::InvalidInput(std::collections::BTreeMap::from([(
-                    "operations".into(),
-                    vec!["must use one workplace per plan".into()],
-                )])));
-            }
-            workplace = Some(requested);
-        }
-        let Some(company) = workplace.unwrap_or_else(|| scope.current_company()) else {
+        let Some(company) = source
+            .resolve(tx, &self.registry, scope, credential_scope, operations)
+            .await?
+        else {
             return Ok(scope.clone());
         };
         self.authentication
             .reprove_work_company(tx, scope, company)
             .await
-            .map_err(Error::from)
+            .map_err(|err| match err {
+                bilibi_database::Error::Forbidden
+                    if !matches!(source, WorkplaceSource::Current) =>
+                {
+                    crate::plan_work_company::replan()
+                }
+                other => Error::from(other),
+            })
     }
     pub(crate) async fn workplace_proof<T>(
         &self,
@@ -602,7 +564,8 @@ impl Plans {
         authority: &dyn PlanAuthority,
         operations: &[PlannedOperation],
     ) -> Result<Value> {
-        self.preview_inner(db, authority, operations, false).await
+        self.preview_inner(db, authority, operations, false, WorkplaceSource::Current)
+            .await
     }
 
     /// Agent transports give the caller a key to echo with this exact write.
@@ -612,7 +575,19 @@ impl Plans {
         authority: &dyn PlanAuthority,
         operations: &[PlannedOperation],
     ) -> Result<Value> {
-        self.preview_inner(db, authority, operations, true).await
+        self.preview_inner(db, authority, operations, true, WorkplaceSource::Current)
+            .await
+    }
+
+    pub(crate) async fn preview_card(
+        &self,
+        db: &mut Db,
+        authority: &dyn PlanAuthority,
+        operations: &[PlannedOperation],
+        id: &str,
+    ) -> Result<Value> {
+        self.preview_inner(db, authority, operations, false, WorkplaceSource::Card(id))
+            .await
     }
 
     async fn preview_inner(
@@ -621,12 +596,13 @@ impl Plans {
         authority: &dyn PlanAuthority,
         operations: &[PlannedOperation],
         issue: bool,
+        mut source: WorkplaceSource<'_>,
     ) -> Result<Value> {
         let mut operations = operations.to_vec();
         self.bind_defaults(&mut operations);
         let operations = operations.as_slice();
         let prepared = self
-            .prepare_previews(db, None, authority, operations, None)
+            .prepare_previews(db, None, authority, operations, None, &mut source)
             .await?;
         // A door issues a receipt. An ordinary page preview only reads.
         let client = if issue {
@@ -636,7 +612,7 @@ impl Plans {
         }
         .map_err(bilibi_database::Error::from)?;
         let result = self
-            .preview_on(client, authority, operations, &prepared, issue)
+            .preview_on(client, authority, operations, &prepared, issue, source)
             .await;
         discard_unrecovered(db, &result);
         result
@@ -687,6 +663,7 @@ impl Plans {
         operations: &[PlannedOperation],
         prepared: &[PreviewFacts],
         issue: bool,
+        source: WorkplaceSource<'_>,
     ) -> Result<Value> {
         let mut tx = client
             .transaction()
@@ -701,7 +678,7 @@ impl Plans {
         let plan_scope = self
             .workplace_proof(
                 &tx,
-                self.plan_scope(&tx, &identity.scope, &identity.scope, operations),
+                self.plan_scope(&tx, &identity.scope, &identity.scope, operations, source),
             )
             .await?;
         let (results, valid, _) = self
@@ -743,7 +720,8 @@ impl Plans {
         .await?;
         let mut response = json!({"valid":valid,"work_company_id":work_company_id,"operations":shown_operations,"results":results,"meta":{"content_notice":CONTENT_NOTICE}});
         if issue {
-            response["request_key"] = json!(Receipt::issue(&tx, &identity, &encoded).await?);
+            response["request_key"] =
+                json!(Receipt::issue(&tx, &identity, &encoded, &plan_scope).await?);
         }
         if let Some(agent) = plan_scope.agent() {
             response["permission"] = json!(agent.permission().code());
@@ -851,13 +829,16 @@ impl Plans {
         operations: &[PlannedOperation],
         key: &str,
     ) -> Result<Value> {
-        if let Some(answer) = self
+        let (workplace, answer) = self
             .previous(db, scope, authority, operations, Some(key), None)
-            .await?
-        {
+            .await?;
+        if let Some(answer) = answer {
             return Ok(json!({"committed":answer}));
         }
-        let mut plan = self.preview(db, authority, operations).await?;
+        let source = WorkplaceSource::Plan(workplace.ok_or(Error::Forbidden)?);
+        let mut plan = self
+            .preview_inner(db, authority, operations, false, source)
+            .await?;
         plan["request_key"] = json!(key);
         Ok(plan)
     }
@@ -870,7 +851,7 @@ impl Plans {
         operations: &[PlannedOperation],
         key: Option<&str>,
         review_commit: Option<&crate::review_batches::ReviewCommit<'_>>,
-    ) -> Result<Option<Value>> {
+    ) -> Result<(Option<Workplace>, Option<Value>)> {
         let client = db
             .get_mut_to_read()
             .await
@@ -885,11 +866,11 @@ impl Plans {
             })
             .await?;
         let encoded = self.shape(&tx, operations).await?;
-        let (_, answer) = self
+        let (receipt, answer) = self
             .receipt(&tx, &identity, scope, &encoded, key, review_commit, false)
             .await?;
         tx.rollback().await.map_err(bilibi_database::Error::from)?;
-        Ok(answer)
+        Ok((receipt.and_then(|r| r.workplace), answer))
     }
 
     async fn commit_inner(
@@ -924,17 +905,30 @@ impl Plans {
                     if owner.prepares_input(&op.input) || owner.prepares_preview_input(&op.input))
                     })
             });
+        let mut source = review_commit.map_or(WorkplaceSource::Current, |review| {
+            WorkplaceSource::Card(review.id)
+        });
         if external {
-            if let Some(answer) = self
+            let (workplace, answer) = self
                 .previous(db, scope, authority, operations, request.key, review_commit)
-                .await?
-            {
+                .await?;
+            if let Some(answer) = answer {
                 return Ok(answer);
+            }
+            if let Some(workplace) = workplace {
+                source = WorkplaceSource::Plan(workplace);
             }
         }
         let staged = async {
             let preview_prepared = self
-                .prepare_previews(db, Some(scope), authority, operations, Some(review))
+                .prepare_previews(
+                    db,
+                    Some(scope),
+                    authority,
+                    operations,
+                    Some(review),
+                    &mut source,
+                )
                 .await?;
             let prepared = self
                 .prepared(
@@ -945,6 +939,7 @@ impl Plans {
                     review,
                     review_commit,
                     &preview_prepared,
+                    source,
                 )
                 .await?;
             Ok::<_, Error>((preview_prepared, prepared))
@@ -955,7 +950,7 @@ impl Plans {
             Err(error) => {
                 // Another copy may have finished during preparation.
                 if external {
-                    if let Some(answer) = self
+                    if let (_, Some(answer)) = self
                         .previous(db, scope, authority, operations, request.key, review_commit)
                         .await?
                     {
@@ -1011,10 +1006,24 @@ impl Plans {
             return Ok(Open::Replay(answer));
         }
         let binding = matching_binding(request.scope, &identity)?;
+        let source = match (
+            request.review_commit,
+            receipt.as_ref().and_then(|r| r.workplace),
+        ) {
+            (Some(review), _) => WorkplaceSource::Card(review.id),
+            (_, Some(workplace)) => WorkplaceSource::Plan(workplace),
+            _ => WorkplaceSource::Current,
+        };
         let work_scope = self
             .workplace_proof(
                 &tx,
-                self.plan_scope(&tx, request.scope, &identity.scope, request.operations),
+                self.plan_scope(
+                    &tx,
+                    request.scope,
+                    &identity.scope,
+                    request.operations,
+                    source,
+                ),
             )
             .await?;
         let claimed = match request.review_commit {
