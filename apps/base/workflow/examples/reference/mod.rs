@@ -656,22 +656,19 @@ struct ApprovalOwner {
     parties: std::sync::Arc<bilibi_tenancy::PartyProofs>,
 }
 impl bilibi_workflow::ApprovalAdapter for ApprovalOwner {
-    fn notice_details(
+    fn todo_amount(
         &self,
         subject: &bilibi_workflow::ApprovalSubject,
-    ) -> Option<(String, Option<bilibi_notifications::TodoAmount>)> {
+    ) -> Option<bilibi_notifications::TodoAmount> {
         let bilibi_workflow::ApprovalFact::Money { currency, value } =
             subject.facts.get("amount")?
         else {
             return None;
         };
-        Some((
-            subject.label.clone(),
-            Some(bilibi_notifications::TodoAmount {
-                currency: currency.clone(),
-                value: value.parse().ok()?,
-            }),
-        ))
+        Some(bilibi_notifications::TodoAmount {
+            currency: currency.clone(),
+            value: value.parse().ok()?,
+        })
     }
     fn authorize_company<'a>(
         &'a self,

@@ -439,21 +439,6 @@ pub async fn bell(db: &mut Db, services: &Services, engine: &Engine, scope: &Sco
             && task["next"]["operation"] == step.operation,
         "both reads rank the late decision first",
     )?;
-    let notice = db
-        .get()
-        .await?
-        .query_opt(
-            "SELECT body FROM notifications WHERE tenant_id=$1 AND user_id=$2 AND url=$3 LIMIT 1",
-            &[&scope.tenant(), &scope.user(), &first.url],
-        )
-        .await?
-        .ok_or(Error::NotFound)?;
-    check(
-        notice
-            .get::<_, String>(0)
-            .contains("Reference request 14 · USD 12,500.00"),
-        "the notification names the request and amount",
-    )?;
     let plans = services.get::<bilibi_base::agent_api::plans::Plans>("base/agent_api.plans")?;
     plans
         .submit(

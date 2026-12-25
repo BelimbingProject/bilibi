@@ -13,7 +13,6 @@ use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
 pub enum TodoRole {
     Decide,
     Do,
-    Watch,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -22,7 +21,7 @@ pub struct TodoQuery {
     pub role: Option<TodoRole>,
     /// Inclusive, when the work first became pending.
     pub since: Option<Timestamp>,
-    /// The closed bell needs no previews, totals or watch groups.
+    /// The closed bell needs no previews or totals.
     pub counts_only: bool,
 }
 
@@ -54,13 +53,12 @@ pub struct TodoItem {
 }
 
 /// Return all counted items (up to 99) for automatic totals and ranking,
-/// or an ordered preview with owner-computed aggregates. Watch is summary only.
+/// or an ordered preview with its earliest deadline.
 #[derive(Default)]
 pub struct TodoBatch {
     pub items: Vec<TodoItem>,
     pub count: usize,
     pub more: bool,
-    pub totals: BTreeMap<String, Decimal>,
     pub oldest_due: Option<Timestamp>,
     pub see_all: Option<String>,
 }
@@ -109,20 +107,17 @@ impl TodoBatch {
         {
             return Err(Error::Invalid);
         }
-        if source.role() == TodoRole::Watch {
-            if self.see_all.is_none() && (self.count > 0 || self.more) {
-                return Err(Error::Invalid);
-            }
-            self.items.clear();
-        } else if !query.counts_only {
+        let mut totals = BTreeMap::<String, Decimal>::new();
+        if !query.counts_only {
             self.items
                 .sort_by_key(|item| (item.due_at.is_none(), item.due_at, item.since));
             if self.items.len() == self.count {
                 self.oldest_due = self.items.first().and_then(|i| i.due_at);
-                self.totals.clear();
-                for amount in self.items.iter().filter_map(|i| i.amount.as_ref()) {
-                    let sum = self.totals.entry(amount.currency.clone()).or_default();
-                    *sum = sum.checked_add(amount.value).ok_or(Error::Invalid)?;
+                if !self.more && self.items.iter().all(|i| i.amount.is_some()) {
+                    for amount in self.items.iter().filter_map(|i| i.amount.as_ref()) {
+                        let sum = totals.entry(amount.currency.clone()).or_default();
+                        *sum = sum.checked_add(amount.value).ok_or(Error::Invalid)?;
+                    }
                 }
             }
             self.items.truncate(5);
@@ -135,7 +130,7 @@ impl TodoBatch {
             more: self.more,
             items: self.items,
             oldest_due: self.oldest_due,
-            totals: self.totals,
+            totals,
             see_all: self.see_all,
         })
     }
@@ -183,8 +178,7 @@ impl NotificationBoundary {
             now,
         };
         for source in sources {
-            let watch = source.role() == TodoRole::Watch;
-            if (query.counts_only && watch) || query.role.is_some_and(|r| r != source.role()) {
+            if query.role.is_some_and(|r| r != source.role()) {
                 continue;
             }
             match source
@@ -193,10 +187,8 @@ impl NotificationBoundary {
                 .and_then(|batch| batch.group(&*source, query))
             {
                 Ok(list) => {
-                    if !watch {
-                        read.count += list.count;
-                        read.more |= list.more;
-                    }
+                    read.count += list.count;
+                    read.more |= list.more;
                     if list.count > 0 || list.more {
                         read.lists.push(list);
                     }
@@ -214,7 +206,6 @@ impl NotificationBoundary {
         }
         read.lists.sort_by_key(|list| {
             let rank = match (list.role, list.oldest_due) {
-                (TodoRole::Watch, _) => 4,
                 (TodoRole::Decide, Some(d)) if d <= now => 0,
                 (TodoRole::Do, Some(d)) if d <= now => 1,
                 (_, Some(_)) => 2,

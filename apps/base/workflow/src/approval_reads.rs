@@ -98,7 +98,7 @@ impl bilibi_notifications::TodoSource for ApprovalTodos {
                         company: query.company_id,
                         ..Default::default()
                     },
-                    Some(query),
+                    query.since,
                 )
                 .await?;
             sql.commit().await?;

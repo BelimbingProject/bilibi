@@ -6,7 +6,7 @@ use crate::{
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::DisplayContext;
-use bilibi_notifications::{TodoList, TodoQuery, TodoRole};
+use bilibi_notifications::{TodoList, TodoQuery};
 use bilibi_security::Scope;
 use bilibi_ui::{flex_table::Instant, Tab, Tabs};
 
@@ -16,8 +16,6 @@ struct BellGroup {
     heading: String,
     rows: Vec<BellRow>,
     see_all: Option<String>,
-    watch: bool,
-    oldest: Option<Instant>,
 }
 
 struct BellRow {
@@ -29,7 +27,6 @@ struct BellRow {
 
 impl BellGroup {
     fn new(list: TodoList, now: jiff::Timestamp, display: &DisplayContext) -> Result<Self> {
-        let watch = list.role == TodoRole::Watch;
         let mut heading = format!(
             "{} {}{}",
             list.label,
@@ -45,14 +42,9 @@ impl BellGroup {
                 bilibi_locale::money_in_full(value, value.scale())
             ));
         }
-        let oldest = list
-            .oldest_due
-            .filter(|_| watch)
-            .map(|due| super::instant(display, due.into()))
-            .transpose()?;
         let see_all = list
             .see_all
-            .filter(|_| watch || list.more || list.count > list.items.len());
+            .filter(|_| list.more || list.count > list.items.len());
         let rows = list
             .items
             .into_iter()
@@ -77,11 +69,9 @@ impl BellGroup {
             })
             .collect::<Result<_>>()?;
         Ok(Self {
-            oldest,
             heading,
             rows,
             see_all,
-            watch,
         })
     }
 }
@@ -152,10 +142,11 @@ pub(super) async fn bell_html(
     } else {
         unread.to_string()
     };
-    let badge = if todo_count > 0 {
-        todo_badge.clone()
+    let total = todo_count.saturating_add(unread.max(0) as usize);
+    let badge = if total > 99 {
+        "99+".to_owned()
     } else {
-        String::new()
+        format!("{total}{}", if todo_more { "+" } else { "" })
     };
     let tabs = Tabs {
         id: "bell-tabs",
@@ -188,7 +179,7 @@ pub(super) async fn bell_html(
         todos,
         skipped: read.skipped,
         loaded,
-        show_badge: todo_count > 0 || todo_more || unread > 0,
+        show_badge: todo_count > 0 || unread > 0,
         todo_tab,
         tabs,
         unread,

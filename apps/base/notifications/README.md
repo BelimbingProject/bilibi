@@ -48,9 +48,8 @@ In the service factory call `NotificationBoundary::register_todos` with a `TodoS
 
 | Role | What belongs here | Example |
 | --- | --- | --- |
-| `Decide` | A decision waiting for this reader. Exclude their own submissions. | [Workflow approvals](../workflow/src/approval_reads.rs) |
+| `Decide` | A decision this reader may make now | [Workflow approvals](../workflow/src/approval_reads.rs) |
 | `Do` | The reader's own work | [Activities](../../core/activity/src/reminders.rs) |
-| `Watch` | A summary of work the reader oversees, with a link to the matching list | Overdue invoices |
 
 ### Read the work
 
@@ -58,10 +57,10 @@ In the service factory call `NotificationBoundary::register_todos` with a `TodoS
 
 - Recheck the caller's permissions and record eligibility. Apply `company_id` and `since` (inclusive UTC instant when work became pending) before counting or limiting. A company filter excludes account-wide work. The boundary selects sources by role.
 - Return an empty batch for no work, `Error::Forbidden` for no access and an error if the read fails. The AI read names denied and incomplete lists separately. The bell offers a retry for failed lists. Invalid links fail that source alone.
-- For `counts_only` return just the count and `more` as cheaply as eligibility allows. The closed bell skips watch groups. Count up to 99 and set `more` whenever the scan stops early. Zero with `more` means the result is unknown.
+- For `counts_only` return just the count and `more` as cheaply as eligibility allows. Count up to 99 and set `more` whenever the scan stops early. Zero with `more` means the result is unknown.
 - For the full read, give each item a title, a local record link, the record kind and ID, company if applicable, a short reason, when it began, any deadline and amount, and the proposed operation and input. Never put secrets or unmasked policy facts in the result. The operation still enforces all decisions, permissions and 2FA.
-- Return the counted rows for automatic totals by currency and the earliest deadline. For a larger list, return the first five in due order and compute those aggregates over the counted rows yourself. With `more`, the totals and earliest deadline describe only the rows counted. A watch batch supplies aggregates and a local `see_all` link, with no individual rows.
-- The boundary ranks groups by late decisions, late personal work, upcoming deadlines, undated work and watch summaries. Within a group, earliest deadlines come first. The preview links to `see_all` when there is more work.
+- Return the counted rows for automatic totals by currency and the earliest deadline. A list shows totals only when every item was counted and has an amount. For a larger list, return the first five in due order and set `oldest_due` yourself. With `more`, the earliest deadline describes only the rows counted.
+- The boundary ranks groups by late decisions, late personal work, upcoming deadlines and undated work. Within a group, earliest deadlines come first. The preview links to `see_all` when there is more work.
 
 ### Refresh after a change
 

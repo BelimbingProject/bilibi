@@ -113,12 +113,9 @@ impl ApprovalOutcome {
 /// the handed connection. `apply_in` calls the owner's existing `_in` methods,
 /// opens no transaction, performs no external I/O and captures each change once.
 pub trait ApprovalAdapter: Send + Sync {
-    /// Only details safe to retain in every routed recipient's notification.
-    /// Never infer an amount from private policy facts or a formatted summary.
-    fn notice_details(
-        &self,
-        _subject: &ApprovalSubject,
-    ) -> Option<(String, Option<bilibi_notifications::TodoAmount>)> {
+    /// Only an amount safe to show every routed recipient on To do.
+    /// Never infer it from private policy facts or a formatted summary.
+    fn todo_amount(&self, _subject: &ApprovalSubject) -> Option<bilibi_notifications::TodoAmount> {
         None
     }
     fn authorize_company<'a>(

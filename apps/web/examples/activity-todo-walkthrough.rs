@@ -312,7 +312,7 @@ async fn main() -> Result<(), Failure> {
     )?;
     for exclude in [
         serde_json::json!({"company_id":2}),
-        serde_json::json!({"role":"watch"}),
+        serde_json::json!({"role":"decide"}),
         serde_json::json!({"since":(now+SignedDuration::from_hours(1)).to_string()}),
     ] {
         let read = registry.read(db, &manager, todos, &exclude).await?;
@@ -651,7 +651,7 @@ async fn main() -> Result<(), Failure> {
             "Unavailable list"
         }
         fn role(&self) -> bilibi_notifications::TodoRole {
-            bilibi_notifications::TodoRole::Watch
+            bilibi_notifications::TodoRole::Do
         }
         fn read<'a>(
             &'a self,
@@ -685,8 +685,8 @@ async fn main() -> Result<(), Failure> {
         )
         .await?;
     prove(
-        "the closed bell skips watch sources",
-        badge.skipped.is_empty() && badge.count > 0,
+        "the closed bell keeps the other work",
+        badge.skipped == ["Unavailable list"] && badge.count > 0,
     )?;
     println!("activity to-do walkthrough passed");
     Ok(())

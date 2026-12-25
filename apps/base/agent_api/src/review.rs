@@ -497,8 +497,7 @@ impl bilibi_notifications::TodoSource for Reviews {
     ) -> bilibi_notifications::TodoFuture<'a> {
         use bilibi_notifications::{TodoBatch, TodoItem, TodoStep};
         Box::pin(async move {
-            // A card can span companies. It belongs to the account, and only
-            // the originating connection may follow it with review_status.
+            // A card can span companies, so it belongs to the account.
             if scope.impersonator().is_some() {
                 return Err(bilibi_database::Error::Forbidden);
             }
@@ -512,10 +511,10 @@ impl bilibi_notifications::TodoSource for Reviews {
                 .and_then(|agent| agent.browser_session_fingerprint());
             let client = db.get().await?;
             let rows = client.query(
-                "SELECT id, CASE WHEN NOT $6 THEN COALESCE(card#>>'{operation,title}','AI changes') END, created_at
+                "SELECT id, CASE WHEN NOT $6 THEN COALESCE(card#>>'{operation,title}','AI changes') END, created_at,
+                   COALESCE(connection_id=$4 AND browser_session_hash=$5, false)
                  FROM base_agent_api_reviews WHERE tenant_id=$1 AND user_id=$2 AND status IN ('open','refused')
                    AND ($3::timestamptz IS NULL OR created_at >= $3)
-                   AND ($4::bigint IS NULL OR (connection_id=$4 AND browser_session_hash=$5))
                  ORDER BY created_at, id LIMIT 100",
                 &[&scope.tenant(), &scope.user(), &since, &connection, &session, &query.counts_only],
             ).await?;
@@ -538,7 +537,7 @@ impl bilibi_notifications::TodoSource for Reviews {
                             .map_err(|_| bilibi_database::Error::Invalid)?,
                         due_at: None,
                         amount: None,
-                        next: Some(TodoStep {
+                        next: row.get::<_, bool>(3).then(|| TodoStep {
                             operation: "review_status",
                             input: json!({"review_id":id}),
                         }),
