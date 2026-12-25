@@ -667,7 +667,8 @@ inventory::submit! {
             ("base-audit-017-mutation-actor-tenant", include_str!("../migrations/017-mutation-actor-tenant.sql")),
             ("base-audit-018-saved-without-review", include_str!("../migrations/018-saved-without-review.sql")),
             ("base-audit-019-agent-permission", include_str!("../migrations/019-agent-permission.sql")),
-            ("base-audit-020-agent-connection", include_str!("../migrations/020-agent-connection.sql"))],
+            ("base-audit-020-agent-connection", include_str!("../migrations/020-agent-connection.sql")),
+            ("base-audit-021-unapproved-review-permission", include_str!("../migrations/021-unapproved-review-permission.sql"))],
         services: &[bilibi_module_registry::Service { id: "base/audit.capture", factory: |services| {
             let capture = Arc::new(AuditCapture::new(
                 RedactionPolicy::from_inventory(),

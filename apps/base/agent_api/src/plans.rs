@@ -885,7 +885,10 @@ impl Plans {
             }
             .into());
         }
-        let work_scope = if save_without_review {
+        let unapproved = save_without_review
+            || (review != CommitReview::ReviewedCard
+                && self.without_approval(request.operations).is_some());
+        let work_scope = if unapproved {
             work_scope.saving_without_review()
         } else {
             work_scope

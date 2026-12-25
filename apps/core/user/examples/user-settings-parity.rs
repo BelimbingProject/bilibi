@@ -582,6 +582,20 @@ async fn alerts(
         }
     }
 
+    let recorded: Vec<Option<String>> = checker
+        .query(
+            "SELECT agent_permission FROM base_audit_mutations WHERE tenant_id=1 AND auditable_type='notification' AND new_values->>'title' IN ('While you were away','Kim Contractor: Please look') ORDER BY id",
+            &[],
+        )
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    ensure(
+        recorded == [Some("review".to_owned()), None, None],
+        "Audit marks only the alert sent without approval, with the level it was sent at",
+    )?;
+
     // What is refused, before anything is sent.
     for (agent, key, input, field) in [
         (owner, ALERT_ME, json!({"title":"Two\nlines"}), "title"),

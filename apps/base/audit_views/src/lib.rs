@@ -53,8 +53,9 @@ pub const VIEW: &str = "admin.audit.log.view";
 const MODULE: &str = "base/audit_views";
 fn permission_label(code: Option<&str>) -> Option<&'static str> {
     match code {
-        Some("skip_review") => Some(bilibi_tenancy::AgentPermission::SkipReview.label()),
-        Some("full") => Some(bilibi_tenancy::AgentPermission::Full.label()),
+        Some("review") => Some(bilibi_tenancy::AgentPermission::Review.saved_label()),
+        Some("skip_review") => Some(bilibi_tenancy::AgentPermission::SkipReview.saved_label()),
+        Some("full") => Some(bilibi_tenancy::AgentPermission::Full.saved_label()),
         _ => None,
     }
 }

@@ -107,7 +107,7 @@ impl Context {
             || self
                 .agent_permission
                 .as_deref()
-                .is_some_and(|permission| !matches!(permission, "skip_review" | "full"))
+                .is_some_and(|permission| !matches!(permission, "review" | "skip_review" | "full"))
             || self.tenant <= 0
             || self.actor.kind.is_empty()
             || self.actor.id.is_empty()

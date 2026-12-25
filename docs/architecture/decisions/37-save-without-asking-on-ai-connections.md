@@ -16,7 +16,7 @@ Each live AI Connect app has one permission level:
 | **Save without asking** | Saves a valid plan directly after the AI reports what it will do |
 | **Full access** | Also skips 2FA checks that exist only because the work came through AI Connect |
 
-A write needs no approval only when its owner declares so with the reason (`WriteHandler::without_approval`), and a plan only when every step does. `describe`, `search` and `plan` report it as `without_approval`, no review card opens for it, and Audit records the write as usual. Today that is `core.user.notification.alert_me` ([ADR 50](./50-people-choose-where-notifications-reach-them.md)).
+A write needs no approval only when its owner declares so with the reason (`WriteHandler::without_approval`), and a plan only when every step does. `describe`, `search` and `plan` report it as `without_approval`, no review card opens for it, and Audit records a send made at **Ask before saving** with that level and that it needed no approval. Today that is `core.user.notification.alert_me` ([ADR 50](./50-people-choose-where-notifications-reach-them.md)).
 
 Actions that always need 2FA still ask for it. The third level does not bypass an operation's ordinary browser 2FA policy.
 
@@ -30,7 +30,7 @@ Tenant administrators holding `admin.agent.permission-cap.manage` can cap the hi
 
 `hello` and `plan` report the effective `permission`, `permission_label`, `permission_cap` and `permission_cap_label`. An AI must state that level honestly and never claim a higher one. **Save without asking** and **Full access** permit `commit` with `without_review: true`; **Ask before saving** returns `review_required` and the AI Connect settings URL, unless the plan needs no approval. A reviewed card stays reviewed at every level.
 
-Every direct AI write remains attributed to the signed-in person and the AI connection. Audit stores the permission code on the mutation and action and shows its plain label in Audit Actions, Data Mutations and Record History.
+Every direct AI write remains attributed to the signed-in person and the AI connection. Audit stores the permission code on the mutation and action of every write the person did not approve (`review` marks a `without_approval` write sent at **Ask before saving**, shown as **Ask before saving, no approval needed**) and shows its plain label in Audit Actions, Data Mutations and Record History.
 
 The same `/ai/confirm/{id}` pattern serves an ordinary `step_up_required` refusal. It records the target tenant and operation, opens the connection's usual step-up window or one-use fresh check, and does not change the app's permission. **Full access** suppresses only checks that exist solely for AI Connect; the target tenant’s sign-in policy and other ordinary step-up policies still apply.
 

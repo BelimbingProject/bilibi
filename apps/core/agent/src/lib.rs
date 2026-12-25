@@ -2921,7 +2921,7 @@ impl bilibi_tenancy::AgentVerifier for GrantVerifier {
             let stored = permission_from_code(&stored_code).map_err(|_| Error::Unauthorized)?;
             let effective = stored.min(cap);
             if let Some(saved) = agent.saved_permission() {
-                if saved == bilibi_tenancy::AgentPermission::Review || saved > effective {
+                if saved > effective {
                     return Err(Error::Unauthorized);
                 }
             }
