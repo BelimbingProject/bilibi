@@ -1263,6 +1263,8 @@ impl State {
                 if let Some(pref) = &self.email_pref {
                     let default_label = if pref.workspace_default {
                         "Follow workspace default (On)"
+                    } else if pref.every_notification {
+                        "Follow my notification settings (On)"
                     } else {
                         "Follow workspace default (Off)"
                     };

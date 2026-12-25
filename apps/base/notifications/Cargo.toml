@@ -10,6 +10,7 @@ bilibi-database.workspace = true
 bilibi-security.workspace = true
 bilibi-module-registry.workspace = true
 inventory.workspace = true
+tokio-postgres.workspace = true
 
 [lints]
 workspace = true

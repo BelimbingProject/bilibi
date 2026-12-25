@@ -191,7 +191,8 @@ impl Handler for Accounts {
                        FROM notifications n WHERE n.tenant_id=u.tenant_id AND n.user_id=u.id),'[]'::jsonb), \
                      coalesce((SELECT jsonb_agg(s.document ORDER BY s.id) FROM user_scim_users s \
                        WHERE s.tenant_id=u.tenant_id AND s.user_id=u.id),'[]'::jsonb), \
-                     coalesce((SELECT jsonb_agg(jsonb_build_object('company',r.company_name,'recipient',r.recipient_kind,'requested_at',r.requested_at::text,'closed_at',r.closed_at::text) ORDER BY r.id) FROM user_two_factor_reset_requests r WHERE r.tenant_id=u.tenant_id AND r.user_id=u.id),'[]'::jsonb) \
+                     coalesce((SELECT jsonb_agg(jsonb_build_object('company',r.company_name,'recipient',r.recipient_kind,'requested_at',r.requested_at::text,'closed_at',r.closed_at::text) ORDER BY r.id) FROM user_two_factor_reset_requests r WHERE r.tenant_id=u.tenant_id AND r.user_id=u.id),'[]'::jsonb), \
+                     coalesce((SELECT jsonb_agg(jsonb_build_object('channel',c.channel,'chosen_at',c.chosen_at::text) ORDER BY c.channel) FROM user_notification_channels c WHERE c.tenant_id=u.tenant_id AND c.user_id=u.id),'[]'::jsonb) \
                      FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.person_id=$2 ORDER BY u.id",
                     &[&scope.tenant(), &subject.person.get()],
                 )
@@ -234,6 +235,7 @@ impl Handler for Accounts {
                         "deleted_at": row.get::<_, Option<String>>(5), "notifications": row.get::<_, Value>(6),
                         "scim_documents": row.get::<_, Value>(7),
                         "two_factor_reset_requests": row.get::<_, Value>(8),
+                        "notification_channels": row.get::<_, Value>(9),
                     })
                 })
                 .collect();
@@ -696,6 +698,7 @@ impl Handler for Accounts {
                                 old: json!({"recipient": user}),
                                 new: json!({}),
                             }));
+                            changes.extend(crate::alerts::forget(sql, tenant, user).await?);
                             Ok(((ids, other), changes))
                         })
                     })

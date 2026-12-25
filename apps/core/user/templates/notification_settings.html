@@ -1,0 +1,12 @@
+{#- The person's Notifications tab of My settings (src/alert_settings.rs,
+    `/settings/notifications`): a switch for each channel, inside the shared
+    settings layout. The form is `data-change`, so each switch raises
+    `keep_channels` with every switch's value. -#}
+{% import "settings.html" as settings %}
+{% import "components.html" as ui %}
+{{ flash }}
+{% call ui::page(variant=bilibi_ui::PageVariant::Form) %}
+{% call settings::layout(header=header, current=current, heading=heading) %}
+{{ body }}
+{% endcall %}
+{% endcall %}

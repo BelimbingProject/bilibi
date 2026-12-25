@@ -1,11 +1,11 @@
 //! Installation-owner recovery for a lost second factor. Customer tenant
 //! administrators have no operation or page control over the shared factor.
+use super::recovery::{security_address, send_after_commit, Emails};
 use super::SETTINGS_PATH;
-use crate::{notifications, reset::normalize_email, UserService};
+use crate::{reset::normalize_email, UserService};
 use bilibi_database::Db;
 use bilibi_database::{Context, Error, MutationTransaction};
-use bilibi_mail::{Address, Message};
-use bilibi_notifications::Notice;
+use bilibi_notifications::{Notice, OwnEmail};
 use serde_json::{json, Value};
 use std::sync::{Arc, OnceLock};
 
@@ -40,52 +40,56 @@ pub(super) struct Account {
     pub(super) id: i64,
     pub(super) tenant: i64,
     pub(super) name: String,
-    pub(super) email: String,
     pub(super) active: bool,
 }
 
 const TARGET_SQL: &str =
-    "SELECT DISTINCT ON (i.id) u.id,u.tenant_id,u.name,i.email,u.status='active' FROM users u JOIN user_identities i ON i.id=u.identity_id JOIN tenants t ON t.id=u.tenant_id LEFT JOIN platform_operator o ON o.singleton AND o.tenant_id=u.tenant_id WHERE u.kind='staff' AND i.deleted_at IS NULL";
+    "SELECT DISTINCT ON (i.id) u.id,u.tenant_id,u.name,u.status='active' FROM users u JOIN user_identities i ON i.id=u.identity_id JOIN tenants t ON t.id=u.tenant_id LEFT JOIN platform_operator o ON o.singleton AND o.tenant_id=u.tenant_id WHERE u.kind='staff' AND i.deleted_at IS NULL";
 
 fn account_from(row: &tokio_postgres::Row) -> Account {
     Account {
         id: row.get(0),
         tenant: row.get(1),
         name: row.get(2),
-        email: row.get(3),
-        active: row.get(4),
+        active: row.get(3),
     }
 }
 
-pub(super) fn reset_notice(body: &str) -> Result<Notice, Error> {
-    let notice = Notice::new(crate::wording::TWO_FACTOR_SUBJECT)
-        .kind("two_factor_reset")
-        .body(body)
-        .url(SETTINGS_PATH);
-    notice.validate()?;
-    Ok(notice)
-}
-
-/// The packaged reset email; `slot` says who reset it. The
-/// reset stands without it, so a mail that cannot be built is only logged.
-pub(super) fn reset_mail(service: &UserService, account: &Account, slot: &str) -> Option<Message> {
-    let to = Address::new(Some(&account.name), &account.email).ok()?;
-    let wording = service
-        .templates
-        .platform_wording(crate::wording::TWO_FACTOR_RESET, &[])
-        .map_err(|error| {
-            bilibi_module_registry::server_log!(
-                Warning,
-                "mail: 2FA reset notice for user {} was not written: {error}",
-                account.id
-            )
-        })
-        .ok()?;
-    Some(Message::text(
-        to,
-        wording["subject"].clone(),
-        format!("{}\n\n{}{SETTINGS_PATH}\n", wording[slot], service.origin),
-    ))
+/// Tells the person their 2FA was reset: on the bell while the account is
+/// active, and by email whatever its standing.
+pub(super) async fn tell_reset(
+    service: &UserService,
+    tx: &mut MutationTransaction<'_>,
+    account: &Account,
+    body: &str,
+    kind: &'static str,
+) -> Result<(), Error> {
+    let (tenant, user) = (account.tenant, account.id);
+    let email = OwnEmail { kind, record: user };
+    if account.active {
+        let notice = Notice::new(crate::wording::TWO_FACTOR_SUBJECT)
+            .kind("two_factor_reset")
+            .email(email.kind, email.record)
+            .body(body)
+            .url(SETTINGS_PATH);
+        notice.validate()?;
+        service
+            .notifications
+            .record_in_tenant(tx, tenant, &[user], &notice)
+            .await?;
+    } else {
+        service
+            .notifications
+            .queue_alerts(tx, tenant, &[], &[user], Some(email))
+            .await?;
+    }
+    if !service.notifications.delivers(tx, tenant).await? {
+        if let Some((name, address)) = security_address(tx.sql(), tenant, user).await? {
+            let letter = Emails::of(service).reset(kind)?;
+            send_after_commit(service, tx, tenant, (&name, &address), letter);
+        }
+    }
+    Ok(())
 }
 
 pub(crate) async fn lock_reset_target(
@@ -153,29 +157,9 @@ pub(super) async fn clear_confirmed(
     Ok((ended, closed))
 }
 
-pub(super) fn wake(
-    service: &UserService,
-    tenant: i64,
-    user: i64,
-    sessions: Vec<(i64, String)>,
-    mail: Option<Message>,
-) {
+pub(super) fn wake(service: &UserService, tenant: i64, user: i64, sessions: Vec<(i64, String)>) {
     service.notifications.changed(tenant, &[user]);
     service.sessions.announce(sessions);
-    let Some(message) = mail else {
-        return;
-    };
-    let mailer = service.mailer.clone();
-    service
-        .background
-        .spawn("a 2FA reset notice", move |mut db| async move {
-            if let Err(error) = mailer.deliver_for(&mut db, tenant, &message).await {
-                bilibi_module_registry::server_log!(
-                    Warning,
-                    "mail: 2FA reset notice for user {user} was not delivered: {error}"
-                );
-            }
-        });
 }
 
 impl UserService {
@@ -227,16 +211,18 @@ impl UserService {
             }
             Err(error) => return Err(error.into()),
         };
-        if account.active {
-            let notice = reset_notice(crate::wording::TWO_FACTOR_SYSTEM_BODY)?;
-            notifications::record_in_tenant(&mut tx, account.tenant, &[account.id], &notice)
-                .await?;
-        }
-        let mail = reset_mail(self, &account, "by_server_admin");
+        tell_reset(
+            self,
+            &mut tx,
+            &account,
+            crate::wording::TWO_FACTOR_SYSTEM_BODY,
+            super::recovery::RESET_BY_SERVER_ADMIN_EMAIL,
+        )
+        .await?;
         let (tenant, user) = (account.tenant, account.id);
         // Live pages subscribe to the service bound at boot, which is this one.
         let service = USERS.get().cloned().ok_or(Error::Internal)?;
-        tx.after_commit(move || wake(&service, tenant, user, ended, mail));
+        tx.after_commit(move || wake(&service, tenant, user, ended));
         tx.commit().await?;
         Ok(TwoFactorEmailReset::Reset)
     }

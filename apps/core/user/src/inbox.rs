@@ -374,22 +374,29 @@ async fn render_inbox(
             Ok(row)
         })
         .collect::<Result<Vec<_>>>()?;
-    let actions = if unread > 0 {
+    let mut actions = Html::EMPTY;
+    if unread > 0 {
         let mut body = fragment(Html::render(&Icon {
             name: "confirm",
             class: "size-3.5 mr-1",
         }))?;
         body.push(&Html::text("Mark all as read"));
-        fragment(Html::render(&Button {
+        actions.push(&fragment(Html::render(&Button {
             id: "mark-all-read-btn",
             button_type: "button",
             event: "mark_all_read",
             body,
             ..Button::default()
-        }))?
-    } else {
-        Html::EMPTY
-    };
+        }))?);
+    }
+    if base == STAFF_PATH {
+        actions.push(&fragment(Html::render(&Button {
+            id: "notification-settings-btn",
+            href: crate::alerts::SETTINGS_PATH,
+            body: Html::text("Settings"),
+            ..Button::default()
+        }))?);
+    }
     let header = fragment(Html::render(&Header {
         title: Html::text("Notifications"),
         subtitle: "",

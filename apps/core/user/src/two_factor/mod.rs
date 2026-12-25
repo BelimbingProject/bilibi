@@ -31,6 +31,7 @@ pub use provider::{Authenticator, METHOD};
 pub use recovery::{
     customer_reset_requests, recovery_customer_account, RequestOutcome, RESET as RESET_OPERATION,
 };
+pub(crate) use recovery::{register_emails, security_address, security_email};
 
 use crate::{credential_attempts, password, UserService};
 use bilibi_audit::{record_action, Attribution};

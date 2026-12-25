@@ -1493,6 +1493,7 @@ dependencies = [
  "bilibi-module-registry",
  "bilibi-security",
  "inventory",
+ "tokio-postgres",
 ]
 
 [[package]]
@@ -2458,6 +2459,7 @@ dependencies = [
  "bilibi-personal-data",
  "bilibi-principal-directory",
  "bilibi-privacy",
+ "bilibi-queue",
  "bilibi-records",
  "bilibi-security",
  "bilibi-session",

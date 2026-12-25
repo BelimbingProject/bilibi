@@ -9,6 +9,7 @@ pub enum SettingsTab {
     Profile,
     Password,
     TwoFactor,
+    Notifications,
     Appearance,
     Search,
     Customisations,
@@ -20,7 +21,7 @@ pub enum SettingsTab {
 
 /// One navigation source for every personal settings page: its tab, id, label
 /// and address.
-const PAGES: [(SettingsTab, &str, &str, &str); 10] = [
+const PAGES: [(SettingsTab, &str, &str, &str); 11] = [
     (
         SettingsTab::Profile,
         "settings-nav-profile",
@@ -38,6 +39,12 @@ const PAGES: [(SettingsTab, &str, &str, &str); 10] = [
         "settings-nav-two-factor",
         "2FA",
         "/settings/two-factor",
+    ),
+    (
+        SettingsTab::Notifications,
+        "settings-nav-notifications",
+        "Notifications",
+        "/settings/notifications",
     ),
     (
         SettingsTab::Appearance,
@@ -87,14 +94,14 @@ const PAGES: [(SettingsTab, &str, &str, &str); 10] = [
 pub const SETTINGS_LOCATION: [&str; 2] = ["Account", "My settings"];
 
 impl SettingsTab {
-    pub fn tabs(&self) -> [Tab<'static>; 10] {
+    pub fn tabs(&self) -> [Tab<'static>; 11] {
         PAGES.map(|(section, id, label, href)| Tab {
             id,
             ..Tab::link(href, label, *self == section)
         })
     }
     /// Every personal settings page as (label, address), in tab order.
-    pub fn pages() -> [(&'static str, &'static str); 10] {
+    pub fn pages() -> [(&'static str, &'static str); 11] {
         PAGES.map(|(_, _, label, href)| (label, href))
     }
 }

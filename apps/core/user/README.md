@@ -20,6 +20,25 @@ The page, bell and AI Connect use `core.user.notification.mark_read` or `core.us
 
 `core.user.todo.list` answers "what waits for me?" in one read: the bell's To do lists with their counts, first items and links. Each [to-do source](../../base/notifications/README.md#to-do-sources) checks the caller itself, so an AI connection sees its person's open work and never more than the connection may see. A list with nothing open is left out; one whose read stopped early stays, with `more` set. `incomplete` names any list that could not be read (`Approvals`, `AI reviews`, `Activities`), so an empty answer means nothing waits only when `incomplete` is empty too.
 
+## Notification channels
+
+**A person can also get their notifications by email, or by any channel an Extension adds, on `/settings/notifications`.** Each switch saves at once. Someone who turns nothing on gets the bell only. The channel contract is in [Base Notifications](../../base/notifications/README.md#channels); the decision is [ADR 50](../../../docs/architecture/decisions/50-people-choose-where-notifications-reach-them.md).
+
+| Part | Rule |
+| --- | --- |
+| Choice | `user_notification_channels`, one row for each channel a person turned on in a tenant. Only that person changes it, on the page or through `core.user.notification.channel.set`; an impersonated session cannot. `core.user.notification.channel.list` reads it. |
+| Queued | `record_rows` queues one `core/user-notification-delivery` job for each recipient and channel, in the notification's transaction. |
+| Runs as | The system principal `notification-delivery`, which holds `core.user.notification.deliver` and `core.user.notice-email.deliver` as installed. A tenant can deny either, and nothing is then queued for it. |
+| Denied | Denying `core.user.notification.deliver` stops only what people got by turning a channel on. Approval, reminder and security emails still go. |
+| Sent | The title and a full link, never the body. A notification without a link opens `/notifications`. |
+| Not sent | The notification was read, the channel is off or not installed, or the account can no longer sign in. |
+| Retried | Up to 12 attempts, about an hour. |
+| Given up | `failed_at` is set and the page says the last notification did not arrive. The next one that arrives, or turning the channel on again, clears it. |
+| Email | The sign-in address, through `base/mail`, with the platform wording `core.user.notification`. |
+| Owner's own email | A notice with `Notice::email` queues one `core/user-notice-email-delivery` job for each recipient in place of the email channel's, decided on `core.user.notice-email.deliver`, whether or not they turned email on. The owner's writer decides what it says and whether it still goes; retries and failures work as above. A 2FA reset is emailed even when the account can no longer sign in, unless it was erased. |
+
+`examples/notification-channels-walkthrough.rs` shows all of this with a stand-in messaging Extension.
+
 A `user_identities` row owns one login address, password, verification state, reset token, sign-in attempts, pending admissions and second-factor enrollment. A `users` row is the tenant-owned account that acts there. Staff identities are installation-wide and may have one live account per tenant; customer identities stay bound to one tenant and never become memberships. [ADR 21](../../../docs/architecture/decisions/21-one-sign-in-several-tenant-memberships.md) records the complete boundary. Invitation administration, acceptance and switching between tenants are built, including the second-factor and company-sign-in handoff.
 
 Role assignments on `/users/{id}` use `base.authz_agent.principal_role.set`, the same reviewed operation as the agent. The page retains its account checks; the operation checks role authority and step-up at commit.
@@ -375,7 +394,7 @@ Security rules:
 
 **Reset 2FA.** After the password is verified, **Lost your phone? Ask for a reset** files a ticket and keeps the sign-in pending. Ordinary staff with memberships in one tenant notify eligible user administrators by bell and email. Requests for administrator, owner, multi-tenant and customer identities go to the installation owner. The owner also receives requests when a tenant has no eligible administrator. SSO sign-ins recover through their identity provider. A repeat within 24 hours reports the first request time.
 
-The existing **Users** grid is the staff worklist: **Asked for a 2FA reset** filters open tickets, a row shows the request time, and eligible rows offer **Reset 2FA**. Capability `admin.user.two-factor-reset` is on User Editor and Tenant Owner. A tenant administrator may reset a staff identity with memberships only in that tenant, except for their own identity, administrators and the installation owner. The installation owner may reset eligible staff and portal accounts in their current tenant. Customer requests appear under **Customer accounts** on the **Customer portal** administration page. Every web or agent reset requires the acting administrator's own fresh 2FA, signs the identity out everywhere, emails the person and closes all open requests for the identity.
+The existing **Users** grid is the staff worklist: **Asked for a 2FA reset** filters open tickets, a row shows the request time, and eligible rows offer **Reset 2FA**. Capability `admin.user.two-factor-reset` is on User Editor and Tenant Owner. A tenant administrator may reset a staff identity with memberships only in that tenant, except for their own identity, administrators and the installation owner. The installation owner may reset eligible staff and portal accounts in their current tenant. Customer requests appear under **Customer accounts** on the **Customer portal** administration page. Every web or agent reset requires the acting administrator's own fresh 2FA, signs the identity out everywhere, emails the person and closes all open requests for the identity. The reset and request emails are queued and retried ([Notification channels](#notification-channels)). No job can serve a request to an installation owner in another tenant, or a reset in a tenant that is suspended or denied the delivery principal; those are sent once.
 
 If the installation owner cannot sign in, they run `bilibi-web two-factor-reset --email <address>` (or `scripts/install-server.sh two-factor-reset <instance> --email <address>`) on the server. It is audited as **System · two-factor-reset** and remains the last resort. See `docs/server-install.md`.
 
@@ -428,7 +447,7 @@ Two limits, both operator settings (Settings › Session), with these defaults:
 **Erasure closes each linked membership as `remove_membership` does, then anonymises it and marks it (`anonymised_at`).** Store `core/user.accounts` under [`base/personal_data`](../../base/personal_data/README.md), [ADR 05](../../../docs/architecture/decisions/05-personal-data-registry.md).
 
 - The membership's sessions, tenant SSO links and notifications go, each unless a hold names it. A hold on a tenant SSO link keeps the membership because erasure would otherwise break the held link.
-- The account's recently opened history goes too ([`base/records`](../../base/records/README.md)).
+- The account's recently opened history goes too ([`base/records`](../../base/records/README.md)), and so do its notification channels, which access and portability include.
 - Every tenant erasure or closed-membership retention anonymises only that tenant's membership and provider links. It never clears the shared identity, email, password, factor, reset token or credential history; the certificate lists the identity as kept because it is shared installation data.
 - The account's SCIM document keeps only its schemas, resource ID and a placeholder `userName`; a first-administrator receipt keeps a placeholder email.
 - Access and portability include every linked account's non-secret SCIM documents, including inactive documents; credentials, sessions, provider secrets and challenges are never exported. The SCIM writer normalizes this document to supported identity attributes, not passwords.

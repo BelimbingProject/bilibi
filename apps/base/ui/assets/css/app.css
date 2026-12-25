@@ -799,7 +799,7 @@ body:has(#app-shell[data-framed="true"]) {
   min-height: var(--spacing-button);
 }
 
-/* Compact icon, tab, choice and pager controls grow on a touch screen.
+/* Compact icon, tab, choice, switch and pager controls grow on a touch screen.
  * Growing real boxes (rather than overlapping invisible hit areas) keeps
  * neighbouring actions and table cells independently reachable. The shared
  * button keeps its one 24 px size on every pointer and width. */
@@ -807,6 +807,7 @@ body:has(#app-shell[data-framed="true"]) {
   .ui-touch-target,
   .ui-icon-button,
   .ui-choice-target,
+  .ui-toggle,
   .ui-tab-scroll,
   [data-tab],
   [data-shared-ui] label:has(input:is([type="checkbox"], [type="radio"])),
@@ -2405,7 +2406,7 @@ dialog .ui-form > [data-form-actions] {
 .flex-table [data-chip][data-drop='after'] { box-shadow: inset 0 -2px 0 var(--color-brand-strong); }
 .flex-table [data-chip] { -webkit-touch-callout: none; }
 @media (pointer: coarse) {
-  .flex-table :is([data-chip], [data-chip] .ui-toggle) { min-height: var(--spacing-control); }
+  .flex-table [data-chip] { min-height: var(--spacing-control); }
 }
 
 /* A tile that accepts the records being dragged lights up (assets/drops.js);

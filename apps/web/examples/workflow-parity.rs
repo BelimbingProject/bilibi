@@ -523,6 +523,8 @@ async fn main() -> Result<(), Failure> {
             &[&scope.tenant(), &scope.user()],
         )
         .await?;
+    // The reference owner is also readable with its own company capability.
+    db.get().await?.execute("INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed,reach) VALUES($1,$2,'reference.approval.view',false,'all')", &[&scope.tenant(),&scope.user()]).await?;
     let unreadable = plans.preview(db, &agent, &op).await?;
     if unreadable["results"][0]["error"]["code"] != "missing_capability"
         || plans.commit(db, &agent_scope, &agent, &op).await.is_ok()

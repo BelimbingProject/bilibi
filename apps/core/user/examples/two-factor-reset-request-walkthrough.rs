@@ -1,10 +1,11 @@
 //! Proves the lost-phone request and administrator reset on a disposable database.
 use bilibi_agent_api::page::Call;
+use bilibi_base::queue::{Config, Executor};
 use bilibi_database::Error;
 use bilibi_user::UserService;
 use hmac::{Hmac, KeyInit, Mac};
 use serde_json::json;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
@@ -57,6 +58,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|_| Error::Invalid)?;
     users
         .confirm_two_factor(db, &admin, &code(&admin_enrollment.key, -1))
+        .await
+        .map_err(|_| Error::Invalid)?;
+
+    let staff_login = users.login(db, "staff@example.test", password).await?;
+    let staff = app.security.guard(db, &staff_login.token).await?;
+    let staff_enrollment = users
+        .begin_two_factor(db, &staff, password)
+        .await
+        .map_err(|_| Error::Invalid)?;
+    users
+        .confirm_two_factor(db, &staff, &code(&staff_enrollment.key, -1))
+        .await
+        .map_err(|_| Error::Invalid)?;
+    let manager_login = users.login(db, "manager@example.test", password).await?;
+    let manager = app.security.guard(db, &manager_login.token).await?;
+    let manager_enrollment = users
+        .begin_two_factor(db, &manager, password)
+        .await
+        .map_err(|_| Error::Invalid)?;
+    users
+        .confirm_two_factor(db, &manager, &code(&manager_enrollment.key, -1))
         .await
         .map_err(|_| Error::Invalid)?;
 
@@ -123,5 +145,103 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await
         .is_err());
     println!("PASS: the reviewed administrator operation spent fresh 2FA, reset the factor, closed the request and ended every session and pending sign-in");
+
+    db.get()
+        .await?
+        .execute(
+            "UPDATE users SET status='suspended' WHERE tenant_id=1 AND id IN (1,3)",
+            &[],
+        )
+        .await?;
+    let presented = admin.clone().presenting_step_up(&format!(
+        "core.user.authenticator:{}",
+        code(&admin_enrollment.key, 1)
+    ));
+    contracts
+        .submit(
+            db,
+            &Call {
+                scope: &presented,
+                credential: &admin_login.token,
+                service: "core/user.administration-pages",
+                event: "reset_two_factor",
+                contract: "core.user.two_factor.reset",
+            },
+            json!({"user_id":staff.user()}),
+        )
+        .await?;
+    users
+        .reset_two_factor_by_email(db, "manager@example.test")
+        .await?;
+
+    // The manager owns this installation; an administrator's own request goes
+    // to them, in the same tenant.
+    let client = db.get().await?;
+    client
+        .execute(
+            "UPDATE users SET status='active' WHERE tenant_id=1 AND id=1",
+            &[],
+        )
+        .await?;
+    client.execute("INSERT INTO user_bootstrap(id,tenant_name,company_name,company_code,admin_email,tenant_id,user_id,company_id) VALUES(1,'Example Labs','Company 001','company_001','manager@example.test',1,1,1)", &[]).await?;
+    db.release();
+    let pending = users.login(db, "admin@example.test", password).await?;
+    let request = users
+        .request_sign_in_two_factor_reset(db, &pending.token, &pending.csrf)
+        .await?;
+    assert_eq!(request.recipient, "Ada Manager");
+
+    bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let worker = tokio::spawn(
+        Executor::from_services(
+            &app.services,
+            &pool,
+            Config {
+                concurrency: 2,
+                poll_interval: Duration::from_millis(100),
+                ..Config::default()
+            },
+        )?
+        .run(stopped),
+    );
+    let until = Instant::now() + Duration::from_secs(60);
+    while db
+        .get()
+        .await?
+        .query_one("SELECT EXISTS(SELECT 1 FROM base_queue_jobs WHERE args ? 'email' AND state<>'completed')", &[])
+        .await?
+        .get::<_, bool>(0)
+    {
+        assert!(Instant::now() < until, "the 2FA emails did not end");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    stop.send(true)?;
+    worker.await??;
+    let mailbox = bilibi_mail::Mailbox::new(std::env::var("BILIBI_MAIL_DIR")?.into(), 100);
+    let mut mails = Vec::new();
+    for entry in mailbox.entries()? {
+        let mail = bilibi_mail::parse(
+            mailbox.read(&entry.id)?.as_bytes(),
+            &bilibi_mail::ParseLimits::default(),
+        )?;
+        let reset = mail
+            .text
+            .unwrap_or_default()
+            .contains("/settings/two-factor");
+        mails.push((mail.to[0].email.clone(), reset));
+    }
+    mails.sort();
+    assert_eq!(
+        mails,
+        [
+            // The same-tenant owner's one request email, and their own reset.
+            ("manager@example.test".to_owned(), false),
+            ("manager@example.test".to_owned(), true),
+            ("staff@example.test".to_owned(), true),
+            ("viewer@example.test".to_owned(), true),
+        ]
+    );
+    println!("PASS: suspended accounts reset from the page and the server are emailed, and a same-tenant owner gets one request email");
     Ok(())
 }

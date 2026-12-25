@@ -1035,11 +1035,21 @@ inventory::submit! { Module {
         });
         agent_operations::bind(activities.clone())?;
         follow_up::bind(activities.clone())?;
-        s.get::<bilibi_notifications::NotificationBoundary>("base/notifications.sink")?
-            .register_todos(Arc::new(reminders::Todos {
-                authentication: s.get("base/tenancy.authentication")?,
-                records,
-            }))?;
+        let notices =
+            s.get::<bilibi_notifications::NotificationBoundary>("base/notifications.sink")?;
+        notices.register_todos(Arc::new(reminders::Todos {
+            authentication: s.get("base/tenancy.authentication")?,
+            records,
+        }))?;
+        notices.register_email(reminders::EMAIL_KIND, Arc::new(reminders::ReminderEmails {
+            authentication: s.get("base/tenancy.authentication")?,
+            notifications: notices.clone(),
+            settings: s.get("base/settings.store")?,
+            locales: s.get("base/locale.locales")?,
+            display: s.get("base/datetime.display")?,
+            templates: s.get(bilibi_templates::SERVICE)?,
+            origin: std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://localhost:3000".into()).trim_end_matches('/').to_owned(),
+        }))?;
         Ok(activities)
     }}, Service { id: reminders::HANDLER, factory: |s| {
         Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(reminders::Sweep {
@@ -1047,13 +1057,8 @@ inventory::submit! { Module {
             authentication: s.get("base/tenancy.authentication")?,
             notifications: s.get("base/notifications.sink")?,
             settings: s.get("base/settings.store")?,
-            mailer: s.get("base/mail.mailer")?,
-            templates: s.get(bilibi_templates::SERVICE)?,
-            locales: s.get("base/locale.locales")?,
-            display: s.get("base/datetime.display")?,
             mutations: s.get("base/database.mutations")?,
             queue: s.get("base/queue.store")?,
-            origin: std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://localhost:3000".into()).trim_end_matches('/').to_owned(),
         }))))
     }}, Service { id: guest_reminders::HANDLER, factory: |s| {
         Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(guest_reminders::GuestReminderJob {

@@ -1,8 +1,8 @@
 # Notifications and to-dos
 
-**Use it for:** telling people something happened (the bell) and putting work on their To do list.
+**Use it for:** telling people something happened (the bell, and the email or messaging app they chose) and putting work on their To do list.
 
-**Not for:** a notifications table, inbox or bell of your own.
+**Not for:** a notifications table, inbox or bell of your own, or a message to a person's email or messaging app sent past their own choice.
 
 Other modules send notifications through `NotificationBoundary`; Core User stores and delivers them after commit.
 
@@ -13,6 +13,32 @@ A recipient may be a customer account: the customer reads the notice on the port
 `record` tells the acting account about its own write. For a named system principal it validates the title and records no self-notification, because that identity has no account or bell. Ordinary account writes retain their transactional self-notification. A system worker can still call `notify` for explicit people; empty, non-positive and ineligible recipients remain refused.
 
 Use `NotificationBoundary::installation_owner` inside the mutation transaction when an installation-wide notice belongs in the active owner’s bell. Core User resolves the bootstrap account and checks its current standing.
+
+## Channels
+
+**A person can also get their notifications by email or a messaging app; a module adds a way by registering a `Channel`.** People turn channels on under **My settings → Notifications** ([Core User](../../core/user/README.md#notification-channels)). The bell always has every notification. A caller of `notify` does nothing for this. The decision is [ADR 50](../../../docs/architecture/decisions/50-people-choose-where-notifications-reach-them.md).
+
+| `Channel` method | What it does |
+| --- | --- |
+| `key` | A stable, unique key such as `telegram`. People's choices are kept under it. |
+| `label` | The name on the settings page. |
+| `reach` | Where this reaches the person: `Ready` with the address they know, `SetUp` with a button to your own page, or `Unavailable` with a reason. Database reads only, because the page asks each time it is drawn. |
+| `send` | Hands over one `Alert`: title, full link, and a key that stays the same on every attempt. Answers `Delivered`, `Retry` or `Refused`. |
+
+- Register it in your service factory: `services.get::<NotificationBoundary>("base/notifications.sink")?.register_channel(channel)?`. Boot refuses a malformed key and a second channel under the same key.
+- Keep who connected which account in your own table, on your own settings page. `send` runs as the system principal `bilibi_user::NOTIFICATION_DELIVERY`, so its scope is that principal's; `Recipient::user` is the person.
+- Keep a service's token in an encrypted setting with `principal_read("your.capability")`, and offer that capability to the principal (`bilibi_authz::OfferedCapabilities`).
+- Call the service through [`base/integration`](../integration/README.md), after `db.release()`.
+- `Retry` when the service is busy, limiting or unreachable. `Refused` when trying again cannot help, such as a person who blocked the sender.
+
+`apps/core/user/examples/notification-channels-walkthrough.rs` holds a complete stand-in messaging Extension to copy from.
+
+**When you send your own email about the same thing,** do not send it yourself. Mark the notice `Notice::email(kind, record)` and register an `EmailWriter` for `kind` in your service factory (`NotificationBoundary::register_email`). Core User queues it in place of the email channel's message, so nobody gets two, and retries and reports it the same way.
+
+- The job holds only the recipient, `kind` and `record`: never a title, name, address, body or secret. A `kind` is a key such as `activity_reminder`; `record` is a positive id.
+- `write` reads the record again and returns the `Letter`, or `None` when the recipient no longer wants it or the thing is no longer open or theirs. An account that can no longer sign in is stopped before it, except for Core User's 2FA reset emails.
+- If your email is optional, also write it for a person who turned email on: ask `NotificationBoundary::chose(client, tenant, user, EMAIL)`.
+- A recipient in another tenant than the write gets no job.
 
 ## To-do sources
 
