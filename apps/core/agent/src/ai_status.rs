@@ -172,11 +172,18 @@ impl AiStatus {
             let client = db.get().await?;
             let client = &**client;
             let instance = Instance::resolve(&self.pages.settings, client).await?;
-            let display = self.pages.display(client, scope).await?;
+            let display = if !live.is_empty() {
+                self.pages
+                    .display
+                    .for_actor(client, scope, &self.pages.locales, None)
+                    .await?
+            } else {
+                bilibi_datetime::DisplayContext::anonymous()
+            };
             let tenant_ai_enabled =
                 crate::tenant_switch::is_enabled(client, &self.pages.settings, scope.tenant())
                     .await?;
-            let last_use = if own_account {
+            let last_use = if own_account && !live.is_empty() {
                 self.pages
                     .integration
                     .own_agent_last_use(client, scope)

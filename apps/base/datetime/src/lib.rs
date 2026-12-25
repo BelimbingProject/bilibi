@@ -324,6 +324,74 @@ impl DisplayPolicy {
             .0)
     }
 
+    /// Resolves `locales` and [`DisplayPolicy::display`] from one settings
+    /// snapshot, falling back to `locales` only when no locale row is stored
+    /// or a stored value fails validation.
+    pub async fn for_actor(
+        &self,
+        client: &(impl GenericClient + Sync),
+        actor: &Scope,
+        locales: &bilibi_locale::Locales,
+        company: Option<OrganisationId>,
+    ) -> Result<DisplayContext> {
+        let keys = [bilibi_locale::LOCALE_KEY, MODE_KEY, TIMEZONE_KEY];
+        let from_session = company.is_none();
+        let resolved_company = company.or_else(|| actor.current_company());
+        let mut read = self
+            .settings
+            .resolve_many(
+                client,
+                actor,
+                Target::User {
+                    company: resolved_company,
+                },
+                &keys,
+            )
+            .await;
+        if from_session
+            && resolved_company.is_some()
+            && matches!(read, Err(Error::Forbidden | Error::NotFound))
+        {
+            read = self
+                .settings
+                .resolve_many(client, actor, Target::User { company: None }, &keys)
+                .await;
+        }
+        match read {
+            Ok(found) => {
+                let locale = match found
+                    .get(bilibi_locale::LOCALE_KEY)
+                    .filter(|r| r.source.is_some())
+                    .and_then(|r| r.value.as_str())
+                    .and_then(bilibi_locale::normalize)
+                {
+                    Some(locale) => locale,
+                    None => locales.resolve_global(client, actor, None).await?.locale,
+                };
+                let mode = found
+                    .get(MODE_KEY)
+                    .and_then(|r| r.value.as_str())
+                    .and_then(Mode::parse)
+                    .unwrap_or(Mode::DEFAULT);
+                let timezone = found
+                    .get(TIMEZONE_KEY)
+                    .and_then(|r| r.value.as_str())
+                    .filter(|zone| valid_timezone(zone))
+                    .map_or_else(|| DEFAULT_TIMEZONE.to_owned(), str::to_owned);
+                Ok(DisplayContext {
+                    mode,
+                    timezone,
+                    locale,
+                })
+            }
+            Err(Error::Invalid) => {
+                let locale = locales.resolve(client, actor, None).await?.locale;
+                self.display(client, actor, company, locale).await
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// `display`, and whether the person has a stored time-display mode, from
     /// the same read. An unreadable stored value counts as chosen, so nothing
     /// writes over it.

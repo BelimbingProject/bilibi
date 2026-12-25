@@ -94,47 +94,109 @@ pub(crate) fn appearance_supported(draft: &AppearanceDraft<'_>) -> bool {
             .is_none_or(|value| value.is_empty() || bilibi_locale::supports(value))
 }
 
-/// The account's resolved theme, time display and locale. The locale is
-/// resolved once and handed to the display policy.
+/// The account's resolved theme, time display and locale from one settings
+/// snapshot. Falls back to separate reads only when a stored zone fails
+/// validation, so a bad zone never breaks pages or hides saved preferences.
 pub async fn presentation(
     service: &UserService,
     client: &(impl GenericClient + Sync),
     scope: &Scope,
 ) -> Result<Presentation> {
-    let own = Target::User { company: None };
-    let own_settings = service
+    let keys = [
+        THEME_KEY,
+        bilibi_locale::LOCALE_KEY,
+        bilibi_datetime::MODE_KEY,
+        bilibi_datetime::TIMEZONE_KEY,
+    ];
+    let company = scope.current_company();
+    let mut read = service
         .settings
-        .resolve_many(client, scope, own, &[THEME_KEY, bilibi_locale::LOCALE_KEY])
-        .await?;
-    let theme = own_settings.get(THEME_KEY).ok_or(Error::Internal)?;
+        .resolve_many(client, scope, Target::User { company }, &keys)
+        .await;
+    if company.is_some() && matches!(read, Err(Error::Forbidden | Error::NotFound)) {
+        read = service
+            .settings
+            .resolve_many(client, scope, Target::User { company: None }, &keys)
+            .await;
+    }
+    let (found, invalid_display) = match read {
+        Ok(found) => (found, false),
+        Err(Error::Invalid) => (
+            service
+                .settings
+                .resolve_many(
+                    client,
+                    scope,
+                    Target::User { company: None },
+                    &[THEME_KEY, bilibi_locale::LOCALE_KEY],
+                )
+                .await?,
+            true,
+        ),
+        Err(error) => return Err(error),
+    };
+    let theme = found.get(THEME_KEY).ok_or(Error::Internal)?;
     let theme = match theme.value.as_str() {
         Some("light") if theme.overridden => "light",
         Some("dark") if theme.overridden => "dark",
         _ => "system",
     };
-    let locale = service.locales.resolve(client, scope, None).await?;
-    let own_locale = own_settings
+    let stored_locale = found
         .get(bilibi_locale::LOCALE_KEY)
         .ok_or(Error::Internal)?;
-    let own_locale = if own_locale.overridden {
-        own_locale
+    let own_locale = if stored_locale.overridden {
+        stored_locale
             .value
             .as_str()
             .and_then(bilibi_locale::normalize)
-            .unwrap_or("")
+            .ok_or(Error::Invalid)?
     } else {
         ""
     };
-    let (display, mode_chosen) = service
-        .display
-        .display_and_choice(client, scope, None, locale.locale)
-        .await?;
+    let (locale, language) = if !own_locale.is_empty() {
+        (own_locale, bilibi_locale::entry_language(own_locale))
+    } else if let Some(global) = stored_locale
+        .source
+        .and(stored_locale.value.as_str())
+        .and_then(bilibi_locale::normalize)
+    {
+        (global, bilibi_locale::entry_language(global))
+    } else {
+        let resolved = service.locales.resolve_global(client, scope, None).await?;
+        (resolved.locale, resolved.language)
+    };
+    let (mode, timezone, mode_chosen) = if invalid_display {
+        (
+            Mode::DEFAULT,
+            bilibi_datetime::DEFAULT_TIMEZONE.to_owned(),
+            true,
+        )
+    } else {
+        (
+            found
+                .get(bilibi_datetime::MODE_KEY)
+                .and_then(|r| r.value.as_str())
+                .and_then(Mode::parse)
+                .unwrap_or(Mode::DEFAULT),
+            found
+                .get(bilibi_datetime::TIMEZONE_KEY)
+                .and_then(|r| r.value.as_str())
+                .filter(|zone| bilibi_datetime::valid_timezone(zone))
+                .map_or_else(
+                    || bilibi_datetime::DEFAULT_TIMEZONE.to_owned(),
+                    str::to_owned,
+                ),
+            found
+                .get(bilibi_datetime::MODE_KEY)
+                .is_some_and(|r| r.overridden),
+        )
+    };
     Ok(Presentation {
         theme,
-        mode: display.mode,
-        timezone: display.timezone,
-        locale: locale.locale,
-        language: locale.language,
+        mode,
+        timezone,
+        locale,
+        language,
         own_locale,
         capture_timezone: !mode_chosen && scope.impersonator().is_none(),
     })
@@ -314,126 +376,9 @@ impl UserService {
 
 // ---- Pins -----------------------------------------------------------------
 
-/// One pinned page of the sidebar, in the shape the shell and `/api/pins`
-/// exchange.
-#[derive(Clone, Debug, Serialize)]
-pub struct Pin {
-    pub id: i64,
-    pub label: String,
-    pub url: String,
-    pub icon: Option<String>,
-    pub sort_order: i32,
-}
-
-/// The last non-empty `/` segment of a breadcrumb label.
-pub fn normalize_label(label: &str) -> String {
-    label
-        .split('/')
-        .map(str::trim)
-        .rfind(|segment| !segment.is_empty())
-        .unwrap_or_else(|| label.trim())
-        .to_owned()
-}
-
-/// The canonical path plus the deterministically sorted query: a scheme and
-/// host, the fragment, trailing slashes and parameter order never make a
-/// second pin of the same page. `None` when the result would leave the site.
-pub fn normalize_url(url: &str) -> Option<String> {
-    let url = url.trim();
-    let url = url.split('#').next().unwrap_or("");
-    let (path, query) = match url.split_once('?') {
-        Some((path, query)) => (path, Some(query)),
-        None => (url, None),
-    };
-    // `http://host/a` keeps only `/a`, as the source's URI parse does.
-    let path = match path.split_once("://") {
-        Some((_, rest)) => rest.find('/').map_or("", |at| &rest[at..]),
-        None => path,
-    };
-    let path = path.trim();
-    let mut path = if path.starts_with('/') {
-        path.to_owned()
-    } else {
-        format!("/{path}")
-    };
-    while path.len() > 1 && path.ends_with('/') {
-        path.pop();
-    }
-    // `//host/x` is a link to another site, never a page of this one.
-    if path.starts_with("//") || path.contains('\\') || path.chars().any(char::is_control) {
-        return None;
-    }
-    let sorted = query
-        .and_then(|query| serde_urlencoded::from_str::<Vec<(String, String)>>(query).ok())
-        .map(|pairs| {
-            // A repeated key keeps its last value, as a decoded map does.
-            let mut kept: std::collections::BTreeMap<String, String> = Default::default();
-            kept.extend(pairs);
-            serde_urlencoded::to_string(kept).unwrap_or_default()
-        })
-        .unwrap_or_default();
-    Some(if sorted.is_empty() {
-        path
-    } else {
-        format!("{path}?{sorted}")
-    })
-}
-
-/// The account's pins in display order.
-pub async fn list_pins(client: &impl GenericClient, scope: &Scope) -> Result<Vec<Pin>> {
-    Ok(client
-        .query(
-            "SELECT id,label,url,icon,sort_order FROM user_pins WHERE tenant_id=$1 AND user_id=$2 ORDER BY sort_order,id",
-            &[&scope.tenant(), &scope.user()],
-        )
-        .await?
-        .iter()
-        .map(|row| Pin {
-            id: row.get(0),
-            label: row.get(1),
-            url: row.get(2),
-            icon: row.get(3),
-            sort_order: row.get(4),
-        })
-        .collect())
-}
-
-/// Whether a normalized pin URL is a generic static page (no path parameters
-/// and no query string) that is safe to carry across tenants of the same
-/// portable staff identity without leaking tenant-specific records.
-pub fn pin_route_is_portable(routes: &[&str], url: &str) -> bool {
-    !url.contains('?')
-        && routes
-            .iter()
-            .any(|route| !route.contains('{') && *route == url)
-}
-
-/// Whether a normalized pin URL names a page this deployment serves; a route
-/// pattern's `{param}` segments match any one segment. A pin to a page that is
-/// gone stays stored but is not drawn.
-pub fn pin_route_is_served(routes: &[&str], url: &str) -> bool {
-    let path = url.split('?').next().unwrap_or("");
-    let actual: Vec<_> = path.split('/').collect();
-    if path != "/"
-        && actual.iter().skip(1).any(|segment| {
-            segment.is_empty()
-                || matches!(
-                    segment.to_ascii_lowercase().as_str(),
-                    "." | ".." | "%2e" | ".%2e" | "%2e." | "%2e%2e"
-                )
-        })
-    {
-        return false;
-    }
-    routes.iter().any(|route| {
-        let pattern: Vec<_> = route.split('/').collect();
-        pattern.len() == actual.len()
-            && pattern
-                .iter()
-                .zip(&actual)
-                .all(|(p, a)| (p.starts_with('{') && !a.is_empty()) || p == a)
-    })
-}
+pub use crate::pin_reads::{
+    list_pins, normalize_label, normalize_url, pin_route_is_portable, pin_route_is_served, Pin,
+};
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -548,67 +493,6 @@ fn check_pin_session(scope: &Scope, csrf: &str) -> std::result::Result<(), Prefe
 }
 
 impl UserService {
-    pub fn pin_routes(&self) -> &[&'static str] {
-        &self.pin_routes
-    }
-
-    /// The account's pins in the current tenant, plus generic (non-record) pins
-    /// carried over from other active staff memberships of the same portable
-    /// identity. Record-specific pins never cross tenants.
-    pub async fn list_portable_pins(
-        &self,
-        client: &(impl GenericClient + Sync),
-        scope: &Scope,
-    ) -> Result<Vec<Pin>> {
-        let mut pins = list_pins(client, scope).await?;
-        if scope.impersonator().is_some() {
-            return Ok(pins);
-        }
-        let max_pins = usize::try_from(MAX_PINS).map_err(|_| Error::Internal)?;
-        if pins.len() >= max_pins {
-            return Ok(pins);
-        }
-        let Some(identity) = self
-            .portable_identity_of(client, scope.tenant(), scope.user())
-            .await?
-        else {
-            return Ok(pins);
-        };
-        let rows = client
-            .query(
-                "SELECT p.id,p.label,p.url,p.icon,p.sort_order \
-                 FROM user_pins p \
-                 JOIN users u ON u.tenant_id=p.tenant_id AND u.id=p.user_id \
-                 JOIN user_identities i ON i.id=u.identity_id \
-                 JOIN tenants t ON t.id=u.tenant_id \
-                 WHERE u.identity_id=$1 AND NOT (p.tenant_id=$2 AND p.user_id=$3) \
-                   AND u.kind='staff' AND u.status='active' AND u.deleted_at IS NULL \
-                   AND i.kind='staff' AND i.status='active' AND i.deleted_at IS NULL \
-                   AND t.status='active' AND t.deleted_at IS NULL \
-                 ORDER BY (u.tenant_id=i.last_tenant_id) DESC NULLS LAST,p.sort_order,p.id",
-                &[&identity, &scope.tenant(), &scope.user()],
-            )
-            .await?;
-        let routes = self.pin_routes();
-        for row in rows {
-            if pins.len() >= max_pins {
-                break;
-            }
-            let url: String = row.get(2);
-            if !pin_route_is_portable(routes, &url) || pins.iter().any(|p| p.url == url) {
-                continue;
-            }
-            pins.push(Pin {
-                id: row.get(0),
-                label: row.get(1),
-                url,
-                icon: row.get(3),
-                sort_order: row.get(4),
-            });
-        }
-        Ok(pins)
-    }
-
     /// Toggle the signed-in account's pin and return the resulting list.
     pub async fn toggle_pin(
         &self,

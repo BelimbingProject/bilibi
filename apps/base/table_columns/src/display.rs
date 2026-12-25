@@ -20,6 +20,5 @@ pub(crate) async fn context(
     let Some((locale, display)) = POLICIES.get() else {
         return Ok(DisplayContext::anonymous());
     };
-    let locale = locale.resolve(client, scope, None).await?.locale;
-    display.display(client, scope, None, locale).await
+    display.for_actor(client, scope, locale, None).await
 }

@@ -32,6 +32,7 @@ definitions and the request-scoped display context presentation renders with.
   it can no longer be proven. A stored zone that no longer converts falls back to
   the default instead of breaking pages.
   `DisplayContext::anonymous()` is the pre-sign-in `local` context.
+- `DisplayPolicy::for_actor(client, actor, locales, company)` resolves the actor's regional locale and `DisplayContext` together in one settings read instead of separate `Locales::resolve` and `DisplayPolicy::display` queries.
 - `DisplayContext::render` returns `Rendered` carrying both server-decidable
   texts (`company`, `utc`), the mode's own `text` and an RFC 3339 `iso` value.
   The shared timestamp template must emit both (`data-text-company`,
