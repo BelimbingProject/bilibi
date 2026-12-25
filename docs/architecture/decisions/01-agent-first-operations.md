@@ -54,7 +54,7 @@ A contract declares:
 | Inputs and outputs | Typed. Unknown fields are refused |
 | Capability | The one capability that opens the action |
 | Step-up policy key | Names a step-up policy (section 4). Optional |
-| Idempotency | How a repeated call is recognised, normally an owner version fence |
+| Idempotency | How a repeated call is recognised: the plan's request key on the agent doors. Owner version fences refuse stale edits |
 | Preview and commit | For writes: a preview with no business write, then a commit |
 | Audit | The change records, taken in the same transaction as the write |
 | Channels | Optional: which doors may call it, for technical reasons only (for example an action that needs a browser session). Never a channel restriction on who may do a sensitive action: that is authorization and step-up |
