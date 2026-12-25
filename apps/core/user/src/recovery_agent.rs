@@ -115,5 +115,5 @@ fn output() -> Value {
     json!({"type":"object"})
 }
 inventory::submit! { Contribution::new(DEFINITIONS,"core/user.recovery",Provenance{module:"core/user",source:file!(),line:line!()},&Definitions{
-    operations:&[Operation{key:SEND,title:"Send a recovery email",summary:"Send a verified active member a password-recovery link. The account holder chooses the new password.",keywords:&["user","password","recovery","email"],capability:UPDATE,input,output,handler:Handler::SafeWrite(&Send),channels:Channels::Every,step_up:&[]}],guides:&[],
+    operations:&[Operation{key:SEND,title:"Send a recovery email",summary:"Send a verified active member a password-recovery link. The account holder chooses the new password.",keywords:&["user","password","recovery","email", "forgot password", "cannot sign in"],capability:UPDATE,input,output,handler:Handler::SafeWrite(&Send),channels:Channels::Every,step_up:&[]}],guides:&[],
 })}

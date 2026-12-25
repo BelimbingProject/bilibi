@@ -129,7 +129,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "base/schedule_agent", prove
             key: TASK_LIST,
             title: "List scheduled tasks",
             summary: "Inspect every installed scheduled task, whether it is enabled or paused, permissions a person denied, effective schedule, timing version, execution principal, declared permission bound, and latest run facts.",
-            keywords: &["schedule", "task", "cron", "job", "retention", "enable", "pause"],
+            keywords: &["schedule", "task", "cron", "job", "retention", "enable", "pause", "what runs automatically", "background jobs"],
             capability: VIEW,
             input: schemas::task_list_schema,
             output: schemas::tasks_output,

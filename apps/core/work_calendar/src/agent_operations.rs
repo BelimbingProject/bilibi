@@ -541,12 +541,12 @@ fn write_output() -> Value {
 }
 
 macro_rules! read {
-    ($key:literal, $title:literal, $summary:literal, $cap:expr, $op:expr, $schema:ident) => {
+    ($key:literal, $title:literal, $summary:literal, $cap:expr, $op:expr, $schema:ident $(, say: [$($say:literal),+])?) => {
         Operation {
             key: $key,
             title: $title,
             summary: $summary,
-            keywords: &["calendar", "working hours", "holiday", "business time"],
+            keywords: &["calendar", "working", "hours", "holiday", "business", "time" $(, $($say),+)?],
             capability: $cap,
             input: $schema,
             output: read_output,
@@ -557,12 +557,12 @@ macro_rules! read {
     };
 }
 macro_rules! write {
-    ($key:literal, $title:literal, $summary:literal, $op:expr, $schema:ident) => {
+    ($key:literal, $title:literal, $summary:literal, $op:expr, $schema:ident $(, say: [$($say:literal),+])?) => {
         Operation {
             key: $key,
             title: $title,
             summary: $summary,
-            keywords: &["calendar", "working hours", "holiday", "exception"],
+            keywords: &["calendar", "working", "hours", "holiday", "exception" $(, $($say),+)?],
             capability: MANAGE,
             input: $schema,
             output: write_output,
@@ -643,7 +643,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "core/work_calendar", crate:
         read!("core.work_calendar.list", "List work calendars", "This tenant's work calendars (code, name, status, the zone in force today and the holiday sets each includes), a page at a time, with the total.", LIST, LIST_OP, list_schema),
         read!("core.work_calendar.holiday_set.list", "List holiday sets", "This tenant's holiday sets and the installation-wide ones (code, name, country, division, installation), a page at a time, with the total.", LIST, SETS_OP, sets_schema),
         read!("core.work_calendar.get", "Get a work calendar", "One calendar: its weekly rule versions, included holiday sets and dated exceptions, with the version to write against.", VIEW, GET_OP, get_schema),
-        read!("core.work_calendar.days", "Resolve calendar days", "Each date in a range (at most 731 days) as working, rest, off or holiday, with its opening periods and why.", VIEW, DAYS_OP, days_schema),
+        read!("core.work_calendar.days", "Resolve calendar days", "Each date in a range (at most 731 days) as working, rest, off or holiday, with its opening periods and why.", VIEW, DAYS_OP, days_schema, say: ["is it a public holiday", "is it a working day"]),
         read!("core.work_calendar.business_time", "Business-time arithmetic", "Ask a calendar: is it open at an instant, when does it next open, what instant is a duration of business time later, shift by signed business time, how much business time lies between two instants, which is the nth working day after a date or instant (preserving local time capped at final close).", VIEW, BUSINESS_OP, business_schema),
         read!("core.work_calendar.holiday_set.get", "Get a holiday set", "One holiday set with its holidays (optionally from and to a date) and the calendars that include it.", VIEW, SET_OP, set_schema),
         write!("core.work_calendar.create", "Create a work calendar", "A new calendar with its zone, its first weekly rule and its holiday substitution rule.", CREATE, create_schema),
@@ -654,9 +654,9 @@ inventory::submit! { Contribution::new(DEFINITIONS, "core/work_calendar", crate:
         write!("core.work_calendar.holiday_set.create", "Create a holiday set", "A tenant holiday set, optionally for a country and division (state); the platform operator also creates installation-wide ones.", CREATE_SET, create_set_schema),
         write!("core.work_calendar.holiday_set.copy", "Copy a holiday set", "A new tenant holiday set holding another set's holidays, such as an installation-wide one this tenant wants to change.", COPY_SET, copy_set_schema),
         write!("core.work_calendar.holiday_set.update", "Update a holiday set", "Rename a holiday set or change its country and division.", UPDATE_SET, update_set_schema),
-        write!("core.work_calendar.holiday_set.holidays", "Add or remove holidays", "Add (or rename) and remove whole-day holidays of a set, up to 400 a call: a year at a time.", HOLIDAYS, holidays_schema),
+        write!("core.work_calendar.holiday_set.holidays", "Add or remove holidays", "Add (or rename) and remove whole-day holidays of a set, up to 400 a call: a year at a time.", HOLIDAYS, holidays_schema, say: ["add a public holiday", "office closed"]),
         write!("core.work_calendar.include", "Include a holiday set in a calendar", "Include a holiday set in a calendar, or leave it out.", INCLUDE, include_schema),
     ],
-    guides: &[Guide { key: "core.work_calendar", title: "Work calendars", summary: "Build a calendar, enter holidays and ask business-time questions.", keywords: &["calendar", "working hours", "holiday", "business time", "sla"], capability: VIEW,
+    guides: &[Guide { key: "core.work_calendar", title: "Work calendars", summary: "Build a calendar, enter holidays and ask business-time questions.", keywords: &["calendar", "working", "hours", "holiday", "business", "time", "sla"], capability: VIEW,
         body: "A work calendar says when a tenant does business. Every date resolves to working (with opening periods), rest (the weekly rest day), off (another non-working day) or holiday: a dated exception wins, then a holiday (or a substitute for one) from an included holiday set, then the weekly rule in force. Build one with core.work_calendar.create (code, name, week; the zone defaults to the tenant's). Change the week from a date with core.work_calendar.rule.set; earlier dates keep their rules. Create a holiday set per country or state with core.work_calendar.holiday_set.create, enter a year of holidays in one core.work_calendar.holiday_set.holidays call, and include it with core.work_calendar.include. Installation-wide sets (installation true in core.work_calendar.holiday_set.list) are kept by the platform operator for every tenant: include one like your own; it is read-only, so to change it copy it with core.work_calendar.holiday_set.copy and include the copy instead. A shutdown, a special working day or a half day is core.work_calendar.exception.add. Writes need the version from core.work_calendar.get or .holiday_set.get; plan, show the review, then commit. One plan may write a calendar or set several times: each of those writes names the version you read. Check the result with core.work_calendar.days, and answer due times with core.work_calendar.business_time: add PT8H from an instant gives the due time (a result at a closing time stays there), elapsed measures business time between two instants, shift accepts signed durations (negative counts backwards from the previous close when closed), add_working_days counts working dates, and add_working_days_at preserves local time capped at the destination final close (gaps use the first valid instant, folds the earlier one; zero rolls a non-working date forward). beyond true means the answer lies past the loaded window or 366-day search limit or the calendar has no working time." }],
 }) }

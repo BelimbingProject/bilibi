@@ -370,14 +370,17 @@ fn result_schema() -> Value {
 }
 macro_rules! op {
     ($key:expr,$title:literal,$summary:literal,$cap:expr,$schema:ident,$handler:expr) => {
-        op!($key, $title, $summary, $cap, $schema, $handler, &[])
+        op!($key, $title, $summary, $cap, $schema, $handler, &[], say: [])
     };
     ($key:expr,$title:literal,$summary:literal,$cap:expr,$schema:ident,$handler:expr,$step_up:expr) => {
+        op!($key, $title, $summary, $cap, $schema, $handler, $step_up, say: [])
+    };
+    ($key:expr,$title:literal,$summary:literal,$cap:expr,$schema:ident,$handler:expr,$step_up:expr, say: [$($say:literal),*]) => {
         Operation {
             key: $key,
             title: $title,
             summary: $summary,
-            keywords: &["team", "member", "lead", "crew"],
+            keywords: &["team", "member", "lead", "crew" $(, $say)*],
             capability: $cap,
             input: $schema,
             output: result_schema,
@@ -392,7 +395,7 @@ inventory::submit! {Contribution::new(DEFINITIONS,"core/team.agent",crate::prove
         op!("core.team.list","List teams","Find teams by name or kind, or the sub-teams of a team.",VIEW,list_schema,Handler::Read(&Read::List)),
         op!("core.team.get","Read a team","A team's facts, its leads, the leads of the teams above it, its sub-teams and how many members it has.",VIEW,get_schema,Handler::Read(&Read::Get)),
         op!("core.team.members","List a team's members","One page of a team's members, leads first.",VIEW,members_schema,Handler::Read(&Read::Members)),
-        op!(CREATE,"Create a team","Create a team with one or more leads, an optional parent team and an optional company.",MANAGE,create_schema,Handler::SafeWrite(&Write::Create)),
+        op!(CREATE,"Create a team","Create a team with one or more leads, an optional parent team and an optional company.",MANAGE,create_schema,Handler::SafeWrite(&Write::Create), &[], say: ["set up a team", "group staff"]),
         op!(UPDATE,"Update a team","Rename a team or change its kind, parent team or company, using the version read. Moving a team that gives roles to another company gives them there: role-update permission and step-up.",MANAGE,update_schema,Handler::SafeWrite(&Write::Update),&[STEP_UP_ROLE]),
         op!(ADD_MEMBERS,"Add people to a team","Add staff to a team. People already in it are left as they are. New members hold the team's roles, so adding people to a team that gives roles needs role-update permission, every permission those roles give, and step-up.",MANAGE,members_change_schema,Handler::SafeWrite(&Write::Add),&[STEP_UP_ROLE]),
         op!(REMOVE_MEMBERS,"Remove people from a team","Remove members from a team. A team keeps at least one lead.",MANAGE,members_change_schema,Handler::SafeWrite(&Write::Remove)),

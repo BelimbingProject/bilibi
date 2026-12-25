@@ -1377,11 +1377,24 @@ impl Registry {
         Ok(registry)
     }
 }
+/// The most results one search returns, whatever `limit` asks for.
+pub const SEARCH_LIMIT: usize = 50;
 #[derive(Clone, Copy)]
 pub struct SearchOptions {
     pub kind: Option<Kind>,
     pub limit: usize,
     pub include_unavailable: bool,
+}
+impl SearchOptions {
+    /// What the MCP `search` tool's arguments ask for: its optional `limit`.
+    pub fn from_arguments(arguments: &Value) -> Self {
+        let mut options = Self::default();
+        if let Some(limit) = arguments["limit"].as_u64() {
+            options.limit =
+                usize::try_from(limit).map_or(SEARCH_LIMIT, |n| n.clamp(1, SEARCH_LIMIT));
+        }
+        options
+    }
 }
 impl Default for SearchOptions {
     fn default() -> Self {
@@ -1401,7 +1414,7 @@ impl Registry {
         options: SearchOptions,
     ) -> Result<Vec<Value>> {
         let reach = reach::capabilities(client, scope).await?;
-        let query = search::tokens(words);
+        let query = search::request(words);
         let mut ranked = Vec::new();
         for operation in self.operations.values() {
             let op = operation.definition;
@@ -1446,7 +1459,7 @@ impl Registry {
         ranked.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
         Ok(ranked
             .into_iter()
-            .take(options.limit.clamp(1, 50))
+            .take(options.limit.clamp(1, SEARCH_LIMIT))
             .map(|(_, _, entry)| entry)
             .collect())
     }

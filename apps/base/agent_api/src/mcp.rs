@@ -558,12 +558,9 @@ async fn run_tool(
                 .await?
                 .ok_or_else(mismatch)
         }
-        "search" if args.len() == 1 => {
+        "search" => {
             let query = string(&args, "query").ok_or_else(mismatch)?;
-            let options = SearchOptions {
-                limit: 50,
-                ..SearchOptions::default()
-            };
+            let options = SearchOptions::from_arguments(&Value::Object(args));
             let client = db
                 .get()
                 .await
@@ -1072,8 +1069,11 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "search",
-            "Find available Bilibi operations, guides, pages and page sections for a task.",
-            json!({"query": {"type": "string", "description": "Required. Words from the task, an operation key, a page title or a record kind."}}),
+            "Find available Bilibi operations, guides, pages and page sections for a task, the best matches first.",
+            json!({
+                "query": {"type": "string", "description": "Required. The person's own words for the task, an operation key, a page title or a record kind."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": crate::SEARCH_LIMIT, "description": format!("Most results to return (default {}). Ask for more when none of them fits.", SearchOptions::default().limit)}
+            }),
             true,
         ),
         tool(

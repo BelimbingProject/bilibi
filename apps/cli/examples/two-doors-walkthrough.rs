@@ -402,7 +402,7 @@ async fn main() -> Outcome {
     let (mcp_hello, _) = mcp(&addr, &token, "hello", json!({"message": "two doors"})).await?;
     checks.same("hello", &cli_hello, &mcp_hello);
 
-    let (cli_found, _) = cli.json(&["search", "company", "--limit", "50"]).await?;
+    let (cli_found, _) = cli.json(&["search", "company"]).await?;
     let (mcp_found, _) = mcp(&addr, &token, "search", json!({"query": "company"})).await?;
     checks.same(
         "search: operations and guides",
@@ -410,6 +410,21 @@ async fn main() -> Outcome {
         &mcp_found["result"],
     );
     checks.same("search: pages", &cli_found["pages"], &mcp_found["pages"]);
+    let (cli_more, _) = cli.json(&["search", "company", "--limit", "30"]).await?;
+    let (mcp_more, _) = mcp(
+        &addr,
+        &token,
+        "search",
+        json!({"query": "company", "limit": 30}),
+    )
+    .await?;
+    checks.same("search: more on request", &cli_more, &mcp_more);
+    let count = |found: &Value| found["result"].as_array().map_or(0, Vec::len);
+    checks.expect(
+        "search answers with ten results, and more only when asked",
+        (count(&mcp_found), count(&mcp_more)) == (10, 30),
+        json!([count(&mcp_found), count(&mcp_more)]),
+    );
 
     let read_key = "core.company.reachable";
     let (cli_described, _) = cli.json(&["describe", read_key]).await?;
@@ -747,6 +762,29 @@ async fn main() -> Outcome {
             &format!("a search for \"{words}\" puts the create first"),
             found["result"][0]["key"] == "core.activity.create",
             &found["result"],
+        );
+    }
+    // A person's own words, none of them in the operation's title.
+    for (words, key) in [
+        ("what is waiting for me", "core.user.todo.list"),
+        ("we have a new customer", "core.company.create"),
+        ("which appointments do I have", "core.activity.list"),
+        ("load this Excel file", "base.bulk_data.import.load"),
+        ("take away his access", "core.user.membership.remove"),
+        ("raise the price", "core.product.price.add"),
+    ] {
+        let (found, _) = mcp(&addr, &token, "search", json!({"query": words})).await?;
+        let first: Vec<&Value> = found["result"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(5)
+            .map(|entry| &entry["key"])
+            .collect();
+        checks.expect(
+            &format!("a search for \"{words}\" finds {key} in the first five"),
+            first.iter().any(|found| **found == key),
+            json!(first),
         );
     }
     // Log a call with only what the person said: no times, no status.

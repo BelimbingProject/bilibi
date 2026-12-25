@@ -747,12 +747,12 @@ macro_rules! read {
     };
 }
 macro_rules! write {
-    ($key:literal,$title:literal,$summary:literal,$cap:expr,$action:expr) => {
+    ($key:literal,$title:literal,$summary:literal,$cap:expr,$action:expr $(, say: [$($say:literal),+])?) => {
         Operation {
             key: $key,
             title: $title,
             summary: $summary,
-            keywords: &["address", "office", "postal", "contact"],
+            keywords: &["address", "office", "postal", "contact" $(, $($say),+)?],
             capability: $cap,
             input: || write_schema($action),
             output: object_output,
@@ -777,7 +777,7 @@ inventory::submit! { Contribution::new(DEFINITIONS,"core/address.operations",Pro
         write!("core.address.delete","Delete an address","Soft delete an unattached address using its version. Linked addresses must be unlinked first.",DELETE,Action::Delete),
         write!("core.address.company.attach","Attach a company address","Link an existing address to a writable company with kinds, primary, priority and dates.",bilibi_company::UPDATE,Action::Attach(OwnerKind::Company)),
         write!("core.address.person.attach","Attach a contact address","Link an existing address to a writable person with kinds, primary, priority and dates.",bilibi_person::UPDATE,Action::Attach(OwnerKind::Person)),
-        write!("core.address.company.create_and_attach","Company addresses","Create a manual, unverified address and attach it to a company in one reviewed write.",bilibi_company::UPDATE,Action::CreateAttached(OwnerKind::Company)),
+        write!("core.address.company.create_and_attach","Company addresses","Create a manual, unverified address and attach it to a company in one reviewed write.",bilibi_company::UPDATE,Action::CreateAttached(OwnerKind::Company), say: ["add an office address", "company moved"]),
         write!("core.address.person.create_and_attach","Contact addresses","Create a manual, unverified address and attach it to a person in one reviewed write.",bilibi_person::UPDATE,Action::CreateAttached(OwnerKind::Person)),
         write!("core.address.company.update_attachment","Update a company address link","Replace kinds, primary, priority and dates using the attachment's version.",bilibi_company::UPDATE,Action::UpdateAttachment(OwnerKind::Company)),
         write!("core.address.person.update_attachment","Update a contact address link","Replace kinds, primary, priority and dates using the attachment's version.",bilibi_person::UPDATE,Action::UpdateAttachment(OwnerKind::Person)),

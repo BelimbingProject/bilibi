@@ -27,7 +27,7 @@ use bilibi_agent::{
 use bilibi_base::{
     agent_api::{
         plans::{CredentialHold, PlanAuthority, PlanIdentity, PlannedOperation, Plans},
-        refusal, Attempt, Kind, Registry, SearchOptions,
+        refusal, Attempt, Kind, Registry, SearchOptions, SEARCH_LIMIT,
     },
     integration::{Incoming, Integration, Target},
     settings::Settings,
@@ -1490,11 +1490,11 @@ async fn search(State(app): State<App>, uri: Uri, request: Request) -> Response 
         let Query(query) =
             Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid_request())?;
         let limit = match query.get("limit") {
-            None => 10,
+            None => SearchOptions::default().limit,
             Some(value) => value
                 .parse::<usize>()
                 .ok()
-                .filter(|limit| (1..=50).contains(limit))
+                .filter(|limit| (1..=SEARCH_LIMIT).contains(limit))
                 .ok_or_else(invalid_request)?,
         };
         let kind = match query.get("kind").map(String::as_str) {
