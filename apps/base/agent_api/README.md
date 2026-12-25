@@ -118,8 +118,6 @@ Modules contribute a `ReadyJob` under `READY_JOBS` with a unique key, title, tas
 
 ## The connection check
 
-MCP checks every variant of the opening instructions at startup against a 4,000-character limit.
-
 `hello(instance, scope, message)` in [src/lib.rs](src/lib.rs) (and `Plans::hello` at the agent doors) is what every agent door answers to its connection check: the caller's message (at most `HELLO_MESSAGE_LIMIT` characters), the server name, the active working context (`tenant_id`, `tenant_name`, and `work_company_id` when a working company is active on the scope or when a deskless agent connection's role reaches a single active operating company), `company_left_out` in place of that fallback when the connection's company is withheld for its required sign-in ([Core Agent](../../core/agent/README.md#working-in-another-tenant-or-company)), and for an agent scope the connection's effective `permission`, `permission_label`, `permission_cap`, `permission_cap_label` and `settings_url`. The agent doors add `today` and `weekday` (the company day, or the tenant day without a company), `user_name`, `modules` (installed module IDs), `plan_max_operations` and, for a resolved company, `work_company_name` and, when Currency is installed, `currency` (its base currency or null). The MCP adapter lists it first among the generic tools; the host serves the same body at `GET /api/v1/hello` (`apps/web/README.md`). It is not an operation contract: it needs no capability and, of business data, reads only the company's name, base currency and time zone, so it proves the transport and session. The AI states the reported level honestly and never claims a higher one.
 
 ## MCP agent and client labels
@@ -468,7 +466,7 @@ For reviews after AI switches workspace, see [browser review access](#editable-w
 
 ## Agent connection context
 
-MCP initialization and generated plugin workflow skills use `BUSINESS_CONTEXT` from [src/lib.rs](src/lib.rs): Bilibi is the person's business system, and agents search its operations and guides before answering or claiming a field or action is missing. `REVIEW_INSTRUCTIONS` supplies the same review and approval rule to initialization and the plugin workflow. MCP `serverInfo.name` is `Instance::server_name` (the address with hyphens, the name the connection prompt and the plugin use) and `serverInfo.title` names the address. Plan and commit results carry no instance identity.
+MCP initialization and generated plugin workflow skills use `BUSINESS_CONTEXT` from [src/lib.rs](src/lib.rs): Bilibi is the person's business system, and agents search its operations and guides before answering or claiming a field or action is missing. `REVIEW_INSTRUCTIONS` supplies the same review and approval rule to initialization and the plugin workflow. MCP `serverInfo.name` is `Instance::server_name` (the address with hyphens, the name the connection prompt and the plugin use) and `serverInfo.title` names the address. Plan and commit results carry no instance identity. MCP checks every variant of the opening instructions at startup and requires each to be shorter than 4,000 characters.
 
 ## Where to see completed work
 
