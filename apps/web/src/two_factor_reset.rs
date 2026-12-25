@@ -39,8 +39,12 @@ pub async fn two_factor_reset(pool: &bilibi_database_pool::Pool, args: &[String]
             println!("2FA is already off for {email}. Nothing changed.")
         }
         Err(TwoFactorEmailError::NotFound) => {
-            eprintln!("No staff account uses {email}.");
+            eprintln!("No staff account uses {email}. For a company account, ask them to sign in with company sign-in once and use that verified address, or use the sign-in address their account page names.");
             return Err(Error::NotFound);
+        }
+        Err(TwoFactorEmailError::Ambiguous) => {
+            eprintln!("More than one account uses {email}. Use a company account's internal sign-in address. If {email} is also someone's own sign-in, first give that one a new address with identity-recover.");
+            return Err(Error::Conflict);
         }
         Err(TwoFactorEmailError::Invalid) => {
             eprintln!("{email} is not a valid email address.\n{USAGE}");

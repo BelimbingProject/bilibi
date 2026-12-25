@@ -419,6 +419,7 @@ sudo scripts/install-server.sh two-factor-reset production --email owner@example
 - Already off is not an error: it says so and changes nothing.
 - It shows in the audit log as **System · two-factor-reset**.
 - The command is `bilibi-web two-factor-reset --email <address>` in the instance's environment.
+- `<address>` is the sign-in email. For a company account, it can also be the verified work email while the person belongs to one tenant. If more than one account matches, nothing is reset and the command says what to use.
 
 ## Portable sign-in recovery and retention
 

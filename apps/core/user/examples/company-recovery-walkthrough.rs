@@ -9,7 +9,8 @@ use bilibi_session::Sessions;
 use bilibi_tenancy::{ProofFuture, Scope};
 use bilibi_user::{
     ExternalIdentity, ExternalLogout, IdentityConfiguration, IdentityFuture, IdentityOutcome,
-    IdentityProvider, IdentityPurpose, IdentityRequest, UserService,
+    IdentityProvider, IdentityPurpose, IdentityRequest, TwoFactorEmailError, TwoFactorEmailReset,
+    UserService,
 };
 use serde_json::{json, Value};
 use std::{
@@ -560,6 +561,68 @@ async fn main() -> Outcome<()> {
             .await
             == Some((1, pat)),
         "with one workspace again it signs in",
+    )?;
+
+    println!("\n== two-step verification by the address people see ==");
+    let login = users.login(db, SHARED, "second-company-pass").await?;
+    let session = app.security.guard(db, &login.token).await?;
+    let enrollment = users
+        .begin_two_factor(db, &session, "second-company-pass")
+        .await?;
+    check(
+        enrollment.account == SHARED,
+        "the authenticator entry shows the work email",
+    )?;
+    let team = account_of("team").await?;
+    check(
+        matches!(
+            users
+                .reset_two_factor_by_email(db, "team@company.test")
+                .await,
+            Ok(TwoFactorEmailReset::AlreadyOff)
+        ),
+        "the server reset finds a verified company address",
+    )?;
+    check(
+        matches!(
+            users.reset_two_factor_by_email(db, SHARED).await,
+            Err(TwoFactorEmailError::Ambiguous)
+        ),
+        "an address two accounts use selects neither",
+    )?;
+    check(
+        matches!(
+            users
+                .reset_two_factor_by_email(db, "sky-contact@company.test")
+                .await,
+            Err(TwoFactorEmailError::NotFound)
+        ),
+        "an unverified address selects nobody",
+    )?;
+    let team_sign_in: String = client
+        .query_one(
+            "SELECT i.email FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.id=$1",
+            &[&team],
+        )
+        .await?
+        .get(0);
+    client
+        .execute(
+            "INSERT INTO users(tenant_id,name,status,identity_id) SELECT 2,name,'active',identity_id FROM users WHERE id=$1",
+            &[&team],
+        )
+        .await?;
+    check(
+        matches!(
+            users
+                .reset_two_factor_by_email(db, "team@company.test")
+                .await,
+            Err(TwoFactorEmailError::NotFound)
+        ) && matches!(
+            users.reset_two_factor_by_email(db, &team_sign_in).await,
+            Ok(TwoFactorEmailReset::AlreadyOff)
+        ),
+        "with two workspaces only the sign-in address selects it",
     )?;
     Ok(())
 }

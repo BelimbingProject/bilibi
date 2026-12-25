@@ -30,6 +30,8 @@ pub enum TwoFactorEmailReset {
 pub enum TwoFactorEmailError {
     #[error("No staff account uses that email.")]
     NotFound,
+    #[error("More than one account uses that email.")]
+    Ambiguous,
     #[error("That email address is not valid.")]
     Invalid,
     #[error(transparent)]
@@ -164,7 +166,8 @@ pub(super) fn wake(service: &UserService, tenant: i64, user: i64, sessions: Vec<
 
 impl UserService {
     /// Turns off the confirmed authenticator for the one non-deleted staff identity
-    /// with this email. Already off is success and writes nothing. The audit
+    /// with this sign-in email, or with this verified company address while it
+    /// belongs to one tenant. Already off is success and writes nothing. The audit
     /// actor is the system principal `two-factor-reset`.
     pub async fn reset_two_factor_by_email(
         &self,
@@ -175,7 +178,7 @@ impl UserService {
         let client = db.get().await.map_err(Error::from)?;
         let rows = client
             .query(
-                &format!("{TARGET_SQL} AND lower(i.email)=$1 AND u.deleted_at IS NULL ORDER BY i.id,(t.deleted_at IS NULL AND t.status='active' AND u.status='active') DESC,(o.tenant_id IS NOT NULL) DESC,(u.tenant_id=i.last_tenant_id) DESC,u.tenant_id"),
+                &format!("{TARGET_SQL} AND (lower(i.email)=$1 OR EXISTS(SELECT 1 FROM user_company_sign_ins c WHERE c.user_id=u.id AND c.recovery_email=$1 AND lower(u.work_email)=$1)) AND u.deleted_at IS NULL ORDER BY i.id,(t.deleted_at IS NULL AND t.status='active' AND u.status='active') DESC,(o.tenant_id IS NOT NULL) DESC,(u.tenant_id=i.last_tenant_id) DESC,u.tenant_id"),
                 &[&email],
             )
             .await
@@ -183,7 +186,7 @@ impl UserService {
         let account = match rows.as_slice() {
             [] => return Err(TwoFactorEmailError::NotFound),
             [row] => account_from(row),
-            _ => return Err(Error::Conflict.into()),
+            _ => return Err(TwoFactorEmailError::Ambiguous),
         };
         db.release();
         let client = db.get_mut().await.map_err(Error::from)?;
