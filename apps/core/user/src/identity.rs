@@ -249,6 +249,23 @@ impl ActorVerifier for AccountVerifier {
             Ok(row.get(0))
         })
     }
+    fn company_name<'a>(
+        &'a self,
+        client: &'a dyn ProofClient,
+        scope: &'a Scope,
+        company: OrganisationId,
+    ) -> ProofFuture<'a, String> {
+        Box::pin(async move {
+            Ok(client
+                .query_opt(
+                    "SELECT name FROM companies WHERE tenant_id=$1 AND id=$2",
+                    &[&scope.tenant(), &company.get()],
+                )
+                .await?
+                .ok_or(Error::Internal)?
+                .get(0))
+        })
+    }
     fn default_company<'a>(
         &'a self,
         client: &'a dyn ProofClient,
@@ -279,7 +296,12 @@ impl ActorVerifier for AccountVerifier {
                 .ok_or(Error::Internal)?;
             for id in row.get::<_, Vec<i64>>(0) {
                 let company = OrganisationId::new(id).map_err(|_| Error::Internal)?;
-                if bilibi_tenancy::reaches_work_company(client, scope, company).await? {
+                let default = if scope.is_ai_connection() {
+                    bilibi_company::reachable(client, scope, company).await?
+                } else {
+                    bilibi_tenancy::reaches_work_company(client, scope, company).await?
+                };
+                if default {
                     return Ok(Some(company));
                 }
             }

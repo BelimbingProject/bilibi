@@ -15,7 +15,8 @@ use tokio_postgres::Transaction;
 /// active operating company the caller's role reaches for every step. Never
 /// widens `Scope::current_company`, never reports an archived company, a
 /// trading partner, an unauthorized company, an ambiguous choice, or a
-/// fallback company beside a refused step.
+/// fallback company beside a refused step, nor in place of one withheld for
+/// its required sign-in.
 pub(crate) async fn resolve_work_company_id(
     registry: &Registry,
     parties: &PartyProofs,
@@ -28,6 +29,7 @@ pub(crate) async fn resolve_work_company_id(
         return Ok(Some(company.get()));
     }
     if !valid
+        || scope.withheld_company().is_some()
         || scope.agent().is_none()
         || scope.setup_operator().is_some()
         || operations.is_empty()
@@ -115,7 +117,10 @@ pub(crate) async fn resolve_hello_work_company_id(
     if let Some(company) = scope.current_company() {
         return Ok(Some(company.get()));
     }
-    if scope.agent().is_none() || scope.setup_operator().is_some() {
+    if scope.withheld_company().is_some()
+        || scope.agent().is_none()
+        || scope.setup_operator().is_some()
+    {
         return Ok(None);
     }
     let keys: Vec<&str> = registry

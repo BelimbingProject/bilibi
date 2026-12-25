@@ -175,6 +175,16 @@ impl Plans {
             )
             .map_err(Error::InvalidInput)?;
         }
+        if let Some(withheld) = scope.withheld_company() {
+            let takes_company = registered.input["properties"].get("company_id").is_some();
+            let names_company = !op.input["company_id"].is_null()
+                || op.input["company_ids"]
+                    .as_array()
+                    .is_some_and(|ids| !ids.is_empty());
+            if takes_company && !names_company {
+                return Err(crate::invalid("company_id", withheld.refusal()).into());
+            }
+        }
         crate::authorize_target_detailed(tx, scope, registered.definition.capability, &op.input)
             .await?;
         let Handler::SafeWrite(owner) = registered.definition.handler else {

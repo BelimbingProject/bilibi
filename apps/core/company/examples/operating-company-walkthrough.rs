@@ -47,6 +47,20 @@ async fn connect_full_access(
     browser_scope: &Scope,
     label: &str,
 ) -> Result<(AgentClaims, Scope)> {
+    let (claims, _) = connect_device(db, grants, browser_scope, label).await?;
+    let scope = grants
+        .seal(db, &claims, "operating-company-walkthrough", None)
+        .await
+        .map_err(|error| format!("seal failed: {error:?}"))?;
+    Ok((claims, scope))
+}
+
+async fn connect_device(
+    db: &mut bilibi_database::Db,
+    grants: &AgentAccess,
+    browser_scope: &Scope,
+    label: &str,
+) -> Result<(AgentClaims, String)> {
     let device = grants
         .start_device(db, CLIENT_ID, label)
         .await
@@ -64,11 +78,7 @@ async fn connect_full_access(
         .authenticate(db, &tokens.access_token, None)
         .await
         .map_err(|error| format!("authenticate failed: {error:?}"))?;
-    let scope = grants
-        .seal(db, &claims, "operating-company-walkthrough", None)
-        .await
-        .map_err(|error| format!("seal failed: {error:?}"))?;
-    Ok((claims, scope))
+    Ok((claims, tokens.access_token))
 }
 
 /// Connects an app the way most AI apps do: the person approves it in the
@@ -153,6 +163,28 @@ async fn exchange(address: &str, token: &str, path: &str) -> Result<(u16, String
         .and_then(|status| status.parse().ok())
         .ok_or("no response status")?;
     Ok((status, body.to_owned()))
+}
+
+/// A read as an AI app sends it, through the `/api/v1` door.
+async fn call_read(address: &str, token: &str, key: &str) -> Result<serde_json::Value> {
+    let mut stream = tokio::net::TcpStream::connect(address).await?;
+    let body = json!({"input": {}}).to_string();
+    let request = format!(
+        "POST /api/v1/operations/{key}/call HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(request.as_bytes()).await?;
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await?;
+    let text = String::from_utf8_lossy(&raw);
+    let (head, body) = text.split_once("\r\n\r\n").ok_or("no response head")?;
+    require(
+        head.contains(" 200 "),
+        format!("{key} did not answer: {text}"),
+    )?;
+    let start = body.find('{').ok_or("no JSON body")?;
+    let end = body.rfind('}').ok_or("no JSON body")?;
+    Ok(serde_json::from_str(&body[start..=end])?)
 }
 
 fn require(ok: bool, detail: impl Into<String>) -> Result<()> {
@@ -941,6 +973,122 @@ async fn main() -> Result<()> {
             .get(0)
     };
     db.release();
+    // A person with desks in two companies, approved with a password and then
+    // linked to the company that requires its own sign-in, which is their
+    // default: nothing lands in the other company unless it is named.
+    {
+        let client = db.get().await?;
+        client
+            .batch_execute(
+                "INSERT INTO persons(id,tenant_id,code,name,kind) OVERRIDING SYSTEM VALUE VALUES(9401,1,'WT-DESKS','Two desks','human'); \
+                 INSERT INTO user_identities(id,kind,email,password_hash,last_tenant_id) OVERRIDING SYSTEM VALUE SELECT 94, kind, 'two-desks@example.test', password_hash, 1 FROM user_identities WHERE id = 4; \
+                 INSERT INTO users(id,tenant_id,identity_id,name,person_id) VALUES(94,1,94,'Two desks',9401); \
+                 INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,9401,1),(1,9401,2); \
+                 UPDATE users SET last_desk_id=2 WHERE id=94; \
+                 INSERT INTO principal_roles(tenant_id,user_id,role_id) SELECT 1, 94, id FROM roles WHERE tenant_id = 1 AND grant_all AND name = 'admin'",
+            )
+            .await?;
+    }
+    db.release();
+    let desks_token = app
+        .user
+        .login(db, "two-desks@example.test", password)
+        .await?
+        .token;
+    let desks_browser = {
+        let client = db.get().await?;
+        app.security.sessions.check(&**client, &desks_token).await?
+    };
+    db.release();
+    let (desks_claims, desks_bearer) =
+        connect_device(db, &grants, &desks_browser, "Two desks").await?;
+    let withheld_name: String = {
+        let client = db.get().await?;
+        client
+            .execute(
+                "INSERT INTO user_external_identities(tenant_id,provider_id,company_id,user_id,issuer,subject) SELECT 1,id,2,94,'https://example.test','two-desks' FROM user_identity_providers WHERE public_id='wt-sso'",
+                &[],
+            )
+            .await?;
+        client
+            .query_one("SELECT name FROM companies WHERE tenant_id=1 AND id=2", &[])
+            .await?
+            .get(0)
+    };
+    db.release();
+    let desks_ai = grants
+        .seal(db, &desks_claims, "operating-company-walkthrough", None)
+        .await
+        .map_err(|error| format!("seal failed: {error:?}"))?;
+    let hello = plans
+        .hello(db, &desks_ai, None)
+        .await?
+        .ok_or("two-desk hello returned None")?;
+    require(
+        desks_ai.current_company().is_none()
+            && hello.get("work_company_id").is_none()
+            && hello["company_left_out"]["id"] == 2,
+        format!("the withheld default company is not replaced: {hello}"),
+    )?;
+    let desks_authority = AgentPlan {
+        grants: &grants,
+        claims: &desks_claims,
+    };
+    let unnamed = [PlannedOperation {
+        key: "base.authz_agent.role.create".into(),
+        input: json!({"name": "Unnamed company role"}),
+    }];
+    let refused = plans.preview(db, &desks_authority, &unnamed).await?;
+    let message = refused["results"][0]["error"]["fields"]["company_id"][0]
+        .as_str()
+        .unwrap_or("");
+    require(
+        refused["valid"] == false
+            && refused["work_company_id"].is_null()
+            && message.contains(&withheld_name)
+            && message.contains("connect this app again"),
+        format!("a write naming no company is refused with the next step: {refused}"),
+    )?;
+    let committed = plans
+        .commit(db, &desks_ai, &desks_authority, &unnamed)
+        .await;
+    let written: i64 = {
+        let client = db.get().await?;
+        client
+            .query_one(
+                "SELECT count(*) FROM roles WHERE tenant_id=1 AND name='Unnamed company role'",
+                &[],
+            )
+            .await?
+            .get(0)
+    };
+    db.release();
+    require(
+        committed.is_err() && written == 0,
+        format!("the refused write wrote {written} rows: {committed:?}"),
+    )?;
+    let named = [PlannedOperation {
+        key: "base.authz_agent.role.create".into(),
+        input: json!({"name": "Named company role", "company_id": 1}),
+    }];
+    plans
+        .commit(db, &desks_ai, &desks_authority, &named)
+        .await?;
+    let written: i64 = {
+        let client = db.get().await?;
+        client
+            .query_one(
+                "SELECT count(*) FROM roles WHERE tenant_id=1 AND name='Named company role' AND company_id=1",
+                &[],
+            )
+            .await?
+            .get(0)
+    };
+    db.release();
+    require(
+        written == 1,
+        "a write that names the other company is saved",
+    )?;
     tokio::spawn(async move {
         let _ = axum::serve(
             listener,
@@ -949,6 +1097,11 @@ async fn main() -> Result<()> {
         )
         .await;
     });
+    let listed = call_read(&address, &desks_bearer, "base.authz_agent.role.list").await?;
+    require(
+        listed["company_left_out"]["name"] == withheld_name.as_str(),
+        format!("a read answers and says which company was left out: {listed}"),
+    )?;
     let (status, html) = exchange(&address, &one, "/imports").await?;
     require(
         status != 403

@@ -107,9 +107,12 @@ impl AgentAccess {
         {
             scope = self
                 .authentication
-                .reprove_work_company(client, &scope, company)
+                .choose_work_company(client, &scope, company)
                 .await
                 .map_err(crate::refused)?;
+            if scope.current_company() != Some(company) {
+                return Err(crate::refused(Error::Forbidden));
+            }
         }
         Ok(scope)
     }
@@ -124,17 +127,10 @@ impl AgentAccess {
             return Ok(scope);
         };
         let company = OrganisationId::new(company).map_err(|_| Error::Internal)?;
-        match self
-            .authentication
-            .reprove_work_company(client, &scope, company)
+        self.authentication
+            .choose_work_company(client, &scope, company)
             .await
-        {
-            Ok(chosen) => Ok(chosen),
-            Err(Error::Unauthorized | Error::Forbidden | Error::NotFound | Error::Invalid) => {
-                Ok(scope)
-            }
-            Err(error) => Err(error.into()),
-        }
+            .map_err(crate::refused)
     }
 
     async fn working_from(
@@ -539,10 +535,7 @@ async fn work_company(
     company: OrganisationId,
 ) -> bilibi_agent_api::Result<String> {
     if !bilibi_tenancy::satisfies_sign_in(sql, scope, company).await? {
-        return Err(field(
-            "company_id",
-            "requires its own sign-in. Ask the person to sign in to Bilibi through that company, then connect this app again.",
-        ));
+        return Err(field("company_id", bilibi_tenancy::REQUIRES_OWN_SIGN_IN));
     }
     if !bilibi_tenancy::reaches_work_company(sql, scope, company).await? {
         return Err(field(

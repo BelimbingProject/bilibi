@@ -90,10 +90,13 @@ pub fn work_company_id(scope: &Scope, input: &Value) -> crate::Result<i64> {
             .filter(|id| *id > 0)
             .ok_or_else(|| invalid("company_id", "must be a positive company ID")),
         _ => scope.current_company().map(|id| id.get()).ok_or_else(|| {
-            invalid(
-                "company_id",
-                "Pass company_id, or switch to a working company with core.agent.company.switch.",
-            )
+            match scope.withheld_company() {
+                Some(withheld) => invalid("company_id", withheld.refusal()),
+                None => invalid(
+                    "company_id",
+                    "Pass company_id, or switch to a working company with core.agent.company.switch.",
+                ),
+            }
         }),
     }
 }

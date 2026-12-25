@@ -215,6 +215,33 @@ pub trait ActorVerifier: Send + Sync {
     ) -> ProofFuture<'a, bool> {
         Box::pin(async { Ok(true) })
     }
+    /// The name a refusal gives `company`.
+    fn company_name<'a>(
+        &'a self,
+        _client: &'a dyn ProofClient,
+        _scope: &'a Scope,
+        company: OrganisationId,
+    ) -> ProofFuture<'a, String> {
+        Box::pin(async move { Ok(format!("Company {}", company.get())) })
+    }
+}
+
+/// What follows the company's name, or the field naming it, when an AI
+/// connection is held to a company's required sign-in.
+pub const REQUIRES_OWN_SIGN_IN: &str = "requires its own sign-in. Ask the person to sign in to Bilibi through that company, then connect this app again.";
+
+/// The company an AI connection chose, or would default to, and does not work
+/// in because that company requires its own sign-in. No other company takes
+/// its place: a write that names none is refused.
+#[derive(Clone, Debug)]
+pub struct WithheldCompany {
+    pub id: OrganisationId,
+    pub name: String,
+}
+impl WithheldCompany {
+    pub fn refusal(&self) -> String {
+        format!("{} {REQUIRES_OWN_SIGN_IN}", self.name)
+    }
 }
 
 /// How the person behind a request signed in, for a company that requires its
@@ -543,6 +570,7 @@ pub struct Scope {
     /// The staff workplace selected or resolved at authentication, kept only
     /// while the verifier confirms the account has a live desk there.
     company: Option<OrganisationId>,
+    withheld: Option<WithheldCompany>,
     pub tenant_name: String,
     pub user_name: String,
     pub email: String,
@@ -592,6 +620,15 @@ impl Scope {
     /// Customer affiliation companies are returned only by `current_company`.
     pub fn chosen_company(&self) -> Option<OrganisationId> {
         self.company
+    }
+    /// The company left out of an AI connection for its required sign-in.
+    /// [`Scope::current_company`] never names another in its place.
+    pub fn withheld_company(&self) -> Option<&WithheldCompany> {
+        self.withheld.as_ref()
+    }
+    /// Whether an AI connection's edge sealed this scope.
+    pub fn is_ai_connection(&self) -> bool {
+        matches!(self.sign_in, Some(SignIn::Connection(_)))
     }
     /// The named system principal this scope runs as, `None` for an account
     /// (`Actor::principal`). A principal scope has no user, person,
@@ -1064,6 +1101,20 @@ impl Authentication {
         self.reprove_work_company(client, scope, company).await?;
         Ok(())
     }
+    /// The scope of an AI connection that chose `company`: it works there
+    /// while the account does, else in its default desk. A company that
+    /// requires another sign-in is withheld, not replaced.
+    pub async fn choose_work_company(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company: OrganisationId,
+    ) -> Result<Scope> {
+        let mut chosen = scope.clone();
+        chosen.company = Some(company);
+        chosen.withheld = None;
+        self.reprove(client, &chosen).await
+    }
     pub async fn reprove_work_company(
         &self,
         client: &(impl GenericClient + Sync),
@@ -1178,6 +1229,7 @@ impl Authentication {
             step_up: None,
             sign_in,
             company: None,
+            withheld: None,
             tenant_name: row.get(0),
             user_name: identity.name,
             email: identity.email,
@@ -1189,15 +1241,14 @@ impl Authentication {
         // A customer has no company switcher: its company is its affiliation's.
         let company = company.filter(|_| identity.kind == AccountKind::Staff);
         if let Some(company) = company.and_then(|id| OrganisationId::new(id).ok()) {
-            if reaches_work_company(client, &scope, company).await? {
-                scope.company = Some(company);
-            }
+            select_company(verifier.as_ref(), client, &mut scope, company).await?;
         }
-        if scope.company.is_none() && identity.kind == AccountKind::Staff {
+        if scope.company.is_none()
+            && scope.withheld.is_none()
+            && identity.kind == AccountKind::Staff
+        {
             if let Some(company) = verifier.default_company(client, &scope).await? {
-                if reaches_work_company(client, &scope, company).await? {
-                    scope.company = Some(company);
-                }
+                select_company(verifier.as_ref(), client, &mut scope, company).await?;
             }
         }
         Ok(scope)
@@ -1244,6 +1295,7 @@ impl Authentication {
             step_up: None,
             sign_in: None,
             company: None,
+            withheld: None,
             tenant_name: row.get(0),
             user_name: format!("System · {principal}"),
             email: String::new(),
@@ -1332,21 +1384,19 @@ impl Authentication {
         }
         let sign_in = if scope.job {
             None
-        } else if scope.agent.is_some() {
-            Some(match &scope.sign_in {
-                Some(SignIn::Connection(link)) => SignIn::Connection(*link),
-                _ => SignIn::Connection(None),
-            })
         } else {
             scope.sign_in.clone()
         };
+        let chosen = scope
+            .chosen_company()
+            .or_else(|| scope.withheld.as_ref().map(|withheld| withheld.id));
         let mut fresh = self
             .authenticate_session_inner(
                 client,
                 scope.tenant(),
                 scope.user(),
                 scope.impersonator().map(Impersonator::user),
-                scope.chosen_company().map(OrganisationId::get),
+                chosen.map(OrganisationId::get),
                 (scope.csrf.clone(), sign_in),
             )
             .await?;
@@ -1382,6 +1432,28 @@ impl Authentication {
         }
         Ok(fresh)
     }
+}
+
+/// Works in `company` when the account's desk there stands and its sign-in
+/// does, and withholds it from an AI connection when only the sign-in fails.
+async fn select_company(
+    verifier: &dyn ActorVerifier,
+    client: &dyn ProofClient,
+    scope: &mut Scope,
+    company: OrganisationId,
+) -> Result<()> {
+    if !verifier.reaches_company(client, scope, company).await? {
+        return Ok(());
+    }
+    if satisfies_sign_in(client, scope, company).await? {
+        scope.company = Some(company);
+    } else if scope.is_ai_connection() {
+        scope.withheld = Some(WithheldCompany {
+            id: company,
+            name: verifier.company_name(client, scope, company).await?,
+        });
+    }
+    Ok(())
 }
 
 /// Whether the way this request's person signed in satisfies `company`'s

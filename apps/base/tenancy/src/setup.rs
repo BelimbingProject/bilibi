@@ -61,6 +61,7 @@ impl Authentication {
             step_up: fresh.step_up.clone(),
             sign_in: None,
             company: None,
+            withheld: None,
             tenant_name: row.get(0),
             user_name: fresh.user_name.clone(),
             email: fresh.email.clone(),
