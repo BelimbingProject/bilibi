@@ -521,6 +521,8 @@ impl Grants {
         rule: Option<Direct>,
     ) -> Result<()> {
         self.known(key)?;
+        // Keep the rule read by validate_direct stable through the write.
+        lock_tenant_grants(tx, actor.tenant()).await?;
         self.verify_actor(tx.sql(), actor).await?;
         authorize_key(tx.sql(), actor, "admin.authz.role.update").await?;
         self.verify_user(tx.sql(), actor, user).await?;
@@ -544,7 +546,6 @@ impl Grants {
             _ => None,
         };
         tx.mutate(|sql|Box::pin(async move {
-            sql.execute("SELECT pg_advisory_xact_lock(841318,$1::integer)",&[&i32::try_from(tenant).map_err(|_|Error::Invalid)?]).await?;
             let old=sql.query_opt("SELECT is_allowed,reach FROM principal_capabilities WHERE tenant_id=$1 AND user_id=$2 AND capability=$3",&[&tenant,&user,&key]).await?.map(|row|(row.get::<_,bool>(0),row.get::<_,String>(1)));
             let old_reach=old.as_ref().filter(|(allowed,_)|*allowed).map(|(_,reach)|reach.clone());
             match allowed {
@@ -555,14 +556,9 @@ impl Grants {
         })).await?;
         Ok(())
     }
-    /// Whether the actor may set `rule` for `key` on `user`, for both the
-    /// write and an agent review: a rule gives no more reach than the actor
-    /// holds (#683). An allow needs the key at least as far as it reaches.
-    /// Clearing a rule on a key that supports reach needs the key as far as
-    /// the account reaches once the rule is gone, whatever the rule was
-    /// (allow, deny or none), on the actor's own account too; a clear that
-    /// leaves the key unheld needs nothing more. Setting a deny only narrows
-    /// and checks no reach.
+    /// Review and commit both limit an allow to the actor's own reach (#683).
+    /// Clearing a rule requires the resulting reach, even on the actor's own
+    /// account. For keys without record reach, lifting a deny requires the key.
     pub async fn validate_direct(
         &self,
         client: &(impl GenericClient + Sync),
@@ -583,22 +579,24 @@ impl Grants {
                 self.reach_supported(key, reach)?;
                 reach
             }
-            None => {
-                if !self
-                    .vocabulary
-                    .capabilities
-                    .get(key)
-                    .is_some_and(|c| c.definition.reach)
-                {
-                    return Ok(());
-                }
+            None if self.has_record_reach(key) => {
                 match crate::effective::reach_without_direct(client, actor, user, key).await? {
                     Some(after) => after,
                     None => return Ok(()),
                 }
             }
+            None => {
+                let denied = client.query_opt(
+                    "SELECT 1 FROM principal_capabilities WHERE tenant_id=$1 AND user_id=$2 AND capability=$3 AND NOT is_allowed",
+                    &[&actor.tenant(), &user, &key],
+                ).await?;
+                if denied.is_none() {
+                    return Ok(());
+                }
+                Reach::All
+            }
         };
-        if crate::effective_capabilities_in_company(client, actor, actor.user(), None)
+        if crate::effective_grants_in_company(client, actor, None)
             .await?
             .reaches(key, needed)
         {
@@ -631,16 +629,15 @@ impl Grants {
             .await?;
         tx.commit().await
     }
-    /// Whether `key` may be given with `reach`: `all` always, a narrower
-    /// reach only on a key that supports it.
+    fn has_record_reach(&self, key: &str) -> bool {
+        self.vocabulary
+            .capabilities
+            .get(key)
+            .is_some_and(|c| c.definition.reach)
+    }
+    /// Only keys with record reach accept a narrower grant than `all`.
     pub fn reach_supported(&self, key: &str, reach: Reach) -> Result<()> {
-        if reach == Reach::All
-            || self
-                .vocabulary
-                .capabilities
-                .get(key)
-                .is_some_and(|c| c.definition.reach)
-        {
+        if reach == Reach::All || self.has_record_reach(key) {
             Ok(())
         } else {
             Err(Error::Refused(format!(
@@ -1363,7 +1360,7 @@ fn role_unavailable() -> Error {
 }
 
 /// The per-tenant lock grant writes that check the tenant's other grants take
-/// (the same key the direct-capability write takes in its mutation).
+/// before validation and hold until commit.
 async fn lock_tenant_grants(tx: &MutationTransaction<'_>, tenant: i64) -> Result<()> {
     tx.sql()
         .execute(
