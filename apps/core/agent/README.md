@@ -118,6 +118,10 @@ The `shell.ai` embed (`src/ai_status.rs`, `templates/ai_status.html`, operation 
 - The panel follows the person's own changes live through `AgentAccess::subscribe_connections` (approve, switch or revoke) and `Integration::subscribe_agent_activity` (a recorded request). `AgentAccess::subscribe_liveness` also wakes the open panel once a minute.
 - An impersonating or agent session sees neither prompt nor connections, only that AI bots are connected from the person's own account.
 
+## Ready-made jobs
+
+In My settings → AI Connect, copy a job into an AI app that supports scheduled tasks. Check that the app can reach this installation when you are away. The job asks for a draft or summary. A person sends it.
+
 ## Connect a local agent
 
 Give your app this instance's MCP address and sign in through your browser.
@@ -184,7 +188,7 @@ The plugin is thin. MCP, `/api/v1`, OAuth and the agent registry remain in Base 
 - The `<name>` workflow skill uses the generic tools and every registered app tool, identifies the instance, and carries the agent self-report rule from ADR 01.
 - The `<name>-setup` skill states the connection facts as the prompt does: the server and its name, how sign-in works, where the AI switch is, and the `hello` check.
 - The builder generates one skill per MCP App and per guide in the Agent API registry. Guide bodies remain live behind the guide tool and never enter the package.
-- The workflow opens with `bilibi_agent_api::BUSINESS_CONTEXT`. `REVIEW_INSTRUCTIONS` supplies the shared editable-review and explicit-approval contract to MCP initialization, plan and commit descriptions, and the plugin workflow.
+- The workflow opens with `bilibi_agent_api::BUSINESS_CONTEXT`. `REVIEW_INSTRUCTIONS` supplies the shared editable-review and explicit-approval contract to MCP initialization and the plugin workflow.
 
 ### Harness adapters
 

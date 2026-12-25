@@ -1441,8 +1441,8 @@ async fn body(request: Request<Body>) -> Result<Map<String, Value>, Refusal> {
 // --- /api/v1 -----------------------------------------------------------------
 
 /// The connection check (`bilibi_agent_api::hello`): the bearer edge proved
-/// the transport, the grant and the AI switch before this ran, and it reads
-/// nothing, so its answer never depends on a capability.
+/// the transport, the grant and the AI switch before this ran, and its answer
+/// never depends on a capability.
 async fn hello(State(app): State<App>, uri: Uri, request: Request) -> Response {
     // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();

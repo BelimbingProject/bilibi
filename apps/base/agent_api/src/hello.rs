@@ -14,7 +14,9 @@ pub const HELLO_MESSAGE_LIMIT: usize = 200;
 /// connection), and for an agent connection the live AI Connect permission
 /// and role cap, and the installation's operation limit per plan
 /// (`plan_max_operations`), so a caller can chunk a batch before sending it.
-/// It reads no business data and needs no capability, so a working call
+/// [`crate::plans::Plans::hello`] adds the day, the person's name, the installed
+/// modules and the company's name and currency.
+/// It needs no capability, so a working call
 /// proves the transport and the session; a later refusal of a business
 /// operation is then a permission answer. `None` when the message is longer
 /// than [`HELLO_MESSAGE_LIMIT`] characters.
@@ -92,6 +94,29 @@ impl crate::plans::Plans {
             return Ok(None);
         };
         let client = db.get().await.map_err(bilibi_database::Error::from)?;
+        let company = work_company_id.and_then(|id| OrganisationId::new(id).ok());
+        let today = bilibi_datetime::company_today(&**client, scope, company).await?;
+        body["today"] = json!(today.to_string());
+        body["weekday"] = json!(today.strftime("%A").to_string());
+        body["user_name"] = json!(scope.user_name);
+        body["modules"] = json!(self.registry.modules);
+        if let Some(id) = company {
+            if let Some(named) = self.parties.organisation_name(&**client, scope, id).await? {
+                body["work_company_name"] = json!(named.name);
+            }
+            if self.registry.modules.contains(&"core/currency") {
+                body["currency"] = self
+                    .settings
+                    .get(
+                        &**client,
+                        scope,
+                        bilibi_settings::Target::Company(id),
+                        "currency.base",
+                    )
+                    .await?
+                    .value;
+            }
+        }
         body["plan_max_operations"] =
             json!(crate::plans::max_operations(&self.settings, &**client).await?);
         Ok(Some(body))

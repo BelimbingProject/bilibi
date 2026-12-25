@@ -35,6 +35,16 @@
 </div>
 </div>
 {% endcall %}
+{% if tenant_ai_enabled && !jobs.is_empty() %}
+{% call ui::card(id="ready-jobs", title="Ready-made jobs", in_section=true) %}
+<div class="ui-surface" data-hook="ClipboardCopy">
+{% for (title, prompt) in jobs %}
+{% let job_id = "ready-job-{}"|format(loop.index) %}
+{% call ui::copy_box(id=job_id, label=title, text=prompt, copy_label="Copy job") %}{% endcall %}
+{% endfor %}
+</div>
+{% endcall %}
+{% endif %}
 {% call ui::fold(id="ai-trouble", title="Trouble connecting?") %}
 <div id="ai-manual" class="ui-surface text-ink-muted">
 <p>To connect an app yourself, use the address above or one of these commands:</p>

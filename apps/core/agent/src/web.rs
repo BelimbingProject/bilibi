@@ -1217,6 +1217,7 @@ struct ConnectionStatus<'a> {
 #[derive(Template)]
 #[template(path = "connections.html")]
 struct ConnectionsView<'a> {
+    jobs: Vec<(&'static str, String)>,
     flash: FlashMap<'a>,
     header: Html,
     table: Html,
@@ -1669,6 +1670,13 @@ impl ConnectionsPage {
         let prompt = setup.as_ref().map(|setup| setup.prompt.clone());
         let show_setup = prompt.is_some();
         html(ConnectionsView {
+            jobs: self
+                .pages
+                .registry
+                .ready_jobs
+                .values()
+                .map(|job| (job.title, job.prompt()))
+                .collect(),
             flash: flash_map(self.flash.as_ref()),
             header: render(Html::render(&bilibi_ui::Header {
                 title: Html::text("My settings"),

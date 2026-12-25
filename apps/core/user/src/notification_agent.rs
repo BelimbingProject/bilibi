@@ -338,3 +338,14 @@ inventory::submit! { Contribution::new(DEFINITIONS,"core/user.notifications",Pro
         Operation{key:SET_CHANNEL,title:"Choose where I get my notifications",summary:"Turn one channel on or off for your own notifications. You can have several on. An impersonated session cannot change this.",keywords:&["notification","alert","channel","email","message"],capability:SIGNED_IN,input:channel_schema,output,handler:Handler::SafeWrite(&SetChannel),channels:Channels::Every,step_up:&[]},
     ],guides:&[],
 })}
+
+inventory::submit! { Contribution::new(bilibi_agent_api::READY_JOBS, "core/user.monday",
+Provenance{module:"core/user", source:file!(), line:line!()}, &bilibi_agent_api::ReadyJob {
+    title: "Monday priorities", weekday: 1, hour: 8,
+    task: "rank my open to-dos by urgency",
+}) }
+inventory::submit! { Contribution::new(bilibi_agent_api::READY_JOBS, "core/user.friday",
+Provenance{module:"core/user", source:file!(), line:line!()}, &bilibi_agent_api::ReadyJob {
+    title: "Friday follow-up", weekday: 5, hour: 9,
+    task: "draft follow-ups for my overdue to-dos",
+}) }
