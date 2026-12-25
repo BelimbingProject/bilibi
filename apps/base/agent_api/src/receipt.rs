@@ -1,16 +1,26 @@
 //! One receipt per plan, or per batch of a review. The plan holds no input
 //! values. The commit locks the receipt before running owners and fills it
 //! before the same transaction commits, including after a simulation rollback.
+//! A daily task deletes unused receipts after one day and saved answers after
+//! 30 days.
 use crate::{
-    plans::{binding, PlanIdentity, PlannedOperation, Plans},
+    plans::{PlanIdentity, PlannedOperation, Plans},
     review_batches::ReviewCommit,
     Error, Result,
 };
-use bilibi_database::Error as Database;
+use bilibi_database::{Db, Error as Database};
+use bilibi_module_registry::{Contribution, Provenance};
+use bilibi_queue::{
+    Execution, Handler, HandlerBinding, HandlerFuture, Outcome, Worker, HANDLERS, WORKERS,
+};
+use bilibi_schedule::{
+    worker, Definition, Misfire, Overlap, Reach, Schedule, DEFINITIONS, EXECUTE,
+};
 use bilibi_settings::Encryption;
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
 use tokio_postgres::Transaction;
 
 pub(crate) struct Receipt {
@@ -22,35 +32,19 @@ pub(crate) struct Receipt {
 fn mismatch() -> Error {
     crate::invalid(
         "request_key",
-        "Check the tenant and company, then use the request key from the matching plan.",
+        "Check the tenant, then use the request key from the matching plan.",
     )
 }
 
 impl Receipt {
-    fn new(
-        key: &str,
-        identity: &PlanIdentity,
-        company: Option<i64>,
-        encoded: &str,
-    ) -> Result<Self> {
+    fn new(key: &str, identity: &PlanIdentity, encoded: &str) -> Result<Self> {
         let cipher = Encryption::from_hex(Some(key));
         if !cipher.available() {
             return Err(mismatch());
         }
-        let scope = &identity.scope;
-        let context = json!([
-            binding(identity)?,
-            scope.agent().map(|a| a.connection()),
-            scope.current_company(),
-            scope
-                .setup_operator()
-                .map(|operator| (operator.tenant(), operator.user())),
-            company
-        ]);
         let binding = Sha256::new()
             .chain_update(key)
-            .chain_update(context.to_string())
-            .chain_update(encoded)
+            .chain_update(json!([identity.credential_binding, encoded]).to_string())
             .finalize()
             .to_vec();
         Ok(Self {
@@ -63,7 +57,6 @@ impl Receipt {
     pub(crate) async fn issue(
         tx: &Transaction<'_>,
         identity: &PlanIdentity,
-        company: Option<i64>,
         encoded: &str,
     ) -> Result<String> {
         let key = format!(
@@ -71,7 +64,7 @@ impl Receipt {
             uuid::Uuid::new_v4().simple(),
             uuid::Uuid::new_v4().simple()
         );
-        let receipt = Self::new(&key, identity, company, encoded)?;
+        let receipt = Self::new(&key, identity, encoded)?;
         tx.execute(
             "INSERT INTO base_agent_api_commits(tenant_id,request_hash,binding) VALUES($1,$2,$3)",
             &[&identity.scope.tenant(), &receipt.hash, &receipt.binding],
@@ -88,7 +81,7 @@ impl Receipt {
         answer: &Value,
     ) -> Result<()> {
         let sealed = self.cipher.encrypt(answer, &self.binding)?;
-        let rows = tx.execute("UPDATE base_agent_api_commits SET answer=$4 WHERE tenant_id=$1 AND request_hash=$2 AND binding=$3 AND answer IS NULL",
+        let rows = tx.execute("UPDATE base_agent_api_commits SET answer=$4,answered_at=clock_timestamp() WHERE tenant_id=$1 AND request_hash=$2 AND binding=$3 AND answer IS NULL",
             &[&scope.tenant(), &self.hash, &self.binding, &sealed]).await.map_err(Database::from)?;
         if rows != 1 {
             return Err(Database::Conflict.into());
@@ -103,7 +96,6 @@ impl Plans {
         tx: &Transaction<'_>,
         identity: &PlanIdentity,
         scope: &Scope,
-        operations: &[PlannedOperation],
         encoded: &str,
         key: Option<&str>,
         review: Option<&ReviewCommit<'_>>,
@@ -137,16 +129,7 @@ impl Plans {
         } else {
             return Ok((None, None));
         };
-        let company = crate::plan_work_company::resolve_work_company_id(
-            &self.registry,
-            &self.parties,
-            tx,
-            scope,
-            operations,
-            true,
-        )
-        .await?;
-        let mut receipt = Receipt::new(key, identity, company, encoded)?;
+        let mut receipt = Receipt::new(key, identity, encoded)?;
         if review.is_some() {
             receipt.hash = Sha256::new()
                 .chain_update(b"review:")
@@ -154,18 +137,20 @@ impl Plans {
                 .finalize()
                 .to_vec();
         }
-        let tenant = scope.tenant();
+        let tenant = identity.scope.tenant();
         if review.is_some() && lock {
             tx.execute("INSERT INTO base_agent_api_commits(tenant_id,request_hash,binding) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",
                 &[&tenant,&receipt.hash,&receipt.binding]).await.map_err(Database::from)?;
         }
+        // The key finds the tenant it was planned in: the write may since have
+        // moved the connection to another one.
         let sql = if lock {
-            "SELECT binding,answer FROM base_agent_api_commits WHERE tenant_id=$1 AND request_hash=$2 FOR UPDATE"
+            "SELECT tenant_id,binding,answer FROM base_agent_api_commits WHERE request_hash=$1 FOR UPDATE"
         } else {
-            "SELECT binding,answer FROM base_agent_api_commits WHERE tenant_id=$1 AND request_hash=$2"
+            "SELECT tenant_id,binding,answer FROM base_agent_api_commits WHERE request_hash=$1"
         };
         let row = tx
-            .query_opt(sql, &[&tenant, &receipt.hash])
+            .query_opt(sql, &[&receipt.hash])
             .await
             .map_err(Database::from)?;
         let Some(row) = row else {
@@ -174,14 +159,17 @@ impl Plans {
             }
             return Err(mismatch());
         };
-        if row.get::<_, Vec<u8>>(0) != receipt.binding {
+        if row.get::<_, Vec<u8>>(1) != receipt.binding {
             return Err(if review.is_some() {
                 Error::Forbidden
             } else {
                 mismatch()
             });
         }
-        let Some(sealed) = row.get::<_, Option<Value>>(1) else {
+        let Some(sealed) = row.get::<_, Option<Value>>(2) else {
+            if row.get::<_, i64>(0) != tenant {
+                return Err(mismatch());
+            }
             return Ok((Some(receipt), None));
         };
         if let Some(review) = review {
@@ -192,7 +180,6 @@ impl Plans {
                 return Err(Error::Forbidden);
             }
         }
-        self.admit_all(tx, scope, operations).await?;
         let answer = receipt.cipher.decrypt(&sealed, &receipt.binding)?;
         Ok((None, Some(answer)))
     }
@@ -210,5 +197,61 @@ impl Plans {
             }
         }
         stored
+    }
+}
+
+const PURGE: &str = "base/agent_api-receipt-purge";
+pub(crate) const PURGE_SERVICE: &str = "base/agent_api.receipt_purge";
+macro_rules! provenance {
+    () => {
+        Provenance {
+            module: "base/agent_api",
+            source: file!(),
+            line: line!(),
+        }
+    };
+}
+
+fn no_arguments(args: Value) -> bilibi_database::Result<Value> {
+    match args.as_object() {
+        Some(object) if object.is_empty() => Ok(args),
+        _ => Err(Database::Invalid),
+    }
+}
+inventory::submit! { Contribution::new(WORKERS, PURGE, provenance!(), &Worker { max_attempts: 5, validate: |args| worker::validate(args, no_arguments) }) }
+inventory::submit! { Contribution::new(HANDLERS, PURGE, provenance!(), &HandlerBinding { service: PURGE_SERVICE, capability: EXECUTE }) }
+inventory::submit! { Contribution::new(DEFINITIONS, PURGE, provenance!(), &Definition {
+    name: "Prune old agent request receipts", expression: "23 3 * * *", timezone: "Etc/UTC",
+    task_name: "Base Agent API receipt retention", worker: PURGE, args: || json!({}),
+    overlap: Overlap::Forbid, misfire: Misfire::Coalesce, reach: Reach::Installation, owner_route: None,
+}) }
+
+pub(crate) struct Purge {
+    pub schedule: Arc<Schedule>,
+}
+impl Handler for Purge {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
+        Box::pin(self.schedule.run(db, execution, args, async |db, _| {
+            let pruned = async {
+                let client = db.get().await?;
+                client
+                    .execute(
+                        "DELETE FROM base_agent_api_commits WHERE (answered_at IS NULL AND created_at < clock_timestamp() - interval '1 day') OR answered_at < clock_timestamp() - interval '30 days'",
+                        &[],
+                    )
+                    .await?;
+                Ok::<_, Database>(())
+            }
+            .await;
+            match pruned {
+                Ok(()) => Outcome::Completed,
+                Err(_) => Outcome::Retry("agent_receipt_store_unavailable"),
+            }
+        }))
     }
 }

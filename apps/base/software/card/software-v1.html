@@ -547,7 +547,7 @@ function factsList(key, facts) {
 
 async function commit(key, verb, chosen, facts) {
   const plan = state.plan;
-  const args = { operations: plan.operations };
+  const args = { operations: plan.operations, request_key: plan.request_key };
   const needsCode = Array.isArray(facts.step_up) && facts.step_up.length > 0;
   if (needsCode) {
     const method = chosen.method, code = chosen.input.value.trim();
@@ -650,7 +650,7 @@ async function cancelJob(id) {
   try {
     const planned = await tool('plan', { operations: [{ key: 'base.software.cancel', input: { job: id } }] });
     if (planned.failed || !planned.body.valid) { flashJob('danger', planned.failed ? errorText(planned.body) : 'Cannot stop: ' + rejected(planned.body.results)); return; }
-    const done = await tool('commit', { operations: planned.body.operations });
+    const done = await tool('commit', { operations: planned.body.operations, request_key: planned.body.request_key });
     if (done.failed) { flashJob('danger', errorText(done.body)); return; }
     await pollOnce();
   } catch (e) { flashJob('danger', 'The assistant could not send the request: ' + (e.message || e.code)); }

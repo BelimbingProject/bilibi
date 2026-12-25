@@ -214,15 +214,7 @@ impl Plans {
                 }
             })
             .await?;
-        if scope_binding(scope) != scope_binding(&identity.scope) {
-            return Err(bilibi_database::Error::Unauthorized.into());
-        }
-        if scope.agent().map(|agent| agent.permission())
-            != identity.scope.agent().map(|agent| agent.permission())
-        {
-            return Err(bilibi_database::Error::Conflict.into());
-        }
-        let binding = binding(&identity)?;
+        let binding = matching_binding(scope, &identity)?;
         Ok((identity, binding))
     }
     pub(crate) async fn lock_plan_credentials(
@@ -751,8 +743,7 @@ impl Plans {
         .await?;
         let mut response = json!({"valid":valid,"work_company_id":work_company_id,"operations":shown_operations,"results":results,"meta":{"content_notice":CONTENT_NOTICE}});
         if issue {
-            response["request_key"] =
-                json!(Receipt::issue(&tx, &identity, work_company_id, &encoded).await?);
+            response["request_key"] = json!(Receipt::issue(&tx, &identity, &encoded).await?);
         }
         if let Some(agent) = plan_scope.agent() {
             response["permission"] = json!(agent.permission().code());
@@ -888,27 +879,14 @@ impl Plans {
             .transaction()
             .await
             .map_err(bilibi_database::Error::from)?;
-        let (identity, _) = self
-            .verify_plan_identity(&tx, scope, authority, true)
+        let identity = self
+            .workplace_proof(&tx, async {
+                authority.verify(&tx).await.map_err(Error::from)
+            })
             .await?;
         let encoded = self.shape(&tx, operations).await?;
-        let work = self
-            .workplace_proof(
-                &tx,
-                self.plan_scope(&tx, scope, &identity.scope, operations),
-            )
-            .await?;
         let (_, answer) = self
-            .receipt(
-                &tx,
-                &identity,
-                &work,
-                operations,
-                &encoded,
-                key,
-                review_commit,
-                false,
-            )
+            .receipt(&tx, &identity, scope, &encoded, key, review_commit, false)
             .await?;
         tx.rollback().await.map_err(bilibi_database::Error::from)?;
         Ok(answer)
@@ -954,22 +932,26 @@ impl Plans {
                 return Ok(answer);
             }
         }
-        let preview_prepared = self
-            .prepare_previews(db, Some(scope), authority, operations, Some(review))
-            .await?;
-        let prepared = match self
-            .prepared(
-                db,
-                scope,
-                authority,
-                operations,
-                review,
-                review_commit,
-                &preview_prepared,
-            )
-            .await
-        {
-            Ok(prepared) => prepared,
+        let staged = async {
+            let preview_prepared = self
+                .prepare_previews(db, Some(scope), authority, operations, Some(review))
+                .await?;
+            let prepared = self
+                .prepared(
+                    db,
+                    scope,
+                    authority,
+                    operations,
+                    review,
+                    review_commit,
+                    &preview_prepared,
+                )
+                .await?;
+            Ok::<_, Error>((preview_prepared, prepared))
+        }
+        .await;
+        let (preview_prepared, prepared) = match staged {
+            Ok(staged) => staged,
             Err(error) => {
                 // Another copy may have finished during preparation.
                 if external {
@@ -999,22 +981,21 @@ impl Plans {
             .transaction()
             .await
             .map_err(bilibi_database::Error::from)?;
-        let (identity, binding) = self
-            .verify_plan_identity(&tx, request.scope, request.authority, false)
+        let identity = self
+            .workplace_proof(&tx, async {
+                request
+                    .authority
+                    .verify_unheld(&tx)
+                    .await
+                    .map_err(Error::from)
+            })
             .await?;
         let encoded = self.shape(&tx, request.operations).await?;
-        let work_scope = self
-            .workplace_proof(
-                &tx,
-                self.plan_scope(&tx, request.scope, &identity.scope, request.operations),
-            )
-            .await?;
         let (receipt, answer) = self
             .receipt(
                 &tx,
                 &identity,
-                &work_scope,
-                request.operations,
+                request.scope,
                 &encoded,
                 request.key,
                 request.review_commit,
@@ -1022,11 +1003,20 @@ impl Plans {
             )
             .await?;
         if let Some(answer) = answer {
-            self.verify_plan_identity(&tx, request.scope, request.authority, true)
-                .await?;
+            self.workplace_proof(&tx, async {
+                request.authority.verify(&tx).await.map_err(Error::from)
+            })
+            .await?;
             tx.rollback().await.map_err(bilibi_database::Error::from)?;
             return Ok(Open::Replay(answer));
         }
+        let binding = matching_binding(request.scope, &identity)?;
+        let work_scope = self
+            .workplace_proof(
+                &tx,
+                self.plan_scope(&tx, request.scope, &identity.scope, request.operations),
+            )
+            .await?;
         let claimed = match request.review_commit {
             Some(claim) => Some(
                 crate::review_batches::verify_and_claim(
@@ -1499,6 +1489,18 @@ impl Plans {
         binding(&identity)?;
         Ok(identity)
     }
+}
+/// The proof on this transaction still matches the scope the door sealed.
+fn matching_binding(scope: &Scope, identity: &PlanIdentity) -> Result<String> {
+    if scope_binding(scope) != scope_binding(&identity.scope) {
+        return Err(bilibi_database::Error::Unauthorized.into());
+    }
+    if scope.agent().map(|agent| agent.permission())
+        != identity.scope.agent().map(|agent| agent.permission())
+    {
+        return Err(bilibi_database::Error::Conflict.into());
+    }
+    binding(identity)
 }
 /// The company a channel's proof binds: a page works in its session's desk,
 /// every other door names the company per request.

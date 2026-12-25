@@ -151,9 +151,10 @@ When the connection requires review, the caller shows the dry-run result and wai
 
 **One key per write.** MCP and HTTP use `Plans::preview_for_door` and `commit_with_review_for_door`. Send the plan’s `request_key` with the same ordered operations on commit, including a retry after 2FA. Keep the key private. Use a new plan for a separate write, even when its values are identical. A review card uses its review ID and batch rows instead.
 
-- The key binds the connection, account, tenant, company and ordered inputs after defaults. The server keeps fingerprints of the request, without a copy of the inputs or preview.
-- The commit locks the receipt and saves the encrypted answer in its business transaction. A rollback leaves the key available. A repeat rechecks access and returns the original result and links. For an output marked `x-one-time-secret`, the receipt returns `{"already_saved":true}` in place of the one-time result.
+- The key binds the connection, the ordered inputs after defaults and the tenant it was planned in. A first commit needs that tenant. The server keeps fingerprints of the request, without a copy of the inputs or preview.
+- The commit locks the receipt and saves the encrypted answer in its business transaction. A rollback leaves the key available. A repeat from the same live connection returns the original result and links, even after the write changed that connection’s tenant, company or access. For an output marked `x-one-time-secret`, the receipt returns `{"already_saved":true}` in place of the one-time result.
 - The CLI rechecks an existing plan by including its key in `POST /api/v1/plans`. A completed request returns its answer under `committed`. A pending one returns a fresh preview under the original key.
+- A daily task deletes unused keys after one day and saved answers after 30 days. A deleted key is refused, so it never writes again.
 
 ### Work staged before the write
 

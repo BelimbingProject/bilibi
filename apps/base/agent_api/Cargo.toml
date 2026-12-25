@@ -18,6 +18,7 @@ bilibi-session.workspace = true
 bilibi-step-up.workspace = true
 bilibi-system-instance.workspace = true
 bilibi-queue.workspace = true
+bilibi-schedule.workspace = true
 bilibi-ui.workspace = true
 bilibi-notifications.workspace = true
 bilibi-personal-data.workspace = true

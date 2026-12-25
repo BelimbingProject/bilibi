@@ -925,6 +925,54 @@ async fn main() {
         st == 200 && commit_b.get("error").is_none(),
         &format!("commit switch conn1 to tenant B: status={st} body={commit_b}"),
     );
+    let (st, again_b) = post_json(
+        &format!("{origin}/api/v1/plans/commit"),
+        &token1,
+        &json!({"operations":switch_to_b["operations"],"request_key":plan_b["request_key"]}),
+        &[],
+    )
+    .await;
+    ensure(
+        st == 200 && again_b["results"] == commit_b["results"],
+        &format!("a repeated tenant switch returns its first answer: status={st} body={again_b}"),
+    );
+    let company =
+        json!([{"key":"core.company.create","input":{"name":"Second Company","code":"Second"}}]);
+    let (st, plan_company) = post_json(
+        &format!("{origin}/api/v1/plans"),
+        &token1,
+        &json!({"operations":company}),
+        &[],
+    )
+    .await;
+    ensure(
+        st == 200 && plan_company["valid"] == true && plan_company["work_company_id"].is_i64(),
+        &format!("plan in the sole company: status={st} body={plan_company}"),
+    );
+    let company_commit = json!({"operations":company,"request_key":plan_company["request_key"]});
+    let (st, first_company) = post_json(
+        &format!("{origin}/api/v1/plans/commit"),
+        &token1,
+        &company_commit,
+        &[],
+    )
+    .await;
+    ensure(
+        st == 200 && first_company.get("error").is_none(),
+        &format!("create the second company: status={st} body={first_company}"),
+    );
+    let (st, again_company) = post_json(
+        &format!("{origin}/api/v1/plans/commit"),
+        &token1,
+        &company_commit,
+        &[],
+    )
+    .await;
+    ensure(
+        st == 200 && again_company["results"] == first_company["results"],
+        &format!("a repeat after the company count changed returns its first answer: status={st} body={again_company}"),
+    );
+    println!("OK: repeated tenant switch and sole-company writes return their first answers");
     let (_, thread_moved, _) = access
         .get_conversation(&mut db, &scope_a, &conv_id, None)
         .await
