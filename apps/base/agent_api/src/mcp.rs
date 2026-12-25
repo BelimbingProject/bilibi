@@ -609,7 +609,7 @@ async fn run_tool(
             ),
         )),
         "read"
-            if args.len() == 2 && args.contains_key("key")
+            if args.len() == 2 && args.contains_key("key") && args.contains_key("input")
                 || args.len() == 1 && args.contains_key("reads") =>
         {
             let reads: Option<Vec<PlannedOperation>> = args

@@ -474,6 +474,18 @@ async fn main() -> Outcome {
             && cli_reads["results"][2]["result"]["lists"].is_array(),
         &cli_reads["results"][1],
     );
+    let both = mcp(
+        &addr,
+        &token,
+        "read",
+        json!({"key": read_key, "reads": reads}),
+    )
+    .await;
+    checks.expect(
+        "read: `key` sent with `reads` is refused, not dropped",
+        both.is_err(),
+        format!("{both:?}"),
+    );
 
     println!("== the same refusal through both doors");
     let (cli_bad, exit) = cli.json(&["read", read_key, "nope=1"]).await?;
