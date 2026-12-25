@@ -30,7 +30,7 @@ pub const CREDENTIALS_REJECTED: &str = "These credentials do not match our recor
 /// attempts in a minute than the operator allows. Names no account.
 pub const SIGN_IN_THROTTLED: &str = "Too many sign-in attempts. Wait a minute and try again.";
 /// What the sign-in page says when an expired session bounced the visitor here.
-pub const SESSION_EXPIRED: &str = "Your session expired. Sign in again to continue.";
+pub const SESSION_EXPIRED: &str = "Your session expired. Sign in to continue.";
 /// The forgotten-password confirmation, the same whether the account exists.
 pub const RESET_REQUESTED: &str = "A reset link will be sent if the account exists.";
 /// The reset page's answer to an unknown, used or expired link.

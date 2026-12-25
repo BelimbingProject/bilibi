@@ -1108,6 +1108,30 @@ async fn main() -> Result<(), Error> {
     )
     .await?;
     let v101_after = version(&client, tenant, 101).await?;
+    let (conflict_body, conflict_read) = InlineRead {
+        fact: "user-person".into(),
+        id: "101".into(),
+        field: "person".into(),
+        event: "save_field".into(),
+        original: "200".into(),
+        ..InlineRead::default()
+    }
+    .during(page_101.update(LiveRequest {
+        db,
+        scope: &browser,
+        credential: &login.token,
+        input: LiveInput::Refresh,
+    }))
+    .await;
+    // The maintainer's wording for an edit another person overtook (PR #1800 follow-up).
+    checks.check(
+        "editable inline conflict shows the new value and says how to retry",
+        conflict_read.conflict
+            && conflict_body?
+                .html
+                .contains(". Edit it again if you still want to change it."),
+        conflict_read.conflict,
+    );
     deny(&client, tenant, browser.user(), "admin.person.list").await?;
     let (readonly_body, readonly_read) = InlineRead {
         fact: "user-person".into(),
