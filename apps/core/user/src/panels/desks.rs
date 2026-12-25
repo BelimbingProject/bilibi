@@ -298,7 +298,7 @@ impl Desks {
                  FROM user_desks d \
                  JOIN persons p ON p.tenant_id = d.tenant_id AND p.id = d.person_id \
                  JOIN LATERAL ( \
-                     SELECT COALESCE(u.work_email,i.email) AS email, (i.email_verified_at IS NOT NULL) AS verified \
+                     SELECT COALESCE(u.work_email,i.email) AS email, (CASE WHEN u.work_email IS NULL THEN i.email_verified_at WHEN lower(u.work_email)=u.recovery_email THEN u.recovery_verified_at END IS NOT NULL) AS verified \
                      FROM users u \
                      JOIN user_identities i ON i.id = u.identity_id \
                      WHERE u.tenant_id = p.tenant_id AND u.person_id = p.id AND u.kind = 'staff' AND u.deleted_at IS NULL \

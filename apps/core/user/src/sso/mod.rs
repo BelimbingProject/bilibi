@@ -9,6 +9,7 @@ pub(super) mod config;
 pub(super) mod factor;
 pub(super) mod oidc;
 mod provider;
+mod recovery_address;
 pub(crate) mod web;
 use crate::{Login, UserService};
 use bilibi_database::{Change, Context, Error, MutationTransaction, Result};
@@ -468,8 +469,7 @@ impl UserService {
                 )
                 .await?;
             let password = crate::password::hash(&random()).await?;
-            let person = person.id.get();
-            let affiliation = affiliation.id.get();
+            let (person, affiliation) = (person.id.get(), affiliation.id.get());
             let id=tx.mutate(move|sql|Box::pin(async move{
     let created=crate::sign_in_identity::provision(sql,tenant,&password).await?;
     let id=created.user;
@@ -588,6 +588,7 @@ impl UserService {
                 )
                 .await?;
         }
+        recovery_address::record(&mut tx, &c.config, user, &identity).await?;
         let amr = identity.claims["amr"].as_array();
         let mfa = amr
             .is_some_and(|values| c.config.mfa_amr.iter().any(|s| values.contains(&json!(s))))
@@ -619,8 +620,7 @@ impl UserService {
         let login = self
             .external_admission(&mut tx, &account, pending, provider)
             .await?;
-        let sid = identity.session_id;
-        let subject = identity.subject;
+        let (sid, subject) = (identity.session_id, identity.subject);
         let session_hash = hash(&login.token);
         let hint = identity
             .logout_hint

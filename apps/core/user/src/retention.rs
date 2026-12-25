@@ -144,7 +144,7 @@ impl Sweeper for ClosedAccounts {
                         let mut extra = Vec::new();
                         for (user, name) in due {
                             sql.execute(
-                                "UPDATE users SET name=$3,work_email=NULL,anonymised_at=now(),version=version+1,updated_at=now() WHERE tenant_id=$1 AND id=$2",
+                                "UPDATE users SET name=$3,work_email=NULL,recovery_email=NULL,recovery_verified_at=NULL,anonymised_at=now(),version=version+1,updated_at=now() WHERE tenant_id=$1 AND id=$2",
                                 &[&tenant, &user, &ERASED],
                             )
                             .await?;

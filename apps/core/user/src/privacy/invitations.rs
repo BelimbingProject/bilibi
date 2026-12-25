@@ -117,7 +117,7 @@ pub(crate) async fn anonymise_invitations(
         records.push((INVITATION_KIND, id));
         if let Some(row) = sql
             .query_opt(
-                "UPDATE users u SET name=$3,work_email=NULL,status='deleted',deleted_at=coalesce(u.deleted_at,now()),anonymised_at=now(),version=u.version+1,updated_at=now() \
+                "UPDATE users u SET name=$3,work_email=NULL,recovery_email=NULL,recovery_verified_at=NULL,status='deleted',deleted_at=coalesce(u.deleted_at,now()),anonymised_at=now(),version=u.version+1,updated_at=now() \
                  FROM (SELECT id,name FROM users WHERE tenant_id=$1 AND id=$2) o WHERE u.tenant_id=$1 AND u.id=o.id AND u.identity_id IS NULL RETURNING o.name",
                 &[&tenant, &user, &ERASED],
             )

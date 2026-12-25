@@ -19,7 +19,7 @@
 - Removing any membership removes only that membership. The last removal starts the installation operator's configurable unused-identity retention clock; a later invitation cancels it. Exceptional mailbox recovery, immediate orphan deletion and the final retention sweep are server-owner commands, never tenant operations.
 - Customer portal accounts remain tenant-bound identities and never become portable staff memberships.
 
-The dedicated first-owner invitation remains defence in depth. SSO and SCIM provision staff with an unverified internal sign-in address. The work email belongs to the tenant’s contact records. The holder can accept a separate invitation at that mailbox for a portable sign-in.
+The dedicated first-owner invitation remains defence in depth. SSO and SCIM provision staff with an unverified internal sign-in address. The work email belongs to the tenant’s contact records. The holder can accept a separate invitation at that mailbox for a portable sign-in. The mailbox a company provider verified is kept on that tenant’s account only: it recovers and signs in to that account, grants nothing elsewhere and reserves no address for other tenants or sign-ins.
 
 ## Why
 

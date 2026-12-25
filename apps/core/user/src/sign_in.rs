@@ -147,9 +147,15 @@ impl UserService {
         email: &str,
         password: &str,
     ) -> std::result::Result<Login, CredentialError> {
-        let (tenant, user, stored) =
-            crate::identity::password_identity(db, self, audience, target_tenant, email, password)
-                .await?;
+        let (tenant, user, stored) = crate::password_sign_in::password_identity(
+            db,
+            self,
+            audience,
+            target_tenant,
+            email,
+            password,
+        )
+        .await?;
         let operation = match audience {
             Audience::Staff => SIGN_IN,
             Audience::Customer { .. } => PORTAL_SIGN_IN,
@@ -940,7 +946,7 @@ impl crate::reset::ResetMail {
     /// run (it ends at a sign-in or reset) mail nothing, so a
     /// stranger repeating wrong passwords cannot flood the owner's inbox.
     /// Nothing is counted while locked. The sign-in form runs this after it
-    /// answers (`identity::password_identity`), so a wrong password on a
+    /// answers (`password_sign_in::password_identity`), so a wrong password on a
     /// real address takes no longer than one on an unknown address.
     pub(crate) async fn sign_in_failed(
         &self,

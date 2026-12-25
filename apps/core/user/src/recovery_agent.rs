@@ -70,7 +70,7 @@ impl WriteHandler for Send {
             bilibi_authz::authorize_key(sql, scope, UPDATE).await?;
             let id = user(input)?;
             let account = users()?.account_on(sql, scope, id).await?;
-            if account.status != "active" || !account.identity_active || !account.email_verified {
+            if !account.recoverable() {
                 return Err(Error::Invalid.into());
             }
             client.reserve_plan_lock(

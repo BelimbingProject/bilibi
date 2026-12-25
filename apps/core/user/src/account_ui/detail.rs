@@ -1077,8 +1077,7 @@ impl Detail {
             actions: render(&Actions {
                 impersonate: self.impersonate(db, scope).await?,
                 recovery: if loaded.can_edit()
-                    && account.status == "active"
-                    && account.email_verified
+                    && account.recoverable()
                     && scope.impersonator().is_none()
                 {
                     render(&Button {

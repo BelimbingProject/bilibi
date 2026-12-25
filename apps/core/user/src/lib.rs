@@ -45,6 +45,7 @@ mod ownership;
 mod ownership_agent;
 mod panels;
 pub mod password;
+mod password_sign_in;
 mod pin_reads;
 mod preference_operations;
 mod preferences;

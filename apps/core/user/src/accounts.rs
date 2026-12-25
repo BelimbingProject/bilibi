@@ -325,7 +325,7 @@ impl UserService {
             .open_account_write(tx, &scope, user, None, UPDATE)
             .await?;
         bilibi_authz::authorize_key(tx.sql(), &scope, UPDATE).await?;
-        if account.status != "active" || !account.identity_active || !account.email_verified {
+        if !account.recoverable() {
             return Err(AccountError::Access(Error::Invalid));
         }
         self.reset_mail()
@@ -486,8 +486,8 @@ impl UserService {
         tx.mutate(move |sql| {
             Box::pin(async move {
                 sql.execute(
-                    "UPDATE users SET name=$3,version=version+1,updated_at=now() WHERE tenant_id=$1 AND id=$2",
-                    &[&tenant, &user, &new_name],
+                    "UPDATE users SET name=$3,work_email=CASE WHEN NOT $4 THEN work_email END,recovery_email=CASE WHEN NOT $4 THEN recovery_email END,recovery_verified_at=CASE WHEN NOT $4 THEN recovery_verified_at END,version=version+1,updated_at=now() WHERE tenant_id=$1 AND id=$2",
+                    &[&tenant, &user, &new_name, &email_changed],
                 )
                 .await?;
                 if email_changed {

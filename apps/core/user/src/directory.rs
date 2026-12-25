@@ -89,5 +89,5 @@ fn account_names<'a>(
 bilibi_table_columns::owned_table! { "core/user",
     bilibi_table_columns::OwnedTable::new("users")
         .named(bilibi_table_columns::NameSource::Read(account_names))
-        .exclude(&[("identity_id", "The key of the sign-in behind the email, which lists show"), ("work_email", "Lists show it as the email")])
+        .exclude(&[("identity_id", "The key of the sign-in behind the email, which lists show"), ("work_email", "Lists show it as the email"), ("recovery_email", "Used only to send recovery links"), ("recovery_verified_at", "Lists show it as Email verified")])
 }

@@ -1,0 +1,468 @@
+//! Recovery of company sign-in accounts after their connection is disabled,
+//! against a disposable migrated database. A stand-in identity provider signs
+//! people in through the real facade; an administrator's recovery and "Forgot
+//! password" are then followed from the dev mailbox to a successful sign-in,
+//! and every check stops the run when it fails.
+use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans};
+use bilibi_mail::{parse, Mailbox, ParseLimits, Parsed};
+use bilibi_session::Sessions;
+use bilibi_tenancy::{ProofFuture, Scope};
+use bilibi_user::{
+    ExternalIdentity, ExternalLogout, IdentityConfiguration, IdentityFuture, IdentityOutcome,
+    IdentityProvider, IdentityPurpose, IdentityRequest, UserService,
+};
+use serde_json::{json, Value};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+bilibi_walkthrough_fixture::walkthrough_vocabulary!();
+bilibi_walkthrough_fixture::walkthrough_module_roles!();
+
+type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
+
+const SHARED: &str = "shared@company.test";
+
+/// Stands in for a company's provider: it answers with whatever claims the
+/// walkthrough last set.
+#[derive(Clone, Default)]
+struct Provider(Arc<Mutex<Value>>);
+
+impl IdentityProvider for Provider {
+    fn start<'a>(&'a self, request: IdentityRequest<'a>) -> IdentityFuture<'a, String> {
+        let url = format!("https://provider.company.test/?state={}", request.state);
+        Box::pin(async move { Ok(url) })
+    }
+    fn finish<'a>(
+        &'a self,
+        _request: IdentityRequest<'a>,
+        _response: &'a str,
+    ) -> IdentityFuture<'a, ExternalIdentity> {
+        Box::pin(async move {
+            let claims = self
+                .0
+                .lock()
+                .map_err(|_| bilibi_database::Error::Internal)?
+                .clone();
+            Ok(ExternalIdentity {
+                issuer: "https://provider.company.test".into(),
+                subject: claims["sub"].as_str().unwrap_or_default().into(),
+                claims,
+                session_id: None,
+                logout_hint: None,
+            })
+        })
+    }
+    fn logout<'a>(
+        &'a self,
+        _configuration: &'a Value,
+        _hint: Option<&'a str>,
+        _back: &'a str,
+    ) -> IdentityFuture<'a, Option<String>> {
+        Box::pin(async { Ok(None) })
+    }
+    fn backchannel<'a>(
+        &'a self,
+        _configuration: &'a Value,
+        _token: &'a str,
+    ) -> IdentityFuture<'a, ExternalLogout> {
+        Box::pin(async { Err(bilibi_database::Error::Unauthorized) })
+    }
+}
+
+struct Browser<'a> {
+    sessions: &'a Sessions,
+    token: &'a str,
+}
+
+impl PlanAuthority for Browser<'_> {
+    fn verify<'a>(
+        &'a self,
+        tx: &'a tokio_postgres::Transaction<'_>,
+    ) -> ProofFuture<'a, PlanIdentity> {
+        Box::pin(async move {
+            Ok(PlanIdentity {
+                scope: self.sessions.hold(tx, self.token).await?,
+                credential_binding: format!("browser:{}", self.token),
+            })
+        })
+    }
+}
+
+fn check(passed: bool, name: &str) -> Outcome<()> {
+    println!("{}: {name}", if passed { "PASS" } else { "FAIL" });
+    if passed {
+        Ok(())
+    } else {
+        Err(format!("failed: {name}").into())
+    }
+}
+
+/// The `expected` messages that arrive after `before`, then nothing more.
+async fn mails(mailbox: &Mailbox, before: usize, expected: usize) -> Outcome<Vec<Parsed>> {
+    for _ in 0..50 {
+        if mailbox.entries()?.len() >= before + expected {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let entries = mailbox.entries()?;
+    let mut parsed = Vec::new();
+    for entry in entries.iter().take(entries.len() - before) {
+        let wire = mailbox.read(&entry.id)?;
+        parsed.push(parse(wire.as_bytes(), &ParseLimits::default())?);
+    }
+    Ok(parsed)
+}
+
+fn recipients(mail: &[Parsed]) -> Vec<&str> {
+    mail.iter()
+        .flat_map(|message| message.to.iter().map(|to| to.email.as_str()))
+        .collect()
+}
+
+/// The reset token in a message's link.
+fn token(message: &Parsed) -> Outcome<String> {
+    message
+        .text
+        .as_deref()
+        .and_then(|text| text.lines().find(|line| line.starts_with("http")))
+        .and_then(|link| link.split("/reset-password/").nth(1))
+        .and_then(|rest| rest.split('?').next())
+        .map(str::to_owned)
+        .ok_or_else(|| "no reset link".into())
+}
+
+struct World {
+    users: Arc<UserService>,
+    provider: Provider,
+    connection: String,
+}
+
+impl World {
+    /// One company sign-in with these claims; the account it lands in.
+    async fn company_sign_in(
+        &self,
+        db: &mut bilibi_database::Db,
+        subject: &str,
+        email: &str,
+        verified: bool,
+    ) -> Outcome<()> {
+        *self.provider.0.lock().map_err(|_| "claims")? =
+            json!({"sub": subject, "email": email, "email_verified": verified, "name": subject});
+        let redirect = self
+            .users
+            .begin_external_sign_in(db, &self.connection, IdentityPurpose::SignIn, None, "/")
+            .await?;
+        let state = redirect.url.split("state=").nth(1).ok_or("no state")?;
+        match self
+            .users
+            .finish_external_sign_in(db, state, &redirect.browser_binding, "accepted", None)
+            .await?
+        {
+            IdentityOutcome::SignIn(_) => Ok(()),
+            _ => Err("company sign-in did not sign in".into()),
+        }
+    }
+
+    async fn lands_in(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope_of: &bilibi_web::App,
+        email: &str,
+        password: &str,
+    ) -> Option<(i64, i64)> {
+        let login = self.users.login(db, email, password).await.ok()?;
+        let scope = scope_of.security.guard(db, &login.token).await.ok()?;
+        Some((scope.tenant(), scope.user()))
+    }
+}
+
+async fn recover(
+    db: &mut bilibi_database::Db,
+    plans: &Plans,
+    browser: &Browser<'_>,
+    scope: &Scope,
+    user: i64,
+) -> Outcome<bool> {
+    let operation = [PlannedOperation {
+        key: "core.user.recovery.send".into(),
+        input: json!({"user_id": user}),
+    }];
+    let preview = plans.preview(db, browser, &operation).await?;
+    if preview["valid"] != true {
+        return Ok(false);
+    }
+    plans.commit(db, scope, browser, &operation).await?;
+    Ok(true)
+}
+
+#[tokio::main]
+async fn main() -> Outcome<()> {
+    if std::env::var("BILIBI_COMPANY_RECOVERY_DEMO").as_deref() != Ok("disposable") {
+        return Err(
+            "set BILIBI_COMPANY_RECOVERY_DEMO=disposable with a fresh migrated DATABASE_URL".into(),
+        );
+    }
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_database::migrate(db, &bilibi_module_registry::discover()?).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
+    bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
+    let app = bilibi_web::App::new(&pool, &std::env::var("APP_ORIGIN")?)?;
+    app.services
+        .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
+        .reconcile(db)
+        .await?;
+    let users = app.services.get::<UserService>("core/user.accounts")?;
+    let sessions = app.services.get::<Sessions>("base/session.sessions")?;
+    let plans = app.services.get::<Plans>("base/agent_api.plans")?;
+    let mailbox = Mailbox::new(std::env::var("BILIBI_MAIL_DIR")?.into(), 100);
+    let client = bilibi_walkthrough_fixture::checking().await?;
+
+    let admin = users
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await?;
+    let scope = app.security.guard(db, &admin.token).await?;
+    let browser = Browser {
+        sessions: &sessions,
+        token: &admin.token,
+    };
+
+    let viewer: i64 = client
+        .query_one(
+            "SELECT id FROM roles WHERE tenant_id=1 AND code='viewer'",
+            &[],
+        )
+        .await?
+        .get(0);
+    let provider = Provider::default();
+    users.register_identity_provider("walkthrough", Arc::new(provider.clone()))?;
+    let config = IdentityConfiguration {
+        label: "Company recovery walkthrough".into(),
+        method: "walkthrough".into(),
+        enabled: true,
+        just_in_time: true,
+        default_role: Some(viewer),
+        allowed_email_domains: vec!["company.test".into()],
+        protocol: json!({}),
+        ..IdentityConfiguration::default()
+    };
+    let (id, connection) = users
+        .save_identity_configuration(db, &scope, 1, None, config.clone(), Some("secret".into()))
+        .await?;
+    let world = World {
+        users: users.clone(),
+        provider,
+        connection,
+    };
+    let account_of = async |subject: &str| -> Outcome<i64> {
+        Ok(client
+            .query_one(
+                "SELECT user_id FROM user_external_identities WHERE tenant_id=1 AND subject=$1",
+                &[&subject],
+            )
+            .await?
+            .get(0))
+    };
+    let recovery_of = async |user: i64| -> Outcome<Option<String>> {
+        Ok(client
+            .query_one("SELECT recovery_email FROM users WHERE id=$1", &[&user])
+            .await?
+            .get(0))
+    };
+
+    println!("\n== company sign-in records the verified address ==");
+    world
+        .company_sign_in(db, "pat", "Shared@company.test", true)
+        .await?;
+    let pat = account_of("pat").await?;
+    check(
+        recovery_of(pat).await?.as_deref() == Some(SHARED),
+        "the verified address is kept for this account",
+    )?;
+    let account = users.account(db, &scope, pat).await?;
+    check(account.email_verified, "the account reads as verified")?;
+    world
+        .company_sign_in(db, "pat", "changed@company.test", false)
+        .await?;
+    check(
+        recovery_of(pat).await?.as_deref() == Some(SHARED),
+        "an unverified claim does not move it",
+    )?;
+
+    // As SCIM leaves an account: a contact address no provider verified.
+    world
+        .company_sign_in(db, "sky", "sky@company.test", true)
+        .await?;
+    let sky = account_of("sky").await?;
+    client
+        .execute(
+            "UPDATE users SET work_email='sky-contact@company.test',recovery_email=NULL,recovery_verified_at=NULL WHERE id=$1",
+            &[&sky],
+        )
+        .await?;
+
+    println!("\n== a shared contact mailbox blocks nobody ==");
+    client
+        .execute(
+            "UPDATE person_affiliations SET work_email='team@company.test' WHERE person_id=(SELECT person_id FROM users WHERE id=$1)",
+            &[&pat],
+        )
+        .await?;
+    world
+        .company_sign_in(db, "team", "team@company.test", true)
+        .await?;
+    check(
+        account_of("team").await? != pat,
+        "another person signs in with a mailbox an affiliation lists",
+    )?;
+
+    // An unrelated portable account elsewhere, under the very same mailbox.
+    client
+        .execute(
+            "UPDATE user_identities SET email=$1 WHERE id=(SELECT identity_id FROM users WHERE id=5)",
+            &[&SHARED],
+        )
+        .await?;
+    users
+        .save_identity_configuration(
+            db,
+            &scope,
+            1,
+            Some(id),
+            IdentityConfiguration {
+                enabled: false,
+                ..config
+            },
+            None,
+        )
+        .await?;
+    let password_of = async |user: i64| -> Outcome<String> {
+        Ok(client
+            .query_one(
+                "SELECT i.password_hash FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.id=$1",
+                &[&user],
+            )
+            .await?
+            .get(0))
+    };
+    let unrelated = password_of(5).await?;
+
+    println!("\n== administrator recovery ==");
+    let before = mailbox.entries()?.len();
+    check(
+        recover(db, &plans, &browser, &scope, pat).await?,
+        "recovery is offered for the company account",
+    )?;
+    let sent = mails(&mailbox, before, 1).await?;
+    check(
+        recipients(&sent) == [SHARED],
+        "one mail, to the verified company address",
+    )?;
+    users
+        .reset_password(db, SHARED, &token(&sent[0])?, "first-company-pass")
+        .await?;
+    check(
+        world.lands_in(db, &app, SHARED, "first-company-pass").await == Some((1, pat)),
+        "the new password signs in to the company account",
+    )?;
+    check(
+        world
+            .lands_in(db, &app, SHARED, bilibi_walkthrough_fixture::PASSWORD)
+            .await
+            == Some((2, 5))
+            && password_of(5).await? == unrelated,
+        "the unrelated account keeps its password and its own workspace",
+    )?;
+    let before = mailbox.entries()?.len();
+    check(
+        !recover(db, &plans, &browser, &scope, sky)
+            .await
+            .unwrap_or(false)
+            && mails(&mailbox, before, 0).await?.is_empty(),
+        "no recovery to an address no provider verified",
+    )?;
+
+    println!("\n== forgot password ==");
+    client
+        .execute("DELETE FROM password_reset_tokens", &[])
+        .await?;
+    let before = mailbox.entries()?.len();
+    users.request_password_reset(db, SHARED).await?;
+    let sent = mails(&mailbox, before, 2).await?;
+    check(
+        recipients(&sent) == [SHARED, SHARED],
+        "each sign-in under the mailbox gets its own link",
+    )?;
+    let workspace: String = client
+        .query_one("SELECT name FROM tenants WHERE id=1", &[])
+        .await?
+        .get(0);
+    let company = sent
+        .iter()
+        .find(|mail| {
+            mail.subject
+                .as_deref()
+                .is_some_and(|subject| subject.ends_with(&format!("({workspace})")))
+        })
+        .ok_or("no mail names the company workspace")?;
+    users
+        .reset_password(db, SHARED, &token(company)?, "second-company-pass")
+        .await?;
+    check(
+        world
+            .lands_in(db, &app, SHARED, "second-company-pass")
+            .await
+            == Some((1, pat)),
+        "the link signs in to the company account",
+    )?;
+    check(
+        password_of(5).await? == unrelated,
+        "the company link leaves the unrelated account alone",
+    )?;
+    let before = mailbox.entries()?.len();
+    users
+        .request_password_reset(db, "sky-contact@company.test")
+        .await?;
+    users
+        .request_password_reset(db, "changed@company.test")
+        .await?;
+    check(
+        mails(&mailbox, before, 0).await?.is_empty(),
+        "unverified addresses receive nothing",
+    )?;
+
+    println!("\n== lock ==");
+    client
+        .execute("DELETE FROM password_reset_tokens", &[])
+        .await?;
+    let before = mailbox.entries()?.len();
+    for _ in 0..30 {
+        if mailbox.entries()?.len() > before {
+            break;
+        }
+        let _ = users.login(db, SHARED, "wrong-guess").await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let sent = mails(&mailbox, before, 1).await?;
+    check(
+        !sent.is_empty() && recipients(&sent).iter().all(|to| *to == SHARED),
+        "the lock notice reaches the verified address",
+    )?;
+    check(
+        world
+            .lands_in(db, &app, SHARED, "second-company-pass")
+            .await
+            .is_none(),
+        "a locked account refuses the right password",
+    )?;
+    Ok(())
+}
