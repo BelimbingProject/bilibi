@@ -47,7 +47,7 @@ pub fn refusal_body(error: &Error) -> Value {
         Error::PlanRejected(results) => json!({"error": "plan_rejected", "results": results}),
         Error::ReviewRequired { settings_url } => json!({
             "error": "review_required",
-            "message": format!("This AI Connect app uses Ask before saving. Show the review to the person, or point them to {settings_url} to choose Save without asking."),
+            "message": format!("This AI Connect app uses Ask before saving. Show the review to the person, or point them to {settings_url} to choose Save without asking. Only a plan made up entirely of writes that describe marks without_approval needs neither."),
             "settings_url": settings_url,
         }),
         Error::TenantOff => tenant_off(),

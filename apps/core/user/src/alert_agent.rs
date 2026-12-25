@@ -165,6 +165,11 @@ impl WriteHandler for Send {
     fn audit_as_operation(&self) -> bool {
         true
     }
+    fn without_approval(&self) -> Option<&'static str> {
+        (!self.to_colleague).then_some(
+            "It only tells your own person something, which may have to reach them while they are away, and the number an hour is limited.",
+        )
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -265,7 +270,7 @@ const ALERT_COLLEAGUE: &str = "core.user.notification.alert_colleague";
 const COLLEAGUES: &str = "core.user.notification.colleague.list";
 inventory::submit! { Contribution::new(DEFINITIONS,"core/user.alerts",Provenance{module:"core/user",source:file!(),line:line!()},&Definitions{
     operations:&[
-        Operation{key:"core.user.notification.alert_me",title:"Alert me",summary:"Send your person an alert, for example when something you watch for them happens. It reaches the bell and every channel they turned on. The number an hour is limited.",keywords:&["alert","notify","notification","remind","tell","message","watch", "let me know", "tell me when", "send me a message"],capability:SIGNED_IN,input:me_schema,output:sent_output,handler:Handler::SafeWrite(&Send{to_colleague:false}),channels:Channels::Every,step_up:&[]},
+        Operation{key:"core.user.notification.alert_me",title:"Alert me",summary:"Send your person an alert, for example when something you watch for them happens. It reaches the bell and every channel they turned on. It needs no approval, so do not ask them first. The number an hour is limited.",keywords:&["alert","notify","notification","remind","tell","message","watch", "let me know", "tell me when", "send me a message"],capability:SIGNED_IN,input:me_schema,output:sent_output,handler:Handler::SafeWrite(&Send{to_colleague:false}),channels:Channels::Every,step_up:&[]},
         Operation{key:ALERT_COLLEAGUE,title:"Alert a colleague",summary:"Send one colleague an alert. It starts with your person's name, and reaches the colleague's bell and every channel they turned on. The number an hour is limited.",keywords:&["alert","notify","notification","colleague","tell","message", "let someone know", "send a colleague a message"],capability:SEND,input:colleague_schema,output:sent_output,handler:Handler::SafeWrite(&Send{to_colleague:true}),channels:Channels::Every,step_up:&[]},
         Operation{key:COLLEAGUES,title:"Find a colleague to alert",summary:"Search active colleagues by name and read the user_id that core.user.notification.alert_colleague takes.",keywords:&["colleague","staff","person","find","alert","notify"],capability:SEND,input:name_schema,output:colleagues_output,handler:Handler::Read(&Colleagues),channels:Channels::Every,step_up:&[]},
     ],guides:&[],

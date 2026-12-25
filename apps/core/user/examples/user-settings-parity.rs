@@ -3,7 +3,7 @@
 //! Run only against a disposable database.
 use bilibi_agent_api::{
     page::{Call, PageContracts},
-    plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
+    plans::{CommitReview, PlanAuthority, PlanIdentity, PlannedOperation, Plans},
 };
 use bilibi_core::agent::{AgentAccess, AgentClaims, Decision, OAuthError, CLIENT_ID};
 use bilibi_database::{Db, Error};
@@ -422,17 +422,18 @@ async fn alerts(
             None,
         )
         .await?;
+    let scope = owner.request(None).scope(db).await?;
+    let own_page = format!("/users/{}", scope.user());
     let sent = owner
         .commit(
             db,
             plans,
             ALERT_ME,
-            json!({"title":"Stock of blue paint is low","details":"3 tins left","path":"/activities"}),
+            json!({"title":"Stock of blue paint is low","details":"3 tins left","path":own_page}),
             None,
         )
         .await?;
     println!("alerted: {}", sent["results"][0]);
-    let scope = owner.request(None).scope(db).await?;
     let listed = contracts
         .read(db, &scope, "core.user.notification.list", &json!({}))
         .await?;
@@ -440,7 +441,7 @@ async fn alerts(
     println!("listed: {newest}");
     ensure(
         newest["title"] == "Stock of blue paint is low"
-            && newest["path"] == "/activities"
+            && newest["path"] == own_page.as_str()
             && newest["read"] == false
             && newest["kind"] == "core.user.alert",
         "an alert to its own person arrives in that person's notifications",
@@ -492,7 +493,7 @@ async fn alerts(
             db,
             plans,
             ALERT_COLLEAGUE,
-            json!({"user_id":scope.user(),"title":"The visitor is here"}),
+            json!({"user_id":scope.user(),"title":"The visitor is here","path":own_page}),
             None,
         )
         .await?;
@@ -513,6 +514,73 @@ async fn alerts(
         .await?
         .get(0);
     ensure(audited == 1, "the alert is in the audit history once")?;
+
+    // At Ask before saving, an alert to the connection's own person needs no
+    // approval; one to a colleague, or beside another write, still does.
+    colleague_agent
+        .commit(
+            db,
+            plans,
+            "core.agent.permission.set",
+            json!({"level":"review"}),
+            None,
+        )
+        .await?;
+    let alert = |key: &str, input: Value| PlannedOperation {
+        key: key.into(),
+        input,
+    };
+    let own = || alert(ALERT_ME, json!({"title":"While you were away"}));
+    let to_colleague = || {
+        alert(
+            ALERT_COLLEAGUE,
+            json!({"user_id":scope.user(),"title":"Please look"}),
+        )
+    };
+    for (operations, needs_approval, what) in [
+        (vec![own()], false, "an alert to its own person"),
+        (vec![to_colleague()], true, "an alert to a colleague"),
+        (
+            vec![
+                own(),
+                alert("core.user.notification.mark_all_read", json!({})),
+            ],
+            true,
+            "a plan that also holds another write",
+        ),
+    ] {
+        let request = colleague_agent.request(None);
+        let preview = plans.preview(db, &request, &operations).await?;
+        ensure(
+            preview["permission"] == "review"
+                && preview.get("without_approval").is_none() == needs_approval,
+            &format!("the review says whether {what} needs approval"),
+        )?;
+        let committing = request.scope(db).await?;
+        let unapproved = plans
+            .commit_with_review(
+                db,
+                &committing,
+                &request,
+                &operations,
+                CommitReview::WithoutReview,
+            )
+            .await;
+        if needs_approval {
+            ensure(
+                matches!(
+                    unapproved,
+                    Err(bilibi_agent_api::Error::ReviewRequired { .. })
+                ),
+                &format!("{what} is refused until approved"),
+            )?;
+            plans.commit(db, &committing, &request, &operations).await?;
+            println!("PASS {what} is sent once approved");
+        } else {
+            unapproved?;
+            println!("PASS {what} is sent without approval");
+        }
+    }
 
     // What is refused, before anything is sent.
     for (agent, key, input, field) in [
@@ -581,12 +649,26 @@ async fn alerts(
         .commit(db, plans, ALERT_ME, json!({"title":"Still mine"}), None)
         .await?;
 
-    // The hourly limit: Kim has sent two.
+    // The hourly limit, one alert short of it.
     checker
         .execute(
-            "INSERT INTO notifications(tenant_id,user_id,type,title,sent_by) SELECT 1,$1,'core.user.alert','Earlier',$1 FROM generate_series(1,58)",
+            "INSERT INTO notifications(tenant_id,user_id,type,title,sent_by) SELECT 1,$1,'core.user.alert','Earlier',$1 FROM generate_series(1,59-(SELECT count(*)::int FROM notifications WHERE tenant_id=1 AND sent_by=$1))",
             &[&colleague.scope.user()],
         )
+        .await?;
+    let last = || PlannedOperation {
+        key: ALERT_ME.into(),
+        input: json!({"title":"The last one"}),
+    };
+    let preview = plans
+        .preview(db, &colleague_agent.request(None), &[last(), last()])
+        .await?;
+    ensure(
+        preview["results"][0]["valid"] == true && preview["results"][1]["valid"] == false,
+        "a plan's own earlier alerts count against the limit in its review",
+    )?;
+    colleague_agent
+        .commit(db, plans, ALERT_ME, json!({"title":"The last one"}), None)
         .await?;
     let request = colleague_agent.request(None);
     let operations = [PlannedOperation {
@@ -1020,6 +1102,7 @@ async fn main() -> Result<()> {
         "AI Connect cleared that direct rule",
     )?;
 
+    let record_page = format!("/users/{}", owner.scope.user());
     let boundary = app
         .services
         .get::<NotificationBoundary>("base/notifications.sink")?;
@@ -1051,7 +1134,7 @@ async fn main() -> Result<()> {
             &[owner.scope.user()],
             &Notice::new("Agent notice")
                 .body("Browser-only text")
-                .url("/settings/profile"),
+                .url(&record_page),
         )
         .await?;
     tx.commit().await?;
@@ -1079,15 +1162,20 @@ async fn main() -> Result<()> {
                 && item["created_at"]
                     .as_str()
                     .is_some_and(|at| at.ends_with('Z'))
-                && item["title"] == title
                 && item.get("body").is_none(),
-            "an AI connection reads what each notice is about, without its message",
+            "an AI connection lists each notice without its message",
         )?;
         ids.push(id);
     }
+    let unnamed = find_notice(&listed, ids[0])?;
     ensure(
-        find_notice(&listed, ids[1])?["path"] == "/settings/profile",
-        "an AI connection reads the page a notice opens",
+        unnamed.get("title").is_none() && unnamed.get("path").is_none(),
+        "a notice about no record gives no title or page",
+    )?;
+    let named = find_notice(&listed, ids[1])?;
+    ensure(
+        named["title"] == "Agent notice" && named["path"] == record_page.as_str(),
+        "a notice about a record the connection may open gives its title and page",
     )?;
     let visit = page_submit(
         db,

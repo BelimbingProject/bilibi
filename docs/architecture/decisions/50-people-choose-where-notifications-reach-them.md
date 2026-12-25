@@ -35,10 +35,10 @@ A notification reached the bell and nothing else, so a person had to be in Bilib
 
 | Question | Answer |
 | --- | --- |
-| To its own person? | Any AI connection may. It is telling its person something, not acting on anyone else. |
+| To its own person? | Any AI connection may, with no approval at any level. It is telling its person something, not acting on anyone else, and waiting for that person's approval would hold back the alert meant to reach them while they are away. |
 | To a colleague? | With `core.user.notification.send`. The Staff role holds it, because telling a colleague something is everyday work; an administrator can deny it to a person. The title starts with the sender's name, so nobody can pose as someone else. |
 | How many? | A tenant setting, 60 an hour for each sender by default, so a bot in a loop cannot flood anyone. |
-| What can an AI read? | Its own person's notifications with their titles and links, so it can say what waits. The longer message stays on the page, as it does for every channel. |
+| What can an AI read? | Its own person's notifications. A title and link are given only for one about a record the connection may open, checked by the record's owner. The longer message stays on the page, as it does for every channel. |
 
 ## Rejected alternatives
 
@@ -57,7 +57,8 @@ A notification reached the bell and nothing else, so a person had to be in Bilib
 - A message can arrive twice when a process stops between sending and recording. The key lets a service drop the second.
 - A notice for the installation owner in another tenant (a 2FA reset request) stays on the bell and its own email, because a job belongs to one tenant. That one email is sent once after the write, without retries or a failure on the settings page. So is a 2FA reset email where no job could run: the tenant is suspended or denied the delivery principal `core.user.notice-email.deliver`.
 - Customers read their notifications on the portal and have no channels yet.
-- An AI connection reads the titles of all its person's notifications, including one about a record that connection may not open. The link still checks its access.
+- A notification that opens no record page, such as a finished import or an alert with no path, reaches an AI connection with no title.
+- While a company is left out of a connection for its own sign-in, it gets no title or link at all. Record owners' read checks do not ask for that sign-in, so access to a record cannot be shown.
 
 ## Revisit when
 

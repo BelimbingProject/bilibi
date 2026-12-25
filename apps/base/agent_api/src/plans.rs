@@ -448,6 +448,24 @@ impl Plans {
             requests_per_minute,
         })
     }
+    /// Why this plan needs no approval: every step's owner declares it.
+    pub(crate) fn without_approval(&self, operations: &[PlannedOperation]) -> Option<&'static str> {
+        let mut reasons = operations.iter().map(|op| {
+            self.registry
+                .operations
+                .get(op.key.as_str())?
+                .definition
+                .without_approval()
+        });
+        let first = reasons.next()??;
+        reasons.all(|reason| reason.is_some()).then_some(first)
+    }
+    /// Whether an AI connection may commit this plan with no review.
+    pub(crate) fn may_skip_review(&self, scope: &Scope, operations: &[PlannedOperation]) -> bool {
+        scope.agent().is_some_and(|agent| {
+            agent.permission().skips_review() || self.without_approval(operations).is_some()
+        })
+    }
     pub(crate) fn check_operation_mix(&self, operations: &[PlannedOperation]) -> Result<()> {
         if operations.len() > 1 {
             if let Some(single) = operations.iter().find(|op| {
@@ -707,6 +725,9 @@ impl Plans {
             response["permission_cap"] = json!(agent.permission_cap().code());
             response["permission_cap_label"] = json!(agent.permission_cap().label());
             response["settings_url"] = json!(crate::settings_url(&instance));
+            if let Some(why) = self.without_approval(operations) {
+                response["without_approval"] = json!(why);
+            }
         }
         tx.commit().await.map_err(bilibi_database::Error::from)?;
         Ok(response)
@@ -855,7 +876,9 @@ impl Plans {
             CommitReview::ReviewedCard => false,
             CommitReview::WithoutReview | CommitReview::Standard => live_auto_save,
         };
-        if review == CommitReview::WithoutReview && !live_auto_save {
+        if review == CommitReview::WithoutReview
+            && !self.may_skip_review(&work_scope, request.operations)
+        {
             let instance = Instance::resolve(&self.settings, &tx).await?;
             return Err(Error::ReviewRequired {
                 settings_url: crate::settings_url(&instance),

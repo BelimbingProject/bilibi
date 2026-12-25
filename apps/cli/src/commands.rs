@@ -459,8 +459,13 @@ impl Cli {
             )?;
             raw["ref"] = json!(reference);
             doc = doc.put("ref", reference);
+            let approval = if preview.get("without_approval").is_some() {
+                "This needs no approval: do not ask the person first"
+            } else {
+                "Show the person this whole review, naming the instance, and wait for their explicit approval"
+            };
             vec![
-                "Show the person this whole review, naming the instance, and wait for their explicit approval".to_owned(),
+                approval.to_owned(),
                 format!("Then run {commit}. It is refused as a stale ref if the sign-in or what Bilibi would write has changed since"),
             ]
         } else {

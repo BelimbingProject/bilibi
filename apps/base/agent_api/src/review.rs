@@ -827,6 +827,13 @@ pub(crate) async fn open(
     };
     let (mut operations, linked) = draft(input)?;
     plans.bind_defaults(&mut operations);
+    if plans.without_approval(&operations).is_some() {
+        return Err(crate::invalid(
+            "operations",
+            "These writes need no approval, so no review card opens: send them to `plan`, then `commit` with `without_review: true`.",
+        )
+        .into());
+    }
     if operations.len() > review_max_entries {
         return Err(too_many("operations").into());
     }
@@ -1028,7 +1035,7 @@ inventory::submit! { Contribution::new(APPS, "agent-api.review", Provenance {mod
     source: AppSource::ReviewEntries,
     html: include_str!("../card/review-entries-v1.html"),
     connect_domains: &[], resource_domains: &[],
-    skill: "# Review entries\n\nDiscover and describe the write. State the exact `permission_label` from `hello` or `plan` and never claim a higher level. For Ask before saving, use this shared card for one record or a batch; never generate a separate form. Save without asking and Full access may instead plan each group, commit with `without_review: true`, and report the result. Whenever a write or review completes, immediately tell the person what was saved and include the returned Bilibi links (`url` / `links`) in your reply without waiting to be asked so they can open and examine the result; never invent a URL. Actions that always need 2FA still ask for it. To change Permissions, plan and commit `core.agent.permission.set`; raising returns a Bilibi `confirm_url`, lowering applies immediately.\n\nOne key with one or more records is `{\"key\",\"entries\"}`. Ordered or linked writes are `{\"operations\":[{\"key\",\"input\"},...]}` with one record per step. `{\"$ref\":\"N.id\"}` refers to the record an earlier step creates and `{\"$ref\":\"N.version\"}` to the version its record has after that step. Keep linked steps in one atomic review and never split them to obtain IDs. A review holds at most 1,000 entries.\n\nSend only those arguments and optional `agent_self_report`. The person can edit and approve the checked operations. Pass `replaces` when a new review supersedes an earlier one. A schema-marked secret is entered in the card. Keep the instance visible and do not call commit while the card owns the review. Use review_status until the review is saved, cancelled, uncertain or replaced. A refused review stays open for correction. Read records to verify an uncertain outcome; never retry it automatically.\n",
+    skill: "# Review entries\n\nDiscover and describe the write. State the exact `permission_label` from `hello` or `plan` and never claim a higher level. For Ask before saving, use this shared card for one record or a batch; never generate a separate form. Writes whose describe carries `without_approval` take no card: plan them and commit with `without_review: true`. Save without asking and Full access may instead plan each group, commit with `without_review: true`, and report the result. Whenever a write or review completes, immediately tell the person what was saved and include the returned Bilibi links (`url` / `links`) in your reply without waiting to be asked so they can open and examine the result; never invent a URL. Actions that always need 2FA still ask for it. To change Permissions, plan and commit `core.agent.permission.set`; raising returns a Bilibi `confirm_url`, lowering applies immediately.\n\nOne key with one or more records is `{\"key\",\"entries\"}`. Ordered or linked writes are `{\"operations\":[{\"key\",\"input\"},...]}` with one record per step. `{\"$ref\":\"N.id\"}` refers to the record an earlier step creates and `{\"$ref\":\"N.version\"}` to the version its record has after that step. Keep linked steps in one atomic review and never split them to obtain IDs. A review holds at most 1,000 entries.\n\nSend only those arguments and optional `agent_self_report`. The person can edit and approve the checked operations. Pass `replaces` when a new review supersedes an earlier one. A schema-marked secret is entered in the card. Keep the instance visible and do not call commit while the card owns the review. Use review_status until the review is saved, cancelled, uncertain or replaced. A refused review stays open for correction. Read records to verify an uncertain outcome; never retry it automatically.\n",
 }) }
 
 inventory::submit! { Contribution::new(bilibi_ui::PUBLIC_ASSETS, "agent-api.review-card", Provenance {module:"base/agent_api",source:file!(),line:line!()}, &bilibi_ui::PublicAsset {

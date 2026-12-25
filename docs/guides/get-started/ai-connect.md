@@ -41,7 +41,7 @@ Each connection has one permission level. Change the level under **Permissions**
 
 | Level | Your AI bot |
 | --- | --- |
-| Ask before saving | Prepares each change. You approve the change before Bilibi saves it. |
+| Ask before saving | Prepares each change. You approve the change before Bilibi saves it. An alert to you is sent without asking. |
 | Save without asking | Saves a change after Bilibi checks it, without your approval |
 | Full access | Saves like Save without asking. Bilibi also skips checks that apply only to AI bots. |
 

@@ -16,7 +16,7 @@ The bell separates **To do** from **Notifications**, with a count on each tab an
 
 A customer's notifications are the same rows, read on the portal: `PortalNotifications` is this list over the customer's own sealed scope, mounted by Core Portal at `/portal/notifications` ([Portal](../portal/README.md#notifications)). Customers have no agent contracts (ADR 16), so it marks read through this module in the customer's own transaction (`core.user.portal.notification.mark_read`, `core.user.portal.notification.mark_all_read`), audited as the customer, and follows a notification's link only into the portal.
 
-The page, bell and AI Connect use `core.user.notification.mark_read` or `core.user.notification.mark_all_read` to mark the signed-in account's notifications as read. They record the same history. Use `core.user.notification.list` to read what each one is about, the page it opens, when it came and whether it was read, in pages of 50. The longer message is on the page only.
+The page, bell and AI Connect use `core.user.notification.mark_read` or `core.user.notification.mark_all_read` to mark the signed-in account's notifications as read. They record the same history. Use `core.user.notification.list` to find notification IDs, kinds, creation times and read states in pages of 50. It gives a title and path only for a notification about a record the connection may open now, by that record owner's own check ([Records](../../base/records/README.md)); any other notification, including one that opens no record page, comes without them. While a company is left out of the connection for its own sign-in, every notification comes without them, because the record checks do not ask for that sign-in. The longer message is on the page only.
 
 `core.user.todo.list` answers "what waits for me?" in one read: the bell's To do lists with their counts, first items and links. Each [to-do source](../../base/notifications/README.md#to-do-sources) checks the caller itself, so an AI connection sees its person's open work and never more than the connection may see. A list with nothing open is left out; one whose read stopped early stays, with `more` set. `incomplete` names any list that could not be read (`Approvals`, `AI reviews`, `Activities`), so an empty answer means nothing waits only when `incomplete` is empty too.
 
@@ -45,7 +45,8 @@ The page, bell and AI Connect use `core.user.notification.mark_read` or `core.us
 
 | Part | Rule |
 | --- | --- |
-| To its own person | `core.user.notification.alert_me`. Needs no permission. |
+| To its own person | `core.user.notification.alert_me`. Needs no permission, and no approval at any level ([ADR 37](../../../docs/architecture/decisions/37-save-without-asking-on-ai-connections.md)). |
+| Approval | An alert to a colleague, or a plan that also holds any other write, is approved as usual at Ask before saving. |
 | To a colleague | `core.user.notification.alert_colleague`, with `core.user.notification.send`. The Staff, Tenant Owner, tenant administrator and User Editor roles hold it; a direct deny takes it away. The title starts with the sender's name. |
 | Finding a colleague | `core.user.notification.colleague.list`, with the same permission: up to 20 active staff by name, with no email address. |
 | Content | A one-line `title`, optional `details` that stay in Bilibi, and an optional `path` to a Bilibi page. |
