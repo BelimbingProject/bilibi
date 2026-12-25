@@ -20,6 +20,12 @@ The page, bell and AI Connect use `core.user.notification.mark_read` or `core.us
 
 `core.user.todo.list` answers "what waits for me?" in one read: the bell's To do lists with their counts, first items and links. Each [to-do source](../../base/notifications/README.md#to-do-sources) checks the caller itself, so an AI connection sees its person's open work and never more than the connection may see. A list with nothing open is left out; one whose read stopped early stays, with `more` set. `incomplete` names any list that could not be read (`Approvals`, `AI reviews`, `Activities`), so an empty answer means nothing waits only when `incomplete` is empty too.
 
+A `user_identities` row owns one login address, password, verification state, reset token, sign-in attempts, pending admissions and second-factor enrollment. A `users` row is the tenant-owned account that acts there. Staff identities are installation-wide and may have one live account per tenant; customer identities stay bound to one tenant and never become memberships. [ADR 21](../../../docs/architecture/decisions/21-one-sign-in-several-tenant-memberships.md) records the complete boundary. Invitation administration, acceptance and switching between tenants are built, including the second-factor and company-sign-in handoff.
+
+Role assignments on `/users/{id}` use `base.authz_agent.principal_role.set`, the same reviewed operation as the agent. The page retains its account checks; the operation checks role authority and step-up at commit.
+
+Base Records kind `user` names and links staff accounts through the same tenant, non-deleted, staff-kind and `admin.user.view` rules as the account detail page. Customer accounts are not exposed through that kind.
+
 ## Notification channels
 
 **A person can also get their notifications by email, or by any channel an Extension adds, on `/settings/notifications`.** Each switch saves at once. Someone who turns nothing on gets the bell only. The channel contract is in [Base Notifications](../../base/notifications/README.md#channels); the decision is [ADR 50](../../../docs/architecture/decisions/50-people-choose-where-notifications-reach-them.md).
@@ -55,12 +61,6 @@ The page, bell and AI Connect use `core.user.notification.mark_read` or `core.us
 | Not allowed | An impersonated session, a system principal and a customer. |
 
 `examples/user-settings-parity.rs` runs these through an AI connection.
-
-A `user_identities` row owns one login address, password, verification state, reset token, sign-in attempts, pending admissions and second-factor enrollment. A `users` row is the tenant-owned account that acts there. Staff identities are installation-wide and may have one live account per tenant; customer identities stay bound to one tenant and never become memberships. [ADR 21](../../../docs/architecture/decisions/21-one-sign-in-several-tenant-memberships.md) records the complete boundary. Invitation administration, acceptance and switching between tenants are built, including the second-factor and company-sign-in handoff.
-
-Role assignments on `/users/{id}` use `base.authz_agent.principal_role.set`, the same reviewed operation as the agent. The page retains its account checks; the operation checks role authority and step-up at commit.
-
-Base Records kind `user` names and links staff accounts through the same tenant, non-deleted, staff-kind and `admin.user.view` rules as the account detail page. Customer accounts are not exposed through that kind.
 
 ## Services (`core/user.accounts`, `UserService`)
 
