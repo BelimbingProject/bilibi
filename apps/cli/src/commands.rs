@@ -252,30 +252,14 @@ impl Cli {
                 raw: described,
             });
         }
-        let mut doc = Doc::default();
-        for name in [
-            "key",
-            "title",
-            "kind",
-            "summary",
-            "capability",
-            "step_up",
-            "creates",
-        ] {
-            if let Some(value) = described.get(name).filter(|value| !value.is_null()) {
-                if value.as_array().is_some_and(Vec::is_empty) {
-                    continue;
-                }
-                doc = doc.put(name, value.clone());
-            }
-        }
-        let guides: Vec<Vec<Value>> = described
-            .get("guides")
-            .and_then(Value::as_array)
+        let Brief {
+            head,
+            input,
+            guides,
+        } = brief(&described);
+        let doc = head
             .into_iter()
-            .flatten()
-            .map(|guide| vec![guide["key"].clone(), guide["title"].clone()])
-            .collect();
+            .fold(Doc::default(), |doc, (name, value)| doc.put(name, value));
         let mut help = vec![next];
         if !guides.is_empty() {
             help.push("Run `bilibi-axi guide <key>` for what the fields mean".to_owned());
@@ -285,12 +269,8 @@ impl Cli {
         ));
         Ok(Reply {
             doc: doc
-                .table(
-                    "input",
-                    &["field", "type", "required", "about"],
-                    inputs(&described),
-                )
-                .table("guides", &["key", "title"], guides)
+                .table("input", &INPUT_COLUMNS, input)
+                .table("guides", &GUIDE_COLUMNS, guides)
                 .help(&help),
             raw: described,
         })
@@ -313,16 +293,32 @@ impl Cli {
                 if entry.get("error").is_some() {
                     continue;
                 }
-                let rows: Vec<Value> = inputs(entry)
+                let Brief {
+                    head,
+                    input,
+                    guides,
+                } = brief(entry);
+                let mut short: Map<String, Value> = head
                     .into_iter()
-                    .map(|row| {
-                        json!({"field": row[0], "type": row[1], "required": row[2], "about": row[3]})
-                    })
+                    .map(|(name, value)| (name.to_owned(), value))
                     .collect();
-                *entry = json!({
-                    "key": entry["key"], "title": entry["title"], "kind": entry["kind"],
-                    "summary": entry["summary"], "input": rows,
-                });
+                for (name, columns, rows) in [
+                    ("input", &INPUT_COLUMNS[..], input),
+                    ("guides", &GUIDE_COLUMNS[..], guides),
+                ] {
+                    if rows.is_empty() {
+                        continue;
+                    }
+                    let rows = rows
+                        .into_iter()
+                        .map(|row| {
+                            let cells = columns.iter().map(|column| (*column).to_owned());
+                            Value::Object(cells.zip(row).collect())
+                        })
+                        .collect();
+                    short.insert(name.to_owned(), Value::Array(rows));
+                }
+                *entry = Value::Object(short);
             }
         }
         let mut help = vec![
@@ -677,6 +673,49 @@ fn fields(mut doc: Doc, answer: &Value, first: &[&str]) -> Doc {
         }
     }
     doc
+}
+
+const INPUT_COLUMNS: [&str; 4] = ["field", "type", "required", "about"];
+const GUIDE_COLUMNS: [&str; 2] = ["key", "title"];
+
+/// What `describe` shows of one operation without `--full`.
+struct Brief {
+    /// The named fields in print order, null and empty ones left out.
+    head: Vec<(&'static str, Value)>,
+    input: Vec<Vec<Value>>,
+    guides: Vec<Vec<Value>>,
+}
+
+fn brief(described: &Value) -> Brief {
+    let head = [
+        "index",
+        "key",
+        "title",
+        "kind",
+        "summary",
+        "capability",
+        "step_up",
+        "creates",
+    ]
+    .into_iter()
+    .filter_map(|name| {
+        let value = described.get(name)?;
+        let empty = value.is_null() || value.as_array().is_some_and(Vec::is_empty);
+        (!empty).then(|| (name, value.clone()))
+    })
+    .collect();
+    let guides = described
+        .get("guides")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|guide| vec![guide["key"].clone(), guide["title"].clone()])
+        .collect();
+    Brief {
+        head,
+        input: inputs(described),
+        guides,
+    }
 }
 
 /// One row per input field of a described operation: field, type, required, about.

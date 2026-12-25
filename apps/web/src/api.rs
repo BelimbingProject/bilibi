@@ -491,20 +491,27 @@ pub(crate) fn read_targets(
     reads: &[PlannedOperation],
     answer: Option<&Value>,
 ) -> Vec<Target> {
-    reads
-        .iter()
-        .enumerate()
-        .filter_map(|(index, read)| {
-            let entry = answer?.pointer(&format!("/results/{index}"))?;
-            entry.get("result")?;
-            Some(agent_targets::read(
-                &app.api.records,
-                &read.key,
-                &read.input,
-                Some(entry),
-            ))
-        })
-        .collect()
+    let answered = reads.iter().enumerate().filter_map(|(index, read)| {
+        let entry = answer?.pointer(&format!("/results/{index}"))?;
+        entry.get("result")?;
+        Some((read.key.as_str(), &read.input, entry))
+    });
+    agent_targets::reads(&app.api.records, answered)
+}
+
+/// The error class of a list of reads none of which answered, so it records
+/// as refused, as one refused read does. `None` for any other answer.
+pub(crate) fn unanswered_reads_class(answer: &Value) -> Option<String> {
+    let entries = answer.get("results")?.as_array()?;
+    if entries.iter().any(|entry| entry.get("result").is_some()) {
+        return None;
+    }
+    Some(
+        entries
+            .iter()
+            .find_map(policy_refusal_code)
+            .unwrap_or_else(|| "tool_error".to_owned()),
+    )
 }
 
 /// An operation, plan or commit answer with `record_urls` applied to its
@@ -1198,6 +1205,11 @@ impl Agent {
             .err()
             .filter(|err| err.status == StatusCode::FORBIDDEN)
             .and_then(|err| policy_refusal_code(&err.body));
+        let unanswered = result
+            .as_ref()
+            .ok()
+            .filter(|_| operation.as_deref() == Some("agent_api.read"))
+            .and_then(unanswered_reads_class);
         let mut response = match result {
             Ok(body) => reply(StatusCode::OK, body),
             Err(refusal) => refusal.into_response(),
@@ -1209,7 +1221,7 @@ impl Agent {
             client_identity: None,
             targets,
             refusal: refusal.clone(),
-            error_class: refusal,
+            error_class: refusal.or(unanswered),
             idle_poll: false,
         });
         response

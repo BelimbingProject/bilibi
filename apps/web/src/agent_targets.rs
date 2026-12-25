@@ -8,32 +8,56 @@
 use bilibi_base::integration::Target;
 use bilibi_base::records::Records;
 use serde_json::Value;
+use std::collections::HashSet;
 
 /// One read: its key, the input it was called with, and its answer envelope
 /// (`{"result": …, "meta": …}`; `None` when the call failed).
 pub(crate) fn read(records: &Records, key: &str, input: &Value, answer: Option<&Value>) -> Target {
-    let kind = records.kind_of_operation(key);
-    let result = answer.and_then(|answer| answer.get("result"));
-    let (count, id) = match result {
-        Some(Value::Array(items)) => (
-            items.len(),
-            (items.len() == 1)
-                .then(|| {
-                    items
-                        .first()
-                        .and_then(|item| id_of(item, kind.map(|k| k.key)))
-                })
-                .flatten(),
-        ),
-        Some(Value::Object(_)) => (
-            1,
-            result
-                .and_then(|item| id_of(item, kind.map(|k| k.key)))
-                .or_else(|| id_of(input, kind.map(|k| k.key))),
-        ),
-        _ => (0, None),
-    };
-    target(key, kind.map(|k| k.key), count, id)
+    let kind = records.kind_of_operation(key).map(|k| k.key);
+    let ids = record_ids(kind, input, answer);
+    target(key, kind, ids.len(), only(ids))
+}
+
+/// What each answered read of one list operated on (key, input, answer
+/// envelope). A record read twice in the call counts once, and a read that
+/// found only records already counted adds nothing.
+pub(crate) fn reads<'a>(
+    records: &Records,
+    answered: impl Iterator<Item = (&'a str, &'a Value, &'a Value)>,
+) -> Vec<Target> {
+    let mut seen = HashSet::new();
+    answered
+        .filter_map(|(key, input, answer)| {
+            let kind = records.kind_of_operation(key).map(|k| k.key);
+            let mut ids = record_ids(kind, input, Some(answer));
+            let found = !ids.is_empty();
+            ids.retain(|id| match (kind, id) {
+                (Some(kind), Some(id)) => seen.insert((kind.to_owned(), id.clone())),
+                _ => true,
+            });
+            (!found || !ids.is_empty()).then(|| target(key, kind, ids.len(), only(ids)))
+        })
+        .collect()
+}
+
+/// One entry per record a read answered, with its id where it states one.
+fn record_ids(kind: Option<&str>, input: &Value, answer: Option<&Value>) -> Vec<Option<String>> {
+    match answer.and_then(|answer| answer.get("result")) {
+        Some(Value::Array(items)) => items.iter().map(|item| id_of(item, kind)).collect(),
+        Some(item @ Value::Object(_)) => {
+            vec![id_of(item, kind).or_else(|| id_of(input, kind))]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The id of the one record, when there is exactly one.
+fn only(mut ids: Vec<Option<String>>) -> Option<String> {
+    if ids.len() == 1 {
+        ids.pop().flatten()
+    } else {
+        None
+    }
 }
 
 /// One write of a plan or commit: its key and input, and the committed entry

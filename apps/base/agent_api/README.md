@@ -330,7 +330,8 @@ Use `title` for the field label and `description` for a short hint. Static choic
 | Reads | `read` with `reads` (`key` and `input` each) | `POST reads` | `read --file <path\|->` |
 
 - `results` holds one entry per question, in order: what asking alone would answer, plus its `index` and `key`.
-- A refused entry carries its own `error` and `next`, and the others still answer. The call itself succeeds, so check each entry for `error`. Each refusal is recorded in Base Audit as usual.
+- A refused entry carries its own `error` and `next`, and the others still answer. The call itself succeeds, so check each entry for `error`. Each refusal is recorded in Base Audit as usual. A list of reads where none answered shows in AI activity as not read.
+- AI activity counts a record read twice in one call once.
 - Reads run one after another. Once a call has run for 15 seconds, the reads left answer `not_run`.
 - `tenant_id` applies to every read of the call.
 

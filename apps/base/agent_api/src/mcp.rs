@@ -903,8 +903,6 @@ pub async fn card_call(
     }
 }
 
-/// The ordered list exactly as sent; a malformed list is a reviewable input
-/// error, as the plan service reports its own bounds.
 /// The list a `describe`, `guide` or `read` call carries in `field`.
 fn batch<T: serde::de::DeserializeOwned>(
     args: &mut Map<String, Value>,
@@ -921,6 +919,8 @@ fn batch<T: serde::de::DeserializeOwned>(
         })
 }
 
+/// The ordered list exactly as sent; a malformed list is a reviewable input
+/// error, as the plan service reports its own bounds.
 fn operations(value: Value) -> Result<Vec<PlannedOperation>, Invoke> {
     serde_json::from_value(value).map_err(|_| {
         let mut fields = crate::schema::FieldErrors::new();

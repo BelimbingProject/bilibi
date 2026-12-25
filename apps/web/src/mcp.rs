@@ -595,6 +595,9 @@ fn answer(
             Some(refusal.clone().unwrap_or_else(|| "tool_error".to_owned()))
         }
         Outcome::Reply(reply) if reply.get("error").is_some() => Some("json_rpc_error".to_owned()),
+        Outcome::Reply(reply) if operation == "mcp.read" => reply
+            .pointer("/result/structuredContent")
+            .and_then(api::unanswered_reads_class),
         Outcome::Unavailable(_) => Some("temporarily_unavailable".to_owned()),
         _ => None,
     };
