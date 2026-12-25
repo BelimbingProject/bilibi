@@ -676,7 +676,7 @@ pub trait WriteHandler: Send + Sync {
     /// work that expires on its own; reprove and authorize as a facade does.
     /// A prepare can run with no commit after it (the commit refuses, the
     /// caller retries, the connection drops), or twice for one write: make it
-    /// idempotent by the caller's request key, audit what it writes through
+    /// idempotent by a request key in its own input (not the plan's), audit what it writes through
     /// `MutationBoundary` as any write does, and clean up what nothing bound.
     /// Doors that already hold a transaction (queued jobs) do not call it:
     /// `commit_prepared` then gets `None` and must do without.
