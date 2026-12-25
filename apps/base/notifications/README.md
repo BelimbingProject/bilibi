@@ -36,7 +36,7 @@ Use `NotificationBoundary::installation_owner` inside the mutation transaction w
 **When you send your own email about the same thing,** do not send it yourself. Mark the notice `Notice::email(kind, record)` and register an `EmailWriter` for `kind` in your service factory (`NotificationBoundary::register_email`). Core User queues it in place of the email channel's message, so nobody gets two, and retries and reports it the same way.
 
 - The job holds only the recipient, `kind` and `record`: never a title, name, address, body or secret. A `kind` is a key such as `activity_reminder`; `record` is a positive id.
-- `write` reads the record again and returns the `Letter`, or `None` when the recipient no longer wants it or the thing is no longer open or theirs. An account that can no longer sign in is stopped before it.
+- `write` reads the record again and returns the `Letter`, or `None` when the recipient no longer wants it or the thing is no longer open or theirs. An account that can no longer sign in is stopped before it, except for Core User's 2FA reset emails.
 - If your email is optional, also write it for a person who turned email on: ask `NotificationBoundary::chose(client, tenant, user, EMAIL)`.
 - A recipient in another tenant than the write gets no job.
 

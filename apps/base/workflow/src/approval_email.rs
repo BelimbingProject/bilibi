@@ -369,10 +369,28 @@ impl Engine {
             return Ok(None);
         }
         let client = db.get_mut_to_read().await?;
-        // An approver who can no longer sign in is not mailed.
+        let Some(request) = client
+            .query_opt(
+                "SELECT company_id FROM base_workflow_approval_requests WHERE tenant_id=$1 AND id=$2 AND state='awaiting'",
+                &[&tenant, &id],
+            )
+            .await?
+        else {
+            return Ok(None);
+        };
+        // On the desk of the request's company when they reach it, else their
+        // usual one: a role can be bound to one company. An approver who can
+        // no longer sign in is not mailed.
         let approver = match self
             .authentication
-            .authenticate(&**client, tenant, user, String::new())
+            .authenticate_session(
+                &**client,
+                tenant,
+                user,
+                None,
+                Some(request.get(0)),
+                String::new(),
+            )
             .await
         {
             Ok(approver) => approver,

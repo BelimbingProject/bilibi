@@ -93,16 +93,23 @@ impl SubjectAdapter for Owner {
         operation: Operation,
     ) -> OwnerFuture<'a, ()> {
         Box::pin(async move {
-            bilibi_authz::authorize_key(
+            let read = matches!(operation, Operation::Read | Operation::ReadRun);
+            let held = bilibi_authz::authorize_key(
                 tx,
                 scope,
-                if matches!(operation, Operation::Read | Operation::ReadRun) {
+                if read {
                     "companies.view"
                 } else {
                     "companies.update"
                 },
             )
-            .await
+            .await;
+            match held {
+                Err(Error::Forbidden) if read => {
+                    bilibi_authz::authorize_key(tx, scope, "reference.approval.view").await
+                }
+                other => other,
+            }
         })
     }
     fn persist<'a>(
@@ -436,7 +443,7 @@ inventory::submit! { Registration::new(
     "reference.system-principal",
     Provenance {module:"extensions/workflow_reference",source:file!(),line:line!()},
     &bilibi_authz::VocabularyContribution {
-        domains:&[],verbs:&[],capabilities:&[],roles:&[],
+        domains:&["reference"],verbs:&["view"],capabilities:&[bilibi_authz::CapabilityDefinition::company("reference.approval.view")],roles:&[],
         system_principals:&[bilibi_authz::SystemPrincipalDefinition {
             name:SYSTEM_PRINCIPAL,
             capabilities:&["companies.update"],
@@ -664,15 +671,24 @@ impl bilibi_workflow::ApprovalAdapter for ApprovalOwner {
                 bilibi_workflow::ApprovalAccess::Read => "companies.view",
                 _ => "companies.update",
             };
-            self.parties
+            let target = self
+                .parties
                 .organisation_target(
                     sql,
                     scope,
                     company.try_into().map_err(|_| Error::Invalid)?,
                     capability,
                 )
-                .await?;
-            Ok(())
+                .await;
+            match target {
+                Err(Error::Forbidden)
+                    if matches!(access, bilibi_workflow::ApprovalAccess::Read)
+                        && scope.current_company().is_some_and(|c| c.get() == company) =>
+                {
+                    bilibi_authz::authorize_key(sql, scope, "reference.approval.view").await
+                }
+                other => other.map(drop),
+            }
         })
     }
     fn inspect<'a>(

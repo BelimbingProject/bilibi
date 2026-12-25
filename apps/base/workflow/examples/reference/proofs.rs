@@ -639,6 +639,73 @@ async fn email_delivery(
         ),
     )?;
 
+    // An approver whose role is bound to the request's company, while their
+    // last desk is in another, is still emailed.
+    {
+        let client = db.get().await?;
+        client
+            .batch_execute(
+                "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,2,1) ON CONFLICT DO NOTHING;
+                 DELETE FROM principal_roles WHERE tenant_id=1 AND user_id=7;
+                 INSERT INTO principal_roles(tenant_id,user_id,role_id,company_id) VALUES(1,7,1,1);
+                 INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,1,'reference.approval.view');
+                 INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,7,'admin.company.tenant-wide.manage',true),(1,7,'companies.update',true);
+                 UPDATE users SET last_desk_id=(SELECT id FROM user_desks WHERE tenant_id=1 AND person_id=2 AND company_id=2) WHERE tenant_id=1 AND id=7",
+            )
+            .await?;
+    }
+    db.release();
+    let before_bound = existing();
+    let req_bound = {
+        let client = db.get_mut().await?;
+        let mut tx = boundary
+            .begin(
+                client,
+                preparer.mutation_context("reference.approval.submitted"),
+            )
+            .await?;
+        let req_id = engine
+            .submit_approval_in(
+                &mut tx,
+                &preparer,
+                super::APPROVAL_CASE.key,
+                18,
+                "reference:18:company-bound",
+                None,
+            )
+            .await?;
+        tx.commit().await?;
+        req_id
+    };
+    db.release();
+    let bound_link = format!("{origin}/workflow/approvals/{req_bound}");
+    let started = Instant::now();
+    let mut bound_mailed = false;
+    while !bound_mailed && started.elapsed() < Duration::from_secs(5) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        bound_mailed = mailbox
+            .entries()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|entry| !before_bound.contains(&entry.id))
+            .any(|entry| {
+                mailbox.read(&entry.id).is_ok_and(|raw| {
+                    bilibi_mail::parse(raw.as_bytes(), &bilibi_mail::ParseLimits::default())
+                        .is_ok_and(|mail| {
+                            raw.contains(&bound_link)
+                                && mail
+                                    .to
+                                    .iter()
+                                    .any(|addr| addr.email == "contractor@example.test")
+                        })
+                })
+            });
+    }
+    check(
+        bound_mailed,
+        &format!("an approver bound to the request's company is emailed for {req_bound}"),
+    )?;
+
     // 4. Per-account opt-out through the page/agent contract suppresses email for record 17.
     struct ProofAuthority(Scope);
     impl bilibi_base::agent_api::plans::PlanAuthority for ProofAuthority {

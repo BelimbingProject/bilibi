@@ -22,7 +22,7 @@ A notification reached the bell and nothing else, so a person had to be in Bilib
 | What if they choose nothing? | Nothing changes. |
 | What does a channel receive? | The title, a full link and a key that is the same on every attempt. Never the body: other services and lock screens are not Bilibi. |
 | When is it sent? | One queued job for each person and channel, in the transaction that records the notification. It retries for about an hour, and holds only ids and a short kind. |
-| What stops it? | The notification was read, the channel was turned off, the account can no longer sign in, or the module is not installed. An owner's own email also goes to someone who read the notification. |
+| What stops it? | The notification was read, the channel was turned off, the account can no longer sign in, or the module is not installed. An owner's own email also goes to someone who read the notification. A 2FA reset is a security email: it also goes to an account that can no longer sign in, unless that account was erased. |
 | What if it cannot arrive? | The person's settings say so until one arrives. The bell has the notification either way. |
 | Who does the work run as? | The system principal `notification-delivery`. An Extension offers it the one capability that reads its own token. |
 
@@ -44,7 +44,7 @@ A notification reached the bell and nothing else, so a person had to be in Bilib
 
 - A module that calls `notify` needs no change to reach every channel, now and later.
 - A message can arrive twice when a process stops between sending and recording. The key lets a service drop the second.
-- A notice for the installation owner in another tenant (a 2FA reset request) stays on the bell and its own email, because a job belongs to one tenant. That one email is sent once after the write, without retries or a failure on the settings page.
+- A notice for the installation owner in another tenant (a 2FA reset request) stays on the bell and its own email, because a job belongs to one tenant. That one email is sent once after the write, without retries or a failure on the settings page. So is a 2FA reset email where no job could run: the tenant is suspended or denied the delivery principal.
 - Customers read their notifications on the portal and have no channels yet.
 - An AI bot can read to-dos with their titles. Its notification list gives only each one's kind, time and read state, so it cannot yet say what one is about. A follow-up adds titles and links to that list, and an operation to send an alert through these channels.
 

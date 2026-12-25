@@ -1,10 +1,11 @@
 //! Installation-owner recovery for a lost second factor. Customer tenant
 //! administrators have no operation or page control over the shared factor.
+use super::recovery::{security_address, send_after_commit, Emails};
 use super::SETTINGS_PATH;
 use crate::{reset::normalize_email, UserService};
 use bilibi_database::Db;
 use bilibi_database::{Context, Error, MutationTransaction};
-use bilibi_notifications::Notice;
+use bilibi_notifications::{Notice, OwnEmail};
 use serde_json::{json, Value};
 use std::sync::{Arc, OnceLock};
 
@@ -54,14 +55,41 @@ fn account_from(row: &tokio_postgres::Row) -> Account {
     }
 }
 
-pub(super) fn reset_notice(body: &str, email: &'static str, user: i64) -> Result<Notice, Error> {
-    let notice = Notice::new(crate::wording::TWO_FACTOR_SUBJECT)
-        .kind("two_factor_reset")
-        .email(email, user)
-        .body(body)
-        .url(SETTINGS_PATH);
-    notice.validate()?;
-    Ok(notice)
+/// Tells the person their 2FA was reset: on the bell while the account is
+/// active, and by email whatever its standing.
+pub(super) async fn tell_reset(
+    service: &UserService,
+    tx: &mut MutationTransaction<'_>,
+    account: &Account,
+    body: &str,
+    kind: &'static str,
+) -> Result<(), Error> {
+    let (tenant, user) = (account.tenant, account.id);
+    let email = OwnEmail { kind, record: user };
+    if account.active {
+        let notice = Notice::new(crate::wording::TWO_FACTOR_SUBJECT)
+            .kind("two_factor_reset")
+            .email(email.kind, email.record)
+            .body(body)
+            .url(SETTINGS_PATH);
+        notice.validate()?;
+        service
+            .notifications
+            .record_in_tenant(tx, tenant, &[user], &notice)
+            .await?;
+    } else {
+        service
+            .notifications
+            .queue_alerts(tx, tenant, &[], &[user], Some(email))
+            .await?;
+    }
+    if !service.notifications.delivers(tx, tenant).await? {
+        if let Some((name, address)) = security_address(tx.sql(), tenant, user).await? {
+            let letter = Emails::of(service).reset(kind)?;
+            send_after_commit(service, tx, tenant, (&name, &address), letter);
+        }
+    }
+    Ok(())
 }
 
 pub(crate) async fn lock_reset_target(
@@ -183,16 +211,14 @@ impl UserService {
             }
             Err(error) => return Err(error.into()),
         };
-        if account.active {
-            let notice = reset_notice(
-                crate::wording::TWO_FACTOR_SYSTEM_BODY,
-                super::recovery::RESET_BY_SERVER_ADMIN_EMAIL,
-                account.id,
-            )?;
-            self.notifications
-                .record_in_tenant(&mut tx, account.tenant, &[account.id], &notice)
-                .await?;
-        }
+        tell_reset(
+            self,
+            &mut tx,
+            &account,
+            crate::wording::TWO_FACTOR_SYSTEM_BODY,
+            super::recovery::RESET_BY_SERVER_ADMIN_EMAIL,
+        )
+        .await?;
         let (tenant, user) = (account.tenant, account.id);
         // Live pages subscribe to the service bound at boot, which is this one.
         let service = USERS.get().cloned().ok_or(Error::Internal)?;

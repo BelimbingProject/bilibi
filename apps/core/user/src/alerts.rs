@@ -11,7 +11,7 @@
 //! A notice with its owner's own email ([`bilibi_notifications::Notice::email`])
 //! queues that instead of the email channel's: the owner's writer reads the
 //! record again and words it, and it is sent and retried the same way.
-use crate::{identity, Notifications, UserService};
+use crate::{identity, two_factor, Notifications, UserService};
 use bilibi_authz::SystemScope;
 use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
 use bilibi_mail::{Address, Mailer, Message};
@@ -123,11 +123,9 @@ impl Notifications {
         if jobs.is_empty() {
             return Ok(());
         }
-        let system = match SystemScope::rehydrate(tx.sql(), tenant, Some(PRINCIPAL)).await {
-            Ok(system) => system,
-            // A suspended tenant sends nothing; its write goes on.
-            Err(Error::Unauthorized | Error::Forbidden | Error::NotFound) => return Ok(()),
-            Err(error) => return Err(error),
+        // A suspended tenant queues nothing; its write goes on.
+        let Some(system) = principal(tx, tenant).await? else {
+            return Ok(());
         };
         for job in jobs {
             self.queue
@@ -135,6 +133,28 @@ impl Notifications {
                 .await?;
         }
         Ok(())
+    }
+
+    /// Whether a job queued in `tenant` could send: the tenant is live and has
+    /// not denied the delivery principal.
+    pub(crate) async fn delivers(&self, tx: &MutationTransaction<'_>, tenant: i64) -> Result<bool> {
+        Ok(match principal(tx, tenant).await? {
+            Some(system) => {
+                bilibi_authz::decide_system(tx.sql(), &system, DELIVER)
+                    .await?
+                    .allowed
+            }
+            None => false,
+        })
+    }
+}
+
+/// The principal deliveries in `tenant` run as, while the tenant is live.
+async fn principal(tx: &MutationTransaction<'_>, tenant: i64) -> Result<Option<SystemScope>> {
+    match SystemScope::rehydrate(tx.sql(), tenant, Some(PRINCIPAL)).await {
+        Ok(system) => Ok(Some(system)),
+        Err(Error::Unauthorized | Error::Forbidden | Error::NotFound) => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
@@ -404,12 +424,17 @@ impl Deliver {
             return Ok(Outcome::Completed);
         };
         let client = db.get().await?;
-        if !matches!(
-            identity::standing(&**client, tenant, user).await?,
-            identity::Standing::Live(_)
-        ) {
+        let address = if two_factor::security_email(kind) {
+            two_factor::security_address(&**client, tenant, user).await?
+        } else {
+            match identity::standing(&**client, tenant, user).await? {
+                identity::Standing::Live(account) => Some((account.name, account.email)),
+                _ => None,
+            }
+        };
+        let Some((name, address)) = address else {
             return Ok(Outcome::Completed);
-        }
+        };
         let failed: bool = client
             .query_one(
                 "SELECT EXISTS(SELECT 1 FROM user_notification_channels WHERE tenant_id=$1 AND user_id=$2 AND channel=$3 AND failed_at IS NOT NULL)",
@@ -421,9 +446,12 @@ impl Deliver {
         let Some(letter) = writer.write(db, recipient, kind, record).await? else {
             return Ok(Outcome::Completed);
         };
-        let sent = tokio::time::timeout(SEND_BOUND, self.email.post(db, recipient, &letter))
-            .await
-            .unwrap_or(Delivery::Retry("channel_timeout"));
+        let sent = tokio::time::timeout(
+            SEND_BOUND,
+            self.email.post(db, tenant, &name, &address, &letter),
+        )
+        .await
+        .unwrap_or(Delivery::Retry("channel_timeout"));
         Ok(outcome(db, execution, user, EMAIL, failed, sent).await)
     }
 }
@@ -585,26 +613,23 @@ impl Email {
         })
     }
 
-    /// To the recipient's sign-in address, holding no connection while the
-    /// mail server answers.
-    async fn post(&self, db: &mut Db, recipient: Recipient<'_>, letter: &Letter) -> Delivery {
-        let account = match db.get().await {
-            Ok(client) => identity::standing(&**client, recipient.tenant(), recipient.user()).await,
-            Err(error) => Err(error.into()),
-        };
-        let account = match account {
-            Ok(identity::Standing::Live(account)) => account,
-            Ok(_) => return Delivery::Refused("no_live_account"),
-            Err(_) => return Delivery::Retry("account_not_read"),
-        };
-        let Ok(address) = Address::new(Some(&account.name), &account.email) else {
+    /// Holds no connection while the mail server answers.
+    async fn post(
+        &self,
+        db: &mut Db,
+        tenant: i64,
+        name: &str,
+        address: &str,
+        letter: &Letter,
+    ) -> Delivery {
+        let Ok(address) = Address::new(Some(name), address) else {
             return Delivery::Refused("email_not_valid");
         };
         let message = Message::text(address, letter.subject.clone(), letter.body.clone());
         db.release();
         match self
             .mailer
-            .deliver_linked_for(db, recipient.tenant(), &message, letter.link.as_deref())
+            .deliver_linked_for(db, tenant, &message, letter.link.as_deref())
             .await
         {
             Ok(_) => Delivery::Delivered,
@@ -651,10 +676,28 @@ impl Channel for Email {
         alert: &'a Alert,
     ) -> DeliveryFuture<'a> {
         Box::pin(async move {
+            let account = match db.get().await {
+                Ok(client) => {
+                    identity::standing(&**client, recipient.tenant(), recipient.user()).await
+                }
+                Err(error) => Err(error.into()),
+            };
+            let account = match account {
+                Ok(identity::Standing::Live(account)) => account,
+                Ok(_) => return Delivery::Refused("no_live_account"),
+                Err(_) => return Delivery::Retry("account_not_read"),
+            };
             let Ok(letter) = self.letter(alert) else {
                 return Delivery::Refused("email_not_written");
             };
-            self.post(db, recipient, &letter).await
+            self.post(
+                db,
+                recipient.tenant(),
+                &account.name,
+                &account.email,
+                &letter,
+            )
+            .await
         })
     }
 }
