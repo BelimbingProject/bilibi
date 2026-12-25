@@ -213,9 +213,9 @@ impl UserService {
             return Ok(());
         }
         let next = if unlink {
-            "Ask someone who has them to unlink it."
+            "Ask a person who has those permissions to unlink the account."
         } else {
-            "Its owner can link it at /settings/sso."
+            "The account owner can link the account at /settings/sso."
         };
         Err(Error::Refused(format!(
             "{}. {next}",

@@ -841,7 +841,13 @@ impl State {
                 self.notice = "Account linked.".into();
             }
             "ask-unlink" => {
-                self.unlink = Some(get("user").parse().map_err(|_| Error::Invalid)?);
+                let user: i64 = get("user").parse().map_err(|_| Error::Invalid)?;
+                let client = r.db.get().await?;
+                self.users
+                    .require_link_standing(&**client, r.scope, user, true)
+                    .await?;
+                r.db.release();
+                self.unlink = Some(user);
             }
             "cancel-unlink" => {
                 self.unlink = None;
