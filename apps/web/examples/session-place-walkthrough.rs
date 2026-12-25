@@ -4,7 +4,7 @@
 use bilibi_base::session::{session_id, Sessions, PLACE_DATABASE_PATH_KEY};
 use bilibi_database::Db;
 use bilibi_module_registry::Services;
-use mmdb_writer::Writer;
+use mmdb_writer::{Value, Writer};
 use serde_json::json;
 use std::{error::Error, path::PathBuf, sync::Arc};
 
@@ -62,12 +62,13 @@ async fn main() -> Result<()> {
     std::fs::create_dir_all(&root)?;
     let database_path = root.join("session-place.mmdb");
     let mut writer = Writer::new("Bilibi-Session-Place-Walkthrough");
-    writer.insert(
+    let named = |name: &str| Value::map([("names", Value::map([("en", name)]))]);
+    writer.insert_value(
         "81.2.69.160/32".parse::<mmdb_writer::ipnet::IpNet>()?,
-        &json!({
-            "city": {"names": {"en": "London"}},
-            "country": {"names": {"en": "United Kingdom"}}
-        }),
+        Value::map([
+            ("city", named("London")),
+            ("country", named("United Kingdom")),
+        ]),
     )?;
     std::fs::write(&database_path, writer.to_bytes()?)?;
 

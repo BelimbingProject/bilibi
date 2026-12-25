@@ -77,7 +77,10 @@ ammonia = "4.2.4"
 # Fast substring search (base/mail boundary budget); already in the build through askama and axum.
 memchr = "2.8"
 maxminddb = "0.33.0"
-mmdb-writer = "0.1.0"
+# Only a walkthrough uses it. Its default `serde` feature also turns on
+# `ipnet/serde`, and Cargo then compiles the HTTP client and every crate above it
+# a second time when you go from building the app to running a walkthrough.
+mmdb-writer = { version = "0.1.0", default-features = false }
 qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
 bilibi-web = { path = "apps/web" }
 bilibi-database = { path = "apps/base/database" }
