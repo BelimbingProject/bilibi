@@ -1470,12 +1470,9 @@ async fn select_company(
     scope: &mut Scope,
     company: OrganisationId,
 ) -> Result<()> {
-    if !verifier.reaches_company(client, scope, company).await? {
-        return Ok(());
-    }
-    if satisfies_sign_in(client, scope, company).await? {
+    if reaches_work_company(client, scope, company).await? {
         scope.company = Some(company);
-    } else if scope.is_ai_connection() {
+    } else if scope.is_ai_connection() && verifier.reaches_company(client, scope, company).await? {
         scope.withheld = Some(WithheldCompany {
             id: company,
             name: verifier.company_name(client, scope, company).await?,

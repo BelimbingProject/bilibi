@@ -64,6 +64,7 @@ pub(crate) struct Standing {
     impersonator: Option<i64>,
     agent: Option<AgentStanding>,
     company: Option<i64>,
+    withheld: Option<i64>,
     sign_in: Option<SignIn>,
     job: bool,
     setup: Option<Box<Standing>>,
@@ -91,6 +92,7 @@ impl Standing {
             step_up: _,
             sign_in,
             company,
+            withheld,
             tenant_name: _,
             user_name: _,
             email: _,
@@ -108,6 +110,7 @@ impl Standing {
             impersonator: impersonator.as_ref().map(|operator| operator.user),
             agent: agent.as_ref().map(AgentStanding::of),
             company: company.map(|id| id.get()),
+            withheld: withheld.as_ref().map(|withheld| withheld.id.get()),
             sign_in: sign_in.clone(),
             job: *job,
             setup: setup
