@@ -563,24 +563,10 @@ impl State {
                     {
                         values.insert("currency".into(), base.code);
                     }
-                    let locale = self
-                        .pages
-                        .locales
-                        .resolve(&**client, scope, None)
-                        .await?
-                        .locale;
-                    let display = self
-                        .pages
-                        .display
-                        .display(&**client, scope, None, locale)
-                        .await?;
-                    values.insert(
-                        "effective_on".into(),
-                        display
-                            .clock(None, jiff::Timestamp::now())
-                            .today
-                            .to_string(),
-                    );
+                    let today =
+                        bilibi_datetime::company_today(&**client, scope, scope.current_company())
+                            .await?;
+                    values.insert("effective_on".into(), today.to_string());
                 }
                 self.draft = Some(Draft {
                     values,

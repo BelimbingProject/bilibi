@@ -3,7 +3,8 @@
 //! The directory names the tenant's live companies. A current customer, vendor
 //! or prospect relationship marks a trading partner, and a role never reaches
 //! one. The primary company and its hierarchy stay reachable: that group is
-//! who the tenant trades as. A desk is not part of this decision.
+//! who the tenant trades as. A desk is not part of this decision. The whole
+//! tenant shares one answer, so a relationship is current on the tenant's day.
 use crate::{answers, organisation::Directory};
 use bilibi_database::{Error, Result};
 use bilibi_party_ids::OrganisationId;
@@ -15,8 +16,8 @@ const TRADING_SQL: &str = "SELECT COALESCE(ARRAY(SELECT DISTINCT r.target_organi
  FROM company_relationships r \
  JOIN company_relationship_roles role ON role.tenant_id=r.tenant_id AND role.id=r.role_id \
  WHERE r.tenant_id=$1 AND r.target_organisation_id IS NOT NULL AND r.unlinked_at IS NULL \
- AND (r.effective_from IS NULL OR r.effective_from<=CURRENT_DATE) \
- AND (r.effective_to IS NULL OR r.effective_to>=CURRENT_DATE) \
+ AND (r.effective_from IS NULL OR r.effective_from<=(SELECT base_company_today($1,NULL))) \
+ AND (r.effective_to IS NULL OR r.effective_to>=(SELECT base_company_today($1,NULL))) \
  AND role.code = ANY($2::text[])), '{}')";
 
 /// Companies a current customer, vendor or prospect relationship points at.

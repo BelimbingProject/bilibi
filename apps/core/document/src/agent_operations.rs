@@ -6,8 +6,8 @@
 //! document duplicates its clean latest file on the server; the caller does
 //! not send one.
 use crate::{
-    AccessGrant, Document, Documents, Draft, Duplicate, Filter, Link, MarkFilter, MarkPatch, Marks,
-    MergeSource, Patch, PlannedRevision, Reference, Revision, RevisionInput, Sort, Source,
+    store, AccessGrant, Document, Documents, Draft, Duplicate, Filter, Link, MarkFilter, MarkPatch,
+    Marks, MergeSource, Patch, PlannedRevision, Reference, Revision, RevisionInput, Sort, Source,
     WriteError, DOWNLOAD, MANAGE, MERGE, VIEW,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -21,7 +21,7 @@ use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_records::Resolved;
 use bilibi_tenancy::Scope;
-use jiff::civil::Date;
+use jiff::{civil::Date, tz::TimeZone, Timestamp};
 use serde_json::{json, Value};
 use std::{
     future::Future,
@@ -475,6 +475,32 @@ fn access_record(grant: &AccessGrant) -> Value {
     })
 }
 
+pub(crate) async fn filing_zone(
+    owner: &Documents,
+    db: &bilibi_database::Db,
+    scope: &Scope,
+    id: i64,
+) -> bilibi_agent_api::Result<TimeZone> {
+    let company = owner
+        .get(db, scope, id)
+        .await
+        .map_err(|e| invalid(e.into(), "", "id"))?
+        .company_id;
+    let client = db
+        .get()
+        .await
+        .map_err(|e| invalid(Error::from(e).into(), "", "id"))?;
+    store::filing_zone(&**client, scope, company)
+        .await
+        .map_err(|e| invalid(e.into(), "", "id"))
+}
+
+/// A grant or share as read, with the last day it works beside `expires_at`.
+pub(crate) fn with_last_day(mut value: Value, end: Option<Timestamp>, zone: &TimeZone) -> Value {
+    value["last_day"] = json!(end.map(|end| store::last_day(end, zone).to_string()));
+    value
+}
+
 struct List;
 impl ReadHandler for List {
     fn owner(&self) -> &'static str {
@@ -689,11 +715,17 @@ impl ReadHandler for Access {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let grants = owner()?
+            let owner = owner()?;
+            let grants = owner
                 .access(db, scope, id(input)?)
                 .await
                 .map_err(|e| invalid(e, "", "id"))?;
-            Ok(json!({"access": grants.iter().map(access_record).collect::<Vec<_>>()}).into())
+            let zone = filing_zone(owner, db, scope, id(input)?).await?;
+            Ok(json!({"access": grants
+                .iter()
+                .map(|grant| with_last_day(access_record(grant), grant.expires_at, &zone))
+                .collect::<Vec<_>>()})
+            .into())
         })
     }
 }
@@ -1512,7 +1544,7 @@ fn create_schema() -> Value {
     json!({"type":"object","properties":{
         "name":{"type":"string","maxLength":255,"description":"1–255 characters; the file's name when omitted."},
         "company_id":{"type":"integer","minimum":1,"description":"Only a system principal may set this: a company its core.document.manage grant names. Omit it to file under your desk. A person who sets it is refused."},
-        "publish_date":{"type":"string","format":"date","description":"Today in your zone when omitted."},
+        "publish_date":{"type":"string","format":"date","description":"Today where the filing company is when omitted."},
         "source":{"type":"string","enum":["internal","external"],"description":"internal (a stored file, the default) or external (an https link)."},
         "content":{"type":"string","writeOnly":true,"maxLength":INLINE_FILE_BASE64,"description":"An internal document's file, sent here as standard base64, at most 8 MiB (8388608 bytes) decoded, with file_name and without artifact_id. Use plan and commit, sending content in both; plan does not echo it."},
         "file_name":{"type":"string","maxLength":255,"description":"The name of the file in content, with its extension."},
@@ -1587,7 +1619,7 @@ fn share_schema() -> Value {
         "download":{"type":"boolean","description":"Allow file downloads as well as metadata viewing; only when your own access allows downloads."},
         "manage":{"type":"boolean","description":"Allow document changes; only when your own access allows managing."},
         "share":{"type":"boolean","description":"Allow changing this document's access."},
-        "until":{"type":"string","format":"date","description":"The last day (UTC) the access works; it does not expire when omitted. Required, and no later than your own last day, when your own access ends."},
+        "until":{"type":"string","format":"date","description":"The last day the access works, on the filing company's calendar; it does not expire when omitted. Required, and no later than your own last day, when your own access ends."},
         "email":{"type":"boolean","description":"Email the person a link to the document after the change commits. The link opens it only for their account, while the access lasts."}
     }})
 }

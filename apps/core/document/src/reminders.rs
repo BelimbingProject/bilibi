@@ -52,17 +52,14 @@ impl Store<'_> {
                     .as_i64()
                     .unwrap_or(DEFAULT_DAYS)
                     .clamp(0, 365);
-                let zone = self
-                    .display
-                    .display(tx.sql(), scope, scope.current_company(), "en")
-                    .await?
-                    .timezone;
+                let zone =
+                    bilibi_datetime::company_zone(tx.sql(), scope, scope.current_company()).await?;
                 let lead = expires_on
                     .checked_sub(Span::new().days(days))
                     .map_err(|_| Error::Internal)?;
                 let due = lead
                     .at(9, 0, 0, 0)
-                    .in_tz(&zone)
+                    .to_zoned(zone)
                     .map_err(|_| Error::Internal)?
                     .timestamp();
                 let input = EventInput {

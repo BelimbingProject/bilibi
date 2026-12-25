@@ -504,9 +504,8 @@ async fn main() -> Result<()> {
             &[&scope.tenant(), &manager, &capabilities],
         )
         .await?;
-    let today = jiff::Timestamp::now()
-        .to_zoned(jiff::tz::TimeZone::UTC)
-        .date();
+    let today =
+        bilibi_datetime::company_today(&**db.get().await?, &scope, scope.current_company()).await?;
     let last_day = today.checked_add(jiff::Span::new().days(3))?;
     let later = today.checked_add(jiff::Span::new().days(30))?;
     let bounded = |user_id: i64, can_download: bool, until: Option<jiff::civil::Date>| ShareInput {

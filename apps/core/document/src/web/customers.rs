@@ -6,7 +6,7 @@
 //! card shows only to someone allowed to share the document, and only for a
 //! document that keeps a file.
 use super::{render, Clock, Pages, Refusal};
-use crate::{CustomerShare, Document, Recipient, Source};
+use crate::{store::last_day, Document, Recipient, Source};
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_records::Hit;
@@ -15,6 +15,7 @@ use bilibi_ui::{
     params, Button, ButtonVariant, Card, ConfirmDialog, Fact, Facts, Field, Form, Html, InputKind,
     RecordPicker, SectionHeading, StatusKind,
 };
+use jiff::{tz::TimeZone, Timestamp};
 use serde_json::{json, Value};
 
 /// The kinds a customer share names.
@@ -177,6 +178,7 @@ impl Sharing {
         scope: &Scope,
         clock: &Clock,
         document: &Document,
+        zone: &TimeZone,
         framed: bool,
     ) -> Result<Option<Html>> {
         if document.source != Source::Internal {
@@ -201,7 +203,11 @@ impl Sharing {
         for (share, resolved) in shares.iter().zip(&named) {
             let mut value =
                 render(resolved.pill(format!("document-customer-{}-record", share.id), framed))?;
-            value.push(&ends(clock, share)?);
+            if let Some(end) = share.expires_at {
+                value.push(&ends(clock, end, zone));
+            } else {
+                value.push(&Html::text(" · No end"));
+            }
             value.push(&render(Button {
                 id: &format!("document-customer-{}-remove", share.id),
                 button_type: "button",
@@ -248,7 +254,7 @@ impl Sharing {
                 .kind(InputKind::Date)
                 .value(&self.until)
                 .hint(
-                    "Optional last day (UTC) before access ends, set before choosing the customer.",
+                    "Optional last day of access by the filing company's date, set before choosing the customer.",
                 ),
         )?);
         body.push(&render(Form {
@@ -280,16 +286,13 @@ impl Sharing {
     }
 }
 
-/// When a share ends, as the access list says it.
-fn ends(clock: &Clock, share: &CustomerShare) -> Result<Html> {
-    let Some(until) = share.expires_at else {
-        return Ok(Html::text(" · No end"));
-    };
-    let mut value = Html::text(if until <= jiff::Timestamp::now() {
-        " · Ended "
+/// When a share or grant ends, as both access lists say it: its last day
+/// where the filing company works.
+pub(super) fn ends(clock: &Clock, end: Timestamp, zone: &TimeZone) -> Html {
+    let word = if end <= Timestamp::now() {
+        "Ended"
     } else {
-        " · Until "
-    });
-    value.push(&clock.html(&format!("document-customer-{}-until", share.id), until)?);
-    Ok(value)
+        "Until"
+    };
+    Html::text(&format!(" · {word} {}", clock.date(last_day(end, zone))))
 }

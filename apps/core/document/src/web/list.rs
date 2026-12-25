@@ -23,7 +23,7 @@ use bilibi_ui::{
     IconButton, ListColumns, ListSpec, ListState, PageCounts, Pagination, Selection, SortDir,
     StatusKind, TableEmpty, ToolbarControl, NO_FLASH,
 };
-use jiff::Timestamp;
+use jiff::{civil::Date, Timestamp};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -125,6 +125,7 @@ struct RowState {
     can_download: bool,
     can_preview: bool,
     retention_due_at: Option<SystemTime>,
+    today: Date,
 }
 
 pub(crate) struct Index {
@@ -409,6 +410,7 @@ impl Index {
             can_download,
             can_preview,
             retention_due_at,
+            today,
         } = state;
         let id = d.id.to_string();
         let file = match (d.source, latest) {
@@ -477,7 +479,7 @@ impl Index {
             .slot(
                 "expires",
                 Html::text(&match d.expires_on {
-                    Some(on) if on < clock.today() => format!("{} (expired)", clock.date(on)),
+                    Some(on) if on < today => format!("{} (expired)", clock.date(on)),
                     Some(on) => clock.date(on),
                     None => String::new(),
                 }),
@@ -561,6 +563,12 @@ impl Index {
                 .granted(db, scope, &ids, "download")
                 .await?
         };
+        let mut today = HashMap::new();
+        for d in &page.entries {
+            if let std::collections::hash_map::Entry::Vacant(day) = today.entry(d.company_id) {
+                day.insert(self.pages.filing_today(db, scope, d.company_id).await?);
+            }
+        }
         self.page_keys = ids.iter().map(i64::to_string).collect();
         let rows = page
             .entries
@@ -581,6 +589,7 @@ impl Index {
                                 .and_then(|r| r.content_type.as_deref())
                                 .is_some_and(FileBody::previewable),
                         retention_due_at: page.retention_due_at.get(&d.id).copied(),
+                        today: today[&d.company_id],
                     },
                 )
             })

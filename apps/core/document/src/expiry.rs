@@ -7,7 +7,6 @@ use crate::{
     store, MODULE, RECORD,
 };
 use bilibi_database::{Change, Db, Error, Result};
-use bilibi_datetime::{DEFAULT_TIMEZONE, TIMEZONE_KEY};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_party_ids::OrganisationId;
 use bilibi_queue::{
@@ -17,9 +16,8 @@ use bilibi_queue::{
 use bilibi_schedule::{
     worker, Definition, Misfire, Overlap, Reach, Schedule, DEFINITIONS, EXECUTE, TENANT_POLICY,
 };
-use bilibi_settings::{Settings, Target};
 use bilibi_tenancy::Scope;
-use jiff::{civil::Date, Timestamp};
+use jiff::{civil::Date, tz::TimeZone, Timestamp};
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc};
 
@@ -65,7 +63,6 @@ inventory::submit! { Contribution::new(DEFINITIONS, SCHEDULE, provenance!(), &De
 
 pub(crate) struct Sweep {
     pub schedule: Arc<Schedule>,
-    pub settings: Arc<Settings>,
 }
 
 impl Handler for Sweep {
@@ -91,55 +88,18 @@ impl Handler for Sweep {
 }
 
 impl Sweep {
-    /// Resolves `today` in the filing company's timezone, falling back to the
-    /// tenant timezone and then `Etc/UTC` when the company is unreadable or
-    /// its stored zone is invalid. Never uses `Target::User` because system
-    /// principals hold no user scope.
+    /// Today in the filing company's time zone, asked once per company a run.
     async fn company_today(
-        &self,
         client: &(impl tokio_postgres::GenericClient + Sync),
         scope: &Scope,
-        now: Timestamp,
         company_id: i64,
         cache: &mut HashMap<i64, Date>,
     ) -> Result<Date> {
         if let Some(today) = cache.get(&company_id) {
             return Ok(*today);
         }
-        let org_id = OrganisationId::new(company_id).map_err(|_| Error::Internal)?;
-        let zone = match self
-            .settings
-            .get(client, scope, Target::Company(org_id), TIMEZONE_KEY)
-            .await
-        {
-            Ok(found) => found
-                .value
-                .as_str()
-                .filter(|z| bilibi_datetime::valid_timezone(z))
-                .map(str::to_owned),
-            Err(Error::Forbidden | Error::NotFound | Error::Invalid) => None,
-            Err(error) => return Err(error),
-        };
-        let zone = match zone {
-            Some(zone) => zone,
-            None => match self
-                .settings
-                .get(client, scope, Target::Tenant, TIMEZONE_KEY)
-                .await
-            {
-                Ok(found) => found
-                    .value
-                    .as_str()
-                    .filter(|z| bilibi_datetime::valid_timezone(z))
-                    .unwrap_or(DEFAULT_TIMEZONE)
-                    .to_owned(),
-                Err(Error::Forbidden | Error::NotFound | Error::Invalid) => {
-                    DEFAULT_TIMEZONE.to_owned()
-                }
-                Err(error) => return Err(error),
-            },
-        };
-        let today = now.in_tz(&zone).map_err(|_| Error::Internal)?.date();
+        let company = OrganisationId::new(company_id).map_err(|_| Error::Internal)?;
+        let today = bilibi_datetime::company_today(client, scope, Some(company)).await?;
         cache.insert(company_id, today);
         Ok(today)
     }
@@ -151,8 +111,8 @@ impl Sweep {
         // Bound the scan to UTC tomorrow so every IANA zone (up to UTC+14) is
         // included while skipping documents far in the future.
         let max_candidate_date = now
-            .in_tz(DEFAULT_TIMEZONE)
-            .map_err(|_| Error::Internal)?
+            // company-day: a bound over every zone; each company's own day decides.
+            .to_zoned(TimeZone::UTC)
             .date()
             .tomorrow()
             .map_err(|_| Error::Internal)?
@@ -199,9 +159,9 @@ impl Sweep {
                     let expires_str: String = row.get(2);
                     cursor = Some((expires_str.clone(), id));
                     let expires_on: Date = expires_str.parse().map_err(|_| Error::Internal)?;
-                    let today = self
-                        .company_today(&**client, &scope, now, company_id, &mut company_today)
-                        .await?;
+                    let today =
+                        Self::company_today(&**client, &scope, company_id, &mut company_today)
+                            .await?;
                     if expires_on < today {
                         due_ids.push(id);
                     }

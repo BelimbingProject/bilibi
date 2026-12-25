@@ -15,9 +15,11 @@
 // Lets the filter template name this crate's items as `bilibi_datetime::...`.
 extern crate self as bilibi_datetime;
 
+mod company;
 pub mod filter;
 mod period;
 
+pub use company::{company_today, company_zone};
 pub use filter::PeriodFilter;
 pub use period::{Clock, FinancialYears, Period, Preset, BACKWARDS, INVALID_DATES, UNRESOLVABLE};
 
@@ -476,7 +478,7 @@ inventory::submit! {
         id: "base/datetime",
         layer: Layer::Base,
         dependencies: &["base/locale", "base/settings", "base/ui"],
-        migrations: &[],
+        migrations: &[("base-datetime-001-company-today", include_str!("../migrations/001-company-today.sql"))],
         services: &[Service { id: "base/datetime.display", factory: |services| {
             Ok(Arc::new(DisplayPolicy::new(services.get::<Settings>("base/settings.store")?)))
         }}],

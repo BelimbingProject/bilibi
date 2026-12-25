@@ -22,7 +22,7 @@ use bilibi_tenancy::{PortalScope, ProofClient, ReadClient, Scope};
 use jiff::{civil::Date, Timestamp};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{hash_map::Entry, BTreeMap, BTreeSet, HashMap},
     time::SystemTime,
 };
 use tokio_postgres::{types::ToSql, Client, Row, Transaction};
@@ -77,7 +77,8 @@ pub struct CustomerShare {
     pub shared_at: Timestamp,
 }
 
-/// A share to make or replace. `until` is the last day (UTC) it works.
+/// A share to make or replace. `until` is the last day it works on the filing
+/// company's calendar.
 #[derive(Clone, Copy, Debug)]
 pub struct CustomerShareInput {
     pub recipient: Recipient,
@@ -100,6 +101,8 @@ pub struct SharedDocument {
     /// The latest end among the shares that reach this customer; `None`
     /// when one of them does not end.
     pub shared_until: Option<Timestamp>,
+    /// The last day `shared_until` covers where the filing company works.
+    pub shared_last_day: Option<Date>,
     /// When the document was shared with this customer: the latest
     /// `shared_at` among the unended shares that reach them (their Person's
     /// and their Company's). Sharing again with the same recipient moves it
@@ -149,7 +152,7 @@ pub struct SharedPage {
 /// `$3` the Company they sign in for (NULL for a private individual, which
 /// matches no company share).
 const SHARED: &str = "d.tenant_id=$1 AND d.deleting_at IS NULL AND d.source='internal'
-    AND (d.expires_on IS NULL OR d.expires_on >= (now() AT TIME ZONE 'UTC')::date)
+    AND (d.expires_on IS NULL OR d.expires_on >= base_company_today(d.tenant_id, d.company_id))
     AND EXISTS (SELECT 1 FROM core_document_customer_shares s WHERE s.tenant_id=d.tenant_id AND s.document_id=d.id
         AND (s.expires_at IS NULL OR s.expires_at > now()) AND (s.person_id=$2 OR s.company_id=$3))";
 const SHARED_UNTIL: &str = "(SELECT CASE WHEN bool_or(s.expires_at IS NULL) THEN NULL ELSE max(s.expires_at) END FROM core_document_customer_shares s
@@ -206,22 +209,6 @@ fn share_values(document: i64, share: &CustomerShare) -> Value {
     })
 }
 
-/// The end of `until` in UTC: the share stops working after that day.
-fn end_of(until: Option<Date>) -> WriteResult<Option<Timestamp>> {
-    let Some(day) = until else {
-        return Ok(None);
-    };
-    let end = day
-        .checked_add(jiff::Span::new().days(1))
-        .and_then(|next| next.at(0, 0, 0, 0).to_zoned(jiff::tz::TimeZone::UTC))
-        .map(|zoned| zoned.timestamp())
-        .map_err(|_| WriteError::field("until", "is not a usable date"))?;
-    if end <= Timestamp::now() {
-        return Err(WriteError::field("until", "must be today or later"));
-    }
-    Ok(Some(end))
-}
-
 impl Store<'_> {
     /// The document a customer share changes: one the actor may manage and
     /// share, that keeps a file.
@@ -267,7 +254,24 @@ impl Store<'_> {
                 format!("The customer {}.", refusal.message()),
             ));
         }
-        Ok((document, end_of(input.until)?))
+        let expires_at = match input.until {
+            None => None,
+            Some(day) => {
+                let (person, company) = input.recipient.ids();
+                let held = on
+                    .client()
+                    .query_opt(
+                        "SELECT expires_at FROM core_document_customer_shares WHERE tenant_id=$1 AND document_id=$2 AND person_id IS NOT DISTINCT FROM $3 AND company_id IS NOT DISTINCT FROM $4",
+                        &[&scope.tenant(), &id, &person, &company],
+                    )
+                    .await?
+                    .and_then(|row| row.get::<_, Option<SystemTime>>(0))
+                    .map(time)
+                    .transpose()?;
+                Some(store::end_of(on.client(), scope, document.company_id, day, &[held]).await?)
+            }
+        };
+        Ok((document, expires_at))
     }
 
     pub(crate) async fn preview_share_customer(
@@ -517,7 +521,7 @@ pub(crate) async fn list(
     let rows = client
         .query(
             &format!(
-                "SELECT d.id,d.name,d.publish_date::text AS publish_date,d.revision,d.last_revision_at,r.file_name,r.byte_size,r.scan_status,{SHARED_UNTIL} AS shared_until,{SHARED_AT} AS shared_at
+                "SELECT d.id,d.name,d.publish_date::text AS publish_date,d.revision,d.last_revision_at,r.file_name,r.byte_size,r.scan_status,{SHARED_UNTIL} AS shared_until,d.company_id,{SHARED_AT} AS shared_at
                  FROM core_documents d
                  LEFT JOIN core_document_revisions r ON r.tenant_id=d.tenant_id AND r.document_id=d.id AND r.revision=d.revision
                  WHERE {visible} ORDER BY {order} {direction}, d.id {direction} LIMIT {page_size} OFFSET {offset}"
@@ -525,33 +529,41 @@ pub(crate) async fn list(
             &visible_params,
         )
         .await?;
-    let entries = rows
-        .iter()
-        .map(|row| {
-            Ok(SharedDocument {
-                id: row.get("id"),
-                name: row.get("name"),
-                publish_date: row
-                    .get::<_, String>("publish_date")
-                    .parse::<Date>()
-                    .map_err(|_| Error::Internal)?,
-                revision: row.get("revision"),
-                last_revision_at: time(row.get("last_revision_at"))?,
-                file_name: row.get("file_name"),
-                byte_size: row.get("byte_size"),
-                scan_status: row
-                    .get::<_, Option<String>>("scan_status")
-                    .as_deref()
-                    .and_then(ScanStatus::parse)
-                    .unwrap_or_default(),
-                shared_until: row
-                    .get::<_, Option<SystemTime>>("shared_until")
-                    .map(time)
-                    .transpose()?,
-                shared_at: time(row.get("shared_at"))?,
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let mut zones = HashMap::new();
+    let mut entries = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let shared_until = row
+            .get::<_, Option<SystemTime>>("shared_until")
+            .map(time)
+            .transpose()?;
+        let zone = match zones.entry(row.get::<_, i64>("company_id")) {
+            Entry::Occupied(zone) => zone.into_mut(),
+            Entry::Vacant(slot) => {
+                let zone = store::filing_zone(client, portal.scope(), *slot.key()).await?;
+                slot.insert(zone)
+            }
+        };
+        entries.push(SharedDocument {
+            id: row.get("id"),
+            name: row.get("name"),
+            publish_date: row
+                .get::<_, String>("publish_date")
+                .parse::<Date>()
+                .map_err(|_| Error::Internal)?,
+            revision: row.get("revision"),
+            last_revision_at: time(row.get("last_revision_at"))?,
+            file_name: row.get("file_name"),
+            byte_size: row.get("byte_size"),
+            scan_status: row
+                .get::<_, Option<String>>("scan_status")
+                .as_deref()
+                .and_then(ScanStatus::parse)
+                .unwrap_or_default(),
+            shared_until,
+            shared_last_day: shared_until.map(|end| store::last_day(end, zone)),
+            shared_at: time(row.get("shared_at"))?,
+        });
+    }
     Ok(SharedPage { entries, total })
 }
 
@@ -562,7 +574,7 @@ async fn refusal(client: &Client, portal: &PortalScope, id: i64) -> Result<&'sta
         .query_one(
             "SELECT EXISTS (SELECT 1 FROM core_document_customer_shares s WHERE s.tenant_id=$1 AND s.document_id=$4 AND (s.person_id=$2 OR s.company_id=$3)),
                     EXISTS (SELECT 1 FROM core_document_customer_shares s WHERE s.tenant_id=$1 AND s.document_id=$4 AND (s.person_id=$2 OR s.company_id=$3) AND (s.expires_at IS NULL OR s.expires_at > now())),
-                    EXISTS (SELECT 1 FROM core_documents d WHERE d.tenant_id=$1 AND d.id=$4 AND d.expires_on < (now() AT TIME ZONE 'UTC')::date)",
+                    EXISTS (SELECT 1 FROM core_documents d WHERE d.tenant_id=$1 AND d.id=$4 AND d.expires_on < base_company_today(d.tenant_id, d.company_id))",
             &[&tenant, &person, &company, &id],
         )
         .await?;

@@ -818,6 +818,7 @@ impl Sessions {
         // A claim only limits today's new-device email; the audit keeps it.
         client
             .execute(
+                // company-day: at most one sign-in alert per device a day, for every company alike.
                 "DELETE FROM session_sign_in_alerts WHERE alerted_on<(now() AT TIME ZONE 'UTC')::date-1",
                 &[],
             )

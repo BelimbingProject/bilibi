@@ -7,7 +7,7 @@ use bilibi_database::{Error, MutationTransaction, Result};
 use bilibi_party_ids::OrganisationId;
 use bilibi_settings::Target;
 use bilibi_tenancy::{reaches_work_company, AccountKind, ReadClient, Scope};
-use jiff::{civil::Date, Span};
+use jiff::{civil::Date, tz::TimeZone, Span};
 use std::time::{Duration, SystemTime};
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -58,13 +58,17 @@ pub(crate) enum ExpiryHorizon {
     Existing,
 }
 
-pub(crate) fn expiry_end(expires_on: Date, days: i64, zone: &str) -> Result<Option<SystemTime>> {
+pub(crate) fn expiry_end(
+    expires_on: Date,
+    days: i64,
+    zone: &TimeZone,
+) -> Result<Option<SystemTime>> {
     let Ok(end_date) = expires_on.checked_add(Span::new().days(days + 1)) else {
         return Ok(None);
     };
     let instant = end_date
         .at(0, 0, 0, 0)
-        .in_tz(zone)
+        .to_zoned(zone.clone())
         .map_err(|_| Error::Internal)?
         .timestamp();
     Ok(Some(SystemTime::from(instant)))
@@ -137,49 +141,6 @@ impl Store<'_> {
         Ok(Policy { days, from_expiry })
     }
 
-    pub(crate) async fn company_timezone(
-        &self,
-        client: &dyn ReadClient,
-        scope: &Scope,
-        company: OrganisationId,
-    ) -> Result<String> {
-        let company_zone = match self
-            .settings
-            .get(
-                client,
-                scope,
-                Target::Company(company),
-                bilibi_datetime::TIMEZONE_KEY,
-            )
-            .await
-        {
-            Ok(found) => found
-                .value
-                .as_str()
-                .filter(|z| bilibi_datetime::valid_timezone(z))
-                .map(str::to_owned),
-            Err(Error::Forbidden | Error::NotFound | Error::Invalid) => None,
-            Err(error) => return Err(error),
-        };
-        if let Some(zone) = company_zone {
-            return Ok(zone);
-        }
-        match self
-            .settings
-            .get(client, scope, Target::Tenant, bilibi_datetime::TIMEZONE_KEY)
-            .await
-        {
-            Ok(found) => Ok(found
-                .value
-                .as_str()
-                .filter(|z| bilibi_datetime::valid_timezone(z))
-                .unwrap_or(bilibi_datetime::DEFAULT_TIMEZONE)
-                .to_owned()),
-            Err(Error::Invalid) => Ok(bilibi_datetime::DEFAULT_TIMEZONE.to_owned()),
-            Err(error) => Err(error),
-        }
-    }
-
     pub(crate) async fn file_retention(
         &self,
         client: &dyn ReadClient,
@@ -191,14 +152,14 @@ impl Store<'_> {
         let policy = self.retention_policy(client, scope).await?;
         let expiry =
             if let Some(date) = expires_on.filter(|_| policy.from_expiry && policy.days > 0) {
-                let zone = self.company_timezone(client, scope, company).await?;
+                let zone = bilibi_datetime::company_zone(client, scope, Some(company)).await?;
                 Some((date, zone))
             } else {
                 None
             };
         Self::retention_with_policy(
             policy,
-            expiry.as_ref().map(|(date, zone)| (*date, zone.as_str())),
+            expiry.as_ref().map(|(date, zone)| (*date, zone)),
             Retention::latest_deadline(SystemTime::now()),
             horizon,
         )
@@ -206,7 +167,7 @@ impl Store<'_> {
 
     fn retention_with_policy(
         policy: Policy,
-        expiry: Option<(Date, &str)>,
+        expiry: Option<(Date, &TimeZone)>,
         latest: SystemTime,
         horizon: ExpiryHorizon,
     ) -> WriteResult<FileRetention> {
@@ -303,12 +264,12 @@ impl Store<'_> {
         if !policy.from_expiry || policy.days == 0 {
             return Ok(None);
         }
-        let zone = self.company_timezone(client, scope, company).await?;
+        let zone = bilibi_datetime::company_zone(client, scope, Some(company)).await?;
         let now = SystemTime::now();
         let latest = Retention::latest_deadline(now);
         let changed = Self::retention_with_policy(
             policy,
-            after.expires_on.map(|date| (date, zone.as_str())),
+            after.expires_on.map(|date| (date, &zone)),
             latest,
             if later {
                 ExpiryHorizon::Reject
@@ -325,7 +286,7 @@ impl Store<'_> {
         if let Some(pending) = pending.filter(|_| !needs_desk) {
             let previous = Self::retention_with_policy(
                 policy,
-                before.expires_on.map(|date| (date, zone.as_str())),
+                before.expires_on.map(|date| (date, &zone)),
                 latest,
                 ExpiryHorizon::Existing,
             )?;

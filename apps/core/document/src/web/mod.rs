@@ -22,6 +22,7 @@ use bilibi_agent_api::page::{Call, PageContracts};
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, Format, Mode, Precision};
 use bilibi_module_registry::Services;
+use bilibi_party_ids::OrganisationId;
 use bilibi_picklists::PickLists;
 use bilibi_principal_directory::{PrincipalDirectory, PrincipalKind, PrincipalRef, Query};
 use bilibi_records::Records;
@@ -147,6 +148,13 @@ impl Pages {
             self.display.display(&**client, scope, None, locale).await?,
         ))
     }
+    /// Today where a filing company works, which decides whether its document
+    /// has expired in every display mode.
+    async fn filing_today(&self, db: &Db, scope: &Scope, company: i64) -> Result<Date> {
+        let client = db.get().await?;
+        let company = OrganisationId::new(company).map_err(|_| Error::Internal)?;
+        bilibi_datetime::company_today(&**client, scope, Some(company)).await
+    }
     /// Account names for the ids given, in one directory read.
     async fn names(&self, db: &Db, scope: &Scope, users: &[i64]) -> Result<HashMap<i64, String>> {
         let principals: Vec<PrincipalRef> = users
@@ -222,13 +230,6 @@ impl Clock {
             }
         }
         self
-    }
-    /// Today in the reader's company zone.
-    pub fn today(&self) -> Date {
-        Timestamp::now().in_tz(&self.0.timezone).map_or_else(
-            |_| Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC).date(),
-            |z| z.date(),
-        )
     }
     pub fn date(&self, date: Date) -> String {
         self.0.render_date(date)

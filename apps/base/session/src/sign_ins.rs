@@ -234,6 +234,7 @@ impl Sessions {
         let claimed: bool = tx
             .sql()
             .query_one(
+                // company-day: at most one sign-in alert per device a day, for every company alike.
                 "SELECT EXISTS(SELECT 1 FROM session_sign_in_alerts WHERE tenant_id=$1 AND user_id=$2 AND device=$3 AND alerted_on=(now() AT TIME ZONE 'UTC')::date)",
                 &[&tenant, &user, &label],
             )
@@ -249,6 +250,7 @@ impl Sessions {
             Box::pin(async move {
                 let row = sql
                     .query_opt(
+                        // company-day: at most one sign-in alert per device a day, for every company alike.
                         "INSERT INTO session_sign_in_alerts(tenant_id,user_id,device,alerted_on) VALUES($1,$2,$3,(now() AT TIME ZONE 'UTC')::date) ON CONFLICT DO NOTHING RETURNING id,alerted_on::text",
                         &[&tenant, &user, &label],
                     )

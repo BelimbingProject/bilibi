@@ -594,13 +594,15 @@ pub async fn delete(
 
 async fn insert_attachment(
     tx: &mut MutationTransaction<'_>,
-    tenant: i64,
+    scope: &Scope,
     address: AddressId,
     owner: PartyId,
     input: AttachmentInput,
     default_from_today: bool,
 ) -> Result<Attachment> {
     let (organisation, person) = owner_columns(owner);
+    let tenant = scope.tenant();
+    let work_company = scope.current_company().map(|company| company.get());
     tx.mutate(move |sql| Box::pin(async move {
         let kinds: Vec<&str> = input.kinds.iter().map(|k| k.key()).collect();
         let from = input.dates.from().map(CalendarDate::as_str);
@@ -608,8 +610,8 @@ async fn insert_attachment(
         // Create-and-attach starts the link today unless told
         // otherwise; an end date already past keeps it open-started.
         let row = sql.query_one(&format!("INSERT INTO address_attachments(tenant_id,address_id,organisation_id,person_id,kinds,is_primary,priority,valid_from,valid_to) \
-            VALUES($1,$2,$3,$4,$5,$6,$7,COALESCE($8::text::date, CASE WHEN $10 AND ($9::text IS NULL OR $9::text::date>=CURRENT_DATE) THEN CURRENT_DATE END),$9::text::date) RETURNING {ATTACHMENT_COLUMNS}"),
-            &[&tenant, &address.get(), &organisation, &person, &kinds, &input.is_primary, &input.priority, &from, &to, &default_from_today]).await?;
+            VALUES($1,$2,$3,$4,$5,$6,$7,COALESCE($8::text::date, CASE WHEN $10 AND ($9::text IS NULL OR $9::text::date>=base_company_today($1,$11)) THEN base_company_today($1,$11) END),$9::text::date) RETURNING {ATTACHMENT_COLUMNS}"),
+            &[&tenant, &address.get(), &organisation, &person, &kinds, &input.is_primary, &input.priority, &from, &to, &default_from_today, &work_company]).await?;
         let attachment = Attachment::from_row(&row)?;
         let change = Change { kind: "address_attachment".into(), id: attachment.id.get(), old: Value::Null, new: attachment.audit_values() };
         let mut changes = vec![change];
@@ -668,7 +670,7 @@ pub(crate) async fn attach_reviewed(
     {
         return Err(WriteError::AlreadyAttached);
     }
-    let attachment = insert_attachment(tx, scope.tenant(), address, owner, input, false).await?;
+    let attachment = insert_attachment(tx, scope, address, owner, input, false).await?;
     publish(tx, scope.tenant(), address, &[owner]);
     Ok(attachment)
 }
@@ -691,8 +693,7 @@ pub async fn create_and_attach(
     input.source = Some("manual".into());
     input.verification_status = Some("unverified".into());
     let address = insert(tx, scope.tenant(), input).await?;
-    let attachment =
-        insert_attachment(tx, scope.tenant(), address.id, owner, attachment, true).await?;
+    let attachment = insert_attachment(tx, scope, address.id, owner, attachment, true).await?;
     publish(tx, scope.tenant(), address.id, &[owner]);
     Ok(AttachedAddress {
         address: address.redact(&masked),

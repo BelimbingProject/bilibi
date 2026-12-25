@@ -120,6 +120,9 @@ python3 scripts/db-hosts.py
 step 'Money is rounded only by the shared rule (ADR 48)'
 python3 scripts/money-rounding.py --mounted
 
+step "A business date is the company's day"
+python3 scripts/company-day.py --mounted
+
 if [[ "$phase" != build ]]; then
   step "Format and lint every workspace member (profile: ${build})"
   cargo fmt --all -- --check

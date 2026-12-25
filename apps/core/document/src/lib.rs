@@ -27,7 +27,6 @@ mod web;
 use bilibi_agent::AgentAccess;
 use bilibi_artifacts::Artifacts;
 use bilibi_database::{Db, Error, MutationBoundary, MutationTransaction, Result};
-use bilibi_datetime::DisplayPolicy;
 use bilibi_media::Media;
 use bilibi_module_registry::{Layer, Module, Service};
 use bilibi_notifications::NotificationBoundary;
@@ -188,7 +187,7 @@ impl EmailOutcome {
 }
 
 /// An explicit grant to give one active account. `until` is the last day it
-/// works, in the actor's zone; `email` sends the person a link to the
+/// works on the filing company's calendar; `email` sends the person a link to the
 /// document after the change commits.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ShareInput {
@@ -503,7 +502,6 @@ pub struct Documents {
     records: Arc<Records>,
     picklists: Arc<PickLists>,
     settings: Arc<Settings>,
-    display: Arc<DisplayPolicy>,
     directory: Arc<PrincipalDirectory>,
     notifications: Arc<NotificationBoundary>,
     custom: Arc<bilibi_custom_fields::CustomFields>,
@@ -524,7 +522,6 @@ impl Documents {
             authentication: &self.authentication,
             records: &self.records,
             picklists: &self.picklists,
-            display: &self.display,
             directory: &self.directory,
             notifications: &self.notifications,
             settings: &self.settings,
@@ -1055,16 +1052,7 @@ impl Documents {
     pub async fn list(&self, db: &Db, scope: &Scope, filter: &Filter) -> Result<Page> {
         let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
-        let zone = self
-            .display
-            .display(&**client, &scope, scope.current_company(), "en")
-            .await?
-            .timezone;
-        let today = Timestamp::now()
-            .in_tz(&zone)
-            .map_err(|_| Error::Internal)?
-            .date();
-        self.store().list(client, &scope, filter, today).await
+        self.store().list(client, &scope, filter).await
     }
     /// The documents linked to `record`, newest revision first; the record
     /// must be one the reader may view.
@@ -1498,7 +1486,7 @@ impl Documents {
     }
 
     /// Adds or replaces one explicit user grant, optionally ending after a
-    /// day (`until`, UTC). With `email`, the request to mail the person a link
+    /// day (`until`). With `email`, the request to mail the person a link
     /// to the document is recorded (audited) and queued as a durable job
     /// unless a limit is reached (`EmailOutcome::RateLimited`; the grant still
     /// stands). The link carries no token: it opens the document only for
@@ -1710,7 +1698,6 @@ inventory::submit! { Module {
             records: s.get(bilibi_records::SERVICE)?,
             picklists: s.get(bilibi_picklists::SERVICE)?,
             settings: s.get("base/settings.store")?,
-            display: s.get("base/datetime.display")?,
             directory: s.get("base/principal_directory.directory")?,
             notifications: s.get("base/notifications.sink")?,
             custom: s.get(bilibi_custom_fields::SERVICE)?,
@@ -1723,9 +1710,9 @@ inventory::submit! { Module {
     }}, Service { id: email::HANDLER, factory: |s| {
         Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(email::EmailJob {
             mailer: s.get("base/mail.mailer")?,
+            display: s.get("base/datetime.display")?,
             templates: s.get(bilibi_templates::SERVICE)?,
             locales: s.get("base/locale.locales")?,
-            display: s.get("base/datetime.display")?,
             authentication: s.get("base/tenancy.authentication")?,
             origin: std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://localhost:3000".into()).trim_end_matches('/').to_owned(),
         }))))
@@ -1758,7 +1745,6 @@ inventory::submit! { Module {
     }}, Service { id: expiry::HANDLER, factory: |s| {
         Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(expiry::Sweep {
             schedule: s.get("base/schedule.store")?,
-            settings: s.get("base/settings.store")?,
         }))))
     }}, Service { id: web::SERVICE, factory: |s| {
         Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages::new(s)?))))

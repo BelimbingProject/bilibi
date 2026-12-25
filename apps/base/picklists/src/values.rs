@@ -1109,13 +1109,15 @@ impl PickLists {
             Ok(before) => before,
             Err(errors) => return Ok(Err(errors)),
         };
+        let today =
+            bilibi_datetime::company_today(tx.sql(), scope, scope.current_company()).await?;
         let saved = Self::save(
             tx,
             scope.tenant(),
             list.declaration,
             before,
-            "retired_on=CURRENT_DATE,is_default=false",
-            Vec::new(),
+            "retired_on=$3::text::date,is_default=false",
+            vec![Box::new(today.to_string())],
         )
         .await?;
         Ok(Ok(saved))

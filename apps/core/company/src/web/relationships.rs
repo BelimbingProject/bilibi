@@ -1507,10 +1507,9 @@ impl LinksPage {
                     return Ok(());
                 }
                 // The form opens with today as the start.
-                let today: String = client
-                    .query_one("SELECT CURRENT_DATE::text", &[])
+                let today = bilibi_datetime::company_today(&**client, scope, Some(self.company))
                     .await?
-                    .get(0);
+                    .to_string();
                 db.release();
                 let roles = self.roles(db, scope).await?;
                 self.modal = Some(LinkModal {
@@ -1532,16 +1531,6 @@ impl LinksPage {
                 if !self.guard(&**client, scope).await? {
                     return Ok(());
                 }
-                let end_date = if kind == "end" {
-                    Some(
-                        client
-                            .query_one("SELECT CURRENT_DATE::text", &[])
-                            .await?
-                            .get::<_, String>(0),
-                    )
-                } else {
-                    None
-                };
                 db.release();
                 match self.find(db, scope, link_id(value)?).await? {
                     Some(entry) => {
@@ -1558,8 +1547,13 @@ impl LinksPage {
                                 dates.to().map_or(String::new(), |d| d.as_str().to_owned()),
                             ),
                         ]);
-                        if let Some(date) = end_date {
-                            values.insert("effective_to".into(), date);
+                        if kind == "end" {
+                            let client = db.get().await?;
+                            let source = entry.relationship.source_organisation_id;
+                            let today =
+                                bilibi_datetime::company_today(&**client, scope, Some(source))
+                                    .await?;
+                            values.insert("effective_to".into(), today.to_string());
                         }
                         self.modal = Some(LinkModal {
                             editing: Some(entry),

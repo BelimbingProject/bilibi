@@ -17,8 +17,8 @@ pub struct WorkContactMatch {
 }
 
 impl AffiliationService {
-    /// Current means linked and within inclusive UTC calendar dates. Retired
-    /// Persons and archived companies retain readable work history; this is
+    /// Current means linked and within inclusive dates on the affiliation
+    /// company's day. Retired Persons and archived companies retain readable work history; this is
     /// not a proof that either endpoint is writable. Reproves the caller on
     /// this client and refuses missing source/list/detail or field access.
     pub async fn match_contact_in(
@@ -51,12 +51,11 @@ impl AffiliationService {
         let rows = client.query(&format!(
             "WITH source AS NOT MATERIALIZED (
                 SELECT id,person_id,{field} AS original,{expression} AS key FROM person_affiliations
-                WHERE tenant_id=$1 AND unlinked_at IS NULL
-                AND (effective_from IS NULL OR effective_from <= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date)
-                AND (effective_to IS NULL OR effective_to >= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date)),
+                WHERE tenant_id=$1 AND unlinked_at IS NULL AND {current}),
              candidates AS (SELECT id,person_id FROM source WHERE key=$2 ORDER BY id LIMIT $3),
              status AS (SELECT {uncomparable} AS uncomparable)
-             SELECT candidates.id,candidates.person_id,status.uncomparable FROM status LEFT JOIN candidates ON true ORDER BY candidates.id"
+             SELECT candidates.id,candidates.person_id,status.uncomparable FROM status LEFT JOIN candidates ON true ORDER BY candidates.id",
+            current = in_effect!("")
         ), &[&scope.tenant(), &key, &(limit + 1)]).await?;
         let uncomparable = rows[0].get("uncomparable");
         let mut entries = Vec::new();

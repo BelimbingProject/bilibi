@@ -37,6 +37,11 @@
 # WALKTHROUGH_NO_TEMPLATES=1 turns the templates off for the whole run, so every
 # walkthrough prepares its own database and the migrations run from scratch:
 # the nightly run sets it (docs/runtime-parity.md, "Walkthroughs in CI").
+# WALKTHROUGH_ZONE=Asia/Kuala_Lumpur runs everything as a site set up there: the
+# process, its databases and the fixture's tenants are in that zone, as a real
+# server's are, while a plain run has them all in UTC. It finds a date read from
+# the UTC day only while the two dates differ (16:00 to 24:00 UTC for Kuala
+# Lumpur), which is when the nightly run sets it.
 # WALKTHROUGH_EXTRA holds extra WALKTHROUGHS lines, one per line, for a branch
 # whose new walkthrough is not listed yet. WALKTHROUGH_ALLOW_MISSING=1 skips a
 # listed example an older checkout does not have. The workflow sets both when
@@ -192,6 +197,7 @@ WALKTHROUGHS=(
   'core|address|apps/core/address|address-walkthrough|geonames|BILIBI_ADDRESS_DEMO=disposable|-'
   'core|address-hidden-phone|apps/core/address|address-hidden-phone|none|BILIBI_ADDRESS_PROOF=disposable|-'
   'core|affiliation|apps/core/affiliation|affiliation-walkthrough|migrate|BILIBI_AFFILIATION_DEMO=disposable|-'
+  'core|company-day|apps/core/affiliation|company-day-walkthrough|migrate||-'
   'core|affiliation-contact-matching|apps/core/affiliation|contact-matching-walkthrough|none|BILIBI_CONTACT_MATCHING=disposable BILIBI_INSTANCE_DIR=@/instance|seed;-'
   'core|affiliation-operations|apps/core/affiliation|k19-operations-walkthrough|migrate|BILIBI_AFFILIATION_DEMO=disposable|-'
   'core|affiliation-exact-lookup|apps/core/affiliation|exact-contact-lookup-walkthrough|migrate|BILIBI_AFFILIATION_DEMO=disposable|-'
@@ -959,6 +965,13 @@ stop_walkthrough() {
   rm -rf "$dir"
 }
 
+# Puts a database in WALKTHROUGH_ZONE, as `initdb` leaves a server in its
+# host's zone. A clone does not inherit its template's, so each one is set.
+set_database_zone() {
+  [[ -z ${WALKTHROUGH_ZONE:-} ]] ||
+    psql "$admin_url" -v ON_ERROR_STOP=1 -qc "ALTER DATABASE $1 SET timezone TO '$WALKTHROUGH_ZONE'"
+}
+
 # Runs one walkthrough. Sets $verdict to pass, fail, timeout or setup.
 run_one() {
   local name=$1 example=$2 prepare=$3 environment=$4 steps=$5 kind=$6 program=$7
@@ -978,6 +991,7 @@ run_one() {
   else
     psql "$admin_url" -v ON_ERROR_STOP=1 -qc "CREATE DATABASE $database"
   fi
+  set_database_zone "$database"
   (
     # Everything a step sees. A cloned database was built with the template's
     # keys, so it reads it with the same ones; otherwise the keys are random per
@@ -986,6 +1000,7 @@ run_one() {
     export DATABASE_URL="$base_url/$database"
     export APP_ORIGIN="http://127.0.0.1:$port"
     export BILIBI_ENV=development
+    [[ -z ${WALKTHROUGH_ZONE:-} ]] || export TZ="$WALKTHROUGH_ZONE" PGTZ="$WALKTHROUGH_ZONE"
     export BILIBI_MAIL_DIR="$dir/mail"
     if [[ -n $template ]]; then
       BILIBI_SETTINGS_KEY=$template_settings_key
@@ -1163,11 +1178,13 @@ prepare_templates() {
     mkdir -m 700 "$dir" "$dir/mail" "$dir/cwd"
     step "Prepare the $style template ($template)"
     psql "$admin_url" -v ON_ERROR_STOP=1 -qc "CREATE DATABASE $template"
+    set_database_zone "$template"
     prepared_templates+=("$template")
     (
       export DATABASE_URL="$base_url/$template"
       export APP_ORIGIN="http://127.0.0.1:$port"
       export BILIBI_ENV=development
+      [[ -z ${WALKTHROUGH_ZONE:-} ]] || export TZ="$WALKTHROUGH_ZONE" PGTZ="$WALKTHROUGH_ZONE"
       export BILIBI_MAIL_DIR="$dir/mail"
       export BILIBI_SETTINGS_KEY="$template_settings_key"
       export BILIBI_USER_SIGNING_KEY="$template_user_signing_key"

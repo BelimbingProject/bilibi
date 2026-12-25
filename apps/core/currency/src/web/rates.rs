@@ -221,14 +221,12 @@ impl Rates {
             "new" => {
                 let today = {
                     let client = db.get().await?;
-                    self.pages.today(&**client, scope).await?
+                    bilibi_datetime::company_today(&**client, scope, None).await?
                 };
                 let mut draft = Draft::default();
-                if let Some(today) = today {
-                    draft
-                        .values
-                        .insert("effective_on".into(), today.to_string());
-                }
+                draft
+                    .values
+                    .insert("effective_on".into(), today.to_string());
                 // The calculator's "Add this rate" names the missing pair
                 // and the day it was asked for.
                 if let Some(pair) = get("pair") {
@@ -518,7 +516,7 @@ impl Rates {
     /// used one) on top, below it the other side of the latest rate that
     /// involves it (or the next used currency), on today. A tenant that has
     /// used none starts empty and picks both.
-    fn start_check(&mut self, current: &[Currency], base: Option<&Currency>, today: Option<Date>) {
+    fn start_check(&mut self, current: &[Currency], base: Option<&Currency>, today: Date) {
         let used: Vec<&Currency> = current.iter().filter(|currency| currency.used).collect();
         let top = base
             .filter(|base| current.iter().any(|currency| currency.code == base.code))
@@ -545,7 +543,7 @@ impl Rates {
             top_amount: "1".into(),
             top,
             bottom,
-            date: today.map(|today| today.to_string()).unwrap_or_default(),
+            date: today.to_string(),
             ..Check::default()
         };
     }
@@ -596,7 +594,7 @@ impl Rates {
             )
             .await?;
         let current = pages.currencies.current(&**client, scope).await?;
-        let today = pages.today(&**client, scope).await?;
+        let today = bilibi_datetime::company_today(&**client, scope, None).await?;
         let max_age = pages
             .settings
             .get(&**client, scope, Target::Tenant, MAX_AGE_KEY)

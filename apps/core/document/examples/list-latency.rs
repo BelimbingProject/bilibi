@@ -33,7 +33,7 @@ use bilibi_document::{
     SERVICE,
 };
 use bilibi_tenancy::Scope;
-use jiff::{civil::Date, Timestamp, ToSpan};
+use jiff::{civil::Date, ToSpan};
 use std::time::{Duration, Instant};
 use tokio_postgres::types::ToSql;
 
@@ -278,7 +278,8 @@ async fn main() -> Result<()> {
     let admin = login(db, &app, "admin@example.test").await?;
     let viewer = login(db, &app, "viewer@example.test").await?;
     let contractor = login(db, &app, "contractor@example.test").await?;
-    let today = Timestamp::now().in_tz("UTC")?.date();
+    let today =
+        bilibi_datetime::company_today(&**db.get().await?, &admin, admin.current_company()).await?;
     let fixture = std::sync::Arc::new(Fixture {
         app,
         documents: documents.clone(),

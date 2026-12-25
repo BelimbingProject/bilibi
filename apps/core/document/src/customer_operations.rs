@@ -2,7 +2,7 @@
 //! 524). The record page calls the same write contracts. Recipients are
 //! `{kind, id}` records of kind `person` or `company`, as `base.records.search`
 //! returns them.
-use crate::agent_operations::{invalid, owner};
+use crate::agent_operations::{filing_zone, invalid, owner, with_last_day};
 use crate::{CustomerShare, CustomerShareInput, Recipient, Reference, MANAGE, VIEW};
 use bilibi_agent_api::{
     Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, ReadHandler,
@@ -81,10 +81,13 @@ impl ReadHandler for Shares {
             let references: Vec<Reference> =
                 shares.iter().map(|s| s.recipient.reference()).collect();
             let named = owner.records().resolve(db, scope, &references).await?;
+            let zone = filing_zone(owner, db, scope, id(input)?).await?;
             Ok(json!({"shares": shares
                 .iter()
                 .zip(&named)
-                .map(|(share, named)| share_record(share, Some(named)))
+                .map(|(share, named)| {
+                    with_last_day(share_record(share, Some(named)), share.expires_at, &zone)
+                })
                 .collect::<Vec<_>>()})
             .into())
         })
@@ -193,7 +196,7 @@ fn share_schema() -> Value {
             "kind":{"type":"string","enum":["person","company"]},
             "id":{"type":"string","maxLength":64}
         }},
-        "until":{"type":"string","format":"date","description":"The last day (UTC) the customer sees the document; it does not end when omitted."}
+        "until":{"type":"string","format":"date","description":"The last day the customer sees the document, on the filing company's calendar; it does not end when omitted."}
     }})
 }
 fn unshare_schema() -> Value {

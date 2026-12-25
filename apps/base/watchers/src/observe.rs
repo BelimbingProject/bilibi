@@ -264,6 +264,7 @@ impl Watchers {
         let day: String = tx
             .sql()
             .query_one(
+                // company-day: a daily allowance that resets at midnight UTC for every company.
                 "SELECT (clock_timestamp() AT TIME ZONE 'UTC')::date::text",
                 &[],
             )

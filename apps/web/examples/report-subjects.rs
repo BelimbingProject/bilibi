@@ -354,9 +354,9 @@ async fn main() -> Result<(), Failure> {
         "INSERT INTO report_subject_accounts(id,tenant_id,name,owner_user_id) VALUES \
          (9223372036854775807,1,'Northwind',2),(2,1,'Northwind Ltd',1),(3,1,'Contoso',1),(4,1,'Fabrikam',2),(5,2,'Other tenant account',5); \
          INSERT INTO report_subject_cases(id,tenant_id,title,account_id,minutes,opened_on) VALUES \
-         (1,1,'Late delivery',9223372036854775807,10,(now() AT TIME ZONE 'UTC')::date),(2,1,'Wrong invoice',2,20,(now() AT TIME ZONE 'UTC')::date),(3,1,'Missing part',2,30,(now() AT TIME ZONE 'UTC')::date), \
-         (4,1,'Broken seal',3,40,(now() AT TIME ZONE 'UTC')::date),(5,1,'No reply',3,50,(now() AT TIME ZONE 'UTC')::date),(6,1,'Slow refund',4,60,(now() AT TIME ZONE 'UTC')::date), \
-         (7,1,'General question',NULL,70,(now() AT TIME ZONE 'UTC')::date),(8,2,'Other tenant case',5,80,(now() AT TIME ZONE 'UTC')::date)",
+         (1,1,'Late delivery',9223372036854775807,10,base_company_today(1,NULL)),(2,1,'Wrong invoice',2,20,base_company_today(1,NULL)),(3,1,'Missing part',2,30,base_company_today(1,NULL)), \
+         (4,1,'Broken seal',3,40,base_company_today(1,NULL)),(5,1,'No reply',3,50,base_company_today(1,NULL)),(6,1,'Slow refund',4,60,base_company_today(1,NULL)), \
+         (7,1,'General question',NULL,70,base_company_today(1,NULL)),(8,2,'Other tenant case',5,80,base_company_today(1,NULL))",
     ).await?;
 
     let by_account = Definition {
@@ -816,7 +816,7 @@ async fn main() -> Result<(), Failure> {
     );
 
     db.get().await?.execute(
-        "INSERT INTO report_subject_cases(id,tenant_id,title,account_id,minutes,opened_on) SELECT id,1,'Historical case',id,1,(now() AT TIME ZONE 'UTC')::date - 120 FROM generate_series(100,1100) id",
+        "INSERT INTO report_subject_cases(id,tenant_id,title,account_id,minutes,opened_on) SELECT id,1,'Historical case',id,1,base_company_today(1,NULL) - 120 FROM generate_series(100,1100) id",
         &[],
     ).await?;
     let mut recent = draft(
@@ -860,7 +860,7 @@ async fn main() -> Result<(), Failure> {
     );
 
     db.get().await?.execute(
-        "INSERT INTO report_subject_cases(id,tenant_id,title,account_id,minutes,opened_on) SELECT id,1,'Export case ' || id,$1,1,(now() AT TIME ZONE 'UTC')::date FROM generate_series(1200,1301) id",
+        "INSERT INTO report_subject_cases(id,tenant_id,title,account_id,minutes,opened_on) SELECT id,1,'Export case ' || id,$1,1,base_company_today(1,NULL) FROM generate_series(1200,1301) id",
         &[&SURVIVOR.parse::<i64>()?],
     ).await?;
     let mut export_draft = draft(
@@ -915,14 +915,14 @@ async fn main() -> Result<(), Failure> {
          (50,1,'Fifty Co',{viewer_id}),(51,1,'FiftyOne Co',{viewer_id}),(52,1,'FiftyTwo Survivor',{viewer_id}),\
          (53,1,'FiftyThree Merged',{viewer_id}),(54,1,'FiftyFour Private',{manager_id}); \
          INSERT INTO report_subject_cases(id,tenant_id,title,account_id,minutes,opened_on) VALUES \
-         (1501,1,'Fifty recent',50,777,(now() AT TIME ZONE 'UTC')::date - 60),\
-         (1502,1,'Fifty old',50,777,(now() AT TIME ZONE 'UTC')::date - 100),\
-         (1503,1,'Shared incident',51,777,(now() AT TIME ZONE 'UTC')::date - 45),\
-         (1504,1,'Shared incident',51,777,(now() AT TIME ZONE 'UTC')::date - 40),\
-         (1505,1,'Risk A',52,777,(now() AT TIME ZONE 'UTC')::date - 50),\
-         (1506,1,'Risk B',53,777,(now() AT TIME ZONE 'UTC')::date - 55),\
-         (1507,1,'Private A',54,777,(now() AT TIME ZONE 'UTC')::date - 50),\
-         (1508,1,'Private B',54,777,(now() AT TIME ZONE 'UTC')::date - 55);",
+         (1501,1,'Fifty recent',50,777,base_company_today(1,NULL) - 60),\
+         (1502,1,'Fifty old',50,777,base_company_today(1,NULL) - 100),\
+         (1503,1,'Shared incident',51,777,base_company_today(1,NULL) - 45),\
+         (1504,1,'Shared incident',51,777,base_company_today(1,NULL) - 40),\
+         (1505,1,'Risk A',52,777,base_company_today(1,NULL) - 50),\
+         (1506,1,'Risk B',53,777,base_company_today(1,NULL) - 55),\
+         (1507,1,'Private A',54,777,base_company_today(1,NULL) - 50),\
+         (1508,1,'Private B',54,777,base_company_today(1,NULL) - 55);",
         viewer_id = viewer.user(),
         manager_id = manager.user(),
     )).await?;

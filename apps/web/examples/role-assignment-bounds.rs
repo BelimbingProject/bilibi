@@ -242,10 +242,12 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         grants: grants.clone(),
         admin,
     };
-    let today = jiff::Timestamp::now()
-        .to_zoned(jiff::tz::TimeZone::UTC)
-        .date()
-        .to_string();
+    let today: String = db
+        .get()
+        .await?
+        .query_one("SELECT base_company_today(1,1)::text", &[])
+        .await?
+        .get(0);
     let mut bounds = Assignment {
         company_id: Some(1),
         valid_from: Some(today.clone()),

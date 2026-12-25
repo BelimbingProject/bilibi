@@ -682,9 +682,23 @@ impl Proof {
         scope: &Scope,
         events: Vec<serde_json::Value>,
     ) -> Result<String, Failure> {
+        // The calendar is drawn in the reader's zone, and says which it was.
+        let zone: String = db
+            .get()
+            .await?
+            .query_one(
+                "SELECT base_company_zone($1,$2)",
+                &[
+                    &scope.tenant(),
+                    &scope.current_company().map(|company| company.get()),
+                ],
+            )
+            .await?
+            .get(0);
+        db.release();
         let choose = serde_json::json!({
             "type": "calendar_slot",
-            "timezone": "UTC",
+            "timezone": zone,
             "date": "2030-01-07",
             "minute": 840,
             "length": 60,

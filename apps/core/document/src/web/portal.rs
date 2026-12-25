@@ -6,8 +6,8 @@
 //!
 //! Every read is `Documents::shared_with_me` or `Documents::read_shared_file`
 //! with the customer's `PortalScope`, so the share decides what shows and the
-//! facade audits every download and refusal. Nothing here writes. Dates show
-//! in UTC: a customer has no company zone.
+//! facade audits every download and refusal. Nothing here writes. Instants
+//! show in UTC: a customer has no company zone.
 use super::{render, size, Region};
 use crate::{
     Documents, PortalFilter, Reference, ScanStatus, SharedDocument, Sort, WriteError, PORTAL_INDEX,
@@ -25,7 +25,6 @@ use bilibi_ui::{
     Header, Html, ListColumns, PageCounts, PageVariant, Pagination, SectionHeading, TableEmpty,
     ToolbarControl,
 };
-use jiff::{tz::TimeZone, Timestamp};
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -76,20 +75,12 @@ fn related_of(value: &str) -> Option<Reference> {
         .then(|| Reference::new(kind, id))
 }
 
-/// Portal display context: dates and instants show in UTC because a customer
-/// has no company timezone.
+/// Portal display context: instants show in UTC because a customer has no
+/// company timezone.
 fn portal_display() -> DisplayContext {
     let mut display = DisplayContext::anonymous();
     display.mode = Mode::Utc;
     display
-}
-
-/// The last day a share works: it ends at the start of the next day.
-fn last_day(end: Timestamp) -> jiff::civil::Date {
-    end.checked_sub(jiff::SignedDuration::from_secs(1))
-        .unwrap_or(end)
-        .to_zoned(TimeZone::UTC)
-        .date()
 }
 
 fn columns(id: &str, sortable: bool) -> Result<ListColumns> {
@@ -147,11 +138,8 @@ fn row(prefix: &str, d: &SharedDocument) -> Result<FlexRow> {
     };
     let display = portal_display();
     let updated = display.render(d.last_revision_at, Format::DateTime, Precision::Minute);
-    let shared_until = match d.shared_until {
-        Some(end) => {
-            let date = last_day(end);
-            Cell::date(&date.to_string(), &display.render_date(date))
-        }
+    let shared_until = match d.shared_last_day {
+        Some(date) => Cell::date(&date.to_string(), &display.render_date(date)),
         None => Cell::text("No end"),
     };
     let mut row = FlexRow::new(&id)

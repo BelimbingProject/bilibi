@@ -134,6 +134,7 @@ pub struct Lenses {
 
 /// Today's date on the UTC calendar every lens month and date is read in.
 pub fn today() -> civil::Date {
+    // company-day: lens months are cut in UTC in SQL, so their first day is too.
     jiff::Timestamp::now()
         .to_zoned(jiff::tz::TimeZone::UTC)
         .date()

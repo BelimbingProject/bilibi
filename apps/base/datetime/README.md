@@ -1,8 +1,8 @@
 # DateTime display and period contract
 
-**Use it for:** showing an instant in the reader's timezone and clock, the timezone settings, and the period filter on lists; time is stored in UTC.
+**Use it for:** showing an instant in the reader's timezone and clock, today where a company works, the timezone settings, and the period filter on lists; time is stored in UTC.
 
-**Not for:** `chrono::Local`, naive local time or formatting a date yourself.
+**Not for:** `chrono::Local`, naive local time, `CURRENT_DATE` or formatting a date yourself.
 
 `base/datetime` is a policy boundary, not date arithmetic: storage stays UTC and
 business modules keep their own deadline semantics. It owns two Settings
@@ -16,6 +16,8 @@ definitions and the request-scoped display context presentation renders with.
   (at most 20 zones with their offset now). Core Company owns the
   editor and writes through Settings under its own capability; Base never
   queries Core. Editor metadata is attached by P3.
+- `company_zone(client, scope, company)` and `company_today(client, scope, company)`
+  answer where and on which day a company works. See [Company days](#company-days).
 - `ui.timezone.mode` — the actor's own `company | local | utc`, default `company`.
   `DisplayPolicy::put_mode_if_unset` stores one only while the person has none,
   under the settings lock, so the first-sign-in capture cannot replace a choice
@@ -66,6 +68,23 @@ definitions and the request-scoped display context presentation renders with.
 Run `BILIBI_DISPOSABLE_P4_DEMO=yes cargo run -p bilibi-web --example
 p4-locale-datetime` against a migrated disposable database (it appoints
 tenant 1 operator and resets only the keys it uses).
+
+## Company days
+
+**A business date is the day where the company works,** never the UTC day or the database server's. In Kuala Lumpur those two are yesterday until 08:00, and on 1 January they are last year.
+
+| You need | Use |
+| --- | --- |
+| Today, for a new record or a default | `company_today(client, scope, company)` |
+| The date an instant fell on | `instant.to_zoned(company_zone(client, scope, company).await?).date()` |
+| The date an event was recorded on, in a subscriber (it has no `Scope`) | `SELECT ($3::text::timestamptz AT TIME ZONE base_company_zone($1, $2))::date` with the event's tenant, its company and `recorded_at` |
+| Today inside a statement | `(SELECT base_company_today($1, $2))` with the tenant and the company; the subquery asks once for all rows |
+
+- The company is the one the record belongs to, or `scope.current_company()` for a record of the whole tenant. `None` (NULL in SQL) is the tenant's own day.
+- The zone is the company's `localization.timezone`, else its tenant's, else UTC. A stored zone PostgreSQL does not know is passed over.
+- `scripts/company-day.py` refuses the other ways, a display clock's `.today` among them: that is the reader's day. A period filter over instants may read it (`Period::parse…` and `financial_years` pass). Any other use that is right, such as a daily allowance in UTC, says so in a comment: `// company-day: <reason>`.
+
+`company-day-walkthrough` in `core/affiliation` proves the rule in a zone whose date differs from UTC when it runs, and the nightly walkthroughs run as a site in Kuala Lumpur.
 
 ## Report periods
 

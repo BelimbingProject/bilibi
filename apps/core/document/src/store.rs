@@ -16,7 +16,6 @@ use bilibi_activity::Activities;
 use bilibi_authz::{authorize_proof, decide_proof};
 use bilibi_custom_fields::CustomFields;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
-use bilibi_datetime::DisplayPolicy;
 use bilibi_notifications::NotificationBoundary;
 use bilibi_party_ids::OrganisationId;
 use bilibi_picklists::PickLists;
@@ -26,7 +25,7 @@ use bilibi_principal_directory::{
 use bilibi_records::Records;
 use bilibi_settings::Settings;
 use bilibi_tenancy::{ProofClient, ReadClient, Scope};
-use jiff::{civil::Date, Timestamp};
+use jiff::{civil::Date, tz::TimeZone, SignedDuration, Timestamp};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -481,6 +480,52 @@ impl<'c> On<'c> {
     }
 }
 
+/// The zone the filing `company` works in.
+pub(crate) async fn filing_zone(
+    client: &dyn ProofClient,
+    scope: &Scope,
+    company: i64,
+) -> Result<TimeZone> {
+    let company = OrganisationId::new(company).map_err(|_| Error::Internal)?;
+    bilibi_datetime::company_zone(client, scope, Some(company)).await
+}
+
+/// The last day a share or grant that stops at `end` works in `zone`.
+pub(crate) fn last_day(end: Timestamp, zone: &TimeZone) -> Date {
+    let last = end.checked_sub(SignedDuration::from_secs(1)).unwrap_or(end);
+    last.to_zoned(zone.clone()).date()
+}
+
+/// When a share or grant whose last day is `day` stops working: the start of
+/// the next day where the filing `company` works. An end in `held` that still
+/// works and already reads as `day` is kept.
+pub(crate) async fn end_of(
+    client: &dyn ProofClient,
+    scope: &Scope,
+    company: i64,
+    day: Date,
+    held: &[Option<Timestamp>],
+) -> WriteResult<Timestamp> {
+    let zone = filing_zone(client, scope, company).await?;
+    let now = Timestamp::now();
+    if let Some(end) = held
+        .iter()
+        .flatten()
+        .find(|end| **end > now && last_day(**end, &zone) == day)
+    {
+        return Ok(*end);
+    }
+    let end = day
+        .checked_add(jiff::Span::new().days(1))
+        .and_then(|next| next.at(0, 0, 0, 0).to_zoned(zone.clone()))
+        .map(|zoned| zoned.timestamp())
+        .map_err(|_| WriteError::field("until", "is not a usable date"))?;
+    if end <= now {
+        return Err(WriteError::field("until", "must be today or later"));
+    }
+    Ok(end)
+}
+
 /// A checked new document, ready to insert.
 pub(crate) struct CreatePlan {
     company: i64,
@@ -551,13 +596,11 @@ struct Values {
     relation: Option<String>,
 }
 
-/// What a write checks against the database: records, pick-lists, people
-/// and the reader's zone.
+/// What a write checks against the database: records, pick-lists and people.
 pub(crate) struct Store<'s> {
     pub authentication: &'s bilibi_tenancy::Authentication,
     pub records: &'s Records,
     pub picklists: &'s PickLists,
-    pub display: &'s DisplayPolicy,
     pub directory: &'s PrincipalDirectory,
     pub notifications: &'s NotificationBoundary,
     pub settings: &'s Settings,
@@ -617,8 +660,8 @@ impl Store<'_> {
         ).await?.into_iter().map(|row| grant(&row)).collect::<Result<Vec<_>>>()?)
     }
 
-    /// Checks a share and returns when the grant ends (the end of `until`,
-    /// UTC) and the document it is on. A sharer never changes their own
+    /// Checks a share and returns when the grant ends (`end_of` its `until`)
+    /// and the document it is on. A sharer never changes their own
     /// grant, never gives more than their own grant holds (download, manage,
     /// or a later end), and changes the creator's grant only as the creator.
     async fn check_share(
@@ -676,15 +719,17 @@ impl Store<'_> {
         let expires_at = match input.until {
             None => None,
             Some(day) => {
-                let end = day
-                    .checked_add(jiff::Span::new().days(1))
-                    .and_then(|next| next.at(0, 0, 0, 0).to_zoned(jiff::tz::TimeZone::UTC))
-                    .map(|zoned| zoned.timestamp())
-                    .map_err(|_| WriteError::field("until", "is not a usable date"))?;
-                if end <= Timestamp::now() {
-                    return Err(WriteError::field("until", "must be today or later"));
-                }
-                Some(end)
+                let held = client
+                    .query_opt(
+                        "SELECT expires_at FROM core_document_access WHERE tenant_id=$1 AND document_id=$2 AND user_id=$3",
+                        &[&scope.tenant(), &id, &input.user_id],
+                    )
+                    .await?
+                    .and_then(|row| row.get::<_, Option<SystemTime>>(0))
+                    .map(time)
+                    .transpose()?;
+                let held = [held, own.expires_at];
+                Some(end_of(client, scope, document.company_id, day, &held).await?)
             }
         };
         if let Some(own_end) = own.expires_at {
@@ -906,7 +951,12 @@ impl Store<'_> {
                                         let company = OrganisationId::new(company)
                                             .map_err(|_| Error::Internal)?;
                                         entry.insert(
-                                            self.company_timezone(client, scope, company).await?,
+                                            bilibi_datetime::company_zone(
+                                                client,
+                                                scope,
+                                                Some(company),
+                                            )
+                                            .await?,
                                         )
                                     }
                                 };
@@ -936,7 +986,6 @@ impl Store<'_> {
         client: &tokio_postgres::Client,
         scope: &Scope,
         filter: &Filter,
-        today: Date,
     ) -> Result<Page> {
         let reader = reader(client, scope).await?;
         // A record filter narrows documents the reader already has access to.
@@ -988,6 +1037,14 @@ impl Store<'_> {
         } else {
             "$10::text IS NULL"
         };
+        let (days, expiry_condition) = if filter.expiry.is_some() {
+            (
+                "WITH days AS MATERIALIZED (SELECT company_id, base_company_today($1, company_id) AS today FROM (SELECT DISTINCT company_id FROM core_documents WHERE tenant_id=$1) filing)",
+                "EXISTS (SELECT 1 FROM days f WHERE f.company_id=d.company_id AND (($11::text = 'expired' AND d.expires_on < f.today) OR ($11::text = 'soon' AND d.expires_on >= f.today AND d.expires_on <= f.today + 30)))",
+            )
+        } else {
+            ("", "$11::text IS NULL")
+        };
         let conditions = format!("d.tenant_id=$1 AND d.deleting_at IS NULL
              AND EXISTS (SELECT 1 FROM core_document_access a WHERE a.tenant_id=d.tenant_id AND a.document_id=d.id AND a.can_view AND (a.expires_at IS NULL OR a.expires_at > now()) AND a.user_id=$2)
              AND {related_condition}
@@ -995,13 +1052,12 @@ impl Store<'_> {
              AND ($7::text IS NULL OR d.category = $7)
              AND ($8::text IS NULL OR d.document_type = $8)
              AND ($9::text IS NULL OR d.status = $9)
-             AND ($11::text IS NULL OR ($11 = 'expired' AND d.expires_on < $12::text::date) OR ($11 = 'soon' AND d.expires_on >= $12::text::date AND d.expires_on <= $12::text::date + 30))
+             AND {expiry_condition}
              AND {marked_condition}
-             AND ($13::bigint[] IS NULL OR d.id=ANY($13))");
+             AND ($12::bigint[] IS NULL OR d.id=ANY($12))");
         let marked = filter.marked.map(|m| m.code());
         let expiry = filter.expiry.map(|e| e.code());
-        let today = today.to_string();
-        let params: [&(dyn ToSql + Sync); 13] = [
+        let params: [&(dyn ToSql + Sync); 12] = [
             &reader.tenant,
             &reader.user,
             &related_kind,
@@ -1013,12 +1069,11 @@ impl Store<'_> {
             &filter.status,
             &marked,
             &expiry,
-            &today,
             &due_ids,
         ];
         let total: i64 = client
             .query_opt(
-                &format!("SELECT count(*) FROM core_documents d WHERE {conditions}"),
+                &format!("{days} SELECT count(*) FROM core_documents d WHERE {conditions}"),
                 &params,
             )
             .await?
@@ -1032,7 +1087,7 @@ impl Store<'_> {
         };
         let direction = if filter.descending { "DESC" } else { "ASC" };
         let sql = format!(
-            "SELECT {COLUMNS} FROM core_documents d WHERE {conditions} ORDER BY {order} {direction}, d.id {direction} LIMIT {page_size} OFFSET {offset}"
+            "{days} SELECT {COLUMNS} FROM core_documents d WHERE {conditions} ORDER BY {order} {direction}, d.id {direction} LIMIT {page_size} OFFSET {offset}"
         );
         let entries = client
             .query(&sql, &params)
@@ -1332,26 +1387,6 @@ impl Store<'_> {
         }
     }
 
-    /// Today in the actor's own zone.
-    async fn today(&self, tx: &Transaction<'_>, scope: &Scope) -> Result<Date> {
-        // A system principal has no desk and no saved zone. The filing
-        // company's zone is not this principal's setting, so the date is UTC.
-        if scope.principal().is_some() {
-            return Timestamp::now()
-                .in_tz("UTC")
-                .map(|now| now.date())
-                .map_err(|_| Error::Internal);
-        }
-        let display = self
-            .display
-            .display(tx, scope, scope.current_company(), "en")
-            .await?;
-        Timestamp::now()
-            .in_tz(&display.timezone)
-            .map(|now| now.date())
-            .map_err(|_| Error::Internal)
-    }
-
     pub(crate) async fn attach(
         &self,
         tx: &mut MutationTransaction<'_>,
@@ -1508,7 +1543,9 @@ impl Store<'_> {
         // A preview leaves an omitted date to the commit: today then.
         let publish_date = match (draft.publish_date, on) {
             (Some(date), _) => Some(date),
-            (None, On::Commit(tx)) => Some(self.today(tx, scope).await?),
+            (None, On::Commit(tx)) => {
+                Some(bilibi_datetime::company_today(tx, scope, company).await?)
+            }
             (None, On::Preview(_)) => None,
         };
         let stored = self
