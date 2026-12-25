@@ -103,7 +103,7 @@ impl ReadHandler for ReferenceList {
 fn reserve_reference_row(client: &dyn OperationClient, kind: ReferenceKind, id: i64) {
     client.reserve_plan_lock(
         "core/company",
-        kind.key().into(),
+        format!("company_reference_type.{}", kind.key()),
         id,
         Box::new(move |tx, _, id| {
             Box::pin(async move { Ok(reference_types::lock_row(tx, kind.department(), id).await?) })

@@ -1495,18 +1495,31 @@ async fn search(State(app): State<App>, uri: Uri, request: Request) -> Response 
                 .parse::<usize>()
                 .ok()
                 .filter(|limit| (1..=SEARCH_LIMIT).contains(limit))
-                .ok_or_else(invalid_request)?,
+                .ok_or_else(|| {
+                    let range = format!("must be a whole number from 1 to {SEARCH_LIMIT}");
+                    api_error(bilibi_base::agent_api::invalid("limit", range))
+                })?,
         };
         let kind = match query.get("kind").map(String::as_str) {
             None => None,
             Some("read") => Some(Kind::Read),
             Some("write") => Some(Kind::Write),
-            Some(_) => return Err(invalid_request()),
+            Some(_) => {
+                return Err(api_error(bilibi_base::agent_api::invalid(
+                    "kind",
+                    "must be read or write",
+                )))
+            }
         };
         let include_unavailable = match query.get("include_unavailable").map(String::as_str) {
             None | Some("false") => false,
             Some("true") => true,
-            Some(_) => return Err(invalid_request()),
+            Some(_) => {
+                return Err(api_error(bilibi_base::agent_api::invalid(
+                    "include_unavailable",
+                    "must be true or false",
+                )))
+            }
         };
         let client = db.get().await.map_err(|e| unavailable(&e.into()))?;
         let words = query.get("q").map(String::as_str).unwrap_or_default();

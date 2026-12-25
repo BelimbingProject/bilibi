@@ -14,15 +14,33 @@ pub type PlanLock = Box<
         + Send
         + Sync,
 >;
-type PlanLocks = BTreeMap<(&'static str, String, i64), PlanLock>;
+type PlanLockKey = (&'static str, String, i64);
+type PlanLocks = BTreeMap<PlanLockKey, PlanLock>;
 type PreviewLinks = BTreeMap<(&'static str, i64), BTreeMap<i64, bool>>;
+
+/// Whether a lock is on a row of `kind`: its group names the row, after any
+/// ordering number (`3_person`) and before any subdivision, and the empty
+/// group is the owner's own record.
+fn locks_kind((owner, group, _): &PlanLockKey, kind: &str) -> bool {
+    let group = group
+        .split_once('_')
+        .filter(|(order, _)| order.parse::<u8>().is_ok())
+        .map_or(group.as_str(), |(_, row)| row);
+    let row = match group.split('.').next() {
+        Some("") | None => owner.rsplit('/').next(),
+        row => row,
+    };
+    row == Some(kind)
+}
 
 #[derive(Default)]
 pub struct PreviewReservations<'a> {
     pub(crate) prior: Option<&'a ReservedValues>,
     pub(crate) added: Mutex<BTreeMap<(String, String), bool>>,
     pub(crate) rows: Mutex<PlanLocks>,
-    pub(crate) plan_locks_touched: std::sync::atomic::AtomicBool,
+    /// The locks the step being previewed reserved; `true` when it was the
+    /// first to.
+    pub(crate) plan_locks_touched: Mutex<BTreeMap<PlanLockKey, bool>>,
     pub(crate) account_credentials: Mutex<BTreeSet<(i64, i64)>>,
     pub(crate) account_credentials_touched: std::sync::atomic::AtomicBool,
     pub(crate) links: Mutex<PreviewLinks>,
@@ -30,8 +48,31 @@ pub struct PreviewReservations<'a> {
 
 impl PreviewReservations<'_> {
     pub(crate) fn take_plan_locks_touched(&self) -> bool {
-        self.plan_locks_touched
-            .swap(false, std::sync::atomic::Ordering::AcqRel)
+        let mut touched = self
+            .plan_locks_touched
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        !std::mem::take(&mut *touched).is_empty()
+    }
+    /// Drop the locks this step was first to reserve on `created`, records that
+    /// exist only in this rolled-back preview: nobody else can hold them, and
+    /// commit would look for rows that are not there.
+    pub(crate) fn forget_locks_on(&self, created: &[(&str, i64)]) {
+        let mut touched = self
+            .plan_locks_touched
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut rows = self.rows.lock().unwrap_or_else(|e| e.into_inner());
+        touched.retain(|key, first| {
+            let forget = *first
+                && created
+                    .iter()
+                    .any(|(kind, id)| *id == key.2 && locks_kind(key, kind));
+            if forget {
+                rows.remove(key);
+            }
+            !forget
+        });
     }
     pub(crate) fn take_account_credentials_touched(&self) -> bool {
         self.account_credentials_touched
@@ -125,14 +166,20 @@ impl OperationClient for TransactionRead<'_, '_, '_> {
         self.reserve_plan_lock(kind, String::new(), id, Box::new(lock));
     }
     fn reserve_plan_lock(&self, owner: &'static str, group: String, id: i64, lock: PlanLock) {
-        self.1
-            .plan_locks_touched
-            .store(true, std::sync::atomic::Ordering::Release);
-        self.1
+        let key = (owner, group, id);
+        let first = self
+            .1
             .rows
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert((owner, group, id), lock);
+            .insert(key.clone(), lock)
+            .is_none();
+        self.1
+            .plan_locks_touched
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(key)
+            .or_insert(first);
     }
     fn reserve_account_credentials(&self, tenant: i64, user: i64) {
         self.1

@@ -696,6 +696,8 @@ fn brief(described: &Value) -> Brief {
         "capability",
         "step_up",
         "creates",
+        "accepts_links",
+        "plan_with",
     ]
     .into_iter()
     .filter_map(|name| {

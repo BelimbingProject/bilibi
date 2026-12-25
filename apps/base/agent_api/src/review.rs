@@ -24,6 +24,8 @@ fn digest_line(index: usize, key: Option<&str>, input: &Value) -> String {
                     Value::String(text) if !text.is_empty() => text.clone(),
                     Value::Number(number) => number.to_string(),
                     Value::Bool(flag) => flag.to_string(),
+                    Value::Object(_) => crate::plan_references::created_in(value)
+                        .map(|step| format!("new in step {step}"))?,
                     _ => return None,
                 };
                 Some(format!(
@@ -653,7 +655,7 @@ pub(crate) fn input_schema() -> Value {
         "key":{"type":"string","maxLength":255,"description":"Discovered reviewed write key for entries. Omit when supplying operations."},
         "entries":{"type":"array","minItems":1,"maxItems":MAX_REVIEW_ENTRIES,"items":{"type":"object","additionalProperties":true},"description":"Draft inputs for one key. Supply either key and entries, or ordered operations."},
         "replaces":{"type":"string","pattern":"^[0-9a-f]{32}$","description":"The review_id of an earlier review this one corrects or supersedes. That review ends as replaced, so only this one can be approved."},
-        "operations":{"type":"array","minItems":1,"items":{"type":"object","required":["key","input"],"additionalProperties":false,"properties":{"key":{"type":"string","description":"Exact write key from search, such as core.company.create."},"input":{"type":"object","additionalProperties":true,"description":"The fields of that write, as one object. A field that takes the ID of a record an earlier step creates holds {\"$ref\":\"N.id\"}, N being that step's one-based number."}}},"description":"Ordered writes with different keys, one step per record, for example [{\"key\":\"core.company.create\",\"input\":{\"name\":\"Acme\",\"code\":\"Acme\"}},{\"key\":\"core.affiliation.contact.create\",\"input\":{\"name\":\"Ann Lee\",\"organisation_id\":{\"$ref\":\"1.id\"}}}]. Reviewed and approved as one atomic plan; never split across plans."}
+        "operations":{"type":"array","minItems":1,"items":{"type":"object","required":["key","input"],"additionalProperties":false,"properties":{"key":{"type":"string","description":"Exact write key from search, such as core.company.create."},"input":{"type":"object","additionalProperties":true,"description":"The fields of that write, as one object. A field that takes the ID of a record an earlier step creates holds {\"$ref\":\"N.id\"}, N being that step's one-based number; one that takes the version a record has after an earlier step holds {\"$ref\":\"N.version\"}."}}},"description":"Ordered writes with different keys, one step per record, for example [{\"key\":\"core.company.create\",\"input\":{\"name\":\"Acme\",\"code\":\"Acme\"}},{\"key\":\"core.affiliation.contact.create\",\"input\":{\"name\":\"Ann Lee\",\"organisation_id\":{\"$ref\":\"1.id\"}}}]. Reviewed and approved as one atomic plan; never split across plans."}
     },"oneOf":[{"required":["key","entries"]},{"required":["operations"]}]})
 }
 
@@ -972,8 +974,8 @@ pub(crate) async fn open(
     Ok(card)
 }
 
-/// Before a linked review opens, every `{"$ref":"N.id"}` must be well formed
-/// and taken by its step's owner, so the person never gets a card that can
+/// Before a linked review opens, every `{"$ref":"N.id"}` and
+/// `{"$ref":"N.version"}` must be well formed and fit its field, so the person never gets a card that can
 /// only fail at approval. The refusal names the step's field and the fix.
 fn preflight_links(
     registry: &Registry,
@@ -1003,10 +1005,16 @@ fn preflight_links(
         if references.is_empty() {
             continue;
         }
-        if let crate::Handler::SafeWrite(owner) =
-            registry.operations[op.key.as_str()].definition.handler
-        {
-            crate::plan_references::supported(owner, &op.key, &references, &at)?;
+        let registered = &registry.operations[op.key.as_str()];
+        if let crate::Handler::SafeWrite(owner) = registered.definition.handler {
+            crate::plan_references::supported(
+                registry,
+                registered,
+                owner,
+                &op.input,
+                &references,
+                &at,
+            )?;
         }
     }
     Ok(())
@@ -1016,11 +1024,11 @@ inventory::submit! { Contribution::new(APPS, "agent-api.review", Provenance {mod
     uri: "ui://bilibi/review-entries-v1.html",
     tool: "review_entries",
     title: "Review entries",
-    description: "Open an editable review the person can change and approve. One write with several records: {\"key\",\"entries\"}. Ordered or linked writes with different keys: {\"operations\":[{\"key\",\"input\"},...]}, one step per record; a field holding the ID of a record an earlier step creates is {\"$ref\":\"N.id\"} (N is that step's number). Send only those arguments and the optional agent_self_report. Linked steps stay in one atomic write. One entry is a form; repeated entries a spreadsheet. The person edits (the card checks each edit) and approves the checked operations in the card. Pass `replaces` with the review_id of an earlier review this one supersedes. Do not plan or commit separately while this card is open. Opening changes no business data.",
+    description: "Open an editable review the person can change and approve. One write with several records: {\"key\",\"entries\"}. Ordered or linked writes with different keys: {\"operations\":[{\"key\",\"input\"},...]}, one step per record; a field holding the ID of a record an earlier step creates is {\"$ref\":\"N.id\"}, and the version it has after that step is {\"$ref\":\"N.version\"} (N is that step's number). Send only those arguments and the optional agent_self_report. Linked steps stay in one atomic write. One entry is a form; repeated entries a spreadsheet. The person edits (the card checks each edit) and approves the checked operations in the card. Pass `replaces` with the review_id of an earlier review this one supersedes. Do not plan or commit separately while this card is open. Opening changes no business data.",
     source: AppSource::ReviewEntries,
     html: include_str!("../card/review-entries-v1.html"),
     connect_domains: &[], resource_domains: &[],
-    skill: "# Review entries\n\nDiscover and describe the write. State the exact `permission_label` from `hello` or `plan` and never claim a higher level. For Ask before saving, use this shared card for one record or a batch; never generate a separate form. Save without asking and Full access may instead plan each group, commit with `without_review: true`, and report the result. Whenever a write or review completes, immediately tell the person what was saved and include the returned Bilibi links (`url` / `links`) in your reply without waiting to be asked so they can open and examine the result; never invent a URL. Actions that always need 2FA still ask for it. To change Permissions, plan and commit `core.agent.permission.set`; raising returns a Bilibi `confirm_url`, lowering applies immediately.\n\nOne key with one or more records is `{\"key\",\"entries\"}`. Ordered or linked writes are `{\"operations\":[{\"key\",\"input\"},...]}` with one record per step. `{\"$ref\":\"N.id\"}` refers to an earlier created record. Keep linked steps in one atomic review and never split them to obtain IDs. A review holds at most 1,000 entries.\n\nSend only those arguments and optional `agent_self_report`. The person can edit and approve the checked operations. Pass `replaces` when a new review supersedes an earlier one. A schema-marked secret is entered in the card. Keep the instance visible and do not call commit while the card owns the review. Use review_status until the review is saved, cancelled, uncertain or replaced. A refused review stays open for correction. Read records to verify an uncertain outcome; never retry it automatically.\n",
+    skill: "# Review entries\n\nDiscover and describe the write. State the exact `permission_label` from `hello` or `plan` and never claim a higher level. For Ask before saving, use this shared card for one record or a batch; never generate a separate form. Save without asking and Full access may instead plan each group, commit with `without_review: true`, and report the result. Whenever a write or review completes, immediately tell the person what was saved and include the returned Bilibi links (`url` / `links`) in your reply without waiting to be asked so they can open and examine the result; never invent a URL. Actions that always need 2FA still ask for it. To change Permissions, plan and commit `core.agent.permission.set`; raising returns a Bilibi `confirm_url`, lowering applies immediately.\n\nOne key with one or more records is `{\"key\",\"entries\"}`. Ordered or linked writes are `{\"operations\":[{\"key\",\"input\"},...]}` with one record per step. `{\"$ref\":\"N.id\"}` refers to the record an earlier step creates and `{\"$ref\":\"N.version\"}` to the version its record has after that step. Keep linked steps in one atomic review and never split them to obtain IDs. A review holds at most 1,000 entries.\n\nSend only those arguments and optional `agent_self_report`. The person can edit and approve the checked operations. Pass `replaces` when a new review supersedes an earlier one. A schema-marked secret is entered in the card. Keep the instance visible and do not call commit while the card owns the review. Use review_status until the review is saved, cancelled, uncertain or replaced. A refused review stays open for correction. Read records to verify an uncertain outcome; never retry it automatically.\n",
 }) }
 
 inventory::submit! { Contribution::new(bilibi_ui::PUBLIC_ASSETS, "agent-api.review-card", Provenance {module:"base/agent_api",source:file!(),line:line!()}, &bilibi_ui::PublicAsset {

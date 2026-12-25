@@ -759,5 +759,5 @@ fn output() -> Value {
     json!({"type":"object"})
 }
 inventory::submit! {Contribution::new(DEFINITIONS,"core/user.two-factor-recovery",Provenance{module:"core/user",source:file!(),line:line!()},&Definitions{operations:&[
-    Operation{key:RESET,title:"Reset another person's 2FA",summary:"Turn off an eligible account's 2FA, sign it out everywhere, email the person and close its open reset request.",keywords:&["2fa","two-factor","reset","lost phone", "lost phone", "new phone for 2FA codes"],capability:CAPABILITY,input:schema,output,handler:Handler::SafeWrite(&Reset),channels:Channels::Every,step_up:&[RESET]},
+    Operation{key:RESET,title:"Reset another person's 2FA",summary:"Turn off an eligible account's 2FA, sign it out everywhere, email the person and close its open reset request.",keywords:&["2fa","two-factor","reset","lost phone", "new phone for 2FA codes"],capability:CAPABILITY,input:schema,output,handler:Handler::SafeWrite(&Reset),channels:Channels::Every,step_up:&[RESET]},
 ],guides:&[]})}

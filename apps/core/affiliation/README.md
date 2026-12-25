@@ -239,7 +239,7 @@ Companies and contacts have linked postal addresses, owned by [Core Address](../
 
 ## Linked agent steps
 
-`core.affiliation.create` and `core.affiliation.contact.create` accept a company created earlier in the same plan; the former also accepts an earlier new person. Work facts, dates, restrictions, existing endpoints and company reach are checked during preview; new endpoint proofs run through the ordinary commit. See [same-plan record references](../../base/agent_api/README.md#new-records-in-later-steps) for the wire format and owner contract.
+`core.affiliation.create` and `core.affiliation.contact.create` accept a company created earlier in the same plan; the former also accepts an earlier new person. Work facts, dates, restrictions, existing endpoints and company reach are checked during preview; new endpoint proofs run through the ordinary commit. See [same-plan record references](../../base/agent_api/README.md#new-records-and-versions-in-later-steps) for the wire format and owner contract.
 
 ## Company by name
 

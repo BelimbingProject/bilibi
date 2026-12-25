@@ -1068,6 +1068,104 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         chained_owner, chained_company,
         "the address created in step 2 must belong to the company created in step 1"
     );
+    println!(
+        "\nadd a record and change it twice in one plan: links to its ID and to its new version:"
+    );
+    let changed = |from: usize, name: &str| PlannedOperation {
+        key: "core.company.update".into(),
+        input: json!({
+            "company_id": {"$ref": "1.id"},
+            "version": {"$ref": format!("{from}.version")},
+            "fields": {"name": name},
+        }),
+    };
+    let created_and_changed = [
+        PlannedOperation {
+            key: "core.company.create".into(),
+            input: json!({"name": "Versioned Company"}),
+        },
+        changed(1, "Versioned Company One"),
+        changed(2, "Versioned Company Two"),
+    ];
+    let companies = "SELECT count(*) FROM companies WHERE tenant_id=$1";
+    let before: i64 = db
+        .get()
+        .await?
+        .query_one(companies, &[&tenant])
+        .await?
+        .get(0);
+    let versioned_preview = preview(db, &plans, &browser, &created_and_changed).await?;
+    println!("{versioned_preview:#}");
+    assert_eq!(versioned_preview["valid"], true, "{versioned_preview}");
+    assert!(
+        !versioned_preview["results"][2]["preview"]["result"]["owner_preview"]
+            .to_string()
+            .contains("/companies/"),
+        "a preview gives no address for a record it rolls back"
+    );
+    let after: i64 = db
+        .get()
+        .await?
+        .query_one(companies, &[&tenant])
+        .await?
+        .get(0);
+    assert_eq!(before, after, "a preview keeps nothing it ran ahead");
+    let versioned = plans
+        .commit(db, &admin, &browser, &created_and_changed)
+        .await?;
+    let versioned_company = versioned["results"][0]["result"]["result"]["record"]["id"]
+        .as_i64()
+        .ok_or("the company step must report its created id")?;
+    let name: String = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT name FROM companies WHERE tenant_id=$1 AND id=$2",
+            &[&tenant, &versioned_company],
+        )
+        .await?
+        .get(0);
+    assert_eq!(name, "Versioned Company Two");
+    // Another record's version can be the same number, so it is not taken.
+    let mut other = created_and_changed[..2].to_vec();
+    other[1].input["company_id"] = json!(versioned_company);
+    let refused = preview(db, &plans, &browser, &other).await?;
+    assert_eq!(refused["valid"], false, "{refused}");
+    assert!(refused["results"][1]["error"]["fields"]["version"].is_array());
+    // A row lock on a record the preview rolls back does not stop the run ahead.
+    let typed = |operation: &str, version: &str, name: &str| PlannedOperation {
+        key: format!("core.company.reference_type.{operation}"),
+        input: json!({"kind": "legal_entity_type", "id": {"$ref": "1.id"}, "version": {"$ref": version}, "name": name}),
+    };
+    let type_and_changes = [
+        PlannedOperation {
+            key: "core.company.reference_type.create".into(),
+            input: json!({"kind": "legal_entity_type", "code": "walkthrough_type", "name": "Walkthrough Type"}),
+        },
+        typed("update", "1.version", "Walkthrough Type One"),
+    ];
+    let typed_preview = preview(db, &plans, &browser, &type_and_changes).await?;
+    assert_eq!(typed_preview["valid"], true, "{typed_preview}");
+    assert_eq!(
+        typed_preview["results"][1]["preview"]["result"]["owner_preview"]["id"],
+        json!("the new company_reference_type (step 1)")
+    );
+    // The other `kind` numbers its own rows, so the new ID is not taken there.
+    let mut other_kind = type_and_changes.clone();
+    other_kind[1].input["kind"] = json!("department_type");
+    let refused = preview(db, &plans, &browser, &other_kind).await?;
+    assert_eq!(refused["valid"], false, "{refused}");
+    assert!(refused["results"][1]["error"]["fields"]["id"].is_array());
+    plans
+        .commit(db, &admin, &browser, &type_and_changes)
+        .await?;
+    // An ID in a field for another kind would name a wrong record that exists.
+    let mut wrong = created_and_changed[..2].to_vec();
+    wrong[1].input = json!({"company_id": 1, "version": {"$ref": "1.id"}, "fields": {"name": "x"}});
+    let refused = preview(db, &plans, &browser, &wrong).await?;
+    println!("{:#}", refused["results"][1]["error"]);
+    assert_eq!(refused["valid"], false);
+    assert!(refused["results"][1]["error"]["fields"]["version"].is_array());
     let sso_preview = preview(
         db,
         &plans,

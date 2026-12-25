@@ -992,22 +992,33 @@ impl Plans {
                 &'static dyn crate::WriteHandler,
                 &PlannedOperation,
             )> = Vec::new();
+            let mut waiting = vec![None; operations.len()];
             for (index, op) in operations.iter().enumerate() {
-                if let Some(Handler::SafeWrite(owner)) = self
-                    .registry
-                    .operations
-                    .get(op.key.as_str())
-                    .map(|registered| &registered.definition.handler)
-                {
+                let Some(registered) = self.registry.operations.get(op.key.as_str()) else {
+                    continue;
+                };
+                if let Handler::SafeWrite(owner) = registered.definition.handler {
                     owners.insert(owner.owner());
-                    ordered_locks.push((owner.owner(), index, *owner, op));
+                    waiting[index] = crate::plan_references::waiting(
+                        &self.registry,
+                        registered,
+                        owner,
+                        operations,
+                        index,
+                    )?;
+                    ordered_locks.push((owner.owner(), index, owner, op));
                 }
             }
             ordered_locks.sort_by(|a, b| a.0.cmp(b.0).then(a.1.cmp(&b.1)));
-            for (_, _, owner, op) in ordered_locks {
-                owner
-                    .lock_before_plan(tx.sql(), &step_scope(&work_scope, &op.input), &op.input)
-                    .await?;
+            for (_, index, owner, op) in ordered_locks {
+                crate::plan_references::lock_before_plan(
+                    owner,
+                    tx.sql(),
+                    &step_scope(&work_scope, &op.input),
+                    &op.input,
+                    waiting[index].as_ref(),
+                )
+                .await?;
             }
             self.lock_plan_credentials(
                 tx.sql(),
@@ -1041,6 +1052,17 @@ impl Plans {
                     crate::plan_references::resolve(&registered.input, &op.input, &committed)?;
                 crate::schema::validate(&registered.input, &input).map_err(Error::InvalidInput)?;
                 let scope = step_scope(&work_scope, &op.input);
+                // The checks before the write saw only the link. Prove the
+                // capability on the record it stands for, as the preview did.
+                if waiting[index].is_some() {
+                    crate::authorize_target_detailed(
+                        tx.sql(),
+                        &scope,
+                        registered.definition.capability,
+                        &input,
+                    )
+                    .await?;
+                }
                 // After a rolled-back simulation preview, the fresh write
                 // transaction has none of the simulation's transaction-local state.
                 // Re-run each non-simulated step's preview_for_commit right before

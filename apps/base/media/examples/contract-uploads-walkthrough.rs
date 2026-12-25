@@ -1922,7 +1922,7 @@ async fn main() -> WalkthroughResult<()> {
     assert!(
         linked_preview["results"][1]["error"]["fields"]["files"][0]
             .as_str()
-            .is_some_and(|message| message.contains("save that record first")),
+            .is_some_and(|message| message.contains("save that step first")),
         "{linked_preview}"
     );
     let linked_commit = plans.commit(db, &scope, &authority, &with_files).await;
