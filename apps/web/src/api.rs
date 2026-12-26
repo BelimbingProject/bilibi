@@ -167,8 +167,14 @@ pub fn router(app: App) -> Router<App> {
         .route("/api/v1/{*rest}", any(not_found));
     Router::new()
         .route("/.well-known/oauth-authorization-server", get(metadata))
-        .route("/.well-known/oauth-protected-resource", get(protected_resource))
-        .route("/.well-known/oauth-protected-resource/mcp", get(protected_resource))
+        .route(
+            "/.well-known/oauth-protected-resource",
+            get(protected_resource),
+        )
+        .route(
+            "/.well-known/oauth-protected-resource/mcp",
+            get(protected_resource),
+        )
         .route("/.well-known/bilibi", get(descriptor))
         .route("/oauth/device_authorization", post(device))
         .route("/oauth/token", post(token))

@@ -213,7 +213,10 @@ async fn api_json(
         .and_then(|line| line.split_whitespace().nth(1))
         .and_then(|code| code.parse().ok())
         .unwrap_or(0);
-    Ok((status, serde_json::from_str(resp_body).unwrap_or(Value::Null)))
+    Ok((
+        status,
+        serde_json::from_str(resp_body).unwrap_or(Value::Null),
+    ))
 }
 
 /// One raw HTTP POST of bytes with a bearer token: the AI Connect upload
@@ -1375,7 +1378,9 @@ async fn main() -> Outcome {
             .await?;
         checks.expect(
             "incoming chat preserves a reviewed CLI write",
-            chat_exit == 0 && chat_committed["committed"] != false && chat_committed["results"].is_array(),
+            chat_exit == 0
+                && chat_committed["committed"] != false
+                && chat_committed["results"].is_array(),
             &chat_committed,
         );
 
@@ -1432,20 +1437,20 @@ async fn main() -> Outcome {
 
         // 10c. Changed company stops a reviewed CLI write.
         let second_company_id: i64 = {
-            let (made_co, _) = mcp(
-                &addr,
-                &token,
-                "plan",
-                json!({"operations":[{"key":"core.company.create","input":{"name":"Desk Two Branch","status":"active","is_operating":true}}]}),
-            )
-            .await?;
-            let (done_co, _) = mcp(
-                &addr,
-                &token,
-                "commit",
-                json!({"operations":made_co["operations"],"request_key":made_co["request_key"]}),
-            )
-            .await?;
+            let (other_plan, _) = cli
+                .json(&["plan", write_key, "name=Desk Two Branch", "status=active"])
+                .await?;
+            let (done_co, other_exit) = cli
+                .json_with(
+                    &[
+                        "commit",
+                        other_plan["ref"].as_str().ok_or("missing second plan")?,
+                        "--code-stdin",
+                    ],
+                    Some(CODE),
+                )
+                .await?;
+            checks.expect("second company saved", other_exit == 0, &done_co);
             let cid = done_co
                 .pointer("/results/0/result/result/record/id")
                 .and_then(Value::as_i64)
@@ -1503,26 +1508,35 @@ async fn main() -> Outcome {
             .as_str()
             .ok_or("dup_plan omitted ref")?
             .to_owned();
-        let (intervening, _) = mcp(
-            &addr,
-            &token,
-            "plan",
-            json!({"operations":[{"key":"core.company.create","input":{"name":"Changed Review Value Co","status":"active"}}]}),
-        )
-        .await?;
-        let (_, _) = mcp(
-            &addr,
-            &token,
-            "commit",
-            json!({"operations":intervening["operations"],"request_key":intervening["request_key"]}),
-        )
-        .await?;
+        let (other_plan, _) = cli
+            .json(&[
+                "plan",
+                write_key,
+                "name=Changed Review Value Co",
+                "status=active",
+            ])
+            .await?;
+        let (intervening, other_exit) = cli
+            .json_with(
+                &[
+                    "commit",
+                    other_plan["ref"].as_str().ok_or("missing second plan")?,
+                    "--code-stdin",
+                ],
+                Some(CODE),
+            )
+            .await?;
+        checks.expect("second company saved", other_exit == 0, &intervening);
         let (dup_commit, dup_exit) = cli
             .json_with(&["commit", &dup_ref, "--code-stdin"], Some(CODE))
             .await?;
         checks.expect(
             "a changed reviewed preview stops a reviewed CLI write",
-            dup_exit == 1 && matches!(dup_commit["code"].as_str(), Some("STALE_REF" | "PLAN_REJECTED")),
+            dup_exit == 1
+                && matches!(
+                    dup_commit["code"].as_str(),
+                    Some("STALE_REF" | "PLAN_REJECTED")
+                ),
             &dup_commit,
         );
 
@@ -1569,7 +1583,10 @@ async fn main() -> Outcome {
         .await?;
         checks.expect(
             "HTTP client collects scheduled requests",
-            st_sched == 200 && sched_next["messages"].as_array().is_some_and(|m| m.len() == 2),
+            st_sched == 200
+                && sched_next["messages"]
+                    .as_array()
+                    .is_some_and(|m| m.len() == 2),
             &sched_next,
         );
         let (sched_plan, _) = cli
@@ -1614,7 +1631,10 @@ async fn main() -> Outcome {
             })),
         )
         .await?;
-        let http_rev_id = http_rev["review_id"].as_str().unwrap_or_default().to_owned();
+        let http_rev_id = http_rev["review_id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
         let expected_rev_url = format!("{origin}/ai/reviews/{http_rev_id}");
         checks.expect(
             "HTTP-only client creates a same-origin Bilibi review link",
@@ -1689,7 +1709,10 @@ async fn main() -> Outcome {
         let second_co_ver: i64 = db
             .get()
             .await?
-            .query_one("SELECT version FROM companies WHERE id=$1", &[&second_company_id])
+            .query_one(
+                "SELECT version FROM companies WHERE id=$1",
+                &[&second_company_id],
+            )
             .await?
             .get(0);
         // Open 6 pending reviews: 3 via CLI (HTTP) and 3 via MCP, sharing operation titles across two companies.
@@ -1705,7 +1728,7 @@ async fn main() -> Outcome {
                     "core.company.update",
                     &format!("company_id={cid}"),
                     &format!("version={ver}"),
-                    &format!("name=Pending Update CLI {idx}"),
+                    &format!("fields={{\"name\":\"Pending Update CLI {idx}\"}}"),
                 ])
                 .await?;
             checks.expect("CLI opens pending review", rev_exit == 0, rev_exit);
@@ -1715,15 +1738,41 @@ async fn main() -> Outcome {
                 "review_entries",
                 json!({
                     "key": "core.company.update",
-                    "entries": [{"company_id": cid, "version": ver, "name": format!("Pending Update MCP {idx}")}]
+                    "entries": [{"company_id": cid, "version": ver, "fields":{"name": format!("Pending Update MCP {idx}")}}]
                 }),
             )
             .await?;
             checks.expect("MCP opens pending review", !mcp_err, mcp_err);
         }
         let (todos_6_cli, _) = cli.json(&["read", "core.user.todo.list"]).await?;
-        let (todos_6_mcp, _) = mcp(&addr, &token, "read", json!({"key": "core.user.todo.list", "input": {}})).await?;
-        checks.same("todo list with 6 AI reviews matches across doors", &todos_6_cli, &todos_6_mcp);
+        let (todos_6_mcp, _) = mcp(
+            &addr,
+            &token,
+            "read",
+            json!({"key": "core.user.todo.list", "input": {}}),
+        )
+        .await?;
+        // The status action belongs only to the connection that opened the card.
+        for (answer, app) in [
+            (&todos_6_cli, "two doors: command line"),
+            (&todos_6_mcp, "two doors: MCP"),
+        ] {
+            let items = answer["result"]["lists"]
+                .as_array()
+                .and_then(|lists| lists.iter().find(|l| l["label"] == "AI reviews"))
+                .and_then(|list| list["items"].as_array())
+                .ok_or("missing AI reviews preview")?;
+            for item in items {
+                let own = item["title"]
+                    .as_str()
+                    .is_some_and(|title| title.contains(app));
+                checks.expect(
+                    "review status offered only to the originating connection",
+                    item["next"].is_object() == own,
+                    own,
+                );
+            }
+        }
         let ai_list_6 = todos_6_cli["result"]["lists"]
             .as_array()
             .and_then(|lists| lists.iter().find(|l| l["label"] == "AI reviews"))
@@ -1775,7 +1824,7 @@ async fn main() -> Outcome {
             for idx in 6..100_u32 {
                 let rid = format!("{idx:032x}");
                 let card = json!({"operation": {"title": "Update company"}, "linked": false});
-                let ops = json!([{"key": "core.company.update", "input": {"company_id": first_co_id, "version": first_co_ver, "name": format!("Bulk {idx}")}}]);
+                let ops = json!([{"key": "core.company.update", "input": {"company_id": first_co_id, "version": first_co_ver, "fields":{"name": format!("Bulk {idx}")}}}]);
                 client
                     .execute(
                         "INSERT INTO base_agent_api_reviews(id,tenant_id,user_id,connection_id,browser_session_hash,card,original_operations,status) VALUES($1,1,1,$2,$3,$4,$5,'open')",
@@ -1809,7 +1858,11 @@ async fn main() -> Outcome {
             .await?;
         let mut seen_ids = std::collections::HashSet::new();
         for page_val in [&p1, &p2] {
-            for item in page_val["result"]["reviews"].as_array().into_iter().flatten() {
+            for item in page_val["result"]["reviews"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
                 if let Some(rid) = item["review_id"].as_str() {
                     seen_ids.insert(rid.to_owned());
                 }

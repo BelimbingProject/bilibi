@@ -406,8 +406,10 @@ impl Cli {
         let help = if valid {
             let (address, sign_in) = self.bound_to()?;
             bind(&mut operations, &preview);
-            let reference = plan_ref(&address, &sign_in, &operations, &preview)
-                .ok_or_else(|| Problem::from("plan omitted request_key or review_digest".to_owned()))?;
+            let reference =
+                plan_ref(&address, &sign_in, &operations, &preview).ok_or_else(|| {
+                    Problem::from("plan omitted request_key or review_digest".to_owned())
+                })?;
             let name = self.name().ok_or_else(Self::not_signed_in)?;
             let mut unsaved = Vec::new();
             withheld(&operations, &preview["operations"], "", &mut unsaved);

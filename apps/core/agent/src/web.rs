@@ -132,11 +132,35 @@ impl Page<Scope, Error> for Pages {
                     page.record_shown(request.db, scope).await?;
                     page.view(request.db, scope).await?
                 }
-                "connections" => ConnectionsPage::new(self.clone(), None)?.view(request.db, scope).await?,
-                "reviews" => crate::reviews_ui::ReviewsListPage::new(self.clone(), request.query, request.framed)?.view(request.db, scope).await?,
-                "review" => BrowserReviewPage::new(self.clone(), request.path)?.view(request.db, scope).await?,
-                "confirm" => crate::confirm_page::ConfirmPage::new(self.clone(), request.path)?.view(request.db, scope).await?,
-                "ai_status" => crate::ai_status::AiStatus::new(self.clone(), None).view(request.db, scope).await?,
+                "connections" => {
+                    ConnectionsPage::new(self.clone(), None)?
+                        .view(request.db, scope)
+                        .await?
+                }
+                "reviews" => {
+                    crate::reviews_ui::ReviewsListPage::new(
+                        self.clone(),
+                        request.query,
+                        request.framed,
+                    )?
+                    .view(request.db, scope)
+                    .await?
+                }
+                "review" => {
+                    BrowserReviewPage::new(self.clone(), request.path)?
+                        .view(request.db, scope)
+                        .await?
+                }
+                "confirm" => {
+                    crate::confirm_page::ConfirmPage::new(self.clone(), request.path)?
+                        .view(request.db, scope)
+                        .await?
+                }
+                "ai_status" => {
+                    crate::ai_status::AiStatus::new(self.clone(), None)
+                        .view(request.db, scope)
+                        .await?
+                }
                 "chat_list" => {
                     crate::chat_web::ChatListPage::new(
                         self.clone(),
@@ -177,7 +201,11 @@ impl Page<Scope, Error> for Pages {
                     AuthorizePage::new(request.db, self.clone(), request.query, scope).await?,
                 ),
                 "connections" => Box::new(ConnectionsPage::new(self.clone(), Some(scope.clone()))?),
-                "reviews" => Box::new(crate::reviews_ui::ReviewsListPage::new(self.clone(), request.query, request.framed)?),
+                "reviews" => Box::new(crate::reviews_ui::ReviewsListPage::new(
+                    self.clone(),
+                    request.query,
+                    request.framed,
+                )?),
                 "review" => Box::new(BrowserReviewPage::new(self.clone(), request.path)?),
                 "confirm" => Box::new(crate::confirm_page::ConfirmPage::new(
                     self.clone(),

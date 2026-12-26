@@ -88,7 +88,9 @@ pub struct TodoRead {
 
 pub type TodoFuture<'a> = Pin<Box<dyn Future<Output = Result<TodoBatch>> + Send + 'a>>;
 pub trait TodoSource: Send + Sync {
-    fn next_operation(&self) -> Option<&'static str> { None }
+    fn next_operation(&self) -> Option<&'static str> {
+        None
+    }
     fn key(&self) -> &'static str;
     fn label(&self) -> &'static str;
     fn role(&self) -> TodoRole;

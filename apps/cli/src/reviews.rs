@@ -34,7 +34,9 @@ pub(crate) fn input_ref(
     operations: &Value,
     request_key: &Value,
 ) -> String {
-    digest(&json!({"version":1,"address":address,"sign_in":sign_in,"operations":operations,"request_key":request_key}))
+    digest(
+        &json!({"version":1,"address":address,"sign_in":sign_in,"operations":operations,"request_key":request_key}),
+    )
 }
 
 pub(crate) fn plan_ref(
@@ -126,7 +128,9 @@ impl Cli {
             .put_some("replaces", card.get("replaces").cloned())
             .help(&[
                 format!("Share {review_url} with the person so they can edit and save in Bilibi"),
-                format!("Run `bilibi-axi review-status {review_id} --wait 25` to check the outcome"),
+                format!(
+                    "Run `bilibi-axi review-status {review_id} --wait 25` to check the outcome"
+                ),
             ]);
         Ok(Reply { doc, raw: card })
     }

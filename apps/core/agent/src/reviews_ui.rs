@@ -11,8 +11,8 @@ use bilibi_agent_api::{
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayPolicy, Format, Precision, Rendered};
 use bilibi_locale::Locales;
-use bilibi_module_registry::{Contribution, Provenance, ServiceMap};
-use bilibi_notifications::{NotificationBoundary, TodoFuture, TodoRole, TodoQuery, TodoSource};
+use bilibi_module_registry::{Contribution, Provenance, Services};
+use bilibi_notifications::{NotificationBoundary, TodoFuture, TodoQuery, TodoRole, TodoSource};
 use bilibi_records::{Records, Reference};
 use bilibi_tenancy::{ClientIdentity, Scope, SelfReport};
 use bilibi_ui::{
@@ -32,7 +32,6 @@ pub const REVIEWS_PATH: &str = "/ai/reviews";
 pub const LIST_REVIEWS: &str = "core.agent.review.list";
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
 const DEFAULT_PAGE_SIZE: u64 = 25;
-
 
 bilibi_table_columns::table_columns! { "core/agent",
     static REVIEWS = bilibi_table_columns::TableColumns::new("base_agent_api_reviews")
@@ -76,7 +75,7 @@ struct ReviewServices {
 
 static SERVICES: OnceLock<Arc<ReviewServices>> = OnceLock::new();
 
-pub(crate) fn bind(services: &ServiceMap) -> bilibi_module_registry::Result<()> {
+pub(crate) fn bind(services: &Services) -> bilibi_module_registry::Result<()> {
     let shared = Arc::new(ReviewServices {
         reviews: services.get("base/agent_api.reviews")?,
         records: services.get(bilibi_records::SERVICE)?,
@@ -200,8 +199,8 @@ async fn enrich_pending(
         let client = db.get().await?;
         let app_rows = client
             .query(
-                "SELECT id, COALESCE(NULLIF(btrim(display_label), ''), agent_id) FROM core_agent_connections WHERE id = ANY($1)",
-                &[&conn_ids],
+                "SELECT id, COALESCE(NULLIF(btrim(display_label), ''), agent_id) FROM core_agent_connections WHERE id = ANY($1) AND COALESCE(acting_tenant_id,tenant_id)=$2 AND COALESCE(acting_user_id,user_id)=$3",
+                &[&conn_ids, &scope.tenant(), &scope.user()],
             )
             .await?;
         let apps: HashMap<i64, String> = app_rows
@@ -289,25 +288,44 @@ async fn enrich_pending(
 struct ReviewTodos(Arc<ReviewServices>);
 
 impl TodoSource for ReviewTodos {
-    fn key(&self) -> &'static str { self.0.reviews.key() }
-    fn role(&self) -> TodoRole { self.0.reviews.role() }
-    fn label(&self) -> &'static str { self.0.reviews.label() }
-    fn next_operation(&self) -> Option<&'static str> { Some(LIST_REVIEWS) }
+    fn key(&self) -> &'static str {
+        self.0.reviews.key()
+    }
+    fn role(&self) -> TodoRole {
+        self.0.reviews.role()
+    }
+    fn label(&self) -> &'static str {
+        self.0.reviews.label()
+    }
+    fn next_operation(&self) -> Option<&'static str> {
+        Some(LIST_REVIEWS)
+    }
     fn read<'a>(&'a self, db: &'a mut Db, scope: &'a Scope, query: TodoQuery) -> TodoFuture<'a> {
         Box::pin(async move {
-            let mut batch = self.0.reviews.read(db,scope,query).await?;
+            let mut batch = self.0.reviews.read(db, scope, query).await?;
             batch.see_all = Some(REVIEWS_PATH.into());
-            if batch.items.is_empty() { return Ok(batch); }
+            if batch.items.is_empty() {
+                return Ok(batch);
+            }
             let preview = {
                 let client = db.get().await?;
-                self.0.reviews.list_pending(&**client, scope, batch.items.len() as i64, 0)
-                    .await.map_err(review_error)?
+                self.0
+                    .reviews
+                    .list_pending(&**client, scope, batch.items.len() as i64, 0)
+                    .await
+                    .map_err(review_error)?
             };
             db.release();
-            for item in enrich_pending(db,scope,&self.0,preview).await? {
+            for item in enrich_pending(db, scope, &self.0, preview).await? {
                 if let Some(row) = batch.items.iter_mut().find(|r| r.record_id == item.id) {
-                    let record = item.record_label.map(|r|format!(" · {r}")).unwrap_or_default();
-                    row.title = format!("{}{record} · {} · {}", item.heading,item.app,item.created.text);
+                    let record = item
+                        .record_label
+                        .map(|r| format!(" · {r}"))
+                        .unwrap_or_default();
+                    row.title = format!(
+                        "{}{record} · {} · {}",
+                        item.heading, item.app, item.created.text
+                    );
                 }
             }
             Ok(batch)
@@ -441,7 +459,7 @@ impl ReviewsListPage {
             let (badge_kind, status_label) = if item.status == "refused" {
                 (BadgeKind::Warning, "Needs changes")
             } else {
-                (BadgeKind::Info, "Waiting")
+                (BadgeKind::Neutral, "Waiting")
             };
             let status_badge = render_fragment(Html::render(&Badge {
                 kind: badge_kind,
@@ -504,10 +522,12 @@ impl ReviewsListPage {
                     .map_err(Error::refused)?,
             ),
             "page" => self.list.put_page(get("page")),
-            "grid" => self.columns.handle(
-                &params::string_values_checked(value, params::FIELD_LIMIT)
-                    .map_err(Error::refused)?,
-            ),
+            "grid" => {
+                self.columns.handle(
+                    &params::string_values_checked(value, params::FIELD_LIMIT)
+                        .map_err(Error::refused)?,
+                );
+            }
             "clear-flash" => {}
             _ => return Err(Error::Invalid),
         }
@@ -525,7 +545,7 @@ impl LiveState<Scope, Error> for ReviewsListPage {
             }
             Ok(LiveBody {
                 html: self.view(request.db, request.scope).await?,
-                query: Some(self.list.to_params()),
+                query: self.list.to_params(),
                 ..LiveBody::default()
             })
         })
@@ -572,7 +592,7 @@ impl ReadHandler for ListPendingReviews {
             }
             let offset = page.saturating_sub(1).saturating_mul(page_size);
             let (total, found) = {
-                let client = db.get().await?;
+                let client = db.get().await.map_err(Error::from)?;
                 let total = svc.reviews.count_pending(&**client, scope).await?;
                 let found = svc
                     .reviews
