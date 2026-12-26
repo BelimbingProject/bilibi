@@ -207,6 +207,10 @@
               continue;
             }
             if (!chosenFile) continue;
+            if (this.el.hasAttribute('data-change-file')) {
+              const choose = this.wrapper.querySelector('button[name="upload-choose"]');
+              if (choose) choose.disabled = true;
+            }
             if (this.immediate) this.autoSubmit = true;
             if (chosenFile.sha256) this.files.set(registration.id, chosenFile);
             if (registration.done) continue;
@@ -274,9 +278,17 @@
 
     cancel(id, button) {
       this.autoSubmit = false;
-      this.pending.delete(id);
-      this.files.delete(id);
-      window.BilibiLive.send({type: 'upload_cancel', target: ownerTarget(this.el), id}, {source: button});
+      if (button.dataset.event) {
+        this.pending.clear();
+        this.files.clear();
+        this.carried = [];
+        this.resume = null;
+        this.form?.removeAttribute('aria-busy');
+      } else {
+        this.pending.delete(id);
+        this.files.delete(id);
+        window.BilibiLive.send({type: 'upload_cancel', target: ownerTarget(this.el), id}, {source: button});
+      }
       this.pump();
       this.settle();
     },

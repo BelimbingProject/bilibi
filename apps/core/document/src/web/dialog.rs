@@ -139,9 +139,13 @@ impl State {
         scope: &Scope,
         uploads: &mut Uploads,
     ) -> Result<()> {
+        let file = uploads.consume(UPLOAD).into_iter().next();
+        if file.is_none() && self.stored.is_some() {
+            return Ok(());
+        }
         self.errors.remove("file");
         self.notice.clear();
-        let Some(file) = uploads.consume(UPLOAD).into_iter().next() else {
+        let Some(file) = file else {
             self.errors
                 .insert("file".into(), vec!["needs a file chosen first".into()]);
             return Ok(());
@@ -330,6 +334,7 @@ impl State {
         Ok(body)
     }
     fn file_control(&self, prefix: &str, uploads: &Uploads, quick: bool) -> Result<Html> {
+        let event = if quick { "quick_create" } else { "upload" };
         let mut body = if let Some(stored) = &self.stored {
             let mut file = Html::text(&format!(
                 "Uploaded: {} ({}) ",
@@ -339,7 +344,7 @@ impl State {
             file.push(&render(Button {
                 id: &format!("{prefix}-change-file"),
                 button_type: "button",
-                event: if quick { "quick_create" } else { "upload" },
+                event,
                 data_key: "change_file",
                 body: Html::text("Change file"),
                 ..Button::default()
@@ -348,9 +353,10 @@ impl State {
         } else {
             let input = uploads
                 .input(UPLOAD, format!("{prefix}-file"))
+                .change_event(event)
                 .hint("PDF, Office, OpenDocument, image, text or CSV.");
             render(if quick {
-                input.label("File")
+                input
             } else {
                 input.label("Upload file").immediate()
             })?
@@ -367,13 +373,24 @@ impl State {
         Ok(body)
     }
     fn upload(&self, prefix: &str, uploads: &Uploads) -> Result<Html> {
+        let actions = if self.stored.is_none() && uploads.entries(UPLOAD).any(|entry| entry.done()) {
+            render(Button {
+                id: &format!("{prefix}-upload-button"),
+                button_type: "submit",
+                working: "Uploading…",
+                body: Html::text("Upload"),
+                ..Button::default()
+            })?
+        } else {
+            Html::EMPTY
+        };
         render(Form {
             id: &format!("{prefix}-upload"),
             event: "upload",
             change: false,
             class: "ui-after",
             body: self.file_control(prefix, uploads, false)?,
-            actions: Html::EMPTY,
+            actions,
         })
     }
 }
