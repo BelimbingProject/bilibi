@@ -56,22 +56,27 @@ pub(super) fn from_map(map: &BTreeMap<String, Vec<i64>>) -> Vec<RoleMappingRow> 
         .collect()
 }
 
-pub(super) fn read_rows(value: &Value, current_len: usize) -> Vec<RoleMappingRow> {
+fn single_line(group: &str) -> bool {
+    !group.contains(['\r', '\n', '\0'])
+}
+
+pub(super) fn read_rows(value: &Value, current: &[RoleMappingRow]) -> Vec<RoleMappingRow> {
     let count = value
         .get("role_map_count")
         .and_then(Value::as_str)
         .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(current_len)
+        .unwrap_or(current.len())
         .min(200);
     let mut rows = Vec::with_capacity(count);
     for i in 0..count {
         let group_key = format!("role_map_group_{i}");
         let roles_key = format!("role_map_roles_{i}[]");
-        let group = value
-            .get(&group_key)
-            .and_then(Value::as_str)
+        let group = current
+            .get(i)
+            .filter(|row| !single_line(&row.group))
+            .map(|row| row.group.as_str())
+            .or_else(|| value.get(&group_key).and_then(Value::as_str))
             .unwrap_or_default()
-            .trim()
             .to_owned();
         let roles = match value.get(&roles_key) {
             Some(Value::Array(items)) => items
@@ -98,21 +103,15 @@ pub(super) fn to_map(
 ) -> std::result::Result<BTreeMap<String, Vec<i64>>, String> {
     let mut map = BTreeMap::new();
     for (idx, row) in rows.iter().enumerate() {
-        let group = row.group.trim();
+        let group = &row.group;
         if group.is_empty() && row.roles.is_empty() {
             continue;
         }
         if group.is_empty() {
             return Err(format!("Group mapping {}: enter a group name.", idx + 1));
         }
-        if row.roles.is_empty() {
-            return Err(format!("Group “{group}”: choose at least one role."));
-        }
-        let entry: &mut Vec<i64> = map.entry(group.to_owned()).or_default();
-        for role in &row.roles {
-            if !entry.contains(role) {
-                entry.push(*role);
-            }
+        if map.insert(group.clone(), row.roles.clone()).is_some() {
+            return Err(format!("Group “{group}” already has a mapping. Keep one row for it."));
         }
     }
     Ok(map)
@@ -144,14 +143,14 @@ pub(super) fn render_editor(
     }
 
     for (i, row) in rows.iter().enumerate() {
-        let group_field = Html::render(
-            &Field::named(format!("role_map_group_{i}"))
-                .id(format!("sso-role-map-group-{i}"))
-                .label("Provider group")
-                .value(&row.group)
-                .attr("maxlength", "200"),
-        )
-        .map_err(|_| Error::Internal)?;
+        let mut group_field = Field::named(format!("role_map_group_{i}"))
+            .id(format!("sso-role-map-group-{i}"))
+            .label("Provider group")
+            .value(&row.group);
+        if !single_line(&row.group) {
+            group_field = group_field.readonly();
+        }
+        let group_field = Html::render(&group_field).map_err(|_| Error::Internal)?;
         let roles_field = Html::render(
             &MultiSelect::new(
                 format!("sso-role-map-roles-{i}"),

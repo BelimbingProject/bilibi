@@ -120,12 +120,7 @@ impl Index {
         drawn.day_marks = self.day_marks(db, scope, &dates).await?;
         drawn.follows_browser_zone = clock.display.mode == bilibi_datetime::Mode::Local;
         let may_create = self.pages.activities.may_create(db, scope).await?;
-        let companies = if may_create && !super::super::has_filing_company(scope) {
-            crate::web::company::writable_companies(db, scope).await?
-        } else {
-            Vec::new()
-        };
-        drawn.creatable = may_create && crate::web::company::can_file(scope, &companies);
+        drawn.creatable = crate::web::company::may_file(db, scope, may_create).await?;
         drawn.notice = self.calendar_notice(clock)?;
         let html = drawn.render().map_err(|_| Error::Internal)?;
         query.extend(state.to_params());

@@ -731,14 +731,7 @@ impl PortalPage {
         can_manage: bool,
     ) -> Result<Html> {
         let Some(site) = site else {
-            let mut body = Html::text("No public site yet. ");
-            body.push(&render(bilibi_ui::ActionLink {
-                id: "customer-public-site-setup",
-                href: "/public-site",
-                body: Html::text("Set up Public site"),
-                ..bilibi_ui::ActionLink::default()
-            })?);
-            return Ok(body);
+            return Ok(Html::text("The portal needs a public site."));
         };
         let origin = {
             let client = db.get().await?;
@@ -747,48 +740,31 @@ impl PortalPage {
                 .public_origin(&**client, scope.tenant())
                 .await?
         };
-        let address = match origin {
-            Some(origin) => Html::text(&format!("{origin}/portal/sign-in")),
-            None => {
-                let mut text = Html::text("Turn the public site on and add a hostname on ");
-                text.push(&render(bilibi_ui::ActionLink {
-                    id: "customer-public-site-address-link",
-                    href: "/public-site",
-                    body: Html::text("Public site"),
-                    ..bilibi_ui::ActionLink::default()
-                })?);
-                text
-            }
-        };
-        let mut public_status = render(Badge {
-            kind: if site.enabled {
-                BadgeKind::Success
-            } else {
-                BadgeKind::Neutral
-            },
-            dot: true,
-            class: "",
-            body: Html::text(if site.enabled { "On" } else { "Off" }),
-        })?;
-        public_status.push(&Html::text(" "));
-        public_status.push(&render(bilibi_ui::ActionLink {
-            id: "customer-public-site-link",
-            href: "/public-site",
-            body: Html::text("Open Public site"),
-            ..bilibi_ui::ActionLink::default()
-        })?);
+        let address = origin.map_or_else(
+            || "Turn the public site on and give it a hostname to get a sign-in address.".into(),
+            |origin| format!("{origin}/portal/sign-in"),
+        );
         render(Facts {
             id: "customer-site-facts",
             items: vec![
                 Fact {
                     title: "Sign-in address",
                     id: "customer-site-sign-in",
-                    value: address,
+                    value: Html::text(&address),
                 },
                 Fact {
                     title: "Public site",
                     id: "customer-site-enabled-value",
-                    value: public_status,
+                    value: render(Badge {
+                        kind: if site.enabled {
+                            BadgeKind::Success
+                        } else {
+                            BadgeKind::Neutral
+                        },
+                        dot: true,
+                        class: "",
+                        body: Html::text(if site.enabled { "On" } else { "Off" }),
+                    })?,
                 },
                 Fact {
                     title: "Account requests",
@@ -1326,11 +1302,9 @@ impl PortalPage {
                 columns.handle(&params);
             }
             "save_options" => {
-                let posted = params::form_values_checked(value, "options", params::FIELD_LIMIT)
-                    .map_err(Error::refused)?;
                 let registration = get("registration")
-                    .or_else(|| posted.get("registration").map(String::as_str))
-                    .is_some_and(|v| v == "true");
+                    .and_then(|value| value.parse::<bool>().ok())
+                    .ok_or(Error::Invalid)?;
                 let version = self.site(db, scope).await?.map(|site| site.version);
                 let mut input = json!({"registration": registration});
                 if let Some(version) = version {

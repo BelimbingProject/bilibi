@@ -370,7 +370,7 @@ impl Show {
         review: Option<&crate::Review>,
         running: bool,
         can_approve: bool,
-        can_run: bool,
+        script: Option<&crate::definition::Definition>,
     ) -> Result<Html> {
         let (display, labels) = context;
         let watchers = &self.pages.watchers;
@@ -509,19 +509,13 @@ impl Show {
             id: &format!("{dom}-facts"),
             items,
         })?);
-        // Only the running version of a switched-on watcher can be run by hand.
-        if can_run && running && view.summary.state != WatcherState::Off {
-            let mut problems = Vec::new();
-            if let Some(definition) =
-                crate::definition::Definition::parse(&version.definition, &mut problems)
-            {
-                body.push(&super::script_run::cards(
-                    &self.script_run,
-                    &definition,
-                    &dom,
-                    version.number,
-                )?);
-            }
+        if let Some(definition) = script {
+            body.push(&super::script_run::cards(
+                &self.script_run,
+                definition,
+                &dom,
+                version.number,
+            )?);
         }
         if let Some(review) = review.filter(|_| version.approved_at.is_none()) {
             if !review.problems.is_empty() {
@@ -609,11 +603,21 @@ impl Show {
             None
         };
         let labels = labels.as_ref();
-        if can_run && view.summary.state != WatcherState::Off {
-            self.script_run
-                .prime(&**client, &pages.watchers, scope, &view.summary.trigger)
-                .await;
-        }
+        let runnable = view.summary.running.filter(|_| can_run).and_then(|number| {
+            super::script_run::runnable(&view, number).map(|definition| (number, definition))
+        });
+        self.script_run
+            .prime(
+                &**client,
+                &pages.watchers,
+                scope,
+                &view.summary.trigger,
+                runnable.as_ref().map(|(number, _)| *number),
+            )
+            .await;
+        let script_for = |number| {
+            runnable.as_ref().filter(|(running, _)| *running == number).map(|(_, definition)| definition)
+        };
         db.release();
         let header = render(Header {
             title: Html::text(&view.summary.name),
@@ -720,7 +724,7 @@ impl Show {
                 review.as_ref(),
                 running,
                 can_approve,
-                can_run,
+                script_for(version.number),
             )?);
         }
         if let Some(running) = running {
@@ -731,7 +735,7 @@ impl Show {
                 None,
                 true,
                 can_approve,
-                can_run,
+                script_for(running.number),
             )?);
         }
         let mut rows = Vec::new();

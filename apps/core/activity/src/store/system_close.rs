@@ -92,7 +92,7 @@ impl Store<'_> {
             Box::pin(async move {
                 let row = sql
                     .query_opt(
-                        &format!("UPDATE core_activities a SET status=$4,description=$5,closed_at=now(),version=a.version+1,updated_at=now() WHERE a.tenant_id=$1 AND a.id=$2 AND a.version=$3 AND a.deleted_at IS NULL AND a.closed_at IS NULL RETURNING {COLUMNS}"),
+                        &format!("UPDATE core_activities a SET status=$4,description=$5,previous_open_status=a.status,closed_at=now(),version=a.version+1,updated_at=now() WHERE a.tenant_id=$1 AND a.id=$2 AND a.version=$3 AND a.deleted_at IS NULL AND a.closed_at IS NULL RETURNING {COLUMNS}"),
                         &[&tenant, &before.id, &before.version, &Status::Deferred.code(), &description],
                     )
                     .await?

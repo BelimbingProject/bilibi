@@ -118,6 +118,7 @@ pub struct Activity {
     pub company_id: i64,
     pub title: String,
     pub status: Option<Status>,
+    previous_open_status: Option<Status>,
     pub priority: Option<Priority>,
     pub direction: Option<Direction>,
     pub starts_at: Option<jiff::Timestamp>,
@@ -161,6 +162,12 @@ impl Activity {
     }
     pub fn is_closed(&self) -> bool {
         self.closed_at.is_some()
+    }
+    fn reopen_status(&self) -> Option<Status> {
+        let shape = self.shape();
+        self.previous_open_status
+            .filter(|status| shape.statuses().contains(status))
+            .or_else(|| shape.opening())
     }
     /// When it happens or is due: the start of a call or meeting, a task's
     /// due date, else when it was logged.
@@ -1010,6 +1017,7 @@ inventory::submit! { Module {
         ("core-activity-012-search", include_str!("../migrations/012-search.sql")),
         ("core-activity-013-uniform-events", include_str!("../migrations/013-uniform-events.sql")),
         ("core-activity-014-filed-by-principal", include_str!("../migrations/014-filed-by-principal.sql")),
+        ("core-activity-015-previous-open-status", include_str!("../migrations/015-previous-open-status.sql")),
     ],
     services: &[Service { id: SERVICE, factory: |s| {
         let records: Arc<Records> = s.get(bilibi_records::SERVICE)?;

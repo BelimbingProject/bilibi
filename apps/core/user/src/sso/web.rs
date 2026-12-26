@@ -713,7 +713,7 @@ impl State {
             }
             kind @ ("draft_configure" | "configure") => {
                 self.errors.clear();
-                self.mapping_rows = role_mapping::read_rows(event, self.mapping_rows.len());
+                self.mapping_rows = role_mapping::read_rows(event, &self.mapping_rows);
                 let mut c = self.config.clone();
                 c.label = get("label").into();
                 c.method = if get("method").is_empty() {

@@ -2,7 +2,8 @@
 //! using a searchable `RecordPicker` over the trigger's Grid table instead of a
 //! raw record ID text box.
 use super::*;
-use crate::store::Watchers;
+use crate::definition::Definition;
+use crate::store::{WatcherView, Watchers};
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{params, PickerHit, RecordPicker, RecordState, RelatedRecord};
@@ -12,6 +13,7 @@ use tokio_postgres::GenericClient;
 
 #[derive(Default)]
 pub(super) struct ScriptRunner {
+    version: Option<i32>,
     table_label: String,
     initial_hits: Vec<PickerHit>,
     states: BTreeMap<(i32, usize), PickerState>,
@@ -125,6 +127,16 @@ async fn query_trigger_records(
     (kind_label, hits)
 }
 
+pub(super) fn runnable(view: &WatcherView, number: i32) -> Option<Definition> {
+    if view.summary.state == WatcherState::Off || view.summary.running != Some(number) {
+        return None;
+    }
+    let version = view.versions.iter().find(|version| version.number == number)?;
+    let definition = Definition::parse(&version.definition, &mut Vec::new())?;
+    definition.scripts().next()?;
+    Some(definition)
+}
+
 impl ScriptRunner {
     pub(super) async fn prime(
         &mut self,
@@ -132,10 +144,18 @@ impl ScriptRunner {
         watchers: &Watchers,
         scope: &Scope,
         trigger: &str,
+        version: Option<i32>,
     ) {
-        let (label, hits) = query_trigger_records(client, watchers, scope, trigger, "").await;
-        self.table_label = label;
-        self.initial_hits = hits;
+        if self.version == version {
+            return;
+        }
+        *self = Self::default();
+        if let Some(version) = version {
+            let (label, hits) = query_trigger_records(client, watchers, scope, trigger, "").await;
+            self.version = Some(version);
+            self.table_label = label;
+            self.initial_hits = hits;
+        }
     }
 
     pub(super) async fn submit(
@@ -207,17 +227,31 @@ impl ScriptRunner {
                     .collect();
                 let client = db.get().await?;
                 let view = pages.watchers.get(&**client, scope, watcher_id).await?;
-                let (_, hits) = query_trigger_records(
-                    &**client,
-                    &pages.watchers,
-                    scope,
-                    &view.summary.trigger,
-                    &query,
-                )
-                .await;
+                if !bilibi_authz::decide(&**client, scope, crate::RUN_SCRIPT)
+                    .await?
+                    .allowed
+                    || runnable(&view, version)
+                        .is_none_or(|definition| definition.scripts().nth(script - 1).is_none())
+                {
+                    return Err(Error::Forbidden);
+                }
+                if self.states.get(&(version, script)).map_or("", |state| &state.query) == query {
+                    return Ok(true);
+                }
+                let hits = if query.trim().is_empty() {
+                    None
+                } else {
+                    Some(query_trigger_records(
+                        &**client,
+                        &pages.watchers,
+                        scope,
+                        &view.summary.trigger,
+                        &query,
+                    ).await.1)
+                };
                 let state = self.states.entry((version, script)).or_default();
                 state.query = query;
-                state.hits = Some(hits);
+                state.hits = hits;
             }
             "script_subject_pick" => {
                 let (version, script) = get("key").and_then(parse_key).ok_or(Error::Invalid)?;

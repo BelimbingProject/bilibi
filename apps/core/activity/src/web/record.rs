@@ -727,35 +727,20 @@ impl Detail {
             }
             "clear_related" => self.save_related(db, scope, credential, name, None).await?,
             "reopen" => {
-                let activity = self.pages.activities.get(db, scope, self.id).await?;
-                let Some(status) = activity.shape().opening() else {
-                    return Err(Error::Invalid);
-                };
-                match self
-                    .submit(
+                self.flash = Some(
+                    match super::reopen_activity(
                         db,
+                        &self.pages,
                         scope,
                         credential,
-                        "reopen",
-                        "core.activity.update",
-                        json!({"id": self.id, "version": activity.version,
-                               "patch": {"status": status.code()}}),
+                        &json!({"id": self.id.to_string()}),
                     )
                     .await?
-                {
-                    Ok(_) => {
-                        self.flash = Some((
-                            StatusKind::Success,
-                            format!("{} reopened.", activity.shape().label()),
-                        ))
-                    }
-                    Err(Refusal::Fields(fields)) => {
-                        self.flash = Some((StatusKind::Error, sentences(&fields)))
-                    }
-                    Err(Refusal::Message(message)) => {
-                        self.flash = Some((StatusKind::Error, message))
-                    }
-                }
+                    {
+                        Ok(message) => (StatusKind::Success, message),
+                        Err(message) => (StatusKind::Error, message),
+                    },
+                );
             }
             "request_delete" => {
                 let a = self.pages.activities.get(db, scope, self.id).await?;
@@ -785,7 +770,7 @@ impl Detail {
                 let and_new = name == "close_and_new";
                 if and_new {
                     let companies = super::company::writable_companies(db, scope).await?;
-                    if !super::company::can_file(scope, &companies) {
+                    if companies.is_empty() {
                         self.flash = Some((StatusKind::Error, super::NO_DESK.into()));
                         return Ok(None);
                     }
@@ -1723,14 +1708,7 @@ impl Detail {
                 ..Button::default()
             })?);
             let may_create = self.pages.activities.may_create(db, scope).await?;
-            let can_file = if may_create && !super::has_filing_company(scope) {
-                super::company::can_file(
-                    scope,
-                    &super::company::writable_companies(db, scope).await?,
-                )
-            } else {
-                may_create
-            };
+            let can_file = super::company::may_file(db, scope, may_create).await?;
             if can_file {
                 actions.push(&render(Button {
                     id: "activity-close-and-new",

@@ -280,7 +280,7 @@ impl SitePage {
                 }
             }
             "toggle_site" => {
-                let enabled = get("enabled") == Some("true");
+                let enabled = get("enabled").and_then(|value| value.parse::<bool>().ok()).ok_or(Error::Invalid)?;
                 let Some(site) = self.site(db, scope).await?.0 else {
                     return Err(Error::NotFound);
                 };

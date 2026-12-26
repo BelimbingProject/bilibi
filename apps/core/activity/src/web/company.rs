@@ -16,15 +16,8 @@ pub(crate) async fn writable_companies(db: &Db, scope: &Scope) -> Result<Vec<(i6
         .collect())
 }
 
-/// Whether `scope` has either a current desk or at least one
-/// writable operating company to file activities under.
-pub(crate) fn can_file(scope: &Scope, companies: &[(i64, String)]) -> bool {
-    super::has_filing_company(scope) || !companies.is_empty()
-}
-
 pub(crate) async fn may_file(db: &Db, scope: &Scope, may_create: bool) -> Result<bool> {
-    Ok(may_create
-        && (super::has_filing_company(scope) || !writable_companies(db, scope).await?.is_empty()))
+    Ok(may_create && !writable_companies(db, scope).await?.is_empty())
 }
 
 pub(crate) fn create_buttons(prefix: &str) -> Result<Html> {
@@ -53,8 +46,8 @@ pub(crate) fn create_buttons(prefix: &str) -> Result<Html> {
     Ok(actions)
 }
 
-/// Default filing company for a create form: the current desk (when writable
-/// or when no company list is loaded), then a related operating company, then
+/// Default filing company for a create form: the writable current desk,
+/// then a related operating company, then
 /// the sole writable operating company.
 pub(crate) fn default_company(
     scope: &Scope,
@@ -62,7 +55,7 @@ pub(crate) fn default_company(
     companies: &[(i64, String)],
 ) -> Option<i64> {
     if let Some(id) = crate::store::filing_company(scope) {
-        if companies.is_empty() || companies.iter().any(|(cid, _)| *cid == id) {
+        if companies.iter().any(|(cid, _)| *cid == id) {
             return Some(id);
         }
     }
@@ -78,7 +71,11 @@ pub(crate) fn default_company(
 
 /// Whether the form should display the Company combobox.
 pub(crate) fn show_picker(scope: &Scope, companies: &[(i64, String)]) -> bool {
-    !companies.is_empty() && (!super::has_filing_company(scope) || companies.len() > 1)
+    match companies {
+        [] => false,
+        [(id, _)] => crate::store::filing_company(scope) != Some(*id),
+        _ => true,
+    }
 }
 
 /// The searchable Company combobox for an activity form.

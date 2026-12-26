@@ -493,15 +493,12 @@ async fn main() -> Result<(), Error> {
         Value::Null,
     )
     .await?;
-    agent_update(
+    send(
         db,
-        &plans,
-        &agent,
-        &agent_scope,
-        browser_id,
-        version(&client, tenant, browser_id).await?,
-        "scope_activities",
-        json!({"k":1}),
+        &mut page,
+        &manager,
+        token,
+        json!({"type":"save_structured_field","id":browser_id.to_string(),"field":"scope_activities","value":"{\"k\":1}","version":version(&client, tenant, browser_id).await?.to_string()}),
     )
     .await?;
     agent_update(

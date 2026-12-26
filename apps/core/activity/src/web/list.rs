@@ -324,7 +324,7 @@ impl Index {
                     )));
                 } else {
                     let companies = company::writable_companies(db, scope).await?;
-                    if !company::can_file(scope, &companies) {
+                    if companies.is_empty() {
                         self.notice = Some(CalendarNotice::Error(super::NO_DESK.into()));
                     } else {
                         match CalendarSlot::from_event(value, &clock.zone) {
@@ -360,7 +360,7 @@ impl Index {
                     )));
                     return Ok(None);
                 }
-                if !company::can_file(scope, &slot.companies) {
+                if slot.companies.is_empty() {
                     self.notice = Some(CalendarNotice::Error(super::NO_DESK.into()));
                     return Ok(None);
                 }
@@ -534,7 +534,7 @@ impl Index {
                         Some((StatusKind::Error, bilibi_ui::forbidden("create activities")));
                 } else {
                     let companies = company::writable_companies(db, scope).await?;
-                    if !company::can_file(scope, &companies) {
+                    if companies.is_empty() {
                         self.flash = Some((StatusKind::Error, super::NO_DESK.into()));
                     } else {
                         let kind = match value["kind"].as_str() {

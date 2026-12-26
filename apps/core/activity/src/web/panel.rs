@@ -146,7 +146,7 @@ impl Panel {
                     return Ok(());
                 }
                 let companies = company::writable_companies(db, scope).await?;
-                if !company::can_file(scope, &companies) {
+                if companies.is_empty() {
                     self.notice = Some((NoticeKind::Error, super::NO_DESK.into(), None));
                     return Ok(());
                 }
@@ -316,12 +316,7 @@ impl Panel {
         }
         let anchor = self.anchor.clone();
         let may_create = self.pages.activities.may_create(db, scope).await?;
-        let companies = if may_create && !super::has_filing_company(scope) {
-            company::writable_companies(db, scope).await?
-        } else {
-            Vec::new()
-        };
-        let can_file = may_create && company::can_file(scope, &companies);
+        let can_file = company::may_file(db, scope, may_create).await?;
         let actions = if can_file {
             company::create_buttons(&anchor)?
         } else {

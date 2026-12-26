@@ -184,12 +184,14 @@ async fn main() -> Result<()> {
     let sites = app
         .services
         .get::<bilibi_base::public::Public>(bilibi_base::public::SERVICE)?;
-    for (tenant, host) in [(1, "shop.staff.localhost"), (2, "other.staff.localhost")] {
-        sites
-            .bind_hostname(db, &app.mutations, tenant, host, true)
-            .await?
-            .map_err(|_| Error::Invalid)?;
-    }
+    let site = sites
+        .bind_hostname(db, &app.mutations, 1, "shop.staff.localhost", true)
+        .await?
+        .map_err(|_| Error::Invalid)?;
+    sites
+        .bind_hostname(db, &app.mutations, 2, "other.staff.localhost", true)
+        .await?
+        .map_err(|_| Error::Invalid)?;
     let public = app.clone().at_public_site(&format!("http://{public_host}"));
     let staff_server = tokio::spawn(
         axum::serve(
@@ -211,6 +213,9 @@ async fn main() -> Result<()> {
     db.release();
     let event = |payload| json!({"type": "event", "target": "page", "payload": payload});
     let path = "/public-site";
+    let new_title = "Boundary <Portal> & Co.";
+    let escaped_title = "Boundary &#60;Portal&#62; &#38; Co.";
+    assert_ne!(site.title, new_title);
     let public_site_steps = [
         (
             "mount public site",
@@ -218,29 +223,19 @@ async fn main() -> Result<()> {
             "id=\"public-site-page\"",
         ),
         (
-            "open site form",
-            event(json!({"type": "edit_site"})),
-            "id=\"public-site-address\"",
-        ),
-        (
-            "save site",
-            event(json!({
-                "type": "save_site",
-                "site[address]": "boundary",
-                "site[title]": "Boundary <Portal> & Co.",
-                "site[enabled]": "true"
-            })),
-            "Public site saved.",
-        ),
-        (
             "update site title inline",
             event(json!({
                 "type": "save_site_field",
                 "field": "title",
-                "value": "Boundary <Portal> & Co.",
-                "version": "1"
+                "value": new_title,
+                "version": site.version.to_string()
             })),
-            "Boundary &#60;Portal&#62; &#38; Co.",
+            "Public site saved.",
+        ),
+        (
+            "remount with updated site title",
+            json!({"type": "mount", "path": path, "params": {}}),
+            escaped_title,
         ),
     ];
     check_staff_form(
@@ -252,6 +247,11 @@ async fn main() -> Result<()> {
     )
     .await?;
 
+    assert_eq!(
+        status(public_port, &public_host, "GET", "/portal/register", None).await?,
+        404,
+        "the public site starts with account requests disabled"
+    );
     let path = "/customer-portal";
     let portal_steps = [
         (
@@ -267,10 +267,15 @@ async fn main() -> Result<()> {
         (
             "toggle reflects enabled state",
             json!({"type": "mount", "path": path, "params": {}}),
-            "aria-checked=\"true\"",
+            "id=\"customer-options-registration\" role=\"switch\" aria-checked=\"true\"",
         ),
     ];
     check_staff_form(staff_port, &staff_host, &staff_token, path, portal_steps).await?;
+    assert_eq!(
+        status(public_port, &public_host, "GET", "/portal/register", None).await?,
+        200,
+        "the registration toggle opens the public account request form"
+    );
 
     for (method, path, staff, public) in [
         ("GET", "/login", 200, 404),

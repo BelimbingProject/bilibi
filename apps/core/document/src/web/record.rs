@@ -1730,6 +1730,7 @@ impl Detail {
         if let Some((kind, message)) = &self.flash {
             match kind {
                 StatusKind::Success => flash.success = message,
+                StatusKind::Warning => flash.warning = message,
                 _ => flash.error = message,
             }
         }

@@ -6,7 +6,7 @@ use crate::{AccessGrant, VIEW};
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    error_sentence, params, Button, ButtonVariant, Card, Choice, CreateButton, ErrorSummary, Fact,
+    error_sentence, params, Alert, Button, ButtonVariant, Card, Choice, CreateButton, ErrorSummary, Fact,
     Facts, Field, Form, Html, InputKind, Modal, MultiSelect, SectionHeading, StatusKind,
 };
 use jiff::tz::TimeZone;
@@ -27,6 +27,7 @@ struct ShareDraft {
     manage: bool,
     allow_share: bool,
     email: bool,
+    notice: String,
     errors: BTreeMap<String, Vec<String>>,
 }
 
@@ -41,6 +42,7 @@ impl Default for ShareDraft {
             manage: false,
             allow_share: false,
             email: false,
+            notice: String::new(),
             errors: BTreeMap::new(),
         }
     }
@@ -173,8 +175,9 @@ impl StaffSharing {
                     return Ok(Outcome::Handled(None));
                 }
                 let recipients = draft.selected.clone();
-                let mut rate_limited = false;
-                let mut emailed = false;
+                let mut granted = 0;
+                let mut rate_limited = 0;
+                let mut queued = 0;
                 for (user_id, _) in recipients {
                     let mut input = json!({
                         "id": document,
@@ -200,11 +203,12 @@ impl StaffSharing {
                         .await?
                     {
                         Ok(saved) => {
+                            granted += 1;
                             draft.selected.retain(|(id, _)| *id != user_id);
                             match saved["result"]["email"].as_str() {
-                                Some("rate_limited") => rate_limited = true,
-                                Some(_) => emailed = true,
-                                None => {}
+                                Some("rate_limited") => rate_limited += 1,
+                                Some("queued") => queued += 1,
+                                _ => {}
                             }
                         }
                         Err(Refusal::Fields(fields)) => {
@@ -212,28 +216,42 @@ impl StaffSharing {
                                 let target = if field == "until" { "until" } else { "people" };
                                 draft.errors.entry(target.into()).or_default().extend(msgs);
                             }
-                            return Ok(Outcome::Handled(None));
+                            break;
                         }
                         Err(Refusal::Message(msg)) => {
                             draft.errors.insert("people".into(), vec![msg]);
-                            return Ok(Outcome::Handled(None));
+                            break;
                         }
                     }
                 }
-                self.modal = None;
-                let flash = if rate_limited {
-                    (
-                        StatusKind::Warning,
-                        "Access saved. The email was not sent: a limit on emailed links was reached. Try again later.".into(),
-                    )
-                } else if emailed {
-                    (
-                        StatusKind::Success,
-                        "Access saved. The email is on its way.".into(),
-                    )
+                if granted == 0 {
+                    return Ok(Outcome::Handled(None));
+                }
+                let partial = !draft.selected.is_empty();
+                let mut message = if partial {
+                    format!("Access saved for {granted} of {} people.", granted + draft.selected.len())
                 } else {
-                    (StatusKind::Success, "Access saved.".into())
+                    "Access saved.".into()
                 };
+                if queued > 0 {
+                    message.push_str(&format!(" {queued} queued for email delivery."));
+                }
+                if rate_limited > 0 {
+                    message.push_str(&format!(" {rate_limited} could not be emailed because the sending limit was reached."));
+                }
+                if partial {
+                    draft.notice = message.clone();
+                } else {
+                    self.modal = None;
+                }
+                let flash = (
+                    if partial || rate_limited > 0 {
+                        StatusKind::Warning
+                    } else {
+                        StatusKind::Success
+                    },
+                    message,
+                );
                 Ok(Outcome::Handled(Some(flash)))
             }
             _ => Ok(Outcome::NotMine),
@@ -328,6 +346,14 @@ impl StaffSharing {
 
 fn render_modal(draft: &ShareDraft) -> Result<Html> {
     let mut fields = Html::EMPTY;
+    if !draft.notice.is_empty() {
+        fields.push(&render(Alert {
+            id: "document-share-result",
+            kind: StatusKind::Warning,
+            body: Html::text(&draft.notice),
+            ..Alert::default()
+        })?);
+    }
     if !draft.errors.is_empty() {
         let mut summary = ErrorSummary::new("document-share-errors");
         for (key, messages) in &draft.errors {

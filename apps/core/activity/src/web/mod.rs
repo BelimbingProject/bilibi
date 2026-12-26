@@ -215,20 +215,11 @@ pub(crate) fn render(template: impl Template) -> Result<Html> {
     Html::render(&template).map_err(|_| Error::Internal)
 }
 
-/// Whether a new activity has a company to be filed under: the reader's desk.
-pub(crate) fn has_filing_company(scope: &Scope) -> bool {
-    crate::store::filing_company(scope).is_some()
-}
-
 /// Backstop when a create control is posted with no operating company available.
 pub(crate) const NO_DESK: &str = "No operating company is available to file activities under.";
 
-/// The notice a reader sees when they may create activities, have no desk, and
-/// no writable operating company exists yet.
+/// The notice a reader sees when they may create activities but have no writable company.
 pub(crate) async fn no_desk_alert(db: &Db, scope: &Scope, id: &str) -> Result<Html> {
-    if has_filing_company(scope) {
-        return Ok(Html::EMPTY);
-    }
     let client = db.get().await?;
     let setup_href = if bilibi_authz::holds_proof(&**client, scope, bilibi_company::CREATE).await? {
         Some("/companies")
@@ -455,7 +446,7 @@ pub(crate) async fn close_activity(
     }
 }
 
-/// Reopens `id` to its shape's opening status through `core.activity.update`.
+/// Reopens an activity through `core.activity.update`.
 pub(crate) async fn reopen_activity(
     db: &mut Db,
     pages: &Pages,
@@ -468,7 +459,10 @@ pub(crate) async fn reopen_activity(
         .and_then(|v| v.parse::<i64>().ok())
         .ok_or(Error::Invalid)?;
     let activity = pages.activities.get(db, scope, id).await?;
-    let Some(status) = activity.shape().opening() else {
+    if !activity.is_closed() {
+        return Ok(Err("This activity is already open.".into()));
+    }
+    let Some(status) = activity.reopen_status() else {
         return Err(Error::Invalid);
     };
     let call = pages.call(scope, credential, "reopen", "core.activity.update");

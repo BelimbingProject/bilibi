@@ -37,6 +37,7 @@ pub(super) fn seed(values: &mut HashMap<String, String>, prefix: &str, periods: 
         let text = period.text();
         let (open, close) = text.split_once('-').unwrap_or((&text, ""));
         values.insert(open_key(prefix, index), open.to_owned());
+        let close = if close == "24:00" { "00:00" } else { close };
         values.insert(close_key(prefix, index), close.to_owned());
     }
 }
