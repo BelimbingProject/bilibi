@@ -276,9 +276,10 @@ pub(crate) async fn resolve_fallback_company(
 }
 
 /// Applies the rule that an active staff account has a desk at a live company,
-/// inside the caller's transaction. Does nothing when a live desk already
-/// exists; otherwise assigns a desk at `preferred` (when it is a live,
-/// unarchived operating company) or else the tenant's primary company.
+/// inside the caller's transaction. `Ok(None)` means a live desk already
+/// exists. Otherwise assigns a desk at `preferred` when it is a live,
+/// unarchived operating company, or else the tenant's primary company.
+/// Refuses when the account has no desk and neither company can take one.
 pub(crate) async fn ensure_desk_in(
     tx: &mut MutationTransaction<'_>,
     tenant: i64,
@@ -289,7 +290,9 @@ pub(crate) async fn ensure_desk_in(
         return Ok(None);
     }
     let Some(company) = resolve_fallback_company(tx.sql(), tenant, preferred).await? else {
-        return Ok(None);
+        return Err(Error::Refused(
+            "No operating company can take a desk.".into(),
+        ));
     };
     write_record(tx, tenant, company, user_id).await?;
     Ok(Some(company))

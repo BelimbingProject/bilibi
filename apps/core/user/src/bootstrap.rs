@@ -7,7 +7,8 @@
 //! This happens once per receipt: `affiliation_settled_at` records it, and a
 //! settled receipt is never revisited, so an operator who later unlinks,
 //! re-links or retires that identity keeps the change. A receipt whose
-//! account already names a Person is settled without a write. The writes
+//! account already names a Person is settled once that account holds a desk.
+//! A refused desk leaves the receipt unsettled. The writes
 //! are the administrator's own (the receipt names the account, and nobody
 //! else exists yet), on one audited mutation transaction.
 //!
@@ -113,7 +114,11 @@ impl UserService {
             return Ok(BootstrapAffiliation::Settled);
         }
         if scope.actor().person().is_some() {
-            crate::desks::ensure_desk_in(&mut tx, tenant, user, Some(company)).await?;
+            if !seat_bootstrap_desk(&mut tx, tenant, user, company).await? {
+                return Ok(BootstrapAffiliation::Deferred(
+                    "the bootstrap company cannot take a desk",
+                ));
+            }
             mark_settled(tx.sql()).await?;
             tx.commit().await?;
             return Ok(BootstrapAffiliation::AlreadyLinked);
@@ -175,13 +180,32 @@ impl UserService {
                 ))
             }
         }
-        crate::desks::ensure_desk_in(&mut tx, tenant, user, Some(company)).await?;
+        if !seat_bootstrap_desk(&mut tx, tenant, user, company).await? {
+            return Ok(BootstrapAffiliation::Deferred(
+                "the bootstrap company cannot take a desk",
+            ));
+        }
         mark_settled(tx.sql()).await?;
         tx.commit().await?;
         Ok(BootstrapAffiliation::Linked {
             person: person.get(),
             affiliation: affiliation.get(),
         })
+    }
+}
+
+/// `Ok(false)` when the account has no desk and no writable operating company
+/// can take one. The caller leaves the receipt unsettled.
+async fn seat_bootstrap_desk(
+    tx: &mut bilibi_database::MutationTransaction<'_>,
+    tenant: i64,
+    user: i64,
+    company: i64,
+) -> Result<bool> {
+    match crate::desks::ensure_desk_in(tx, tenant, user, Some(company)).await {
+        Ok(_) => Ok(true),
+        Err(Error::Refused(_)) => Ok(false),
+        Err(error) => Err(error),
     }
 }
 

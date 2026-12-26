@@ -259,14 +259,11 @@ pub(crate) async fn seat(
         None => Vec::new(),
     };
     if companies.is_empty() {
-        if crate::desks::ensure_desk_in(tx, tenant, user, None)
-            .await?
-            .is_none()
-            && !crate::desks::seated(tx.sql(), tenant, user).await?
-        {
-            return Err(reissue());
-        }
-        return Ok(());
+        return match crate::desks::ensure_desk_in(tx, tenant, user, None).await {
+            Ok(_) => Ok(()),
+            Err(Error::Refused(_)) => Err(reissue()),
+            Err(error) => Err(error),
+        };
     }
     for &company in &companies {
         match require_writable_in(tx.sql(), tenant, company, true).await {
@@ -306,6 +303,6 @@ pub(crate) fn open_invitation(row: &tokio_postgres::Row) -> crate::Result<crate:
     })
 }
 
-fn reissue() -> Error {
+pub(crate) fn reissue() -> Error {
     Error::Refused("Ask the inviter to send a new invitation with a company for your desk.".into())
 }

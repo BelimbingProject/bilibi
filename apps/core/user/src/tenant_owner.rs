@@ -4,7 +4,6 @@ use crate::{
     memberships::{digest, record_invitation_delivery, token},
     Invitation, InvitationDelivery, UserService,
 };
-use bilibi_affiliation::{AffiliationInput, EffectiveDates, OrganisationId};
 use bilibi_audit::{record_action, Attribution};
 use bilibi_company::{NewCompany, ProvisionOutcome};
 use bilibi_database::Db;
@@ -433,8 +432,8 @@ impl UserService {
         Ok(())
     }
 
-    /// Creates the owner Person, affiliation and desk while accepting the
-    /// exact invitation recorded by the deployment receipt.
+    /// Seats the owner at the company on the deployment receipt while accepting
+    /// that exact invitation. Seating does not create a contact.
     pub(crate) async fn settle_tenant_owner_in(
         &self,
         tx: &mut MutationTransaction<'_>,
@@ -456,7 +455,7 @@ impl UserService {
         else {
             return Ok(());
         };
-        self.seat_owner_in(tx, tenant, user, row.get(0)).await
+        Self::seat_owner_in(tx, tenant, user, row.get(0)).await
     }
 
     /// The owner role, from the deployment's system transaction of that
@@ -482,54 +481,18 @@ impl UserService {
         }
     }
 
-    /// Gives an owner account with no Person its Person, an affiliation with
-    /// `company` and a desk there, on a transaction attributed to that owner.
+    /// Seats the owner at `company` on the acceptance transaction. A desk does
+    /// not create a contact. An account that still has no desk is not accepted.
     pub(crate) async fn seat_owner_in(
-        &self,
         tx: &mut MutationTransaction<'_>,
         tenant: i64,
         user: i64,
         company: i64,
     ) -> Result<()> {
-        let scope = self
-            .authentication
-            .authenticate(tx.sql(), tenant, user, String::new())
-            .await?;
-        if scope.actor().person().is_none() {
-            let person = bilibi_person::create_person(
-                tx,
-                &scope,
-                &PersonInput {
-                    name: scope.user_name.clone(),
-                    kind: PersonKind::Human,
-                    email: Some(scope.email.clone()),
-                    phone: None,
-                },
-            )
-            .await
-            .map_err(|error| match error {
-                bilibi_person::WriteError::Backend(error) => error,
-                _ => Error::Invalid,
-            })?
-            .id;
-            let organisation = OrganisationId::new(company).map_err(|_| Error::Internal)?;
-            bilibi_affiliation::identity::create(
-                tx,
-                &scope,
-                &AffiliationInput {
-                    person_id: person,
-                    organisation_id: organisation,
-                    title: None,
-                    work_email: None,
-                    work_phone: None,
-                    dates: EffectiveDates::new(None, None).map_err(|_| Error::Internal)?,
-                },
-            )
-            .await?;
-            self.link_initial_person_in(tx, &scope, user, person)
-                .await?;
+        match crate::desks::ensure_desk_in(tx, tenant, user, Some(company)).await {
+            Ok(_) => Ok(()),
+            Err(Error::Refused(_)) => Err(crate::invitation_company::reissue()),
+            Err(error) => Err(error),
         }
-        crate::desks::ensure_desk_in(tx, tenant, user, Some(company)).await?;
-        Ok(())
     }
 }
