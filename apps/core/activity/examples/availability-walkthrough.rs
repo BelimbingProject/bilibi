@@ -113,18 +113,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         json!([{"user_id":101,"busy":true}])
     );
     explicit["company_id"] = json!(100);
-    assert!(registry.read(&mut db, &scope, key, &explicit).await.is_err());
+    assert!(registry
+        .read(&mut db, &scope, key, &explicit)
+        .await
+        .is_err());
 
     input["except_id"] = json!(3);
     assert!(registry.read(&mut db, &scope, key, &input).await.is_err());
     input["except_id"] = json!(4);
     input["user_ids"] = json!([101, 5]); // Another tenant.
     assert!(registry.read(&mut db, &scope, key, &input).await.is_err());
-    client.batch_execute(
-        "INSERT INTO core_activity_guests(id,tenant_id,activity_id,guest_user_id,role)
+    client
+        .batch_execute(
+            "INSERT INTO core_activity_guests(id,tenant_id,activity_id,guest_user_id,role)
          OVERRIDING SYSTEM VALUE VALUES (9001,1,4,101,'invited'),(9002,1,4,102,'invited');
-         UPDATE users SET status='deleted',deleted_at=now() WHERE tenant_id=1 AND id=102;"
-    ).await?;
+         UPDATE users SET status='deleted',deleted_at=now() WHERE tenant_id=1 AND id=102;",
+        )
+        .await?;
     db.release();
     let router = bilibi_web::staff_router(app.clone())
         .into_make_service_with_connect_info::<std::net::SocketAddr>();
@@ -141,8 +146,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     input["user_ids"] = json!([101]);
     client.execute("UPDATE principal_capabilities SET is_allowed=false WHERE tenant_id=1 AND user_id=2 AND capability='core.activity.manage'", &[]).await?;
     assert!(registry.read(&mut db, &scope, key, &input).await.is_err());
-    client.batch_execute(
-        "DELETE FROM principal_capabilities
+    client
+        .batch_execute(
+            "DELETE FROM principal_capabilities
           WHERE tenant_id=1 AND user_id=2 AND capability='core.activity.manage';
          WITH company_role AS (
              INSERT INTO roles(tenant_id,name,code,is_system,grant_all,description)
@@ -153,8 +159,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
              SELECT 1,id,'core.activity.manage' FROM company_role
          )
          INSERT INTO principal_roles(tenant_id,user_id,role_id,company_id)
-         SELECT 1,2,id,1 FROM company_role;"
-    ).await?;
+         SELECT 1,2,id,1 FROM company_role;",
+        )
+        .await?;
     explicit["company_id"] = json!(1);
     for request in [&explicit, &input] {
         assert!(matches!(
@@ -171,14 +178,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     assert!(!page.contains("id=\"activity-busy-guests\""));
     assert!(!page.contains("id=\"activity-retry-availability\""));
-    client.batch_execute(
-        "UPDATE role_capabilities c SET capability='core.activity.view'
+    client
+        .batch_execute(
+            "UPDATE role_capabilities c SET capability='core.activity.view'
            FROM roles r
           WHERE c.tenant_id=1 AND c.role_id=r.id AND r.tenant_id=c.tenant_id
             AND r.code='company-activity-manager' AND c.capability='core.activity.manage';
          UPDATE principal_capabilities SET capability='core.activity.manage'
-          WHERE tenant_id=1 AND user_id=2 AND capability='core.activity.view';"
-    ).await?;
+          WHERE tenant_id=1 AND user_id=2 AND capability='core.activity.view';",
+        )
+        .await?;
     let scope = app.security.guard(&db, &login.token).await?;
     let activities = app.services.get::<Activities>(SERVICE)?;
     let connection = db.get().await?;
@@ -207,7 +216,8 @@ async fn meeting_page(
     let mut stream = TcpStream::connect(addr).await?;
     let request = format!(
         "GET /activities/4 HTTP/1.0\r\nHost: {addr}\r\nCookie: {}={}\r\n\r\n",
-        bilibi_web::STAFF_COOKIE, token
+        bilibi_web::STAFF_COOKIE,
+        token
     );
     stream.write_all(request.as_bytes()).await?;
     let mut page = String::new();
