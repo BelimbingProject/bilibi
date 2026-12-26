@@ -226,6 +226,8 @@ impl ActorVerifier for AccountVerifier {
             Ok(())
         })
     }
+    /// Holding the membership prevents identity disposal. An identity row
+    /// lock here would invert the order used by sign-in email recovery.
     fn hold_staff_assignment<'a>(
         &'a self,
         tx: &'a tokio_postgres::Transaction<'_>,

@@ -53,7 +53,7 @@ Not here: pulling in outside calendars (Google, Outlook, iCalendar subscriptions
 | `related_kind`, `related_id` | The `base/records` reference, both or neither |
 | `filed_by_principal` | The named system principal that filed it, the only one that may close it with `close_system_task`; empty for one a person made |
 | `shared` | Readers of the related record see it too. Default `false`, except that `core.activity.create` of a note about a person (a contact) with no `shared` creates a shared note; private is the explicit `false`. The pages always send the creator's choice |
-| `assignee_user_id` | An active account of the tenant; the creator by default |
+| `assignee_user_id` | Account ID of the [assignee](#assignment) |
 | `reminded_at` | When the sweep last reminded; cleared, with the offsets already reminded at, when `starts_at`, `due_at` or the assignee changes |
 | `reminder_minutes`, `reminder_email` | Its own reminders ([Reminders](#reminders)): up to five offsets in minutes before (0–10,080), `[]` for none, `NULL` for the default; whether each reminder is also emailed, `NULL` for the default |
 | `series_id`, `series_index` | The repeating series it is an occurrence of, and its number there (1–200); both or neither |
@@ -75,7 +75,7 @@ Every write runs in the caller's `MutationTransaction` with its sealed scope and
 | `create_series` | Creates a repeating call, meeting or task: the rule and one activity per occurrence ([Repeating series](#repeating-series)) |
 | `update_series`, `delete_series` | Change or delete one occurrence and the later ones (`Apply::Following`), or every live one (`Apply::All`) |
 | `series` | The rule of the series an activity belongs to, in words and parts, and how many occurrences are live |
-| `create_system_task` | A named principal with `core.activity.system.create` creates a task for an active originating account in an explicitly checked company, within the caller's transaction. The account is the creator and defaults as assignee. |
+| `create_system_task` | A named principal with `core.activity.system.create` creates a task for an active originating account in an explicitly checked company, within the caller's transaction. The account is the creator. Supply a separate assignee when the originating account cannot take the [assignment](#assignment). |
 | `create_system_event` | The same for one uniform event: its shape comes from its tags, exactly as for a person (`SystemEventInput`). |
 | `create_system_call` | The same for a verified call event: it sets the locked `call` tag (removing any other shape tag), direction, outcome and times, and a held call must already have ended (`SystemCallInput`). |
 | `close_system_task(id, related, reason)` | For the named principal that filed the task (`filed_by_principal`), under the same `core.activity.system.create` and in a transaction of its own, when what the task was for has passed: closes it as `deferred` (nobody did it, so it is not `completed` and records no `core/activity.happened`) and adds `reason` as the last line of its description, so the assignee sees why. The reason must be text a description may hold, and not blank. A task gone, already closed, no longer about `related`, or filed by a person or another principal is left alone (`false`) |
@@ -159,6 +159,10 @@ Activity create forms default to the current desk when it is writable or to the 
 ### Assignment
 
 On an editable activity, open the pencil beside **Assigned to**, search by staff name, and select an account to save the assignment.
+
+New activities and reassignments require an active staff account in the tenant, using the same eligibility check as the staff picker. This applies to repeating activities and system-created activities too. When a create omits the assignee, the creator is used and must meet the same rule. Editing an activity can keep its current assignee even if that account is now inactive.
+
+Preview reads current eligibility. Save rechecks it with the [transaction-held staff assignment proof](../../base/tenancy/README.md#staff-assignment-proof). If the selected account loses eligibility before save, choose another active staff account.
 
 ### Closing and reopening
 
