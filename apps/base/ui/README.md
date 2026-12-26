@@ -349,11 +349,13 @@ Below `md` the board shows one column at a time with a column switcher whose lin
 
 Set `PickerHit::instant` from the reader’s `DisplayContext::render` when a hit needs a timestamp. It appears on its own line below the name, so a truncated name leaves the timestamp visible. The timestamp follows the reader’s time display, including device-local time. Use `detail_below()` to place `PickerHit::kind_label` on a second muted line instead of inline, and `open_on_focus()` to open the dropdown with initial hits as soon as the search box takes focus.
 
+For server-searched inline facts, Escape cancels the `InlinePicker` even while results are open and returns focus to its pencil.
+
 ## Coded fields
 
-Use `CountryField::load(geo, db).await?`, `CurrencyField::choices(&current)` or `LocaleField::choices()` from the catalogue owner. Each returns a `CodedField`. Use `.in_form(id, name, label).value(code)` for a searchable `Combobox` or `.inline(field)?` with an `InlineField` holding the saved code for an `InlineChoice`. Both show the catalogue label and post the code. The record owner validates it on save.
+Use `CountryField::load(geo, db).await?`, `CurrencyField::choices(&current)` or `LocaleField::choices()` from the catalogue owner. Each returns a `CodedField`. Use `.in_form(id, name, label).value(code)` for a searchable `Combobox` or `.inline(field)?` with an `InlineField` holding the saved code for an `InlineChoice`. Both show the catalogue label and post the code. If a saved inline code is absent from the catalogue, the fact uses the field's display value. The record owner validates the code on save.
 
-For staff assignments use [StaffInlinePicker](../../core/user/README.md#staff-choice). An empty assignment keeps the same pencil and keyboard controls.
+For staff assignments use [StaffInlinePicker](../../core/user/README.md#staff-choice).
 
 ## Time zone field
 

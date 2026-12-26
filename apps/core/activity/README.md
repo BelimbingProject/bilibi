@@ -137,6 +137,10 @@ A record's **Activities** panel lists every kind in one table. Use **Kind** to n
 
 Activity create forms default to the current desk when it is writable or to the sole writable operating company. The **Company** picker is hidden when the desk is the only choice. If you have create permission and no company is writable, the page explains how to get an operating company.
 
+### Assignment
+
+On an editable activity, open the pencil beside **Assigned to**, search by staff name, and select an account to save the assignment.
+
 ### Closing and reopening
 
 **Mark done** closes a task, call or meeting from its row in the list, a record’s Activities panel or My work. The confirmation message offers **Reopen** even when the closed row leaves the current view. **Reopen** on a closed activity uses `core.activity.update` to restore its last open status, or the default open status when no usable status was recorded.

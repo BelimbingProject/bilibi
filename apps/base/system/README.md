@@ -47,7 +47,7 @@ reports disabled collection explicitly. Settings has no value cache; its row
 says that values are read directly from PostgreSQL.
 
 Language & Region reads `Locales::resolve_global`, so an account locale cannot
-masquerade as the installation choice. Options come only from `SUPPORTED`.
+masquerade as the installation choice. Search **Locale** by language, region or supported locale code.
 Every save reauthorizes inside the audited mutation transaction and calls
 `Locales::put_global`: this atomically records manual provenance and removes
 any inferred-country fact. Unsupported choices are refused visibly. Bootstrap

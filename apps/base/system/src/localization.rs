@@ -144,7 +144,7 @@ impl LiveState<Scope, Error> for Editor {
 }
 #[derive(Template)]
 #[template(
-    source = r#"{% import "forms.html" as form %}<form id="localization-form" data-event="save_locale" class="ui-form ui-inset">{% call form::combobox(combo=field) %}{% endcall %}<div class="flex justify-end">{{ save|safe }}</div></form>"#,
+    source = r#"{% import "forms.html" as form %}<form id="localization-form" data-event="save_locale" class="ui-form ui-inset">{% call form::combobox(combo=field) %}{% endcall %}<div class="flex justify-end">{{ save }}</div></form>"#,
     ext = "html"
 )]
 // `save` is the legacy Company edit envelope in live.js; locale uses the

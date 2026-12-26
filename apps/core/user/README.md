@@ -157,6 +157,8 @@ Factor Extensions use the [Base provider contract](../../base/step_up/README.md#
 
 ## Appearance and pins
 
+In My settings, search **Language and region** to set your locale. Choose **Use installation default** to clear your override.
+
 The signed-in account's theme, time-display mode, locale and sidebar pins
 (`src/preferences.rs`). Every call takes
 the sealed session `Scope`, so a request can never name another account, and
@@ -230,7 +232,7 @@ The account binder locks any delegated credentials and browser sessions (`Creden
 
 ## Staff choice
 
-Use `StaffInlinePicker { .. }.inline()` for a record owner. Supply the selected `StaffChoice` separately from the search hits, or `None` for Unassigned. Opening shows the search in place. Answer `staff[search]` with `search_staff`, then check the chosen account again on save. A pick sends its ID as `record`. Leave `clear_event` empty for a required assignment.
+Use `StaffInlinePicker { .. }.inline()` for a record owner. Supply the selected `StaffChoice` separately from the search hits, or `None` for Unassigned. Both states use the same pencil. Opening shows the search in place. Results and the saved assignment show the staff name and account number. Answer `staff[search]` with `search_staff`, then check the chosen account again on save. A pick sends its ID as `record`. Leave `clear_event` empty for a required assignment.
 
 **Use `UserService::search_staff(scope, capability, text)` (or `search_staff_on(client, scope, capability, text)` on your transaction) to pick any active staff account of the tenant for an assignment control.** `PrincipalDirectory` only names accounts you already hold, `list_users` needs `admin.user.list` and `list_company_accounts` is limited to one company's desks.
 
