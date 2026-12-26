@@ -1,8 +1,7 @@
 //! The Activities panel on a record page: the Core company and person
 //! pages, and any record page that renders the generic `record.activities`
-//! embed for its own kind. Tasks and Everything else tabs, Log call, New
-//! meeting, New task and New note with the record filled in, and Mark done
-//! with a confirmation.
+//! embed for its own kind. New activities start with that record filled in,
+//! and Mark done asks for confirmation. See the module README for the tabs.
 use super::{
     event, form::Dialog, icon, refusal, render, sentences, status_badge, BrowserZone, Clock, Pages,
     Refusal, Region, DONE_FAILED, DONE_FORBIDDEN,
@@ -125,13 +124,18 @@ impl Panel {
         value: &Value,
     ) -> Result<()> {
         let name = event(value)?;
-        if let Some(dialog) = &mut self.dialog {
-            if dialog
-                .event(db, &self.pages, scope, credential, name, value)
-                .await?
-            {
-                return Ok(());
-            }
+        if Dialog::event(
+            &mut self.dialog,
+            db,
+            &self.pages,
+            scope,
+            credential,
+            name,
+            value,
+        )
+        .await?
+        {
+            return Ok(());
         }
         match name {
             "browser_timezone" => self.zone.accept(value),
@@ -187,8 +191,6 @@ impl Panel {
                     .is_some()
                 {
                     self.notice = Some((NoticeKind::Success, dialog.created_message()));
-                    // Show the tab the new activity belongs on: tasks carry
-                    // the `task` tag, every other shape sits in Everything else.
                     self.tab = if dialog.shape() == Shape::Task {
                         PanelTab::Tasks
                     } else {
@@ -393,7 +395,7 @@ impl Panel {
                     ..Tab::button(
                         "tab",
                         "other",
-                        "Everything else",
+                        "Calls, meetings and notes",
                         self.tab == PanelTab::Other,
                     )
                 },
@@ -413,13 +415,13 @@ impl Panel {
         self.columns.apply_to(&mut table);
         table.caption = match self.tab {
             PanelTab::Tasks => "Tasks",
-            PanelTab::Other => "Other activities",
+            PanelTab::Other => "Calls, meetings and notes",
         };
         table.framed = false;
         table.actions = true;
         table.empty = Some(TableEmpty::Content(Html::text(match self.tab {
             PanelTab::Tasks => "No tasks yet.",
-            PanelTab::Other => "No other activities yet.",
+            PanelTab::Other => "No calls, meetings or notes yet.",
         })));
         content.push(&render(table)?);
         if page.total > ROWS {
