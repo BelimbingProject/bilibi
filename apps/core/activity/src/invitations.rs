@@ -37,6 +37,8 @@ pub const INVITATION_GATES: &str = "core/activity.invitation_gates";
 pub(crate) const WORKER: &str = "core/activity-invites";
 pub(crate) const HANDLER: &str = "core/activity.invites";
 pub(crate) const ENDED: &str = "core/activity.invites_ended";
+const UNSENT_GUEST: &str =
+    "COALESCE(COALESCE(g.invite_sent_for_at, g.invite_sent_at) < g.invited_at, true)";
 
 /// Who an invitation email would go to: the guest's person, when it is one,
 /// and the address it would be sent to.
@@ -140,49 +142,74 @@ impl Ending for InvitesEnded {
                 .as_str()
                 .and_then(|at| at.parse().ok())
                 .ok_or(Error::Invalid)?;
-            let tenant = scope.tenant();
-            let waiting: Vec<i64> = tx
-                .sql()
-                .query(
-                    "SELECT g.id FROM core_activity_guests g
-                     JOIN core_activities a ON a.tenant_id=g.tenant_id AND a.id=g.activity_id AND a.deleted_at IS NULL
-                     WHERE g.tenant_id=$1 AND g.activity_id=$2 AND g.invited_at=$3 AND g.guest_user_id IS NULL
-                       AND (g.invite_sent_at IS NULL OR g.invite_sent_at < g.invited_at)
-                     ORDER BY g.id FOR UPDATE OF g",
-                    &[&tenant, &id, &system(Some(invited_at))],
-                )
-                .await?
-                .iter()
-                .map(|row| row.get(0))
-                .collect();
-            if waiting.is_empty() {
-                return Ok(());
-            }
-            tx.mutate(move |sql| {
-                Box::pin(async move {
-                    let rows = sql
-                        .query(
-                            "UPDATE core_activity_guests SET invited_at=invite_sent_at WHERE tenant_id=$1 AND id=ANY($2) RETURNING id,invited_at",
-                            &[&tenant, &waiting],
-                        )
-                        .await?;
-                    let changes = rows
-                        .iter()
-                        .map(|row| {
-                            Ok(Change {
-                                kind: GUEST_RECORD.into(),
-                                id: row.get(0),
-                                old: json!({"activity_id": id, "invited_at": invited_at.to_string()}),
-                                new: json!({"activity_id": id, "invited_at": store::time(row.get(1))?.map(|at| at.to_string())}),
-                            })
-                        })
-                        .collect::<Result<_>>()?;
-                    Ok(((), changes))
-                })
-            })
-            .await
+            clear_unsent(tx, scope, id, invited_at).await
         })
     }
+}
+
+/// A completed job can also leave guests unsent (for example, a contact
+/// gate declined). Only settle this request, never a later resend.
+async fn clear_unsent(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    id: i64,
+    invited_at: Timestamp,
+) -> Result<()> {
+    let tenant = scope.tenant();
+    let waiting: Vec<i64> = tx
+        .sql()
+        .query(
+            &format!(
+                "SELECT g.id FROM core_activity_guests g
+                 JOIN core_activities a ON a.tenant_id=g.tenant_id AND a.id=g.activity_id AND a.deleted_at IS NULL
+                 WHERE g.tenant_id=$1 AND g.activity_id=$2 AND g.invited_at=$3 AND g.guest_user_id IS NULL
+                   AND {UNSENT_GUEST}
+                 ORDER BY g.id FOR UPDATE OF g"
+            ),
+            &[&tenant, &id, &system(Some(invited_at))],
+        )
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    if waiting.is_empty() {
+        return Ok(());
+    }
+    tx.mutate(move |sql| {
+        Box::pin(async move {
+            let rows = sql
+                .query(
+                    "UPDATE core_activity_guests SET invited_at=invite_sent_for_at WHERE tenant_id=$1 AND id=ANY($2) RETURNING id,invited_at",
+                    &[&tenant, &waiting],
+                )
+                .await?;
+            let changes = rows
+                .iter()
+                .map(|row| {
+                    Ok(Change {
+                        kind: GUEST_RECORD.into(),
+                        id: row.get(0),
+                        old: json!({"activity_id": id, "invited_at": invited_at.to_string()}),
+                        new: json!({"activity_id": id, "invited_at": store::time(row.get(1))?.map(|at| at.to_string())}),
+                    })
+                })
+                .collect::<Result<_>>()?;
+            Ok(((), changes))
+        })
+    })
+    .await
+}
+
+async fn settle_completed(
+    client: &mut tokio_postgres::Client,
+    execution: &Execution,
+    scope: &Scope,
+    id: i64,
+    invited_at: Timestamp,
+) -> Result<()> {
+    let mut tx = execution.begin(client, "core.activity.invite").await?;
+    clear_unsent(&mut tx, scope, id, invited_at).await?;
+    tx.commit().await
 }
 
 /// A person's email as the reader may read it: none when restricted or
@@ -191,14 +218,16 @@ pub(crate) async fn person_email(
     client: &dyn ReadClient,
     scope: &Scope,
     person: PersonId,
-) -> Option<String> {
-    let person = bilibi_person::read_person(client, scope, person)
-        .await
-        .ok()?;
+) -> Result<Option<String>> {
+    let person = match bilibi_person::read_person(client, scope, person).await {
+        Ok(person) => person,
+        Err(Error::NotFound | Error::Forbidden) => return Ok(None),
+        Err(error) => return Err(error),
+    };
     if person.retired_at.is_some() || person.masked.iter().any(|f| f == "email") {
-        return None;
+        return Ok(None);
     }
-    person.email.filter(|email| email_shape(email))
+    Ok(person.email.filter(|email| email_shape(email)))
 }
 
 /// Guest email addresses the reader may use, by guest id: an address
@@ -208,19 +237,19 @@ pub(crate) async fn guest_emails(
     client: &dyn ReadClient,
     scope: &Scope,
     guests: &[GuestRow],
-) -> HashMap<i64, String> {
+) -> Result<HashMap<i64, String>> {
     let mut emails = HashMap::new();
     for guest in guests {
         let email = match (guest.user_id, guest.person, &guest.email) {
-            (None, Some(person), _) => person_email(client, scope, person).await,
+            (None, Some(person), _) => person_email(client, scope, person).await?,
             (None, None, Some(email)) => Some(email.clone()),
             _ => None,
         };
-        if let Some(email) = email {
-            emails.insert(guest.id, email);
+        if let Some(address) = email.and_then(|email| Address::new(None, &email).ok()) {
+            emails.insert(guest.id, address.email);
         }
     }
-    emails
+    Ok(emails)
 }
 
 /// The activity's time as its filing company reads it, named, and in UTC:
@@ -322,11 +351,17 @@ impl InviteJob {
         // Read as the sender: an activity they can no longer see is not sent.
         let activity = store::get(&**client, &scope, id).await?;
         if activity.is_closed() {
+            settle_completed(&mut *client, execution, &scope, id, invited_at).await?;
             return Ok(true);
         }
         let targets = client
             .query(
-                "SELECT id,guest_person_id,guest_email FROM core_activity_guests WHERE tenant_id=$1 AND activity_id=$2 AND invited_at=$3 AND guest_user_id IS NULL AND (invite_sent_at IS NULL OR invite_sent_at < invited_at) ORDER BY id",
+                &format!(
+                    "SELECT g.id,g.guest_person_id,g.guest_email FROM core_activity_guests g
+                     WHERE g.tenant_id=$1 AND g.activity_id=$2 AND g.invited_at=$3 AND g.guest_user_id IS NULL
+                       AND {UNSENT_GUEST}
+                     ORDER BY g.id"
+                ),
                 &[&scope.tenant(), &id, &system(Some(invited_at))],
             )
             .await?;
@@ -358,6 +393,7 @@ impl InviteJob {
         )
         .await?;
         let mut delivered = true;
+        let mut skipped = false;
         for row in &targets {
             // Taken again each turn: the mail below returns the connection
             // while the relay works (ADR 38).
@@ -368,15 +404,16 @@ impl InviteJob {
                 .and_then(|p| PersonId::new(p).ok());
             let address: Option<String> = row.get(2);
             let email = match (person, address) {
-                (Some(person), _) => person_email(&**client, &scope, person).await,
+                (Some(person), _) => person_email(&**client, &scope, person).await?,
                 (None, address) => address,
             };
-            let Some(email) = email else {
+            let Some(to) = email.and_then(|email| Address::new(None, &email).ok()) else {
+                skipped = true;
                 continue;
             };
             let invitee = Invitee {
                 person,
-                email: email.clone(),
+                email: to.email.clone(),
             };
             // Each gate answers in its own transaction under a key a retry of
             // this invitation reuses.
@@ -385,11 +422,9 @@ impl InviteJob {
                 invited_at.as_microsecond()
             );
             if !allowed(execution, &mut *client, &scope, &invitee, &key, guest).await? {
+                skipped = true;
                 continue;
             }
-            let Ok(to) = Address::new(None, &email) else {
-                continue;
-            };
             let mut message = Message::text(to, subject.clone(), body.clone());
             message.reply_to = reply_to.clone();
             if self
@@ -408,6 +443,7 @@ impl InviteJob {
                 delivered = false;
                 continue;
             }
+            let accepted_at = Timestamp::now();
             let client = db.get_mut().await?;
             let mut tx = execution
                 .begin(&mut *client, "core.activity.invite")
@@ -417,8 +453,13 @@ impl InviteJob {
                 Box::pin(async move {
                     let rows = sql
                         .query(
-                            "UPDATE core_activity_guests SET invite_sent_at=clock_timestamp() WHERE tenant_id=$1 AND activity_id=$2 AND id=$3 AND invited_at=$4 RETURNING id",
-                            &[&tenant, &id, &guest, &system(Some(invited_at))],
+                            "UPDATE core_activity_guests
+                             SET invite_sent_at=$5, invite_sent_for_at=$4,
+                                 invited_at=greatest(invited_at, $4)
+                             WHERE tenant_id=$1 AND activity_id=$2 AND id=$3 AND guest_user_id IS NULL
+                               AND (invite_sent_for_at IS NULL OR invite_sent_for_at < $4)
+                             RETURNING id",
+                            &[&tenant, &id, &guest, &system(Some(invited_at)), &system(Some(accepted_at))],
                         )
                         .await?;
                     let changes = rows
@@ -427,7 +468,7 @@ impl InviteJob {
                             kind: GUEST_RECORD.into(),
                             id: row.get(0),
                             old: json!({"activity_id": id, "invite_sent": false}),
-                            new: json!({"activity_id": id, "invite_sent": true, "invited_at": invited_at.to_string()}),
+                            new: json!({"activity_id": id, "invite_sent": true, "invite_sent_for_at": invited_at.to_string()}),
                         })
                         .collect();
                     Ok(((), changes))
@@ -435,6 +476,10 @@ impl InviteJob {
             })
             .await?;
             tx.commit().await?;
+        }
+        if delivered && skipped {
+            let client = db.get_mut().await?;
+            settle_completed(&mut *client, execution, &scope, id, invited_at).await?;
         }
         Ok(delivered)
     }

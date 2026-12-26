@@ -63,7 +63,7 @@ Not here: pulling in outside calendars (Google, Outlook, iCalendar subscriptions
 
 `core_activity_guest_reminders`: one row per guest reminder email sent (guest, the time it was for, the offset), so a retried job never emails a guest twice.
 
-`core_activity_guests`: one row per guest. A guest is an account, a Core person or an email address; `role` is `creator`, `assignee`, `related` or `invited`; `response` is `none`, `accepted`, `declined` or `tentative`; `invited_at` is when Send invites last included them (an [invitation job that ends](#invitations) unsent winds it back) and `invite_sent_at` when that invitation's email went out.
+`core_activity_guests`: one row per guest. A guest is an account, a Core person or an email address; `role` is `creator`, `assignee`, `related` or `invited`; `response` is `none`, `accepted`, `declined` or `tentative`. See [Invitations](#invitations) for how `invited_at`, `invite_sent_at` and `invite_sent_for_at` record requests and acceptance.
 
 ## Facade (`core/activity.activities`, `Activities`)
 
@@ -88,7 +88,7 @@ Every write runs in the caller's `MutationTransaction` with its sealed scope and
 | `reminder_defaults`, `set_reminder_defaults` | The reader's own default offsets and email choice ([Reminders](#reminders)) |
 | `add_guest`, `remove_guest` | Invites an active account, a person the actor may view or an email address (at most 50 guests); removes anyone but the assignee (`AssigneeNotRemovable`). No version; the activity is locked |
 | `respond` | Records `accepted`, `declined`, `tentative` or `none`. An account guest answers for themselves with `core.activity.view`; anyone else's answer needs the right to change the activity |
-| `send_invites` | For an open call or meeting still ahead: stamps every guest but the sender `invited_at`, tells account guests in the bell, and queues the invitation email to the others (Invitations) |
+| `send_invites` | Sends bell notifications and queues email. See [Invitations](#invitations) for eligibility and outcomes |
 | `availability_on(client, scope, (starts_at, ends_at), users, except, company)` | Checks [diary availability](#diary-availability) |
 | `feed_key`, `feed_keys(FeedKeyQuery)`, `create_feed_key`, `revoke_feed_key`, `feed(token)` | The calendar feed key and its read ([Calendar feed](#calendar-feed)). `feed_keys` is a page of the tenant's keys for a holder of `core.activity.feed.manage`: searched by the person's name or account email (`base/principal_directory`), sorted by when each was made or last read |
 | `repoint(from, to)` | Moves every live activity related to `from` onto `to`, after `base/records.check` of both; used when a record is converted into another (a lead into a person) |
@@ -225,18 +225,22 @@ There is no second reminder system for meetings. Each occurrence of a series is 
 
 ## Invitations
 
-**Send invites tells colleagues in the bell and emails everyone else.** In the caller's transaction it stamps each guest but the sender `invited_at`, notifies the account guests (`core.activity.invitation`, linking the activity), and queues `core/activity-invites` (`{activity_id, invited_at}`), which runs as the sender under `core.activity.manage`.
+**Send invites is available for an open call or meeting still ahead.** It notifies active account guests in the bell and queues email for guests with a usable address. Preview reports `bell_planned` and `email_planned`. Commit reports `notified_in_bell` and `email_queued`. Both return `skipped_guest_ids` for guests with an ineligible account or no usable address. The sender is excluded. The transaction stamps `invited_at` only for the guests included, sends the bell notification (`core.activity.invitation`) and queues `core/activity-invites` (`{activity_id, invited_at}`) as the sender under `core.activity.manage`.
+
+Only the worker records `invite_sent_at` after the mail transport accepts the message. Keep the queued guest’s `id` and `invited_at` from the commit result. On `core.activity.get`, match the saved time to the guest’s `invite_sent_for_at` to confirm acceptance of that request. Older sends retain their recorded acceptance time and leave `invite_sent_for_at` empty. Pending jobs for these rows still use the previous timestamp check to avoid re-sending an older accepted invitation. Acceptance does not prove receipt.
+
+On the activity page, **Invitation email sent** shows the recorded acceptance time. **Invitation email unconfirmed** shows the request time while its acceptance is unconfirmed. Both can appear when an earlier email was accepted and a resend is waiting.
 
 For each guest without an account invited at that moment and not yet sent, the worker:
 
-1. Takes the address, or the person's email as Core Person lets the sender read it. None when restricted, masked or retired: skipped, and flagged "No email address" on the page.
+1. Checks the address again, using Core Person to read a person’s current email. The worker skips guests whose address is missing, restricted, masked or unusable. A retired person also has no usable address.
 2. Asks every contributed invitation gate, each in its own transaction, whether that person or address may be emailed now. One refusal skips the guest.
 3. Sends one `base/mail` message: who invites them, what, when (in the filing company's zone, named, and in UTC), where, the join link and the description, with `Reply-To` the sender's account address so the guest answers by replying. Never the internal notes, and no link into Bilibi.
-4. Stamps `invite_sent_at`.
+4. Records the acceptance time and the matching request time. A later request can still be pending.
 
 Delivery is outside any transaction: a crash between sending and stamping sends that guest's invitation once more. A relay refusal retries the unsent guests.
 
-**An invitation job that ends without finishing leaves nobody waiting.** When it is cancelled (the sender can no longer send it, AI Connect was switched off) or discarded (out of attempts), Queue's ending hook sets `invited_at` back to `invite_sent_at` on the guests without an account it had not emailed, as the system principal `activity-mail-monitor` (`core.activity.mail.settle`, held as installed): a guest emailed before keeps that invitation, one never emailed is no longer marked invited. The page then shows no pending email, and Send invites can run again.
+When a job completes with skipped guests or finds the activity closed, the worker settles its unsent requests. Queue's ending hook does the same on cancellation or discard, as the system principal `activity-mail-monitor` (`core.activity.mail.settle`, held as installed). For each unsent email request still current, settlement restores `invited_at` to the recorded accepted request time or clears it when that time is unknown. It preserves any recorded acceptance time and leaves later requests alone. Requests already treated as sent by the legacy timestamp check keep their invitation time.
 
 ### Create a person from a guest
 
@@ -303,7 +307,7 @@ See [Diary availability](#diary-availability) for `core.activity.availability` a
 
 ## Migrations
 
-`core-activity-001-activities`, `core-activity-002-invitations` (`invite_sent_at` on guests), `core-activity-003-series` (`core_activity_series`, `series_id` and `series_index`), `core-activity-004-reminders` (`reminder_minutes`, `reminder_email` and `reminders_sent` on activities, `core_activity_guest_reminders`), `core-activity-005-calendar-feeds` (`core_activity_feed_keys`, one row per person, removed with the account), `core-activity-006` to `core-activity-012`, `core-activity-013-uniform-events` (each activity's `kind` becomes its one shape tag row, then the column and its per-kind checks go; generic checks and the reminder/To do indexes replace them; a free tag already named `call`, `meeting`, `task` or `note` moves to `<code>-tag` with its label, so no row changes what it is; proven by `examples/uniform-events-migration-walkthrough.rs`), `core-activity-014-filed-by-principal` (`filed_by_principal`: the system principal that filed the activity, empty for a person's; open activities get it from the audited creation, and one whose audit rows are gone stays empty).
+`core-activity-001-activities`, `core-activity-002-invitations` (`invite_sent_at` on guests), `core-activity-003-series` (`core_activity_series`, `series_id` and `series_index`), `core-activity-004-reminders` (`reminder_minutes`, `reminder_email` and `reminders_sent` on activities, `core_activity_guest_reminders`), `core-activity-005-calendar-feeds` (`core_activity_feed_keys`, one row per person, removed with the account), `core-activity-006` to `core-activity-012`, `core-activity-013-uniform-events` (each activity's `kind` becomes its one shape tag row, then the column and its per-kind checks go; generic checks and the reminder/To do indexes replace them; a free tag already named `call`, `meeting`, `task` or `note` moves to `<code>-tag` with its label, so no row changes what it is; proven by `examples/uniform-events-migration-walkthrough.rs`), `core-activity-014-filed-by-principal` (`filed_by_principal`: the system principal that filed the activity, empty for a person's; open activities get it from the audited creation, and one whose audit rows are gone stays empty). Migration `core-activity-016-invitation-send-request` adds the request timestamp for newly recorded sends and preserves the existing acceptance and invitation times.
 
 ## How to try it
 

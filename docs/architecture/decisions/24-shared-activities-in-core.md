@@ -57,7 +57,7 @@ Core records `core/activity.happened` (`base/events`) when a shared activity has
 
 ### Meetings and invitations
 
-**Meetings, guests' answers and Send invites are Core too**, added 2026-11-05 when CX's meeting slice was folded in: a purchasing officer meets a supplier as a sales rep meets a customer. Colleagues are told in the bell; people and addresses get an email from a queue worker that runs as the sender.
+**Meetings, guests' answers and Send invites are Core too**, added 2026-11-05 when CX's meeting slice was folded in: a purchasing officer meets a supplier as a sales rep meets a customer. See [Invitations](../../../apps/core/activity/README.md#invitations) for eligibility and delivery.
 
 **Core never asks a Domain directly whether it may email someone.** It declares a registry, `core/activity.invitation_gates`; a Domain that keeps contact rules contributes a gate (CX asks its consent register). Every gate must allow an address before it is emailed. With no gate, Core emails any usable address.
 

@@ -311,20 +311,22 @@ pub struct GuestRow {
     pub role: String,
     /// `none`, `accepted`, `declined` or `tentative`.
     pub response: String,
-    /// When Send invites last included them.
+    /// The current invitation request time, which can return to an earlier
+    /// accepted request when a resend ends unsent.
     pub invited_at: Option<jiff::Timestamp>,
-    /// When that invitation's email went out; account guests are told in the
-    /// bell and have none.
+    /// When the mail transport accepted the recorded invitation email.
     pub invite_sent_at: Option<jiff::Timestamp>,
+    /// The request time of the recorded acceptance, when known.
+    pub invite_sent_for_at: Option<jiff::Timestamp>,
 }
 
-/// Who Send invites reached: every guest but the sender. Account guests are
-/// told in the bell; `emailable` of the others have an address the sender
-/// may use and are emailed by the invitation worker.
+/// Planned guests on preview, guests queued for email or notified in the
+/// bell on commit.
 #[derive(Clone, Debug)]
 pub struct Invites {
     pub activity: Activity,
     pub guests: Vec<GuestRow>,
+    pub skipped: Vec<i64>,
     pub emailable: usize,
 }
 
@@ -438,7 +440,7 @@ impl Activities {
     ) -> Result<std::collections::HashMap<i64, String>> {
         let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
-        Ok(invitations::guest_emails(&**client, &scope, guests).await)
+        invitations::guest_emails(&**client, &scope, guests).await
     }
     /// The unsaved copy of a closed activity Mark done and create new offers:
     /// its values, related record and guests, with the status reset.
@@ -730,10 +732,9 @@ impl Activities {
     ) -> WriteResult<Invites> {
         self.store().prepare_send_invites(client, scope, id).await
     }
-    /// Invites every guest but the sender to an open call or meeting still
-    /// ahead, in the caller's transaction: account guests are told in the
-    /// bell, and the invitation worker emails the others after commit, each
-    /// once every invitation gate allows it.
+    /// Notifies eligible account guests in the bell and queues email for
+    /// other guests with a usable address, excluding the sender. The worker
+    /// asks every invitation gate before sending mail.
     pub async fn send_invites(
         &self,
         tx: &mut MutationTransaction<'_>,
@@ -997,6 +998,7 @@ inventory::submit! { Module {
         ("core-activity-013-uniform-events", include_str!("../migrations/013-uniform-events.sql")),
         ("core-activity-014-filed-by-principal", include_str!("../migrations/014-filed-by-principal.sql")),
         ("core-activity-015-previous-open-status", include_str!("../migrations/015-previous-open-status.sql")),
+        ("core-activity-016-invitation-send-request", include_str!("../migrations/016-invitation-send-request.sql")),
     ],
     services: &[Service { id: SERVICE, factory: |s| {
         let records: Arc<Records> = s.get(bilibi_records::SERVICE)?;

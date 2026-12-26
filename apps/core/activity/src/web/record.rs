@@ -701,12 +701,34 @@ impl Detail {
                     .await?
                 {
                     Ok(result) => {
-                        let emailed = result["result"]["emailed"].as_u64().unwrap_or(0);
-                        let told = result["result"]["notified_in_bell"].as_u64().unwrap_or(0);
-                        self.flash = Some((
-                            StatusKind::Success,
-                            format!("Invitations sent: {told} in the bell, {emailed} by email."),
-                        ));
+                        let result = &result["result"];
+                        let queued = result["email_queued"].as_u64().ok_or(Error::Internal)?;
+                        let told = result["notified_in_bell"].as_u64().ok_or(Error::Internal)?;
+                        let skipped = result["skipped_guest_ids"]
+                            .as_array()
+                            .ok_or(Error::Internal)?
+                            .len();
+                        let mut parts = Vec::new();
+                        if queued == 1 {
+                            parts.push("1 email queued".to_owned());
+                        } else if queued > 1 {
+                            parts.push(format!("{queued} emails queued"));
+                        }
+                        if told > 0 {
+                            parts.push(format!("{told} notified in the bell"));
+                        }
+                        if skipped > 0 {
+                            parts.push(format!("{skipped} skipped"));
+                        }
+                        self.flash = Some(if queued + told == 0 {
+                            (
+                                StatusKind::Error,
+                                "Add a guest with an active account or usable email address."
+                                    .into(),
+                            )
+                        } else {
+                            (StatusKind::Success, format!("{}.", parts.join(", ")))
+                        });
                     }
                     Err(Refusal::Message(message)) if message == forbidden(FORBIDDEN) => {
                         self.flash = Some((StatusKind::Error, forbidden("send these invitations")))
@@ -1386,10 +1408,10 @@ impl Detail {
         })
     }
 
-    /// The guests: who, their role, their answer, whether an invitation went
-    /// out, and a warning on a guest with no email address the reader may
-    /// use. Editors add a person or an address and remove anyone but the
-    /// assignee; an account guest answers for themselves.
+    /// The guests: who, their role, their answer, invitation status, and a
+    /// warning on a guest with no usable email address. Editors add a person
+    /// or an address and remove anyone but the assignee. Account guests
+    /// answer for themselves.
     async fn guests(
         &self,
         db: &mut Db,
@@ -1486,22 +1508,29 @@ impl Detail {
                 who.push(&Html::text(" "));
                 who.push(&render(Badge::status(
                     BadgeKind::Warning,
-                    "No email address",
+                    "No usable email address",
                 ))?);
             }
-            if let Some(at) = guest.invited_at {
-                let sent = if guest.user_id.is_some() {
-                    "told in the bell"
-                } else if !emails.contains_key(&guest.id) {
-                    "not emailed"
-                } else if guest.invite_sent_at.is_some_and(|sent| sent >= at) {
-                    "email sent"
-                } else {
-                    "email pending"
-                };
-                who.push(&Html::text(" Invited "));
-                who.push(&clock.time(&format!("activity-guest-{}-invited", guest.id), at)?);
-                who.push(&Html::text(&format!(" · {sent}")));
+            let (invited, sent) = if guest.user_id.is_some() {
+                (("Invitation requested", guest.invited_at), None)
+            } else {
+                let handled_at = guest.invite_sent_for_at.or(guest.invite_sent_at);
+                let unconfirmed = guest
+                    .invited_at
+                    .filter(|at| handled_at.is_none_or(|handled| handled < *at));
+                (
+                    ("Invitation email unconfirmed", unconfirmed),
+                    guest.invite_sent_at,
+                )
+            };
+            for (key, (label, time)) in [
+                ("sent", ("Invitation email sent", sent)),
+                ("invited", invited),
+            ] {
+                if let Some(time) = time {
+                    who.push(&Html::text(&format!(" · {label} ")));
+                    who.push(&clock.time(&format!("activity-guest-{}-{key}", guest.id), time)?);
+                }
             }
             if editable && guest.role != "assignee" {
                 who.push(&Html::text(" "));
@@ -1542,7 +1571,7 @@ impl Detail {
                 "creator" => "Creator",
                 "assignee" => "Assignee",
                 "related" => "Related",
-                _ => "Invited",
+                _ => "Guest",
             };
             items.push((format!("activity-guest-{}", guest.id), role, who));
         }
@@ -1890,8 +1919,8 @@ impl Detail {
                     "delete",
                 ),
                 Confirm::SendInvites => (
-                    format!("Every guest but you will be invited to “{}”.", a.title),
-                    "Colleagues get a bell alert, and external guests get an email without internal notes.",
+                    format!("Invite the other guests to “{}”?", a.title),
+                    "Notify colleagues in the bell and queue email for other guests.",
                     "Send invites",
                     "Sending…",
                     "send_invites",

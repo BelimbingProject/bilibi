@@ -52,7 +52,7 @@ pub(crate) const MINE: &str = "(a.created_by=$2 OR a.assignee_user_id=$2 OR EXIS
 
 /// The columns a guest row is read with.
 pub(crate) const GUEST_COLUMNS: &str =
-    "id,guest_user_id,guest_person_id,guest_email,role,response,invited_at,invite_sent_at";
+    "id,guest_user_id,guest_person_id,guest_email,role,response,invited_at,invite_sent_at,invite_sent_for_at";
 
 pub(crate) fn time(value: Option<SystemTime>) -> Result<Option<Timestamp>> {
     value
@@ -315,6 +315,7 @@ pub(crate) fn guest_row(row: &Row) -> Result<GuestRow> {
         response: row.get("response"),
         invited_at: time(row.get("invited_at"))?,
         invite_sent_at: time(row.get("invite_sent_at"))?,
+        invite_sent_for_at: time(row.get("invite_sent_for_at"))?,
     })
 }
 
@@ -2080,27 +2081,29 @@ impl Store<'_> {
                 "has nobody to invite but you; add a guest first",
             )]));
         }
-        // Emailing someone without an account asks every invitation gate as
-        // the sender (a consent check); the sender must be allowed to ask.
-        if guests.iter().any(|g| g.user_id.is_none())
-            && !crate::invitations::may_ask(client, scope).await?
-        {
+        let emails = crate::invitations::guest_emails(client, scope, &guests).await?;
+        if !emails.is_empty() && !crate::invitations::may_ask(client, scope).await? {
             return Err(WriteError::Forbidden);
         }
-        let emailable = crate::invitations::guest_emails(client, scope, &guests)
-            .await
-            .len();
+        let accounts: Vec<i64> = guests.iter().filter_map(|g| g.user_id).collect();
+        let accounts = self
+            .notifications
+            .eligible_on(client, scope, &accounts)
+            .await?;
+        let (guests, skipped): (Vec<_>, Vec<_>) =
+            guests.into_iter().partition(|g| match g.user_id {
+                Some(user) => accounts.binary_search(&user).is_ok(),
+                None => emails.contains_key(&g.id),
+            });
         Ok(Invites {
             activity,
             guests,
-            emailable,
+            skipped: skipped.into_iter().map(|g| g.id).collect(),
+            emailable: emails.len(),
         })
     }
 
-    /// Stamps every guest but the actor as invited now, tells the account
-    /// guests in the bell, and queues the email to the others (the
-    /// invitation worker, which runs as the actor), all in the caller's
-    /// transaction.
+    /// Stamp only guests who will get a bell notification or an email job.
     pub(crate) async fn send_invites(
         &self,
         tx: &mut MutationTransaction<'_>,
@@ -2109,14 +2112,31 @@ impl Store<'_> {
     ) -> WriteResult<Invites> {
         let activity = editable_now(tx.sql(), scope, id, true).await?;
         let invites = self.invitable(tx.sql(), scope, activity).await?;
-        let (tenant, user, activity_id) = (scope.tenant(), scope.user(), invites.activity.id);
+        if invites.guests.is_empty() {
+            return Ok(invites);
+        }
+        let ids: Vec<i64> = invites.guests.iter().map(|g| g.id).collect();
+        let (tenant, activity_id) = (scope.tenant(), invites.activity.id);
         let (invited_at, invited) = tx
             .mutate(move |sql| {
                 Box::pin(async move {
                     let rows = sql
                         .query(
-                            &format!("UPDATE core_activity_guests SET invited_at=now() WHERE tenant_id=$1 AND activity_id=$2 AND guest_user_id IS DISTINCT FROM $3 RETURNING {GUEST_COLUMNS}"),
-                            &[&tenant, &activity_id, &user],
+                            &format!(
+                                "WITH targets AS MATERIALIZED (
+                                     SELECT id, invited_at, invite_sent_at, invite_sent_for_at FROM core_activity_guests
+                                     WHERE tenant_id=$1 AND activity_id=$2 AND id=ANY($3)
+                                     ORDER BY id FOR UPDATE
+                                 ), request AS (
+                                     SELECT greatest(clock_timestamp(),
+                                         max(greatest(invited_at, invite_sent_at, invite_sent_for_at)) + interval '1 microsecond') AS at
+                                     FROM targets
+                                 )
+                                 UPDATE core_activity_guests SET invited_at=request.at FROM request
+                                 WHERE tenant_id=$1 AND activity_id=$2 AND id IN (SELECT id FROM targets)
+                                 RETURNING {GUEST_COLUMNS}"
+                            ),
+                            &[&tenant, &activity_id, &ids],
                         )
                         .await?;
                     let invited = rows.iter().map(guest_row).collect::<Result<Vec<_>>>()?;
@@ -2138,7 +2158,6 @@ impl Store<'_> {
             })
             .await?;
         let accounts: Vec<i64> = invited.iter().filter_map(|g| g.user_id).collect();
-        let accounts = self.notifications.eligible(tx, &accounts).await?;
         if !accounts.is_empty() {
             let kind = invites.activity.shape().label().to_lowercase();
             let title: String = invites.activity.title.chars().take(140).collect();
@@ -2164,9 +2183,8 @@ impl Store<'_> {
                 .await?;
         }
         Ok(Invites {
-            activity: invites.activity,
             guests: invited,
-            emailable: invites.emailable,
+            ..invites
         })
     }
 }

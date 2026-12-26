@@ -5,7 +5,7 @@ mod channels;
 
 mod todos;
 use bilibi_database::{Error, MutationTransaction, Result};
-use bilibi_security::Scope;
+use bilibi_security::{ProofClient, Scope};
 use std::{
     collections::BTreeMap,
     future::Future,
@@ -132,6 +132,16 @@ pub trait NotificationSink: Send + Sync {
         recipients: &'a [i64],
     ) -> EligibleFuture<'a> {
         Box::pin(async move { Ok(recipients.to_vec()) })
+    }
+    /// Read-side eligibility for previews. A sink that cannot check it
+    /// returns an error so previews do not promise an ineligible notice.
+    fn eligible_on<'a>(
+        &'a self,
+        _client: &'a dyn ProofClient,
+        _scope: &'a Scope,
+        _recipients: &'a [i64],
+    ) -> EligibleFuture<'a> {
+        Box::pin(async { Err(Error::Internal) })
     }
     /// Whether `user` chose to have notifications sent through `channel` too.
     /// The default knows no choices.
@@ -303,6 +313,18 @@ impl NotificationBoundary {
             return Ok(wanted);
         }
         self.sink()?.eligible(tx, &wanted).await
+    }
+    /// The eligible recipients in the scope's tenant, sorted and without repeats.
+    pub async fn eligible_on(
+        &self,
+        client: &dyn ProofClient,
+        scope: &Scope,
+        recipients: &[i64],
+    ) -> Result<Vec<i64>> {
+        if recipients.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.sink()?.eligible_on(client, scope, recipients).await
     }
     /// Tells the acting account about its own write. A named principal has no
     /// account to notify; owners can still notify explicit people with notify.

@@ -240,7 +240,7 @@ impl GuestReminderJob {
                 .and_then(|p| PersonId::new(p).ok());
             let address: Option<String> = row.get(2);
             let email = match (person, address) {
-                (Some(person), _) => person_email(&**client, &scope, person).await,
+                (Some(person), _) => person_email(&**client, &scope, person).await.ok().flatten(),
                 (None, address) => address,
             };
             let Some(email) = email else {
