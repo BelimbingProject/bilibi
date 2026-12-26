@@ -162,11 +162,7 @@ impl Reviews {
 
     /// Open and refused reviews for the signed-in person, newest first.
     /// Empty while viewing as someone else.
-    pub async fn open_for(
-        &self,
-        db: &Db,
-        scope: &bilibi_tenancy::Scope,
-    ) -> Result<Vec<String>> {
+    pub async fn open_for(&self, db: &Db, scope: &bilibi_tenancy::Scope) -> Result<Vec<String>> {
         if scope.impersonator().is_some() {
             return Ok(Vec::new());
         }
