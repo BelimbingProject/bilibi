@@ -52,7 +52,7 @@ Each connection has one permission level. Change the level under **Permissions**
 
 ### Approve a change
 
-At **Ask before saving**, your AI bot shows a review of each change. Check every record and value, then choose **Approve**. Bilibi saves exactly what you approved. An alert to you is sent without asking.
+At **Ask before saving**, your AI bot shows a review of each change. Check every record and value, then choose **Approve**. Bilibi saves exactly what you approved.
 
 If your AI program cannot show the review, your AI bot gives you a link. Open **To do** in the bell to see recent reviews. Choose **See all AI reviews** when shown, or search for **AI reviews** to open the full list.
 

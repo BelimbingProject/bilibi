@@ -188,8 +188,7 @@ impl Reviews {
         }
     }
 
-    /// The chat page subscribes so a new review card appears without waiting
-    /// for the live refresh.
+    /// Wakes the AI reviews list and chat when an account’s reviews change.
     pub fn watch_pages(&self) -> bilibi_ui::page::Subscription {
         bilibi_ui::page::Subscription {
             receiver: self.pages.subscribe(),
