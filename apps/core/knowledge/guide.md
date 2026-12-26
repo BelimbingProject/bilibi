@@ -22,8 +22,8 @@ Pass `outline_only: true` or `sections: ["<slug>"]` to `core.knowledge.article.g
 
 ## 3. Create or patch and publish in 1 write
 
-- **New guide:** call `core.knowledge.article.create` with `title`, `summary`, `questions`, `body_markdown` and `publish: true` (set `for_support: true` on `internal` support playbooks; add optional inline base64 `files`, `links` and `closes_gap_id`). When no company approval rule is active, the article publishes and indexes its passages immediately; when an approval rule is active, `publish: true` submits it to the company's reviewers.
-- **Patch a live guide:** call `core.knowledge.article.save` with `article_id`, the active revision's `version`, `replace_section: {"slug": "<slug>", "markdown": "## Heading\n..."}` (or updated fields) and `publish: true`. If the active revision is already published, `save` forks a new revision automatically in the same write.
+- **New guide:** call `core.knowledge.article.create` with `title`, `summary`, `questions`, `body_markdown` and `publish: true` (set `for_support: true` on `internal` support playbooks; add optional inline base64 `files`, `links` and `closes_gap_id`). When no company approval rule is active, `publish: true` publishes and indexes passages immediately when due, or holds the revision as `approved` until `publish_at` when a future `publish_at` is set. When an approval rule is active, `publish: true` submits it to the company's reviewers.
+- **Patch a live guide:** call `core.knowledge.article.save` with `article_id`, the active revision's `version`, `replace_section: {"slug": "<slug>", "markdown": "## Heading\n..."}` (or updated fields) and `publish: true`. If the active revision is already published, `save` forks a new revision automatically in the same write. The same due-or-`approved` rule applies.
 
 {{contract:core.knowledge.article.create}}
 
