@@ -200,6 +200,18 @@ async fn clear_unsent(
     .await
 }
 
+async fn settle_completed(
+    client: &mut tokio_postgres::Client,
+    execution: &Execution,
+    scope: &Scope,
+    id: i64,
+    invited_at: Timestamp,
+) -> Result<()> {
+    let mut tx = execution.begin(client, "core.activity.invite").await?;
+    clear_unsent(&mut tx, scope, id, invited_at).await?;
+    tx.commit().await
+}
+
 /// A person's email as the reader may read it: none when restricted or
 /// masked for them, retired, or not an address.
 pub(crate) async fn person_email(
@@ -339,7 +351,8 @@ impl InviteJob {
         // Read as the sender: an activity they can no longer see is not sent.
         let activity = store::get(&**client, &scope, id).await?;
         if activity.is_closed() {
-            return Err(Error::Forbidden);
+            settle_completed(&mut *client, execution, &scope, id, invited_at).await?;
+            return Ok(true);
         }
         let targets = client
             .query(
@@ -466,11 +479,7 @@ impl InviteJob {
         }
         if delivered && skipped {
             let client = db.get_mut().await?;
-            let mut tx = execution
-                .begin(&mut *client, "core.activity.invite")
-                .await?;
-            clear_unsent(&mut tx, &scope, id, invited_at).await?;
-            tx.commit().await?;
+            settle_completed(&mut *client, execution, &scope, id, invited_at).await?;
         }
         Ok(delivered)
     }

@@ -1513,9 +1513,10 @@ impl Detail {
             let (invited, sent) = if guest.user_id.is_some() {
                 (("Invitation requested", guest.invited_at), None)
             } else {
+                let handled_at = guest.invite_sent_for_at.or(guest.invite_sent_at);
                 let unconfirmed = guest
                     .invited_at
-                    .filter(|at| guest.invite_sent_for_at.is_none_or(|sent_for| sent_for < *at));
+                    .filter(|at| handled_at.is_none_or(|handled| handled < *at));
                 (
                     ("Invitation email unconfirmed", unconfirmed),
                     guest.invite_sent_at,
