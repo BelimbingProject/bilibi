@@ -218,6 +218,7 @@ impl SitePage {
             id: "public-site-logo-modal",
             title: "Site logo",
             cancel_event: "cancel_logo",
+            close_icon: true,
             body: form,
             ..Modal::default()
         })

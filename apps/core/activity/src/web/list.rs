@@ -676,7 +676,11 @@ impl Index {
                 class: "ui-named-action",
                 ..IconButton::new("check-circle", "Mark done")
             })?);
-        } else if editable && activity.is_closed() && activity.shape().opening().is_some() {
+        } else if editable
+            && activity.is_closed()
+            && activity.shape().opening().is_some()
+            && self.completion.as_ref().and_then(|n| n.2) != Some(activity.id)
+        {
             row.actions.push(&render(IconButton {
                 id: &format!("activities-reopen-{id}"),
                 aria_label: &format!("Reopen {}", activity.title),

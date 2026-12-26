@@ -1229,6 +1229,7 @@ impl Editor {
             id: "watcher-draft-dialog",
             title: "New watcher",
             cancel_event: "draft_close",
+            close_icon: true,
             width: ModalWidth::Compact,
             body: render(EmptyState::missing(
                 "Nothing can be watched yet",
@@ -1378,6 +1379,7 @@ impl Editor {
             title: &title,
             description: "Saved for review and inactive until an administrator approves it.",
             cancel_event: "draft_close",
+            close_icon: true,
             width: ModalWidth::Wide,
             flash: Some(flash_map(&self.flash)),
             body: render(Stack { parts })?,

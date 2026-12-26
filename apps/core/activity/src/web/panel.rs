@@ -12,8 +12,8 @@ use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     choices, list_state::FILTERS_FORM, lists::RecordLink, page::*, params, ActionLink,
-    BuiltinColumn, Button, ButtonVariant, Card, FilterToolbar, FlexRow, FlexTable, Html, Icon,
-    IconButton, ListColumns, NoticeKind, SectionHeading, TableEmpty, ToolbarControl,
+    BuiltinColumn, Card, FilterToolbar, FlexRow, FlexTable, Html, Icon, IconButton, ListColumns,
+    NoticeKind, SectionHeading, TableEmpty, ToolbarControl,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -270,7 +270,11 @@ impl Panel {
                 class: "ui-named-action",
                 ..IconButton::new("check-circle", "Mark done")
             })?);
-        } else if editable && activity.is_closed() && activity.shape().opening().is_some() {
+        } else if editable
+            && activity.is_closed()
+            && activity.shape().opening().is_some()
+            && self.notice.as_ref().and_then(|n| n.2) != Some(activity.id)
+        {
             row.actions.push(&render(IconButton {
                 id: &format!("{}-reopen-{id}", self.anchor),
                 aria_label: &format!("Reopen {}", activity.title),
@@ -318,30 +322,11 @@ impl Panel {
             Vec::new()
         };
         let can_file = may_create && company::can_file(scope, &companies);
-        let mut actions = Html::EMPTY;
-        if can_file {
-            for (kind, label) in [
-                ("call", "Log call"),
-                ("meeting", "New meeting"),
-                ("task", "New task"),
-                ("note", "New note"),
-            ] {
-                actions.push(&render(Button {
-                    id: &format!("{anchor}-new-{kind}"),
-                    button_type: "button",
-                    event: "new",
-                    name: "kind",
-                    value: kind,
-                    variant: if kind == "task" {
-                        ButtonVariant::Primary
-                    } else {
-                        ButtonVariant::default()
-                    },
-                    body: Html::text(label),
-                    ..Button::default()
-                })?);
-            }
-        }
+        let actions = if can_file {
+            company::create_buttons(&anchor)?
+        } else {
+            Html::EMPTY
+        };
         let heading_id = format!("{anchor}-heading");
         let mut content = render(SectionHeading {
             id: &heading_id,

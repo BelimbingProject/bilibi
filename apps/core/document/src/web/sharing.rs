@@ -421,6 +421,7 @@ fn render_modal(draft: &ShareDraft) -> Result<Html> {
         id: "document-share-modal",
         title: "Share document",
         cancel_event: "close_share",
+        close_icon: true,
         body: form,
         ..Modal::default()
     })
