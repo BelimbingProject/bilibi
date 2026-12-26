@@ -65,6 +65,7 @@ struct State {
     error: bool,
     errors: std::collections::BTreeMap<String, String>,
     mapping_rows: Vec<role_mapping::RoleMappingRow>,
+    raw_protocol: Option<String>,
     confirm: bool,
     unlink: Option<i64>,
     scim_token: Option<String>,
@@ -120,6 +121,7 @@ impl Pages {
             error: unreadable,
             errors: Default::default(),
             mapping_rows,
+            raw_protocol: None,
             confirm: r.operation == "confirm",
             unlink: None,
             scim_token: None,
@@ -387,7 +389,7 @@ impl State {
                         )
                     }))
                     .collect();
-                let fields = vec![
+                let mut fields = vec![
                     render(
                         &Field::named("label")
                             .label("Label")
@@ -396,47 +398,62 @@ impl State {
                             .errors(self.errors.get("label").cloned().into_iter().collect()),
                     )?,
                     switch("enabled", "Enable company sign-in", c.enabled)?,
-                    role_mapping::method_field(&c.method)?,
-                    self.field(
-                        "issuer",
-                        "Issuer address",
-                        c.protocol["issuer"].as_str().unwrap_or(""),
-                    )?,
-                    self.field(
-                        "client_id",
-                        "Client ID",
-                        c.protocol["client_id"].as_str().unwrap_or(""),
-                    )?,
-                    self.field(
-                        "scopes",
-                        "Requested scopes (space separated)",
-                        &c.protocol["scopes"]
-                            .as_array()
-                            .map(|values| {
-                                values
-                                    .iter()
-                                    .filter_map(Value::as_str)
-                                    .collect::<Vec<_>>()
-                                    .join(" ")
-                            })
-                            .unwrap_or_else(|| "openid email profile".into()),
-                    )?,
-                    render(
-                        &Field::named("token_auth")
-                            .kind(InputKind::Select)
-                            .label("Client authentication")
-                            .options(vec![
-                                Choice::new("Automatic", "auto"),
-                                Choice::new(
-                                    "Client secret in authorization header",
-                                    "client_secret_basic",
-                                ),
-                                Choice::new("Client secret in request body", "client_secret_post"),
-                                Choice::new("Public client (no secret)", "none"),
-                            ])
-                            .value(c.protocol["token_auth"].as_str().unwrap_or("auto"))
-                            .errors(self.errors.get("token_auth").cloned().into_iter().collect()),
-                    )?,
+                    self.field("method", "Sign-in method", &c.method)?,
+                ];
+                if c.method == "oidc" {
+                    fields.extend([
+                        self.field(
+                            "issuer",
+                            "Issuer address",
+                            c.protocol["issuer"].as_str().unwrap_or(""),
+                        )?,
+                        self.field(
+                            "client_id",
+                            "Client ID",
+                            c.protocol["client_id"].as_str().unwrap_or(""),
+                        )?,
+                        self.field(
+                            "scopes",
+                            "Requested scopes (space separated)",
+                            &c.protocol["scopes"]
+                                .as_array()
+                                .map(|values| {
+                                    values
+                                        .iter()
+                                        .filter_map(Value::as_str)
+                                        .collect::<Vec<_>>()
+                                        .join(" ")
+                                })
+                                .unwrap_or_else(|| "openid email profile".into()),
+                        )?,
+                        render(
+                            &Field::named("token_auth")
+                                .kind(InputKind::Select)
+                                .label("Client authentication")
+                                .options(vec![
+                                    Choice::new("Automatic", "auto"),
+                                    Choice::new(
+                                        "Client secret in authorization header",
+                                        "client_secret_basic",
+                                    ),
+                                    Choice::new("Client secret in request body", "client_secret_post"),
+                                    Choice::new("Public client (no secret)", "none"),
+                                ])
+                                .value(c.protocol["token_auth"].as_str().unwrap_or("auto"))
+                                .errors(self.errors.get("token_auth").cloned().into_iter().collect()),
+                        )?,
+                    ]);
+                } else {
+                    let protocol = self.raw_protocol.clone().unwrap_or_else(|| c.protocol.to_string());
+                    fields.push(render(
+                        &Field::named("protocol")
+                            .label("Method configuration (JSON)")
+                            .kind(InputKind::Textarea)
+                            .value(protocol)
+                            .errors(self.errors.get("protocol").cloned().into_iter().collect()),
+                    )?);
+                }
+                fields.extend([
                     render(
                         &SecretInput::new("client_secret", "client_secret", "Client secret")
                             .label("Client secret")
@@ -523,7 +540,7 @@ impl State {
                         "Required access-token scopes (space separated)",
                         &c.access_token_scopes.join(" "),
                     )?,
-                ];
+                ]);
                 parts.push(
                     bilibi_ui::Form {
                         id: "sso-configuration",
@@ -712,6 +729,7 @@ impl State {
                 self.config.protocol = json!({"issuer":preset["issuer"],"client_id":""});
                 self.config.groups_claim = preset["groups_claim"].as_str().unwrap_or("").into();
                 self.mapping_rows.clear();
+                self.raw_protocol = None;
             }
             "add_role_mapping" => {
                 if self.mapping_rows.len() < 200 {
@@ -737,6 +755,7 @@ impl State {
                     get("method").into()
                 };
                 c.enabled = get("enabled") == "true";
+                self.raw_protocol = None;
                 if c.method == "oidc" {
                     let mut protocol = json!({"issuer":get("issuer"),"client_id":get("client_id")});
                     let scopes = get("scopes").split_whitespace().collect::<Vec<_>>();
@@ -747,6 +766,18 @@ impl State {
                         protocol["token_auth"] = json!(get("token_auth"));
                     }
                     c.protocol = protocol;
+                } else if let Some(protocol) = event.get("protocol").and_then(Value::as_str) {
+                    match serde_json::from_str(protocol) {
+                        Ok(protocol) => c.protocol = protocol,
+                        Err(_) => {
+                            self.raw_protocol = Some(protocol.into());
+                            self.errors.insert("protocol".into(), "Enter valid JSON.".into());
+                        }
+                    }
+                } else if kind == "draft_configure" {
+                    c.protocol = json!({});
+                } else {
+                    self.errors.insert("protocol".into(), "Enter the method configuration.".into());
                 }
                 c.email_claim = get("email_claim").into();
                 c.name_claim = get("name_claim").into();

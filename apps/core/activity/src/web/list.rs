@@ -989,11 +989,6 @@ impl Index {
             body.push(&super::no_desk_alert(db, scope, "activities-no-desk").await?);
         }
         body.push(&super::activity_notice("activities", &self.completion)?);
-        let (cal_href, list_href, board_href) = (
-            self.display_href("calendar"),
-            self.display_href("list"),
-            self.display_href("board"),
-        );
         body.push(&render(Tabs {
             id: "activities-display",
             label: "Show activities as",
@@ -1001,15 +996,15 @@ impl Index {
             tabs: vec![
                 Tab {
                     id: "activities-display-calendar",
-                    ..Tab::patch(&cal_href, "Calendar", self.display == Display::Calendar)
+                    ..Tab::button("display", "calendar", "Calendar", self.display == Display::Calendar)
                 },
                 Tab {
                     id: "activities-display-list",
-                    ..Tab::patch(&list_href, "List", self.display == Display::Table)
+                    ..Tab::button("display", "list", "List", self.display == Display::Table)
                 },
                 Tab {
                     id: "activities-display-board",
-                    ..Tab::patch(&board_href, "Status tiles", self.display == Display::Board)
+                    ..Tab::button("display", "board", "Status tiles", self.display == Display::Board)
                 },
             ],
         })?);
@@ -1167,12 +1162,6 @@ impl Index {
             query.insert("series".into(), series.to_string());
         }
         query
-    }
-
-    fn display_href(&self, display: &str) -> String {
-        let mut query = self.address();
-        query.insert("display".into(), display.into());
-        params::address("/activities", &query)
     }
 
     /// The table of one page of activities, with its pagination.

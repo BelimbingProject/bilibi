@@ -32,21 +32,6 @@ struct MappingRowView {
     controls: Vec<Html>,
 }
 
-pub(super) fn method_field(method: &str) -> std::result::Result<Html, Error> {
-    let mut methods = vec![Choice::new("OpenID Connect (OIDC)", "oidc")];
-    if !method.is_empty() && method != "oidc" {
-        methods.push(Choice::new(method, method));
-    }
-    Html::render(
-        &Field::named("method")
-            .kind(InputKind::Select)
-            .label("Sign-in method")
-            .options(methods)
-            .value(method),
-    )
-    .map_err(|_| Error::Internal)
-}
-
 pub(super) fn from_map(map: &BTreeMap<String, Vec<i64>>) -> Vec<RoleMappingRow> {
     map.iter()
         .map(|(group, roles)| RoleMappingRow {
