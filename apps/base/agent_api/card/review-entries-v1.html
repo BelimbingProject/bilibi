@@ -827,7 +827,7 @@ function renderEditorNow() {
     if(shown<state.rows.length)parts.push(el('div',{class:'row more'},[el('span',{class:'muted',text:'Showing '+shown+' of '+state.rows.length+' entries.'}),el('button',{type:'button',text:'Show '+Math.min(RENDER_STEP,state.rows.length-shown)+' more',onclick:()=>{state.renderedRows=Math.min(state.rows.length,shown+RENDER_STEP);renderEditor();}})]));
     $('editor').replaceChildren(...parts);
   }
-  $('subtitle').textContent=state.rows.length+' '+(state.rows.length===1?'entry':'entries')+' · '+state.rows.filter(r=>r.state!=='excluded').length+' included';buttons();
+  $('subtitle').textContent=state.rows.length+' '+(state.rows.length===1?'entry':'entries')+' · '+state.rows.filter(r=>r.state==='draft').length+' included';buttons();
 }
 function focusCell(row,col) {
   const input=$('editor').querySelector('[data-row="'+row+'"][data-col="'+col+'"]:not(:disabled):not([hidden])');
