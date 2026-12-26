@@ -167,8 +167,9 @@ pub(super) async fn status(
             .map_err(api_error)
     }
     .await;
-    let result = with_record_urls(&app, result);
-    agent
+    let idle = result.as_ref().is_ok_and(|(_, idle)| *idle);
+    let result = with_record_urls(&app, result.map(|(answer, _)| answer));
+    let mut response = agent
         .answer(
             db,
             &["review_status"],
@@ -176,5 +177,9 @@ pub(super) async fn status(
             Vec::new(),
             result,
         )
-        .await
+        .await;
+    if let Some(exchange) = response.extensions_mut().get_mut::<Exchange>() {
+        exchange.idle_poll = idle;
+    }
+    response
 }

@@ -241,7 +241,7 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
     // only, and never on the chat tools themselves, which carry the tenant
     // in their own answers. Every other answer names the tenant it ran in.
     if operation != "mcp.chat_next" && operation != "mcp.chat_reply" {
-        if let Outcome::Reply(reply) = &mut outcome {
+        if let Outcome::Reply(reply) | Outcome::IdleReply(reply) = &mut outcome {
             if reply.pointer("/result/structuredContent").is_some() {
                 let waiting = edge.access.chat_waiting(db, &scope).await;
                 protocol::note_chat_waiting(reply, waiting);
@@ -590,9 +590,9 @@ fn answer(
             .and_then(api::policy_refusal_code),
         _ => None,
     };
-    // An idle `chat_next` leaves no exchange row (`Exchange::idle_poll`).
-    let idle_poll = operation == "mcp.chat_next"
-        && matches!(&outcome, Outcome::Reply(reply)
+    let idle_poll = matches!(&outcome, Outcome::IdleReply(_))
+        || operation == "mcp.chat_next"
+            && matches!(&outcome, Outcome::Reply(reply)
             if reply.pointer("/result/isError").and_then(Value::as_bool) == Some(false)
                 && reply.pointer("/result/structuredContent").is_some_and(api::is_idle_poll));
     // An MCP tool error is HTTP 200 with `isError`, and a JSON-RPC error is
@@ -616,7 +616,9 @@ fn answer(
     };
     let mut response = match outcome {
         Outcome::Accepted => StatusCode::ACCEPTED.into_response(),
-        Outcome::Reply(reply) => api::reply(StatusCode::OK, record_urls(app, reply)),
+        Outcome::Reply(reply) | Outcome::IdleReply(reply) => {
+            api::reply(StatusCode::OK, record_urls(app, reply))
+        }
         Outcome::Unauthorized => challenge(app, api::refused().into_response()),
         Outcome::Unavailable(error) => match request_id {
             Some(id) => {

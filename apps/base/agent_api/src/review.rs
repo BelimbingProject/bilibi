@@ -484,7 +484,7 @@ impl Reviews {
         id: &str,
         wait_seconds: u64,
         origin: &str,
-    ) -> Result<Value> {
+    ) -> Result<(Value, bool)> {
         let origin = origin.trim_end_matches('/').to_owned();
         async fn read(
             db: &mut Db,
@@ -524,8 +524,9 @@ impl Reviews {
         }
         let mut receiver = self.changed.subscribe();
         let first = read(db, scope, authority, id, &origin).await?;
-        if !matches!(first["status"].as_str(), Some("open" | "refused")) || wait_seconds == 0 {
-            return Ok(first);
+        let pending = matches!(first["status"].as_str(), Some("open" | "refused"));
+        if !pending || wait_seconds == 0 {
+            return Ok((first, pending));
         }
         db.release();
         let wait = Duration::from_secs(wait_seconds.min(25));
@@ -537,7 +538,9 @@ impl Reviews {
             }
         })
         .await;
-        read(db, scope, authority, id, &origin).await
+        let answer = read(db, scope, authority, id, &origin).await?;
+        let idle = answer == first;
+        Ok((answer, idle))
     }
 }
 

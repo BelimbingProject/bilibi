@@ -1,6 +1,6 @@
 //! CLI commands for editable write reviews (`review` and `review-status`) and
 //! local plan reference hashing (`input_ref` and `plan_ref`).
-use crate::{commands::fields, option, toon::Doc, wire, Cli, Done, Problem, Reply};
+use crate::{commands::fields, option, pairs, toon::Doc, wire, Cli, Done, Problem, Reply};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -97,7 +97,7 @@ impl Cli {
                 ));
             }
             let key = args.remove(0);
-            let input = self.input(&mut args)?;
+            let input = pairs(&args)?;
             json!({"key": key, "entries": [input]})
         };
         if let Some(replaces) = replaces {

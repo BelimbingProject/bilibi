@@ -111,6 +111,7 @@ pub enum Outcome {
     Accepted,
     /// One JSON-RPC response object, result or error.
     Reply(Value),
+    IdleReply(Value),
     /// The grant stopped proving live inside the request.
     Unauthorized,
     /// Storage failed; nothing was decided.
@@ -223,14 +224,24 @@ pub async fn dispatch(
                     .get("arguments")
                     .cloned()
                     .unwrap_or_else(|| json!({}));
-                match invoke(db, registry, plans, session, name, arguments, false).await {
+                let mut idle = false;
+                match invoke(
+                    db, registry, plans, session, name, arguments, false, &mut idle,
+                )
+                .await
+                {
                     Ok(value) => {
                         let text =
                             (name == "review_entries").then(|| crate::review::text_summary(&value));
                         let note = matches!(name, "commit" | "review_status")
                             .then(|| crate::result_page::links_text(&value))
                             .flatten();
-                        result(id, tool_result_with_note(value, false, text, note))
+                        let reply = tool_result_with_note(value, false, text, note);
+                        if idle {
+                            Outcome::IdleReply(json!({"jsonrpc": "2.0", "id": id, "result": reply}))
+                        } else {
+                            result(id, reply)
+                        }
                     }
                     Err(Invoke::Protocol(code, message)) => error(id, code, &message),
                     Err(Invoke::Refusal(mut body)) => {
@@ -358,6 +369,7 @@ async fn invoke(
     name: &str,
     arguments: Value,
     trusted_card: bool,
+    idle: &mut bool,
 ) -> Result<Value, Invoke> {
     // A call with no session proved nothing; the edge counts those.
     let caller = session.as_ref().map(|session| session.scope);
@@ -372,7 +384,17 @@ async fn invoke(
         _ => None,
     };
     let tenant = arguments[crate::TENANT_ARGUMENT].as_i64();
-    let mut result = run_tool(db, registry, plans, session, name, arguments, trusted_card).await;
+    let mut result = run_tool(
+        db,
+        registry,
+        plans,
+        session,
+        name,
+        arguments,
+        trusted_card,
+        idle,
+    )
+    .await;
     if let Some(scope) = caller {
         let keys: Vec<&str> = named.iter().map(String::as_str).collect();
         match &result {
@@ -494,6 +516,7 @@ async fn run_tool(
     name: &str,
     arguments: Value,
     trusted_card: bool,
+    idle: &mut bool,
 ) -> Result<Value, Invoke> {
     let Some(session) = session else {
         return Err(Invoke::Refusal(json!({"error": "authentication_required"})));
@@ -814,7 +837,7 @@ async fn run_tool(
                 value.as_u64().filter(|s| *s <= 25).ok_or_else(mismatch)
             })?;
             let origin = plans.instance(db).await.map_err(Error::from)?.origin;
-            Ok(session
+            let (answer, unchanged) = session
                 .reviews
                 .status_at(
                     db,
@@ -824,7 +847,9 @@ async fn run_tool(
                     wait_seconds,
                     &origin,
                 )
-                .await?)
+                .await?;
+            *idle = unchanged;
+            Ok(answer)
         }
         "review_outcome" if args.len() == 3 => {
             let review_id = string(&args, "review_id").ok_or_else(mismatch)?;
@@ -936,7 +961,18 @@ pub async fn card_call(
     name: &str,
     arguments: Value,
 ) -> std::result::Result<Value, bilibi_database::Error> {
-    match invoke(db, registry, plans, Some(session), name, arguments, true).await {
+    match invoke(
+        db,
+        registry,
+        plans,
+        Some(session),
+        name,
+        arguments,
+        true,
+        &mut false,
+    )
+    .await
+    {
         Ok(value) => Ok(tool_result(value, false)),
         Err(Invoke::Protocol(_, message)) => Ok(tool_result(
             json!({"error":"invalid_request","reason":message}),

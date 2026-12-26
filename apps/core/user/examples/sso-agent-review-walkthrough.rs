@@ -81,7 +81,7 @@ impl ReviewAgent<'_> {
         )
         .await
         {
-            Outcome::Reply(reply)
+            Outcome::Reply(reply) | Outcome::IdleReply(reply)
                 if reply.get("error").is_none()
                     && reply.pointer("/result/isError") == Some(&Value::Bool(false)) =>
             {
@@ -90,7 +90,7 @@ impl ReviewAgent<'_> {
                     .cloned()
                     .ok_or_else(|| "tool returned no structured content".into())
             }
-            Outcome::Reply(reply) => {
+            Outcome::Reply(reply) | Outcome::IdleReply(reply) => {
                 let body = reply
                     .pointer("/result/structuredContent")
                     .and_then(Value::as_object);
