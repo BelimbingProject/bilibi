@@ -13,7 +13,7 @@ use bilibi_ui::{flex_table::Instant, Tab, Tabs};
 const RECENT: i64 = 5;
 
 struct BellGroup {
-    label: &'static str,
+    see_all_label: &'static str,
     heading: String,
     rows: Vec<BellRow>,
     see_all: Option<String>,
@@ -71,7 +71,11 @@ impl BellGroup {
             })
             .collect::<Result<_>>()?;
         Ok(Self {
-            label: list.label,
+            see_all_label: if list.key == "base.agent_api.reviews" {
+                "See all AI reviews"
+            } else {
+                "See all"
+            },
             heading,
             rows,
             see_all,

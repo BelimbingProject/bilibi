@@ -836,15 +836,16 @@ async fn run_tool(
             let wait_seconds = args.remove("wait_seconds").map_or(Ok(0), |value| {
                 value.as_u64().filter(|s| *s <= 25).ok_or_else(mismatch)
             })?;
+            let origin = plans.instance(db).await.map_err(Error::from)?.origin;
             let (answer, unchanged) = session
                 .reviews
                 .status_at(
-                    plans,
                     db,
                     session.scope,
                     session.authority,
                     &review_id,
                     wait_seconds,
+                    &origin,
                 )
                 .await?;
             *idle = unchanged;
@@ -1213,7 +1214,7 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "review_status",
-            "Learn the outcome of a review_entries card or browser review without asking the person to retype it. Wait at most 25 seconds, then call again while status is open. When status is saved or edited_and_saved, immediately tell the person what was saved and include the returned Bilibi links (`links`) in your reply without waiting to be asked.",
+            "Learn the outcome of a review_entries card or browser review without asking the person to retype it. Wait at most 25 seconds, then call again while status is open. When status is saved or edited_and_saved, immediately tell the person what was saved and include the returned Bilibi links (`links`) in your reply without waiting to be asked. Use authorized read operations to check saved values.",
             json!({"review_id": {"type":"string","pattern":"^[0-9a-f]{32}$","description":"Required. The review_id returned by review_entries."}, "wait_seconds":{"type":"integer","minimum":0,"maximum":25,"description":"Wait up to 25 seconds for the review to change before answering."}}),
             true,
         ),

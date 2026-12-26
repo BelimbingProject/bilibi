@@ -170,12 +170,7 @@ impl Cli {
             Vec::new()
         };
         Ok(Reply {
-            doc: fields(
-                Doc::default(),
-                &status,
-                &["review_id", "status", "links", "outcome"],
-            )
-            .help(&help),
+            doc: fields(Doc::default(), &status, &["review_id", "status", "links"]).help(&help),
             raw: status,
         })
     }

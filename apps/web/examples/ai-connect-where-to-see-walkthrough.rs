@@ -523,6 +523,54 @@ async fn main() -> Result<()> {
         .as_i64()
         .unwrap_or(1);
 
+    let status_path = format!("/api/v1/reviews/{review_id}");
+    let review_fields = |mut answer: Value| {
+        if let Some(fields) = answer.as_object_mut() {
+            for key in [
+                "tenant_id",
+                "tenant_name",
+                "chat_waiting",
+                "company_left_out",
+            ] {
+                fields.remove(key);
+            }
+        }
+        answer
+    };
+    let partial = mcp_call(
+        &addr,
+        &auth,
+        "tools/call",
+        json!({"name":"review_outcome","arguments":{
+            "review_id":review_id,"status":"refused","outcome":{
+                "final_operations":review_ops,
+                "final_rows":[0],
+                "results":[{"path":company_path,"tax_id":"REVIEW-TAX-001"}],
+                "refusal":{"value":"REVIEW-TAX-001"}
+            }
+        }}),
+    )
+    .await?;
+    let partial_http =
+        send_http(&addr, "GET", &status_path, &[("Authorization", &auth)], &[]).await?;
+    let partial_mcp = mcp_call(
+        &addr,
+        &auth,
+        "tools/call",
+        json!({"name":"review_status","arguments":{"review_id":review_id,"wait_seconds":1}}),
+    )
+    .await?;
+    let refused = json!({"review_id":review_id,"status":"refused"});
+    run.check(
+        "Both status doors report a partial refusal without disclosing its payload",
+        partial.json()["result"]["structuredContent"]["status"] == "refused"
+            && partial_http.status == 200
+            && review_fields(partial_http.json()) == refused
+            && review_fields(partial_mcp.json()["result"]["structuredContent"].clone()) == refused
+            && !partial_mcp.body.contains("REVIEW-TAX-001"),
+        "A batch saved before the refusal",
+    );
+
     let outcome_reply = mcp_call(
         &addr,
         &auth,
@@ -563,58 +611,19 @@ async fn main() -> Result<()> {
     let status_text = status_json["result"]["content"][1]["text"]
         .as_str()
         .unwrap_or_default();
-    run.check(
-        "review_status returns saved links, unprompted next, and content text",
-        company_path.starts_with("/companies/")
-            && status_sc["links"][0]["url"].as_str() == Some(company_url.as_str())
-            && status_sc["outcome"]["final_operations"][0]["input"]["tax_id"] == "REVIEW-TAX-001"
-            && status_sc["outcome"]["results"][0]["path"] == company_path
-            && status_sc["next"]
-                .as_str()
-                .is_some_and(|n| n.contains("without waiting to be asked"))
-            && status_text.contains(&company_url),
-        format!("links={:?} sc={status_sc}", status_sc["links"]),
-    );
-
-    db.get()
-        .await?
-        .execute(
-            "INSERT INTO field_restrictions(tenant_id,role_id,table_id,field_id) VALUES(1,1,'companies','tax_id')",
-            &[],
-        )
-        .await?;
-    let status_path = format!("/api/v1/reviews/{review_id}");
-    let restricted_http =
+    let saved = json!({"review_id":review_id,"status":"saved","links":[{"path":company_path,"url":company_url}]});
+    let saved_http =
         send_http(&addr, "GET", &status_path, &[("Authorization", &auth)], &[]).await?;
-    let restricted_mcp = mcp_call(
-        &addr,
-        &auth,
-        "tools/call",
-        json!({"name": "review_status", "arguments": {"review_id": review_id, "wait_seconds": 1}}),
-    )
-    .await?;
-    let status_only = |answer: &Value| {
-        answer["review_id"] == review_id
-            && answer["status"] == outcome_status
-            && ["outcome", "links", "next"]
-                .iter()
-                .all(|key| answer.get(key).is_none())
-    };
     run.check(
-        "Both review status doors withhold the receipt after tax ID access is withdrawn",
-        restricted_http.status == 200
-            && status_only(&restricted_http.json())
-            && status_only(&restricted_mcp.json()["result"]["structuredContent"])
-            && !restricted_mcp.body.contains("REVIEW-TAX-001"),
-        "The saved status remains available",
+        "Both status doors report the saved state and only the verified link",
+        company_path.starts_with("/companies/")
+            && saved_http.status == 200
+            && review_fields(saved_http.json()) == saved
+            && review_fields(status_sc.clone()) == saved
+            && !status_reply.body.contains("REVIEW-TAX-001")
+            && status_text.contains(&company_url),
+        format!("status={status_sc}"),
     );
-    db.get()
-        .await?
-        .execute(
-            "DELETE FROM field_restrictions WHERE tenant_id=1 AND role_id=1 AND table_id='companies' AND field_id='tax_id'",
-            &[],
-        )
-        .await?;
 
     let opened_company =
         send_http(&addr, "GET", &company_path, &[("Cookie", &cookie)], &[]).await?;
@@ -746,13 +755,6 @@ async fn main() -> Result<()> {
             &[],
         )
         .await?;
-    let hidden_receipt =
-        send_http(&addr, "GET", &status_path, &[("Authorization", &auth)], &[]).await?;
-    run.check(
-        "Review status withholds the receipt after company view access is withdrawn",
-        hidden_receipt.status == 200 && status_only(&hidden_receipt.json()),
-        "The saved status remains available",
-    );
     let hidden_ops = json!([{"key": "core.company.create", "input": {"name": "Hidden Company Sdn Bhd", "code": "HiddenCo"}}]);
     let hidden_commit = planned_call(
         &addr,

@@ -156,12 +156,12 @@ pub(super) async fn status(
         app.api
             .reviews
             .status_at(
-                &app.api.plans,
                 db,
                 &agent.scope,
                 &authority,
                 &id,
                 wait_seconds,
+                origin(&app),
             )
             .await
             .map_err(api_error)

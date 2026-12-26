@@ -422,10 +422,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     db.release();
 
-    let final_operations = json!([{
-        "key": OPERATION,
-        "input": {"company_id": 1, "configuration": configuration},
-    }]);
     agent
         .call(
             db,
@@ -442,7 +438,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     prove(
         "review status reports the saved outcome",
-        status["status"] == "saved" && status["outcome"]["final_operations"] == final_operations,
+        status["review_id"] == review_id
+            && status["status"] == "saved"
+            && status.get("outcome").is_none()
+            && status.get("results").is_none()
+            && status.get("final_operations").is_none()
+            && !contains(&status, &configuration),
     )?;
     prove(
         "review status outcome omits both secret values",

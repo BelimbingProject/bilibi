@@ -1245,13 +1245,13 @@ function showStepup(body) {
   $('stepup').append(...[method,code,confirm].filter(Boolean));code.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();confirm.click();}});code.focus();buttons();
 }
 // A newer review replaces this one: nothing here may be saved, and it must look finished.
-function markReplaced(outcome) {
+function markReplaced() {
   if(state.replaced)return;
   state.replaced=true;clearTimeout(state.checkTimer);state.checkTimer=0;state.revision++;scrubRows(state.rows);discardPlans();
   $('stepup').hidden=true;$('stepup').replaceChildren();
   $('replaced').hidden=false;$('replaced').textContent='Replaced: a newer review took the place of this one. Nothing here can be approved or saved; use the newer review.';
   status('This review was replaced by a newer one. Nothing here will be saved.','warning');
-  context('Review on '+'Bilibi'+' was replaced by review '+(outcome?.replaced_by||'a newer one')+'.',{summary:reviewSummary()});
+  context('This Bilibi review was replaced by a newer one.',{summary:reviewSummary()});
   renderEditor();if(!$('reviews').hidden)renderReviews();
 }
 // Whether this review is still the one waiting for a decision. A failed status read does not block.
@@ -1262,8 +1262,8 @@ async function stillCurrent() {
     const answer=await tool('review_status',{review_id:state.data.review_id});
     const current=answer.body?.status;
     if(answer.failed||!current)return true;
-    if(current==='replaced'){markReplaced(answer.body.outcome);return false;}
-    if(!['open','refused'].includes(current)){state.finished=true;const outcome=answer.body.outcome;status(outcome?.cancelled_by==='upgrade'?outcome.reason:'This review already ended ('+current.replace(/_/g,' ')+'). Nothing more will be saved here.','warning');renderEditor();return false;}
+    if(current==='replaced'){markReplaced();return false;}
+    if(!['open','refused'].includes(current)){state.finished=true;status('This review already ended ('+current.replace(/_/g,' ')+'). Nothing more will be saved here.','warning');renderEditor();return false;}
   }catch(_){}
   return true;
 }

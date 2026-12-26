@@ -688,7 +688,7 @@ pub fn retarget_origin(origin: &str, body: &mut Value) {
         }
     }
     if let Some(links) = body.get("links").and_then(Value::as_array) {
-        if !links.is_empty() {
+        if !links.is_empty() && (body.get("next").is_some() || body.get("review_id").is_none()) {
             body["next"] = json!(next_instruction(links));
         }
     }
