@@ -595,10 +595,13 @@ impl Cli {
         let doc = Doc::default()
             .put("committed", true)
             .put_some("instance", committed.pointer("/instance/notice").cloned());
+        let help = if committed["replayed"] == true {
+            "Report the earlier save. Read the record in the original workplace for current details."
+        } else {
+            "Tell the person what was saved, naming the instance, and include the returned Bilibi links in your reply without waiting to be asked; never invent a URL"
+        };
         Ok(Reply {
-            doc: fields(doc, &committed, &["links", "results"]).help(&[
-                "Tell the person what was saved, naming the instance, and include the returned Bilibi links in your reply without waiting to be asked; never invent a URL".to_owned(),
-            ]),
+            doc: fields(doc, &committed, &["links", "results"]).help(&[help.to_owned()]),
             raw: committed,
         })
     }

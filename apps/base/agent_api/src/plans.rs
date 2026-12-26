@@ -833,7 +833,7 @@ impl Plans {
             .previous(db, scope, authority, operations, Some(key), None)
             .await?;
         if let Some(answer) = answer {
-            return Ok(json!({"committed":answer}));
+            return Ok(json!({"tenant_id":answer["tenant_id"],"committed":answer}));
         }
         let source = WorkplaceSource::Plan(workplace.ok_or(Error::Forbidden)?);
         let mut plan = self
@@ -870,7 +870,10 @@ impl Plans {
             .receipt(&tx, &identity, scope, &encoded, key, review_commit, false)
             .await?;
         tx.rollback().await.map_err(bilibi_database::Error::from)?;
-        Ok((receipt.and_then(|r| r.workplace), answer))
+        Ok((
+            receipt.and_then(|r| r.workplace),
+            answer.map(|saved| saved.answer(&identity.scope)),
+        ))
     }
 
     async fn commit_inner(
@@ -997,13 +1000,14 @@ impl Plans {
                 true,
             )
             .await?;
-        if let Some(answer) = answer {
-            self.workplace_proof(&tx, async {
-                request.authority.verify(&tx).await.map_err(Error::from)
-            })
-            .await?;
+        if let Some(saved) = answer {
+            let live = self
+                .workplace_proof(&tx, async {
+                    request.authority.verify(&tx).await.map_err(Error::from)
+                })
+                .await?;
             tx.rollback().await.map_err(bilibi_database::Error::from)?;
-            return Ok(Open::Replay(answer));
+            return Ok(Open::Replay(saved.answer(&live.scope)));
         }
         let binding = matching_binding(request.scope, &identity)?;
         let source = match (
@@ -1447,14 +1451,7 @@ impl Plans {
             }
         }
         if let Some(receipt) = receipt {
-            if let Err(error) = receipt
-                .save(
-                    tx.sql(),
-                    &work_scope,
-                    &self.stored_answer(operations, &answer),
-                )
-                .await
-            {
+            if let Err(error) = receipt.save(tx.sql(), &work_scope).await {
                 tx.rollback().await?;
                 return Err(error.into());
             }

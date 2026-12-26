@@ -5,7 +5,7 @@
 //! 30 days.
 use crate::{
     plan_work_company::Workplace,
-    plans::{PlanIdentity, PlannedOperation, Plans},
+    plans::{PlanIdentity, Plans},
     review_batches::ReviewCommit,
     Error, Result,
 };
@@ -29,6 +29,27 @@ pub(crate) struct Receipt {
     binding: Vec<u8>,
     cipher: Encryption,
     pub(crate) workplace: Option<Workplace>,
+}
+
+pub(crate) struct Saved {
+    tenant: i64,
+    company: Option<i64>,
+}
+
+impl Saved {
+    pub(crate) fn answer(self, scope: &Scope) -> Value {
+        let connection = scope.setup_operator().unwrap_or(scope);
+        json!({
+            "replayed": true,
+            "already_saved": true,
+            "tenant_id": self.tenant,
+            "work_company_id": self.company,
+            "connection": {
+                "tenant_id": connection.tenant(),
+                "work_company_id": connection.current_company(),
+            },
+        })
+    }
 }
 
 fn mismatch() -> Error {
@@ -78,13 +99,9 @@ impl Receipt {
         Ok(key)
     }
 
-    pub(crate) async fn save(
-        &self,
-        tx: &Transaction<'_>,
-        scope: &Scope,
-        answer: &Value,
-    ) -> Result<()> {
-        let sealed = self.cipher.encrypt(answer, &self.binding)?;
+    pub(crate) async fn save(&self, tx: &Transaction<'_>, scope: &Scope) -> Result<()> {
+        let saved = json!({"already_saved":true,"work_company_id":scope.current_company()});
+        let sealed = self.cipher.encrypt(&saved, &self.binding)?;
         let rows = tx.execute("UPDATE base_agent_api_commits SET answer=$4,answered_at=clock_timestamp() WHERE tenant_id=$1 AND request_hash=$2 AND binding=$3 AND answer IS NULL",
             &[&scope.tenant(), &self.hash, &self.binding, &sealed]).await.map_err(Database::from)?;
         if rows != 1 {
@@ -104,7 +121,7 @@ impl Plans {
         key: Option<&str>,
         review: Option<&ReviewCommit<'_>>,
         lock: bool,
-    ) -> Result<(Option<Receipt>, Option<Value>)> {
+    ) -> Result<(Option<Receipt>, Option<Saved>)> {
         let batch;
         let key = if let Some(review) = review {
             // A review can contain several independent, even identical, rows.
@@ -187,23 +204,20 @@ impl Plans {
                 return Err(Error::Forbidden);
             }
         }
-        let answer = receipt.cipher.decrypt(&sealed, &receipt.binding)?;
-        Ok((None, Some(answer)))
-    }
-
-    pub(crate) fn stored_answer(&self, operations: &[PlannedOperation], answer: &Value) -> Value {
-        let mut stored = answer.clone();
-        for (index, op) in operations.iter().enumerate() {
-            if self
-                .registry
-                .operations
-                .get(op.key.as_str())
-                .is_some_and(|registered| registered.output["x-one-time-secret"] == true)
-            {
-                stored["results"][index]["result"]["result"] = json!({"already_saved":true});
-            }
-        }
-        stored
+        // A write result is not a read contract. Only a fresh read can
+        // decide which records, fields and links the caller may see now.
+        let saved = receipt.cipher.decrypt(&sealed, &receipt.binding)?;
+        // Older answers may have a workplace on the plan only, or none.
+        let company = saved["work_company_id"]
+            .as_i64()
+            .or_else(|| row.get::<_, Option<Value>>(3)?["company"].as_i64());
+        Ok((
+            None,
+            Some(Saved {
+                tenant: row.get(0),
+                company,
+            }),
+        ))
     }
 }
 

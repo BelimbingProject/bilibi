@@ -474,6 +474,10 @@ pub(crate) fn planned_targets(
     operations: &[PlannedOperation],
     committed: Option<&Value>,
 ) -> Vec<Target> {
+    // The exchange belongs to this call. A receipt did no work here.
+    if committed.is_some_and(|answer| answer["replayed"] == true) {
+        return Vec::new();
+    }
     operations
         .iter()
         .take(Target::MAX)
@@ -1894,7 +1898,13 @@ async fn plan(State(app): State<App>, request: Request) -> Response {
             other => api_error(other),
         });
         match planned {
-            Ok(answer) => Ok(answer),
+            Ok(answer) => {
+                if answer["committed"]["replayed"] == true {
+                    targets.clear();
+                    setup = None;
+                }
+                Ok(answer)
+            }
             Err(refused) => {
                 Err(guided_single(db, &app, &agent.scope, tenant, &operations, refused).await)
             }
@@ -1996,6 +2006,9 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
             }
         };
         if let Ok(answer) = &committed {
+            if answer["replayed"] == true {
+                setup = None;
+            }
             targets = planned_targets(&app, &operations, Some(answer));
         }
         match committed {

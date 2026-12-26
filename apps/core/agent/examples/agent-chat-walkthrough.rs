@@ -932,9 +932,19 @@ async fn main() {
         &[],
     )
     .await;
+    let saved_in = |answer: &Value, tenant: i64, company: i64| {
+        answer["replayed"] == true
+            && answer["already_saved"] == true
+            && answer["tenant_id"] == tenant
+            && answer["work_company_id"] == company
+            && answer["connection"]["tenant_id"] == tenant_b
+            && answer.get("tenant_name").is_none()
+            && answer.get("results").is_none()
+            && answer.get("links").is_none()
+    };
     ensure(
-        st == 200 && again_b["results"] == commit_b["results"],
-        &format!("a repeated tenant switch returns its first answer: status={st} body={again_b}"),
+        st == 200 && saved_in(&again_b, tenant_a, company_a),
+        "HTTP confirms the original workplace after a switch",
     );
     let company =
         json!([{"key":"core.company.create","input":{"name":"Second Company","code":"Second"}}]);
@@ -968,11 +978,22 @@ async fn main() {
         &[],
     )
     .await;
+    let count: i64 = db
+        .get()
+        .await
+        .expect("db")
+        .query_one(
+            "SELECT count(*) FROM companies WHERE tenant_id=$1 AND name='Second Company'",
+            &[&tenant_b],
+        )
+        .await
+        .expect("count companies")
+        .get(0);
     ensure(
-        st == 200 && again_company["results"] == first_company["results"],
-        &format!("a repeat after the company count changed returns its first answer: status={st} body={again_company}"),
+        st == 200 && saved_in(&again_company, tenant_b, 100) && count == 1,
+        "a repeat after the company count changed confirms one company",
     );
-    println!("OK: repeated tenant switch and sole-company writes return their first answers");
+    println!("OK: receipts name the workplace of each save");
     let (_, thread_moved, _) = access
         .get_conversation(&mut db, &scope_a, &conv_id, None)
         .await
@@ -1035,6 +1056,19 @@ async fn main() {
     ensure(
         st == 200 && mcp_commit_b.pointer("/result/isError") != Some(&json!(true)),
         "MCP commit switch conn2 to tenant B",
+    );
+    let (_, repeated) = mcp_call(&origin, &token2, "commit", json!({"operations":switch_to_b["operations"],"request_key":mcp_plan_b["result"]["structuredContent"]["request_key"]})).await;
+    let switches: i64 = db.get().await.expect("db").query_one(
+        "SELECT count(*) FROM base_audit_actions WHERE tenant_id=$1 AND event='user.tenant.switched'",
+        &[&tenant_b],
+    ).await.expect("count switches").get(0);
+    ensure(
+        saved_in(
+            &repeated["result"]["structuredContent"],
+            tenant_a,
+            company_a,
+        ) && switches == 2,
+        "MCP confirms the original workplace with one switch per connection",
     );
     let (_, moved_write) = mcp_call(
         &origin,

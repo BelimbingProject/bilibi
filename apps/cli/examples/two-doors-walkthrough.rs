@@ -665,11 +665,58 @@ async fn main() -> Outcome {
         exit == 0 && id.is_some(),
         &committed,
     );
+    let receipt = |answer: &Value| {
+        answer["replayed"] == true
+            && answer["already_saved"] == true
+            && answer["tenant_id"] == admin.tenant()
+            && answer["work_company_id"] == 1
+            && answer.get("results").is_none()
+            && answer.get("links").is_none()
+            && !answer.to_string().contains("Two Doors Trading")
+    };
     let (again, exit) = cli.json(&["commit", &reference]).await?;
     checks.expect(
-        "the same ref returns the saved company",
-        exit == 0 && again == committed,
-        &again,
+        "the same ref confirms the save",
+        exit == 0 && receipt(&again),
+        exit,
+    );
+    let role: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "DELETE FROM principal_roles WHERE tenant_id=$1 AND user_id=$2 RETURNING role_id",
+            &[&admin.tenant(), &admin.user()],
+        )
+        .await?
+        .get(0);
+    let (_, denied) = mcp(
+        &addr,
+        &token,
+        "read",
+        json!({"key":"core.company.get","input":{"company_id":id}}),
+    )
+    .await?;
+    let (reduced, exit) = cli.json(&["commit", &reference]).await?;
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO principal_roles(tenant_id,user_id,role_id) VALUES($1,$2,$3)",
+            &[&admin.tenant(), &admin.user(), &role],
+        )
+        .await?;
+    let companies: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT count(*) FROM companies WHERE tenant_id=$1 AND name LIKE 'Two Doors%'",
+            &[&admin.tenant()],
+        )
+        .await?
+        .get(0);
+    checks.expect(
+        "one company and a receipt after the role changes",
+        denied && exit == 0 && receipt(&reduced) && companies == 1,
+        format!("denied={denied} exit={exit} companies={companies}"),
     );
     let (after, _) = mcp(
         &addr,
@@ -945,12 +992,14 @@ async fn main() -> Outcome {
         json!({"operations": link_plan["operations"], "request_key":link_plan["request_key"]}),
     )
     .await?;
+    let tickets: i64 = db.get().await?.query_one(
+        "SELECT count(*) FROM core_document_upload_links WHERE tenant_id=$1 AND user_id=$2 AND file_name='ticket.txt'",
+        &[&admin.tenant(), &admin.user()],
+    ).await?.get(0);
     checks.expect(
         "a retry confirms the save without returning another upload link",
-        !failed
-            && replayed["results"][0]["result"]["result"] == json!({"already_saved":true})
-            && !replayed.to_string().contains(url),
-        failed,
+        !failed && receipt(&replayed) && !replayed.to_string().contains(url) && tickets == 1,
+        tickets,
     );
     let path = url.strip_prefix(&origin).unwrap_or(url);
     let (status, ticket_file) = post_bytes(&addr, None, path, b"Ticket upload.\n").await?;
