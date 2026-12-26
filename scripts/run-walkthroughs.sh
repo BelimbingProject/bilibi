@@ -288,6 +288,7 @@ WALKTHROUGHS=(
   # Installs the fixture and two disabled connections; the protocol itself needs
   # tokens made in a browser (scripts/scim-conformance.py).
   'core|user-scim|apps/core/user|scim-walkthrough|migrate|BILIBI_SCIM_WALKTHROUGH=disposable|-'
+  'core|user-company-recovery|apps/core/user|company-recovery-walkthrough|migrate|BILIBI_COMPANY_RECOVERY_DEMO=disposable BILIBI_SETTINGS_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef BILIBI_MAIL_DIR=@/mailbox -MAIL_HOST|-'
   'core|user-sso-agent-review|apps/core/user|sso-agent-review-walkthrough|migrate|BILIBI_SSO_AGENT_REVIEW_WALKTHROUGH=disposable|-'
   'core|user-staff-desks-migration|apps/core/user|staff-desks-migration-walkthrough|none|BILIBI_STAFF_DESKS_MIGRATION=disposable|-'
   'core|user-staff-choices|apps/core/user|staff-choices-walkthrough|migrate|BILIBI_STAFF_CHOICES_DEMO=disposable|-'

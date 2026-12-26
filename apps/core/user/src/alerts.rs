@@ -616,7 +616,7 @@ impl Ending for Failed {
     }
 }
 
-/// The person's sign-in email, through the installation's mail server.
+/// Email to the account's address, through the installation's mail server.
 pub(crate) struct Email {
     pub mailer: Arc<Mailer>,
     pub templates: Arc<Templates>,

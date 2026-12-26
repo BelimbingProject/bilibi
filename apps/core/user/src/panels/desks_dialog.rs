@@ -142,12 +142,12 @@ async fn search_candidates(
         let rows = client
             .query(
                 &format!(
-                    "SELECT u.id, COALESCE(p.name, u.name) AS display_name, i.email {ACCOUNTS} \
+                    "SELECT u.id, COALESCE(p.name, u.name) AS display_name, COALESCE(u.work_email,i.email) {ACCOUNTS} \
                        AND (u.person_id IS NULL OR p.id IS NOT NULL) \
                        AND (u.person_id IS NULL OR NOT EXISTS ( \
                            SELECT 1 FROM user_desks d \
                            WHERE d.tenant_id = u.tenant_id AND d.company_id = $2 AND d.person_id = u.person_id)) \
-                       AND ($3::text IS NULL OR COALESCE(p.name, u.name) ILIKE $3 OR u.name ILIKE $3 OR i.email ILIKE $3) \
+                       AND ($3::text IS NULL OR COALESCE(p.name, u.name) ILIKE $3 OR u.name ILIKE $3 OR COALESCE(u.work_email,i.email) ILIKE $3) \
                      ORDER BY lower(COALESCE(p.name, u.name)), u.id \
                      LIMIT $4"
                 ),
@@ -202,7 +202,7 @@ pub(super) async fn resolve_pick(
         let row = client
             .query_opt(
                 &format!(
-                    "SELECT u.id, COALESCE(p.name, u.name) AS display_name, i.email {ACCOUNTS} \
+                    "SELECT u.id, COALESCE(p.name, u.name) AS display_name, COALESCE(u.work_email,i.email) {ACCOUNTS} \
                        AND u.id = $2 AND (u.person_id IS NULL OR p.id IS NOT NULL)"
                 ),
                 &[&scope.tenant(), &target_id],
@@ -241,7 +241,7 @@ pub(super) async fn resolve_dropped_staff(
     let Some(row) = client
         .query_opt(
             "SELECT u.status, u.person_id, p.id AS live_person_id, \
-                    COALESCE(p.name, u.name) AS display_name, i.email \
+                    COALESCE(p.name, u.name) AS display_name, COALESCE(u.work_email,i.email) \
              FROM users u \
              JOIN user_identities i ON i.id = u.identity_id AND i.deleted_at IS NULL \
              LEFT JOIN persons p ON p.tenant_id = u.tenant_id AND p.id = u.person_id AND p.retired_at IS NULL \

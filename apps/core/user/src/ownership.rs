@@ -199,7 +199,7 @@ impl UserService {
         let offer = client
             .query_opt(
                 "SELECT x.id,f.name,x.to_user_id,
-                        CASE WHEN x.from_user_id=$2 THEN concat(t.name,' (',i.email,', account #',t.id,')') ELSE t.name END
+                        CASE WHEN x.from_user_id=$2 THEN concat(t.name,' (',COALESCE(t.work_email,i.email),', account #',t.id,')') ELSE t.name END
                  FROM user_ownership_transfers x
                  JOIN user_bootstrap b ON b.id=1 AND b.tenant_id=x.tenant_id AND b.user_id=x.from_user_id
                  JOIN users f ON f.tenant_id=x.tenant_id AND f.id=x.from_user_id

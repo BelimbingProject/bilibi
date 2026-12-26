@@ -149,12 +149,12 @@ async fn search_staff(
     let rows = client
         .query(
             &format!(
-                "SELECT u.id, COALESCE(p.name, u.name) AS display_name, i.email {ACCOUNTS} \
+                "SELECT u.id, COALESCE(p.name, u.name) AS display_name, COALESCE(u.work_email,i.email) {ACCOUNTS} \
                    AND (u.person_id IS NULL OR p.id IS NOT NULL) \
                    AND ($2::bigint IS NULL OR u.person_id IS NULL OR NOT EXISTS ( \
                        SELECT 1 FROM user_desks d \
                        WHERE d.tenant_id = u.tenant_id AND d.company_id = $2 AND d.person_id = u.person_id)) \
-                   AND ($3::text IS NULL OR COALESCE(p.name, u.name) ILIKE $3 OR u.name ILIKE $3 OR i.email ILIKE $3) \
+                   AND ($3::text IS NULL OR COALESCE(p.name, u.name) ILIKE $3 OR u.name ILIKE $3 OR COALESCE(u.work_email,i.email) ILIKE $3) \
                  ORDER BY lower(COALESCE(p.name, u.name)), u.id \
                  LIMIT $4"
             ),
@@ -179,7 +179,7 @@ async fn resolve_staff(
     let row = client
         .query_opt(
             &format!(
-                "SELECT u.id, COALESCE(p.name, u.name) AS display_name, i.email {ACCOUNTS} \
+                "SELECT u.id, COALESCE(p.name, u.name) AS display_name, COALESCE(u.work_email,i.email) {ACCOUNTS} \
                    AND u.id = $2 AND (u.person_id IS NULL OR p.id IS NOT NULL)"
             ),
             &[&scope.tenant(), &user_id],

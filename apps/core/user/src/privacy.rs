@@ -107,7 +107,7 @@ impl Handler for Accounts {
             let client = client.client();
             let row = client
                 .query_one(
-                    "SELECT count(*) FILTER (WHERE u.person_id=$2), count(*) FILTER (WHERE u.person_id IS DISTINCT FROM $2 AND lower(i.email)=ANY($3)), \
+                    "SELECT count(*) FILTER (WHERE u.person_id=$2), count(*) FILTER (WHERE u.person_id IS DISTINCT FROM $2 AND (lower(COALESCE(u.work_email,i.email))=ANY($3) OR u.recovery_email=ANY($3))), \
                      (SELECT count(*) FROM notifications n JOIN users u ON u.tenant_id=n.tenant_id AND u.id=n.user_id WHERE n.tenant_id=$1 AND u.person_id=$2), \
                      (SELECT count(*) FROM user_two_factor_reset_requests r JOIN users u ON u.tenant_id=r.tenant_id AND u.id=r.user_id WHERE r.tenant_id=$1 AND u.person_id=$2) \
                      FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1",
@@ -186,13 +186,13 @@ impl Handler for Accounts {
             grant.check_subject(scope, subject)?;
             let accounts = client
                 .query(
-                    "SELECT u.id,u.name,i.email,u.status,i.email_verified_at::text,u.deleted_at::text,\
+                    "SELECT u.id,u.name,COALESCE(u.work_email,i.email),u.status,(CASE WHEN u.work_email IS NULL THEN i.email_verified_at WHEN lower(u.work_email)=u.recovery_email THEN u.recovery_verified_at END)::text,u.deleted_at::text,\
                      coalesce((SELECT jsonb_agg(jsonb_build_object('type',n.type,'title',n.title,'body',n.body,'url',n.url,'read_at',n.read_at::text,'created_at',n.created_at::text) ORDER BY n.id) \
                        FROM notifications n WHERE n.tenant_id=u.tenant_id AND n.user_id=u.id),'[]'::jsonb), \
                      coalesce((SELECT jsonb_agg(s.document ORDER BY s.id) FROM user_scim_users s \
                        WHERE s.tenant_id=u.tenant_id AND s.user_id=u.id),'[]'::jsonb), \
                      coalesce((SELECT jsonb_agg(jsonb_build_object('company',r.company_name,'recipient',r.recipient_kind,'requested_at',r.requested_at::text,'closed_at',r.closed_at::text) ORDER BY r.id) FROM user_two_factor_reset_requests r WHERE r.tenant_id=u.tenant_id AND r.user_id=u.id),'[]'::jsonb), \
-                     coalesce((SELECT jsonb_agg(jsonb_build_object('channel',c.channel,'chosen_at',c.chosen_at::text) ORDER BY c.channel) FROM user_notification_channels c WHERE c.tenant_id=u.tenant_id AND c.user_id=u.id),'[]'::jsonb) \
+                     coalesce((SELECT jsonb_agg(jsonb_build_object('channel',c.channel,'chosen_at',c.chosen_at::text) ORDER BY c.channel) FROM user_notification_channels c WHERE c.tenant_id=u.tenant_id AND c.user_id=u.id),'[]'::jsonb), u.recovery_email \
                      FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.person_id=$2 ORDER BY u.id",
                     &[&scope.tenant(), &subject.person.get()],
                 )
@@ -235,7 +235,7 @@ impl Handler for Accounts {
                         "deleted_at": row.get::<_, Option<String>>(5), "notifications": row.get::<_, Value>(6),
                         "scim_documents": row.get::<_, Value>(7),
                         "two_factor_reset_requests": row.get::<_, Value>(8),
-                        "notification_channels": row.get::<_, Value>(9),
+                        "notification_channels": row.get::<_, Value>(9), "recovery_email": row.get::<_, Option<String>>(10),
                     })
                 })
                 .collect();
@@ -606,7 +606,7 @@ impl Handler for Accounts {
                             let mut other: Vec<(&'static str, i64)> = Vec::new();
                             if !done {
                                 sql.execute(
-                                    "UPDATE users SET name=$3,status='deleted',deleted_at=coalesce(deleted_at,now()),anonymised_at=now(),version=version+1,updated_at=now() WHERE tenant_id=$1 AND id=$2",
+                                    "UPDATE users SET name=$3,work_email=NULL,recovery_email=NULL,recovery_verified_at=NULL,status='deleted',deleted_at=coalesce(deleted_at,now()),anonymised_at=now(),version=version+1,updated_at=now() WHERE tenant_id=$1 AND id=$2",
                                     &[&tenant, &user, &ERASED],
                                 )
                                 .await?;
@@ -803,7 +803,7 @@ Provenance { module: "core/user", source: file!(), line: line!() },
 &PersonalData { label: "User accounts, notifications and recently opened records (history erased, not exported)", kinds: &[USER_KIND, IDENTITY_KIND, NOTIFICATION_KIND, INVITATION_KIND, SCIM_KIND, EXTERNAL_IDENTITY_KIND, BOOTSTRAP_KIND, TWO_FACTOR_RESET_KIND, TWO_FACTOR_RESET_REQUEST_KIND, OWNERSHIP_TRANSFER_KIND], person_subjects: &[], handler: &ACCOUNTS }) }
 inventory::submit! { Contribution::new(RECORD_KINDS, "core/user.user",
 Provenance { module: "core/user", source: file!(), line: line!() },
-&RecordKind { kind: USER_KIND, fields: &["name", "email"], subject_identifier: false, person: false }) }
+&RecordKind { kind: USER_KIND, fields: &["name", "email", "work_email", "recovery_email"], subject_identifier: false, person: false }) }
 inventory::submit! { Contribution::new(RECORD_KINDS, "core/user.notification",
 Provenance { module: "core/user", source: file!(), line: line!() },
 &RecordKind { kind: NOTIFICATION_KIND, fields: &["title", "body"], subject_identifier: false, person: false }) }

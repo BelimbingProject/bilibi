@@ -316,18 +316,26 @@ impl AddressService {
                     };
                     bilibi_authz::authorize_key(client, &scope, capability).await?;
                     review["owner"] = match kind {
-                        OwnerKind::Company => input["company_id"].clone(),
+                        OwnerKind::Company => {
+                            // A company created earlier in this plan cannot be the current desk.
+                            bilibi_authz::authorize_key(
+                                client,
+                                &scope,
+                                bilibi_company::TENANT_WIDE,
+                            )
+                            .await?;
+                            input["company_id"].clone()
+                        }
                         OwnerKind::Person => input["person_id"].clone(),
                     };
                 } else {
-                    if let Some(PartyId::Organisation(id)) = party {
-                        bilibi_authz::authorize_key(client, &scope, bilibi_company::UPDATE).await?;
-                        bilibi_company::preview_writable_company(plan, id.get(), "company_id")?;
-                    }
                     review["owner"] =
                         store::preview_owner(client, &scope, party.ok_or(Error::Internal)?)
                             .await
                             .map_err(invalid)?;
+                    if let Some(PartyId::Organisation(id)) = party {
+                        bilibi_company::preview_writable_company(plan, id.get(), "company_id")?;
+                    }
                 }
                 if !matches!(action, Action::Detach(_)) {
                     let link: AttachmentInput = parse(&input["attachment"])?;

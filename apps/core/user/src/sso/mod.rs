@@ -9,10 +9,11 @@ pub(super) mod config;
 pub(super) mod factor;
 pub(super) mod oidc;
 mod provider;
+mod recovery_address;
 pub(crate) mod web;
 use crate::{Login, UserService};
 use bilibi_database::{Change, Context, Error, MutationTransaction, Result};
-use bilibi_tenancy::{AccountKind, Scope};
+use bilibi_tenancy::Scope;
 use config::Connection;
 pub use config::{ConfigurationError, IdentityConfiguration};
 pub(super) use provider::Registry;
@@ -400,7 +401,7 @@ impl UserService {
             let account = tx
                 .sql()
                 .query_one(
-                    "SELECT i.email FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.id=$2 FOR SHARE OF i",
+                    "SELECT COALESCE(u.work_email,i.email) FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.id=$2 FOR SHARE OF i",
                     &[&tenant, &s.user()],
                 )
                 .await?
@@ -427,7 +428,7 @@ impl UserService {
                 .map(|(_, domain)| domain.to_ascii_lowercase());
             if config::claim(&identity.claims, &c.config.email_verified_claim) != Some(&json!(true))
                 || !domain.is_some_and(|domain| c.config.allowed_email_domains.contains(&domain))
-                || crate::accounts::email_taken(tx.sql(), &email, None).await?
+                || crate::sign_in_identity::in_tenant(tx.sql(), tenant, &email).await?
             {
                 return Err(Error::Forbidden);
             }
@@ -468,13 +469,12 @@ impl UserService {
                 )
                 .await?;
             let password = crate::password::hash(&random()).await?;
-            let person = person.id.get();
-            let affiliation = affiliation.id.get();
+            let (person, affiliation) = (person.id.get(), affiliation.id.get());
             let id=tx.mutate(move|sql|Box::pin(async move{
-    let created=crate::sign_in_identity::create(sql,tenant,AccountKind::Staff,&email,&password,true).await?;
+    let created=crate::sign_in_identity::provision(sql,tenant,&password).await?;
     let id=created.user;
-    sql.execute("INSERT INTO users(id,tenant_id,identity_id,name,person_id) VALUES($1,$2,$3,$4,$5)",&[&id,&tenant,&created.identity,&name,&person]).await?;
-    Ok((id,vec![created.change,change("user",id,json!(null),json!({"name":name,"identity_id":created.identity,"person_id":person,"affiliation_id":affiliation,"organisation_id":company,"provisioned_by":"sso"}))]))
+    sql.execute("INSERT INTO users(id,tenant_id,identity_id,name,person_id,work_email) VALUES($1,$2,$3,$4,$5,$6)",&[&id,&tenant,&created.identity,&name,&person,&email]).await?;
+    Ok((id,vec![created.change,change("user",id,json!(null),json!({"name":name,"work_email":email,"identity_id":created.identity,"person_id":person,"affiliation_id":affiliation,"organisation_id":company,"provisioned_by":"sso"}))]))
    })).await?;
             crate::desks::provision_in(&mut tx, company, person).await?;
             self.insert_external_link(&mut tx, c, id, &identity).await?;
@@ -588,6 +588,7 @@ impl UserService {
                 )
                 .await?;
         }
+        recovery_address::record(&mut tx, c, user, &identity).await?;
         let amr = identity.claims["amr"].as_array();
         let mfa = amr
             .is_some_and(|values| c.config.mfa_amr.iter().any(|s| values.contains(&json!(s))))
@@ -619,8 +620,7 @@ impl UserService {
         let login = self
             .external_admission(&mut tx, &account, pending, provider)
             .await?;
-        let sid = identity.session_id;
-        let subject = identity.subject;
+        let (sid, subject) = (identity.session_id, identity.subject);
         let session_hash = hash(&login.token);
         let hint = identity
             .logout_hint
@@ -773,7 +773,7 @@ impl UserService {
         self.sso_grants
             .clear_identity_roles_in(tx, scope, &format!("core.user.sso.{provider}"), user)
             .await?;
-        tx.mutate(move|sql|Box::pin(async move{let rows=sql.query("DELETE FROM user_external_identities WHERE tenant_id=$1 AND provider_id=$2 AND user_id=$3 RETURNING id",&[&tenant,&provider,&user]).await?;Ok(((),rows.iter().map(|r|change("user.external_identity",r.get(0),json!({"provider":provider,"user":user,"linked":true}),json!(null))).collect()))})).await?;
+        recovery_address::unlink(tx, tenant, provider, user).await?;
         let ended = self.sessions.revoke(tx, user, None).await?;
         let sessions = self.sessions.clone();
         tx.after_commit(move || sessions.announce(ended));

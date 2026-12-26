@@ -3,7 +3,7 @@
 use super::*;
 use bilibi_ui::{
     Badge, BadgeKind, Button, ButtonVariant, Card, ConfirmDialog, EmptyState, FlexRow, FlexTable,
-    IconButton, IconKind, InlineEdit, InlineField, PanelNotice, SectionHeading, TableEmpty,
+    IconButton, IconKind, InlineEdit, InlineField, PanelNotice, SectionHeading, TableEmpty, Toggle,
 };
 
 #[derive(Template)]
@@ -58,11 +58,11 @@ impl Panel {
             self.profile.query,
             Html::text(&attached.address.address.label.clone().unwrap_or_else(|| format!("Address {id}")))
         );
-        let kinds = if self.editing_kinds == Some(attached.address.id) {
+        let kinds = if self.can_manage && self.editing_kinds == Some(attached.address.id) {
             self.kinds_editor(attached)?.to_string()
         } else if self.can_manage {
             format!(
-                "<button type=\"button\" id=\"edit-kinds-{id}\" data-event=\"edit_address_kinds\" data-value-id=\"{id}\" aria-label=\"Edit kinds\" class=\"group -mx-1.5 flex max-w-full min-w-0 cursor-pointer flex-wrap items-center gap-1 rounded px-1.5 py-0.5 text-left transition-colors hover:bg-surface-sunken focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-strong\">{}{}</button>",
+                "<button type=\"button\" id=\"edit-kinds-{id}\" data-event=\"edit_address_kinds\" data-value-id=\"{id}\" aria-label=\"Edit kinds\" class=\"ui-choice-target group -mx-1.5 flex max-w-full min-w-0 cursor-pointer flex-wrap items-center gap-1 rounded px-1.5 py-0.5 text-left transition-colors hover:bg-surface-sunken focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-strong\">{}{}</button>",
                 Self::kinds(&link.kinds)?,
                 render(bilibi_ui::Icon {
                     name: "edit",
@@ -75,20 +75,20 @@ impl Panel {
                 Self::kinds(&link.kinds)?
             )
         };
-        let flag = if link.is_primary {
-            render(Badge::status(BadgeKind::Success, "Yes"))?.to_string()
-        } else if self.can_manage {
-            "<span class=\"text-ink-subtle hover:text-ink\">No</span>".into()
-        } else {
-            "<span class=\"text-ink-subtle\">No</span>".into()
-        };
         let primary = if self.can_manage {
-            format!(
-                "<button id=\"toggle-primary-{id}\" type=\"button\" data-event=\"toggle_address_primary\" data-value-id=\"{id}\" aria-pressed=\"{}\" class=\"cursor-pointer\" title=\"Toggle primary status\">{flag}</button>",
-                link.is_primary
-            )
+            render(Toggle {
+                id: &format!("toggle-primary-{id}"),
+                on: link.is_primary,
+                label: "Primary address",
+                event: "toggle_address_primary",
+                name: "id",
+                value: &id.to_string(),
+                ..Toggle::default()
+            })?
+        } else if link.is_primary {
+            render(Badge::status(BadgeKind::Success, "Yes"))?
         } else {
-            format!("<span>{flag}</span>")
+            Html::text("No")
         };
         let priority = if self.can_manage {
             let dom = format!("address-priority-{id}");
@@ -121,7 +121,7 @@ impl Panel {
                 )),
             )
             .slot("kind", Html::raw(kinds))
-            .slot("is_primary", Html::raw(primary))
+            .slot("is_primary", primary)
             .slot("priority", priority)
             .slot("valid_from", date(link.dates.from()))
             .slot("valid_to", date(link.dates.to()));
@@ -183,6 +183,8 @@ impl Panel {
                 self.profile.empty_read_only
             } else if self.can_manage {
                 self.profile.empty_manage
+            } else if self.on_other_desk {
+                "Switch to this company to attach one."
             } else {
                 self.profile.empty_read
             };

@@ -5,6 +5,7 @@
 //! Desks are managed through the shared panel. Every write asks Authz and the
 //! owners again; the mount-time flags only decide what renders.
 use super::detail_desk::{self, FirstDeskModal};
+use super::recovery_note;
 use super::*;
 use crate::account_agent::{LINK_SELF, UNLINK_SELF, UPDATE_ACCOUNT};
 use crate::{
@@ -1077,8 +1078,7 @@ impl Detail {
             actions: render(&Actions {
                 impersonate: self.impersonate(db, scope).await?,
                 recovery: if loaded.can_edit()
-                    && account.status == "active"
-                    && account.email_verified
+                    && account.recoverable()
                     && scope.impersonator().is_none()
                 {
                     render(&Button {
@@ -1140,7 +1140,7 @@ impl Detail {
                 flash: self.flash.map(),
             })?,
             header,
-            details,
+            details: recovery_note::prepend(details, account, loaded.can_edit(), scope)?,
             access,
             links,
             danger,

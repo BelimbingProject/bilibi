@@ -8,6 +8,7 @@ use bilibi_agent_api::{
     DEFINITIONS,
 };
 use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
+use bilibi_datetime::{DisplayContext, Format, Precision};
 use bilibi_mail::{Address, Message};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_notifications::{EmailWriter, Letter, LetterFuture, Notice, Recipient as Reader};
@@ -135,7 +136,7 @@ async fn recipient_rows(
     };
     let mut recipients = Vec::new();
     for (tenant, user) in pairs {
-        if let Some(row) = tx.sql().query_opt("SELECT u.name,i.email FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.status='active' AND i.deleted_at IS NULL WHERE u.tenant_id=$1 AND u.id=$2 AND u.kind='staff' AND u.status='active' AND u.deleted_at IS NULL AND NOT EXISTS(SELECT 1 FROM user_scim_users scim WHERE scim.tenant_id=u.tenant_id AND scim.user_id=u.id AND NOT scim.active)", &[&tenant,&user]).await? {
+        if let Some(row) = tx.sql().query_opt("SELECT u.name,COALESCE(u.work_email,i.email) FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.status='active' AND i.deleted_at IS NULL WHERE u.tenant_id=$1 AND u.id=$2 AND u.kind='staff' AND u.status='active' AND u.deleted_at IS NULL AND NOT EXISTS(SELECT 1 FROM user_scim_users scim WHERE scim.tenant_id=u.tenant_id AND scim.user_id=u.id AND NOT scim.active)", &[&tenant,&user]).await? {
             recipients.push(Recipient { tenant, user, name: row.get(0), email: row.get(1) });
             if recipients.len() == MAX_RECIPIENTS { break; }
         }
@@ -156,6 +157,14 @@ fn request_url(tenant: i64, customer: bool, user: i64) -> String {
         query.append_pair("resetRequested", "open");
         format!("/users?{}", query.finish())
     }
+}
+
+/// One letter or notice can reach several readers, so it states UTC.
+fn utc_time(at: SystemTime) -> Result<String> {
+    let at = jiff::Timestamp::try_from(at).map_err(|_| Error::Internal)?;
+    Ok(DisplayContext::anonymous()
+        .render(at, Format::DateTime, Precision::Minute)
+        .utc)
 }
 
 fn request_letter(
@@ -197,7 +206,7 @@ pub(crate) async fn security_address(
 ) -> Result<Option<(String, String)>> {
     Ok(client
         .query_opt(
-            "SELECT u.name,i.email FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.id=$2 AND u.anonymised_at IS NULL AND i.deleted_at IS NULL",
+            "SELECT u.name,COALESCE(u.work_email,i.email) FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.id=$2 AND u.anonymised_at IS NULL AND i.deleted_at IS NULL",
             &[&tenant, &user],
         )
         .await?
@@ -285,7 +294,7 @@ impl Emails {
         let client = db.get().await?;
         let Some(row) = client
             .query_opt(
-                "SELECT r.user_id,u.name,i.email,r.company_name,to_char(r.requested_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI UTC'),u.kind='customer',r.recipient_kind='installation_owner' FROM user_two_factor_reset_requests r JOIN users u ON u.tenant_id=r.tenant_id AND u.id=r.user_id JOIN user_identities i ON i.id=u.identity_id WHERE r.tenant_id=$1 AND r.id=$2 AND r.closed_at IS NULL",
+                "SELECT r.user_id,u.name,COALESCE(u.work_email,i.email),r.company_name,r.requested_at,u.kind='customer',r.recipient_kind='installation_owner' FROM user_two_factor_reset_requests r JOIN users u ON u.tenant_id=r.tenant_id AND u.id=r.user_id JOIN user_identities i ON i.id=u.identity_id WHERE r.tenant_id=$1 AND r.id=$2 AND r.closed_at IS NULL",
                 &[&tenant, &request],
             )
             .await?
@@ -315,7 +324,7 @@ impl Emails {
             &self.origin,
             &account,
             row.get(3),
-            row.get(4),
+            &utc_time(row.get(4))?,
             &request_url(tenant, customer, row.get(0)),
         )
         .map(Some)
@@ -344,7 +353,7 @@ pub(crate) async fn request_in(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
 ) -> Result<RequestOutcome> {
-    let row = tx.sql().query_one("SELECT u.identity_id,u.name,i.email,u.organisation_id FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.id=$2", &[&scope.tenant(),&scope.user()]).await?;
+    let row = tx.sql().query_one("SELECT u.identity_id,u.name,COALESCE(u.work_email,i.email),u.organisation_id FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.id=$2", &[&scope.tenant(),&scope.user()]).await?;
     let identity: i64 = row.get(0);
     let name: String = row.get(1);
     let email: String = row.get(2);
@@ -399,10 +408,11 @@ pub(crate) async fn request_in(
     let tenant = scope.tenant();
     let user = scope.user();
     let company_for_change = company.clone();
-    let (request, requested_at, time): (i64, SystemTime, String) = tx.mutate(move |sql| Box::pin(async move {
-        let row = sql.query_one("INSERT INTO user_two_factor_reset_requests(tenant_id,user_id,identity_id,company_name,recipient_kind) VALUES($1,$2,$3,$4,$5) RETURNING id,requested_at,to_char(requested_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI UTC')", &[&tenant,&user,&identity,&company_for_change,&recipient_kind]).await?;
-        Ok(((row.get(0),row.get(1),row.get(2)),vec![Change { kind:"user_two_factor_reset_request".into(), id:row.get(0), old:json!({}), new:json!({"user_id":user,"company":company_for_change,"requested_at":row.get::<_,SystemTime>(1),"recipient":recipient_kind}) }]))
+    let (request, requested_at): (i64, SystemTime) = tx.mutate(move |sql| Box::pin(async move {
+        let row = sql.query_one("INSERT INTO user_two_factor_reset_requests(tenant_id,user_id,identity_id,company_name,recipient_kind) VALUES($1,$2,$3,$4,$5) RETURNING id,requested_at", &[&tenant,&user,&identity,&company_for_change,&recipient_kind]).await?;
+        Ok(((row.get(0),row.get(1)),vec![Change { kind:"user_two_factor_reset_request".into(), id:row.get(0), old:json!({}), new:json!({"user_id":user,"company":company_for_change,"requested_at":row.get::<_,SystemTime>(1),"recipient":recipient_kind}) }]))
     })).await?;
+    let time = utc_time(requested_at)?;
     let url = request_url(
         tenant,
         scope.actor().kind() == bilibi_tenancy::AccountKind::Customer,

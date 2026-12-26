@@ -53,11 +53,17 @@ pub async fn verify(password: &str, stored: Option<&str>) -> Result<bool> {
     let stored = stored.unwrap_or(UNKNOWN_ACCOUNT_HASH).to_owned();
     let password = password.to_owned();
     let matched = tokio::task::spawn_blocking(move || {
-        PasswordHash::new(&stored).ok().is_some_and(|hash| {
-            Argon2::default()
-                .verify_password(password.as_bytes(), &hash)
-                .is_ok()
-        })
+        let parsed = PasswordHash::new(&stored);
+        let usable = parsed.is_ok();
+        let matched = parsed
+            .or_else(|_| PasswordHash::new(UNKNOWN_ACCOUNT_HASH))
+            .ok()
+            .is_some_and(|hash| {
+                Argon2::default()
+                    .verify_password(password.as_bytes(), &hash)
+                    .is_ok()
+            });
+        usable && matched
     })
     .await
     .map_err(|_| Error::Internal)?;

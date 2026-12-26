@@ -63,6 +63,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let client: &Client = &client;
     let manager = auth.authenticate(client, 1, 1, String::new()).await?;
     let admin = auth.authenticate(client, 1, 4, String::new()).await?;
+    let operator = auth.authenticate(client, 1, 6, String::new()).await?;
     let viewer = auth.authenticate(client, 1, 2, String::new()).await?;
     println!("== Reconciliation preserved demo role IDs and assignments");
     for row in client.query("SELECT id,tenant_id,name,code,is_system FROM roles WHERE id BETWEEN 1 AND 5 ORDER BY id",&[]).await? {
@@ -98,9 +99,14 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     grants.reconcile(db).await?;
     println!("after reconciliation (direct deny preserved):");
     show(client, &admin, "companies.update").await?;
-    grants
+    let change = grants
         .set_direct(db, &admin, admin.user(), "companies.update", None)
+        .await;
+    assert!(matches!(change, Err(bilibi_database::Error::Forbidden)));
+    grants
+        .set_direct(db, &operator, admin.user(), "companies.update", None)
         .await?;
+    assert!(authz::holds(client, &admin, "companies.update").await?);
     grants
         .set_direct(db, &admin, viewer.user(), "companies.update", None)
         .await?;
@@ -166,7 +172,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .await?;
     show(client, &admin, "reference.platform.view").await?;
     grants
-        .set_direct(db, &admin, admin.user(), "reference.platform.view", None)
+        .set_direct(db, &operator, admin.user(), "reference.platform.view", None)
         .await?;
     println!("== Anonymous and declared system identities");
     let anonymous = SystemScope::rehydrate(client, 1, None).await?;

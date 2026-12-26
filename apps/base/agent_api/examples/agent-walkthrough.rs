@@ -49,6 +49,11 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let admin = app.security.guard(db, &admin_login.token).await?;
     let viewer = app.security.guard(db, &viewer_login.token).await?;
     let other = app.security.guard(db, &other_login.token).await?;
+    let operator_login = app
+        .user
+        .login(db, "ai@agent.my", bilibi_walkthrough_fixture::PASSWORD)
+        .await?;
+    let operator = app.security.guard(db, &operator_login.token).await?;
     let client = db.get_mut().await?;
     let client: &mut tokio_postgres::Client = client;
     let key = "base.agent_api.reference.read";
@@ -211,7 +216,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         )
     );
     grants
-        .set_direct(db, &admin, admin.user(), cap, None)
+        .set_direct(db, &operator, admin.user(), cap, None)
         .await?;
     println!(
         "impersonation absent from admin reach: {}",

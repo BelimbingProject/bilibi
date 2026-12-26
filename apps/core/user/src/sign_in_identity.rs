@@ -12,6 +12,46 @@ pub(crate) struct Created {
     pub change: Change,
 }
 
+/// A company provider supplies contact details for its tenant. The staff
+/// identity gets a separate, unverified internal address.
+pub(crate) async fn provision(
+    sql: &(impl GenericClient + Sync),
+    tenant: i64,
+    password_hash: &str,
+) -> Result<Created> {
+    let address = format!("{}@provisioned.invalid", uuid::Uuid::new_v4().simple());
+    create(
+        sql,
+        tenant,
+        AccountKind::Staff,
+        &address,
+        password_hash,
+        false,
+    )
+    .await
+}
+
+/// Whether a live staff account of this tenant already answers to `email`.
+/// Holds the address until the caller's transaction ends.
+pub(crate) async fn in_tenant(
+    sql: &(impl GenericClient + Sync),
+    tenant: i64,
+    email: &str,
+) -> Result<bool> {
+    sql.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended(lower($2),$1))",
+        &[&tenant, &email],
+    )
+    .await?;
+    Ok(sql
+        .query_opt(
+            "SELECT 1 FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.kind='staff' AND i.deleted_at IS NULL WHERE u.tenant_id=$1 AND u.deleted_at IS NULL AND (lower(i.email)=lower($2) OR lower(u.work_email)=lower($2))",
+            &[&tenant, &email],
+        )
+        .await?
+        .is_some())
+}
+
 /// Reserves the account id and creates its credential identity. Staff
 /// identities are installation-owned; customer identities retain a tenant.
 pub(crate) async fn create(

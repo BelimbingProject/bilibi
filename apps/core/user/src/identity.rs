@@ -6,7 +6,8 @@
 //! requests carry the same actor facets. Nothing here grants a capability.
 use crate::{
     contributions::{LIST, UPDATE, VIEW},
-    password, CredentialError, UserService,
+    credential_attempts::Limits,
+    password, UserService,
 };
 use bilibi_affiliation::identity::account_standing as affiliation_standing;
 use bilibi_company::{account_eligibility, AccountEligibility};
@@ -51,6 +52,15 @@ pub struct Account {
     pub(crate) identity_id: i64,
     #[serde(skip)]
     pub(crate) identity_active: bool,
+    /// Where a recovery link for this account may be sent.
+    #[serde(skip)]
+    pub(crate) recovery_address: Option<String>,
+    /// The internal sign-in address of a company account.
+    #[serde(skip)]
+    pub(crate) company_sign_in: Option<String>,
+    /// An enabled connection can still record the recovery address.
+    #[serde(skip)]
+    pub(crate) company_sign_in_pending: bool,
     pub id: i64,
     pub name: String,
     pub email: String,
@@ -61,6 +71,13 @@ pub struct Account {
     pub version: i64,
     pub created_at: std::time::SystemTime,
     pub updated_at: std::time::SystemTime,
+}
+
+impl Account {
+    /// Whether an administrator may send this account a recovery link.
+    pub(crate) fn recoverable(&self) -> bool {
+        self.status == "active" && self.identity_active && self.recovery_address.is_some()
+    }
 }
 
 /// Why a live, correctly authenticated account still may not act.
@@ -92,7 +109,7 @@ pub async fn standing(client: &dyn ProofClient, tenant: i64, user: i64) -> Resul
     }
     let Some(row) = client
         .query_opt(
-            "SELECT u.name,i.email,u.person_id,u.affiliation_id,u.organisation_id,u.kind FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.deleted_at IS NULL AND i.status='active' WHERE u.tenant_id=$1 AND u.id=$2 AND u.deleted_at IS NULL AND u.status='active' AND NOT EXISTS(SELECT 1 FROM user_scim_users s WHERE s.tenant_id=u.tenant_id AND s.user_id=u.id AND NOT s.active)",
+            "SELECT u.name,COALESCE(u.work_email,i.email),u.person_id,u.affiliation_id,u.organisation_id,u.kind FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.deleted_at IS NULL AND i.status='active' WHERE u.tenant_id=$1 AND u.id=$2 AND u.deleted_at IS NULL AND u.status='active' AND NOT EXISTS(SELECT 1 FROM user_scim_users s WHERE s.tenant_id=u.tenant_id AND s.user_id=u.id AND NOT s.active)",
             &[&tenant, &user],
         )
         .await?
@@ -325,6 +342,24 @@ impl ActorVerifier for AccountVerifier {
     }
 }
 
+impl UserService {
+    /// Counted after the answer: the audited writes (and at the limit the
+    /// lock and its notice) would otherwise make a wrong password on a real
+    /// address measurably slower than on an unknown one.
+    pub(crate) fn count_wrong_password(&self, tenant: i64, user: i64, limits: Limits) {
+        let mail = self.reset_mail();
+        self.background
+            .spawn("counting a wrong password", move |mut db| async move {
+                if let Err(error) = mail.sign_in_failed(&mut db, tenant, user, limits).await {
+                    bilibi_module_registry::server_log!(
+                        Error,
+                        "sign-in: a wrong password for user {user} was not counted: {error}"
+                    );
+                }
+            });
+    }
+}
+
 /// Which sign-in form a password came through (ADR 16): the staff form finds
 /// staff accounts only, by an address unique across the installation; the
 /// portal form finds the customers of the one tenant whose portal address the
@@ -351,148 +386,6 @@ impl Audience {
     }
 }
 
-/// Sign-in: a staff email is unique platform-wide, so no tenant is
-/// asked; a customer names its tenant through the portal address instead.
-/// The password is verified first, at the same cost for an unknown address,
-/// and only then is the account's standing judged, so a frozen account is
-/// named only to someone holding its credential. A locked account
-/// (`sign_in`) is refused like a wrong password, even with the right one, and
-/// a wrong password while locked is not counted: this is the password step,
-/// before any second-factor challenge.
-pub(crate) async fn password_identity(
-    db: &mut Db,
-    users: &UserService,
-    audience: Audience,
-    target_tenant: Option<i64>,
-    email: &str,
-    password: &str,
-) -> std::result::Result<(i64, i64, String), CredentialError> {
-    let Ok(email) = crate::reset::normalize_email(email) else {
-        users.count_unproved_sign_in(audience, "unknown_address");
-        return Err(CredentialError::Rejected);
-    };
-    if password.len() > password::MAX_LENGTH {
-        users.count_unproved_sign_in(audience, "password_too_long");
-        return Err(CredentialError::Rejected);
-    }
-    let client = db.get().await.map_err(Error::from)?;
-    let tenant = audience.tenant();
-    let rows = client
-        .query(
-            "SELECT u.id,u.tenant_id,i.password_hash FROM user_identities i JOIN users u ON u.identity_id=i.id JOIN tenants t ON t.id=u.tenant_id LEFT JOIN platform_operator o ON o.singleton AND o.tenant_id=u.tenant_id WHERE lower(i.email)=$1 AND i.deleted_at IS NULL AND i.status='active' AND u.deleted_at IS NULL AND u.status='active' AND t.deleted_at IS NULL AND t.status='active' AND i.kind=$2 AND u.kind=$2 AND ($3::bigint IS NULL OR i.tenant_id=$3) AND ($4::bigint IS NULL OR u.tenant_id=$4) ORDER BY (u.tenant_id=i.last_tenant_id) DESC,(o.tenant_id IS NOT NULL) DESC,u.tenant_id",
-            &[&email, &audience.kind().as_str(), &tenant, &target_tenant],
-        )
-        .await
-        .map_err(Error::from)?;
-    // An unknown account still pays for one verification.
-    let stored: Option<String> = rows.first().map(|row| row.get(2));
-    let matched = password::verify(password, stored.as_deref()).await?;
-    let Some(first) = rows.first() else {
-        users.count_unproved_sign_in(audience, "unknown_address");
-        return Err(CredentialError::Rejected);
-    };
-    let (first_user, first_tenant): (i64, i64) = (first.get(0), first.get(1));
-    let kind = crate::credential_attempts::Kind::SignIn;
-    if crate::credential_attempts::locked(&**client, first_tenant, first_user, kind)
-        .await?
-        .is_some()
-    {
-        db.release();
-        users.record_sign_in_refused_async(first_tenant, first_user, audience, "locked");
-        return Err(CredentialError::Rejected);
-    }
-    if !matched {
-        let limits = users.sign_in_limits(&**client).await?;
-        db.release();
-        // Counted after the answer: the audited writes (and at the limit
-        // the lock and its notice) would otherwise make a wrong password on
-        // a real address measurably slower than on an unknown one.
-        let mail = users.reset_mail();
-        users
-            .background
-            .spawn("counting a wrong password", move |mut db| async move {
-                if let Err(error) = mail
-                    .sign_in_failed(&mut db, first_tenant, first_user, limits)
-                    .await
-                {
-                    bilibi_module_registry::server_log!(
-                        Error,
-                        "sign-in: a wrong password for user {first_user} was not counted: {error}"
-                    );
-                }
-            });
-        return Err(CredentialError::Rejected);
-    }
-    let mut chosen: Option<(i64, i64)> = None;
-    let mut first_refusal: Option<(CredentialError, i64, i64, &'static str)> = None;
-    for row in &rows {
-        let (candidate_user, candidate_tenant): (i64, i64) = (row.get(0), row.get(1));
-        match standing(&**client, candidate_tenant, candidate_user).await? {
-            Standing::Live(_) => {}
-            Standing::Frozen(Freeze::CompanyArchived) => {
-                first_refusal.get_or_insert((
-                    CredentialError::CompanyArchived,
-                    candidate_tenant,
-                    candidate_user,
-                    "company_archived",
-                ));
-                continue;
-            }
-            Standing::Frozen(Freeze::Identity) | Standing::Unknown => {
-                first_refusal.get_or_insert((
-                    CredentialError::WorkspaceUnavailable,
-                    candidate_tenant,
-                    candidate_user,
-                    "workspace_unavailable",
-                ));
-                continue;
-            }
-        }
-        if audience == Audience::Staff {
-            let scope = match users
-                .authentication
-                .authenticate(&**client, candidate_tenant, candidate_user, String::new())
-                .await
-            {
-                Ok(scope) => scope,
-                Err(Error::Unauthorized | Error::Forbidden | Error::NotFound) => {
-                    first_refusal.get_or_insert((
-                        CredentialError::WorkspaceUnavailable,
-                        candidate_tenant,
-                        candidate_user,
-                        "workspace_unavailable",
-                    ));
-                    continue;
-                }
-                Err(error) => return Err(error.into()),
-            };
-            if !users.password_sso_allowed(&**client, &scope).await? {
-                first_refusal.get_or_insert((
-                    CredentialError::CompanySignInRequired,
-                    candidate_tenant,
-                    candidate_user,
-                    "company_sign_in_required",
-                ));
-                continue;
-            }
-        }
-        chosen = Some((candidate_tenant, candidate_user));
-        break;
-    }
-    let Some((tenant, user)) = chosen else {
-        return match first_refusal {
-            Some((error, tenant, user, reason)) => {
-                crate::door_audit::sign_in_refused(&**client, tenant, user, audience, reason).await;
-                Err(error)
-            }
-            None => Err(CredentialError::Rejected),
-        };
-    };
-    db.release();
-    users.sign_in_passed(db, tenant, user, audience).await?;
-    Ok((tenant, user, stored.ok_or(CredentialError::Rejected)?))
-}
-
 /// Why a link command did not happen. `Access` is an authorization denial,
 /// an owner's refusal to prove the target (retired or protected Person) or a
 /// database fault.
@@ -503,13 +396,16 @@ pub enum LinkError {
     #[error(transparent)]
     Access(#[from] Error),
 }
-const ACCOUNT_COLUMNS: &str = "u.id AS user_id,u.name,i.email,u.status,i.email_verified_at,u.person_id,u.version,u.created_at,u.updated_at,i.id AS identity_id,i.status='active' AND i.deleted_at IS NULL AS identity_active";
+const ACCOUNT_COLUMNS: &str = "u.id AS user_id,u.name,COALESCE(u.work_email,i.email) AS email,u.status,CASE WHEN u.work_email IS NULL THEN i.email_verified_at WHEN lower(u.work_email)=u.recovery_email THEN u.recovery_verified_at END AS email_verified_at,u.person_id,u.version,u.created_at,u.updated_at,i.id AS identity_id,i.status='active' AND i.deleted_at IS NULL AS identity_active,CASE WHEN i.email LIKE '%.invalid' THEN (SELECT c.recovery_email FROM user_company_sign_ins c WHERE c.user_id=u.id) WHEN i.email_verified_at IS NOT NULL THEN i.email END AS recovery_address,CASE WHEN i.email LIKE '%.invalid' THEN i.email END AS company_sign_in,EXISTS(SELECT 1 FROM user_company_sign_ins c JOIN user_external_identities l ON l.tenant_id=u.tenant_id AND l.user_id=c.user_id JOIN user_identity_providers p ON p.tenant_id=l.tenant_id AND p.id=l.provider_id AND p.enabled WHERE c.user_id=u.id AND c.recovery_email IS NULL AND NOT EXISTS(SELECT 1 FROM user_scim_users s WHERE s.tenant_id=u.tenant_id AND s.user_id=u.id AND NOT s.active)) AS company_sign_in_pending";
 
 fn account_from_row(row: &Row) -> Result<Account> {
     let email_verified_at: Option<std::time::SystemTime> = row.get(4);
     Ok(Account {
         identity_id: row.get(9),
         identity_active: row.get(10),
+        recovery_address: row.get(11),
+        company_sign_in: row.get(12),
+        company_sign_in_pending: row.get(13),
         id: row.get(0),
         name: row.get(1),
         email: row.get(2),
@@ -557,7 +453,7 @@ pub(crate) async fn list_accounts_on(
         return Err(Error::Invalid);
     }
     bilibi_authz::authorize_key(client, scope, LIST).await?;
-    let filter = "u.tenant_id=$1 AND u.kind='staff' AND u.status='active' AND u.deleted_at IS NULL AND i.status='active' AND i.deleted_at IS NULL AND ($2::text IS NULL OR strpos(lower(u.name), lower($2))>0 OR strpos(lower(i.email), lower($2))>0)";
+    let filter = "u.tenant_id=$1 AND u.kind='staff' AND u.status='active' AND u.deleted_at IS NULL AND i.status='active' AND i.deleted_at IS NULL AND ($2::text IS NULL OR strpos(lower(u.name), lower($2))>0 OR strpos(lower(COALESCE(u.work_email,i.email)), lower($2))>0)";
     // One statement: the page and its total read the same snapshot, and an
     // out-of-range page still reports the total through the left join.
     let rows = client

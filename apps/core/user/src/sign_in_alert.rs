@@ -44,7 +44,7 @@ impl UserService {
         let scope = self.sessions.check(&**client, token).await?;
         let Some(row) = client
             .query_opt(
-                "SELECT u.name,i.email FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.deleted_at IS NULL AND i.status='active' WHERE u.tenant_id=$1 AND u.id=$2 AND u.kind='staff' AND u.deleted_at IS NULL AND u.status='active'",
+                "SELECT u.name,COALESCE(u.work_email,i.email) FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.deleted_at IS NULL AND i.status='active' WHERE u.tenant_id=$1 AND u.id=$2 AND u.kind='staff' AND u.deleted_at IS NULL AND u.status='active'",
                 &[&scope.tenant(), &scope.user()],
             )
             .await?

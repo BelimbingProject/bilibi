@@ -83,7 +83,7 @@ async fn search(
              FROM {LIVE_DESKS} d \
              JOIN companies c ON c.tenant_id = d.tenant_id AND c.id = d.company_id \
              LEFT JOIN LATERAL ( \
-                 SELECT u.id AS user_id, i.email AS email \
+                 SELECT u.id AS user_id, COALESCE(u.work_email,i.email) AS email \
                  FROM users u \
                  JOIN user_identities i ON i.id = u.identity_id AND i.deleted_at IS NULL \
                  WHERE u.tenant_id = d.tenant_id AND u.person_id = d.person_id \
@@ -93,7 +93,7 @@ async fn search(
              WHERE d.tenant_id = $1 \
              UNION ALL \
              SELECT p.id AS person_id, COALESCE(p.name, u.name) AS display_name, \
-                    i.email AS email, NULL::bigint AS company_id, \
+                    COALESCE(u.work_email,i.email) AS email, NULL::bigint AS company_id, \
                     NULL::text AS company_name, u.id AS user_id, \
                     false AS company_archived, u.id AS sort_id \
              {ACCOUNTS} \

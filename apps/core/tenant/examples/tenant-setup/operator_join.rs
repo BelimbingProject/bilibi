@@ -73,7 +73,20 @@ pub(super) async fn check(
         .get(0);
     checks.check("that refusal created no tenant", left == 0);
 
+    let contact = "UPDATE users SET work_email=$3 WHERE tenant_id=$1 AND id=$2";
+    let operator = (fixture.operator.tenant(), fixture.operator.user());
+    db.get()
+        .await?
+        .execute(
+            contact,
+            &[&operator.0, &operator.1, &Some("ops@example.test")],
+        )
+        .await?;
     let made = create(db, fixture, "Eastwind", Some("owner@eastwind.example.test")).await?;
+    db.get()
+        .await?
+        .execute(contact, &[&operator.0, &operator.1, &None::<&str>])
+        .await?;
     println!("  staff {}", made["staff"]);
     let id = |value: &Value| value.as_i64().unwrap_or_default();
     let (tenant, user, owner, company) = (
@@ -81,6 +94,19 @@ pub(super) async fn check(
         id(&made["staff"]["user_id"]),
         id(&made["owner"]["user_id"]),
         id(&made["companies"][0]["id"]),
+    );
+    let carried: Option<String> = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT work_email FROM users WHERE tenant_id=$1 AND id=$2",
+            &[&tenant, &user],
+        )
+        .await?
+        .get(0);
+    checks.check(
+        "the new membership keeps the operator's work email",
+        carried.as_deref() == Some("ops@example.test"),
     );
     checks.check(
         "the operator holds Staff and nothing else",
