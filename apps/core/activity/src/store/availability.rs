@@ -265,6 +265,32 @@ fn diary_title(title: String, link: Option<&str>) -> String {
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .collect();
+    // Without a scheme, only a path on a known meeting host counts as a link,
+    // so filenames and company domains stay readable.
+    let meeting_link = lower
+        .split(|c: char| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '(' | ')' | '[' | ']' | '<' | '>' | '"' | '\'' | ',' | ';' | ':' | '—' | '–'
+                )
+        })
+        .filter_map(|part| part.split_once('/'))
+        .any(|(host, path)| {
+            !path.is_empty()
+                && [
+                    "meet.google.com",
+                    "zoom.us",
+                    "teams.microsoft.com",
+                    "teams.live.com",
+                    "webex.com",
+                ]
+                .iter()
+                .any(|known| {
+                    host.strip_suffix(known)
+                        .is_some_and(|sub| sub.is_empty() || sub.ends_with('.'))
+                })
+        });
     let labelled = words.windows(2).any(|pair| {
         matches!(pair[0], "passcode" | "password" | "pin" | "pwd" | "token")
             && pair[1].chars().any(|c| c.is_ascii_digit())
@@ -292,7 +318,7 @@ fn diary_title(title: String, link: Option<&str>) -> String {
                 || url.password().is_some_and(matches)
                 || url.fragment().is_some_and(matches)
         });
-    if lower.contains("://") || labelled || copied {
+    if lower.contains("://") || meeting_link || labelled || copied {
         "Scheduled activity".to_owned()
     } else {
         title
