@@ -326,6 +326,7 @@ impl Index {
                     self.flash = Some((StatusKind::Error, crate::model::NO_DESK.into()));
                 } else {
                     let fixed = self.related_record(db, scope).await?;
+                    self.uploads.clear(dialog::UPLOAD);
                     self.quick = Some(QuickDocument::new(db, &self.pages, scope, fixed).await?);
                 }
             }
@@ -802,7 +803,7 @@ impl Index {
             body: render(table)?,
             ..Card::default()
         })?);
-        if let Some(dialog) = &mut self.dialog {
+        if let Some(dialog) = &self.dialog {
             body.push(
                 &dialog
                     .render(
@@ -816,7 +817,7 @@ impl Index {
                     .await?,
             );
         }
-        if let Some(quick) = &mut self.quick {
+        if let Some(quick) = &self.quick {
             body.push(&quick.render(
                 &self.uploads,
                 &words,

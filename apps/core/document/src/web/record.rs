@@ -719,6 +719,7 @@ impl Detail {
                     .await?
                 {
                     let revisions = self.pages.documents.revisions(db, scope, self.id).await?;
+                    self.uploads.clear(dialog::UPLOAD);
                     self.dialog = Some(NewRevision::new(
                         document.source,
                         document.revision,
@@ -727,7 +728,6 @@ impl Detail {
                 }
             }
             "close_modal" => {
-                self.uploads.clear(dialog::UPLOAD);
                 if let Some(mut dialog) = self.dialog.take() {
                     dialog.discard(db, &self.pages, scope).await;
                 }
@@ -1859,7 +1859,7 @@ impl Detail {
                 }
             });
         }
-        if let Some(dialog) = &mut self.dialog {
+        if let Some(dialog) = &self.dialog {
             body.push(&dialog.render(
                 &self.uploads,
                 &revision_words,

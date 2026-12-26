@@ -266,7 +266,7 @@ impl Panel {
             body,
             ..Card::default()
         })?);
-        if let Some(quick) = &mut self.quick {
+        if let Some(quick) = &self.quick {
             card.push(&quick.render(
                 &self.uploads,
                 &words,
@@ -275,7 +275,7 @@ impl Panel {
                 self.framed,
             )?);
         }
-        if let Some(dialog) = &mut self.dialog {
+        if let Some(dialog) = &self.dialog {
             let revision_words =
                 bilibi_grid::RecordWords::load(&**client, scope, "document_revisions").await?;
             card.push(

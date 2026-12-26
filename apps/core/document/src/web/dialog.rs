@@ -38,7 +38,6 @@ pub(crate) use quick::QuickDocument;
 struct FormView<'a> {
     id: &'a str,
     change_event: &'a str,
-    upload_form: &'a str,
     submit: &'a str,
     actions: Html,
     body: Html,
@@ -95,8 +94,6 @@ fn label_of(field: &str) -> &'static str {
 struct State {
     values: BTreeMap<String, String>,
     stored: Option<StoredFile>,
-    /// Kept only for cleanup on Upload or Cancel, never for Save.
-    replaced: Option<StoredFile>,
     /// Documents the reader may see that already hold the stored file.
     duplicates: Vec<(i64, String)>,
     errors: BTreeMap<String, Vec<String>>,
@@ -119,15 +116,21 @@ impl State {
         }
         Ok(())
     }
-    /// Registration refreshes the dialog even for a refused file. Retire the
-    /// previous choice then, so removing the new entry cannot bring it back.
-    fn selection(&mut self, uploads: &Uploads) {
-        if self.stored.is_some() && uploads.entries(UPLOAD).next().is_some() {
-            self.replaced = self.stored.take();
-            self.duplicates.clear();
-        }
+    /// Retire the stored file before showing a picker, even if the next
+    /// choice never reaches the server.
+    async fn change_file(
+        &mut self,
+        db: &mut Db,
+        pages: &Pages,
+        scope: &Scope,
+        uploads: &mut Uploads,
+    ) {
+        uploads.clear(UPLOAD);
+        self.discard(db, pages, scope).await;
+        self.duplicates.clear();
+        self.errors.remove("file");
+        self.notice.clear();
     }
-
     /// Consumes the chosen file and keeps it with `store_file`.
     async fn receive(
         &mut self,
@@ -154,7 +157,6 @@ impl State {
         scope: &Scope,
         file: UploadedFile,
     ) -> Result<()> {
-        self.discard(db, pages, scope).await;
         match pages
             .documents
             .store_file(
@@ -178,7 +180,10 @@ impl State {
                     .into_iter()
                     .map(|d| (d.id, d.name))
                     .collect();
-                self.stored = Some(stored);
+                // The file this one replaces is never attached now.
+                if let Some(replaced) = self.stored.replace(stored) {
+                    discard(db, pages, scope, replaced).await;
+                }
             }
             Err(error) => {
                 self.duplicates.clear();
@@ -189,7 +194,7 @@ impl State {
     }
     /// Discards the file the dialog holds, when it is closed without filing.
     async fn discard(&mut self, db: &mut Db, pages: &Pages, scope: &Scope) {
-        if let Some(stored) = self.stored.take().or_else(|| self.replaced.take()) {
+        if let Some(stored) = self.stored.take() {
             discard(db, pages, scope, stored).await;
         }
     }
@@ -324,22 +329,32 @@ impl State {
         }
         Ok(body)
     }
-    /// The Upload step: the file input, or the file kept, with its own form.
-    fn upload(&self, prefix: &str, uploads: &Uploads) -> Result<Html> {
-        let mut body = Html::EMPTY;
-        if let Some(stored) = &self.stored {
-            body.push(&Html::text(&format!(
-                "Uploaded: {} ({}). Choose another file to replace it.",
+    fn file_control(&self, prefix: &str, uploads: &Uploads, quick: bool) -> Result<Html> {
+        let mut body = if let Some(stored) = &self.stored {
+            let mut file = Html::text(&format!(
+                "Uploaded: {} ({}) ",
                 stored.file_name,
                 size(stored.byte_size)
-            )));
-        }
-        body.push(&render(
-            uploads
+            ));
+            file.push(&render(Button {
+                id: &format!("{prefix}-change-file"),
+                button_type: "button",
+                event: if quick { "quick_create" } else { "upload" },
+                data_key: "change_file",
+                body: Html::text("Change file"),
+                ..Button::default()
+            })?);
+            file
+        } else {
+            let input = uploads
                 .input(UPLOAD, format!("{prefix}-file"))
-                .label("File")
-                .hint("PDF, Office, OpenDocument, image, text or CSV."),
-        )?);
+                .hint("PDF, Office, OpenDocument, image, text or CSV.");
+            render(if quick {
+                input.label("File")
+            } else {
+                input.label("Upload file").immediate()
+            })?
+        };
         if let Some(errors) = self.errors.get("file") {
             body.push(&Html::text(
                 &errors
@@ -349,19 +364,16 @@ impl State {
                     .join(" "),
             ));
         }
+        Ok(body)
+    }
+    fn upload(&self, prefix: &str, uploads: &Uploads) -> Result<Html> {
         render(Form {
             id: &format!("{prefix}-upload"),
             event: "upload",
             change: false,
             class: "ui-after",
-            body,
-            actions: render(Button {
-                id: &format!("{prefix}-upload-button"),
-                button_type: "submit",
-                working: "Uploading…",
-                body: Html::text("Upload"),
-                ..Button::default()
-            })?,
+            body: self.file_control(prefix, uploads, false)?,
+            actions: Html::EMPTY,
         })
     }
 }
@@ -476,6 +488,9 @@ impl NewDocument {
     ) -> Result<bool> {
         match name {
             "document_change" => self.read(db, pages, scope, value).await?,
+            "upload" if value["key"] == "change_file" => {
+                self.state.change_file(db, pages, scope, uploads).await;
+            }
             "upload" => self.state.receive(db, pages, scope, uploads).await?,
             "pick_related" => {
                 let (kind, id) = value["record"]
@@ -669,7 +684,7 @@ impl NewDocument {
     }
 
     pub async fn render(
-        &mut self,
+        &self,
         db: &Db,
         pages: &Pages,
         scope: &Scope,
@@ -680,7 +695,6 @@ impl NewDocument {
         let prefix = "documents-new";
         let cancel_event = "close_modal";
         let (words, revision_words) = words;
-        self.state.selection(uploads);
         let state = &self.state;
         let related_document = self.related_document_id();
         let revision_options = match related_document {
@@ -883,7 +897,6 @@ fn details_form(
     render(FormView {
         id: &format!("{prefix}-form"),
         change_event: "document_change",
-        upload_form: &format!("{prefix}-upload"),
         submit,
         actions,
         body,
@@ -950,6 +963,9 @@ impl NewRevision {
                     "replaces_revision_id",
                 ],
             )?,
+            "upload" if value["key"] == "change_file" => {
+                self.state.change_file(db, pages, scope, uploads).await;
+            }
             "upload" => self.state.receive(db, pages, scope, uploads).await?,
             _ => return Ok(false),
         }
@@ -1038,13 +1054,12 @@ impl NewRevision {
         }
     }
     pub fn render(
-        &mut self,
+        &self,
         uploads: &Uploads,
         words: &bilibi_grid::RecordWords,
         prefix: &str,
         cancel_event: &str,
     ) -> Result<Html> {
-        self.state.selection(uploads);
         let state = &self.state;
         let mut body = state.feedback(words, words, prefix)?;
         if self.source == Source::Internal {
