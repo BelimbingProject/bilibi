@@ -52,6 +52,10 @@ use tokio::{
 };
 use tokio_postgres::Transaction;
 
+#[path = "support/agent_authority.rs"]
+mod agent_authority;
+use agent_authority::AgentAuthority;
+
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
 
@@ -1004,8 +1008,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             delegated.user(),
         )
         .await?;
+    let delegated_agent = AgentAuthority {
+        access: &agent_access,
+        claims: &claims,
+        trace: "company-settings-walkthrough",
+    };
     let agent_scope = agent_access
-        .seal(db, &claims, "company-settings-walkthrough", None)
+        .seal(db, &claims, delegated_agent.trace, None)
         .await?;
     let plain_draft = company_set(
         None,
@@ -1018,7 +1027,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &plans,
         Some(Session {
             scope: &agent_scope,
-            authority: &delegated_browser,
+            authority: &delegated_agent,
             step_up: &step_up,
             reviews: &reviews,
             chat: None,
@@ -1715,7 +1724,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &plans,
             Some(Session {
                 scope: &agent_scope,
-                authority: &delegated_browser,
+                authority: &delegated_agent,
                 step_up: &step_up,
                 reviews: &reviews,
                 chat: None,
@@ -1761,7 +1770,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &plans,
             Some(Session {
                 scope: &agent_scope,
-                authority: &delegated_browser,
+                authority: &delegated_agent,
                 step_up: &step_up,
                 reviews: &reviews,
                 chat: None,
@@ -1813,13 +1822,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 operator.user(),
             )
             .await?;
+        let operator_agent = AgentAuthority {
+            access: &agent_access,
+            claims: &op_claims,
+            trace: "company-settings-walkthrough-no-company",
+        };
         let no_company_scope = agent_access
-            .seal(
-                db,
-                &op_claims,
-                "company-settings-walkthrough-no-company",
-                None,
-            )
+            .seal(db, &op_claims, operator_agent.trace, None)
             .await?;
         ensure(
             no_company_scope.current_company().is_none(),
@@ -1831,7 +1840,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &plans,
             Some(Session {
                 scope: &no_company_scope,
-                authority: &operator_browser,
+                authority: &operator_agent,
                 step_up: &step_up,
                 reviews: &reviews,
                 chat: None,

@@ -23,6 +23,10 @@ use std::{
 };
 use tokio_postgres::Transaction;
 
+#[path = "support/agent_authority.rs"]
+mod agent_authority;
+use agent_authority::AgentAuthority;
+
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
 
@@ -263,8 +267,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let claims = access
         .review_claims(db, &admin, connection.id, admin.tenant(), admin.user())
         .await?;
+    let agent_authority = AgentAuthority {
+        access: &access,
+        claims: &claims,
+        trace: "tenant-settings-walkthrough",
+    };
     let agent = access
-        .seal(db, &claims, "tenant-settings-walkthrough", None)
+        .seal(db, &claims, agent_authority.trace, None)
         .await?;
     let plain_draft = setting(PLAIN, "tenant-one");
     let message = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
@@ -276,7 +285,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &plans,
         Some(Session {
             scope: &agent,
-            authority: &admin_browser,
+            authority: &agent_authority,
             step_up: &step_up,
             reviews: &reviews,
             chat: None,
@@ -339,8 +348,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &registry,
                 &plans,
                 Some(Session {
-                    scope: &admin,
-                    authority: &admin_browser,
+                    scope: &agent,
+                    authority: &agent_authority,
                     step_up: &step_up,
                     reviews: &reviews,
                     chat: None,
