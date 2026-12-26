@@ -1,7 +1,7 @@
 //! A full first page of overlaps must never hide the next busy colleague.
 //! Run with scripts/run-walkthroughs.sh activity-availability.
 use bilibi_activity::{Activities, SERVICE};
-use bilibi_agent_api::Registry;
+use bilibi_agent_api::{page, Registry};
 use bilibi_database::Error;
 use serde_json::json;
 use tokio::{
@@ -32,6 +32,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
            FROM user_identities CROSS JOIN generate_series(101,152) n WHERE id=1;
          INSERT INTO users(id,tenant_id,identity_id,name)
          SELECT n,1,n,'Colleague '||n FROM generate_series(101,152) n;
+         INSERT INTO persons(id,tenant_id,code,name,kind)
+         SELECT n,1,'diary_'||n,'Planner '||n,'human' FROM unnest(ARRAY[20,101,103]) n;
+         UPDATE users SET person_id=CASE WHEN id=2 THEN 20 ELSE id END WHERE tenant_id=1 AND id IN (2,101,103);
+         INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,20,1),(1,101,1),(1,103,1);
          INSERT INTO core_activities(id,tenant_id,company_id,subject,status,starts_at,ends_at,assignee_user_id,created_by)
          OVERRIDING SYSTEM VALUE VALUES
          (1,1,1,'First','scheduled','2030-01-01 09:00Z','2030-01-01 10:30Z',101,2),
@@ -118,6 +122,130 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await
         .is_err());
 
+    // The guest we did not ask about can still limit the whole entry.
+    client.batch_execute(
+        "INSERT INTO core_activities(id,tenant_id,company_id,subject,status,starts_at,ends_at,
+            assignee_user_id,created_by,shared,related_kind,related_id,location,description,internal_notes,join_url,meeting_type)
+         OVERRIDING SYSTEM VALUE VALUES
+         (508,1,1,'Budget review','scheduled','2030-01-01 10:00Z','2030-01-01 10:30Z',
+            101,101,true,'company','1','Room 7','Bring figures','Staff only',
+            'https://meet.example.test/j/12345678901?pwd=invite-fixture','invite-fixture');
+         INSERT INTO core_activity_tags(tenant_id,activity_id,code) VALUES(1,508,'meeting');
+         INSERT INTO core_activity_guests(tenant_id,activity_id,guest_user_id,role) VALUES(1,508,103,'invited');"
+    ).await?;
+    explicit["company_id"] = json!(1);
+    let summary = json!({"title":"Budget review","starts_at":"2030-01-01T10:00:00Z","ends_at":"2030-01-01T10:30:00Z"});
+    let busy = json!([{"user_id":101,"busy":true}]);
+    let visible = json!([{"user_id":101,"busy":true,"entries":[summary]}]);
+    let masked = json!([{"user_id":101,"busy":true,"entries":[{
+        "title":"Scheduled activity","starts_at":"2030-01-01T10:00:00Z","ends_at":"2030-01-01T10:30:00Z"
+    }]}]);
+    for field in ["subject", "starts_at", "ends_at"] {
+        client
+            .execute(
+                "INSERT INTO field_restrictions(tenant_id,role_id,table_id,field_id)
+             VALUES(1,2,'activities',$1)",
+                &[&field],
+            )
+            .await?;
+        let reply = registry.read(&mut db, &scope, key, &explicit).await?;
+        assert_eq!(reply["result"]["accounts"], busy, "with {field} withheld");
+        client
+            .execute(
+                "DELETE FROM field_restrictions
+             WHERE tenant_id=1 AND role_id=2 AND table_id='activities' AND field_id=$1",
+                &[&field],
+            )
+            .await?;
+    }
+    for (change, expected) in [
+        ("", &visible),
+        (
+            "INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted)
+          VALUES('core.activity.diary_sharing',1,'user',101,to_jsonb('title'::text),false)",
+            &visible,
+        ),
+        (
+            "INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted)
+          VALUES('core.activity.diary_sharing',1,'user',103,to_jsonb('busy'::text),false)",
+            &busy,
+        ),
+        (
+            "UPDATE base_settings SET value=to_jsonb('title'::text)
+          WHERE tenant_id=1 AND key='core.activity.diary_sharing' AND scope_id=103",
+            &visible,
+        ),
+        ("UPDATE core_activities SET subject='Passcode: invite-fixture' WHERE tenant_id=1 AND id=508", &masked),
+        ("UPDATE core_activities SET subject='Zoom 123 4567 8901' WHERE tenant_id=1 AND id=508", &masked),
+        ("UPDATE core_activities SET subject='Project review' WHERE tenant_id=1 AND id=508",
+            &json!([{"user_id":101,"busy":true,"entries":[{
+                "title":"Project review","starts_at":"2030-01-01T10:00:00Z","ends_at":"2030-01-01T10:30:00Z"
+            }]}]),
+        ),
+        (
+            "UPDATE core_activities SET subject='Planning — https://meet.google.com/abc-defg-hij',join_url=NULL
+             WHERE tenant_id=1 AND id=508",
+            &masked,
+        ),
+        (
+            "UPDATE core_activities SET subject='Planning — meet.google.com/abc-defg-hij'
+             WHERE tenant_id=1 AND id=508",
+            &json!([{"user_id":101,"busy":true,"entries":[{
+                "title":"Planning — meet.google.com/abc-defg-hij","starts_at":"2030-01-01T10:00:00Z","ends_at":"2030-01-01T10:30:00Z"
+            }]}]),
+        ),
+        (
+            "UPDATE core_activities SET subject='Reconcile Jan.xlsx/Feb.xlsx' WHERE tenant_id=1 AND id=508",
+            &json!([{"user_id":101,"busy":true,"entries":[{
+                "title":"Reconcile Jan.xlsx/Feb.xlsx","starts_at":"2030-01-01T10:00:00Z","ends_at":"2030-01-01T10:30:00Z"
+            }]}]),
+        ),
+        (
+            "UPDATE core_activities SET subject='Acme.com renewal' WHERE tenant_id=1 AND id=508",
+            &json!([{"user_id":101,"busy":true,"entries":[{
+                "title":"Acme.com renewal","starts_at":"2030-01-01T10:00:00Z","ends_at":"2030-01-01T10:30:00Z"
+            }]}]),
+        ),
+        (
+            "UPDATE core_activities SET subject='Budget review',description='Bring figures'
+              WHERE tenant_id=1 AND id=508;
+             WITH provider AS (
+                 INSERT INTO user_identity_providers (tenant_id,company_id,public_id,configured_by,method)
+                 VALUES (1,1,'diary-walkthrough',2,'oidc') RETURNING id
+             )
+             INSERT INTO user_scim_users (tenant_id,provider_id,resource_id,user_id,person_id,
+                    affiliation_id,document,active)
+             SELECT 1,id,'diary-guest',103,103,103,jsonb_build_object('userName','diary-guest'),false
+               FROM provider",
+            &busy,
+        ),
+        (
+            "UPDATE user_scim_users SET active=true WHERE tenant_id=1 AND user_id=103",
+            &visible,
+        ),
+        (
+            "UPDATE core_activities SET shared=false WHERE tenant_id=1 AND id=508",
+            &busy,
+        ),
+        (
+            "UPDATE core_activities SET shared=true,company_id=2 WHERE tenant_id=1 AND id=508",
+            &busy,
+        ),
+        (
+            "UPDATE core_activities SET company_id=1 WHERE tenant_id=1 AND id=508;
+          DELETE FROM user_desks WHERE tenant_id=1 AND person_id=101",
+            &busy,
+        ),
+        (
+            "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,101,1)",
+            &visible,
+        ),
+    ] {
+        client.batch_execute(change).await?;
+        let reply = registry.read(&mut db, &scope, key, &explicit).await?;
+        assert_eq!(&reply["result"]["accounts"], expected, "after {change}");
+    }
+
     input["except_id"] = json!(3);
     assert!(registry.read(&mut db, &scope, key, &input).await.is_err());
     input["except_id"] = json!(4);
@@ -134,13 +262,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let router = bilibi_web::staff_router(app.clone())
         .into_make_service_with_connect_info::<std::net::SocketAddr>();
     let server = tokio::spawn(async move { axum::serve(listener, router).await });
-    let page = meeting_page(addr, &login.token).await?;
+    let page = get_page(addr, &login.token, "/activities/4").await?;
     for (guest, expected) in [(9001, true), (9002, false)] {
         let row = guest_row(&page, guest)?;
         assert_eq!(row.contains(">Busy</span>"), expected, "guest {guest}");
         assert!(!row.contains(">Free</span>"), "guest {guest}");
     }
     assert!(page.contains(">1 guest busy<"));
+    let row = guest_row(&page, 9001)?;
+    assert!(
+        row.contains("Budget review") && !row.contains("Room 7") && !row.contains("Bring figures")
+    );
+    assert!(!row.contains("Staff only") && !row.contains("First"));
+    assert!(!row.contains("meet.example.test") && !row.contains("invite-fixture"));
     assert!(!page.contains("id=\"activity-retry-availability\""));
 
     input["user_ids"] = json!([101]);
@@ -170,7 +304,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ));
     }
     db.release();
-    let page = meeting_page(addr, &login.token).await?;
+    let page = get_page(addr, &login.token, "/activities/4").await?;
     for guest in [9001, 9002] {
         let row = guest_row(&page, guest)?;
         assert!(!row.contains(">Busy</span>"), "guest {guest}");
@@ -204,18 +338,49 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Err(Error::Forbidden)
         ));
     }
+    client
+        .execute(
+            "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed)
+         VALUES (1,2,'core.activity.view',false)",
+            &[],
+        )
+        .await?;
+    db.release();
+    let page = get_page(addr, &login.token, "/settings/calendar-feed").await?;
+    assert!(page.contains("id=\"diary-sharing\""));
+    assert!(!page.contains("id=\"feed-own\""));
+    let pages = app.services.get::<page::PageContracts>(page::SERVICE)?;
+    let reply = pages
+        .submit(
+            &mut db,
+            &page::Call {
+                scope: &scope,
+                credential: &login.token,
+                service: "core/activity.pages",
+                event: "save_diary",
+                contract: "core.activity.set_diary_sharing",
+            },
+            json!({"level":"busy"}),
+        )
+        .await?;
+    assert_eq!(reply["result"], json!({"level":"busy"}));
+    db.release();
+    let saved = get_page(addr, &login.token, "/settings/calendar-feed").await?;
+    assert!(saved.contains(r#"value="busy" checked"#));
+    assert!(!saved.contains(r#"value="title" checked"#));
     server.abort();
     println!("PASS: availability, privacy, adjacency, exclusions, scale and revoked access");
     Ok(())
 }
 
-async fn meeting_page(
+async fn get_page(
     addr: std::net::SocketAddr,
     token: &str,
+    path: &str,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let mut stream = TcpStream::connect(addr).await?;
     let request = format!(
-        "GET /activities/4 HTTP/1.0\r\nHost: {addr}\r\nCookie: {}={}\r\n\r\n",
+        "GET {path} HTTP/1.0\r\nHost: {addr}\r\nCookie: {}={}\r\n\r\n",
         bilibi_web::STAFF_COOKIE,
         token
     );

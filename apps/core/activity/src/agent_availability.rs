@@ -76,11 +76,22 @@ impl ReadHandler for Check {
                 })?;
             let accounts: Vec<_> = check
                 .into_iter()
-                .map(|(user, busy)| json!({"user_id":user, "busy":busy}))
+                .map(|(user, diary)| {
+                    let mut account = json!({"user_id":user, "busy":diary.busy});
+                    if !diary.entries.is_empty() {
+                        account["entries"] =
+                            Value::Array(diary.entries.iter().map(entry).collect());
+                    }
+                    account
+                })
                 .collect();
             Ok(json!({"accounts":accounts}).into())
         })
     }
+}
+
+fn entry(item: &crate::DiaryEntry) -> Value {
+    json!({"title":item.title, "starts_at":item.starts_at.to_string(), "ends_at":item.ends_at.to_string()})
 }
 
 fn input() -> Value {
@@ -93,13 +104,13 @@ fn input() -> Value {
     }})
 }
 fn output() -> Value {
-    json!({"type":"object","description":"accounts has one user_id and busy flag per colleague. Checks scheduled calls and meetings only."})
+    json!({"type":"object","description":"Each account has user_id and busy. The optional entries array lists visible overlaps with title, starts_at and ends_at. Busy time can be private."})
 }
 
 inventory::submit! { Contribution::new(DEFINITIONS, "core/activity.availability", Provenance { module: crate::MODULE, source: file!(), line: line!() }, &Definitions {
     operations: &[Operation {
         key: "core.activity.availability", title: "Check availability",
-        summary: "Check who is busy with a call or meeting during the requested time.",
+        summary: "Check who is busy and show the calls and meetings colleagues share at that time.",
         keywords: &["calendar", "free", "busy", "availability", "overlap", "schedule a meeting"],
         capability: VIEW, input, output, handler: Handler::Read(&Check), channels: Channels::Every, step_up: &[],
     }],

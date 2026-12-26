@@ -271,7 +271,7 @@ inventory::submit! { Contribution::new(bilibi_public::PUBLIC_LINKS, "core/activi
 // The person's own page for it, among their settings.
 inventory::submit! { Contribution::new(ROUTES, "core/activity.feed_settings", provenance!(), &Route {
     method: Method::Get, path: "/settings/calendar-feed", service: crate::web::SERVICE, operation: "feed",
-    access: Access::Capability(VIEW), framed: true,
+    access: Access::SignedIn, framed: true,
     company_scope: CompanyScope::Tenant,
 }) }
 
@@ -336,6 +336,7 @@ inventory::submit! { Contribution::new(PAGE_WRITES, "core/activity.pages", prove
         ("remove_guest", "core.activity.remove_guest"),
         ("send_invites", "core.activity.send_invites"),
         ("create_person", "core.activity.create_person_guest"),
+        ("save_diary", crate::diary::SET),
         ("save_reminder_defaults", "core.activity.set_reminder_defaults"),
         ("save_field", "core.activity.update"),
         ("reopen", "core.activity.update"),

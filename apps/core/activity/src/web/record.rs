@@ -29,7 +29,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 const FORBIDDEN: &str = "change this activity";
-const PRIVATE: &str = "People taking part";
+const PRIVATE: &str = "Creator, assignee, invited colleagues and people who oversee activities";
 const SHARED: &str = "Also readers of the related record";
 /// Long text in the series dialog posts up to this many characters.
 const LIMIT: usize = 10_000;
@@ -922,7 +922,10 @@ impl Detail {
         options: &[(&str, &str)],
         editable: bool,
     ) -> Result<Html> {
-        let field = self.inline(words, a, key, current.0, editable);
+        let mut field = self.inline(words, a, key, current.0, editable);
+        if key == "shared" && a.shape().timed() {
+            field = field.hint(crate::diary::activity_sharing_hint(a.related.is_some()));
+        }
         let editor = render(
             Field::named(key)
                 .id(format!("activity-{}-editor", key.replace('_', "-")))
@@ -1474,14 +1477,10 @@ impl Detail {
             } else {
                 Html::EMPTY
             };
-            if let Some(&busy) = guest.user_id.and_then(|user| availability?.get(&user)) {
-                let (kind, label) = if busy {
-                    (BadgeKind::Warning, "Busy")
-                } else {
-                    (BadgeKind::Success, "Free")
-                };
+            let diary = guest.user_id.and_then(|user| availability?.get(&user));
+            if let Some(diary) = diary {
                 who.push(&Html::text(" "));
-                who.push(&render(Badge::status(kind, label))?);
+                who.push(&super::availability::badge(diary)?);
             }
             if a.shape().timed() && guest.user_id.is_none() && !emails.contains_key(&guest.id) {
                 who.push(&Html::text(" "));
@@ -1530,6 +1529,13 @@ impl Detail {
                     body: Html::text("Create person"),
                     ..Button::default()
                 })?);
+            }
+            if let Some(diary) = diary {
+                who.push(&super::availability::entries(
+                    clock,
+                    &format!("guest-{}", guest.id),
+                    diary,
+                )?);
             }
             who.push(&answer);
             let role = match guest.role.as_str() {
@@ -1713,7 +1719,7 @@ impl Detail {
         let mut notice = Html::EMPTY;
         match &check {
             Ok(availability) => {
-                let busy = availability.values().filter(|&&busy| busy).count();
+                let busy = availability.values().filter(|diary| diary.busy).count();
                 if busy > 0 {
                     let label = if busy == 1 {
                         "1 guest busy".to_owned()

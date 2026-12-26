@@ -8,6 +8,7 @@
 {% call ui::page(variant=bilibi_ui::PageVariant::List) %}
 {% call settings::layout(header=header, current=bilibi_ui::SettingsTab::CalendarFeed, heading="Calendar") %}
 <div class="ui-surface">
+{{ sharing }}
 {{ reminders }}
 {{ own }}
 {{ link }}

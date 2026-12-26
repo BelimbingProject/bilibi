@@ -4,7 +4,7 @@
 **Status:** Accepted; implemented
 **Agents:** claude-code/opus-5.5-high (author)
 **Scope:** Tasks, calls, meetings, notes, guests, invitations and reminders in `apps/core/activity`; customer workflows stay in CX
-**Last Updated:** 2026-12-26 (diary availability)
+**Last Updated:** 2026-12-26 (personal diary sharing)
 
 ## Context
 
@@ -30,7 +30,15 @@ Core supplies one list, one record page, panels on the company and person pages,
 
 ### Private by default
 
-The module's [visibility contract](../../../apps/core/activity/README.md#who-sees-an-activity) governs activity records across all entry points. Scheduling uses the separate [diary availability contract](../../../apps/core/activity/README.md#diary-availability) so colleagues can pick a time while keeping private activity records private.
+The module's [visibility contract](../../../apps/core/activity/README.md#who-sees-an-activity) governs activity records across all entry points.
+
+### Diary sharing
+
+Knowing when a conflicting meeting ends and what it is about helps colleagues coordinate without a second conversation. Each participant can limit disclosure. Sharing stops at the title and times because descriptions can contain meeting credentials and repeat across many diaries. See the [diary availability contract](../../../apps/core/activity/README.md#diary-availability) for the default, the personal choice and the audience.
+
+Calendar and the availability query use the same registered default. Impersonation follows the platform rule. The operator acts as the person whose grants they cover, including that person’s workplace eligibility for diary reads.
+
+Guessing which bare addresses are links hides ordinary filenames and makes disclosure depend on the meeting provider.
 
 ### Reminders in the same module
 

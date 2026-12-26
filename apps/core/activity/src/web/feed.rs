@@ -62,6 +62,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 struct View {
     flash: Html,
     header: Html,
+    sharing: Html,
     reminders: Html,
     own: Html,
     link: Html,
@@ -139,11 +140,18 @@ impl Feed {
         match self.pages.contracts.submit(db, &call, input).await {
             Ok(result) => Ok(Some(result)),
             Err(error) => {
-                let message = match refusal(
-                    error,
-                    "change calendar feed links",
-                    "The link was not changed. Try again.",
-                )? {
+                let (action, retry) = if contract == crate::diary::SET {
+                    (
+                        "change diary sharing",
+                        "Could not save diary sharing. Try again.",
+                    )
+                } else {
+                    (
+                        "change calendar feed links",
+                        "The link was not changed. Try again.",
+                    )
+                };
+                let message = match refusal(error, action, retry)? {
                     Refusal::Message(message) => message,
                     Refusal::Fields(fields) => sentences(&fields),
                 };
@@ -160,10 +168,14 @@ impl Feed {
         credential: &str,
         value: &Value,
     ) -> Result<()> {
-        match event(value)? {
+        let name = event(value)?;
+        if !matches!(name, "browser_timezone" | "save_diary" | "clear-flash") {
+            bilibi_authz::authorize_proof(&**db.get().await?, scope, crate::VIEW).await?;
+        }
+        match name {
             "browser_timezone" => self.zone.accept(value),
             "make_link" | "replace_link" => {
-                let name = if event(value)? == "make_link" {
+                let name = if name == "make_link" {
                     "make_link"
                 } else {
                     "replace_link"
@@ -308,6 +320,27 @@ impl Feed {
                     self.list.next_sort(&key);
                 }
             }
+            "save_diary" => {
+                let form = params::form_values_checked(value, "diary", params::FIELD_LIMIT)
+                    .map_err(Error::refused)?;
+                let Some(level) = form.get("level").filter(|level| !level.is_empty()) else {
+                    return Ok(());
+                };
+                if self
+                    .write(
+                        db,
+                        scope,
+                        credential,
+                        "save_diary",
+                        crate::diary::SET,
+                        json!({"level":level}),
+                    )
+                    .await?
+                    .is_some()
+                {
+                    self.flash = Some((StatusKind::Success, "Diary sharing saved.".into()));
+                }
+            }
             "save_reminder_defaults" => {
                 self.flash = Some(
                     super::reminder_defaults::save(db, &self.pages, scope, credential, value)
@@ -321,7 +354,14 @@ impl Feed {
     }
 
     async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
-        let proof = match &self.confirm {
+        let can_view =
+            match bilibi_authz::authorize_proof(&**db.get().await?, scope, crate::VIEW).await {
+                Ok(()) => true,
+                Err(Error::Forbidden) => false,
+                Err(error) => return Err(error),
+            };
+        let confirm = self.confirm.as_ref().filter(|_| can_view);
+        let proof = match confirm {
             Some(Confirm::Make) => Some((
                 "make_link",
                 "Make your calendar link",
@@ -347,6 +387,92 @@ impl Feed {
             });
         }
         let clock = Clock::new(db, &self.pages, scope, self.zone.zone.as_deref()).await?;
+        let (reminders, own, link, everyone, administrator) = if can_view {
+            let (everyone, administrator) = match self.everyone(db, scope, &clock).await? {
+                Some(everyone) => (everyone, true),
+                None => (Html::EMPTY, false),
+            };
+            (
+                super::reminder_defaults::settings(db, &self.pages, scope).await?,
+                self.own_link(db, scope, &clock).await?,
+                self.new_link()?,
+                everyone,
+                administrator,
+            )
+        } else {
+            (Html::EMPTY, Html::EMPTY, Html::EMPTY, Html::EMPTY, false)
+        };
+        let dialog = match self.confirm.as_ref().filter(|_| can_view) {
+            None => Html::EMPTY,
+            Some(Confirm::Make | Confirm::Replace) => Html::EMPTY,
+            Some(Confirm::Revoke) => render(
+                ConfirmDialog {
+                    id: "feed-confirm",
+                    consequence: "Revoke your calendar link?",
+                    detail: "It stops working at once. Make a new one any time.",
+                    confirm: "Revoke",
+                    working: "Revoking…",
+                    confirm_event: "revoke_link",
+                    cancel_event: "cancel_confirm",
+                }
+                .destructive(),
+            )?,
+            Some(Confirm::RevokeUser(_, name)) => render(
+                ConfirmDialog {
+                    id: "feed-confirm",
+                    consequence: &format!("Revoke {name}’s calendar link?"),
+                    detail: "It stops working at once. They can make a new one.",
+                    confirm: "Revoke",
+                    working: "Revoking…",
+                    confirm_event: "revoke_link",
+                    cancel_event: "cancel_confirm",
+                }
+                .destructive(),
+            )?,
+        };
+        let mut flash = NO_FLASH;
+        if let Some((kind, message)) = &self.flash {
+            match kind {
+                StatusKind::Success => flash.success = message,
+                _ => flash.error = message,
+            }
+        }
+        let html = render(View {
+            flash: render(FlashGroup {
+                id: "feed-flash",
+                flash,
+            })?,
+            header: render(Header {
+                title: Html::text("My settings"),
+                ..Header::default()
+            })?,
+            sharing: super::availability::sharing(&self.pages, db, scope).await?,
+            reminders,
+            own,
+            link,
+            everyone,
+            dialog,
+        })?;
+        let region = render(super::Region {
+            id: "feed-region",
+            target: false,
+            timezone_request: self.zone.request(),
+            body: html,
+        })?;
+        Ok(LiveBody {
+            html: region.to_string(),
+            // The list's search, sort and page belong to the address only
+            // for the administrator who sees the list.
+            query: if administrator {
+                self.list.to_params()
+            } else {
+                HashMap::new()
+            },
+            ..LiveBody::default()
+        })
+    }
+
+    async fn own_link(&self, db: &Db, scope: &Scope, clock: &Clock) -> Result<Html> {
         let mine = self.pages.activities.feed_key(db, scope).await?;
         let mut actions = Html::EMPTY;
         let facts = vec![
@@ -412,12 +538,15 @@ impl Feed {
             items: facts,
         })?);
         body.push(&actions);
-        let own = render(Card {
+        render(Card {
             id: "feed-own",
             body,
             ..Card::default()
-        })?;
-        let link = match &self.link {
+        })
+    }
+
+    fn new_link(&self) -> Result<Html> {
+        match &self.link {
             Some(link) => {
                 let mut body = render(SectionHeading {
                     id: "feed-link-heading",
@@ -431,81 +560,10 @@ impl Feed {
                     id: "feed-link-card",
                     body,
                     ..Card::default()
-                })?
+                })
             }
-            None => Html::EMPTY,
-        };
-        let (everyone, administrator) = match self.everyone(db, scope, &clock).await? {
-            Some(everyone) => (everyone, true),
-            None => (Html::EMPTY, false),
-        };
-        let dialog = match &self.confirm {
-            None => Html::EMPTY,
-            Some(Confirm::Make | Confirm::Replace) => Html::EMPTY,
-            Some(Confirm::Revoke) => render(
-                ConfirmDialog {
-                    id: "feed-confirm",
-                    consequence: "Revoke your calendar link?",
-                    detail: "It stops working at once. Make a new one any time.",
-                    confirm: "Revoke",
-                    working: "Revoking…",
-                    confirm_event: "revoke_link",
-                    cancel_event: "cancel_confirm",
-                }
-                .destructive(),
-            )?,
-            Some(Confirm::RevokeUser(_, name)) => render(
-                ConfirmDialog {
-                    id: "feed-confirm",
-                    consequence: &format!("Revoke {name}’s calendar link?"),
-                    detail: "It stops working at once. They can make a new one.",
-                    confirm: "Revoke",
-                    working: "Revoking…",
-                    confirm_event: "revoke_link",
-                    cancel_event: "cancel_confirm",
-                }
-                .destructive(),
-            )?,
-        };
-        let mut flash = NO_FLASH;
-        if let Some((kind, message)) = &self.flash {
-            match kind {
-                StatusKind::Success => flash.success = message,
-                _ => flash.error = message,
-            }
+            None => Ok(Html::EMPTY),
         }
-        let html = render(View {
-            flash: render(FlashGroup {
-                id: "feed-flash",
-                flash,
-            })?,
-            header: render(Header {
-                title: Html::text("My settings"),
-                ..Header::default()
-            })?,
-            reminders: super::reminder_defaults::settings(db, &self.pages, scope).await?,
-            own,
-            link,
-            everyone,
-            dialog,
-        })?;
-        let region = render(super::Region {
-            id: "feed-region",
-            target: false,
-            timezone_request: self.zone.request(),
-            body: html,
-        })?;
-        Ok(LiveBody {
-            html: region.to_string(),
-            // The list's search, sort and page belong to the address only
-            // for the administrator who sees the list.
-            query: if administrator {
-                self.list.to_params()
-            } else {
-                HashMap::new()
-            },
-            ..LiveBody::default()
-        })
     }
 
     /// The dialog that asks for the operator's current authenticator code
