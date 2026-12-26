@@ -361,7 +361,6 @@ function approveState() {
 function buttons() {
   const done=terminal(),approval=approveState(),approve=$('approve'),reason=$('approve-reason');
   $('actions').hidden=done;
-  reason.hidden=approval.ready;
   if(approval.ready){$('progress').hidden=true;$('progress-label').textContent='';}
   if(done){$('progress').hidden=true;$('row-actions').hidden=true;$('editor').hidden=true;$('subtitle').hidden=true;}
   approve.setAttribute('aria-disabled',String(!approval.ready));approve.disabled=false;
@@ -1077,6 +1076,8 @@ function receipt() {
       const preview=previewFor(row),path=preview.url||preview.path;
       const link=typeof path==='string'&&recordLink(path,'Check record ↗');
       if(link)parts.push(' · ',link);
+      else if((row.key||state.data.key).startsWith('core.company.')&&Number.isSafeInteger(preview.company_id))
+        parts.push(' · Company #'+preview.company_id);
     } else if(row.saveError)parts.push(' — '+errorText(row.saveError));
     return el('li',{},parts);
   });
