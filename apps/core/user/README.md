@@ -212,7 +212,7 @@ and Media keys). The MAC covers the current email, so changing the address voids
 links already sent. Without the key `send_email_verification` and `verify_email`
 answer `VerificationUnavailable`.
 
-Emailed links point at `APP_ORIGIN`: `/reset-password/{token}?email=…` and `/verify-email/{token}`, both served by the Web host. The confirmation page works signed out. The token is a credential path, so logs and error reports mask it.
+Emailed links point at `APP_ORIGIN`: `/reset-password/{token}?email=…` and `/verify-email/{token}`, both served by the Web host. The confirmation page works signed out. The token is a credential path, so logs and error reports mask it. Redeeming a reset link that was sent to the sign-in address also marks that address verified. A link sent to a company recovery address does not.
 
 ## Account identity
 
