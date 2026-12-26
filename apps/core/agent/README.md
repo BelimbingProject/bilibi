@@ -88,7 +88,7 @@ The browser's AI Connect settings also show the app name and source tenant of th
 
 ## Pending AI reviews
 
-**AI reviews** (`/ai/reviews`) and the `core.agent.review.list` read list the working account’s pending reviews (`open` and `refused`), newest first. The list shows the review link, app, status and local creation time. When a review targets one existing record, its label depends on the record owner’s read check. Within the same account and tenant, a connection can see these summaries for reviews from other connections. A company withheld for separate sign-in suppresses record labels. An eligible browser session can also see the draft name for a single new company when it can open the review.
+**AI reviews** (`/ai/reviews`) and the `core.agent.review.list` read list the working account’s pending reviews (`open` and `refused`), newest first. The list shows the review link, app, status and local creation time. The list is empty during impersonation. When a review targets one existing record, its label depends on the record owner’s read check. Within the same account and tenant, a connection can see these summaries for reviews from other connections. A company withheld for separate sign-in suppresses record labels. An eligible browser session can also see the draft name for a single new company when it can open the review.
 
 The read defaults to 25 reviews per page and accepts `page_size` up to 100. Follow `next_page` when `has_more` is true. The bell uses the same summary rules and shows the review creation time in the account’s display format. Its [To do preview](../user/README.md#sign-ins-and-tenant-accounts) describes how to continue and when a status action appears.
 

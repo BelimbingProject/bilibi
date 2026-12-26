@@ -231,7 +231,9 @@ The agent's self-report (ADR 01, "Agent identity at runtime") is `X-Bilibi-Agent
 
 ## Versioned review creation
 
-- `POST /api/v1/reviews` accepts `{"key":"…","entries":[…]}` for one write operation or `{"operations":[…]}` for ordered `{"key":"…","input":{…}}` steps. Either form accepts optional `replaces`. The response contains `review_id`, the same-origin `review_url` for the person to open, and `replaces` when a replacement was requested, alongside the standard HTTP API metadata.
+`POST /api/v1/reviews` accepts `{"key":"…","entries":[…]}` for one write operation or `{"operations":[…]}` for ordered `{"key":"…","input":{…}}` steps. Either form accepts optional `replaces`. The response contains `review_id`, the same-origin `review_url` for the person to open, and `replaces` when a replacement was requested, alongside the standard HTTP API metadata.
+
+Share `review_url` with the person to edit and save in Bilibi. `review_status` is an MCP tool and requires an MCP connection. See [editable write reviews](../base/agent_api/README.md#editable-write-reviews) for the review lifecycle and access rules.
 
 # MCP (`src/mcp.rs`)
 
@@ -283,7 +285,7 @@ as at `/api/v1`; storage failure is `503`. Commit results whose items carry a
 row with operation `mcp.<tool>` or `mcp.<method>`, except an idle chat poll
 (above).
 
-`review_entries` always returns its MCP App resource metadata and a same-origin browser link. The public `initialize` response explains the inline path only when the client advertises the MCP Apps MIME type, but no authorization decision relies on that public metadata. The browser route belongs to `core/agent`; it proves the review's owning account and the switch on its originating connection, then bridges the shared card back to these same tools. `review_status` provides a bounded wait for text-only clients. See [Agent API](../base/agent_api/README.md#editable-write-reviews) for the security and outcome contract.
+`review_entries` returns MCP App resource metadata. The public `initialize` response explains the inline path when the client advertises the MCP Apps MIME type. Public client metadata carries no authority. See [editable write reviews](../base/agent_api/README.md#editable-write-reviews) for browser access, polling and outcomes.
 
 MCP uses the same `record_changed` error shape as `/api/v1`, including `"current_revision"` when an authorized owner reports a stale revision. Lock contention during authentication returns it as an HTTP 422 refusal (without `current_revision`), while `plan` reports it in the step's error object and `commit` returns it as an `isError` tool result.
 
