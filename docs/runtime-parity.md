@@ -9,7 +9,7 @@ Bilibi has no unit tests. Use this checklist to record real app evidence. The wa
 3. Run `python3 scripts/discover-modules.py`, `./bilibi cargo run -p bilibi-web -- migrate`, and `./bilibi cargo run -p bilibi-walkthrough-fixture`. Launch with the isolated database URL and a free local origin and port.
 4. Confirm the app is reachable and log in using only the walkthrough fixture accounts.
 
-The walkthrough fixture (`fixtures/walkthrough`) creates tenants 1 and 2, five permission roles plus the operator's Core Administrator (`core_admin`), seven accounts (three linked to Persons; two of those Persons have business affiliations and explicit desks), 62 tenant 1 companies and one tenant 2 company. Sign-in is by email and the fixture password, with no tenant to choose; re-installing the fixture is idempotent. It is not product data: a real install creates its first operator with `create-owner`. The fixture's password is a fixture credential and must only be used against disposable local databases.
+The walkthrough fixture (`fixtures/walkthrough`) creates tenants 1 and 2, five permission roles plus the operator's Core Administrator (`core_admin`), seven accounts (three linked to Persons; two of those Persons have business affiliations, and the same two accounts hold the explicit desks), 62 tenant 1 companies and one tenant 2 company. Sign-in is by email and the fixture password, with no tenant to choose; re-installing the fixture is idempotent. It is not product data: a real install creates its first operator with `create-owner`. The fixture's password is a fixture credential and must only be used against disposable local databases.
 
 ## Browser proof
 
