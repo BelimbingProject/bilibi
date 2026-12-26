@@ -89,7 +89,7 @@ Every write runs in the caller's `MutationTransaction` with its sealed scope and
 | `add_guest`, `remove_guest` | Invites an active account, a person the actor may view or an email address (at most 50 guests); removes anyone but the assignee (`AssigneeNotRemovable`). No version; the activity is locked |
 | `respond` | Records `accepted`, `declined`, `tentative` or `none`. An account guest answers for themselves with `core.activity.view`; anyone else's answer needs the right to change the activity |
 | `send_invites` | For an open call or meeting still ahead: stamps every guest but the sender `invited_at`, tells account guests in the bell, and queues the invitation email to the others (Invitations) |
-| `availability_on(client, scope, starts_at, ends_at, users, except)` | One busy flag for each distinct requested staff account. The Guests section uses the same check for eligible participants |
+| `availability_on(client, scope, (starts_at, ends_at), users, except, company)` | One busy flag for each distinct requested staff account. The Guests section uses the same check for eligible participants |
 | `feed_key`, `feed_keys(FeedKeyQuery)`, `create_feed_key`, `revoke_feed_key`, `feed(token)` | The calendar feed key and its read ([Calendar feed](#calendar-feed)). `feed_keys` is a page of the tenant's keys for a holder of `core.activity.feed.manage`: searched by the person's name or account email (`base/principal_directory`), sorted by when each was made or last read |
 | `repoint(from, to)` | Moves every live activity related to `from` onto `to`, after `base/records.check` of both; used when a record is converted into another (a lead into a person) |
 | `get`, `guests`, `guest_emails`, `list(Filter)`, `for_record`, `follow_up`, `may_create`, `may_edit`, `may_edit_all` | Reads under the rule above, on the caller's unit of work (`db`). `get_on` and `may_edit_on` take the caller's connection or transaction instead, for a module reading inside its own write. `Filter::between` reads calls and meetings that overlap a range and tasks due in it (up to `CALENDAR_LIMIT`, 501, a page); `Filter::series` one series' occurrences in order; `Sort::Nearest(at)` puts the ones nearest an instant first |
@@ -119,7 +119,7 @@ Errors: `Invalid` with field errors, `Stale`, `NotFound`, `Forbidden`, `AlreadyC
 
 A colleague is busy when a scheduled call or meeting overlaps the requested time and they are the assignee or an account guest who has not declined. Adjacent meetings are free. Each account appears once. A busy flag never stops a save.
 
-The requested start and exclusive end support up to microsecond precision. The planning company is the current filing company by default, or the filing company of the activity being moved. The caller must be able to read an activity to exclude it.
+The requested start and exclusive end support up to microsecond precision. Use `company_id` to choose a writable operating company where you may create activities. If omitted, the check uses the excluded activity’s filing company or your current desk. The caller must be able to read an activity to exclude it.
 
 The agent refuses a request containing an ineligible account. The record page skips ineligible stored participants and checks the remaining assignee and non-declined account guests. A failed check gives no busy or free flags.
 

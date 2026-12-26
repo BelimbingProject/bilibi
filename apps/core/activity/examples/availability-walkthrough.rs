@@ -2,6 +2,10 @@
 //! Run with scripts/run-walkthroughs.sh activity-availability.
 use bilibi_agent_api::Registry;
 use serde_json::json;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+};
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
@@ -14,7 +18,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
     let mut db = pool.open();
     bilibi_walkthrough_fixture::install(&mut db).await?;
-    let app = bilibi_web::App::new(&pool, "https://availability.localhost")?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let app = bilibi_web::App::new(&pool, &format!("http://{addr}"))?;
     let client = bilibi_walkthrough_fixture::checking().await?;
     client.batch_execute(
         "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed)
@@ -97,11 +103,54 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         json!({"user_id":152,"busy":true})
     );
 
+    let mut explicit = json!({"starts_at":"2030-01-01T10:00:00Z","ends_at":"2030-01-01T11:00:00Z",
+        "user_ids":[101], "company_id":1});
+    let reply = registry.read(&mut db, &scope, key, &explicit).await?;
+    assert_eq!(
+        reply["result"]["accounts"],
+        json!([{"user_id":101,"busy":true}])
+    );
+    explicit["company_id"] = json!(100);
+    assert!(registry.read(&mut db, &scope, key, &explicit).await.is_err());
+
     input["except_id"] = json!(3);
     assert!(registry.read(&mut db, &scope, key, &input).await.is_err());
     input["except_id"] = json!(4);
     input["user_ids"] = json!([101, 5]); // Another tenant.
     assert!(registry.read(&mut db, &scope, key, &input).await.is_err());
+    client.batch_execute(
+        "INSERT INTO core_activity_guests(id,tenant_id,activity_id,guest_user_id,role)
+         OVERRIDING SYSTEM VALUE VALUES (9001,1,4,101,'invited'),(9002,1,4,102,'invited');
+         UPDATE users SET status='deleted',deleted_at=now() WHERE tenant_id=1 AND id=102;"
+    ).await?;
+    db.release();
+    let router = bilibi_web::staff_router(app.clone())
+        .into_make_service_with_connect_info::<std::net::SocketAddr>();
+    let server = tokio::spawn(async move { axum::serve(listener, router).await });
+    let mut stream = TcpStream::connect(addr).await?;
+    let request = format!(
+        "GET /activities/4 HTTP/1.0\r\nHost: {addr}\r\nCookie: {}={}\r\n\r\n",
+        bilibi_web::STAFF_COOKIE, login.token
+    );
+    stream.write_all(request.as_bytes()).await?;
+    let mut page = String::new();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        stream.read_to_string(&mut page),
+    )
+    .await??;
+    server.abort();
+    assert_eq!(page.split_whitespace().nth(1), Some("200"));
+    for (guest, expected) in [(9001, true), (9002, false)] {
+        let id = format!("id=\"activity-guest-{guest}\"");
+        let (_, row) = page.split_once(&id).ok_or("missing guest row")?;
+        let (row, _) = row.split_once("</dd>").ok_or("missing guest row end")?;
+        assert_eq!(row.contains(">Busy</span>"), expected, "guest {guest}");
+        assert!(!row.contains(">Free</span>"), "guest {guest}");
+    }
+    assert!(page.contains(">1 guest busy<"));
+    assert!(!page.contains("id=\"activity-retry-availability\""));
+
     input["user_ids"] = json!([101]);
     client.execute("UPDATE principal_capabilities SET is_allowed=false WHERE tenant_id=1 AND user_id=2 AND capability='core.activity.manage'", &[]).await?;
     assert!(registry.read(&mut db, &scope, key, &input).await.is_err());

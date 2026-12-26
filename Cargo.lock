@@ -277,6 +277,7 @@ name = "bilibi-activity"
 version = "0.3.0"
 dependencies = [
  "askama",
+ "axum",
  "bilibi-agent-api",
  "bilibi-authz",
  "bilibi-bulk-data",

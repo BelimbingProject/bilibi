@@ -1608,30 +1608,17 @@ impl Detail {
         })
     }
 
-    async fn availability(&self, db: &Db, scope: &Scope) -> Result<crate::Availability> {
-        let client = db.get().await?;
-        self.pages
-            .activities
-            .record_availability_on(&**client, scope, self.id)
-            .await
-    }
-
     async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
         let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "activities").await?;
         db.release();
 
         let clock = Clock::new(db, &self.pages, scope, self.zone.zone.as_deref()).await?;
-        let mut a = self.pages.activities.get(db, scope, self.id).await?;
-        // Its tags, one more read on this page's connection: `get` takes a
-        // proof client, which cannot read a list of rows.
-        {
-            let connection = db.get().await?;
-            a.tags = crate::store::tags(&**connection, scope.tenant(), &[a.id])
-                .await?
-                .remove(&a.id)
-                .unwrap_or_default();
-        }
+        let (a, guests, check) = self
+            .pages
+            .activities
+            .record_with_availability(db, scope, self.id)
+            .await?;
         let editable = self.pages.activities.may_edit(db, scope, &a).await?;
         if !editable {
             self.assignee_search = None;
@@ -1723,8 +1710,6 @@ impl Detail {
             actions,
             ..Header::default()
         })?);
-        let guests = self.pages.activities.guests(db, scope, self.id).await?;
-        let check = self.availability(db, scope).await;
         let mut notice = Html::EMPTY;
         match &check {
             Ok(availability) => {

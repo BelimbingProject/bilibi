@@ -57,8 +57,16 @@ impl ReadHandler for Check {
                         .ok_or_else(|| invalid("except_id", "must be a positive activity ID"))
                 })
                 .transpose()?;
+            let company = input
+                .get("company_id")
+                .map(|id| {
+                    id.as_i64()
+                        .filter(|id| *id > 0)
+                        .ok_or_else(|| invalid("company_id", "must be a positive whole number"))
+                })
+                .transpose()?;
             let check = owner()?
-                .availability_on(client, scope, start, end, &users, except)
+                .availability_on(client, scope, (start, end), &users, except, company)
                 .await
                 .map_err(|error| match error {
                     Error::Invalid => invalid("user_ids", "choose active staff accounts"),
@@ -80,6 +88,7 @@ fn input() -> Value {
         "starts_at":{"type":"string","maxLength":40,"description":"Start with UTC offset and at most microsecond precision."},
         "ends_at":{"type":"string","maxLength":40,"description":"Exclusive end with UTC offset and at most microsecond precision."},
         "user_ids":{"type":"array","items":{"type":"integer","minimum":1},"description":format!("Choose 1 to {MAX_ACCOUNTS} active staff accounts.")},
+        "company_id":{"type":"integer","minimum":1,"description":"Operating company for the planned activity. Defaults to the excluded activity’s company or your current desk."},
         "except_id":{"type":"integer","minimum":1,"description":"Omit the activity you are moving."}
     }})
 }
