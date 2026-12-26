@@ -483,8 +483,9 @@ impl WriteHandler for SimpleWrite {
                 }
                 Self::GapDismiss => {
                     let (gap_id, version) = parse_id_version(input, "gap_id")?;
+                    let status = input["status"].as_str().unwrap_or("dismissed");
                     let gap = owner()?
-                        .dismiss_gap(tx, scope, gap_id, version, "dismissed")
+                        .dismiss_gap(tx, scope, gap_id, version, status)
                         .await
                         .map_err(|e| map_err(e, "gap_id"))?;
                     Ok(json!(gap).into())
@@ -540,8 +541,9 @@ impl SimpleWrite {
             }
             Self::GapDismiss => {
                 let (gap_id, version) = parse_id_version(input, "gap_id")?;
+                let status = input["status"].as_str().unwrap_or("dismissed");
                 let found = owner()?
-                    .preview_dismiss_gap(sql, scope, gap_id, version, "dismissed")
+                    .preview_dismiss_gap(sql, scope, gap_id, version, status)
                     .await
                     .map_err(|e| map_err(e, "gap_id"))?;
                 json!(found)

@@ -46,6 +46,18 @@ Audiences form a three-rung visibility ladder (`internal`, `partner`, `external`
 | `core.knowledge.gap.record` | `core.knowledge.view` | Record an unanswered question (`without_approval`, PII-scrubbed, deduplicated) |
 | `core.knowledge.gap.list` | `core.knowledge.view` | List unanswered questions ordered by `ask_count` |
 
+## Pages, record panels, dashboard and portal Help
+
+The Platform web app composes `core/knowledge` (`apps/web/Cargo.toml`), and every staff browser write invokes the operation contracts above through `PageContracts` (`Pending::None`):
+
+- **Knowledge at `/knowledge`** (menu item `core.knowledge` under `core`): four addressable `Tab::patch` tabs (`Articles`, `Unanswered`, `Templates`, `Languages`), `+ Article` one-step creation and publication with file uploads, category management, gap writing and dismissal/reopening, reusable Markdown templates, language configuration and translations due for review.
+- **Article page `/knowledge/articles/{id}`** and **citation trace `/knowledge/citations/{article}/{revision}/{start}/{end}`**: read first and edit in place (`InlineEdit`, `InlineChoice`, `InlineSection`, `bilibi_ui::Markdown`), automatic draft forking on live published articles, workflow transitions, usefulness votes, private attachment upload and download, `RecordPicker` related-record links, translations, revision history and `audit.record-history`.
+- **Record panels** (`company.knowledge` on `core/company`, `person.knowledge` on `core/person`, and `knowledge.record-knowledge` on `record.knowledge` for any Domain record): lists linked articles, offers optional suggestions when `query` is supplied, links existing articles, unlinks in one click and creates pre-linked articles.
+- **Dashboard panels** (`bilibi-dashboard`): `knowledge-most-useful`, `knowledge-usefulness`, `knowledge-other-languages`, `knowledge-categories`, `knowledge-search` and `knowledge-unanswered`.
+- **Signed-in portal Help** (`/portal/help`, `/portal/help/articles/{id}`, `/portal/help/articles/{id}/files/{public_id}`, `portal.home` search card and `PortalMenuVisibility` on `portal.help`): serves current published `external` articles and clean attachments to signed-in customers while `knowledge.portal_enabled` and installed `PortalVisibilityHook` entries (`core/knowledge.portal_hooks`: `check`, `preferred_language`, `on_portal_search`, `on_portal_article_view`) allow access.
+
+Customer votes and search activity use the portal account directly (`Pending::HumanOnly`, [ADR 16](../../../docs/architecture/decisions/16-customer-accounts-and-portal.md)). For a portal visibility hook, use `PortalVisibilityHook::new(check)` and add the optional callbacks with its builder methods. A page open counts once, even when the live socket reconnects.
+
 ## Privacy and scheduled work
 
 - `core/knowledge.readers` (`base/personal_data`, kind `core.knowledge.rating`): locates, exports and erases a person's staff and portal votes and daily view rows while keeping anonymous aggregate counts on revisions.

@@ -37,6 +37,26 @@ pub struct Localizations {
     pub items: Vec<Localization>,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct OutdatedTranslation {
+    pub article_id: i64,
+    pub language: String,
+    pub title: String,
+    pub status: String,
+    pub parent_article_id: i64,
+    pub parent_title: String,
+    pub parent_number: i32,
+    pub current_parent_number: i32,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct OtherLanguageArticle {
+    pub article_id: i64,
+    pub language: String,
+    pub title: String,
+    pub outdated: bool,
+}
+
 /// Check BCP-47 language codes accepted by the schema (`^[a-z]{2,3}(-[A-Z]{2})?$`).
 pub fn valid_code(code: &str) -> bool {
     let (primary, region) = match code.split_once('-') {
@@ -613,5 +633,91 @@ impl Knowledge {
             .await?;
         }
         self.revision_on(tx.sql(), scope, article_id, None).await
+    }
+
+    pub(crate) async fn outdated_translations(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        limit: usize,
+    ) -> Result<Vec<OutdatedTranslation>> {
+        let client = db.get().await?;
+        let scope = self.fresh(&**client, scope, VIEW).await?;
+        let cap = i64::try_from(limit.clamp(1, 100)).unwrap_or(50);
+        let rows = client
+            .query(
+                "SELECT a.id, a.language, r.title, r.status, \
+                        p.id, pr.title, COALESCE(a.parent_number, 1), pr.number \
+                 FROM core_knowledge_articles a \
+                 JOIN core_knowledge_revisions r \
+                   ON r.tenant_id=a.tenant_id \
+                  AND r.id=COALESCE(a.active_revision_id, a.published_revision_id) \
+                  AND r.deleted_at IS NULL \
+                 JOIN core_knowledge_articles p \
+                   ON p.tenant_id=a.tenant_id AND p.id=a.parent_article_id AND p.deleted_at IS NULL \
+                 JOIN core_knowledge_revisions pr \
+                   ON pr.tenant_id=p.tenant_id \
+                  AND pr.id=COALESCE(p.published_revision_id, p.active_revision_id) \
+                  AND pr.deleted_at IS NULL \
+                 WHERE a.tenant_id=$1 AND a.deleted_at IS NULL \
+                   AND COALESCE(a.parent_number, 1) < pr.number \
+                 ORDER BY a.updated_at DESC, a.id DESC LIMIT $2",
+                &[&scope.tenant(), &cap],
+            )
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| OutdatedTranslation {
+                article_id: r.get(0),
+                language: r.get(1),
+                title: r.get(2),
+                status: r.get(3),
+                parent_article_id: r.get(4),
+                parent_title: r.get(5),
+                parent_number: r.get(6),
+                current_parent_number: r.get(7),
+            })
+            .collect())
+    }
+
+    pub(crate) async fn published_other_languages(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        limit: usize,
+    ) -> Result<Vec<OtherLanguageArticle>> {
+        let client = db.get().await?;
+        let scope = self.fresh(&**client, scope, VIEW).await?;
+        let base = base_language_on(&**client, scope.tenant()).await?;
+        let cap = i64::try_from(limit.clamp(1, 50)).unwrap_or(10);
+        let rows = client
+            .query(
+                "SELECT a.id, a.language, r.title, \
+                        COALESCE(COALESCE(a.parent_number, pr.number) < pr.number, false) \
+                 FROM core_knowledge_articles a \
+                 JOIN core_knowledge_revisions r \
+                   ON r.tenant_id=a.tenant_id AND r.id=a.published_revision_id AND r.deleted_at IS NULL \
+                 LEFT JOIN core_knowledge_articles p \
+                   ON p.tenant_id=a.tenant_id AND p.id=a.parent_article_id AND p.deleted_at IS NULL \
+                 LEFT JOIN core_knowledge_revisions pr \
+                   ON pr.tenant_id=p.tenant_id \
+                  AND pr.id=COALESCE(p.published_revision_id, p.active_revision_id) \
+                  AND pr.deleted_at IS NULL \
+                 WHERE a.tenant_id=$1 AND a.deleted_at IS NULL \
+                   AND a.language <> $2 \
+                   AND r.status='published' AND (r.expires_at IS NULL OR r.expires_at > now()) \
+                 ORDER BY r.published_at DESC, a.id DESC LIMIT $3",
+                &[&scope.tenant(), &base, &cap],
+            )
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| OtherLanguageArticle {
+                article_id: r.get(0),
+                language: r.get(1),
+                title: r.get(2),
+                outdated: r.get(3),
+            })
+            .collect())
     }
 }

@@ -539,5 +539,13 @@ pub(crate) fn gap_list_schema() -> Value {
     })
 }
 pub(crate) fn gap_dismiss_schema() -> Value {
-    json!({"type": "object", "required": ["gap_id", "version"], "properties": {"gap_id": {"type": "integer"}, "version": {"type": "integer"}}})
+    json!({
+        "type": "object",
+        "required": ["gap_id", "version"],
+        "properties": {
+            "gap_id": {"type": "integer"},
+            "version": {"type": "integer"},
+            "status": {"type": "string", "enum": ["dismissed", "open"], "default": "dismissed"}
+        }
+    })
 }

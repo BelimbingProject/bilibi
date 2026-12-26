@@ -69,6 +69,7 @@ inventory::submit! {
                         APPROVE,
                         MANAGE,
                         bilibi_records::VIEW,
+                        bilibi_search::SEARCH,
                         "companies.view",
                     ],
                 ),
@@ -1411,6 +1412,274 @@ async fn main() -> Result<(), BoxError> {
             )
             .await?;
         tx.commit().await?;
+    }
+
+    // 5b. Staff web pages, global `/` search, `PageContracts` file uploads, dashboard widgets, and signed-in portal help.
+    println!(
+        "== 5b. web pages, global search, PageContracts file uploads, dashboard, and portal help"
+    );
+    {
+        use bilibi_agent_api::{
+            page::{Call as PageCall, PageContracts},
+            ContractFileRef,
+        };
+        use bilibi_ui::{
+            download::DownloadService,
+            page::{LiveInput, LiveRequest, PageRequest, PageService},
+        };
+        use std::collections::HashMap;
+
+        let global_search = app
+            .services
+            .get::<bilibi_search::Search>(bilibi_search::SERVICE)?;
+        let search_found = global_search.suggest(db, &manager, "recovery").await?;
+        let expected_href = format!("/knowledge/articles/{playbook_id}");
+        ensure(
+            search_found
+                .hits
+                .iter()
+                .any(|h| h.kind.id == "core_knowledge_articles" && h.href == expected_href),
+            "global `/` search finds published knowledge articles with /knowledge/articles/{id} link",
+        )?;
+
+        let page_contracts = app
+            .services
+            .get::<PageContracts>(bilibi_agent_api::page::SERVICE)?;
+        let staged_bytes = b"Browser-uploaded attachment via PageContracts\n";
+        let page_call = PageCall {
+            scope: &manager,
+            credential: &mgr_tok,
+            service: "core/knowledge.pages",
+            event: "create_article",
+            contract: "core.knowledge.article.create",
+        };
+        let page_created = page_contracts
+            .submit_with_files(
+                db,
+                &page_call,
+                json!({
+                    "title": "Invoice payment options",
+                    "summary": "Pay invoices by bank transfer or card from your customer account.",
+                    "body_markdown": "## Payment methods\n\nPay online or by bank transfer.",
+                    "audience": "external",
+                    "publish": true
+                }),
+                &[ContractFileRef {
+                    filename: "payment-details.txt",
+                    bytes: staged_bytes,
+                }],
+            )
+            .await?;
+        let page_art_id = page_created["result"]["article_id"]
+            .as_i64()
+            .or_else(|| page_created["article_id"].as_i64())
+            .ok_or("page_created article_id")?;
+
+        let staff_pages = app
+            .services
+            .get::<PageService<Scope, bilibi_database::Error>>("core/knowledge.pages")?;
+        let empty = HashMap::new();
+        for tab_name in ["articles", "unanswered", "templates", "languages"] {
+            let q = HashMap::from([("tab".to_string(), tab_name.to_string())]);
+            let rendered = staff_pages
+                .0
+                .render(PageRequest {
+                    db,
+                    scope: Some(&manager),
+                    operation: "list",
+                    path: &empty,
+                    query: &q,
+                    body: &[],
+                    framed: false,
+                })
+                .await?;
+            ensure(
+                rendered.html.contains("Knowledge"),
+                format!("/knowledge?tab={tab_name} renders"),
+            )?;
+        }
+        let art_path = HashMap::from([("id".to_string(), page_art_id.to_string())]);
+        let art_rendered = staff_pages
+            .0
+            .render(PageRequest {
+                db,
+                scope: Some(&manager),
+                operation: "article",
+                path: &art_path,
+                query: &empty,
+                body: &[],
+                framed: false,
+            })
+            .await?;
+        ensure(
+            art_rendered.html.contains("Invoice payment options")
+                && art_rendered.html.contains("payment-details.txt"),
+            "/knowledge/articles/{id} renders inline article and uploaded file",
+        )?;
+
+        let dash_pages = app
+            .services
+            .get::<PageService<Scope, bilibi_database::Error>>("core/knowledge.dashboard")?;
+        let dash_query = HashMap::from([
+            ("editing".to_string(), "false".to_string()),
+            ("refresh".to_string(), "60000".to_string()),
+        ]);
+        for op in [
+            "useful",
+            "usefulness",
+            "languages",
+            "categories",
+            "search",
+            "unanswered",
+        ] {
+            let p = HashMap::from([("entry".to_string(), format!("w-{op}"))]);
+            let mut panel = dash_pages
+                .0
+                .mount(PageRequest {
+                    db,
+                    scope: Some(&manager),
+                    operation: op,
+                    path: &p,
+                    query: &dash_query,
+                    body: &[],
+                    framed: false,
+                })
+                .await?
+                .ok_or("dashboard widget state")?;
+            let w = panel
+                .update(LiveRequest {
+                    db,
+                    scope: &manager,
+                    credential: &mgr_tok,
+                    input: LiveInput::Refresh,
+                })
+                .await?;
+            ensure(!w.html.is_empty(), format!("dashboard widget {op} renders"))?;
+        }
+
+        let portal_pages = app
+            .services
+            .get::<PageService<PortalScope, bilibi_database::Error>>("core/knowledge.portal")?;
+        let home_path = HashMap::from([("panel".to_string(), "portal-home-help".to_string())]);
+        let home_html = portal_pages
+            .0
+            .render(PageRequest {
+                db,
+                scope: Some(&portal_customer),
+                operation: "home_panel",
+                path: &home_path,
+                query: &empty,
+                body: &[],
+                framed: false,
+            })
+            .await?;
+        ensure(
+            home_html.html.contains("Search help"),
+            "portal.home Search help card renders",
+        )?;
+        let help_list = portal_pages
+            .0
+            .render(PageRequest {
+                db,
+                scope: Some(&portal_customer),
+                operation: "list",
+                path: &empty,
+                query: &empty,
+                body: &[],
+                framed: false,
+            })
+            .await?;
+        ensure(
+            help_list.html.contains("Invoice payment options")
+                && !help_list.html.contains("Parental leave policy")
+                && !help_list.html.contains("Two-factor recovery playbook"),
+            "/portal/help shows external articles and excludes internal articles",
+        )?;
+        let portal_art = portal_pages
+            .0
+            .render(PageRequest {
+                db,
+                scope: Some(&portal_customer),
+                operation: "article",
+                path: &art_path,
+                query: &empty,
+                body: &[],
+                framed: false,
+            })
+            .await?;
+        ensure(
+            portal_art.html.contains("Did this answer your question?"),
+            "/portal/help/articles/{id} renders usefulness prompt",
+        )?;
+        // Exercise the same event permit as the live host. Calling the
+        // facade alone would miss a missing portal page write declaration.
+        let mut help = portal_pages
+            .0
+            .mount(PageRequest {
+                db,
+                scope: Some(&portal_customer),
+                operation: "article",
+                path: &art_path,
+                query: &empty,
+                body: &[],
+                framed: false,
+            })
+            .await?
+            .ok_or("live help article")?;
+        let service = "core/knowledge.portal";
+        let vote = json!({"type": "portal_rate", "vote": "yes"});
+        bilibi_database::page_write::during(
+            bilibi_database::page_write::Event {
+                service,
+                name: "portal_rate".into(),
+                permit: page_contracts.permit(service, "portal_rate"),
+            },
+            help.update(LiveRequest {
+                db,
+                scope: &portal_customer,
+                credential: "",
+                input: LiveInput::Event(&vote),
+            }),
+        )
+        .await?;
+        ensure(
+            knowledge
+                .portal_rating(db, &portal_customer, page_art_id)
+                .await?
+                == Some(true),
+            "a signed-in customer can rate a help article through its live page",
+        )?;
+        let p_files = knowledge
+            .portal_article(db, &portal_customer, page_art_id)
+            .await?
+            .files;
+        ensure(
+            p_files.len() == 1,
+            "portal customer sees external article attachment",
+        )?;
+        let portal_downloads = app
+            .services
+            .get::<DownloadService<PortalScope, bilibi_database::Error>>(
+                "core/knowledge.portal_files",
+            )?;
+        let dl_path = HashMap::from([
+            ("id".to_string(), page_art_id.to_string()),
+            ("public_id".to_string(), p_files[0].public_id.clone()),
+        ]);
+        let dl = portal_downloads
+            .0
+            .serve(bilibi_ui::download::DownloadRequest {
+                db,
+                scope: &portal_customer,
+                operation: "file",
+                path: &dl_path,
+                query: &empty,
+            })
+            .await?;
+        ensure(
+            dl.filename == "payment-details.txt",
+            "portal customer downloads external article attachment",
+        )?;
     }
 
     // 6. Unanswered questions (`without_approval`, PII scrubbing, dedup, auto-close on publish & scheduled sweeps).

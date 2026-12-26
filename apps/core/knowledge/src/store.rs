@@ -736,4 +736,51 @@ impl Knowledge {
         )
         .await
     }
+
+    pub(crate) async fn published_in_category(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        category_id: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<Revision>> {
+        let client = db.get().await?;
+        let scope = self.fresh(&**client, scope, VIEW).await?;
+        let cap = i64::try_from(limit.clamp(1, 50)).unwrap_or(10);
+        query_revisions(
+            &**client,
+            &format!(
+                "{SELECT_REVISION} \
+                 WHERE a.tenant_id=$1 AND a.deleted_at IS NULL \
+                   AND r.id=a.published_revision_id AND r.deleted_at IS NULL \
+                   AND r.status='published' AND (r.expires_at IS NULL OR r.expires_at > now()) \
+                   AND r.category_id IS NOT DISTINCT FROM $2 \
+                 ORDER BY r.useful_count DESC, r.published_at DESC, a.id DESC \
+                 LIMIT $3"
+            ),
+            &[&scope.tenant(), &category_id, &cap],
+        )
+        .await
+    }
+
+    pub(crate) async fn has_active_approval_rule(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+    ) -> Result<bool> {
+        let fresh = {
+            let client = db.get().await?;
+            if !bilibi_authz::holds_proof(&**client, scope, crate::AUTHOR).await? {
+                return Ok(false);
+            }
+            self.authentication.reprove(&**client, scope).await?
+        };
+        let client = db.get_mut_to_read().await?;
+        let tx = client.transaction().await?;
+        let active = crate::approval::active_submission_policy_in(self, &tx, &fresh)
+            .await?
+            .is_some();
+        tx.commit().await?;
+        Ok(active)
+    }
 }

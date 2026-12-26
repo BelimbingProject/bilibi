@@ -9,21 +9,60 @@ use crate::{
     Knowledge, PORTAL_ENABLED, PORTAL_HOOKS, PORTAL_VIEW,
 };
 use bilibi_authz::authorize_portal;
-use bilibi_database::{Db, Error, Result};
+use bilibi_database::{Db, Error, MutationBoundary, Result};
 use bilibi_module_registry::Catalog;
 use bilibi_settings::{Settings, Target as SettingTarget};
 use bilibi_tenancy::{PortalScope, ProofClient, ProofFuture};
 use serde::{Deserialize, Serialize};
-use std::sync::OnceLock;
+use std::{future::Future, pin::Pin, sync::OnceLock};
 use tokio_postgres::{GenericClient, Row};
 
 static INSTALLED_PORTAL_HOOKS: OnceLock<Vec<&'static PortalVisibilityHook>> = OnceLock::new();
 
+pub type PortalCheckHook = fn(&dyn ProofClient, &PortalScope) -> ProofFuture<'static, bool>;
+pub type PortalLanguageHook =
+    fn(&dyn ProofClient, &PortalScope) -> ProofFuture<'static, Option<String>>;
+pub type PortalHookFuture<'a> = Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>;
+pub type PortalActivityHook =
+    for<'a> fn(&'a MutationBoundary, &'a mut Db, &'a PortalScope) -> PortalHookFuture<'a>;
+pub type PortalArticleHook =
+    for<'a> fn(&'a MutationBoundary, &'a mut Db, &'a PortalScope, i64) -> PortalHookFuture<'a>;
+
 /// Optional consumer hook (`core/knowledge.portal_hooks`) allowing an installed
-/// Domain to gate portal help visibility on additional tenant state without Core
+/// Domain to gate portal help visibility, supply a customer's preferred
+/// language, and count settled portal searches or article opens without Core
 /// naming or depending on the Domain.
 pub struct PortalVisibilityHook {
-    pub check: fn(&dyn ProofClient, &PortalScope) -> ProofFuture<'static, bool>,
+    pub check: PortalCheckHook,
+    pub preferred_language: Option<PortalLanguageHook>,
+    pub on_portal_search: Option<PortalActivityHook>,
+    pub on_portal_article_view: Option<PortalArticleHook>,
+}
+
+impl PortalVisibilityHook {
+    pub const fn new(check: PortalCheckHook) -> Self {
+        Self {
+            check,
+            preferred_language: None,
+            on_portal_search: None,
+            on_portal_article_view: None,
+        }
+    }
+
+    pub const fn preferred_language(mut self, f: PortalLanguageHook) -> Self {
+        self.preferred_language = Some(f);
+        self
+    }
+
+    pub const fn on_portal_search(mut self, f: PortalActivityHook) -> Self {
+        self.on_portal_search = Some(f);
+        self
+    }
+
+    pub const fn on_portal_article_view(mut self, f: PortalArticleHook) -> Self {
+        self.on_portal_article_view = Some(f);
+        self
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -297,5 +336,99 @@ impl Knowledge {
             articles,
             total,
         })
+    }
+
+    /// Whether `/portal/help` and the `portal.home` search card are visible to
+    /// `portal` right now (`knowledge.portal_enabled` and every installed
+    /// `PortalVisibilityHook::check`).
+    pub async fn portal_visible(&self, db: &Db, portal: &PortalScope) -> Result<bool> {
+        let client = db.get().await?;
+        match self.check_portal_access(&**client, portal).await {
+            Ok(_) => Ok(true),
+            Err(Error::NotFound | Error::Forbidden) => Ok(false),
+            Err(other) => Err(other),
+        }
+    }
+
+    /// Distinct languages with at least one current published `external`
+    /// article in this tenant.
+    pub async fn portal_languages(
+        &self,
+        db: &mut Db,
+        portal: &PortalScope,
+    ) -> Result<Vec<(String, String)>> {
+        let client = db.get().await?;
+        let fresh = self.check_portal_access(&**client, portal).await?;
+        let rows = client
+            .query(
+                "SELECT DISTINCT a.language, COALESCE(l.name, a.language) \
+                 FROM core_knowledge_articles a \
+                 JOIN core_knowledge_revisions r \
+                   ON r.tenant_id=a.tenant_id AND r.id=a.published_revision_id AND r.deleted_at IS NULL \
+                 LEFT JOIN core_knowledge_languages l \
+                   ON l.tenant_id=a.tenant_id AND l.code=a.language \
+                 WHERE a.tenant_id=$1 AND a.deleted_at IS NULL \
+                   AND r.status='published' AND r.audience='external' \
+                   AND (r.expires_at IS NULL OR r.expires_at > now()) \
+                 ORDER BY 1 ASC",
+                &[&fresh.scope().tenant()],
+            )
+            .await?;
+        Ok(rows.into_iter().map(|r| (r.get(0), r.get(1))).collect())
+    }
+
+    /// Preferred language supplied by an installed `PortalVisibilityHook`, if any.
+    pub async fn portal_preferred_language(
+        &self,
+        db: &Db,
+        portal: &PortalScope,
+    ) -> Result<Option<String>> {
+        let client = db.get().await?;
+        let fresh = self.check_portal_access(&**client, portal).await?;
+        for hook in &self.portal_hooks {
+            if let Some(f) = hook.preferred_language {
+                if let Some(lang) = f(&**client, &fresh)
+                    .await?
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+                {
+                    return Ok(Some(lang));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Best-effort consumer notification for a settled `/portal/help` search.
+    pub async fn notify_portal_search(&self, db: &mut Db, portal: &PortalScope) {
+        for hook in &self.portal_hooks {
+            if let Some(f) = hook.on_portal_search {
+                if let Err(err) = f(&self.boundary, db, portal).await {
+                    bilibi_module_registry::server_log!(
+                        Warning,
+                        "warning: portal search hook failed: {err}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Best-effort consumer notification when a customer opens `/portal/help/articles/{id}`.
+    pub async fn notify_portal_article_view(
+        &self,
+        db: &mut Db,
+        portal: &PortalScope,
+        article_id: i64,
+    ) {
+        for hook in &self.portal_hooks {
+            if let Some(f) = hook.on_portal_article_view {
+                if let Err(err) = f(&self.boundary, db, portal, article_id).await {
+                    bilibi_module_registry::server_log!(
+                        Warning,
+                        "warning: portal article hook failed: {err}"
+                    );
+                }
+            }
+        }
     }
 }

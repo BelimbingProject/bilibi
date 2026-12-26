@@ -1,0 +1,4 @@
+{#- A knowledge article's record page; announced so a following workspace tile can select it. -#}
+{% import "workspace.html" as workspace %}
+{% call workspace::announce(kind="core/knowledge", record_id=id) %}{% endcall %}
+{{ body }}

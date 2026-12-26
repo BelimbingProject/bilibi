@@ -1,16 +1,25 @@
 //! Module vocabulary, tenant settings, Grid tables, Base Records declarations
 //! and Bulk Data record-type contributions for `core/knowledge`.
 use crate::{
-    APPROVE, ARTICLE_RECORD, AUTHOR, CUSTOMER_ASK, DEFAULT_FLOOR, MANAGE, MAX_FLOOR, MIN_FLOOR,
-    MODULE, PORTAL_ENABLED, PORTAL_VIEW, PUBLISH, PUBLISHING_PRINCIPAL, RELEVANCE_FLOOR, VIEW,
+    dashboard, portal_web, web, APPROVE, ARTICLE_RECORD, AUTHOR, CUSTOMER_ASK, DEFAULT_FLOOR,
+    MANAGE, MAX_FLOOR, MIN_FLOOR, MODULE, PORTAL_ENABLED, PORTAL_VIEW, PUBLISH,
+    PUBLISHING_PRINCIPAL, RELEVANCE_FLOOR, VIEW,
 };
 use bilibi_authz::{
     authorize_proof, holds_proof, CapabilityDefinition as C, RoleDefinition,
     SystemPrincipalDefinition, VocabularyContribution, VOCABULARY,
 };
+use bilibi_dashboard::{Size, Widget};
 use bilibi_grid::{Field, FieldType, GridContribution, Source, TableDecl};
 use bilibi_media::{Subject as MediaSubject, SUBJECTS as MEDIA_SUBJECTS};
-use bilibi_module_registry::{Contribution, Provenance};
+use bilibi_module_registry::{
+    contributions::{
+        Access, CompanyScope, Download, Embed, EmbedContext, Method, PageWrites, Pending, Route,
+        DOWNLOADS, EMBEDS, PAGE_WRITES, ROUTES,
+    },
+    Contribution, Provenance,
+};
+use bilibi_portal::{PortalMenuVisibility, PORTAL_MENU_VISIBILITY};
 use bilibi_records::{Access as RecordAccess, Holder, RecordKind, RecordOwner};
 use bilibi_settings::{
     Definition, Editor, ScopeKind, Setting, TenantAdmin, ValueType, DEFINITIONS, TENANT_ADMIN,
@@ -189,7 +198,8 @@ static GRID: GridContribution = GridContribution {
         )
         .label_field("title")
         .time_field("updated_at")
-        .record_types(&[ARTICLE_RECORD]),
+        .record_types(&[ARTICLE_RECORD])
+        .list_address(web::INDEX),
         TableDecl::new(
             "core_knowledge_links",
             "Knowledge article links",
@@ -290,6 +300,7 @@ bilibi_records::declare!(
     "core/knowledge",
     RecordKind::new(ARTICLE_RECORD, "core_knowledge_articles", &RECORDS)
         .singular("article")
+        .page("/knowledge/articles/{id}")
         .searches(&["summary", "language"])
 );
 
@@ -319,7 +330,7 @@ inventory::submit! {
         &bilibi_bulk_data::RecordType {
             label: "Knowledge articles",
             table: "core_knowledge_articles",
-            path: None,
+            path: Some("/knowledge/articles/{id}"),
             id: "id",
             import: Some(bilibi_bulk_data::Import {
                 capability: AUTHOR,
@@ -332,6 +343,332 @@ inventory::submit! {
                 list: "core.knowledge.article.list",
             }),
             bulk_update: None,
+        },
+    )
+}
+
+bilibi_table_columns::owned_table! { "core/knowledge",
+    bilibi_table_columns::OwnedTable::new("core_knowledge_categories")
+        .named(bilibi_table_columns::NameSource::Column("name"))
+}
+
+static SEARCH: bilibi_search::Searchable = bilibi_search::Searchable::new(
+    "core_knowledge_articles",
+    "title",
+    "simple_search_vector",
+    "/knowledge/articles/{id}",
+)
+.subtitle(&["audience", "language"])
+.state("status", &["draft", "expired"])
+.updated("updated_at")
+.normalized();
+bilibi_search::contribute!("core/knowledge", "knowledge.search", &SEARCH);
+
+bilibi_user::declare_staff_assignment!("core/knowledge", bilibi_user::StaffAssignment::new(VIEW));
+
+// Staff routes and one-door sidebar item.
+inventory::submit! {
+    Contribution::new(
+        ROUTES,
+        "core/knowledge.list",
+        provenance!(),
+        &Route {
+            company_scope: CompanyScope::Tenant,
+            method: Method::Get,
+            path: web::INDEX,
+            service: web::SERVICE,
+            operation: "list",
+            access: Access::Capability(VIEW),
+            framed: true,
+        },
+    )
+}
+inventory::submit! {
+    Contribution::new(
+        ROUTES,
+        "core/knowledge.article",
+        provenance!(),
+        &Route {
+            company_scope: CompanyScope::Tenant,
+            method: Method::Get,
+            path: "/knowledge/articles/{id}",
+            service: web::SERVICE,
+            operation: "article",
+            access: Access::Capability(VIEW),
+            framed: true,
+        },
+    )
+}
+inventory::submit! {
+    Contribution::new(
+        ROUTES,
+        "core/knowledge.citation",
+        provenance!(),
+        &Route {
+            company_scope: CompanyScope::Tenant,
+            method: Method::Get,
+            path: "/knowledge/citations/{article}/{revision}/{start}/{end}",
+            service: web::SERVICE,
+            operation: "citation",
+            access: Access::Capability(VIEW),
+            framed: true,
+        },
+    )
+}
+
+bilibi_menu::contribute!(
+    "core/knowledge",
+    bilibi_menu::MenuItem::page("core.knowledge", "Knowledge", web::INDEX)
+        .under("core")
+        .icon("book-open")
+        .requires(bilibi_menu::Requirement::Capability(VIEW))
+        .order(55)
+);
+
+// Record-page Knowledge panels: Core Company, Core Contact, and generic Domain records.
+macro_rules! record_panel {
+    ($id:literal, $slot:literal, $kind:literal, $operation:literal) => {
+        inventory::submit! {
+            Contribution::new(
+                EMBEDS,
+                $id,
+                provenance!(),
+                &Embed {
+                    slot: $slot,
+                    context: EmbedContext::Record { kind: $kind },
+                    service: web::SERVICE,
+                    operation: $operation,
+                    access: Access::Capability(VIEW),
+                },
+            )
+        }
+    };
+}
+record_panel!(
+    "company.knowledge",
+    "company.knowledge",
+    "core/company",
+    "company_panel"
+);
+record_panel!(
+    "person.knowledge",
+    "person.activity.knowledge",
+    "core/person",
+    "person_panel"
+);
+record_panel!(
+    "knowledge.record-knowledge",
+    "record.knowledge",
+    "*",
+    "record_panel"
+);
+
+// Staff page writes share the operations available to AI connections.
+inventory::submit! {
+    Contribution::new(
+        PAGE_WRITES,
+        "core/knowledge.pages",
+        provenance!(),
+        &PageWrites {
+            service: web::SERVICE,
+            contracts: &[
+                ("create_article", "core.knowledge.article.create"),
+                ("save_field", "core.knowledge.article.save"),
+                ("toggle_support", "core.knowledge.article.save"),
+                ("save_article", "core.knowledge.article.save"),
+                ("upload_files", "core.knowledge.article.save"),
+                ("remove_file", "core.knowledge.article.save"),
+                ("transition_article", "core.knowledge.article.transition"),
+                ("delete_article", "core.knowledge.article.delete"),
+                ("rate_article", "core.knowledge.article.rate"),
+                ("link_record", "core.knowledge.article.link"),
+                ("unlink_record", "core.knowledge.article.unlink"),
+                ("localize_article", "core.knowledge.article.localize"),
+                ("mark_current", "core.knowledge.localization.mark_current"),
+                ("dismiss_gap", "core.knowledge.gap.dismiss"),
+                ("save_category", "core.knowledge.category.save"),
+                ("delete_category", "core.knowledge.category.delete"),
+                ("save_template", "core.knowledge.template.save"),
+                ("delete_template", "core.knowledge.template.delete"),
+                ("save_language", "core.knowledge.language.save"),
+                ("make_base_language", "core.knowledge.language.save"),
+                ("remove_language", "core.knowledge.language.remove"),
+            ],
+            pending: Pending::None,
+        },
+    )
+}
+
+// Six `/dashboard` widgets (preserving existing layout IDs plus unanswered questions).
+macro_rules! dash_widget {
+    ($id:literal, $label:literal, $embed_id:literal, $slot:literal, $op:literal, $order:literal, $size:expr) => {
+        bilibi_dashboard::contribute!(
+            "core/knowledge",
+            Widget::new($id, $label, $embed_id)
+                .order($order)
+                .requires(VIEW)
+                .refresh(60_000)
+                .size($size)
+        );
+        inventory::submit! {
+            Contribution::new(
+                EMBEDS,
+                $embed_id,
+                provenance!(),
+                &Embed {
+                    slot: $slot,
+                    context: EmbedContext::Dashboard,
+                    service: dashboard::SERVICE,
+                    operation: $op,
+                    access: Access::Capability(VIEW),
+                },
+            )
+        }
+    };
+}
+dash_widget!(
+    "knowledge-most-useful",
+    "Most useful knowledge articles",
+    "knowledge.dashboard-most-useful",
+    "dashboard.knowledge-most-useful",
+    "useful",
+    80,
+    Size::Small
+);
+dash_widget!(
+    "knowledge-usefulness",
+    "Knowledge article usefulness",
+    "knowledge.dashboard-usefulness",
+    "dashboard.knowledge-usefulness",
+    "usefulness",
+    81,
+    Size::Small
+);
+dash_widget!(
+    "knowledge-other-languages",
+    "Knowledge articles in other languages",
+    "knowledge.dashboard-other-languages",
+    "dashboard.knowledge-other-languages",
+    "languages",
+    82,
+    Size::Small
+);
+dash_widget!(
+    "knowledge-categories",
+    "Knowledge categories and articles",
+    "knowledge.dashboard-categories",
+    "dashboard.knowledge-categories",
+    "categories",
+    83,
+    Size::Small
+);
+dash_widget!(
+    "knowledge-search",
+    "Knowledge search",
+    "knowledge.dashboard-search",
+    "dashboard.knowledge-search",
+    "search",
+    84,
+    Size::Medium
+);
+dash_widget!(
+    "knowledge-unanswered",
+    "Unanswered knowledge questions",
+    "knowledge.dashboard-unanswered",
+    "dashboard.knowledge-unanswered",
+    "unanswered",
+    85,
+    Size::Small
+);
+
+// Portal customers do not have staff agent contracts (ADR 16).
+inventory::submit! {
+    Contribution::new(PAGE_WRITES, portal_web::SERVICE, provenance!(), &PageWrites {
+        service: portal_web::SERVICE,
+        contracts: &[],
+        pending: Pending::HumanOnly {
+            events: &["portal_rate", "filters"],
+            reason: "Only a signed-in customer can rate help or search it on their own portal account. A search may notify a portal activity hook (ADR 16).",
+        },
+    })
+}
+
+// Signed-in customer portal Help: list, article, attachment download, home search card, and menu visibility.
+inventory::submit! {
+    Contribution::new(
+        ROUTES,
+        "core/knowledge.portal-list",
+        provenance!(),
+        &Route {
+            company_scope: CompanyScope::Tenant,
+            method: Method::Get,
+            path: portal_web::HELP_PATH,
+            service: portal_web::SERVICE,
+            operation: "list",
+            access: Access::Portal(PORTAL_VIEW),
+            framed: false,
+        },
+    )
+}
+inventory::submit! {
+    Contribution::new(
+        ROUTES,
+        "core/knowledge.portal-article",
+        provenance!(),
+        &Route {
+            company_scope: CompanyScope::Tenant,
+            method: Method::Get,
+            path: "/portal/help/articles/{id}",
+            service: portal_web::SERVICE,
+            operation: "article",
+            access: Access::Portal(PORTAL_VIEW),
+            framed: false,
+        },
+    )
+}
+inventory::submit! {
+    Contribution::new(
+        DOWNLOADS,
+        "core/knowledge.portal-file",
+        provenance!(),
+        &Download {
+            path: "/portal/help/articles/{id}/files/{public_id}",
+            service: portal_web::FILES_SERVICE,
+            operation: "file",
+            access: Access::Portal(bilibi_portal::PORTAL_ACCOUNT),
+        },
+    )
+}
+inventory::submit! {
+    Contribution::new(
+        EMBEDS,
+        "knowledge.portal-home",
+        provenance!(),
+        &Embed {
+            slot: "portal.home",
+            context: EmbedContext::Portal,
+            service: portal_web::SERVICE,
+            operation: "home_panel",
+            access: Access::Portal(PORTAL_VIEW),
+        },
+    )
+}
+bilibi_menu::contribute!(
+    "core/knowledge",
+    bilibi_menu::MenuItem::page(portal_web::MENU_ITEM, "Help", portal_web::HELP_PATH)
+        .under(bilibi_menu::PORTAL_ROOT)
+        .icon("question-mark-circle")
+        .requires(bilibi_menu::Requirement::Capability(PORTAL_VIEW))
+        .order(55)
+);
+inventory::submit! {
+    Contribution::new(
+        PORTAL_MENU_VISIBILITY,
+        "core/knowledge.portal-menu-visibility",
+        provenance!(),
+        &PortalMenuVisibility {
+            item: portal_web::MENU_ITEM,
+            check: &portal_web::VISIBILITY,
         },
     )
 }

@@ -1,0 +1,387 @@
+//! Secondary sections of `/knowledge/articles/{id}`: attachments, related
+//! records, translations, revision history, and the translation creation modal.
+use super::{
+    article::{ArticlePage, LocalizeModal},
+    article_path, render, status_badge_for, Clock, UPLOAD_FILES,
+};
+use crate::{ArticleView, Language, Localizations, Revision};
+
+use bilibi_database::{Db, Error, Result};
+use bilibi_tenancy::Scope;
+use bilibi_ui::{
+    flex_table::Cell, status_badge, ActionLink, Alert, BadgeKind, BuiltinColumn, Button,
+    ButtonVariant, Card, Choice, Cluster, Combobox, ExpandableCard, Field, FlexRow, FlexTable,
+    Form, Html, IconButton, ListColumns, Modal, ModalWidth, PickerHit, RecordPicker,
+    SectionHeading, StatusKind,
+};
+
+impl ArticlePage {
+    pub(crate) fn render_files_card(&self, view: &ArticleView, editable: bool) -> Result<Html> {
+        let mut body = render(SectionHeading {
+            id: "knowledge-files-heading",
+            title: "Attachments",
+            count: (!view.files.is_empty()).then_some(view.files.len()),
+            ..SectionHeading::default()
+        })?;
+
+        if view.files.is_empty() && !editable {
+            body.push(&Html::text("No attachments."));
+        } else if !view.files.is_empty() {
+            let mut parts = Vec::with_capacity(view.files.len());
+            for f in &view.files {
+                let mut row = vec![render(ActionLink {
+                    id: &format!("knowledge-file-dl-{}", f.public_id),
+                    icon: "arrow-down-tray",
+                    href: &format!("/media/attachments/{}", f.public_id),
+                    title: &format!("Download {}", f.name),
+                    body: Html::text(&f.name),
+                    ..ActionLink::default()
+                })?];
+                if editable {
+                    row.push(render(IconButton {
+                        id: &format!("knowledge-file-rm-{}", f.public_id),
+                        event: "remove_file",
+                        name: "public_id",
+                        value: &f.public_id,
+                        aria_label: &format!("Remove {}", f.name),
+                        ..IconButton::delete("Remove")
+                    })?);
+                }
+                parts.push(render(Cluster { parts: row })?);
+            }
+            body.push(&render(Cluster { parts })?);
+        }
+
+        if editable {
+            let file_input = self
+                .uploads
+                .input(UPLOAD_FILES, "knowledge-article-upload")
+                .label("Add files");
+            let actions = if self.uploads.ready(UPLOAD_FILES).is_empty() {
+                Html::EMPTY
+            } else {
+                render(Button {
+                    id: "knowledge-upload-submit",
+                    button_type: "submit",
+                    variant: ButtonVariant::Primary,
+                    working: "Attaching…",
+                    body: Html::text("Attach files"),
+                    ..Button::default()
+                })?
+            };
+            body.push(&render(Form {
+                id: "knowledge-upload-form",
+                event: "upload_files",
+                body: render(file_input)?,
+                actions,
+                ..Form::default()
+            })?);
+        }
+
+        render(Card {
+            id: "knowledge-article-files-card",
+            role: "region",
+            labelledby: "knowledge-files-heading",
+            body,
+            ..Card::default()
+        })
+    }
+
+    pub(crate) async fn render_links_card(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        view: &ArticleView,
+        can_author: bool,
+    ) -> Result<Html> {
+        let refs: Vec<crate::Reference> = view.links.iter().map(|l| l.record.clone()).collect();
+        let resolved = if refs.is_empty() {
+            Vec::new()
+        } else {
+            self.pages.records.resolve(db, scope, &refs).await?
+        };
+
+        let mut body = render(SectionHeading {
+            id: "knowledge-links-heading",
+            title: "Related records",
+            count: (!resolved.is_empty()).then_some(resolved.len()),
+            ..SectionHeading::default()
+        })?;
+
+        if resolved.is_empty() && !can_author {
+            body.push(&Html::text("No related records."));
+        } else if !resolved.is_empty() {
+            let mut pills = Vec::with_capacity(resolved.len());
+            for (idx, item) in resolved.iter().enumerate() {
+                let mut pair = vec![render(
+                    item.pill(format!("knowledge-related-pill-{idx}"), self.framed),
+                )?];
+                if can_author {
+                    pair.push(render(IconButton {
+                        id: &format!("knowledge-unlink-{idx}"),
+                        event: "unlink_record",
+                        name: "record",
+                        value: &format!("{}:{}", item.reference.kind, item.reference.id),
+                        aria_label: "Unlink record",
+                        ..IconButton::new("unlink", "Unlink")
+                    })?);
+                }
+                pills.push(render(Cluster { parts: pair })?);
+            }
+            body.push(&render(Cluster { parts: pills })?);
+        }
+
+        if can_author {
+            let hits: Vec<PickerHit> = self
+                .record_hits
+                .iter()
+                .map(|h| PickerHit {
+                    value: format!("{}:{}", h.kind, h.id),
+                    label: h.label.clone(),
+                    kind_label: h.kind.clone(),
+                    instant: None,
+                })
+                .collect();
+            let picker = RecordPicker::new(
+                "knowledge-link-picker",
+                "related",
+                "record",
+                "Link a record",
+                &self.record_query,
+                &hits,
+                None,
+                ("link_record", "clear_record_search"),
+                Vec::new(),
+            );
+            body.push(&render(Form {
+                id: "knowledge-link-form",
+                event: "search_records",
+                change: true,
+                body: render(picker)?,
+                actions: Html::EMPTY,
+                ..Form::default()
+            })?);
+        }
+
+        render(Card {
+            id: "knowledge-article-links-card",
+            role: "region",
+            labelledby: "knowledge-links-heading",
+            body,
+            ..Card::default()
+        })
+    }
+
+    pub(crate) fn render_translations_card(
+        &self,
+        rev: &Revision,
+        locs: &Localizations,
+        languages: &[Language],
+        can_author: bool,
+    ) -> Result<Html> {
+        let taken: Vec<&str> = std::iter::once(locs.source_language.as_str())
+            .chain(locs.items.iter().map(|i| i.language.as_str()))
+            .collect();
+        let can_add_translation =
+            can_author && languages.iter().any(|l| !taken.contains(&l.code.as_str()));
+
+        let mut actions = Html::EMPTY;
+        if let Some(parent_id) = rev.parent_article_id {
+            actions.push(&render(ActionLink {
+                id: "knowledge-source-article-link",
+                href: &article_path(parent_id),
+                body: Html::text(&format!("Source article ({})", locs.source_language)),
+                ..ActionLink::default()
+            })?);
+            if rev.parent_number.unwrap_or(1) < locs.source_number && can_author {
+                actions.push(&render(Button {
+                    id: "knowledge-mark-current-btn",
+                    button_type: "button",
+                    event: "mark_current",
+                    working: "Saving…",
+                    body: Html::text("Mark up to date"),
+                    ..Button::default()
+                })?);
+            }
+        }
+        if can_add_translation {
+            actions.push(&render(Button {
+                id: "knowledge-open-localize",
+                button_type: "button",
+                event: "open_localize",
+                body: Html::text("Add translation"),
+                ..Button::default()
+            })?);
+        }
+
+        let lang_name = languages
+            .iter()
+            .find(|l| l.code == rev.language)
+            .map_or(rev.language.as_str(), |l| l.name.as_str());
+        let summary = if locs.items.is_empty() {
+            format!("Written in {lang_name}")
+        } else if locs.items.len() == 1 {
+            "1 translation".into()
+        } else {
+            format!("{} translations", locs.items.len())
+        };
+
+        let mut body = Html::EMPTY;
+        if !actions.is_empty() {
+            body.push(&actions);
+        }
+        if locs.items.is_empty() {
+            body.push(&Html::text("No translations yet."));
+        } else {
+            let mut parts = Vec::with_capacity(locs.items.len());
+            for item in &locs.items {
+                let mut row = vec![
+                    super::article_link(
+                        item.article_id,
+                        &format!("{} ({})", item.title, item.language),
+                        self.framed,
+                    )?,
+                    status_badge_for(&item.status),
+                ];
+                if item.outdated {
+                    row.push(status_badge(BadgeKind::Warning, "Needs review"));
+                }
+                parts.push(render(Cluster { parts: row })?);
+            }
+            body.push(&render(Cluster { parts })?);
+        }
+
+        render(ExpandableCard {
+            id: "knowledge-translations-card",
+            title: "Translations",
+            summary: &summary,
+            open: rev.parent_article_id.is_some() || !locs.items.is_empty(),
+            body,
+            ..ExpandableCard::default()
+        })
+    }
+
+    pub(crate) fn render_revisions_card(
+        &self,
+        revisions: &[Revision],
+        current_number: i32,
+        clock: &Clock,
+    ) -> Result<Html> {
+        // no table: revision history rows of the article already open on this page
+        let cols = ListColumns::mount(
+            "knowledge-article-revisions",
+            vec![
+                BuiltinColumn::new("number", "Revision"),
+                BuiltinColumn::new("status", "Status"),
+                BuiltinColumn::new("created", "Created"),
+                BuiltinColumn::new("open", "View"),
+            ],
+        )
+        .map_err(|_| Error::Internal)?;
+        let mut rows = Vec::with_capacity(revisions.len());
+        for r in revisions {
+            let open_cell = if r.number == current_number {
+                status_badge(BadgeKind::Neutral, "Showing")
+            } else {
+                render(ActionLink {
+                    id: &format!("knowledge-rev-open-{}", r.number),
+                    href: &format!("{}?revision={}", article_path(self.article_id), r.number),
+                    body: Html::text("Open"),
+                    ..ActionLink::default()
+                })?
+            };
+            rows.push(
+                FlexRow::new(r.id.to_string())
+                    .cell("number", Cell::text(format!("#{}", r.number)))
+                    .slot("status", status_badge_for(&r.status))
+                    .cell("created", clock.instant_cell(&r.created_at))
+                    .slot("open", open_cell),
+            );
+        }
+        let mut table = FlexTable::new("knowledge-revisions-table", cols.flex_columns(), rows);
+        table.framed = false;
+        table.caption = "Article revisions";
+        let summary = if revisions.len() == 1 {
+            "1 revision".into()
+        } else {
+            format!("{} revisions", revisions.len())
+        };
+        render(ExpandableCard {
+            id: "knowledge-revisions-card",
+            title: "Revisions",
+            summary: &summary,
+            open: false,
+            body: render(table)?,
+            ..ExpandableCard::default()
+        })
+    }
+
+    pub(crate) fn render_localize_modal(
+        state: &LocalizeModal,
+        languages: &[Language],
+        locs: &Localizations,
+        current_lang: &str,
+    ) -> Result<Html> {
+        let taken: Vec<&str> = std::iter::once(locs.source_language.as_str())
+            .chain(std::iter::once(current_lang))
+            .chain(locs.items.iter().map(|i| i.language.as_str()))
+            .collect();
+        let choices: Vec<Choice> = languages
+            .iter()
+            .filter(|l| !taken.contains(&l.code.as_str()))
+            .map(|l| Choice::new(format!("{} ({})", l.name, l.code), &l.code))
+            .collect();
+        let mut body = Html::EMPTY;
+        if let Some(err) = &state.error {
+            body.push(&render(Alert {
+                id: "knowledge-localize-error",
+                kind: StatusKind::Error,
+                body: Html::text(err),
+                ..Alert::default()
+            })?);
+        }
+        body.push(&render(
+            Combobox::new("knowledge-localize-language", "localize[language]")
+                .label("Language")
+                .value(&state.language)
+                .options(choices),
+        )?);
+        body.push(&render(
+            Field::in_form("localize", "title")
+                .id("knowledge-localize-title")
+                .label("Translated title")
+                .value(&state.title)
+                .required(),
+        )?);
+        let mut actions = render(Button {
+            id: "knowledge-localize-cancel",
+            button_type: "button",
+            event: "close_localize",
+            body: Html::text("Cancel"),
+            ..Button::default()
+        })?;
+        actions.push(&render(Button {
+            id: "knowledge-localize-save",
+            button_type: "submit",
+            variant: ButtonVariant::Primary,
+            working: "Creating…",
+            body: Html::text("Create draft"),
+            ..Button::default()
+        })?);
+        let form = render(Form {
+            id: "knowledge-localize-form",
+            event: "localize_article",
+            body,
+            actions,
+            ..Form::default()
+        })?;
+        render(Modal {
+            id: "knowledge-localize-modal",
+            title: "Add translation",
+            cancel_event: "close_localize",
+            width: ModalWidth::Narrow,
+            body: form,
+            ..Modal::default()
+        })
+    }
+}

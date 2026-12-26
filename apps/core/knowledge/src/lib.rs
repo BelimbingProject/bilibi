@@ -9,6 +9,7 @@ mod authoring;
 mod categories;
 mod citations;
 mod contributions;
+mod dashboard;
 mod files;
 mod gaps;
 mod links;
@@ -20,11 +21,13 @@ mod operations_write;
 mod passages;
 mod personal_data;
 mod portal;
+mod portal_web;
 mod publishing;
 mod ratings;
 mod store;
 mod templates;
 mod transitions;
+mod web;
 mod workflow;
 
 use bilibi_search as _;
@@ -38,7 +41,10 @@ pub use gaps::{normalize_topic, scrub_pii, Gap, GapInput, GapPage, GapQuery};
 pub use links::RelatedLink;
 pub use localizations::{valid_code, Language, Localization, Localizations};
 pub use passages::{extract_sections, outline, replace_section, slugify, SectionOutline};
-pub use portal::{CustomerArticle, CustomerDiscovery, CustomerQuery, PortalVisibilityHook};
+pub use portal::{
+    CustomerArticle, CustomerDiscovery, CustomerQuery, PortalActivityHook, PortalArticleHook,
+    PortalHookFuture, PortalVisibilityHook,
+};
 pub use ratings::{RatingSummary, UsefulnessSummary};
 pub use store::{
     ArticleView, Discovery, Draft, Facets, Publication, Revision, Search, SelectedSection, TagFacet,
@@ -144,21 +150,28 @@ inventory::submit! {
             "base/agent_api",
             "base/authz",
             "base/bulk_data",
+            "base/dashboard",
             "base/database",
             "base/datetime",
             "base/grid",
+            "base/locale",
             "base/media",
+            "base/menu",
             "base/module_registry",
             "base/notifications",
             "base/personal_data",
+            "base/principal_directory",
             "base/queue",
             "base/records",
             "base/schedule",
             "base/search",
             "base/settings",
+            "base/table_columns",
             "base/tenancy",
+            "base/ui",
             "base/workflow",
             "core/portal",
+            "core/user",
         ],
         migrations: &[(
             "core-knowledge-001-knowledge",
@@ -193,6 +206,46 @@ inventory::submit! {
                             schedule: services.get("base/schedule.store")?,
                         },
                     ))))
+                },
+            },
+            Service {
+                id: web::SERVICE,
+                factory: |services| {
+                    Ok(Arc::new(bilibi_ui::page::PageService::<
+                        Scope,
+                        bilibi_database::Error,
+                    >(Arc::new(web::Pages::new(services)?))))
+                },
+            },
+            Service {
+                id: dashboard::SERVICE,
+                factory: |services| {
+                    Ok(Arc::new(bilibi_ui::page::PageService::<
+                        Scope,
+                        bilibi_database::Error,
+                    >(Arc::new(dashboard::Panels::new(services)?))))
+                },
+            },
+            Service {
+                id: portal_web::SERVICE,
+                factory: |services| {
+                    Ok(Arc::new(bilibi_ui::page::PageService::<
+                        bilibi_tenancy::PortalScope,
+                        bilibi_database::Error,
+                    >(Arc::new(portal_web::PortalPages(
+                        services.get(SERVICE)?,
+                    )))))
+                },
+            },
+            Service {
+                id: portal_web::FILES_SERVICE,
+                factory: |services| {
+                    Ok(Arc::new(bilibi_ui::download::DownloadService::<
+                        bilibi_tenancy::PortalScope,
+                        bilibi_database::Error,
+                    >(Arc::new(portal_web::PortalFiles(
+                        services.get(SERVICE)?,
+                    )))))
                 },
             },
         ],

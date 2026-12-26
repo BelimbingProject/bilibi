@@ -472,4 +472,28 @@ impl Knowledge {
             not_useful_votes: row.get(3),
         })
     }
+
+    pub async fn least_useful(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        limit: usize,
+    ) -> Result<Vec<Revision>> {
+        let client = db.get().await?;
+        let scope = self.fresh(&**client, scope, VIEW).await?;
+        let cap = i64::try_from(limit.clamp(1, 20)).unwrap_or(5);
+        store::query_revisions(
+            &**client,
+            &format!(
+                "{} WHERE a.tenant_id=$1 AND a.deleted_at IS NULL \
+                 AND r.id=a.published_revision_id AND r.deleted_at IS NULL \
+                 AND r.status='published' AND r.not_useful_count > 0 \
+                 AND (r.expires_at IS NULL OR r.expires_at > now()) \
+                 ORDER BY r.not_useful_count DESC, r.useful_count ASC, a.id DESC LIMIT $2",
+                store::SELECT_REVISION
+            ),
+            &[&scope.tenant(), &cap],
+        )
+        .await
+    }
 }
