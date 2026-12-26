@@ -39,6 +39,11 @@ pub(crate) async fn render_history(
         .iter()
         .map(|fact| approval_event(fact, history, label))
         .collect::<Result<Vec<_>>>()?;
+    let changes = history
+        .events
+        .iter()
+        .filter(|fact| !matches!(fact["event"].as_str(), Some("submitted" | "routed")))
+        .count();
     History::new(
         "approval-history",
         "Approval history",
@@ -46,7 +51,7 @@ pub(crate) async fn render_history(
         &display.timezone,
         display.mode.as_str(),
     )
-    .expandable_card("approval-history-card", "change")
+    .expandable_card("approval-history-card", "change", changes)
     .map_err(|_| Error::Internal)
 }
 

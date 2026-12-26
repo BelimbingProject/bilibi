@@ -98,7 +98,7 @@ A field its owner declares in [`SENSITIVE_FIELDS`](../audit/README.md#sensitive-
 
 ## Record History (`record.history` embed)
 
-On one record, **History** appears after the first change and counts saves after creation. The count stays visible when a filter finds no matches. On a collection it includes new records.
+**History** appears when the trail contains a change and counts the saves that qualify. A record's own creation is excluded, while adding a contributed record counts as a change to its parent. On a collection, creating a record is excluded from the count. The count stays visible when a filter finds no matches.
 
 The quiet **History** action opens the [shared History panel](../ui/README.md#history) beside the record. On a phone the panel fills the screen. It lists up to 50 recent mutations, newest first, with one entry for each save and record it changed, and times in the top-bar zone. An edit recorded as one row per field still shows as one entry. Record ID, tenant ID and version are left out, as are empty fields of a creation or deletion. Field and Person narrow that trail. Mine picks changes attributed to the signed-in account, including its AI changes. All clears the filters.
 

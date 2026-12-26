@@ -273,14 +273,13 @@ impl<'a> History<'a> {
         self
     }
 
-    /// A secondary timeline. Mark creation with `Circle::Created` so the
-    /// count covers moves only. Keep creation in the unfolded chronology.
-    pub fn expandable_card(&self, id: &str, change: &str) -> askama::Result<crate::Html> {
-        let count = self
-            .entries
-            .iter()
-            .filter(|row| !matches!(row.event.circle, Circle::Created))
-            .count();
+    /// A secondary timeline with the owner's change count and the full chronology.
+    pub fn expandable_card(
+        &self,
+        id: &str,
+        change: &str,
+        count: usize,
+    ) -> askama::Result<crate::Html> {
         if count == 0 {
             return Ok(crate::Html::EMPTY);
         }

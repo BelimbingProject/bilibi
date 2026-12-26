@@ -3,10 +3,10 @@
 
 {#- The live panel root keeps the disclosure's open state across replies.
     The owner's read uses these form values and renders the shared History. -#}
-{% macro panel(id, title, field, person, mine, all, limit_note, count="") %}
+{% macro panel(id, title, field, person, mine, all, limit_note, count) %}
 {% if count == "0" %}<div id="{{ id }}" data-target="{{ id }}" hidden></div>{% else %}
 <div id="{{ id }}" data-hook="DisclosureDismiss" data-live-expanded data-keep-on-blur data-click-away data-target="{{ id }}" class="relative inline-block text-left">
-  <button type="button" id="{{ id }}-toggle" title="History" data-event="toggle" aria-expanded="false" aria-controls="{{ id }}-panel" class="peer ui-touch-target py-1 {{ bilibi_ui::DEMOTED_ACTION_CLASS }} cursor-pointer">{% call ui::icon(name="history", class="size-4") %}{% endcall %} History{% if !count.is_empty() %} ({{ count }}){% endif %}</button>
+  <button type="button" id="{{ id }}-toggle" title="History" data-event="toggle" aria-expanded="false" aria-controls="{{ id }}-panel" class="peer ui-touch-target py-1 {{ bilibi_ui::DEMOTED_ACTION_CLASS }} cursor-pointer">{% call ui::icon(name="history", class="size-4") %}{% endcall %} History ({{ count }})</button>
   <section id="{{ id }}-panel" aria-labelledby="{{ id }}-heading" class="ui-history-panel hidden peer-aria-expanded:flex">
     <div class="flex items-center justify-between gap-2">
       <h2 id="{{ id }}-heading" class="text-base font-semibold text-ink-strong">{{ title }}</h2>

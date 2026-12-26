@@ -154,6 +154,23 @@ impl Stored {
 pub fn render(stored: &Stored, flash: FlashMap<'_>) -> Result<String, Error> {
     let fragment = |rendered: askama::Result<Html>| rendered.map_err(|_| Error::Internal);
     let presentation = &stored.presentation;
+    let mut locale = bilibi_locale::LocaleField::choices()
+        .in_form(
+            crate::contributions::LANGUAGE.anchor,
+            "appearance[locale]",
+            crate::contributions::LANGUAGE.title,
+        )
+        .value(presentation.own_locale);
+    locale.options.insert(
+        0,
+        Choice::new(
+            format!(
+                "Use installation default ({})",
+                bilibi_locale::label(stored.installation_locale)
+            ),
+            "",
+        ),
+    );
     let view = AppearanceView {
         flash: fragment(Html::render(&FlashGroup {
             id: "flash-group",
@@ -177,19 +194,7 @@ pub fn render(stored: &Stored, flash: FlashMap<'_>) -> Result<String, Error> {
                 checked: presentation.theme == value,
             })
             .into(),
-        locale: fragment(Html::render(
-            &bilibi_locale::LocaleField::choices()
-                .in_form(
-                    crate::contributions::LANGUAGE.anchor,
-                    "appearance[locale]",
-                    crate::contributions::LANGUAGE.title,
-                )
-                .value(presentation.own_locale)
-                .placeholder(format!(
-                    "Default · {}",
-                    bilibi_locale::label(stored.installation_locale)
-                )),
-        ))?,
+        locale: fragment(Html::render(&locale))?,
         timezone: fragment(Html::render(
             &Field::named("appearance[timezone_mode]")
                 .id(crate::contributions::TIME_ZONE.anchor)

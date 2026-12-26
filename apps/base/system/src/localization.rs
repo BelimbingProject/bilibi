@@ -11,7 +11,7 @@ use bilibi_ui::{
 };
 use serde_json::{json, Value};
 
-/// Description for page search.
+/// The line under the page title, shared with `Page::description` so page search matches it.
 pub(super) const DESCRIPTION: &str = "Set the language and regional formats for the whole system.";
 pub(super) struct Editor {
     pages: SystemPages,
@@ -41,7 +41,8 @@ impl Editor {
                     required: true,
                     ..Attrs::default()
                 })
-                .wrapper_class("mb-0"),
+                .wrapper_class("mb-0")
+                .hint("Sets how dates and numbers look, and the default language."),
             save: render(Button {
                 id: "localization-save",
                 button_type: "submit",
@@ -58,7 +59,7 @@ impl Editor {
         })?;
         cards.push(&render(Card {
             id: "localization-provenance",
-            title: "Current settings",
+            title: "Current locale",
             inner_class: "px-4",
             body: provenance(&resolved)?,
             ..Card::default()
@@ -72,7 +73,7 @@ impl Editor {
         Ok(render(LocalePage {
             header: render(Header {
                 title: Html::text("Language and region"),
-                subtitle: "",
+                subtitle: DESCRIPTION,
                 ..Header::default()
             })?,
             cards,
@@ -163,50 +164,60 @@ struct LocalePage<'a> {
     flash: FlashMap<'a>,
     variant: PageVariant,
 }
+#[derive(Template)]
+#[template(
+    source = r#"{{ facts|safe }}<p class="pb-2 pt-2 text-xs text-ink-subtle">Choosing a region does not mean the screens are translated.</p>"#,
+    ext = "html"
+)]
+struct Provenance {
+    facts: Html,
+}
 fn provenance(resolved: &Resolved) -> Result<Html> {
     let locale = format!(
-        "{} · {}",
-        resolved.locale,
-        bilibi_locale::label(resolved.locale)
+        "{} ({})",
+        bilibi_locale::label(resolved.locale),
+        resolved.locale
     );
     let source = match resolved.source {
         Source::Manual => "Selected manually",
-        Source::DeclaredDefault => "Installation default",
-        Source::PlatformOperatorAddress => "Company address",
+        Source::DeclaredDefault => "Using declared default",
+        Source::PlatformOperatorAddress => "Inferred from platform-operator company address",
     };
-    render(Facts {
-        id: "localization-provenance-facts",
-        items: vec![
-            Fact {
-                id: "localization-effective-locale",
-                title: "Saved locale",
-                value: Html::text(&locale),
-            },
-            Fact {
-                id: "localization-language",
-                title: "Language code",
-                value: Html::text(resolved.language),
-            },
-            Fact {
-                id: "localization-source",
-                title: "Source",
-                value: Html::text(source),
-            },
-            Fact {
-                id: "localization-inferred-country",
-                title: "Country from address",
-                value: Html::text(
-                    resolved
-                        .inferred_country
-                        .as_deref()
-                        .unwrap_or("Not recorded"),
-                ),
-            },
-            Fact {
-                id: "localization-message-catalogues",
-                title: "Interface language",
-                value: Html::text("English"),
-            },
-        ],
+    render(Provenance {
+        facts: render(Facts {
+            id: "localization-provenance-facts",
+            items: vec![
+                Fact {
+                    id: "localization-effective-locale",
+                    title: "Effective locale",
+                    value: Html::text(&locale),
+                },
+                Fact {
+                    id: "localization-language",
+                    title: "Translation language",
+                    value: Html::text(resolved.language),
+                },
+                Fact {
+                    id: "localization-source",
+                    title: "Source",
+                    value: Html::text(source),
+                },
+                Fact {
+                    id: "localization-inferred-country",
+                    title: "Inferred country",
+                    value: Html::text(
+                        resolved
+                            .inferred_country
+                            .as_deref()
+                            .unwrap_or("Not recorded"),
+                    ),
+                },
+                Fact {
+                    id: "localization-message-catalogues",
+                    title: "Shared UI message catalogues",
+                    value: Html::text("en"),
+                },
+            ],
+        })?,
     })
 }

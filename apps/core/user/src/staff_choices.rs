@@ -113,6 +113,12 @@ pub struct StaffChoice {
     pub name: String,
 }
 
+impl StaffChoice {
+    fn picker_label(&self) -> String {
+        format!("{} (account #{})", self.name, self.id)
+    }
+}
+
 /// Live staff only, as `standing` proves them on every sign-in: an active
 /// identity, an active and not SCIM-deactivated account, and a linked Person
 /// that has not been retired. Shared by the staff search and
@@ -247,6 +253,7 @@ pub struct StaffInlinePicker<'a> {
 impl StaffInlinePicker<'_> {
     /// Search posts `staff[search]`; a pick raises `record=<account id>`.
     pub fn inline(self) -> bilibi_ui::InlinePicker {
+        let selected_label = self.selected.map(StaffChoice::picker_label);
         bilibi_ui::InlinePicker {
             id: self.id.into(),
             label: self.label.into(),
@@ -256,20 +263,17 @@ impl StaffInlinePicker<'_> {
                 .selected
                 .map(|staff| staff.id.to_string())
                 .unwrap_or_default(),
-            display: self.selected.map_or_else(
-                || bilibi_ui::Html::text("Unassigned"),
-                |staff| bilibi_ui::Html::text(&staff.name),
-            ),
+            display: bilibi_ui::Html::text(selected_label.as_deref().unwrap_or("Unassigned")),
             editable: self.editable,
             editing: self.editing,
             query: self.query.into(),
-            placeholder: self.selected.map_or("", |staff| &staff.name).into(),
+            placeholder: selected_label.unwrap_or_default(),
             hits: self
                 .hits
                 .iter()
                 .map(|staff| bilibi_ui::PickerHit {
                     value: staff.id.to_string(),
-                    label: staff.name.clone(),
+                    label: staff.picker_label(),
                     kind_label: String::new(),
                     instant: None,
                 })

@@ -292,15 +292,16 @@ function measurePage() {
       add('facts', `${grid.querySelector('dl')?.id || 'Facts'}: ${facts.length} fields, ${blanks.length} visible dashes above the fold`);
     }
   }
-  const badges = new Set(visible('[data-page-header] [data-badge]').map(readText));
+  const labelKey = el => readText(el).toLowerCase();
+  const badges = new Set(visible('[data-page-header] [data-badge]').map(labelKey));
   const statuses = new Set(visible('[data-fact] > dd')
     .filter(dd => dd.previousElementSibling?.matches('dt') && /^status$/i.test(readText(dd.previousElementSibling)))
-    .map(readText));
+    .map(labelKey));
   for (const status of statuses) {
     if (status && status !== '—' && badges.has(status)) add('echo', 'Header badge repeats the status fact');
   }
   for (const subtitle of visible('[data-page-header] > div:first-child > p')) {
-    const text = readText(subtitle);
+    const text = labelKey(subtitle);
     if (text && (badges.has(text) || statuses.has(text))) add('echo', 'Page subtitle repeats the status');
   }
   const headings = visible('h2, h3, [role="heading"]');
@@ -308,7 +309,7 @@ function measurePage() {
     const heading = headings.find(h => tab.compareDocumentPosition(h) & Node.DOCUMENT_POSITION_FOLLOWING);
     const count = tab.querySelector(':scope > span.tabular-nums');
     const label = count ? readText(tab).slice(0, -readText(count).length).trim() : readText(tab);
-    if (heading && label === readText(heading)) {
+    if (heading && label.toLowerCase() === labelKey(heading)) {
       add('echo', `Active tab${tab.id ? ' ' + tab.id : ''} repeats the next heading`);
     }
   }

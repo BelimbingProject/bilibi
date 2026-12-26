@@ -26,7 +26,7 @@ Attach a paginated list's `Pagination` directly to its `FlexTable` with `.pagina
 
 ## History
 
-For secondary history, call `history.expandable_card("status-changes", "status change")?`. Use a card ID distinct from the timeline ID. The closed card uses the history label and counts changes. Mark creation with `Circle::Created` to keep it in the timeline but out of the count. An empty or creation-only history returns empty HTML.
+For secondary history, call `history.expandable_card("status-changes", "status change", change_count)?`. Use a card ID distinct from the timeline ID. The closed card shows the owner's change count and opens to the full chronology. A zero count returns empty HTML.
 
 Render `history::History::new(id, label, events, &display.timezone, display.mode.as_str())` with `Html::render`. Pass events in display order with stable page-unique IDs and UTC `jiff::Timestamp` instants. The component groups adjacent events by the date in the top-bar zone and follows changes to the display mode.
 
