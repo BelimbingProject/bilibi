@@ -124,6 +124,9 @@ tr[data-state=done] { background:var(--success-surface); } tr[data-state=exclude
   .import-grid td:empty { display:none; }
 }
 #actions { position:sticky; bottom:0; padding:8px 0; background:var(--color-background-primary,var(--surface)); }
+.preview { padding:12px; display:grid; gap:8px; }
+.preview>article { border-top:1px solid var(--line); padding-top:8px; }
+@media(max-width:500px) { .preview { padding:8px; } }
 @media(pointer:coarse) { input,select { min-height:40px; } button { min-height:40px; } }
 </style></head><body>
 <div id="replaced" role="alert" hidden></div>
