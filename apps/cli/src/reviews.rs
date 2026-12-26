@@ -71,7 +71,13 @@ impl Cli {
             };
             match serde_json::from_str::<Value>(&self.text(&source)?) {
                 Ok(list @ Value::Array(_)) => json!({"operations": list}),
-                Ok(object @ Value::Object(_)) => object,
+                Ok(Value::Object(object))
+                    if object.len() == 2
+                        && object.contains_key("key")
+                        && object.contains_key("entries") =>
+                {
+                    Value::Object(object)
+                }
                 _ => {
                     return Err(Problem::usage(
                         "the file must be a JSON list of {\"key\":..,\"input\":{..}} steps or a {\"key\":..,\"entries\":[..]} object",
@@ -155,10 +161,6 @@ impl Cli {
             vec![format!(
                 "Still {state}; run `bilibi-axi review-status {review_id} --wait 25` again while waiting"
             )]
-        } else if matches!(state, "saved" | "edited_and_saved") {
-            vec![
-                "Tell the person what was saved and include the returned Bilibi links in your reply without waiting to be asked; never invent a URL".to_owned(),
-            ]
         } else {
             Vec::new()
         };
