@@ -437,7 +437,7 @@ impl Activities {
     ) -> Result<std::collections::HashMap<i64, String>> {
         let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
-        Ok(invitations::guest_emails(&**client, &scope, guests).await)
+        invitations::guest_emails(&**client, &scope, guests).await
     }
     /// The unsaved copy of a closed activity Mark done and create new offers:
     /// its values, related record and guests, with the status reset.

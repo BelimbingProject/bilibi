@@ -2023,7 +2023,7 @@ impl Store<'_> {
                 "has nobody to invite but you; add a guest first",
             )]));
         }
-        let emails = crate::invitations::guest_emails(client, scope, &guests).await;
+        let emails = crate::invitations::guest_emails(client, scope, &guests).await?;
         if !emails.is_empty() && !crate::invitations::may_ask(client, scope).await? {
             return Err(WriteError::Forbidden);
         }
@@ -2064,7 +2064,20 @@ impl Store<'_> {
                 Box::pin(async move {
                     let rows = sql
                         .query(
-                            &format!("UPDATE core_activity_guests SET invited_at=now() WHERE tenant_id=$1 AND activity_id=$2 AND id=ANY($3) RETURNING {GUEST_COLUMNS}"),
+                            &format!(
+                                "WITH targets AS MATERIALIZED (
+                                     SELECT id, invited_at, invite_sent_at FROM core_activity_guests
+                                     WHERE tenant_id=$1 AND activity_id=$2 AND id=ANY($3)
+                                     ORDER BY id FOR UPDATE
+                                 ), request AS (
+                                     SELECT greatest(clock_timestamp(),
+                                         max(greatest(invited_at, invite_sent_at)) + interval '1 microsecond') AS at
+                                     FROM targets
+                                 )
+                                 UPDATE core_activity_guests SET invited_at=request.at FROM request
+                                 WHERE tenant_id=$1 AND activity_id=$2 AND id IN (SELECT id FROM targets)
+                                 RETURNING {GUEST_COLUMNS}"
+                            ),
                             &[&tenant, &activity_id, &ids],
                         )
                         .await?;

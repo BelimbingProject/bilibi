@@ -1394,6 +1394,14 @@ async fn main() -> Result<()> {
     // A second invitation that ends unsent must not erase the first, which the
     // guest was emailed: invite, move the meeting, invite again and cancel.
     let activities = app.services.get::<Activities>(bilibi_activity::SERVICE)?;
+    let mut resend_db = pool.open();
+    let resend_client = resend_db.get_mut().await?;
+    let mut resend_tx = mutations
+        .begin(
+            resend_client,
+            browser_t1.mutation_context("walkthrough.reinvite"),
+        )
+        .await?;
     {
         let client = db.get_mut().await?;
         let mut tx = mutations
@@ -1431,24 +1439,36 @@ async fn main() -> Result<()> {
             )
             .await?
             .get(0);
-        let client = db.get_mut().await?;
-        let mut tx = mutations
-            .begin(client, browser_t1.mutation_context("walkthrough.reinvite"))
-            .await?;
         let moved = Patch {
             starts_at: Some("2099-01-06T10:00:00Z".parse().map_err(internal)?),
             ends_at: Some("2099-01-06T11:00:00Z".parse().map_err(internal)?),
             ..Patch::default()
         };
         activities
-            .update(&mut tx, &browser_t1, meeting_id, version, &moved)
+            .update(&mut resend_tx, &browser_t1, meeting_id, version, &moved)
             .await
             .map_err(internal)?;
-        activities
-            .send_invites(&mut tx, &browser_t1, meeting_id)
+        let resend = activities
+            .send_invites(&mut resend_tx, &browser_t1, meeting_id)
             .await
             .map_err(internal)?;
-        let job: i64 = tx
+        let guest = resend
+            .guests
+            .iter()
+            .find(|guest| guest.email.as_deref() == Some("guest@example.test"))
+            .ok_or(Error::Internal)?;
+        checks.check(
+            "A resend transaction started before acceptance records a new request after that send",
+            matches!(
+                (guest.invited_at, guest.invite_sent_at),
+                (Some(requested), Some(sent)) if requested > sent
+            ),
+            format!(
+                "requested={:?} previous send={:?}",
+                guest.invited_at, guest.invite_sent_at
+            ),
+        );
+        let job: i64 = resend_tx
             .sql()
             .query_one(
                 "SELECT max(id) FROM base_queue_jobs WHERE tenant_id=1 AND worker_id='core/activity-invites'",
@@ -1456,9 +1476,10 @@ async fn main() -> Result<()> {
             )
             .await?
             .get(0);
-        bilibi_queue::cancel_for(&mut tx, &browser_t1, job).await?;
-        tx.commit().await?;
+        bilibi_queue::cancel_for(&mut resend_tx, &browser_t1, job).await?;
+        resend_tx.commit().await?;
     }
+    resend_db.release();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     let (invited, sent) = loop {
         let row = db

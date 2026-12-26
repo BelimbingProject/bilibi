@@ -202,14 +202,16 @@ pub(crate) async fn person_email(
     client: &dyn ReadClient,
     scope: &Scope,
     person: PersonId,
-) -> Option<String> {
-    let person = bilibi_person::read_person(client, scope, person)
-        .await
-        .ok()?;
+) -> Result<Option<String>> {
+    let person = match bilibi_person::read_person(client, scope, person).await {
+        Ok(person) => person,
+        Err(Error::NotFound | Error::Forbidden) => return Ok(None),
+        Err(error) => return Err(error),
+    };
     if person.retired_at.is_some() || person.masked.iter().any(|f| f == "email") {
-        return None;
+        return Ok(None);
     }
-    person.email.filter(|email| email_shape(email))
+    Ok(person.email.filter(|email| email_shape(email)))
 }
 
 /// Guest email addresses the reader may use, by guest id: an address
@@ -219,11 +221,11 @@ pub(crate) async fn guest_emails(
     client: &dyn ReadClient,
     scope: &Scope,
     guests: &[GuestRow],
-) -> HashMap<i64, String> {
+) -> Result<HashMap<i64, String>> {
     let mut emails = HashMap::new();
     for guest in guests {
         let email = match (guest.user_id, guest.person, &guest.email) {
-            (None, Some(person), _) => person_email(client, scope, person).await,
+            (None, Some(person), _) => person_email(client, scope, person).await?,
             (None, None, Some(email)) => Some(email.clone()),
             _ => None,
         };
@@ -231,7 +233,7 @@ pub(crate) async fn guest_emails(
             emails.insert(guest.id, address.email);
         }
     }
-    emails
+    Ok(emails)
 }
 
 /// The activity's time as its filing company reads it, named, and in UTC:
@@ -380,7 +382,7 @@ impl InviteJob {
                 .and_then(|p| PersonId::new(p).ok());
             let address: Option<String> = row.get(2);
             let email = match (person, address) {
-                (Some(person), _) => person_email(&**client, &scope, person).await,
+                (Some(person), _) => person_email(&**client, &scope, person).await?,
                 (None, address) => address,
             };
             let Some(to) = email.and_then(|email| Address::new(None, &email).ok()) else {
@@ -428,7 +430,7 @@ impl InviteJob {
                 Box::pin(async move {
                     let rows = sql
                         .query(
-                            "UPDATE core_activity_guests SET invite_sent_at=clock_timestamp() WHERE tenant_id=$1 AND activity_id=$2 AND id=$3 AND invited_at=$4 RETURNING id",
+                            "UPDATE core_activity_guests SET invite_sent_at=greatest(clock_timestamp(), invited_at) WHERE tenant_id=$1 AND activity_id=$2 AND id=$3 AND invited_at=$4 RETURNING id",
                             &[&tenant, &id, &guest, &system(Some(invited_at))],
                         )
                         .await?;

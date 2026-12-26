@@ -723,7 +723,7 @@ impl Detail {
                         self.flash = Some(if queued + told == 0 {
                             (
                                 StatusKind::Error,
-                                "Add a guest with an active account or email address.".into(),
+                                "Add a guest with an active account or usable email address.".into(),
                             )
                         } else {
                             (StatusKind::Success, format!("{}.", parts.join(", ")))
@@ -1407,10 +1407,10 @@ impl Detail {
         })
     }
 
-    /// The guests: who, their role, their answer, whether an invitation went
-    /// out, and a warning on a guest with no email address the reader may
-    /// use. Editors add a person or an address and remove anyone but the
-    /// assignee; an account guest answers for themselves.
+    /// The guests: who, their role, their answer, invitation status, and a
+    /// warning on a guest with no usable email address. Editors add a person
+    /// or an address and remove anyone but the assignee. Account guests
+    /// answer for themselves.
     async fn guests(
         &self,
         db: &mut Db,
@@ -1507,11 +1507,11 @@ impl Detail {
                 who.push(&Html::text(" "));
                 who.push(&render(Badge::status(
                     BadgeKind::Warning,
-                    "No email address",
+                    "No usable email address",
                 ))?);
             }
             let (invited, sent) = if guest.user_id.is_some() {
-                (("Bell notification", guest.invited_at), None)
+                (("Invitation requested", guest.invited_at), None)
             } else {
                 let unconfirmed = guest
                     .invited_at
