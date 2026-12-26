@@ -87,7 +87,7 @@ impl Slot {
     }
     pub(super) fn with_companies(mut self, scope: &Scope, companies: Vec<(i64, String)>) -> Self {
         self.picker_shown = crate::web::company::show_picker(scope, &companies);
-        if let Some(id) = crate::web::company::default_company(scope, None, &companies) {
+        if let Some(id) = crate::web::company::default_company(scope, &companies) {
             self.company_id = id.to_string();
         }
         self.companies = companies;

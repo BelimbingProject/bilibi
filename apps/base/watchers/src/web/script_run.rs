@@ -13,17 +13,20 @@ use tokio_postgres::GenericClient;
 
 #[derive(Default)]
 pub(super) struct ScriptRunner {
-    version: Option<i32>,
-    table_label: String,
-    initial_hits: Vec<PickerHit>,
     states: BTreeMap<(i32, usize), PickerState>,
 }
 
 #[derive(Default)]
 struct PickerState {
     query: String,
-    hits: Option<Vec<PickerHit>>,
-    selected: Option<(String, String)>,
+    selected: Option<String>,
+}
+
+#[derive(Default)]
+pub(super) struct PickerResults {
+    table_label: String,
+    searches: BTreeMap<String, Vec<PickerHit>>,
+    selections: BTreeMap<String, Option<PickerHit>>,
 }
 
 fn parse_key(raw: &str) -> Option<(i32, usize)> {
@@ -46,30 +49,24 @@ fn escape_like(input: &str) -> String {
 
 async fn query_trigger_records(
     client: &(impl GenericClient + Sync),
-    watchers: &Watchers,
     scope: &Scope,
-    trigger_key: &str,
+    catalog: &bilibi_grid::Catalog,
+    table: &str,
     query: &str,
+    exact: bool,
 ) -> (String, Vec<PickerHit>) {
-    let Some(trigger) = watchers.trigger(trigger_key) else {
-        return ("Record".into(), Vec::new());
-    };
-    let table = trigger.definition.table;
-    let Ok(catalog) = bilibi_grid::Catalog::for_scope(client, scope).await else {
-        return ("Record".into(), Vec::new());
-    };
     let Some(root) = catalog.table(table) else {
         return ("Record".into(), Vec::new());
     };
     let kind_label = root.label().to_owned();
-    let Ok(key_expr) = bilibi_grid::scalar_expression(&catalog, table, root.key()) else {
+    let Ok(key_expr) = bilibi_grid::scalar_expression(catalog, table, root.key()) else {
         return (kind_label, Vec::new());
     };
     let label_expr = root
         .decl
         .label_field
         .filter(|field| !catalog.masked(root.id(), field))
-        .and_then(|field| bilibi_grid::scalar_expression(&catalog, table, field).ok());
+        .and_then(|field| bilibi_grid::scalar_expression(catalog, table, field).ok());
     let display_expr = match label_expr {
         Some(expr) => format!("COALESCE(({expr})::text, '')"),
         None => format!("({key_expr})::text"),
@@ -77,16 +74,16 @@ async fn query_trigger_records(
     let sql = format!(
         "SELECT ({key_expr})::text AS id, {display_expr} AS label FROM {} r \
          WHERE $1::bigint IS NOT NULL AND $2::bigint IS NOT NULL AND $3::bigint IS NOT DISTINCT FROM $3::bigint \
-           AND ($4::text = '' OR ({display_expr}) ILIKE '%' || $4 || '%' ESCAPE '\\' OR ({key_expr})::text ILIKE '%' || $4 || '%' ESCAPE '\\') \
+           AND (CASE WHEN $5 THEN ({key_expr})::text = $4 ELSE $4::text = '' OR ({display_expr}) ILIKE '%' || $4 || '%' ESCAPE '\\' OR ({key_expr})::text ILIKE '%' || $4 || '%' ESCAPE '\\' END) \
          ORDER BY ({key_expr})::text DESC LIMIT 20",
         root.scoped_source()
     );
     let company = scope.current_company().map(|c| c.get());
-    let pattern = escape_like(query.trim());
+    let pattern = if exact { query.to_owned() } else { escape_like(query) };
     let Ok(explain_row) = client
         .query_one(
             &format!("EXPLAIN (FORMAT JSON) {sql}"),
-            &[&scope.tenant(), &scope.user(), &company, &pattern],
+            &[&scope.tenant(), &scope.user(), &company, &pattern, &exact],
         )
         .await
     else {
@@ -100,7 +97,7 @@ async fn query_trigger_records(
         return (kind_label, Vec::new());
     }
     let Ok(rows) = client
-        .query(&sql, &[&scope.tenant(), &scope.user(), &company, &pattern])
+        .query(&sql, &[&scope.tenant(), &scope.user(), &company, &pattern, &exact])
         .await
     else {
         return (kind_label, Vec::new());
@@ -138,24 +135,51 @@ pub(super) fn runnable(view: &WatcherView, number: i32) -> Option<Definition> {
 }
 
 impl ScriptRunner {
-    pub(super) async fn prime(
+    pub(super) async fn results(
         &mut self,
         client: &(impl GenericClient + Sync),
         watchers: &Watchers,
         scope: &Scope,
         trigger: &str,
-        version: Option<i32>,
-    ) {
-        if self.version == version {
-            return;
+        runnable: Option<(i32, &Definition)>,
+    ) -> PickerResults {
+        let Some((version, definition)) = runnable else {
+            self.states.clear();
+            return PickerResults::default();
+        };
+        let scripts = definition.scripts().count();
+        self.states.retain(|&(number, script), _| number == version && script <= scripts);
+        let Some(trigger) = watchers.trigger(trigger) else {
+            self.states.clear();
+            return PickerResults::default();
+        };
+        let Ok(catalog) = bilibi_grid::Catalog::for_scope(client, scope).await else {
+            self.states.clear();
+            return PickerResults::default();
+        };
+        let table = trigger.definition.table;
+        let mut results = PickerResults::default();
+        for script in 1..=scripts {
+            let state = self.states.entry((version, script)).or_default();
+            if let Some(id) = state.selected.as_ref() {
+                if !results.selections.contains_key(id) {
+                    let (label, hits) = query_trigger_records(client, scope, &catalog, table, id, true).await;
+                    results.table_label = label;
+                    results.selections.insert(id.clone(), hits.into_iter().next());
+                }
+                if results.selections[id].is_some() {
+                    continue;
+                }
+                state.selected = None;
+            }
+            let query = state.query.trim();
+            if !results.searches.contains_key(query) {
+                let (label, hits) = query_trigger_records(client, scope, &catalog, table, query, false).await;
+                results.table_label = label;
+                results.searches.insert(query.to_owned(), hits);
+            }
         }
-        *self = Self::default();
-        if let Some(version) = version {
-            let (label, hits) = query_trigger_records(client, watchers, scope, trigger, "").await;
-            self.version = Some(version);
-            self.table_label = label;
-            self.initial_hits = hits;
-        }
+        results
     }
 
     pub(super) async fn submit(
@@ -178,7 +202,7 @@ impl ScriptRunner {
             .states
             .get(&(number, usize::try_from(script).map_err(|_| Error::Invalid)?))
             .and_then(|state| state.selected.as_ref())
-            .map_or("", |(id, _)| id.as_str());
+            .map_or("", String::as_str);
         let call = Call {
             scope,
             credential,
@@ -197,15 +221,7 @@ impl ScriptRunner {
         Ok((script, outcome))
     }
 
-    pub(super) async fn handle(
-        &mut self,
-        db: &mut Db,
-        pages: &Pages,
-        scope: &Scope,
-        watcher_id: i64,
-        kind: &str,
-        value: &Value,
-    ) -> Result<bool> {
+    pub(super) fn handle(&mut self, kind: &str, value: &Value) -> Result<bool> {
         let get = |k: &str| value.get(k).and_then(Value::as_str);
         match kind {
             "script_subject_change" => {
@@ -225,60 +241,22 @@ impl ScriptRunner {
                     .chars()
                     .take(100)
                     .collect();
-                let client = db.get().await?;
-                let view = pages.watchers.get(&**client, scope, watcher_id).await?;
-                if !bilibi_authz::decide(&**client, scope, crate::RUN_SCRIPT)
-                    .await?
-                    .allowed
-                    || runnable(&view, version)
-                        .is_none_or(|definition| definition.scripts().nth(script - 1).is_none())
-                {
-                    return Err(Error::Forbidden);
-                }
-                if self.states.get(&(version, script)).map_or("", |state| &state.query) == query {
-                    return Ok(true);
-                }
-                let hits = if query.trim().is_empty() {
-                    None
-                } else {
-                    Some(query_trigger_records(
-                        &**client,
-                        &pages.watchers,
-                        scope,
-                        &view.summary.trigger,
-                        &query,
-                    ).await.1)
-                };
-                let state = self.states.entry((version, script)).or_default();
-                state.query = query;
-                state.hits = hits;
+                self.states.entry((version, script)).or_default().query = query;
             }
             "script_subject_pick" => {
                 let (version, script) = get("key").and_then(parse_key).ok_or(Error::Invalid)?;
                 let record = get("record")
-                    .map(str::trim)
                     .filter(|r| !r.is_empty() && r.len() <= 200)
                     .ok_or(Error::Invalid)?;
-                let label = self
-                    .states
-                    .get(&(version, script))
-                    .and_then(|s| s.hits.as_ref())
-                    .unwrap_or(&self.initial_hits)
-                    .iter()
-                    .find(|hit| hit.value == record)
-                    .map(|hit| hit.label.clone())
-                    .ok_or(Error::Invalid)?;
                 let state = self.states.entry((version, script)).or_default();
-                state.selected = Some((record.to_owned(), label));
+                state.selected = Some(record.to_owned());
                 state.query.clear();
-                state.hits = None;
             }
             "script_subject_clear" => {
                 let (version, script) = get("key").and_then(parse_key).ok_or(Error::Invalid)?;
                 if let Some(state) = self.states.get_mut(&(version, script)) {
                     state.selected = None;
                     state.query.clear();
-                    state.hits = None;
                 }
             }
             _ => return Ok(false),
@@ -289,15 +267,16 @@ impl ScriptRunner {
 
 pub(super) fn cards(
     runner: &ScriptRunner,
+    results: &PickerResults,
     definition: &crate::definition::Definition,
     dom: &str,
     version: i32,
 ) -> Result<Html> {
     let mut cards = Html::EMPTY;
-    let field_label = if runner.table_label.is_empty() {
+    let field_label = if results.table_label.is_empty() {
         "Record"
     } else {
-        runner.table_label.as_str()
+        results.table_label.as_str()
     };
     for (index, script) in definition.scripts().enumerate() {
         let number = index + 1;
@@ -305,11 +284,10 @@ pub(super) fn cards(
         let picker_id = format!("{form_id}-subject");
         let state = runner.states.get(&(version, number));
         let query = state.map_or("", |s| s.query.as_str());
-        let hits = state
-            .and_then(|s| s.hits.as_deref())
-            .unwrap_or(&runner.initial_hits);
+        let hits = results.searches.get(query.trim()).map_or(&[][..], Vec::as_slice);
         let selected = state.and_then(|s| {
-            let (id, label) = s.selected.as_ref()?;
+            let id = s.selected.as_ref()?;
+            let label = &results.selections.get(id)?.as_ref()?.label;
             let pill = RelatedRecord::new(
                 format!("{picker_id}-pill"),
                 "",

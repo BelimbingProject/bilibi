@@ -39,6 +39,7 @@ pub(crate) struct Panel {
     anchor: String,
     framed: bool,
     kind: Option<Shape>,
+    just_created: Option<i64>,
     columns: ListColumns,
     zone: BrowserZone,
     dialog: Option<Dialog>,
@@ -84,6 +85,7 @@ impl Panel {
             anchor: anchor.clone(),
             framed: request.framed,
             kind: None,
+            just_created: None,
             // columns: ACTIVITIES
             columns: ListColumns::mount(
                 &format!("{anchor}-activities"),
@@ -129,6 +131,7 @@ impl Panel {
             "filters" => {
                 let filters = params::form_values_checked(value, FILTERS_FORM, params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
+                self.just_created = None;
                 self.kind = filters.get("kind").and_then(|kind| Shape::parse(kind));
             }
             "grid" => {
@@ -179,11 +182,8 @@ impl Panel {
                 if dialog.submit_event() != name {
                     return Err(Error::Invalid);
                 }
-                if dialog
-                    .submit(db, &pages, scope, credential, value)
-                    .await?
-                    .is_some()
-                {
+                if let Some(id) = dialog.submit(db, &pages, scope, credential, value).await? {
+                    self.just_created = Some(id);
                     self.notice = Some((NoticeKind::Success, dialog.created_message(), None));
                     if self.kind.is_some_and(|kind| kind != dialog.shape()) {
                         self.kind = None;
@@ -302,11 +302,24 @@ impl Panel {
             page_size: ROWS,
             ..Filter::default()
         };
-        let page = self
+        let mut page = self
             .pages
             .activities
             .for_record_filtered(db, scope, &self.record, filter)
             .await?;
+        if let Some(id) = self.just_created.filter(|id| !page.entries.iter().any(|a| a.id == *id)) {
+            match self.pages.activities.get(db, scope, id).await {
+                Ok(activity)
+                    if activity.related.as_ref() == Some(&self.record)
+                        && self.kind.is_none_or(|kind| kind == activity.shape()) =>
+                {
+                    page.entries.insert(0, activity);
+                    page.entries.truncate(ROWS as usize);
+                }
+                Ok(_) | Err(Error::Forbidden | Error::NotFound) => self.just_created = None,
+                Err(error) => return Err(error),
+            }
+        }
         let users: Vec<i64> = page.entries.iter().map(|a| a.assignee_user_id).collect();
         let names = self.pages.names(db, scope, &users).await?;
         let soon = self.pages.activities.imminent_window(db, scope).await?;

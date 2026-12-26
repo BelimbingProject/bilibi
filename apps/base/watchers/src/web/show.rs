@@ -192,8 +192,7 @@ impl Show {
         let kind = get("type").ok_or(Error::Invalid)?;
         if self
             .script_run
-            .handle(db, &self.pages, scope, self.id, kind, value)
-            .await?
+            .handle(kind, value)?
         {
             return Ok(());
         }
@@ -370,7 +369,7 @@ impl Show {
         review: Option<&crate::Review>,
         running: bool,
         can_approve: bool,
-        script: Option<&crate::definition::Definition>,
+        script: Option<(&crate::definition::Definition, &super::script_run::PickerResults)>,
     ) -> Result<Html> {
         let (display, labels) = context;
         let watchers = &self.pages.watchers;
@@ -509,9 +508,10 @@ impl Show {
             id: &format!("{dom}-facts"),
             items,
         })?);
-        if let Some(definition) = script {
+        if let Some((definition, results)) = script {
             body.push(&super::script_run::cards(
                 &self.script_run,
+                results,
                 definition,
                 &dom,
                 version.number,
@@ -606,17 +606,17 @@ impl Show {
         let runnable = view.summary.running.filter(|_| can_run).and_then(|number| {
             super::script_run::runnable(&view, number).map(|definition| (number, definition))
         });
-        self.script_run
-            .prime(
+        let picker_results = self.script_run
+            .results(
                 &**client,
                 &pages.watchers,
                 scope,
                 &view.summary.trigger,
-                runnable.as_ref().map(|(number, _)| *number),
+                runnable.as_ref().map(|(number, definition)| (*number, definition)),
             )
             .await;
         let script_for = |number| {
-            runnable.as_ref().filter(|(running, _)| *running == number).map(|(_, definition)| definition)
+            runnable.as_ref().filter(|(running, _)| *running == number).map(|(_, definition)| (definition, &picker_results))
         };
         db.release();
         let header = render(Header {

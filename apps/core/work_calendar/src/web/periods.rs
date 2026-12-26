@@ -61,13 +61,38 @@ pub(super) fn ensure_working_defaults(
     }
 }
 
-pub(super) fn sync_week(values: &mut HashMap<String, String>) {
+pub(super) fn restore(
+    values: &mut HashMap<String, String>,
+    previous: &HashMap<String, String>,
+    prefix: &str,
+    day_type: &str,
+) {
+    let count_field = count_key(prefix);
+    if !values.contains_key(&count_field) {
+        if let Some(saved_count) = previous.get(&count_field) {
+            values.insert(count_field, saved_count.clone());
+            for index in 0..count(previous, prefix) {
+                for key in [open_key(prefix, index), close_key(prefix, index)] {
+                    if let Some(value) = previous.get(&key) {
+                        values.insert(key, value.clone());
+                    }
+                }
+            }
+        }
+    }
+    ensure_working_defaults(values, prefix, day_type);
+}
+
+pub(super) fn sync_week(
+    values: &mut HashMap<String, String>,
+    previous: &HashMap<String, String>,
+) {
     for (day, _) in week::DAYS {
         let day_type = values
             .get(&format!("{day}_type"))
             .cloned()
             .unwrap_or_default();
-        ensure_working_defaults(values, day, &day_type);
+        restore(values, previous, day, &day_type);
     }
 }
 

@@ -138,14 +138,12 @@ impl StaffSharing {
                     .ok_or(Error::Invalid)?;
                 if let Some(draft) = &mut self.modal {
                     if !draft.selected.iter().any(|(existing, _)| *existing == id) {
-                        let label = match draft.hits.iter().find(|hit| hit.id == id) {
-                            Some(hit) => hit.name.clone(),
-                            None => pages
-                                .names(db, scope, &[id])
-                                .await?
-                                .remove(&id)
-                                .unwrap_or_else(|| format!("Account {id}")),
-                        };
+                        if !draft.hits.iter().any(|hit| hit.id == id) {
+                            return Err(Error::Invalid);
+                        }
+                        let hits = pages.users.search_staff(db, scope, VIEW, &draft.query).await?;
+                        let hit = hits.iter().find(|hit| hit.id == id).ok_or(Error::Invalid)?;
+                        let label = staff_label(hit);
                         draft.selected.push((id, label));
                     }
                     draft.errors.remove("people");
@@ -344,6 +342,10 @@ impl StaffSharing {
     }
 }
 
+fn staff_label(hit: &bilibi_user::StaffChoice) -> String {
+    format!("{} (account #{})", hit.name, hit.id)
+}
+
 fn render_modal(draft: &ShareDraft) -> Result<Html> {
     let mut fields = Html::EMPTY;
     if !draft.notice.is_empty() {
@@ -388,7 +390,7 @@ fn render_modal(draft: &ShareDraft) -> Result<Html> {
                 .hits
                 .iter()
                 .filter(|hit| !draft.selected.iter().any(|(id, _)| *id == hit.id))
-                .map(|hit| Choice::new(&hit.name, hit.id.to_string()))
+                .map(|hit| Choice::new(staff_label(hit), hit.id.to_string()))
                 .collect(),
         )
         .wrap_chips()

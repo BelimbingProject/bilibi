@@ -371,9 +371,9 @@ impl Record {
             // The open dialog follows its values: typing in the zone box
             // searches the zones. A change arriving after Cancel opens nothing.
             "rule_draft" => {
-                if matches!(self.dialog, Dialog::Rule(_)) {
+                if let Dialog::Rule(draft) = &self.dialog {
                     let mut values = form(value, "rule")?;
-                    periods::sync_week(&mut values);
+                    periods::sync_week(&mut values, &draft.values);
                     self.dialog = Dialog::Rule(Draft {
                         values,
                         errors: BTreeMap::new(),
@@ -381,10 +381,10 @@ impl Record {
                 }
             }
             "exception_draft" => {
-                if matches!(self.dialog, Dialog::Exception(_)) {
+                if let Dialog::Exception(draft) = &self.dialog {
                     let mut values = form(value, "exception")?;
                     let day_type = values.get("type").cloned().unwrap_or_default();
-                    periods::ensure_working_defaults(&mut values, "periods", &day_type);
+                    periods::restore(&mut values, &draft.values, "periods", &day_type);
                     self.dialog = Dialog::Exception(Draft {
                         values,
                         errors: BTreeMap::new(),
@@ -397,7 +397,10 @@ impl Record {
                 }
             }
             "set_rule" => {
-                let posted = form(value, "rule")?;
+                let mut posted = form(value, "rule")?;
+                if let Dialog::Rule(draft) = &self.dialog {
+                    periods::sync_week(&mut posted, &draft.values);
+                }
                 let field = |key: &str| posted.get(key).map_or("", String::as_str).trim();
                 let from = field("effective_from").to_owned();
                 let input = json!({
@@ -517,7 +520,11 @@ impl Record {
                 });
             }
             "add_exception" => {
-                let posted = form(value, "exception")?;
+                let mut posted = form(value, "exception")?;
+                if let Dialog::Exception(draft) = &self.dialog {
+                    let day_type = posted.get("type").cloned().unwrap_or_default();
+                    periods::restore(&mut posted, &draft.values, "periods", &day_type);
+                }
                 let field = |key: &str| posted.get(key).map_or("", String::as_str).trim();
                 let day_type = field("type");
                 let mut input = json!({

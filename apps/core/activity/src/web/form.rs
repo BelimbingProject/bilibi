@@ -164,11 +164,7 @@ impl Dialog {
     pub fn with_companies(mut self, scope: &Scope, companies: Vec<(i64, String)>) -> Self {
         self.picker_shown = super::company::show_picker(scope, &companies);
         if self.value("company_id").is_empty() {
-            if let Some(id) = super::company::default_company(
-                scope,
-                self.related.as_ref().map(|r| &r.reference),
-                &companies,
-            ) {
+            if let Some(id) = super::company::default_company(scope, &companies) {
                 self.values.insert("company_id".into(), id.to_string());
             }
         }
@@ -408,11 +404,6 @@ impl Dialog {
         dialog.shared = draft.shared;
         dialog.guests = draft.guests.clone();
         dialog.tags = draft.tags.clone();
-        if let Some(company) = draft.company {
-            dialog
-                .values
-                .insert("company_id".into(), company.to_string());
-        }
         let companies = super::company::writable_companies(db, scope).await?;
         let mut dialog = dialog.with_companies(scope, companies);
         dialog.tag_vocabulary(db, pages, scope).await?;

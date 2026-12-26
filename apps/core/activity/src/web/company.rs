@@ -1,6 +1,6 @@
 //! Choosing an explicit filing company on activity create forms when no desk is
 //! selected or when the tenant operates more than one company.
-use crate::{Reference, MANAGE};
+use crate::MANAGE;
 use bilibi_database::{Db, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{Button, ButtonVariant, Choice, Combobox, Html};
@@ -8,12 +8,15 @@ use bilibi_ui::{Button, ButtonVariant, Choice, Combobox, Html};
 /// Active operating companies where `scope` may file activities.
 pub(crate) async fn writable_companies(db: &Db, scope: &Scope) -> Result<Vec<(i64, String)>> {
     let client = db.get().await?;
-    Ok(bilibi_company::work_companies(&**client, scope, &[MANAGE])
-        .await?
-        .into_iter()
-        .filter(|company| !company.archived)
-        .map(|company| (company.id.get(), company.name))
-        .collect())
+    let mut choices = Vec::new();
+    for company in bilibi_company::work_companies(&**client, scope, &[MANAGE]).await? {
+        if !company.archived
+            && bilibi_tenancy::satisfies_sign_in(&**client, scope, company.id).await?
+        {
+            choices.push((company.id.get(), company.name));
+        }
+    }
+    Ok(choices)
 }
 
 pub(crate) async fn may_file(db: &Db, scope: &Scope, may_create: bool) -> Result<bool> {
@@ -46,24 +49,14 @@ pub(crate) fn create_buttons(prefix: &str) -> Result<Html> {
     Ok(actions)
 }
 
-/// Default filing company for a create form: the writable current desk,
-/// then a related operating company, then
-/// the sole writable operating company.
+/// Default to the writable desk or the sole writable operating company.
 pub(crate) fn default_company(
     scope: &Scope,
-    related: Option<&Reference>,
     companies: &[(i64, String)],
 ) -> Option<i64> {
     if let Some(id) = crate::store::filing_company(scope) {
         if companies.iter().any(|(cid, _)| *cid == id) {
             return Some(id);
-        }
-    }
-    if let Some(rel) = related.filter(|r| r.kind == "company" || r.kind == "core/company") {
-        if let Ok(id) = rel.id.parse::<i64>() {
-            if companies.iter().any(|(cid, _)| *cid == id) {
-                return Some(id);
-            }
         }
     }
     (companies.len() == 1).then(|| companies[0].0)

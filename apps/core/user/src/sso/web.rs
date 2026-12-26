@@ -355,11 +355,26 @@ impl State {
                     },
                 )
                 .await?;
-                let role_options: Vec<Choice> = roles
+                let mut role_options: Vec<Choice> = roles
                     .entries
                     .iter()
                     .map(|role| Choice::new(&role.name, role.id.to_string()))
                     .collect();
+                let selected_roles: std::collections::BTreeSet<i64> = self.mapping_rows
+                    .iter()
+                    .flat_map(|row| row.roles.iter().copied())
+                    .chain(c.default_role)
+                    .collect();
+                for id in selected_roles {
+                    let value = id.to_string();
+                    if roles.entries.iter().any(|role| role.id == id) {
+                        continue;
+                    }
+                    let name = bilibi_authz::roles::get(&**client, scope, &[company], id)
+                        .await?
+                        .map_or_else(|| "Unavailable role".into(), |role| role.role.name);
+                    role_options.push(Choice::new(name, value));
+                }
                 let role_choices = std::iter::once(Choice::new("No default role", ""))
                     .chain(role_options.iter().cloned())
                     .collect();
