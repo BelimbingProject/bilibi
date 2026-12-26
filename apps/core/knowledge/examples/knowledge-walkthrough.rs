@@ -575,6 +575,101 @@ async fn main() -> Result<(), BoxError> {
         "suggest_for_text excludes internal HR policy without for_support mark",
     )?;
 
+    // First saved language becomes the default. A later language does not, and
+    // saving the current default with is_base false leaves it as the default.
+    let first_lang_preview = plans
+        .preview(
+            db,
+            &mgr_browser,
+            &[PlannedOperation {
+                key: "core.knowledge.language.save".into(),
+                input: json!({"code": "de", "name": "Deutsch"}),
+            }],
+        )
+        .await?;
+    let first_lang = &first_lang_preview["results"][0]["preview"]["result"];
+    ensure(
+        first_lang["is_base"] == true
+            && first_lang["note"]
+                .as_str()
+                .is_some_and(|note| note.contains("this language is the default")),
+        format!("first language preview must report is_base true: {first_lang_preview}"),
+    )?;
+    let first_lang_saved = write(
+        db,
+        &plans,
+        &app,
+        &mgr_tok,
+        &manager,
+        "core.knowledge.language.save",
+        json!({"code": "de", "name": "Deutsch"}),
+    )
+    .await?;
+    ensure(
+        first_lang_saved["is_base"] == true,
+        "saving the first language with is_base omitted stores it as the default",
+    )?;
+    let later_lang_preview = plans
+        .preview(
+            db,
+            &mgr_browser,
+            &[PlannedOperation {
+                key: "core.knowledge.language.save".into(),
+                input: json!({"code": "ms", "name": "Bahasa Melayu", "is_base": false}),
+            }],
+        )
+        .await?;
+    let later_lang = &later_lang_preview["results"][0]["preview"]["result"];
+    ensure(
+        later_lang["is_base"] == false && later_lang["note"].is_null(),
+        format!(
+            "a language saved while a default exists stays off the default: {later_lang_preview}"
+        ),
+    )?;
+    let keep_default_preview = plans
+        .preview(
+            db,
+            &mgr_browser,
+            &[PlannedOperation {
+                key: "core.knowledge.language.save".into(),
+                input: json!({"code": "de", "name": "Deutsch", "is_base": false}),
+            }],
+        )
+        .await?;
+    let keep_default = &keep_default_preview["results"][0]["preview"]["result"];
+    ensure(
+        keep_default["is_base"] == true && keep_default["note"].is_null(),
+        format!("updating the current default keeps is_base true: {keep_default_preview}"),
+    )?;
+    let kept_default = write(
+        db,
+        &plans,
+        &app,
+        &mgr_tok,
+        &manager,
+        "core.knowledge.language.save",
+        json!({"code": "de", "name": "Deutsch", "is_base": false}),
+    )
+    .await?;
+    ensure(
+        kept_default["is_base"] == true,
+        "saving the current default with is_base false leaves it as the default",
+    )?;
+    let languages = read(
+        db,
+        &registry,
+        &manager,
+        "core.knowledge.language.list",
+        json!({}),
+    )
+    .await?;
+    ensure(
+        languages["languages"].as_array().is_some_and(|rows| {
+            rows.len() == 1 && rows[0]["code"] == "de" && rows[0]["is_base"] == true
+        }),
+        format!("language list keeps the first language as the default: {languages}"),
+    )?;
+
     // Multilingual stemming (German) and language fallback (`ms` -> `en`).
     for (code, name, is_base) in [
         ("en", "English", true),

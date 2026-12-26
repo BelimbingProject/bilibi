@@ -50,6 +50,17 @@ pub fn valid_code(code: &str) -> bool {
     primary_ok && region_ok
 }
 
+/// `is_base` stored by a language save, and reported by its preview.
+/// The first saved language is the default. Saving the current default with
+/// `is_base` false leaves that language as the default. A later language stays
+/// off the default unless the caller asks for it.
+fn stored_is_base(requested: bool, current_base: Option<&str>, code: &str) -> bool {
+    requested || current_base.is_none() || current_base == Some(code)
+}
+
+const FIRST_LANGUAGE_NOTE: &str =
+    "No default language is saved yet, so this language is the default.";
+
 fn decode_language(row: &Row) -> Language {
     Language {
         id: row.get(0),
@@ -110,7 +121,7 @@ impl Knowledge {
         name: &str,
         is_base: bool,
     ) -> Result<Value> {
-        let _ = self.fresh(client, scope, MANAGE).await?;
+        let scope = self.fresh(client, scope, MANAGE).await?;
         let code = code.trim();
         let name = name.trim();
         if !valid_code(code) {
@@ -123,11 +134,23 @@ impl Knowledge {
                 "Give the language a display name up to 60 characters.",
             ));
         }
-        Ok(json!({
+        let current_base: Option<String> = client
+            .query_opt(
+                "SELECT code FROM core_knowledge_languages WHERE tenant_id=$1 AND is_base",
+                &[&scope.tenant()],
+            )
+            .await?
+            .map(|row| row.get(0));
+        let stored = stored_is_base(is_base, current_base.as_deref(), code);
+        let mut body = json!({
             "code": code,
             "name": name,
-            "is_base": is_base,
-        }))
+            "is_base": stored,
+        });
+        if !is_base && current_base.is_none() {
+            body["note"] = json!(FIRST_LANGUAGE_NOTE);
+        }
+        Ok(body)
     }
 
     pub async fn save_language(
@@ -165,7 +188,10 @@ impl Knowledge {
                         &[&tenant],
                     )
                     .await?;
-                let make_base = is_base || any_base.is_none();
+                let current_base_code: Option<String> =
+                    any_base.as_ref().map(|row| row.get(1));
+                let make_base =
+                    stored_is_base(is_base, current_base_code.as_deref(), &code);
                 if make_base {
                     if let Some(prev) = any_base {
                         let prev_id: i64 = prev.get(0);
@@ -197,7 +223,7 @@ impl Knowledge {
                         "INSERT INTO core_knowledge_languages(tenant_id, code, name, is_base) \
                          VALUES ($1, $2, $3, $4) \
                          ON CONFLICT (tenant_id, code) DO UPDATE \
-                         SET name=EXCLUDED.name, is_base=(core_knowledge_languages.is_base OR EXCLUDED.is_base) \
+                         SET name=EXCLUDED.name, is_base=EXCLUDED.is_base \
                          RETURNING id, code, name, is_base",
                         &[&tenant, &code, &name, &make_base],
                     )
