@@ -29,7 +29,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 const FORBIDDEN: &str = "change this activity";
-const PRIVATE: &str = "People taking part";
+const PRIVATE: &str = "Creator, assignee, invited colleagues and people who oversee activities";
 const SHARED: &str = "Also readers of the related record";
 /// Long text in the series dialog posts up to this many characters.
 const LIMIT: usize = 10_000;

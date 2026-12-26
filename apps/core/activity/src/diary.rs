@@ -1,8 +1,8 @@
 //! One personal choice for diary checks, independent of activity record access.
 use crate::{agent_operations::owner, Activities};
 use bilibi_agent_api::{
-    invalid, Channels, Definitions, Handler, Operation, OperationClient, OperationFuture,
-    WriteHandler, DEFINITIONS, SIGNED_IN,
+    Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, WriteHandler,
+    DEFINITIONS, SIGNED_IN,
 };
 use bilibi_database::{Error, MutationTransaction, Result};
 use bilibi_module_registry::{Contribution, Provenance};
@@ -67,12 +67,6 @@ impl Activities {
 }
 
 struct Sharing;
-fn level(input: &Value) -> bilibi_agent_api::Result<Value> {
-    if !accepts(&input["level"]) {
-        return Err(invalid("level", "choose busy or title"));
-    }
-    Ok(input["level"].clone())
-}
 
 impl WriteHandler for Sharing {
     fn owner(&self) -> &'static str {
@@ -91,7 +85,7 @@ impl WriteHandler for Sharing {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let before = owner()?.diary_sharing(client, scope).await?;
-            Ok(json!({"before":before,"level":level(input)?}).into())
+            Ok(json!({"before":before,"level":input["level"]}).into())
         })
     }
     fn commit<'a>(
@@ -101,7 +95,7 @@ impl WriteHandler for Sharing {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let level = level(input)?;
+            let level = input["level"].clone();
             owner()?.set_diary_sharing(tx, scope, level.clone()).await?;
             Ok(json!({"level":level}).into())
         })

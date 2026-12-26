@@ -1261,14 +1261,14 @@ fn reference_schema() -> Value {
     }})
 }
 fn shared_schema(creating: bool) -> Value {
-    let default = if creating {
-        "A new note about a contact is shared by default. Other new activities are private by default."
+    let creation_default = if creating {
+        "A new note about a contact is shared by default. Other new activities are private by default. "
     } else {
-        "Omit to keep the current choice."
+        ""
     };
     let shared = format!("Sharing lets people who can view the related record read the activity too. {SHARED_ACTIVITY}");
     let private = format!("You, the assignee, invited colleagues and people who oversee activities can read private activities. {PRIVATE_ACTIVITY}");
-    json!({"type":"boolean","title":"Visibility","description":format!("{default} Sharing needs a related record. {shared} {private}"),
+    json!({"type":"boolean","title":"Visibility","description":format!("{creation_default}Sharing needs a related record. {shared} {private}"),
     "x-bilibi-boolean-labels":{
         "true":{"label":"Shared","description":shared},
         "false":{"label":"Private","description":private}
