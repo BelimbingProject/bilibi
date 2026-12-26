@@ -51,6 +51,15 @@ async fn refresh_vote_counts(
     Ok((row.get(0), row.get(1), row.get(2)))
 }
 
+fn check_vote_revision(expected: Option<i64>, current: i64) -> Result<()> {
+    if expected.is_some_and(|id| id != current) {
+        return Err(Error::refused(
+            "The article changed. Open the current revision to vote.",
+        ));
+    }
+    Ok(())
+}
+
 impl Knowledge {
     pub async fn rating(
         &self,
@@ -101,9 +110,11 @@ impl Knowledge {
         client: &(impl GenericClient + Sync),
         scope: &Scope,
         article_id: i64,
+        revision_id: Option<i64>,
         useful: Option<bool>,
     ) -> Result<Value> {
         let current = self.rating_on(client, scope, article_id).await?;
+        check_vote_revision(revision_id, current.revision_id)?;
         Ok(json!({
             "article_id": current.article_id,
             "revision_id": current.revision_id,
@@ -117,13 +128,16 @@ impl Knowledge {
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
         article_id: i64,
+        revision_id: Option<i64>,
         useful: Option<bool>,
     ) -> Result<RatingSummary> {
         if tx.context().tenant != scope.tenant() {
             return Err(Error::Forbidden);
         }
         let scope = self.fresh(tx.sql(), scope, VIEW).await?;
+        store::lock(tx.sql(), &scope).await?;
         let current = self.rating_on(tx.sql(), &scope, article_id).await?;
+        check_vote_revision(revision_id, current.revision_id)?;
         let (tenant, voter) = (scope.tenant(), scope.user());
         let rev_id = current.revision_id;
         let art_id = current.article_id;
@@ -279,6 +293,7 @@ impl Knowledge {
         db: &mut Db,
         portal: &PortalScope,
         article_id: i64,
+        revision_id: Option<i64>,
         useful: Option<bool>,
     ) -> Result<Option<bool>> {
         let client = db.get_mut().await?;
@@ -288,13 +303,13 @@ impl Knowledge {
                 .await?,
         )?;
         authorize_portal(&**client, &fresh, PORTAL_VIEW).await?;
-        let article = self
-            .portal_article_on(&**client, &fresh, article_id)
-            .await?;
         let mut tx = self
             .boundary
             .begin(client, fresh.mutation_context("portal.knowledge.rated"))
             .await?;
+        store::lock(tx.sql(), fresh.scope()).await?;
+        let article = self.portal_article_on(tx.sql(), &fresh, article_id).await?;
+        check_vote_revision(revision_id, article.revision_id)?;
         let tenant = fresh.scope().tenant();
         let voter = fresh.person().get();
         let rev_id = article.revision_id;
@@ -471,29 +486,5 @@ impl Knowledge {
             useful_votes: row.get(2),
             not_useful_votes: row.get(3),
         })
-    }
-
-    pub async fn least_useful(
-        &self,
-        db: &Db,
-        scope: &Scope,
-        limit: usize,
-    ) -> Result<Vec<Revision>> {
-        let client = db.get().await?;
-        let scope = self.fresh(&**client, scope, VIEW).await?;
-        let cap = i64::try_from(limit.clamp(1, 20)).unwrap_or(5);
-        store::query_revisions(
-            &**client,
-            &format!(
-                "{} WHERE a.tenant_id=$1 AND a.deleted_at IS NULL \
-                 AND r.id=a.published_revision_id AND r.deleted_at IS NULL \
-                 AND r.status='published' AND r.not_useful_count > 0 \
-                 AND (r.expires_at IS NULL OR r.expires_at > now()) \
-                 ORDER BY r.not_useful_count DESC, r.useful_count ASC, a.id DESC LIMIT $2",
-                store::SELECT_REVISION
-            ),
-            &[&scope.tenant(), &cap],
-        )
-        .await
     }
 }

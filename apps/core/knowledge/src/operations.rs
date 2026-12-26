@@ -9,8 +9,9 @@ use crate::{
         answer_json, article_id_schema, ask_schema, citations_schema, create_schema,
         customer_ask_schema, delete_schema, file_read_output, file_read_schema, gap_dismiss_schema,
         gap_list_schema, gap_record_schema, get_schema, link_schema, list_output, obj_output,
-        parse_gap_input, parse_id_version, parse_link_input, parse_search, parse_string_list,
-        parse_transition, revision_json, save_schema, search_schema, transition_schema,
+        optional_revision_id, parse_gap_input, parse_id_version, parse_link_input, parse_search,
+        parse_string_list, parse_transition, revision_json, save_schema, search_schema,
+        transition_schema,
     },
     operations_write::{CREATE_ARTICLE, SAVE_ARTICLE},
     Knowledge, AUTHOR, CUSTOMER_ASK, DEFAULT_PASSAGES, MANAGE, MAX_CITED, MAX_FLOOR, MAX_PASSAGES,
@@ -452,7 +453,13 @@ impl WriteHandler for SimpleWrite {
                 Self::Delete => {
                     let (article_id, version) = parse_id_version(input, "article_id")?;
                     let out = owner()?
-                        .delete_revision(tx, scope, article_id, version)
+                        .delete_revision(
+                            tx,
+                            scope,
+                            article_id,
+                            optional_revision_id(input)?,
+                            version,
+                        )
                         .await
                         .map_err(|e| map_err(e, "article_id"))?;
                     Ok(out.into())
@@ -483,9 +490,8 @@ impl WriteHandler for SimpleWrite {
                 }
                 Self::GapDismiss => {
                     let (gap_id, version) = parse_id_version(input, "gap_id")?;
-                    let status = input["status"].as_str().unwrap_or("dismissed");
                     let gap = owner()?
-                        .dismiss_gap(tx, scope, gap_id, version, status)
+                        .dismiss_gap(tx, scope, gap_id, version)
                         .await
                         .map_err(|e| map_err(e, "gap_id"))?;
                     Ok(json!(gap).into())
@@ -513,7 +519,13 @@ impl SimpleWrite {
             Self::Delete => {
                 let (article_id, version) = parse_id_version(input, "article_id")?;
                 owner()?
-                    .preview_delete_revision(sql, scope, article_id, version)
+                    .preview_delete_revision(
+                        sql,
+                        scope,
+                        article_id,
+                        optional_revision_id(input)?,
+                        version,
+                    )
                     .await
                     .map_err(|e| map_err(e, "article_id"))?
             }
@@ -541,9 +553,8 @@ impl SimpleWrite {
             }
             Self::GapDismiss => {
                 let (gap_id, version) = parse_id_version(input, "gap_id")?;
-                let status = input["status"].as_str().unwrap_or("dismissed");
                 let found = owner()?
-                    .preview_dismiss_gap(sql, scope, gap_id, version, status)
+                    .preview_dismiss_gap(sql, scope, gap_id, version)
                     .await
                     .map_err(|e| map_err(e, "gap_id"))?;
                 json!(found)

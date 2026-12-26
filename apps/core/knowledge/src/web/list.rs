@@ -174,15 +174,14 @@ impl KnowledgeIndex {
         };
         Search {
             text: self.list.search.chars().take(200).collect(),
-            audience: opt("audience"),
+            exact_audience: opt("audience"),
             for_support,
             status: opt("status"),
             category_id,
             language: opt("language"),
-            tag: None,
-            published_only: false,
             page: i64::try_from(self.list.page).unwrap_or(1).max(1),
             page_size: i64::try_from(self.list.page_size).unwrap_or(25),
+            ..Search::default()
         }
     }
 

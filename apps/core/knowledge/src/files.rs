@@ -237,6 +237,50 @@ pub(crate) async fn list_for_revision(
 }
 
 impl Knowledge {
+    pub(crate) async fn attachment_readable(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        public_id: &str,
+    ) -> Result<bool> {
+        use bilibi_media::Error as MediaError;
+        match self
+            .media
+            .inspect_readable_attachment(client, scope, public_id)
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err(
+                MediaError::ScanPending
+                | MediaError::Quarantined
+                | MediaError::ScanFailed
+                | MediaError::NotScanned
+                | MediaError::NotFound
+                | MediaError::Database(Error::NotFound | Error::Forbidden),
+            ) => Ok(false),
+            Err(MediaError::Database(error)) => Err(error),
+            Err(_) => Err(Error::Internal),
+        }
+    }
+
+    pub(crate) async fn readable_files(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        revision_id: i64,
+    ) -> Result<Vec<ArticleFile>> {
+        let mut readable = Vec::new();
+        for file in list_for_revision(client, scope.tenant(), revision_id).await? {
+            if self
+                .attachment_readable(client, scope, &file.public_id)
+                .await?
+            {
+                readable.push(file);
+            }
+        }
+        Ok(readable)
+    }
+
     pub(crate) async fn inspect_contract_files(
         &self,
         db: &mut Db,

@@ -16,7 +16,13 @@ use bilibi_ui::{
 };
 
 impl ArticlePage {
-    pub(crate) fn render_files_card(&self, view: &ArticleView, editable: bool) -> Result<Html> {
+    pub(crate) async fn render_files_card(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        view: &ArticleView,
+        editable: bool,
+    ) -> Result<Html> {
         let mut body = render(SectionHeading {
             id: "knowledge-files-heading",
             title: "Attachments",
@@ -27,16 +33,32 @@ impl ArticlePage {
         if view.files.is_empty() && !editable {
             body.push(&Html::text("No attachments."));
         } else if !view.files.is_empty() {
+            let client = db.get().await?;
+            let fresh = self
+                .pages
+                .knowledge
+                .fresh(&**client, scope, crate::VIEW)
+                .await?;
             let mut parts = Vec::with_capacity(view.files.len());
             for f in &view.files {
-                let mut row = vec![render(ActionLink {
-                    id: &format!("knowledge-file-dl-{}", f.public_id),
-                    icon: "arrow-down-tray",
-                    href: &format!("/media/attachments/{}", f.public_id),
-                    title: &format!("Download {}", f.name),
-                    body: Html::text(&f.name),
-                    ..ActionLink::default()
-                })?];
+                let readable = self
+                    .pages
+                    .knowledge
+                    .attachment_readable(&**client, &fresh, &f.public_id)
+                    .await?;
+                let file = if readable {
+                    render(ActionLink {
+                        id: &format!("knowledge-file-dl-{}", f.public_id),
+                        icon: "arrow-down-tray",
+                        href: &format!("/media/attachments/{}", f.public_id),
+                        title: &format!("Download {}", f.name),
+                        body: Html::text(&f.name),
+                        ..ActionLink::default()
+                    })?
+                } else {
+                    Html::text(&format!("{} (unavailable)", f.name))
+                };
+                let mut row = vec![file];
                 if editable {
                     row.push(render(IconButton {
                         id: &format!("knowledge-file-rm-{}", f.public_id),
@@ -94,7 +116,17 @@ impl ArticlePage {
         view: &ArticleView,
         can_author: bool,
     ) -> Result<Html> {
-        let refs: Vec<crate::Reference> = view.links.iter().map(|l| l.record.clone()).collect();
+        let source = view.revision.source.as_ref();
+        let refs: Vec<_> = source
+            .into_iter()
+            .chain(
+                view.links
+                    .iter()
+                    .map(|link| &link.record)
+                    .filter(|record| Some(*record) != source),
+            )
+            .cloned()
+            .collect();
         let resolved = if refs.is_empty() {
             Vec::new()
         } else {
@@ -112,18 +144,30 @@ impl ArticlePage {
             body.push(&Html::text("No related records."));
         } else if !resolved.is_empty() {
             let mut pills = Vec::with_capacity(resolved.len());
+            let source_record = resolved.first().filter(|_| source.is_some());
             for (idx, item) in resolved.iter().enumerate() {
+                let is_source = source_record.is_some_and(|source| {
+                    source.reference.kind == item.reference.kind && source.id == item.id
+                });
                 let mut pair = vec![render(
                     item.pill(format!("knowledge-related-pill-{idx}"), self.framed),
                 )?];
-                if can_author {
+                if is_source {
+                    pair.push(Html::text("Source record"));
+                }
+                if can_author && view.links.iter().any(|link| link.record == item.reference) {
+                    let label = if is_source {
+                        "Remove extra link"
+                    } else {
+                        "Unlink record"
+                    };
                     pair.push(render(IconButton {
                         id: &format!("knowledge-unlink-{idx}"),
                         event: "unlink_record",
                         name: "record",
                         value: &format!("{}:{}", item.reference.kind, item.reference.id),
-                        aria_label: "Unlink record",
-                        ..IconButton::new("unlink", "Unlink")
+                        aria_label: label,
+                        ..IconButton::new("unlink", label)
                     })?);
                 }
                 pills.push(render(Cluster { parts: pair })?);
@@ -179,21 +223,31 @@ impl ArticlePage {
         languages: &[Language],
         can_author: bool,
     ) -> Result<Html> {
-        let taken: Vec<&str> = std::iter::once(locs.source_language.as_str())
+        let taken: Vec<&str> = locs
+            .source_language
+            .as_deref()
+            .into_iter()
             .chain(locs.items.iter().map(|i| i.language.as_str()))
             .collect();
-        let can_add_translation =
-            can_author && languages.iter().any(|l| !taken.contains(&l.code.as_str()));
+        let can_add_translation = can_author
+            && locs.source_language.is_some()
+            && languages.iter().any(|l| !taken.contains(&l.code.as_str()));
 
         let mut actions = Html::EMPTY;
-        if let Some(parent_id) = rev.parent_article_id {
+        if let (Some(parent_id), Some(language)) =
+            (rev.parent_article_id, locs.source_language.as_deref())
+        {
             actions.push(&render(ActionLink {
                 id: "knowledge-source-article-link",
                 href: &article_path(parent_id),
-                body: Html::text(&format!("Source article ({})", locs.source_language)),
+                body: Html::text(&format!("Source article ({language})")),
                 ..ActionLink::default()
             })?);
-            if rev.parent_number.unwrap_or(1) < locs.source_number && can_author {
+            if can_author
+                && locs
+                    .source_number
+                    .is_some_and(|number| rev.parent_number.unwrap_or(1) < number)
+            {
                 actions.push(&render(Button {
                     id: "knowledge-mark-current-btn",
                     button_type: "button",
@@ -229,6 +283,9 @@ impl ArticlePage {
         let mut body = Html::EMPTY;
         if !actions.is_empty() {
             body.push(&actions);
+        }
+        if locs.source_language.is_none() {
+            body.push(&Html::text("The source article is unavailable."));
         }
         if locs.items.is_empty() {
             body.push(&Html::text("No translations yet."));
@@ -285,7 +342,7 @@ impl ArticlePage {
             } else {
                 render(ActionLink {
                     id: &format!("knowledge-rev-open-{}", r.number),
-                    href: &format!("{}?revision={}", article_path(self.article_id), r.number),
+                    href: &super::revision_path(self.article_id, r.id),
                     body: Html::text("Open"),
                     ..ActionLink::default()
                 })?
@@ -322,7 +379,10 @@ impl ArticlePage {
         locs: &Localizations,
         current_lang: &str,
     ) -> Result<Html> {
-        let taken: Vec<&str> = std::iter::once(locs.source_language.as_str())
+        let taken: Vec<&str> = locs
+            .source_language
+            .as_deref()
+            .into_iter()
             .chain(std::iter::once(current_lang))
             .chain(locs.items.iter().map(|i| i.language.as_str()))
             .collect();

@@ -326,6 +326,20 @@ impl Knowledge {
         scope: &Scope,
         target: &Reference,
     ) -> Result<Vec<Revision>> {
+        Ok(self
+            .record_articles(db, scope, target)
+            .await?
+            .into_iter()
+            .map(|article| article.revision)
+            .collect())
+    }
+
+    pub(crate) async fn record_articles(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        target: &Reference,
+    ) -> Result<Vec<RecordArticle>> {
         let client = db.get_mut_to_read().await?;
         let tx = client
             .build_transaction()
@@ -337,12 +351,12 @@ impl Knowledge {
         Ok(rows)
     }
 
-    pub(crate) async fn articles_for_record_in(
+    async fn articles_for_record_in(
         &self,
         tx: &Transaction<'_>,
         scope: &Scope,
         target: &Reference,
-    ) -> Result<Vec<Revision>> {
+    ) -> Result<Vec<RecordArticle>> {
         tx.batch_execute(bilibi_grid::BOUNDS).await?;
         let scope = self.fresh(tx, scope, VIEW).await?;
         let Some(matched) = self
@@ -355,24 +369,40 @@ impl Knowledge {
         let (tenant, kind, survivor) = matched.parameters();
         let subquery = matched.sql();
         let sql = format!(
-            "{} WHERE r.tenant_id=$1 AND a.deleted_at IS NULL AND r.deleted_at IS NULL \
-             AND r.id=a.active_revision_id \
-             AND (\
-                (a.tenant_id, a.source_kind, a.source_id) IN ({subquery}) \
-                OR EXISTS (\
-                    SELECT 1 FROM core_knowledge_links l \
-                    WHERE l.tenant_id=a.tenant_id AND l.article_id=a.id \
-                      AND (l.tenant_id, l.record_kind, l.record_id) IN ({subquery})\
-                )\
-             ) ORDER BY a.id DESC LIMIT 50",
-            store::SELECT_REVISION
+            "WITH targets AS ({subquery}),
+                  revisions AS ({select_revision} WHERE r.tenant_id=$1
+                     AND a.deleted_at IS NULL AND r.deleted_at IS NULL AND r.id=a.active_revision_id)
+             SELECT * FROM (
+               SELECT revisions.*,
+                 COALESCE(($1, source_kind, source_id) IN (SELECT * FROM targets), false) AS origin,
+                 (
+                    SELECT l.record_id FROM core_knowledge_links l
+                    WHERE l.tenant_id=$1 AND l.article_id=revisions.article_id
+                      AND (l.tenant_id, l.record_kind, l.record_id) IN (SELECT * FROM targets)
+                    ORDER BY l.id DESC LIMIT 1
+                 ) AS linked_record_id
+               FROM revisions
+             ) related
+             WHERE origin OR linked_record_id IS NOT NULL
+             ORDER BY article_id DESC LIMIT 50",
+            select_revision = store::SELECT_REVISION,
         );
         let rows = tx
             .query(&sql, &[&tenant, &kind, &survivor])
             .await?
             .into_iter()
-            .map(store::decode_revision)
+            .map(|row| RecordArticle {
+                origin: row.get("origin"),
+                linked_record_id: row.get("linked_record_id"),
+                revision: store::decode_revision(row),
+            })
             .collect();
         Ok(rows)
     }
+}
+
+pub(crate) struct RecordArticle {
+    pub revision: Revision,
+    pub origin: bool,
+    pub linked_record_id: Option<String>,
 }

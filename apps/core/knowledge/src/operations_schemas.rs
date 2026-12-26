@@ -129,6 +129,7 @@ pub(crate) fn parse_search(input: &Value) -> Search {
     Search {
         text: input["text"].as_str().unwrap_or_default().to_owned(),
         audience: input["audience"].as_str().map(str::to_owned),
+        exact_audience: None,
         for_support: input.get("for_support").and_then(Value::as_bool),
         status: input["status"].as_str().map(str::to_owned),
         category_id: input["category_id"].as_i64(),
@@ -219,6 +220,7 @@ pub(crate) fn parse_save_input(input: &Value) -> bilibi_agent_api::Result<SaveAr
     };
     Ok(SaveArticleInput {
         article_id,
+        revision_id: optional_revision_id(input)?,
         version,
         title: input
             .get("title")
@@ -282,12 +284,25 @@ pub(crate) fn parse_transition(input: &Value) -> bilibi_agent_api::Result<Transi
         .to_owned();
     Ok(TransitionInput {
         article_id,
+        revision_id: optional_revision_id(input)?,
         version,
         to,
         approver_id: input["approver_id"].as_i64(),
         comment: input["comment"].as_str().map(str::to_owned),
         recall: input["recall"].as_bool().unwrap_or(false),
     })
+}
+
+pub(crate) fn optional_revision_id(input: &Value) -> bilibi_agent_api::Result<Option<i64>> {
+    input
+        .get("revision_id")
+        .map(|value| {
+            value
+                .as_i64()
+                .filter(|id| *id > 0)
+                .ok_or_else(|| invalid("revision_id", "must be a positive whole number"))
+        })
+        .transpose()
 }
 
 pub(crate) fn parse_id_version(
@@ -455,6 +470,7 @@ pub(crate) fn save_schema() -> Value {
         "properties": {
             "article_id": {"type": "integer"},
             "version": {"type": "integer"},
+            "revision_id": {"type": "integer"},
             "title": {"type": "string", "maxLength": 255},
             "summary": {"type": "string", "maxLength": 500},
             "questions": {"type": "array", "items": {"type": "string", "maxLength": 200}},
@@ -489,6 +505,7 @@ pub(crate) fn transition_schema() -> Value {
         "properties": {
             "article_id": {"type": "integer"},
             "version": {"type": "integer"},
+            "revision_id": {"type": "integer"},
             "to": {"type": "string", "enum": ["published", "publish", "in_review", "draft", "expired", "unpublish"]},
             "approver_id": {"type": "integer"},
             "comment": {"type": "string"},
@@ -497,7 +514,7 @@ pub(crate) fn transition_schema() -> Value {
     })
 }
 pub(crate) fn delete_schema() -> Value {
-    json!({"type": "object", "required": ["article_id", "version"], "properties": {"article_id": {"type": "integer"}, "version": {"type": "integer"}}})
+    json!({"type": "object", "required": ["article_id", "version"], "properties": {"article_id": {"type": "integer"}, "version": {"type": "integer"}, "revision_id": {"type": "integer"}}})
 }
 pub(crate) fn link_schema() -> Value {
     json!({
@@ -539,13 +556,5 @@ pub(crate) fn gap_list_schema() -> Value {
     })
 }
 pub(crate) fn gap_dismiss_schema() -> Value {
-    json!({
-        "type": "object",
-        "required": ["gap_id", "version"],
-        "properties": {
-            "gap_id": {"type": "integer"},
-            "version": {"type": "integer"},
-            "status": {"type": "string", "enum": ["dismissed", "open"], "default": "dismissed"}
-        }
-    })
+    json!({"type": "object", "required": ["gap_id", "version"], "properties": {"gap_id": {"type": "integer"}, "version": {"type": "integer"}}})
 }

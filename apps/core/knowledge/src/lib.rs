@@ -41,10 +41,7 @@ pub use gaps::{normalize_topic, scrub_pii, Gap, GapInput, GapPage, GapQuery};
 pub use links::RelatedLink;
 pub use localizations::{valid_code, Language, Localization, Localizations};
 pub use passages::{extract_sections, outline, replace_section, slugify, SectionOutline};
-pub use portal::{
-    CustomerArticle, CustomerDiscovery, CustomerQuery, PortalActivityHook, PortalArticleHook,
-    PortalHookFuture, PortalVisibilityHook,
-};
+pub use portal::{CustomerArticle, CustomerDiscovery, CustomerQuery, PortalVisibilityHook};
 pub use ratings::{RatingSummary, UsefulnessSummary};
 pub use store::{
     ArticleView, Discovery, Draft, Facets, Publication, Revision, Search, SelectedSection, TagFacet,
@@ -171,7 +168,6 @@ inventory::submit! {
             "base/ui",
             "base/workflow",
             "core/portal",
-            "core/user",
         ],
         migrations: &[(
             "core-knowledge-001-knowledge",

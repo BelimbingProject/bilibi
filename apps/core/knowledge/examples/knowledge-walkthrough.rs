@@ -1361,7 +1361,13 @@ async fn main() -> Result<(), BoxError> {
         )
         .await?;
     knowledge
-        .portal_rate(db, &portal_customer, external_id, Some(true))
+        .portal_rate(
+            db,
+            &portal_customer,
+            external_id,
+            Some(ext_article.revision_id),
+            Some(true),
+        )
         .await?;
     knowledge
         .portal_record_view(db, &portal_customer, external_id)
@@ -1479,7 +1485,34 @@ async fn main() -> Result<(), BoxError> {
             .services
             .get::<PageService<Scope, bilibi_database::Error>>("core/knowledge.pages")?;
         let empty = HashMap::new();
-        for tab_name in ["articles", "unanswered", "templates", "languages"] {
+        let tab_question = "How do I redirect a returned parcel?";
+        let template_name = "Return parcel instructions";
+        write(
+            db,
+            &plans,
+            &app,
+            &mgr_tok,
+            &manager,
+            "core.knowledge.gap.record",
+            json!({"question": tab_question, "audience": "internal"}),
+        )
+        .await?;
+        write(
+            db,
+            &plans,
+            &app,
+            &mgr_tok,
+            &manager,
+            "core.knowledge.template.save",
+            json!({"name": template_name, "body_markdown": "## Return steps"}),
+        )
+        .await?;
+        for (tab_name, expected) in [
+            ("articles", "Invoice payment options"),
+            ("unanswered", tab_question),
+            ("templates", template_name),
+            ("languages", "English"),
+        ] {
             let q = HashMap::from([("tab".to_string(), tab_name.to_string())]);
             let rendered = staff_pages
                 .0
@@ -1494,8 +1527,8 @@ async fn main() -> Result<(), BoxError> {
                 })
                 .await?;
             ensure(
-                rendered.html.contains("Knowledge"),
-                format!("/knowledge?tab={tab_name} renders"),
+                rendered.html.contains(expected),
+                format!("/knowledge?tab={tab_name} shows {expected}"),
             )?;
         }
         let art_path = HashMap::from([("id".to_string(), page_art_id.to_string())]);
@@ -1524,14 +1557,7 @@ async fn main() -> Result<(), BoxError> {
             ("editing".to_string(), "false".to_string()),
             ("refresh".to_string(), "60000".to_string()),
         ]);
-        for op in [
-            "useful",
-            "usefulness",
-            "languages",
-            "categories",
-            "search",
-            "unanswered",
-        ] {
+        for op in ["search", "unanswered"] {
             let p = HashMap::from([("entry".to_string(), format!("w-{op}"))]);
             let mut panel = dash_pages
                 .0
@@ -1554,7 +1580,15 @@ async fn main() -> Result<(), BoxError> {
                     input: LiveInput::Refresh,
                 })
                 .await?;
-            ensure(!w.html.is_empty(), format!("dashboard widget {op} renders"))?;
+            let expected = if op == "search" {
+                "Search published articles"
+            } else {
+                tab_question
+            };
+            ensure(
+                w.html.contains(expected),
+                format!("dashboard widget {op} shows {expected}"),
+            )?;
         }
 
         let portal_pages = app

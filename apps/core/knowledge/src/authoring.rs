@@ -40,6 +40,7 @@ pub struct CreateArticleInput {
 #[derive(Clone, Debug, Default)]
 pub struct SaveArticleInput {
     pub article_id: i64,
+    pub revision_id: Option<i64>,
     pub version: i64,
     pub title: Option<String>,
     pub summary: Option<String>,
@@ -541,9 +542,7 @@ impl Knowledge {
         let active = self
             .revision_on(client, &scope, input.article_id, None)
             .await?;
-        if active.version != input.version {
-            return Err(Error::stale(active.version));
-        }
+        store::check_revision(&active, input.revision_id, input.version)?;
         if active.status == "in_review" {
             return Err(Error::refused(
                 "This revision is awaiting review. Recall or decide the review before editing.",
@@ -591,9 +590,7 @@ impl Knowledge {
         let active = self
             .revision_on(tx.sql(), &scope, input.article_id, None)
             .await?;
-        if active.version != input.version {
-            return Err(Error::stale(active.version));
-        }
+        store::check_revision(&active, input.revision_id, input.version)?;
         if active.status == "in_review" {
             return Err(Error::refused(
                 "This revision is awaiting review. Recall or decide the review before editing.",

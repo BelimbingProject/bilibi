@@ -104,6 +104,7 @@ pub struct ArticleView {
 pub struct Search {
     pub text: String,
     pub audience: Option<String>,
+    pub exact_audience: Option<String>,
     pub for_support: Option<bool>,
     pub status: Option<String>,
     pub category_id: Option<i64>,
@@ -119,6 +120,7 @@ impl Default for Search {
         Self {
             text: String::new(),
             audience: None,
+            exact_audience: None,
             for_support: None,
             status: None,
             category_id: None,
@@ -238,6 +240,15 @@ pub(crate) async fn query_revisions(
 
 /// Per-tenant transactional advisory lock serialising knowledge mutations in
 /// one tenant without blocking any other tenant.
+pub(crate) const MAX_SAMPLE_QUESTION_CHARS: usize = 200;
+
+pub(crate) fn check_revision(revision: &Revision, id: Option<i64>, version: i64) -> Result<()> {
+    if revision.version != version || id.is_some_and(|id| id != revision.id) {
+        return Err(Error::stale(revision.version));
+    }
+    Ok(())
+}
+
 pub(crate) async fn lock(client: &(impl GenericClient + Sync), scope: &Scope) -> Result<()> {
     let key: i64 = 0x4b4e_4f57_0000_0000_i64 ^ scope.tenant();
     client
@@ -276,7 +287,7 @@ pub(crate) fn clean_draft(raw: &Draft) -> Result<Draft> {
         if trimmed.is_empty() {
             continue;
         }
-        if trimmed.chars().count() > 200 || trimmed.contains('\0') {
+        if trimmed.chars().count() > MAX_SAMPLE_QUESTION_CHARS || trimmed.contains('\0') {
             return Err(Error::refused(
                 "Keep each sample question within 200 characters.",
             ));
@@ -493,7 +504,19 @@ impl Knowledge {
         section_slugs: &[String],
     ) -> Result<ArticleView> {
         let scope = self.fresh(client, scope, VIEW).await?;
-        let mut rev = self.revision_on(client, &scope, article_id, number).await?;
+        let rev = self.revision_on(client, &scope, article_id, number).await?;
+        self.article_view_for_revision_on(client, &scope, rev, outline_only, section_slugs)
+            .await
+    }
+
+    pub(crate) async fn article_view_for_revision_on(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        mut rev: Revision,
+        outline_only: bool,
+        section_slugs: &[String],
+    ) -> Result<ArticleView> {
         let full_outline = passages::outline(&rev.draft.body_markdown);
         let selected = if section_slugs.is_empty() {
             Vec::new()
@@ -508,7 +531,7 @@ impl Knowledge {
         }
         let attached = files::list_for_revision(client, scope.tenant(), rev.id).await?;
         let related = self
-            .links_for_article_on(client, &scope, rev.article_id)
+            .links_for_article_on(client, scope, rev.article_id)
             .await?;
         Ok(ArticleView {
             revision: rev,
@@ -564,6 +587,9 @@ impl Knowledge {
         if let Some(aud) = query.audience.as_deref() {
             validate_audience(aud)?;
         }
+        if let Some(aud) = query.exact_audience.as_deref() {
+            validate_audience(aud)?;
+        }
         if let Some(lang) = query.language.as_deref() {
             if !valid_code(lang) {
                 return Err(Error::refused(
@@ -604,7 +630,8 @@ impl Knowledge {
                   AND ($7::text IS NULL OR $7 = ANY(r.tags)) \
                   AND ($8='' OR r.search_vector @@ websearch_to_tsquery('english', $8) \
                        OR r.simple_search_vector @@ websearch_to_tsquery('simple', bilibi_searchable($8))) \
-                  AND ($11::boolean IS NULL OR r.for_support=$11)\
+                  AND ($11::boolean IS NULL OR r.for_support=$11) \
+                  AND ($12::text IS NULL OR r.audience=$12)\
              ) \
              SELECT *, COUNT(*) OVER ()::bigint AS total_rows \
              FROM matched \
@@ -626,6 +653,7 @@ impl Knowledge {
                     &page_size,
                     &offset,
                     &query.for_support,
+                    &query.exact_audience,
                 ],
             )
             .await?;
@@ -733,32 +761,6 @@ impl Knowledge {
                  LIMIT $3"
             ),
             &[&scope.tenant(), &trimmed, &cap],
-        )
-        .await
-    }
-
-    pub(crate) async fn published_in_category(
-        &self,
-        db: &Db,
-        scope: &Scope,
-        category_id: Option<i64>,
-        limit: usize,
-    ) -> Result<Vec<Revision>> {
-        let client = db.get().await?;
-        let scope = self.fresh(&**client, scope, VIEW).await?;
-        let cap = i64::try_from(limit.clamp(1, 50)).unwrap_or(10);
-        query_revisions(
-            &**client,
-            &format!(
-                "{SELECT_REVISION} \
-                 WHERE a.tenant_id=$1 AND a.deleted_at IS NULL \
-                   AND r.id=a.published_revision_id AND r.deleted_at IS NULL \
-                   AND r.status='published' AND (r.expires_at IS NULL OR r.expires_at > now()) \
-                   AND r.category_id IS NOT DISTINCT FROM $2 \
-                 ORDER BY r.useful_count DESC, r.published_at DESC, a.id DESC \
-                 LIMIT $3"
-            ),
-            &[&scope.tenant(), &category_id, &cap],
         )
         .await
     }

@@ -19,33 +19,6 @@ impl ArticlePage {
         value: &Value,
     ) -> Result<Option<LiveBody>> {
         let kind = event(value)?;
-        // A new revision may have the same version as an older one. Never
-        // substitute a freshly fetched version for the one a writer saw.
-        if matches!(
-            kind,
-            "toggle_support"
-                | "transition_article"
-                | "ask_delete_article"
-                | "delete_article"
-                | "remove_file"
-                | "upload_files"
-                | "save_field"
-        ) {
-            let rev = self
-                .pages
-                .knowledge
-                .revision(db, scope, self.article_id, None)
-                .await?;
-            let expected = if kind == "delete_article" {
-                self.confirm_delete.take()
-            } else {
-                Some(self.shown)
-            };
-            if expected != Some((rev.id, rev.version)) {
-                self.notice = Some((StatusKind::Error, bilibi_ui::stale_record().into()));
-                return Ok(None);
-            }
-        }
         match kind {
             "clear_flash" | "clear-flash" | "dismiss_flash" => {
                 self.notice = None;
@@ -69,6 +42,7 @@ impl ArticlePage {
                         "core.knowledge.article.save",
                         json!({
                             "article_id": self.article_id,
+                            "revision_id": self.shown.0,
                             "version": self.shown.1,
                             "for_support": !rev.for_support,
                         }),
@@ -135,6 +109,7 @@ impl ArticlePage {
                         "core.knowledge.article.save",
                         json!({
                             "article_id": self.article_id,
+                            "revision_id": self.edit_base.0,
                             "version": self.edit_base.1,
                             "publish": form.get("mode").is_some_and(|mode| mode == "publish"),
                             "body_markdown": body_md,
@@ -175,6 +150,7 @@ impl ArticlePage {
                         "core.knowledge.article.transition",
                         json!({
                             "article_id": self.article_id,
+                            "revision_id": self.shown.0,
                             "version": self.shown.1,
                             "to": to,
                             "recall": recall,
@@ -189,11 +165,11 @@ impl ArticlePage {
                             .as_str()
                             .or_else(|| out["status"].as_str())
                             .unwrap_or(to);
-                        let msg = match new_status {
-                            "published" => "Article published.",
-                            "in_review" => "Article sent for review.",
-                            "approved" => "Article approved.",
-                            "expired" => "Article unpublished.",
+                        let msg = match (to, new_status) {
+                            ("expired" | "unpublish", _) => "Article unpublished.",
+                            (_, "published") => "Article published.",
+                            (_, "in_review") => "Article sent for review.",
+                            (_, "approved") => "Article approved.",
                             _ => "Returned to draft.",
                         };
                         self.notice = Some((StatusKind::Success, msg.into()));
@@ -210,7 +186,7 @@ impl ArticlePage {
                 self.confirm_delete = None;
             }
             "delete_article" => {
-                self.confirm_delete = None;
+                let (revision_id, version) = self.confirm_delete.take().ok_or(Error::Invalid)?;
                 match self
                     .pages
                     .submit(
@@ -219,7 +195,7 @@ impl ArticlePage {
                         credential,
                         "delete_article",
                         "core.knowledge.article.delete",
-                        json!({"article_id": self.article_id, "version": self.shown.1}),
+                        json!({"article_id": self.article_id, "revision_id": revision_id, "version": version}),
                         "The draft could not be deleted.",
                     )
                     .await?
@@ -260,7 +236,7 @@ impl ArticlePage {
                         credential,
                         "upload_files",
                         "core.knowledge.article.save",
-                        json!({"article_id": self.article_id, "version": self.shown.1}),
+                        json!({"article_id": self.article_id, "revision_id": self.shown.0, "version": self.shown.1}),
                         &mut self.uploads,
                         "The files could not be attached.",
                     )
@@ -287,6 +263,7 @@ impl ArticlePage {
                         "core.knowledge.article.save",
                         json!({
                             "article_id": self.article_id,
+                            "revision_id": self.shown.0,
                             "version": self.shown.1,
                             "remove_files": [public_id],
                         }),
@@ -304,6 +281,11 @@ impl ArticlePage {
                 }
             }
             "rate_article" => {
+                let revision_id = value["key"]
+                    .as_str()
+                    .and_then(|id| id.parse::<i64>().ok())
+                    .filter(|id| *id > 0)
+                    .ok_or(Error::Invalid)?;
                 let useful = match value["vote"].as_str().unwrap_or("") {
                     "yes" => Value::Bool(true),
                     "no" => Value::Bool(false),
@@ -318,7 +300,7 @@ impl ArticlePage {
                         credential,
                         "rate_article",
                         "core.knowledge.article.rate",
-                        json!({"article_id": self.article_id, "useful": useful}),
+                        json!({"article_id": self.article_id, "revision_id": revision_id, "useful": useful}),
                         "Your vote could not be saved.",
                     )
                     .await?
@@ -395,7 +377,7 @@ impl ArticlePage {
                     .await?
                 {
                     Ok(_) => {
-                        self.notice = Some((StatusKind::Success, "Record unlinked.".into()));
+                        self.notice = Some((StatusKind::Success, "Link removed.".into()));
                     }
                     Err(err) => {
                         self.notice = Some((StatusKind::Error, err.text()));
@@ -414,7 +396,14 @@ impl ArticlePage {
                     .knowledge
                     .localizations(db, scope, self.article_id)
                     .await?;
-                let taken: Vec<&str> = std::iter::once(locs.source_language.as_str())
+                let Some(source_language) = locs.source_language.as_deref() else {
+                    self.notice = Some((
+                        StatusKind::Error,
+                        "The source article is unavailable.".into(),
+                    ));
+                    return Ok(None);
+                };
+                let taken: Vec<&str> = std::iter::once(source_language)
                     .chain(std::iter::once(rev.language.as_str()))
                     .chain(locs.items.iter().map(|i| i.language.as_str()))
                     .collect();
@@ -515,19 +504,20 @@ impl ArticlePage {
         value: &Value,
     ) -> Result<()> {
         let field = value["field"].as_str().ok_or(Error::Invalid)?;
-        if !INLINE_FIELDS.iter().any(|(k, _)| *k == field)
-            || value["id"].as_str() != Some(&self.article_id.to_string())
-        {
+        if !INLINE_FIELDS.iter().any(|(k, _)| *k == field) {
             return Err(Error::Invalid);
         }
         let submitted = value["value"].as_str().ok_or(Error::Invalid)?;
-        let version = value["version"]
-            .as_str()
-            .and_then(|v| v.parse::<i64>().ok())
-            .ok_or(Error::Invalid)?;
+        let (revision_id, version) = self.shown;
+        if value["id"].as_str() != Some(&revision_id.to_string()) {
+            self.statuses
+                .put(field, CommitStatus::stale(bilibi_ui::stale_record()));
+            return Ok(());
+        }
 
         let mut payload = json!({
             "article_id": self.article_id,
+            "revision_id": revision_id,
             "version": version,
         });
         match field {
@@ -547,9 +537,6 @@ impl ArticlePage {
                         }
                     }
                 };
-            }
-            "for_support" | "publish_on_approve" => {
-                payload[field] = json!(submitted.trim() == "true");
             }
             "tags" => {
                 let list: Vec<String> = submitted
@@ -619,7 +606,7 @@ impl LiveState<Scope, Error> for ArticlePage {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             match request.input {
-                LiveInput::Params(query) => self.apply_params(query),
+                LiveInput::Params(query) => self.apply_params(query)?,
                 LiveInput::Event(value) => {
                     if let Some(body) = self
                         .handle(request.db, request.scope, request.credential, value)

@@ -364,8 +364,6 @@ static SEARCH: bilibi_search::Searchable = bilibi_search::Searchable::new(
 .normalized();
 bilibi_search::contribute!("core/knowledge", "knowledge.search", &SEARCH);
 
-bilibi_user::declare_staff_assignment!("core/knowledge", bilibi_user::StaffAssignment::new(VIEW));
-
 // Staff routes and one-door sidebar item.
 inventory::submit! {
     Contribution::new(
@@ -499,7 +497,7 @@ inventory::submit! {
     )
 }
 
-// Six `/dashboard` widgets (preserving existing layout IDs plus unanswered questions).
+// Knowledge dashboard widgets.
 macro_rules! dash_widget {
     ($id:literal, $label:literal, $embed_id:literal, $slot:literal, $op:literal, $order:literal, $size:expr) => {
         bilibi_dashboard::contribute!(
@@ -526,42 +524,6 @@ macro_rules! dash_widget {
         }
     };
 }
-dash_widget!(
-    "knowledge-most-useful",
-    "Most useful knowledge articles",
-    "knowledge.dashboard-most-useful",
-    "dashboard.knowledge-most-useful",
-    "useful",
-    80,
-    Size::Small
-);
-dash_widget!(
-    "knowledge-usefulness",
-    "Knowledge article usefulness",
-    "knowledge.dashboard-usefulness",
-    "dashboard.knowledge-usefulness",
-    "usefulness",
-    81,
-    Size::Small
-);
-dash_widget!(
-    "knowledge-other-languages",
-    "Knowledge articles in other languages",
-    "knowledge.dashboard-other-languages",
-    "dashboard.knowledge-other-languages",
-    "languages",
-    82,
-    Size::Small
-);
-dash_widget!(
-    "knowledge-categories",
-    "Knowledge categories and articles",
-    "knowledge.dashboard-categories",
-    "dashboard.knowledge-categories",
-    "categories",
-    83,
-    Size::Small
-);
 dash_widget!(
     "knowledge-search",
     "Knowledge search",

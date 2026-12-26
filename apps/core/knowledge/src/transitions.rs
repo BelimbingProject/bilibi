@@ -20,6 +20,7 @@ use tokio_postgres::{GenericClient, Transaction};
 #[derive(Clone, Debug)]
 pub struct TransitionInput {
     pub article_id: i64,
+    pub revision_id: Option<i64>,
     pub version: i64,
     pub to: String,
     pub approver_id: Option<i64>,
@@ -38,9 +39,7 @@ impl Knowledge {
         let mut rev = self
             .revision_on(client, &scope, input.article_id, None)
             .await?;
-        if rev.version != input.version {
-            return Err(Error::stale(rev.version));
-        }
+        store::check_revision(&rev, input.revision_id, input.version)?;
         let target = match input.to.trim() {
             "publish" | "published" => {
                 if rev.status == "draft" {
@@ -108,9 +107,7 @@ impl Knowledge {
         let rev = self
             .revision_on(tx.sql(), &scope, input.article_id, None)
             .await?;
-        if rev.version != input.version {
-            return Err(Error::stale(rev.version));
-        }
+        store::check_revision(&rev, input.revision_id, input.version)?;
 
         match input.to.trim() {
             "publish" | "published" => {
@@ -234,13 +231,12 @@ impl Knowledge {
         client: &(impl GenericClient + Sync),
         scope: &Scope,
         article_id: i64,
+        revision_id: Option<i64>,
         version: i64,
     ) -> Result<Value> {
         let scope = self.fresh(client, scope, AUTHOR).await?;
         let rev = self.revision_on(client, &scope, article_id, None).await?;
-        if rev.version != version {
-            return Err(Error::stale(rev.version));
-        }
+        store::check_revision(&rev, revision_id, version)?;
         if rev.author_id != scope.user() && !holds_proof(client, &scope, MANAGE).await? {
             return Err(Error::Forbidden);
         }
@@ -262,6 +258,7 @@ impl Knowledge {
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
         article_id: i64,
+        revision_id: Option<i64>,
         version: i64,
     ) -> Result<Value> {
         if tx.context().tenant != scope.tenant() {
@@ -270,9 +267,7 @@ impl Knowledge {
         let scope = self.fresh(tx.sql(), scope, AUTHOR).await?;
         store::lock(tx.sql(), &scope).await?;
         let rev = self.revision_on(tx.sql(), &scope, article_id, None).await?;
-        if rev.version != version {
-            return Err(Error::stale(rev.version));
-        }
+        store::check_revision(&rev, revision_id, version)?;
         if rev.author_id != scope.user() && !holds_proof(tx.sql(), &scope, MANAGE).await? {
             return Err(Error::Forbidden);
         }

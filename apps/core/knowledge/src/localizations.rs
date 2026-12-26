@@ -32,8 +32,8 @@ pub struct Localization {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Localizations {
     pub source_article_id: i64,
-    pub source_language: String,
-    pub source_number: i32,
+    pub source_language: Option<String>,
+    pub source_number: Option<i32>,
     pub items: Vec<Localization>,
 }
 
@@ -47,14 +47,6 @@ pub(crate) struct OutdatedTranslation {
     pub parent_title: String,
     pub parent_number: i32,
     pub current_parent_number: i32,
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct OtherLanguageArticle {
-    pub article_id: i64,
-    pub language: String,
-    pub title: String,
-    pub outdated: bool,
 }
 
 /// Check BCP-47 language codes accepted by the schema (`^[a-z]{2,3}(-[A-Z]{2})?$`).
@@ -356,13 +348,13 @@ impl Knowledge {
                  JOIN core_knowledge_revisions r \
                    ON r.tenant_id=a.tenant_id \
                   AND r.id=COALESCE(a.published_revision_id, a.active_revision_id) \
+                  AND r.deleted_at IS NULL \
                  WHERE a.tenant_id=$1 AND a.id=$2 AND a.deleted_at IS NULL",
                 &[&scope.tenant(), &root_id],
             )
-            .await?
-            .ok_or(Error::NotFound)?;
-        let source_language: String = root_row.get(0);
-        let source_number: i32 = root_row.get(1);
+            .await?;
+        let source_language = root_row.as_ref().map(|row| row.get(0));
+        let source_number = root_row.as_ref().map(|row| row.get(1));
         let rows = client
             .query(
                 "SELECT a.id, a.language, COALESCE(a.parent_number, 1), r.title, r.status, r.number \
@@ -386,7 +378,7 @@ impl Knowledge {
                     title: r.get(3),
                     status: r.get(4),
                     revision_number: r.get(5),
-                    outdated: parent_number < source_number,
+                    outdated: source_number.is_some_and(|number| parent_number < number),
                 }
             })
             .collect();
@@ -676,47 +668,6 @@ impl Knowledge {
                 parent_title: r.get(5),
                 parent_number: r.get(6),
                 current_parent_number: r.get(7),
-            })
-            .collect())
-    }
-
-    pub(crate) async fn published_other_languages(
-        &self,
-        db: &Db,
-        scope: &Scope,
-        limit: usize,
-    ) -> Result<Vec<OtherLanguageArticle>> {
-        let client = db.get().await?;
-        let scope = self.fresh(&**client, scope, VIEW).await?;
-        let base = base_language_on(&**client, scope.tenant()).await?;
-        let cap = i64::try_from(limit.clamp(1, 50)).unwrap_or(10);
-        let rows = client
-            .query(
-                "SELECT a.id, a.language, r.title, \
-                        COALESCE(COALESCE(a.parent_number, pr.number) < pr.number, false) \
-                 FROM core_knowledge_articles a \
-                 JOIN core_knowledge_revisions r \
-                   ON r.tenant_id=a.tenant_id AND r.id=a.published_revision_id AND r.deleted_at IS NULL \
-                 LEFT JOIN core_knowledge_articles p \
-                   ON p.tenant_id=a.tenant_id AND p.id=a.parent_article_id AND p.deleted_at IS NULL \
-                 LEFT JOIN core_knowledge_revisions pr \
-                   ON pr.tenant_id=p.tenant_id \
-                  AND pr.id=COALESCE(p.published_revision_id, p.active_revision_id) \
-                  AND pr.deleted_at IS NULL \
-                 WHERE a.tenant_id=$1 AND a.deleted_at IS NULL \
-                   AND a.language <> $2 \
-                   AND r.status='published' AND (r.expires_at IS NULL OR r.expires_at > now()) \
-                 ORDER BY r.published_at DESC, a.id DESC LIMIT $3",
-                &[&scope.tenant(), &base, &cap],
-            )
-            .await?;
-        Ok(rows
-            .into_iter()
-            .map(|r| OtherLanguageArticle {
-                article_id: r.get(0),
-                language: r.get(1),
-                title: r.get(2),
-                outdated: r.get(3),
             })
             .collect())
     }

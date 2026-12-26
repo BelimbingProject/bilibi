@@ -6,8 +6,8 @@ use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     flex_table::Cell, status_badge, Alert, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card,
-    Choice, Cluster, Combobox, EmptyState, Field, FlexRow, FlexTable, Form, Html, IconButton,
-    InputKind, ListColumns, Modal, ModalWidth, SectionHeading, StatusKind, TableEmpty,
+    Cluster, EmptyState, Field, FlexRow, FlexTable, Form, Html, IconButton, InputKind, ListColumns,
+    Modal, ModalWidth, SectionHeading, StatusKind, TableEmpty,
 };
 
 bilibi_table_columns::table_columns! { "core/knowledge",
@@ -110,53 +110,6 @@ impl TemplateModal {
     }
 }
 
-pub(crate) const COMMON_LANGUAGES: &[(&str, &str, &str)] = &[
-    ("en", "English", "English (en)"),
-    ("ms", "Bahasa Melayu", "Bahasa Melayu / Malay (ms)"),
-    (
-        "zh",
-        "Chinese (Simplified)",
-        "Chinese Simplified / Mandarin / 中文 (zh)",
-    ),
-    (
-        "zh-TW",
-        "Chinese (Traditional)",
-        "Chinese Traditional / 繁體中文 (zh-TW)",
-    ),
-    ("ta", "Tamil", "Tamil / தமிழ் (ta)"),
-    (
-        "id",
-        "Bahasa Indonesia",
-        "Bahasa Indonesia / Indonesian (id)",
-    ),
-    ("ja", "Japanese", "Japanese / 日本語 (ja)"),
-    ("ko", "Korean", "Korean / 한국어 (ko)"),
-    ("th", "Thai", "Thai / ไทย (th)"),
-    ("vi", "Vietnamese", "Vietnamese / Tiếng Việt (vi)"),
-    ("tl", "Filipino", "Filipino / Tagalog (tl)"),
-    ("hi", "Hindi", "Hindi / हिन्दी (hi)"),
-    ("ar", "Arabic", "Arabic / العربية (ar)"),
-    ("fr", "French", "French / Français (fr)"),
-    ("de", "German", "German / Deutsch (de)"),
-    ("es", "Spanish", "Spanish / Español (es)"),
-    ("pt", "Portuguese", "Portuguese / Português (pt)"),
-    ("nl", "Dutch", "Dutch / Nederlands (nl)"),
-    ("it", "Italian", "Italian / Italiano (it)"),
-    ("ru", "Russian", "Russian / Русский (ru)"),
-    ("tr", "Turkish", "Turkish / Türkçe (tr)"),
-    ("bn", "Bengali", "Bengali / বাংলা (bn)"),
-    ("my", "Burmese", "Burmese / မြန်မာ (my)"),
-    ("km", "Khmer", "Khmer / ខ្មែរ (km)"),
-    ("lo", "Lao", "Lao / ລາວ (lo)"),
-];
-
-pub(crate) fn canonical_language_name(code: &str) -> Option<&'static str> {
-    COMMON_LANGUAGES
-        .iter()
-        .find(|(c, _, _)| *c == code)
-        .map(|(_, name, _)| *name)
-}
-
 #[derive(Clone, Default)]
 pub(crate) struct LanguageModal {
     pub code: String,
@@ -176,22 +129,20 @@ impl LanguageModal {
                 ..Alert::default()
             })?);
         }
-        let choices: Vec<Choice> = COMMON_LANGUAGES
-            .iter()
-            .map(|(code, _, label)| Choice::new(*label, *code))
-            .collect();
         body.push(&render(
-            Combobox::new("knowledge-language-code", "language[code]")
-                .label("Language")
-                .placeholder("Search by name or code")
+            Field::in_form("language", "code")
+                .id("knowledge-language-code")
+                .label("Language code")
+                .placeholder("en or en-GB")
                 .value(&state.code)
-                .options(choices),
+                .required(),
         )?);
         body.push(&render(
             Field::in_form("language", "name")
                 .id("knowledge-language-name")
-                .label("Display name (optional)")
-                .value(&state.name),
+                .label("Display name")
+                .value(&state.name)
+                .required(),
         )?);
         body.push(&render(
             Field::in_form("language", "is_base")

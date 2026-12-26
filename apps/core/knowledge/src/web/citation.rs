@@ -1,7 +1,7 @@
 //! `/knowledge/citations/{article}/{revision}/{start}/{end}`: staff citation
 //! trace showing the exact passage an AI answer cited and whether that revision
 //! is still current, superseded, or withdrawn.
-use super::{article_path, audience_label, render, Pages, Region, INDEX};
+use super::{audience_label, render, revision_path, Pages, Region, INDEX};
 use crate::{Citation, CitedStatus};
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
@@ -83,11 +83,7 @@ impl CitationPage {
         })?;
         actions.push(&render(ActionLink {
             id: "knowledge-citation-open-article",
-            href: &format!(
-                "{}?revision={}",
-                article_path(traced.citation.article_id),
-                traced.citation.revision_number
-            ),
+            href: &revision_path(traced.citation.article_id, traced.citation.revision_id),
             body: Html::text("Open cited revision"),
             ..ActionLink::default()
         })?);

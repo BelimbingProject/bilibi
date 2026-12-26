@@ -34,7 +34,6 @@ pub(crate) struct NewArticleModal {
     pub body_edited: bool,
     pub questions: Vec<String>,
     pub source: Option<Reference>,
-    pub links: Vec<Reference>,
     pub closes_gap_id: Option<i64>,
     pub errors: BTreeMap<String, Vec<String>>,
     pub notice: Option<String>,
@@ -54,7 +53,6 @@ impl NewArticleModal {
             body_edited: false,
             questions: Vec::new(),
             source: None,
-            links: Vec::new(),
             closes_gap_id: None,
             errors: BTreeMap::new(),
             notice: None,
@@ -66,7 +64,9 @@ impl NewArticleModal {
         modal.title = gap.sample_question.clone();
         modal.audience = gap.audience.clone();
         modal.for_support = gap.audience != "external";
-        modal.questions = vec![gap.sample_question.clone()];
+        if gap.sample_question.chars().count() <= crate::store::MAX_SAMPLE_QUESTION_CHARS {
+            modal.questions = vec![gap.sample_question.clone()];
+        }
         modal.closes_gap_id = Some(gap.id);
         modal
     }
@@ -74,8 +74,7 @@ impl NewArticleModal {
     pub fn for_record(record: Reference, base_language: String) -> Self {
         let mut modal = Self::new(base_language);
         modal.for_support = true;
-        modal.source = Some(record.clone());
-        modal.links = vec![record];
+        modal.source = Some(record);
         modal
     }
 
@@ -184,9 +183,6 @@ impl NewArticleModal {
         }
         if let Some(src) = &self.source {
             payload["source"] = json!(src);
-        }
-        if !self.links.is_empty() {
-            payload["links"] = json!(self.links);
         }
 
         match pages

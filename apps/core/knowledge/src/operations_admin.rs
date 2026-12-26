@@ -3,7 +3,7 @@
 use crate::{
     categories::CategoryInput,
     operations::{map_err, owner, run_read},
-    operations_schemas::{parse_id_version, revision_json},
+    operations_schemas::{optional_revision_id, parse_id_version, revision_json},
     templates::TemplateInput,
     AUTHOR, MANAGE, MODULE, VIEW,
 };
@@ -158,7 +158,7 @@ impl WriteHandler for AdminWrite {
                     let article_id = req_pos_int(input, "article_id")?;
                     let useful = input.get("useful").and_then(Value::as_bool);
                     let out = owner()?
-                        .rate(tx, scope, article_id, useful)
+                        .rate(tx, scope, article_id, optional_revision_id(input)?, useful)
                         .await
                         .map_err(|e| map_err(e, "article_id"))?;
                     Ok(json!(out).into())
@@ -259,7 +259,7 @@ impl AdminWrite {
                 let article_id = req_pos_int(input, "article_id")?;
                 let useful = input.get("useful").and_then(Value::as_bool);
                 owner()?
-                    .preview_rate(sql, scope, article_id, useful)
+                    .preview_rate(sql, scope, article_id, optional_revision_id(input)?, useful)
                     .await
                     .map_err(|e| map_err(e, "article_id"))?
             }
@@ -388,7 +388,7 @@ fn article_id_in() -> Value {
     json!({"type": "object", "required": ["article_id"], "properties": {"article_id": {"type": "integer"}}})
 }
 fn rate_in() -> Value {
-    json!({"type": "object", "required": ["article_id"], "properties": {"article_id": {"type": "integer"}, "useful": {"type": "boolean", "nullable": true}}})
+    json!({"type": "object", "required": ["article_id"], "properties": {"article_id": {"type": "integer"}, "revision_id": {"type": "integer"}, "useful": {"type": "boolean", "nullable": true}}})
 }
 fn localize_in() -> Value {
     json!({

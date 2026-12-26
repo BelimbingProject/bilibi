@@ -35,12 +35,16 @@ impl Citation {
         )
     }
 
-    /// Relative article URL with section anchor when a heading slug exists.
+    /// Exact staff citation trace URL.
     pub fn url(&self) -> String {
-        if self.slug.is_empty() || self.slug == passages::SUMMARY_SLUG {
-            format!("/knowledge/articles/{}", self.article_id)
+        let path = self.path();
+        if self.slug.is_empty() {
+            path
         } else {
-            format!("/knowledge/articles/{}#{}", self.article_id, self.slug)
+            bilibi_ui::params::address(
+                &path,
+                &std::collections::HashMap::from([("slug".to_owned(), self.slug.clone())]),
+            )
         }
     }
 

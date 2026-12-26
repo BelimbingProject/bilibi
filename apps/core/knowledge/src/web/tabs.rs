@@ -244,30 +244,17 @@ impl TabsState {
                     ..Button::default()
                 })?);
             }
-            if can_manage {
-                if gap.status == "open" {
-                    action_parts.push(render(Button {
-                        id: &format!("knowledge-gap-dismiss-{}", gap.id),
-                        button_type: "button",
-                        event: "dismiss_gap",
-                        name: "gap",
-                        value: &format!("{}:{}:dismissed", gap.id, gap.version),
-                        working: "Dismissing…",
-                        body: Html::text("Dismiss"),
-                        ..Button::default()
-                    })?);
-                } else if gap.status == "dismissed" {
-                    action_parts.push(render(Button {
-                        id: &format!("knowledge-gap-reopen-{}", gap.id),
-                        button_type: "button",
-                        event: "dismiss_gap",
-                        name: "gap",
-                        value: &format!("{}:{}:open", gap.id, gap.version),
-                        working: "Reopening…",
-                        body: Html::text("Reopen"),
-                        ..Button::default()
-                    })?);
-                }
+            if can_manage && gap.status == "open" {
+                action_parts.push(render(Button {
+                    id: &format!("knowledge-gap-dismiss-{}", gap.id),
+                    button_type: "button",
+                    event: "dismiss_gap",
+                    name: "gap",
+                    value: &format!("{}:{}", gap.id, gap.version),
+                    working: "Dismissing…",
+                    body: Html::text("Dismiss"),
+                    ..Button::default()
+                })?);
             }
             rows.push(
                 FlexRow::new(gap.id.to_string())
@@ -369,7 +356,6 @@ impl TabsState {
                     .next()
                     .and_then(|s| s.parse().ok())
                     .ok_or(Error::Invalid)?;
-                let status = parts.next().unwrap_or("dismissed");
                 return Ok(Some(
                     match pages
                         .submit(
@@ -378,19 +364,12 @@ impl TabsState {
                             credential,
                             "dismiss_gap",
                             "core.knowledge.gap.dismiss",
-                            json!({"gap_id": gap_id, "version": version, "status": status}),
+                            json!({"gap_id": gap_id, "version": version}),
                             "The question could not be updated.",
                         )
                         .await?
                     {
-                        Ok(_) => (
-                            StatusKind::Success,
-                            if status == "open" {
-                                "Question reopened.".into()
-                            } else {
-                                "Question dismissed.".into()
-                            },
-                        ),
+                        Ok(_) => (StatusKind::Success, "Question dismissed.".into()),
                         Err(err) => (StatusKind::Error, err.text()),
                     },
                 ));
@@ -496,14 +475,7 @@ impl TabsState {
                 let form = params::form_values_checked(value, "language", params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
                 let code = form.get("code").cloned().unwrap_or_default();
-                let raw_name = form.get("name").cloned().unwrap_or_default();
-                let name = if raw_name.trim().is_empty() {
-                    super::tabs_admin::canonical_language_name(code.trim())
-                        .unwrap_or_default()
-                        .to_owned()
-                } else {
-                    raw_name
-                };
+                let name = form.get("name").cloned().unwrap_or_default();
                 let is_base = form
                     .get("is_base")
                     .is_some_and(|v| v == "true" || v == "on" || v == "1");

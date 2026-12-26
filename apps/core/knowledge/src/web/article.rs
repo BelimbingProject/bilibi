@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{Category, RatingSummary, Revision};
 
-use bilibi_database::{Db, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_records::Hit;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -32,7 +32,7 @@ pub(crate) struct LocalizeModal {
 pub(crate) struct ArticlePage {
     pub(crate) pages: Pages,
     pub(crate) article_id: i64,
-    pub(crate) selected_revision: Option<i32>,
+    pub(crate) selected_revision: Option<i64>,
     pub(crate) framed: bool,
     pub(crate) statuses: CommitStates,
     pub(crate) editing_body: bool,
@@ -52,12 +52,10 @@ pub(crate) struct ArticlePage {
 pub(crate) const INLINE_FIELDS: &[(&str, &str)] = &[
     ("title", "Title"),
     ("audience", "Audience"),
-    ("for_support", "Support playbook"),
     ("category_id", "Category"),
     ("summary", "Summary"),
     ("tags", "Tags"),
     ("review_due_on", "Review due"),
-    ("publish_on_approve", "Publish on approval"),
 ];
 
 pub(crate) fn field_label(key: &str) -> &'static str {
@@ -65,6 +63,19 @@ pub(crate) fn field_label(key: &str) -> &'static str {
         .iter()
         .find(|(k, _)| *k == key)
         .map_or("Field", |(_, label)| label)
+}
+
+fn selected_revision(query: &HashMap<String, String>) -> Result<Option<i64>> {
+    query
+        .get("revision")
+        .map(|value| {
+            value
+                .parse()
+                .ok()
+                .filter(|id| *id > 0)
+                .ok_or(Error::NotFound)
+        })
+        .transpose()
 }
 
 impl ArticlePage {
@@ -76,14 +87,22 @@ impl ArticlePage {
         query: &HashMap<String, String>,
         framed: bool,
     ) -> Result<Self> {
-        let selected_revision = query
-            .get("revision")
-            .and_then(|s| s.parse::<i32>().ok())
-            .filter(|n| *n > 0);
-        let _ = pages
-            .knowledge
-            .revision(db, scope, article_id, selected_revision)
-            .await?;
+        let selected_revision = selected_revision(query)?;
+        {
+            let client = db.get().await?;
+            let fresh = pages.knowledge.fresh(&**client, scope, crate::VIEW).await?;
+            if let Some(id) = selected_revision {
+                let revision = crate::store::revision(&**client, &fresh, id).await?;
+                if revision.article_id != article_id {
+                    return Err(Error::NotFound);
+                }
+            } else {
+                pages
+                    .knowledge
+                    .revision_on(&**client, &fresh, article_id, None)
+                    .await?;
+            }
+        }
         if selected_revision.is_none() {
             let _ = pages.knowledge.record_view(db, scope, article_id).await;
         }
@@ -108,11 +127,9 @@ impl ArticlePage {
         })
     }
 
-    pub(crate) fn apply_params(&mut self, query: &HashMap<String, String>) {
-        self.selected_revision = query
-            .get("revision")
-            .and_then(|s| s.parse::<i32>().ok())
-            .filter(|n| *n > 0);
+    pub(crate) fn apply_params(&mut self, query: &HashMap<String, String>) -> Result<()> {
+        self.selected_revision = selected_revision(query)?;
+        Ok(())
     }
 
     pub(crate) async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
@@ -127,27 +144,29 @@ impl ArticlePage {
 
         let (view, active_rev, categories) = {
             let client = db.get().await?;
-            let view = self
-                .pages
-                .knowledge
-                .article_view_on(
-                    &**client,
-                    scope,
-                    self.article_id,
-                    self.selected_revision,
-                    false,
-                    &[],
-                )
-                .await?;
-            let active_rev = self
-                .pages
-                .knowledge
-                .revision_on(&**client, scope, self.article_id, None)
-                .await?;
             let fresh = self
                 .pages
                 .knowledge
                 .fresh(&**client, scope, crate::VIEW)
+                .await?;
+            let active_rev = self
+                .pages
+                .knowledge
+                .revision_on(&**client, &fresh, self.article_id, None)
+                .await?;
+            let revision = if let Some(id) = self.selected_revision {
+                let revision = crate::store::revision(&**client, &fresh, id).await?;
+                if revision.article_id != self.article_id {
+                    return Err(Error::NotFound);
+                }
+                revision
+            } else {
+                active_rev.clone()
+            };
+            let view = self
+                .pages
+                .knowledge
+                .article_view_for_revision_on(&**client, &fresh, revision, false, &[])
                 .await?;
             let cats = crate::categories::categories_on(&**client, &fresh, "internal").await?;
             (view, active_rev, cats)
@@ -316,7 +335,7 @@ impl ArticlePage {
             &author_name,
             editable,
         )?);
-        parts.push(self.render_files_card(&view, editable)?);
+        parts.push(self.render_files_card(db, scope, &view, editable).await?);
         parts.push(self.render_links_card(db, scope, &view, can_author).await?);
         parts.push(self.render_translations_card(rev, &localizations, &languages, can_author)?);
         parts.push(self.render_revisions_card(&revisions, rev.number, &clock)?);
@@ -350,6 +369,9 @@ impl ArticlePage {
             )?);
         }
 
+        if localizations.source_language.is_none() {
+            self.localize_modal = None;
+        }
         if let Some(modal) = &self.localize_modal {
             page_body.push(&Self::render_localize_modal(
                 modal,
@@ -400,7 +422,7 @@ impl ArticlePage {
         let mut f = InlineField::new(format!("knowledge-fact-{name}"), name, label, value)
             .version(rev.version)
             .status(self.statuses.get(name));
-        f.id_value = self.article_id.to_string();
+        f.id_value = rev.id.to_string();
         if !editable {
             f = f.readonly();
         }
@@ -726,6 +748,7 @@ impl ArticlePage {
                         variant: yes_variant,
                         event: "rate_article",
                         name: "vote",
+                        data_key: &rev.id.to_string(),
                         value: yes_val,
                         working: "Saving…",
                         body: Html::text(&format!("Useful ({})", rating.useful_count)),
@@ -737,6 +760,7 @@ impl ArticlePage {
                         variant: no_variant,
                         event: "rate_article",
                         name: "vote",
+                        data_key: &rev.id.to_string(),
                         value: no_val,
                         working: "Saving…",
                         body: Html::text(&format!("Not useful ({})", rating.not_useful_count)),

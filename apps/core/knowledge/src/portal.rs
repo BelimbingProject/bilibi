@@ -5,63 +5,30 @@
 //! partner accounts from customer accounts.
 use crate::{
     categories::{self, Category},
-    files::{self, ArticleFile},
+    files::ArticleFile,
     Knowledge, PORTAL_ENABLED, PORTAL_HOOKS, PORTAL_VIEW,
 };
 use bilibi_authz::authorize_portal;
-use bilibi_database::{Db, Error, MutationBoundary, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_module_registry::Catalog;
 use bilibi_settings::{Settings, Target as SettingTarget};
 use bilibi_tenancy::{PortalScope, ProofClient, ProofFuture};
 use serde::{Deserialize, Serialize};
-use std::{future::Future, pin::Pin, sync::OnceLock};
+use std::sync::OnceLock;
 use tokio_postgres::{GenericClient, Row};
 
 static INSTALLED_PORTAL_HOOKS: OnceLock<Vec<&'static PortalVisibilityHook>> = OnceLock::new();
 
 pub type PortalCheckHook = fn(&dyn ProofClient, &PortalScope) -> ProofFuture<'static, bool>;
-pub type PortalLanguageHook =
-    fn(&dyn ProofClient, &PortalScope) -> ProofFuture<'static, Option<String>>;
-pub type PortalHookFuture<'a> = Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>;
-pub type PortalActivityHook =
-    for<'a> fn(&'a MutationBoundary, &'a mut Db, &'a PortalScope) -> PortalHookFuture<'a>;
-pub type PortalArticleHook =
-    for<'a> fn(&'a MutationBoundary, &'a mut Db, &'a PortalScope, i64) -> PortalHookFuture<'a>;
 
-/// Optional consumer hook (`core/knowledge.portal_hooks`) allowing an installed
-/// Domain to gate portal help visibility, supply a customer's preferred
-/// language, and count settled portal searches or article opens without Core
-/// naming or depending on the Domain.
+/// Optional consumer hook allowing an installed Domain to gate portal Help.
 pub struct PortalVisibilityHook {
     pub check: PortalCheckHook,
-    pub preferred_language: Option<PortalLanguageHook>,
-    pub on_portal_search: Option<PortalActivityHook>,
-    pub on_portal_article_view: Option<PortalArticleHook>,
 }
 
 impl PortalVisibilityHook {
     pub const fn new(check: PortalCheckHook) -> Self {
-        Self {
-            check,
-            preferred_language: None,
-            on_portal_search: None,
-            on_portal_article_view: None,
-        }
-    }
-
-    pub const fn preferred_language(mut self, f: PortalLanguageHook) -> Self {
-        self.preferred_language = Some(f);
-        self
-    }
-
-    pub const fn on_portal_search(mut self, f: PortalActivityHook) -> Self {
-        self.on_portal_search = Some(f);
-        self
-    }
-
-    pub const fn on_portal_article_view(mut self, f: PortalArticleHook) -> Self {
-        self.on_portal_article_view = Some(f);
-        self
+        Self { check }
     }
 }
 
@@ -263,7 +230,7 @@ impl Knowledge {
             .await?
             .ok_or(Error::NotFound)?;
         let rev_id: i64 = row.get(1);
-        let attached = files::list_for_revision(client, fresh.scope().tenant(), rev_id).await?;
+        let attached = self.readable_files(client, fresh.scope(), rev_id).await?;
         Ok(decode_customer_article(&row, attached))
     }
 
@@ -328,7 +295,9 @@ impl Knowledge {
         let mut articles = Vec::with_capacity(rows.len());
         for row in &rows {
             let rev_id: i64 = row.get(1);
-            let attached = files::list_for_revision(&**client, tenant, rev_id).await?;
+            let attached = self
+                .readable_files(&**client, fresh.scope(), rev_id)
+                .await?;
             articles.push(decode_customer_article(row, attached));
         }
         Ok(CustomerDiscovery {
@@ -375,60 +344,5 @@ impl Knowledge {
             )
             .await?;
         Ok(rows.into_iter().map(|r| (r.get(0), r.get(1))).collect())
-    }
-
-    /// Preferred language supplied by an installed `PortalVisibilityHook`, if any.
-    pub async fn portal_preferred_language(
-        &self,
-        db: &Db,
-        portal: &PortalScope,
-    ) -> Result<Option<String>> {
-        let client = db.get().await?;
-        let fresh = self.check_portal_access(&**client, portal).await?;
-        for hook in &self.portal_hooks {
-            if let Some(f) = hook.preferred_language {
-                if let Some(lang) = f(&**client, &fresh)
-                    .await?
-                    .map(|s| s.trim().to_owned())
-                    .filter(|s| !s.is_empty())
-                {
-                    return Ok(Some(lang));
-                }
-            }
-        }
-        Ok(None)
-    }
-
-    /// Best-effort consumer notification for a settled `/portal/help` search.
-    pub async fn notify_portal_search(&self, db: &mut Db, portal: &PortalScope) {
-        for hook in &self.portal_hooks {
-            if let Some(f) = hook.on_portal_search {
-                if let Err(err) = f(&self.boundary, db, portal).await {
-                    bilibi_module_registry::server_log!(
-                        Warning,
-                        "warning: portal search hook failed: {err}"
-                    );
-                }
-            }
-        }
-    }
-
-    /// Best-effort consumer notification when a customer opens `/portal/help/articles/{id}`.
-    pub async fn notify_portal_article_view(
-        &self,
-        db: &mut Db,
-        portal: &PortalScope,
-        article_id: i64,
-    ) {
-        for hook in &self.portal_hooks {
-            if let Some(f) = hook.on_portal_article_view {
-                if let Err(err) = f(&self.boundary, db, portal, article_id).await {
-                    bilibi_module_registry::server_log!(
-                        Warning,
-                        "warning: portal article hook failed: {err}"
-                    );
-                }
-            }
-        }
     }
 }

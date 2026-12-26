@@ -27,7 +27,6 @@ use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{Arc, LazyLock},
-    time::{Duration, Instant},
 };
 use tokio::io::AsyncReadExt;
 
@@ -37,7 +36,6 @@ pub const HELP_PATH: &str = "/portal/help";
 pub const MENU_ITEM: &str = "portal.help";
 
 const MAX_PORTAL_DOWNLOAD_BYTES: u64 = 64 * 1024 * 1024;
-const SEARCH_BURST: Duration = Duration::from_secs(10);
 
 pub fn portal_article_path(id: i64) -> String {
     format!("{HELP_PATH}/articles/{id}")
@@ -84,41 +82,6 @@ static PORTAL_SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     .expect("portal help list spec")
 });
 
-#[derive(Default)]
-struct SettledSearches {
-    words: String,
-    changed_at: Option<Instant>,
-}
-
-impl SettledSearches {
-    fn normalize(text: &str) -> String {
-        text.split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_lowercase()
-    }
-
-    fn opened(text: &str) -> Self {
-        Self {
-            words: Self::normalize(text),
-            changed_at: None,
-        }
-    }
-
-    fn settle(&mut self, text: &str, now: Instant) -> bool {
-        let words = Self::normalize(text);
-        if words == self.words {
-            return false;
-        }
-        let refining = self
-            .changed_at
-            .is_some_and(|at| now.duration_since(at) < SEARCH_BURST);
-        self.words = words;
-        self.changed_at = (!self.words.is_empty()).then_some(now);
-        !self.words.is_empty() && !refining
-    }
-}
-
 pub struct PortalPages(pub Arc<Knowledge>);
 
 impl Page<PortalScope, Error> for PortalPages {
@@ -142,15 +105,6 @@ impl Page<PortalScope, Error> for PortalPages {
                 )
                 .await?;
             // Count a navigation once. Mounting the live socket also builds state.
-            if request.operation == "list"
-                && request
-                    .query
-                    .get("search")
-                    .is_some_and(|q| !q.trim().is_empty())
-                && self.0.portal_visible(request.db, portal).await?
-            {
-                self.0.notify_portal_search(request.db, portal).await;
-            }
             let title = if request.operation == "article" {
                 let id = request
                     .path
@@ -160,9 +114,6 @@ impl Page<PortalScope, Error> for PortalPages {
                     .ok_or(Error::NotFound)?;
                 let article = self.0.portal_article(request.db, portal, id).await?;
                 let _ = self.0.portal_record_view(request.db, portal, id).await;
-                self.0
-                    .notify_portal_article_view(request.db, portal, id)
-                    .await;
                 Some(article.title)
             } else {
                 None
@@ -335,14 +286,12 @@ struct PortalHelpList {
     knowledge: Arc<Knowledge>,
     list: ListState,
     columns: ListColumns,
-    searches: SettledSearches,
 }
 
 impl PortalHelpList {
     fn new(knowledge: Arc<Knowledge>, query: &HashMap<String, String>) -> Result<Self> {
         let list = ListState::parse(query, PORTAL_SPEC.clone()).map_err(|_| Error::Invalid)?;
         Ok(Self {
-            searches: SettledSearches::opened(&list.search),
             knowledge,
             list,
             // no table: a customer sees published customer help articles only, never internal revision fields
@@ -382,32 +331,6 @@ impl PortalHelpList {
             page: i64::try_from(self.list.page).unwrap_or(1).max(1),
             page_size: i64::try_from(self.list.page_size).unwrap_or(25),
         };
-
-        if chosen_lang.is_empty() {
-            if let Some(pref) = self.knowledge.portal_preferred_language(db, portal).await? {
-                let primary = pref.split(['-', '_']).next().unwrap_or_default().to_owned();
-                let mut candidates = vec![pref];
-                if !primary.is_empty() && !candidates.contains(&primary) {
-                    candidates.push(primary);
-                }
-                for code in candidates {
-                    let found = self
-                        .knowledge
-                        .portal_search(
-                            db,
-                            portal,
-                            &CustomerQuery {
-                                language: Some(code),
-                                ..base_query.clone()
-                            },
-                        )
-                        .await?;
-                    if found.total > 0 {
-                        return Ok(found);
-                    }
-                }
-            }
-        }
 
         self.knowledge.portal_search(db, portal, &base_query).await
     }
@@ -548,16 +471,6 @@ impl LiveState<PortalScope, Error> for PortalHelpList {
                 LiveInput::Params(query) => {
                     self.list =
                         ListState::parse(query, PORTAL_SPEC.clone()).map_err(|_| Error::Invalid)?;
-                    if self.searches.settle(&self.list.search, Instant::now())
-                        && self
-                            .knowledge
-                            .portal_visible(request.db, request.scope)
-                            .await?
-                    {
-                        self.knowledge
-                            .notify_portal_search(request.db, request.scope)
-                            .await;
-                    }
                 }
                 LiveInput::Event(value) => match value.get("type").and_then(Value::as_str) {
                     Some("filters") => {
@@ -565,16 +478,6 @@ impl LiveState<PortalScope, Error> for PortalHelpList {
                             &params::form_values_checked(value, FILTERS_FORM, params::FIELD_LIMIT)
                                 .map_err(Error::refused)?,
                         );
-                        if self.searches.settle(&self.list.search, Instant::now())
-                            && self
-                                .knowledge
-                                .portal_visible(request.db, request.scope)
-                                .await?
-                        {
-                            self.knowledge
-                                .notify_portal_search(request.db, request.scope)
-                                .await;
-                        }
                     }
                     Some("page") => self
                         .list
@@ -649,6 +552,7 @@ impl PortalHelpArticle {
                     variant: yes_variant,
                     event: "portal_rate",
                     name: "vote",
+                    data_key: &article.revision_id.to_string(),
                     value: yes_val,
                     working: "Saving…",
                     body: Html::text("Yes"),
@@ -660,6 +564,7 @@ impl PortalHelpArticle {
                     variant: no_variant,
                     event: "portal_rate",
                     name: "vote",
+                    data_key: &article.revision_id.to_string(),
                     value: no_val,
                     working: "Saving…",
                     body: Html::text("No"),
@@ -724,6 +629,11 @@ impl LiveState<PortalScope, Error> for PortalHelpArticle {
                 if value.get("type").and_then(Value::as_str) != Some("portal_rate") {
                     return Err(Error::Invalid);
                 }
+                let revision_id = value["key"]
+                    .as_str()
+                    .and_then(|id| id.parse::<i64>().ok())
+                    .filter(|id| *id > 0)
+                    .ok_or(Error::Invalid)?;
                 let vote = match value["vote"].as_str().unwrap_or("") {
                     "yes" => Some(true),
                     "no" => Some(false),
@@ -732,7 +642,13 @@ impl LiveState<PortalScope, Error> for PortalHelpArticle {
                 };
                 let _ = self
                     .knowledge
-                    .portal_rate(request.db, request.scope, self.article_id, vote)
+                    .portal_rate(
+                        request.db,
+                        request.scope,
+                        self.article_id,
+                        Some(revision_id),
+                        vote,
+                    )
                     .await?;
             }
             let article = self

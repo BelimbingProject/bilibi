@@ -71,6 +71,10 @@ bilibi_table_columns::table_columns! { "core/knowledge",
         ]);
 }
 
+pub(crate) fn revision_path(article_id: i64, revision_id: i64) -> String {
+    format!("{}?revision={revision_id}", article_path(article_id))
+}
+
 pub fn article_path(id: i64) -> String {
     format!("{INDEX}/articles/{id}")
 }

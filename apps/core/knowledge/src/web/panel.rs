@@ -113,7 +113,7 @@ impl RecordKnowledgePanel {
         let linked = self
             .pages
             .knowledge
-            .articles_for_record(db, scope, &self.record)
+            .record_articles(db, scope, &self.record)
             .await?;
         let anchor = self.anchor.clone();
 
@@ -192,21 +192,28 @@ impl RecordKnowledgePanel {
         }
 
         let mut rows = Vec::with_capacity(linked.len());
-        for rev in &linked {
-            let art_id = rev.article_id.to_string();
+        for article in &linked {
+            let rev = &article.revision;
 
-            let unlink_slot = if can_author {
-                render(IconButton {
+            let mut relation = Vec::new();
+            if article.origin {
+                relation.push(Html::text("Source record"));
+            }
+            if can_author && article.linked_record_id.is_some() {
+                let label = if article.origin {
+                    "Remove extra link"
+                } else {
+                    "Unlink"
+                };
+                relation.push(render(IconButton {
                     id: &format!("{anchor}-unlink-{}", rev.article_id),
                     event: "unlink_record",
                     name: "article_id",
-                    value: &art_id,
+                    value: &rev.article_id.to_string(),
                     aria_label: &format!("Unlink {}", rev.title),
-                    ..IconButton::new("unlink", "Unlink")
-                })?
-            } else {
-                Html::EMPTY
-            };
+                    ..IconButton::new("unlink", label)
+                })?);
+            }
             rows.push(
                 FlexRow::new(rev.id.to_string())
                     .slot(
@@ -218,12 +225,17 @@ impl RecordKnowledgePanel {
                         audience_badge_for(&rev.audience, rev.for_support),
                     )
                     .slot("status", status_badge_for(&rev.status))
-                    .slot("actions", unlink_slot),
+                    .slot("actions", render(Cluster { parts: relation })?),
             );
         }
 
         REVISIONS
-            .load(db, scope, &mut self.columns, linked.iter().map(|r| r.id))
+            .load(
+                db,
+                scope,
+                &mut self.columns,
+                linked.iter().map(|r| r.revision.id),
+            )
             .await?;
         let table_id = format!("{anchor}-table");
         let mut table = FlexTable::new(&table_id, self.columns.flex_columns(), rows);
@@ -245,7 +257,7 @@ impl RecordKnowledgePanel {
                 .suggest_for_text(db, scope, &self.suggestion_text, 5)
                 .await?
                 .into_iter()
-                .filter(|s| !linked.iter().any(|l| l.article_id == s.article_id))
+                .filter(|s| !linked.iter().any(|l| l.revision.article_id == s.article_id))
                 .collect();
             if !suggestions.is_empty() {
                 let mut sug_parts = Vec::with_capacity(suggestions.len());
@@ -408,9 +420,20 @@ impl RecordKnowledgePanel {
             "unlink_record" => {
                 let article_id = value["article_id"]
                     .as_str()
-                    .and_then(|s| s.parse::<i64>().ok())
-                    .filter(|n| *n > 0)
+                    .and_then(|id| id.parse::<i64>().ok())
+                    .filter(|id| *id > 0)
                     .ok_or(Error::Invalid)?;
+                let links = self
+                    .pages
+                    .knowledge
+                    .record_articles(db, scope, &self.record)
+                    .await?;
+                let link = links
+                    .iter()
+                    .find(|link| link.revision.article_id == article_id)
+                    .ok_or(Error::NotFound)?;
+                let record_id = link.linked_record_id.as_deref().ok_or(Error::NotFound)?;
+                let record = Reference::new(self.record.kind.as_str(), record_id);
                 match self
                     .pages
                     .submit(
@@ -419,13 +442,18 @@ impl RecordKnowledgePanel {
                         credential,
                         "unlink_record",
                         "core.knowledge.article.unlink",
-                        json!({"article_id": article_id, "record": self.record}),
+                        json!({"article_id": article_id, "record": record}),
                         "The article could not be unlinked.",
                     )
                     .await?
                 {
                     Ok(_) => {
-                        self.notice = Some((NoticeKind::Success, "Article unlinked.".into()));
+                        let message = if link.origin {
+                            "Link removed. This is still the source record."
+                        } else {
+                            "Link removed."
+                        };
+                        self.notice = Some((NoticeKind::Success, message.into()));
                     }
                     Err(err) => {
                         self.notice = Some((NoticeKind::Error, err.text()));
