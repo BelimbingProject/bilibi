@@ -327,7 +327,7 @@ async fn main() -> Result<()> {
     }
 
     // Create a pending review and pending 2FA confirmation in Tenant 1 AND in Tenant 2,
-    // plus a finished (saved) review, a finished (confirmed) confirmation, and an agent-cancelled
+    // plus a review with a verified save, a finished (confirmed) confirmation, and an agent-cancelled
     // review with a custom reason in Tenant 1 to prove F7 and F8.
     let review_t1 = "11111111111111111111111111111111";
     let review_t2 = "22222222222222222222222222222222";
@@ -352,7 +352,7 @@ async fn main() -> Result<()> {
             .await?;
         client
             .execute(
-                "INSERT INTO base_agent_api_reviews(id,tenant_id,user_id,connection_id,browser_session_hash,status,outcome,ended_at,card,original_operations,committed_batches) VALUES($1,1,1,$2,sha256(convert_to($3,'UTF8')),'saved','{}'::jsonb,now(),'{}'::jsonb,'[]'::jsonb,'[]'::jsonb)",
+                "INSERT INTO base_agent_api_reviews(id,tenant_id,user_id,connection_id,browser_session_hash,status,verified_saved_receipt,outcome,ended_at,card,original_operations,committed_batches) VALUES($1,1,1,$2,sha256(convert_to($3,'UTF8')),'saved',true,'{}'::jsonb,now(),'{}'::jsonb,'[]'::jsonb,'[]'::jsonb)",
                 &[&review_t1_saved, &api_conn, &session_t1_id],
             )
             .await?;
