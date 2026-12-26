@@ -631,7 +631,7 @@ impl Store<'_> {
         scope: &Scope,
         draft: &Draft,
     ) -> WriteResult<Draft> {
-        authorize_proof(client, scope, MANAGE).await?;
+        let company = resolve_filing_company(client, scope, draft.company, false).await?;
         let mut draft = draft.clone();
         draft.title = draft.title.trim().to_owned();
         draft.assignee = Some(draft.assignee.unwrap_or(scope.user()));
@@ -647,7 +647,7 @@ impl Store<'_> {
             draft.reminder_minutes = draft.reminder_minutes.or(defaults.minutes);
             draft.reminder_email = draft.reminder_email.or(defaults.email);
         }
-        draft.company = Some(resolve_filing_company(client, scope, draft.company, false).await?);
+        draft.company = Some(company);
         let mut errors = Vec::new();
         let tag_check = self.check_tags(client, scope, &[], &draft.tags).await;
         let touched = Touched {

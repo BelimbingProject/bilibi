@@ -127,24 +127,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let router = bilibi_web::staff_router(app.clone())
         .into_make_service_with_connect_info::<std::net::SocketAddr>();
     let server = tokio::spawn(async move { axum::serve(listener, router).await });
-    let mut stream = TcpStream::connect(addr).await?;
-    let request = format!(
-        "GET /activities/4 HTTP/1.0\r\nHost: {addr}\r\nCookie: {}={}\r\n\r\n",
-        bilibi_web::STAFF_COOKIE, login.token
-    );
-    stream.write_all(request.as_bytes()).await?;
-    let mut page = String::new();
-    tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        stream.read_to_string(&mut page),
-    )
-    .await??;
-    server.abort();
-    assert_eq!(page.split_whitespace().nth(1), Some("200"));
+    let page = meeting_page(addr, &login.token).await?;
     for (guest, expected) in [(9001, true), (9002, false)] {
-        let id = format!("id=\"activity-guest-{guest}\"");
-        let (_, row) = page.split_once(&id).ok_or("missing guest row")?;
-        let (row, _) = row.split_once("</dd>").ok_or("missing guest row end")?;
+        let row = guest_row(&page, guest)?;
         assert_eq!(row.contains(">Busy</span>"), expected, "guest {guest}");
         assert!(!row.contains(">Free</span>"), "guest {guest}");
     }
@@ -154,6 +139,64 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     input["user_ids"] = json!([101]);
     client.execute("UPDATE principal_capabilities SET is_allowed=false WHERE tenant_id=1 AND user_id=2 AND capability='core.activity.manage'", &[]).await?;
     assert!(registry.read(&mut db, &scope, key, &input).await.is_err());
+    client.batch_execute(
+        "DELETE FROM principal_capabilities
+          WHERE tenant_id=1 AND user_id=2 AND capability='core.activity.manage';
+         WITH company_role AS (
+             INSERT INTO roles(tenant_id,name,code,is_system,grant_all,description)
+             VALUES (1,'Company activity manager','company-activity-manager',false,false,'')
+             RETURNING id
+         ), capability AS (
+             INSERT INTO role_capabilities(tenant_id,role_id,capability)
+             SELECT 1,id,'core.activity.manage' FROM company_role
+         )
+         INSERT INTO principal_roles(tenant_id,user_id,role_id,company_id)
+         SELECT 1,2,id,1 FROM company_role;"
+    ).await?;
+    explicit["company_id"] = json!(1);
+    for request in [&explicit, &input] {
+        assert!(matches!(
+            registry.read(&mut db, &scope, key, request).await,
+            Err(bilibi_agent_api::Error::Forbidden)
+        ));
+    }
+    db.release();
+    let page = meeting_page(addr, &login.token).await?;
+    for guest in [9001, 9002] {
+        let row = guest_row(&page, guest)?;
+        assert!(!row.contains(">Busy</span>"), "guest {guest}");
+        assert!(!row.contains(">Free</span>"), "guest {guest}");
+    }
+    assert!(!page.contains("id=\"activity-busy-guests\""));
+    assert!(!page.contains("id=\"activity-retry-availability\""));
+    server.abort();
     println!("PASS: availability, privacy, adjacency, exclusions, scale and revoked access");
     Ok(())
+}
+
+async fn meeting_page(
+    addr: std::net::SocketAddr,
+    token: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let mut stream = TcpStream::connect(addr).await?;
+    let request = format!(
+        "GET /activities/4 HTTP/1.0\r\nHost: {addr}\r\nCookie: {}={}\r\n\r\n",
+        bilibi_web::STAFF_COOKIE, token
+    );
+    stream.write_all(request.as_bytes()).await?;
+    let mut page = String::new();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        stream.read_to_string(&mut page),
+    )
+    .await??;
+    assert_eq!(page.split_whitespace().nth(1), Some("200"));
+    Ok(page)
+}
+
+fn guest_row(page: &str, guest: i64) -> Result<&str, Box<dyn std::error::Error>> {
+    let id = format!("id=\"activity-guest-{guest}\"");
+    let (_, row) = page.split_once(&id).ok_or("missing guest row")?;
+    let (row, _) = row.split_once("</dd>").ok_or("missing guest row end")?;
+    Ok(row)
 }
