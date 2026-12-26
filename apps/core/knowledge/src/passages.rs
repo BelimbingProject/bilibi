@@ -246,9 +246,19 @@ pub(crate) fn resolve_cited_text(
             if let Some((_, text)) = extract_sections(markdown, &[slug.to_owned()]).pop() {
                 return Some(text);
             }
-            if span_alias && start < end {
-                return slice_chars(markdown, start, end);
+            if span_alias {
+                if start == 0 && end == 0 {
+                    let head = head_text(title, summary);
+                    return (!head.is_empty()).then_some(head);
+                }
+                if start < end {
+                    return slice_chars(markdown, start, end);
+                }
             }
+            return None;
+        }
+        if slug != INTRO_SLUG && !outline(markdown).iter().any(|s| s.slug == slug) {
+            return None;
         }
     }
     if start == 0 && end == 0 {
@@ -585,36 +595,4 @@ fn split_oversized(markdown: &str, start: usize, end: usize) -> Vec<(usize, usiz
         spans.push((from, last));
     }
     spans
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{outline, replace_section, resolve_cited_text};
-
-    #[test]
-    fn issued_heading_slugs_stay_unique() {
-        let markdown = "## Reset\n\nFirst.\n\n## Reset 2\n\nSecond.\n\n## Reset\n\nThird.\n";
-        let slugs: Vec<_> = outline(markdown).into_iter().map(|s| s.slug).collect();
-        assert_eq!(slugs, ["reset", "reset-2", "reset-3"]);
-        let patched = replace_section(markdown, "reset-3", "## Reset\n\nReplaced.").unwrap();
-        assert!(patched.contains("First."));
-        assert!(patched.contains("Second."));
-        assert!(patched.contains("Replaced."));
-        assert!(!patched.contains("Third."));
-    }
-
-    #[test]
-    fn digit_heading_is_quoted_ahead_of_the_same_span() {
-        let body = "## 2024-2025\n\nFiscal year.\n";
-        let text =
-            resolve_cited_text("Notes", "", body, Some("2024-2025"), 2024, 2025).expect("heading");
-        assert!(text.contains("Fiscal year"));
-    }
-
-    #[test]
-    fn unmatched_digit_span_still_quotes_characters() {
-        let text =
-            resolve_cited_text("Notes", "", "abcdefghijMORE", Some("0-10"), 0, 10).expect("span");
-        assert_eq!(text, "abcdefghij");
-    }
 }

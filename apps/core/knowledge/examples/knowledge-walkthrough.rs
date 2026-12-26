@@ -836,6 +836,145 @@ async fn main() -> Result<(), BoxError> {
         "legacy #start-end citation reports current",
     )?;
 
+    // Prove duplicate-heading slug disambiguation, digit/Unicode slugs, unmatched slug withdrawal,
+    // future publish_at preview ("approved"), and unpublishing a live article while a newer draft exists.
+    let slug_edge = write(
+        db,
+        &plans,
+        &app,
+        &mgr_tok,
+        &manager,
+        "core.knowledge.article.create",
+        json!({
+            "title": "Annual tariff & overtime reference",
+            "summary": "Reference bands across fiscal years.",
+            "body_markdown": "## Reset\n\nFirst band.\n\n## Reset 2\n\nSecond band.\n\n## Reset\n\nThird band.\n\n## 2024-2025\n\nFiscal year schedule.\n\n## Überstunden\n\nEvening overtime allowance.",
+            "audience": "internal",
+            "publish": true
+        }),
+    )
+    .await?;
+    let edge_art_id = slug_edge["article_id"].as_i64().ok_or("edge article_id")?;
+    let edge_rev1_id = slug_edge["revision_id"].as_i64().ok_or("edge rev1_id")?;
+    let edge_ver1 = slug_edge["version"].as_i64().ok_or("edge ver1")?;
+    let edge_outline = read(
+        db,
+        &registry,
+        &manager,
+        "core.knowledge.article.get",
+        json!({"article_id": edge_art_id, "outline_only": true}),
+    )
+    .await?;
+    let edge_slugs: Vec<&str> = edge_outline["outline"]
+        .as_array()
+        .ok_or("edge outline")?
+        .iter()
+        .filter_map(|s| s["slug"].as_str())
+        .collect();
+    ensure(
+        edge_slugs == ["reset", "reset-2", "reset-3", "2024-2025", "überstunden"],
+        format!("heading slugs disambiguated cleanly: {edge_slugs:?}"),
+    )?;
+    let edge_cites = read(
+        db,
+        &registry,
+        &manager,
+        "core.knowledge.citations.check",
+        json!({
+            "citations": [
+                format!("knowledge:{edge_art_id}@{edge_rev1_id}#2024-2025"),
+                format!("knowledge:{edge_art_id}@{edge_rev1_id}#überstunden"),
+                format!("knowledge:{edge_art_id}@{edge_rev1_id}#missing-section")
+            ],
+            "audience": "internal"
+        }),
+    )
+    .await?;
+    ensure(
+        edge_cites["citations"][0]["status"] == "current"
+            && edge_cites["citations"][0]["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("Fiscal year schedule")),
+        "digit heading slug #2024-2025 resolves heading ahead of character span",
+    )?;
+    ensure(
+        edge_cites["citations"][1]["status"] == "current"
+            && edge_cites["citations"][1]["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("Evening overtime")),
+        "Unicode heading slug #überstunden round-trips through citations.check",
+    )?;
+    ensure(
+        edge_cites["citations"][2]["status"] == "withdrawn",
+        "unmatched heading slug #missing-section reports withdrawn rather than summary",
+    )?;
+
+    let future_iso = (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(24)).to_string();
+    let future_preview = plans
+        .preview(
+            db,
+            &mgr_browser,
+            &[PlannedOperation {
+                key: "core.knowledge.article.create".into(),
+                input: json!({
+                    "title": "Scheduled announcement",
+                    "body_markdown": "Embargoed until tomorrow.",
+                    "audience": "internal",
+                    "publish_at": future_iso,
+                    "publish": true
+                }),
+            }],
+        )
+        .await?;
+    ensure(
+        future_preview["valid"] == true
+            && future_preview["results"][0]["preview"]["result"]["target_status"] == "approved",
+        format!("future publish_at preview reports target_status=approved: {future_preview}"),
+    )?;
+
+    // Fork a draft rev 2 on top of live rev 1, then unpublish -> live rev 1 expires cleanly!
+    let edge_draft = write(
+        db,
+        &plans,
+        &app,
+        &mgr_tok,
+        &manager,
+        "core.knowledge.article.save",
+        json!({
+            "article_id": edge_art_id,
+            "version": edge_ver1,
+            "summary": "Work-in-progress next year draft.",
+            "publish": false
+        }),
+    )
+    .await?;
+    let edge_draft_ver = edge_draft["version"].as_i64().ok_or("edge draft ver")?;
+    let unpub = write(
+        db,
+        &plans,
+        &app,
+        &mgr_tok,
+        &manager,
+        "core.knowledge.article.transition",
+        json!({
+            "article_id": edge_art_id,
+            "version": edge_draft_ver,
+            "to": "unpublish"
+        }),
+    )
+    .await?;
+    ensure(
+        unpub["status"] == "draft" && unpub["published_revision_id"].is_null(),
+        format!("unpublish clears published_revision_id while keeping active draft: {unpub}"),
+    )?;
+    let expired_rev1 = knowledge
+        .revision(db, &manager, edge_art_id, Some(1))
+        .await?;
+    ensure(
+        expired_rev1.status == "expired",
+        "unpublish transitioned live published revision 1 to expired",
+    )?;
+
     // 4. Optional company approval: publish a rule, route without hand-picked approver_id, auto-publish on approve, then withdraw.
     println!("== 4. optional company approval");
     let primary_company: i64 = {

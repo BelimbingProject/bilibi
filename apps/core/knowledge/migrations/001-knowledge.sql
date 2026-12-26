@@ -4,6 +4,11 @@
 -- record links, usefulness votes and daily views, Markdown templates, and
 -- PII-scrubbed unanswered questions.
 
+CREATE FUNCTION core_knowledge_join_text(items text[])
+RETURNS text LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+    SELECT array_to_string(coalesce(items, '{}'::text[]), ' ')
+$$;
+
 CREATE FUNCTION core_knowledge_search_terms(
     config regconfig,
     title text,
@@ -104,20 +109,20 @@ CREATE TABLE core_knowledge_revisions (
         core_knowledge_search_terms(
             'english',
             title,
-            array_to_string(coalesce(questions, '{}'::text[]), ' '),
+            core_knowledge_join_text(questions),
             summary,
             body_markdown,
-            array_to_string(coalesce(tags, '{}'::text[]), ' ')
+            core_knowledge_join_text(tags)
         )
     ) STORED,
     simple_search_vector tsvector GENERATED ALWAYS AS (
         core_knowledge_search_terms(
             'simple',
             bilibi_searchable(title),
-            bilibi_searchable(array_to_string(coalesce(questions, '{}'::text[]), ' ')),
+            bilibi_searchable(core_knowledge_join_text(questions)),
             bilibi_searchable(summary),
             bilibi_searchable(body_markdown),
-            bilibi_searchable(array_to_string(coalesce(tags, '{}'::text[]), ' '))
+            bilibi_searchable(core_knowledge_join_text(tags))
         )
     ) STORED,
     UNIQUE (tenant_id, id),

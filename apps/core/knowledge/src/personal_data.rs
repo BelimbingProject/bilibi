@@ -306,7 +306,7 @@ impl Handler for GapStore {
             let locked = tx
                 .sql()
                 .query(
-                    "SELECT id, topic, sample_question, status, version \
+                    "SELECT id, topic, status, version \
                      FROM core_knowledge_gaps \
                      WHERE tenant_id=$1 \
                        AND ((source_kind=ANY($2) AND source_id=$3) OR id=ANY($4)) \
@@ -330,8 +330,7 @@ impl Handler for GapStore {
                         id,
                         row.get::<_, String>(1),
                         row.get::<_, String>(2),
-                        row.get::<_, String>(3),
-                        row.get::<_, i64>(4),
+                        row.get::<_, i64>(3),
                     ));
                 }
             }
@@ -349,16 +348,16 @@ impl Handler for GapStore {
                     .await?;
                     let changes = due
                         .into_iter()
-                        .map(|(id, topic, sample, status, ver)| Change {
+                        .map(|(id, topic, status, ver)| Change {
                             kind: GAP_RECORD.into(),
                             id,
                             old: json!({
+                                "erased": false,
                                 "topic": topic,
-                                "sample_question": sample,
                                 "status": status,
                                 "version": ver,
                             }),
-                            new: json!({}),
+                            new: json!({"erased": true}),
                         })
                         .collect();
                     Ok(((), changes))

@@ -739,25 +739,3 @@ impl Knowledge {
         self.revision_on(tx.sql(), &scope, article_id, None).await
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::preview_publish_status;
-
-    #[test]
-    fn future_publish_previews_as_approved() {
-        let later = (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(24)).to_string();
-        assert_eq!(
-            preview_publish_status("published", &later).unwrap(),
-            "approved"
-        );
-        assert_eq!(
-            preview_publish_status("published", "").unwrap(),
-            "published"
-        );
-        assert_eq!(
-            preview_publish_status("in_review", &later).unwrap(),
-            "in_review"
-        );
-    }
-}

@@ -66,12 +66,12 @@ impl Citation {
         };
         let article_id = parse_pos(article_str)?;
         let revision_id = parse_pos(revision_str)?;
-        if fragment.is_empty() || fragment.len() > 200 {
+        if fragment.is_empty() || fragment.chars().count() > 200 {
             return None;
         }
         let valid_slug = fragment
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_');
+            .chars()
+            .all(|ch| (ch.is_alphanumeric() && !ch.is_uppercase()) || ch == '-' || ch == '_');
         if !valid_slug {
             return None;
         }
@@ -346,29 +346,4 @@ async fn live_by_article(
         }
     }
     Ok(out)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Citation;
-
-    #[test]
-    fn digit_fragment_keeps_its_slug_and_span() {
-        let citation = Citation::from_key("knowledge:4@9#2024-2025").expect("key");
-        assert_eq!(citation.slug, "2024-2025");
-        assert_eq!((citation.start, citation.end), (2024, 2025));
-        assert_eq!(citation.key(), "knowledge:4@9#2024-2025");
-    }
-
-    #[test]
-    fn legacy_span_key_keeps_character_offsets() {
-        let citation = Citation::from_key("knowledge:4@9#0-10").expect("key");
-        assert_eq!(citation.slug, "0-10");
-        assert_eq!((citation.start, citation.end), (0, 10));
-        let legacy = Citation {
-            slug: String::new(),
-            ..citation
-        };
-        assert_eq!(legacy.key(), "knowledge:4@9#0-10");
-    }
 }
