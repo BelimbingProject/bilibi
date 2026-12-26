@@ -12,7 +12,9 @@ use bilibi_authz::{authorize_proof, holds_proof, reach_admits, reach_proof, Reac
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_events::{Events, NewEvent};
 use bilibi_party_ids::PersonId;
-use bilibi_principal_directory::{DirectoryClient, DirectoryFuture};
+use bilibi_principal_directory::{
+    DirectoryClient, DirectoryFuture, PrincipalDirectory, PrincipalKind, PrincipalRef, Query,
+};
 use bilibi_records::Records;
 use bilibi_tenancy::{ProofClient, ReadClient, Scope};
 use jiff::Timestamp;
@@ -433,6 +435,7 @@ impl DirectoryClient for Directory<'_> {
 /// and the events it records.
 pub(crate) struct Store<'s> {
     pub records: &'s Records,
+    pub directory: &'s PrincipalDirectory,
     pub authentication: &'s bilibi_tenancy::Authentication,
     pub events: &'s Events,
     pub notifications: &'s bilibi_notifications::NotificationBoundary,
@@ -489,15 +492,15 @@ impl Store<'_> {
         scope: &Scope,
         user: i64,
     ) -> Result<bool> {
-        match self
-            .authentication
-            .account_identity(client, scope, user)
+        let Ok(principal) = PrincipalRef::new(PrincipalKind::User, user) else {
+            return Ok(false);
+        };
+        let ranked = self
+            .directory
+            .rank(&Directory(client), scope, &[principal], &Query::default())
             .await
-        {
-            Ok(_) => Ok(true),
-            Err(Error::Unauthorized | Error::Invalid) => Ok(false),
-            Err(error) => Err(error),
-        }
+            .map_err(|_| Error::Internal)?;
+        Ok(!ranked.named.is_empty())
     }
     /// The draft's field rules, then each touched reference for this actor.
     /// Returns the draft as it will be stored: checked references in their

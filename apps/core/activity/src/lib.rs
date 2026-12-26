@@ -381,6 +381,7 @@ impl Activities {
     fn store(&self) -> store::Store<'_> {
         store::Store {
             records: &self.records,
+            directory: &self.directory,
             authentication: &self.authentication,
             events: &self.events,
             notifications: &self.notifications,

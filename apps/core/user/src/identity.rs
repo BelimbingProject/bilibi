@@ -245,10 +245,10 @@ impl ActorVerifier for AccountVerifier {
             .map(|row| row.get::<_, i64>(0));
             let account_held = bilibi_tenancy::held_row(
                 client,
-                "SELECT u.id FROM users u JOIN user_identities i ON i.id=u.identity_id
+                "SELECT u.id FROM users u
                  WHERE u.tenant_id=$1 AND u.id=$2 AND u.kind='staff'
                    AND u.person_id IS NOT DISTINCT FROM $3",
-                "FOR SHARE OF u,i",
+                "FOR SHARE OF u",
                 &[&tenant, &account, &person],
             )
             .await?

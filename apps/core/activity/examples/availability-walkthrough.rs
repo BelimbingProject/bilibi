@@ -1,6 +1,6 @@
 //! A full first page of overlaps must never hide the next busy colleague.
 //! Run with scripts/run-walkthroughs.sh activity-availability.
-use bilibi_activity::{Activities, Patch, WriteError, SERVICE};
+use bilibi_activity::{Activities, Patch, Reference, WriteError, SERVICE};
 use bilibi_agent_api::{page, Registry};
 use bilibi_database::Error;
 use serde_json::json;
@@ -336,6 +336,105 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!((persisted.assignee_user_id, persisted.version), expected);
     }
 
+    db.release();
+    let admin = app
+        .user
+        .login(&mut db, "ai@agent.my", bilibi_walkthrough_fixture::PASSWORD)
+        .await?;
+    let admin_scope = app.security.guard(&db, &admin.token).await?;
+    let mut lock_client = bilibi_walkthrough_fixture::checking().await?;
+    let related_lock = lock_client.transaction().await?;
+    let related = Reference::new("company", "1");
+    let records = app
+        .services
+        .get::<bilibi_records::Records>(bilibi_records::SERVICE)?;
+    assert!(records
+        .check_for_write(&related_lock, &scope, &related)
+        .await?
+        .is_ok());
+    let lock_pid: i32 = related_lock
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await?
+        .get(0);
+
+    let connection = db.get_mut().await?;
+    let mut tx = app
+        .mutations
+        .begin(
+            &mut *connection,
+            scope.mutation_context("activity.availability.reassign"),
+        )
+        .await?;
+    let assignment_pid: i32 = tx
+        .sql()
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await?
+        .get(0);
+    let race_patch = Patch {
+        assignee: Some(104),
+        related: Some(Some(related)),
+        ..Patch::default()
+    };
+    let version = original.version + 1;
+    let removal = {
+        let assignment = activities.update(&mut tx, &scope, 4, version, &race_patch);
+        tokio::pin!(assignment);
+        tokio::select! {
+            saved = &mut assignment => {
+                saved?;
+                return Err("Reassignment completed while the related record was locked".into());
+            }
+            waiting = wait_for_block(&related_lock, assignment_pid, lock_pid) => waiting?,
+        }
+        let removal_app = app.clone();
+        let (send_pid, receive_pid) = tokio::sync::oneshot::channel();
+        let mut removal = tokio::spawn(async move {
+            let mut removal_db = removal_app.pool.open();
+            let removal_pid: i32 = removal_db
+                .get_mut()
+                .await?
+                .query_one("SELECT pg_backend_pid()", &[])
+                .await?
+                .get(0);
+            let _ = send_pid.send(removal_pid);
+            removal_app
+                .user
+                .remove_membership(&mut removal_db, &admin_scope, 104)
+                .await?;
+            Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+        });
+        let removal_pid = tokio::select! {
+            pid = receive_pid => pid?,
+            result = &mut removal => {
+                result?.map_err(|error| error.to_string())?;
+                return Err("Membership removal finished before reporting its connection".into());
+            }
+        };
+        tokio::select! {
+            removed = &mut removal => {
+                removed?.map_err(|error| error.to_string())?;
+                return Err("Membership removal completed while the assignment held its proof".into());
+            }
+            waiting = wait_for_block(&related_lock, removal_pid, assignment_pid) => waiting?,
+            saved = &mut assignment => {
+                saved?;
+                return Err("Reassignment completed while the related record was locked".into());
+            }
+        }
+        related_lock.rollback().await?;
+        assignment.await?;
+        removal
+    };
+    tx.commit().await?;
+    tokio::time::timeout(std::time::Duration::from_secs(5), removal)
+        .await??
+        .map_err(|error| error.to_string())?;
+    let assigned = activities.get(&db, &scope, 4).await?;
+    assert_eq!(
+        (assigned.assignee_user_id, assigned.version),
+        (104, version + 1)
+    );
+
     input["user_ids"] = json!([101]);
     client.execute("UPDATE principal_capabilities SET is_allowed=false WHERE tenant_id=1 AND user_id=2 AND capability='core.activity.manage'", &[]).await?;
     assert!(registry.read(&mut db, &scope, key, &input).await.is_err());
@@ -428,6 +527,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(!saved.contains(r#"value="title" checked"#));
     server.abort();
     println!("PASS: availability, privacy, adjacency, exclusions, scale and revoked access");
+    Ok(())
+}
+
+async fn wait_for_block(
+    observer: &tokio_postgres::Transaction<'_>,
+    waiting: i32,
+    blocker: i32,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::time::Duration;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let blocked: bool = observer
+                .query_one("SELECT $2=ANY(pg_blocking_pids($1))", &[&waiting, &blocker])
+                .await?
+                .get(0);
+            if blocked {
+                return Ok::<(), tokio_postgres::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await??;
     Ok(())
 }
 
