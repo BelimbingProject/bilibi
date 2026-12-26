@@ -114,7 +114,6 @@ impl ApprovalOutcome {
 /// opens no transaction, performs no external I/O and captures each change once.
 pub trait ApprovalAdapter: Send + Sync {
     /// Opt a case into finishing new work without a published company rule.
-    /// Pending requests for this case use the policy saved at submission.
     fn optional_approval(&self, _case: &str) -> bool {
         false
     }

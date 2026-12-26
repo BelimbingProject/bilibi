@@ -524,7 +524,11 @@ fn seat_fields(
     let prefix = format!("{prefix}_a{j}");
     let value = selector_value(&seat.selector);
     Ok(vec![
-        render(field(&format!("{prefix}_label"), "Approver label", &seat.label))?,
+        render(field(
+            &format!("{prefix}_label"),
+            "Approver label",
+            &seat.label,
+        ))?,
         render(select(
             &format!("{prefix}_capability"),
             "Approval permission",

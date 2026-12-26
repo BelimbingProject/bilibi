@@ -655,7 +655,7 @@ Workflow gives owners one approval list, company rules, temporary cover, reasons
 
 For example, a request can need a manager, then Finance and a technical reviewer together, then a director above an amount. Workflow records those decisions. The owner still posts the journal, books the leave or starts its controlled work. **Approval grants permission to proceed; it does not replace the owner's business checks.**
 
-Existing Finance, People and Supply Chain approval methods remain authoritative until their coordinated conversion. This Platform slice adds no second approval to their work and does not implement erasure.
+Existing Finance, People and Supply Chain approval methods remain authoritative until their coordinated conversion. For the production erasure case, see [Privacy requests](../privacy/README.md#requests).
 
 ### Owner declaration
 
@@ -684,18 +684,20 @@ Policies contain ordered All/Any steps. All needs every seat, each filled by a d
 
 Money comparisons are exact and name the currency. A policy using amount thresholds must cover the submitted currency. A different currency never falls through by numerical comparison or an implicit exchange rate. Missing facts and unavailable routing refuse execution.
 
-New policy versions affect new requests. Pending requests keep their routing snapshot and original owner safety floors, while current stronger floors also apply immediately. An incompatible owner declaration refuses the round until recall and fresh submission. A change to the owner's revision needs a fresh, linked request and fresh decisions. Submitting it supersedes older waiting revisions and completes their wait runs without invoking the owner effect; recall refuses a request whose revision or company no longer matches the locked owner.
+New requests use the published routing. Pending requests keep their routing snapshot, votes and original owner safety floors. Current owner floors also apply. Pending requests in mandatory cases also pick up stronger controls from the current publication. In optional cases, stricter rules on preparer approval, distinct people across steps and required approval reasons carry forward from every later publication, including after withdrawal or republication. An incompatible owner declaration refuses the round until recall and fresh submission. A change to the owner's revision needs a fresh, linked request and fresh decisions. Submitting it supersedes older waiting revisions and completes their wait runs without invoking the owner effect; recall refuses a request whose revision or company no longer matches the locked owner.
 
 ### Optional approval
 
-Approval stays mandatory unless the adapter returns `true` from `ApprovalAdapter::optional_approval` for the case key. Only opt in when a person with submission rights may finish new work without a second decision.
+An owner can let a company complete new work without a published rule by returning `true` from `ApprovalAdapter::optional_approval` for the case key. Only opt in when a person with submission rights may finish new work without a second decision.
 
 1. Lock the owner record, authorise the action and check that this is new work. Resume an existing request by its saved ID. Never take the direct path for a pending request or repeat a completed effect.
 2. Call `Engine::optional_approval_submission_policy_on(tx.sql(), scope, case, company)` on that transaction. It checks the person and company and holds the shared lock through commit.
 3. On `Some((id, policy))`, submit through `submit_approval_in`. On `None`, finish through the owner's normal mutation, recording who finished from the sealed scope. Return an audited owner change. No approval or vote took place.
 4. Propagate every error, including `NotFound`. Only an absent setting returns `None`. A broken or misdirected reference fails closed. The mandatory lookup still requires a published rule.
 
-In **Approval rules**, switch off **Require approval for new requests** to withdraw the current version. The same case policy operation accepts `company`, the published ID in `expected`, `withdraw: true` and a reason. Omit `policy` for withdrawal. The operation rechecks the management permission, company and version under the publication lock. Audit records the person and reason. Pending requests keep their routing and votes. Their safety controls include any tighter requirements published since submission, even after withdrawal or republication. Publishing again creates a new version.
+In **Approval rules**, select the company and approval type. Turn off **Require approval for new requests**, give a reason and choose **Turn off approval** to withdraw the published rule. While approval is off, the editor starts from the case defaults. Edit the rule, turn the switch on to review it, then give a reason and choose **Publish** to create a new version.
+
+To withdraw through the case policy operation, send `company`, `reason`, `withdraw: true` and the current publication ID in `expected`. Omit `policy` for withdrawal and omit `withdraw` when publishing. The operation rechecks the management permission, company and version under the publication lock. Audit records the person and reason.
 
 ### Upgrading an existing approval
 
@@ -708,7 +710,7 @@ SELECT base_workflow_install_approval_policy(
 ) FROM companies_with_prior_approval;
 ```
 
-Supply the case key, its required decision permission and the upgrade reason. Pass `true` to require a decision reason or `false` to make it optional. Use this only for an equivalent one-step rule with an independent permission holder and no cover. The first version has a null publisher. A retry preserves later publications and withdrawals. The owner retains its earlier evidence and must account for pending work in its migration.
+Supply the case key, its required decision permission and the upgrade reason. Pass `true` to require a decision reason or `false` to make it optional. Use this only for an equivalent one-step rule with an independent permission holder and no cover. The first version has a null publisher. If any version already exists for the company and case, the helper preserves the company's choice, including an earlier withdrawal. The owner retains its earlier evidence and must account for pending work in its migration.
 
 ### Submission and decisions
 
@@ -718,7 +720,7 @@ Every decision enters through `execute_action` or `execute_action_in`, using the
 
 The final vote and the owner's effect commit together with decisions, exceptions, run completion, audit and notification or queue intents. An owner failure leaves that vote unaccepted and preserves earlier committed steps. A retry of a committed action replays its result. Generic signals, worker completion, waivers and operator commands cannot supply approval proof.
 
-Lock order is owner locks, live policy pointer, human-action idempotency, approval request, aggregate run/work, then decision requirements. Policy publication takes the corresponding exclusive pointer lock. Cover changes use that same policy lock. The database boundary's `coordinate` continuation prevents commit after an owner error or cancellation, including a caught error after an earlier successful owner write.
+Lock order is owner locks, live policy pointer, human-action idempotency, approval request, aggregate run/work, then decision requirements. Policy publication and withdrawal take the corresponding exclusive pointer lock. Cover changes use that same policy lock. The database boundary's `coordinate` continuation prevents commit after an owner error or cancellation, including a caught error after an earlier successful owner write.
 
 **Approval history** counts events other than submission and routing. Open the shared [History fold](../ui/README.md#history) to see those events alongside decisions.
 
