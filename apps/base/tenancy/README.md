@@ -89,6 +89,10 @@ Creation requires the tenant's name and primary company name; optional additiona
 
 `Authentication::reprove` preserves the queued-job channel as well as agent, impersonator and presented 2FA evidence. Refreshing identity must never turn background work into a browser action.
 
+## Staff assignment proof
+
+Use `Authentication::live_staff` for previews. When saving a new staff assignment, use `Authentication::hold_staff_assignment(tx, scope, account)` on the write transaction. It checks the same eligibility in the scope's tenant and holds the proof until the transaction ends. Core User holds the linked Person, if any, before the membership. Acquire any required filing-company lock before this proof. A verifier without hold support returns `false`. The caller still authorizes the write.
+
 ## Linked party identities and code lookup
 
 `PartyProofs::party_identity(client, scope, PartyId)` reads the fixed Core code, display name and lifecycle status of a Company or Person on the caller's connection. The caller must authorize the linked record it is displaying first. These identity facts need no separate Company or Person view permission, as with the existing company-name seam. The result contains no contacts, tax or registration facts; those still use the Core owner's capability and field masks. A missing owner, removed record or another tenant's ID returns `NotFound`, never a blank code or placeholder name. Identity is display evidence, not permission or eligibility to write.

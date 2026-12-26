@@ -597,9 +597,15 @@ impl crate::UserService {
         bilibi_company::authorize_target(tx.sql(), &live, company, crate::DESK_MANAGE).await?;
         writable(tx.sql(), live.tenant(), company, true).await?;
         require_operating(tx.sql(), live.tenant(), company).await?;
-        let account = staff_account(tx.sql(), &live, user_id, true).await?;
-        let person = if let Some(person) = account.links.person {
+        let links = staff_account(tx.sql(), &live, user_id, false).await?.links;
+        if let Some(person) = links.person {
             check(tx.sql(), &live, company, person.get(), true, true).await?;
+        }
+        let account = staff_account(tx.sql(), &live, user_id, true).await?;
+        if account.links != links {
+            return Err(Error::Conflict);
+        }
+        let person = if let Some(person) = links.person {
             if live.actor().person() == Some(person) {
                 if let Some(current) = live.current_company() {
                     self.sessions
