@@ -1,17 +1,5 @@
 //! Personal-data retention and erasure for `base_agent_api_reviews`.
-//!
-//! Receipt-retention contract:
-//! - While pending (`open`, `refused`), a review keeps `card`,
-//!   `original_operations`, and any partial `committed_batches`.
-//! - When terminal (`saved`, `edited_and_saved`, `cancelled`, `uncertain`,
-//!   `replaced`), `card`, `original_operations`, and `committed_batches` are
-//!   cleared; `outcome` keeps `summary`, `final_operations`, and `results` (with
-//!   `writeOnly` fields already scrubbed) so `review_status` can report it.
-//! - On privacy erasure, confirmed reviews matching the subject's identifiers
-//!   are cancelled (if pending) and redacted through the `base/agent_api.reviews`
-//!   store; unheld erased Companies also scrub their copied fields (including
-//!   `metadata`) from `card`, `original_operations`, `committed_batches`, and
-//!   `outcome` via [`crate::Reviews::erase_company_reviews_in`].
+//! See this module's README under “Editable write reviews” for the receipt contract.
 use crate::Reviews;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_module_registry::{Contribution, Provenance};

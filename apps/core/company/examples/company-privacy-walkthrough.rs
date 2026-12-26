@@ -372,6 +372,7 @@ async fn main() -> Result<()> {
     ).await?;
     let a_uncertain_outcome = json!({
         "summary": "1 of 2 entries saved",
+        "verification_targets": ["Ada Lovelace Consulting"],
         "final_operations": [
             {"key": "core.company.create", "input": a_input},
             {"key": "core.company.create", "input": {"name": "Uncertain Co"}}
@@ -823,13 +824,14 @@ async fn main() -> Result<()> {
             && u_orig == json!([])
             && u_batches == json!([])
             && rev_uncertain["summary"] == "[erased]"
+            && rev_uncertain.get("verification_targets").is_none()
             && rev_uncertain["final_operations"][0]["input"]["name"] == "[erased]"
             && rev_uncertain["results"][0]["record"]["name"] == "[erased]"
             && rev_uncertain["final_operations"][1]["input"]["name"] == "Uncertain Co"
             && [EMAIL, "Ada Lovelace", "TX-ADA-1815"]
                 .iter()
                 .all(|needle| !u_blob.contains(needle)),
-        "uncertain sole-proprietorship review with un-erased entry scrubs A while keeping erased_at NULL and later uncertain entry intact",
+        "uncertain sole-proprietorship review clears verification targets and scrubs A while retaining the later uncertain entry",
     )?;
     for id in [
         review_a_uncertain_server_committed,
