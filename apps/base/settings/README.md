@@ -49,7 +49,7 @@ Use `Settings::get_global_with_row` when a decision needs a global setting and o
 
 **A constraint (`CONSTRAINTS`) is a rule over 2–8 defined, unencrypted settings at one scope.** Each must be defined at that one scope only (boot refuses otherwise), so no value of the rule is inherited from another scope and a write elsewhere cannot break it. Writing any of them locks all of them in key order, then refuses the write (`Invalid`) unless the rule holds for the values that scope resolves; a refusal, or any failure while checking, poisons the transaction, so no other value of that save commits; `constraint_messages(key)` gives the rule's sentence, which System Settings shows beside the refused value. `base/privacy` uses it so a retention period is never below its legal minimum.
 
-`company_values(client, actor, key)` returns every company's own stored value of one non-secret, company-scope key in the actor's tenant (absent when a company set none): for rules that must honour each company at once, such as `base/privacy`'s audit legal minimums.
+`company_values(client, actor, key)` returns every company's own stored value of one non-secret, company-scope key in the actor's tenant (absent when a company set none): for rules that must honour each company at once, such as `base/privacy`'s audit legal minimums. `company_values_for(client, actor, key, ids)` restricts that read to live companies among the supplied IDs, including archived companies. The caller supplies only IDs the reader may see.
 
 `Target` is a request, not permission. The actor is a sealed Tenancy `Scope`.
 User means the actor's own account; tenant means their tenant. A named system

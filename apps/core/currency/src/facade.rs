@@ -15,6 +15,7 @@ use bilibi_ui::{Choice, Combobox};
 use jiff::civil::Date;
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::sync::Arc;
 use tokio_postgres::{GenericClient, Row};
 
@@ -502,6 +503,46 @@ impl Currencies {
             Some(code) => self.get(client, scope, code).await,
             None => Ok(None),
         }
+    }
+    /// Explicit bases on one authorised company page. Only withdrawn or
+    /// unknown codes can be absent from the picker we already loaded.
+    pub(crate) async fn own_bases(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        companies: &[OrganisationId],
+        current: &[Currency],
+    ) -> Result<HashMap<i64, Currency>> {
+        let values = self
+            .settings
+            .company_values_for(client, scope, BASE_KEY, companies)
+            .await?;
+        let mut bases = HashMap::new();
+        let mut missing = HashMap::<&str, Vec<i64>>::new();
+        for (id, value) in &values {
+            let Some(code) = value.as_str() else { continue };
+            if let Some(currency) = current.iter().find(|c| c.code == code) {
+                bases.insert(*id, currency.clone());
+            } else {
+                missing.entry(code).or_default().push(*id);
+            }
+        }
+        if !missing.is_empty() {
+            let codes: Vec<_> = missing.keys().copied().collect();
+            for row in client
+                .query(
+                    &format!("SELECT {CURRENCY_COLUMNS} {CURRENCY_FROM} WHERE c.code=ANY($2)"),
+                    &[&scope.tenant(), &codes],
+                )
+                .await?
+            {
+                let currency = Currency::from_row(&row);
+                for id in &missing[currency.code.as_str()] {
+                    bases.insert(*id, currency.clone());
+                }
+            }
+        }
+        Ok(bases)
     }
     /// Whether a new assignment may use `code`, on the owner's transaction:
     /// any current currency may. One the tenant has not used yet becomes used

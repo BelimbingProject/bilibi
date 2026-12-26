@@ -393,6 +393,29 @@ impl Settings {
         actor: &Scope,
         key: &str,
     ) -> Result<Vec<(i64, Value)>> {
+        self.stored_company_values(client, actor, key, None).await
+    }
+    /// Own values for the live companies among `ids`, including archived ones.
+    /// The caller controls which companies the reader may see.
+    pub async fn company_values_for(
+        &self,
+        client: &dyn ReadClient,
+        actor: &Scope,
+        key: &str,
+        ids: &[OrganisationId],
+    ) -> Result<Vec<(i64, Value)>> {
+        let companies = self.parties.organisations_named(client, actor, ids).await?;
+        let ids: Vec<_> = companies.iter().map(|company| company.id.get()).collect();
+        self.stored_company_values(client, actor, key, Some(&ids))
+            .await
+    }
+    async fn stored_company_values(
+        &self,
+        client: &dyn ReadClient,
+        actor: &Scope,
+        key: &str,
+        ids: Option<&[i64]>,
+    ) -> Result<Vec<(i64, Value)>> {
         let definition = self
             .definitions
             .lookup(key)?
@@ -400,7 +423,10 @@ impl Settings {
             .definition()
             .filter(|d| !d.encrypted && d.scopes.contains(&ScopeKind::Company))
             .ok_or(Error::Invalid)?;
-        let rows = client.query("SELECT scope_id,value,is_encrypted FROM base_settings WHERE key=$1 AND tenant_id=$2 AND scope_type='company' ORDER BY scope_id", &[&key, &actor.tenant()]).await?;
+        if ids == Some(&[]) {
+            return Ok(Vec::new());
+        }
+        let rows = client.query("SELECT scope_id,value,is_encrypted FROM base_settings WHERE key=$1 AND tenant_id=$2 AND scope_type='company' AND ($3::bigint[] IS NULL OR scope_id=ANY($3)) ORDER BY scope_id", &[&key, &actor.tenant(), &ids]).await?;
         rows.iter()
             .map(|row| {
                 let value: Value = row.get(1);

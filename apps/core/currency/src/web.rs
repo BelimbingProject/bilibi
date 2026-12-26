@@ -355,7 +355,7 @@ impl BaseTab {
 
     async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<TabBody> {
         let pages = self.pages.clone();
-        let client = db.get_mut().await?;
+        let client = db.get_mut_to_read().await?;
         let manage = effective_capabilities(&**client, scope)
             .await?
             .contains(MANAGE);
@@ -383,20 +383,14 @@ impl BaseTab {
             Err(Error::Forbidden) => Vec::new(),
             Err(error) => return Err(error),
         };
-        let mut company_bases = HashMap::new();
-        for company in &companies {
-            if let Ok(id) = OrganisationId::new(company.id) {
-                // An archived company is listed but refuses its settings read;
-                // it holds no usable base, so it shows none.
-                match pages.currencies.own_base(&**client, scope, id).await {
-                    Ok(Some(own)) => {
-                        company_bases.insert(company.id, own);
-                    }
-                    Ok(None) | Err(Error::NotFound | Error::Forbidden) => {}
-                    Err(error) => return Err(error),
-                }
-            }
-        }
+        let ids: Vec<_> = companies
+            .iter()
+            .filter_map(|company| OrganisationId::new(company.id).ok())
+            .collect();
+        let company_bases = pages
+            .currencies
+            .own_bases(&**client, scope, &ids, &current)
+            .await?;
         db.release();
         let suggestion = if base.is_none() && manage {
             self.suggestion(db, scope).await?
