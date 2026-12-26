@@ -1,7 +1,6 @@
 //! Bulk `Add desks` modal and flash state for `/users`
 //! (`core/user.administration-pages`). Every write runs through
-//! `core.user.desk.set`, which checks authorization and provisions a fresh
-//! Person for unlinked staff inside the same audited transaction.
+//! `core.user.desk.set`.
 use super::SERVICE;
 use crate::{
     contributions::DESK_MANAGE, desk_list::ACCOUNTS, desks::manageable_operating_companies,
@@ -149,13 +148,12 @@ async fn search_staff(
     let rows = client
         .query(
             &format!(
-                "SELECT u.id, COALESCE(p.name, u.name) AS display_name, COALESCE(u.work_email,i.email) {ACCOUNTS} \
-                   AND (u.person_id IS NULL OR p.id IS NOT NULL) \
-                   AND ($2::bigint IS NULL OR u.person_id IS NULL OR NOT EXISTS ( \
+                "SELECT u.id, u.name, COALESCE(u.work_email, i.email) {ACCOUNTS} \
+                   AND ($2::bigint IS NULL OR NOT EXISTS ( \
                        SELECT 1 FROM user_desks d \
-                       WHERE d.tenant_id = u.tenant_id AND d.company_id = $2 AND d.person_id = u.person_id)) \
-                   AND ($3::text IS NULL OR COALESCE(p.name, u.name) ILIKE $3 OR u.name ILIKE $3 OR COALESCE(u.work_email,i.email) ILIKE $3) \
-                 ORDER BY lower(COALESCE(p.name, u.name)), u.id \
+                       WHERE d.tenant_id = u.tenant_id AND d.company_id = $2 AND d.user_id = u.id)) \
+                   AND ($3::text IS NULL OR u.name ILIKE $3 OR COALESCE(u.work_email, i.email) ILIKE $3) \
+                 ORDER BY lower(u.name), u.id \
                  LIMIT $4"
             ),
             &[&scope.tenant(), &company, &pattern, &limit],
@@ -179,8 +177,7 @@ async fn resolve_staff(
     let row = client
         .query_opt(
             &format!(
-                "SELECT u.id, COALESCE(p.name, u.name) AS display_name, COALESCE(u.work_email,i.email) {ACCOUNTS} \
-                   AND u.id = $2 AND (u.person_id IS NULL OR p.id IS NOT NULL)"
+                "SELECT u.id, u.name, COALESCE(u.work_email, i.email) {ACCOUNTS} AND u.id = $2"
             ),
             &[&scope.tenant(), &user_id],
         )
@@ -197,20 +194,7 @@ async fn is_own_first_staff(
     scope: &Scope,
     user_id: i64,
 ) -> Result<bool> {
-    if scope.user() == user_id && scope.actor().person().is_none() {
-        return Ok(true);
-    }
-    let person_id: Option<i64> = client
-        .query_opt(
-            "SELECT person_id FROM users WHERE tenant_id = $1 AND id = $2 AND kind = 'staff' AND deleted_at IS NULL",
-            &[&scope.tenant(), &user_id],
-        )
-        .await?
-        .and_then(|row| row.get(0));
-    match person_id {
-        Some(person) => crate::desks::is_own_first(client, scope, person).await,
-        None => Ok(false),
-    }
+    crate::desks::is_own_first(client, scope, user_id).await
 }
 
 pub(super) async fn render_modal(

@@ -289,7 +289,7 @@ impl PersonAccounts {
                     "{} will be unlinked from {}.",
                     user.account.name, person.name
                 ),
-                detail: "The account is signed out and loses these desks, but is not deleted.",
+                detail: "The account is signed out, but is not deleted.",
                 confirm: "Unlink",
                 working: "Unlinking…",
                 confirm_event: if user.account.id == scope.user() {

@@ -570,7 +570,7 @@ async fn main() -> Result<()> {
             .await?;
         client
             .execute(
-                "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(2,100,100) ON CONFLICT DO NOTHING",
+                "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(2,5,100) ON CONFLICT DO NOTHING",
                 &[],
             )
             .await?;
@@ -582,7 +582,7 @@ async fn main() -> Result<()> {
             .await?;
         client
             .batch_execute(
-                "INSERT INTO persons(id,tenant_id,name,kind,code) VALUES(101,1,'Alex Admin','human','alex_admin') ON CONFLICT (id) DO NOTHING; INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,101,1) ON CONFLICT DO NOTHING; UPDATE users SET person_id=101, last_desk_id=1 WHERE tenant_id=1 AND id=4",
+                "INSERT INTO persons(id,tenant_id,name,kind,code) VALUES(101,1,'Alex Admin','human','alex_admin') ON CONFLICT (id) DO NOTHING; INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,4,1) ON CONFLICT DO NOTHING; UPDATE users SET person_id=101, last_desk_id=1 WHERE tenant_id=1 AND id=4",
             )
             .await?;
         let t2_role: i64 = client

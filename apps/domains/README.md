@@ -24,7 +24,7 @@ Add your everyday keys to the contributed Staff role, and the same keys to `tena
 
 ## Upgrading
 
-Add `company_scope` to every route literal, classify each route by the records it actually reads, and update its menu declaration. Import Queue handler, execution and state types directly from `bilibi_queue`; its implementation modules are private. Staff accounts have tenant/person identity and explicit desks, with no account-owned company or affiliation. See the affected Platform module's README for its operation contract.
+Add `company_scope` to every route literal, classify each route by the records it actually reads, and update its menu declaration. Import Queue handler, execution and state types directly from `bilibi_queue`; its implementation modules are private. Staff accounts belong to the tenant and hold explicit desks on the account, with no account-owned company or affiliation. See the affected Platform module's README for its operation contract.
 
 ## Where to go next
 

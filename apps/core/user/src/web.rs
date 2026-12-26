@@ -228,7 +228,7 @@ impl Pages {
         request: &PageRequest<'_, Scope>,
     ) -> Result<Option<Box<dyn LiveState<Scope, Error>>>, Error> {
         Ok(Some(match request.operation {
-            "company_desks" | "person_desks" => {
+            "company_desks" | "user_desks" => {
                 Box::new(crate::panels::Desks::new(self.clone(), request)?)
             }
             "company_sso" => Box::new(crate::panels::CompanySso::new(self.clone(), request)?),

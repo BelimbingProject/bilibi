@@ -194,9 +194,8 @@ impl Activities {
          ), busy AS (
              SELECT DISTINCT id, account FROM participants WHERE attending AND account=ANY($2)
          ), colleagues AS (
-             SELECT u.id FROM users u
-               JOIN user_desks d ON d.tenant_id=u.tenant_id AND d.person_id=u.person_id
-              WHERE u.tenant_id=$1 AND d.company_id=$6
+             SELECT d.user_id AS id FROM user_desks d
+              WHERE d.tenant_id=$1 AND d.company_id=$6
          ), sharing AS (
              SELECT p.id, array_agg(DISTINCT p.account) AS accounts
                FROM participants p JOIN overlapping o ON o.id=p.id AND o.shared

@@ -185,31 +185,15 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let admin = auth.authenticate(&**client, 1, 4, String::new()).await?;
     let first = auth.authenticate(&**client, 1, 1, String::new()).await?;
     let second = auth.authenticate(&**client, 1, 7, String::new()).await?;
-    for person in [
-        first
-            .actor()
-            .person()
-            .ok_or("missing fixture Person")?
-            .get(),
-        second
-            .actor()
-            .person()
-            .ok_or("missing fixture Person")?
-            .get(),
-    ] {
+    for worker in [&first, &second] {
         for company in [1, 2] {
             // The fixture already owns one desk each. A mutation with no
             // affected row is refused by MutationBoundary, so add only missing desks.
-            let worker = if first.actor().person().is_some_and(|id| id.get() == person) {
-                &first
-            } else {
-                &second
-            };
             if !bilibi_company::reachable(&**client, worker, company.try_into()?).await? {
                 users
-                    .set_desk(db, &admin, company, person, true)
+                    .set_desk(db, &admin, company, worker.user(), true)
                     .await
-                    .map_err(|e| format!("desk company {company}, Person {person}: {e}"))?;
+                    .map_err(|e| format!("desk company {company}, user {}: {e}", worker.user()))?;
             }
         }
     }

@@ -123,8 +123,8 @@ async fn main() -> Result<()> {
                 (1,1,'base.templates.view'),(1,1,'base.templates.manage'),
                 (1,2,'base.templates.view'),(2,5,'base.templates.view')
              ON CONFLICT DO NOTHING;
-             INSERT INTO user_desks(tenant_id,person_id,company_id)
-                VALUES(1,1,2),(1,3,1) ON CONFLICT DO NOTHING;",
+             INSERT INTO user_desks(tenant_id,user_id,company_id)
+                VALUES(1,1,2),(1,6,1) ON CONFLICT DO NOTHING;",
             )
             .await?;
         let manager = authentication

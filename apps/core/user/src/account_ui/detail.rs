@@ -4,7 +4,6 @@
 //! through the account binder's commands, which prove and lock the target.
 //! Desks are managed through the shared panel. Every write asks Authz and the
 //! owners again; the mount-time flags only decide what renders.
-use super::detail_desk::{self, FirstDeskModal};
 use super::recovery_note;
 use super::*;
 use crate::account_agent::{LINK_SELF, UNLINK_SELF, UPDATE_ACCOUNT};
@@ -20,7 +19,6 @@ use bilibi_authz::{
 };
 use bilibi_database::Db;
 use bilibi_database::Error;
-use bilibi_party_ids::PersonId;
 use bilibi_tenancy::OrganisationDirectory;
 use bilibi_tenancy::OrganisationSearch;
 use bilibi_ui::{
@@ -254,6 +252,13 @@ impl Loaded {
     }
 }
 
+#[derive(Template)]
+#[template(
+    source = r#"<div id="user-desks-slot" data-live-ignore><div id="user-desks"></div></div>"#,
+    ext = "html"
+)]
+struct DeskAnchor;
+
 pub(crate) struct Detail {
     pages: Pages,
     id: i64,
@@ -264,8 +269,7 @@ pub(crate) struct Detail {
     access: AccessUi,
     assignment_columns: ListColumns,
     history: bool,
-    desk_person: Option<PersonId>,
-    add_desk: Option<FirstDeskModal>,
+    show_desks: bool,
 }
 
 impl Detail {
@@ -292,8 +296,7 @@ impl Detail {
             )
             .map_err(|_| Error::Internal)?,
             history: false,
-            desk_person: None,
-            add_desk: None,
+            show_desks: false,
         })
     }
 
@@ -1008,25 +1011,37 @@ impl Detail {
         let name = &loaded.account.name;
         Ok(match &self.pending {
             None => Html::EMPTY,
-            Some(Pending::Delete) => render(&(ConfirmDialog{ id: "delete-user-confirm",
-                consequence: &format!("{name}'s membership in this workspace will be removed."),
-                detail: "They can still sign in to other workspaces.",
-                confirm: "Remove",
-                working: "Removing…",
-                confirm_event: "delete",
-                cancel_event: "cancel_delete",
-            }.destructive()))?,
-            Some(Pending::Unlink { person, name, .. }) => render(&(ConfirmDialog{ id: "unlink-person-confirm",
-                consequence: &format!("{person} will be unlinked from {name}."),
-                detail: "The account is signed out and loses access to those desks, while the contact and desks are kept.",
-                confirm: "Unlink",
-                working: "Unlinking…",
-                confirm_event: if scope.user() == self.id { UNLINK_SELF } else { "unlink" },
-                cancel_event: "cancel_unlink",
-            }))?,
+            Some(Pending::Delete) => render(
+                &(ConfirmDialog {
+                    id: "delete-user-confirm",
+                    consequence: &format!("{name}'s membership in this workspace will be removed."),
+                    detail: "They can still sign in to other workspaces.",
+                    confirm: "Remove",
+                    working: "Removing…",
+                    confirm_event: "delete",
+                    cancel_event: "cancel_delete",
+                }
+                .destructive()),
+            )?,
+            Some(Pending::Unlink { person, name, .. }) => render(
+                &(ConfirmDialog {
+                    id: "unlink-person-confirm",
+                    consequence: &format!("{person} will be unlinked from {name}."),
+                    detail: "The account is signed out, while the contact is kept.",
+                    confirm: "Unlink",
+                    working: "Unlinking…",
+                    confirm_event: if scope.user() == self.id {
+                        UNLINK_SELF
+                    } else {
+                        "unlink"
+                    },
+                    cancel_event: "cancel_unlink",
+                }),
+            )?,
             Some(Pending::Authz(rule)) => {
                 let (confirm, working, event) = rule.verb();
-                let dialog = ConfirmDialog{ id: "user-authz-confirm",
+                let dialog = ConfirmDialog {
+                    id: "user-authz-confirm",
                     consequence: &rule.consequence(),
                     detail: "This changes your own access, and it takes effect at once.",
                     confirm,
@@ -1102,18 +1117,13 @@ impl Detail {
         })?;
         let details = self.details(db, scope, &loaded).await?;
         let access = self.access(db, scope, &loaded).await?;
-        let (links, desk_dialog) = detail_desk::render_desk_section(
-            db,
-            scope,
-            self.id,
-            account.links.person,
-            loaded.can_edit(),
-            loaded.persons.is_some(),
-            self.pending.is_some(),
-            &mut self.desk_person,
-            &mut self.add_desk,
-        )
-        .await?;
+        self.show_desks =
+            bilibi_authz::holds(&**db.get().await?, scope, bilibi_company::VIEW).await?;
+        let links = if self.show_desks {
+            render(&DeskAnchor)?
+        } else {
+            Html::EMPTY
+        };
         let danger = if loaded.can_delete && scope.user() != self.id {
             render(&Danger {
                 button: render(&Button {
@@ -1128,11 +1138,7 @@ impl Detail {
         } else {
             Html::EMPTY
         };
-        let dialog = if self.pending.is_some() {
-            self.dialog(scope, &loaded)?
-        } else {
-            desk_dialog
-        };
+        let dialog = self.dialog(scope, &loaded)?;
         let body = render(&View {
             id: self.id.to_string(),
             flash: render(&FlashGroup {
@@ -1520,30 +1526,6 @@ impl Detail {
                 }
             }
             "cancel_delete" | "cancel_unlink" | "cancel_authz" => self.pending = None,
-            "open_add_desk" => {
-                self.pending = None;
-                self.flash.clear();
-                self.add_desk = Some(FirstDeskModal::default());
-            }
-            "close_add_desk" => self.add_desk = None,
-            "clear_add_desk_error" => {
-                if let Some(modal) = &mut self.add_desk {
-                    modal.error = None;
-                }
-            }
-            "assign_first_desk" => {
-                detail_desk::submit_first_desk(
-                    &self.pages,
-                    db,
-                    scope,
-                    credential,
-                    self.id,
-                    value,
-                    &mut self.add_desk,
-                    &mut self.flash,
-                )
-                .await?;
-            }
             "delete" => {
                 if matches!(self.pending, Some(Pending::Delete)) {
                     self.pending = None;
@@ -1981,13 +1963,13 @@ impl LiveState<Scope, Error> for Detail {
     }
     fn panels(&self) -> Vec<PanelSpec> {
         let mut panels = Vec::new();
-        if let Some(person) = self.desk_person {
+        if self.show_desks {
             panels.push(PanelSpec {
                 id: "user-desks".into(),
-                embed: "user.person-desks".into(),
+                embed: "user.user-desks".into(),
                 path: HashMap::from([
                     ("panel".into(), "user-desks".into()),
-                    ("id".into(), person.get().to_string()),
+                    ("id".into(), self.id.to_string()),
                 ]),
                 query: HashMap::new(),
             });

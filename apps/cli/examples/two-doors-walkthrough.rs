@@ -380,7 +380,7 @@ async fn main() -> Outcome {
     db.get()
         .await?
         .execute(
-            "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,3,1) ON CONFLICT DO NOTHING",
+            "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,6,1) ON CONFLICT DO NOTHING",
             &[],
         )
         .await?;
@@ -1458,7 +1458,7 @@ async fn main() -> Outcome {
             db.get()
                 .await?
                 .execute(
-                    "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,3,$1) ON CONFLICT DO NOTHING",
+                    "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,6,$1) ON CONFLICT DO NOTHING",
                     &[&cid],
                 )
                 .await?;

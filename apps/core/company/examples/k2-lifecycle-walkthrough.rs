@@ -211,17 +211,7 @@ async fn main() -> Result<(), Error> {
         })
     };
     app.user
-        .set_desk(
-            db,
-            &manager,
-            ai_id,
-            manager
-                .actor()
-                .person()
-                .ok_or("manager has no Person")?
-                .get(),
-            true,
-        )
+        .set_desk(db, &manager, ai_id, manager.user(), true)
         .await?;
     let access = app.services.get::<AgentAccess>("core/agent.grants")?;
     let (agent, agent_scope) = Agent::connect(&access, db, &manager).await?;
@@ -528,7 +518,7 @@ async fn main() -> Result<(), Error> {
     };
     let grant = PlannedOperation {
         key: "core.user.desk.set".into(),
-        input: json!({"company_id":2,"person_id":1,"assigned":true}),
+        input: json!({"company_id":2,"user_id":1,"assigned":true}),
     };
     let review = plans.preview(db, &agent, &[archive.clone(), grant]).await?;
     if review["results"][0]["valid"] != true
@@ -540,9 +530,9 @@ async fn main() -> Result<(), Error> {
     }
     let remove_desk = PlannedOperation {
         key: "core.user.desk.set".into(),
-        input: json!({"company_id":2,"person_id":2,"assigned":false}),
+        input: json!({"company_id":2,"user_id":7,"assigned":false}),
     };
-    app.user.set_desk(db, &manager, 1, 2, true).await?;
+    app.user.set_desk(db, &manager, 1, 7, true).await?;
     let detached = [detach, archive, edit, remove_desk];
     let review = plans.preview(db, &agent, &detached).await?;
     if review["valid"] != true {
@@ -644,11 +634,11 @@ async fn main() -> Result<(), Error> {
         .link_person(db, &manager, unassigned_staff.user(), staff_person.id)
         .await?;
     app.user
-        .set_desk(db, &manager, id, staff_person.id.get(), true)
+        .set_desk(db, &manager, id, unassigned_staff.user(), true)
         .await?;
     let second_desk = create(db, &companies, &manager, "K2 clerk second desk", "pending").await?;
     app.user
-        .set_desk(db, &manager, second_desk, staff_person.id.get(), true)
+        .set_desk(db, &manager, second_desk, unassigned_staff.user(), true)
         .await?;
     let staff_login = app.user.login(db, "staff@example.test", password).await?;
     let staff = app.security.guard(db, &staff_login.token).await?;

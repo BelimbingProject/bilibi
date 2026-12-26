@@ -788,7 +788,7 @@ async fn main() -> Result<()> {
         .get(0);
     let seated: bool = client
         .query_one(
-            "SELECT u.person_id IS NOT NULL AND EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=u.tenant_id AND d.person_id=u.person_id AND d.company_id=$3) FROM users u WHERE u.tenant_id=$1 AND u.id=$2",
+            "SELECT u.person_id IS NULL AND EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=u.tenant_id AND d.user_id=u.id AND d.company_id=$3) FROM users u WHERE u.tenant_id=$1 AND u.id=$2",
             &[&scope.tenant(), &new_user, &stored_company],
         )
         .await?
@@ -962,7 +962,7 @@ async fn main() -> Result<()> {
         })?;
     let row = client
         .query_one(
-            "SELECT u.person_id, EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=u.tenant_id AND d.person_id=u.person_id AND d.company_id=$3) FROM users u WHERE u.tenant_id=$1 AND u.id=$2",
+            "SELECT u.person_id, EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=u.tenant_id AND d.user_id=u.id AND d.company_id=$3) FROM users u WHERE u.tenant_id=$1 AND u.id=$2",
             &[&admin.tenant(), &seated_user, &workplace],
         )
         .await?;
@@ -975,14 +975,14 @@ async fn main() -> Result<()> {
     let seated = app.security.guard(db, &seated_login.token).await?;
     let landed = seated.current_company().map(|company| company.get());
     println!(
-        "Invitation company seats the member: stored={stored:?} person={person:?} desk={desk} company={landed:?}"
+        "Invitation company seats the member without a contact: stored={stored:?} person={person:?} desk={desk} company={landed:?}"
     );
-    if stored != Some(workplace) || person.is_none() || !desk || landed != Some(workplace) {
+    if stored != Some(workplace) || person.is_some() || !desk || landed != Some(workplace) {
         return Err(Error::Internal);
     }
 
-    // No role, so the invitee does not hold admin.person.create. The company
-    // still seats them: the invitation authorised the Person and the desk.
+    // No role, so the invitee has no admin capabilities. The company still
+    // seats the account directly without creating a contact.
     let before = delivered_ids(&mailbox);
     let unroled = users
         .invite_member(
@@ -1011,9 +1011,8 @@ async fn main() -> Result<()> {
     let row = client
         .query_one(
             "SELECT u.person_id, \
-                    EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=u.tenant_id AND d.person_id=u.person_id AND d.company_id=$3), \
-                    (SELECT count(*) FROM authz_identity_roles r WHERE r.tenant_id=u.tenant_id AND r.user_id=u.id), \
-                    (SELECT p.tenant_id FROM persons p WHERE p.id=u.person_id) \
+                    EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=u.tenant_id AND d.user_id=u.id AND d.company_id=$3), \
+                    (SELECT count(*) FROM authz_identity_roles r WHERE r.tenant_id=u.tenant_id AND r.user_id=u.id) \
              FROM users u WHERE u.tenant_id=$1 AND u.id=$2",
             &[&admin.tenant(), &unroled_user, &workplace],
         )
@@ -1021,53 +1020,46 @@ async fn main() -> Result<()> {
     let unroled_person: Option<i64> = row.get(0);
     let unroled_desk: bool = row.get(1);
     let unroled_roles: i64 = row.get(2);
-    let person_tenant: Option<i64> = row.get(3);
     let unroled_login = users
         .login(db, "no-role-member@example.test", "no-role-member-password")
         .await
         .map_err(|_| Error::Unauthorized)?;
     let unroled_scope = app.security.guard(db, &unroled_login.token).await?;
     let unroled_landed = unroled_scope.current_company().map(|company| company.get());
-    let person_id = unroled_person.unwrap_or(0);
-    let person_key = person_id.to_string();
     let audit: i64 = client
         .query_one(
             "SELECT count(*) FROM base_audit_mutations \
              WHERE tenant_id=$1 AND actor_type='system' AND system_principal='invitation-accept' \
-               AND ((auditable_type='person' AND auditable_id=$2) \
-                 OR (auditable_type='user.desk' AND auditable_id IN \
-                    (SELECT id::text FROM user_desks WHERE tenant_id=$1 AND person_id=$3)))",
-            &[&admin.tenant(), &person_key, &person_id],
+               AND auditable_type='user.desk' AND auditable_id IN \
+                   (SELECT id::text FROM user_desks WHERE tenant_id=$1 AND user_id=$2)",
+            &[&admin.tenant(), &unroled_user],
         )
         .await?
         .get(0);
     let other_tenant: i64 = client
         .query_one(
             "SELECT count(*) FROM base_audit_mutations \
-             WHERE tenant_id<>$1 AND ((auditable_type='person' AND auditable_id=$2) \
-                OR (auditable_type='user.desk' AND auditable_id IN \
-                   (SELECT id::text FROM user_desks WHERE person_id=$3)))",
-            &[&admin.tenant(), &person_key, &person_id],
+             WHERE tenant_id<>$1 AND auditable_type='user.desk' AND auditable_id IN \
+                   (SELECT id::text FROM user_desks WHERE user_id=$2)",
+            &[&admin.tenant(), &unroled_user],
         )
         .await?
         .get(0);
     println!(
-        "Invitation with no role still seats: invitation={} person={unroled_person:?} desk={unroled_desk} roles={unroled_roles} company={unroled_landed:?} person_tenant={person_tenant:?} audit={audit} other_tenant={other_tenant}",
+        "Invitation with no role still seats without a contact: invitation={} person={unroled_person:?} desk={unroled_desk} roles={unroled_roles} company={unroled_landed:?} audit={audit} other_tenant={other_tenant}",
         unroled.id
     );
-    if unroled_person.is_none()
+    if unroled_person.is_some()
         || !unroled_desk
         || unroled_roles != 0
         || unroled_landed != Some(workplace)
-        || person_tenant != Some(admin.tenant())
-        || audit < 2
+        || audit < 1
         || other_tenant != 0
     {
         return Err(Error::Internal);
     }
 
-    // A display name past the contact limit still seats. The account keeps it;
-    // the Person name is the 160-character prefix.
+    // A long display name still seats directly on the account without creating a contact.
     let long_name = "L".repeat(200);
     let before = delivered_ids(&mailbox);
     users
@@ -1096,26 +1088,24 @@ async fn main() -> Result<()> {
         })?;
     let row = client
         .query_one(
-            "SELECT length(u.name), length(p.name), p.name=left(u.name, 160), \
-                    EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=u.tenant_id AND d.person_id=p.id AND d.company_id=$3) \
-             FROM users u JOIN persons p ON p.tenant_id=u.tenant_id AND p.id=u.person_id \
+            "SELECT length(u.name), u.person_id IS NULL, \
+                    EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=u.tenant_id AND d.user_id=u.id AND d.company_id=$3) \
+             FROM users u \
              WHERE u.tenant_id=$1 AND u.id=$2",
             &[&admin.tenant(), &long_user, &workplace],
         )
         .await?;
     let account_len: i32 = row.get(0);
-    let contact_len: i32 = row.get(1);
-    let prefix: bool = row.get(2);
-    let long_desk: bool = row.get(3);
+    let no_contact: bool = row.get(1);
+    let long_desk: bool = row.get(2);
     println!(
-        "A long display name still seats: account={account_len} contact={contact_len} prefix={prefix} desk={long_desk}"
+        "A long display name still seats without a contact: account={account_len} no_contact={no_contact} desk={long_desk}"
     );
-    if account_len != 200 || contact_len != 160 || !prefix || !long_desk {
+    if account_len != 200 || !no_contact || !long_desk {
         return Err(Error::Internal);
     }
 
     // A staff member's last desk cannot be removed; with another desk it can.
-    let seated_person = person.ok_or(Error::Internal)?;
     let other: i64 = client
         .query_one(
             "SELECT id FROM companies WHERE tenant_id=$1 AND deleted_at IS NULL AND status='active' AND id<>$2 ORDER BY id LIMIT 1",
@@ -1125,7 +1115,7 @@ async fn main() -> Result<()> {
         .get(0);
     let last_refused = matches!(
         users
-            .set_desk(db, &admin, workplace, seated_person, false)
+            .set_desk(db, &admin, workplace, seated_user, false)
             .await,
         Err(Error::Refused(_))
     );
@@ -1134,18 +1124,17 @@ async fn main() -> Result<()> {
         return Err(Error::Internal);
     }
     users
-        .set_desk(db, &admin, other, seated_person, true)
+        .set_desk(db, &admin, other, seated_user, true)
         .await
         .map_err(|_| Error::Invalid)?;
     users
-        .set_desk(db, &admin, workplace, seated_person, false)
+        .set_desk(db, &admin, workplace, seated_user, false)
         .await
         .map_err(|_| Error::Invalid)?;
     println!("A desk can be removed when another remains");
 
-    // A pre-existing unlinked Person sharing the invited email (even with a
-    // dormant desk row) is never claimed; acceptance provisions a fresh Person
-    // with only the reviewed company desk.
+    // A pre-existing unlinked Person sharing the invited email is never claimed
+    // and no contact is created when seating the invited account.
     let stale_person_id: i64 = client
         .query_one(
             "INSERT INTO persons(tenant_id,name,kind,email,code) VALUES($1,'Dormant Contact','human','fresh-person-member@example.test','dormant-contact') RETURNING id",
@@ -1153,12 +1142,6 @@ async fn main() -> Result<()> {
         )
         .await?
         .get(0);
-    client
-        .execute(
-            "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES($1,$2,$3)",
-            &[&admin.tenant(), &stale_person_id, &other],
-        )
-        .await?;
     let before = delivered_ids(&mailbox);
     users
         .invite_member(
@@ -1194,22 +1177,19 @@ async fn main() -> Result<()> {
         .get(0);
     let fresh_desks: Vec<i64> = client
         .query_one(
-            "SELECT ARRAY(SELECT d.company_id FROM user_desks d WHERE d.tenant_id=$1 AND d.person_id=$2 ORDER BY d.company_id)",
-            &[&admin.tenant(), &fresh_person],
+            "SELECT ARRAY(SELECT d.company_id FROM user_desks d WHERE d.tenant_id=$1 AND d.user_id=$2 ORDER BY d.company_id)",
+            &[&admin.tenant(), &fresh_user],
         )
         .await?
         .get(0);
     println!(
-        "Invite provisions fresh Person without claiming stale contact: person={fresh_person:?} stale={stale_person_id} desks={fresh_desks:?}"
+        "Invite seats directly without claiming stale contact: person={fresh_person:?} stale={stale_person_id} desks={fresh_desks:?}"
     );
-    if fresh_person.is_none()
-        || fresh_person == Some(stale_person_id)
-        || fresh_desks != vec![workplace]
-    {
+    if fresh_person.is_some() || fresh_desks != vec![workplace] {
         return Err(Error::Internal);
     }
 
-    // Two unlinked Persons sharing an email also cleanly provision a fresh Person.
+    // Two unlinked Persons sharing an email stay untouched; no third Person is created.
     for suffix in ["a", "b"] {
         client
             .execute(
@@ -1250,19 +1230,21 @@ async fn main() -> Result<()> {
         .get(0);
     let dup_seated: bool = client
         .query_one(
-            "SELECT u.person_id IS NOT NULL AND EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=u.tenant_id AND d.person_id=u.person_id) FROM users u WHERE u.tenant_id=$1 AND u.id=$2",
+            "SELECT u.person_id IS NULL AND EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=u.tenant_id AND d.user_id=u.id) FROM users u WHERE u.tenant_id=$1 AND u.id=$2",
             &[&inviter.tenant(), &dup_user],
         )
         .await?
         .get(0);
-    println!("Two unlinked contacts with same email still provision a fresh Person: count={dup_count} seated={dup_seated}");
-    if dup_count != 3 || !dup_seated {
+    println!("Two unlinked contacts with same email stay untouched: count={dup_count} seated={dup_seated}");
+    if dup_count != 2 || !dup_seated {
         return Err(Error::Internal);
     }
 
     // Invite-only custom role (holds admin.user.invite without admin.user.desk.manage):
     // - Naming any company is refused at preview and commit.
-    // - Inviting with no company succeeds and leaves the member deskless on acceptance.
+    // - Inviting with no company still seats the invitee in the inviter's
+    //   current company (or the tenant's primary company when the inviter has none),
+    //   creating no contact.
     client
         .batch_execute(
             "INSERT INTO user_identities(id,kind,email,password_hash,last_tenant_id) OVERRIDING SYSTEM VALUE \
@@ -1311,7 +1293,7 @@ async fn main() -> Result<()> {
             db,
             &invite_only,
             &InvitationInput {
-                name: "Deskless Invitee".into(),
+                name: "Invite Only Invitee".into(),
                 email: "deskless-invitee@example.test".into(),
                 roles: Vec::new(),
                 companies: Vec::new(),
@@ -1319,7 +1301,7 @@ async fn main() -> Result<()> {
         )
         .await
         .map_err(|error| {
-            println!("invite-only deskless invite refused: {error}");
+            println!("invite-only invite refused: {error}");
             Error::Invalid
         })?;
     let deskless_token =
@@ -1335,8 +1317,112 @@ async fn main() -> Result<()> {
         )
         .await?
         .get(0);
-    println!("Invite-only role creates clean deskless invite: person={deskless_person:?}");
-    if deskless_person.is_some() {
+    let invite_only_desks: Vec<i64> = client
+        .query_one(
+            "SELECT ARRAY(SELECT company_id FROM user_desks WHERE tenant_id=$1 AND user_id=$2 ORDER BY company_id)",
+            &[&admin.tenant(), &deskless_user],
+        )
+        .await?
+        .get(0);
+    println!("Invite-only role seats invitee in primary company with no contact: person={deskless_person:?} desks={invite_only_desks:?}");
+    if deskless_person.is_some() || invite_only_desks != vec![workplace] {
+        return Err(Error::Internal);
+    }
+    // When the invite-only inviter has a current company (`other`), the invitee
+    // gets a desk in `other`.
+    client
+        .execute(
+            "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,950,$1)",
+            &[&other],
+        )
+        .await?;
+    let seated_invite_only_login = users
+        .login(
+            db,
+            "invite-only@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await
+        .map_err(|_| Error::Unauthorized)?;
+    let seated_invite_only = app
+        .security
+        .guard(db, &seated_invite_only_login.token)
+        .await?;
+    let before = delivered_ids(&mailbox);
+    users
+        .invite_member(
+            db,
+            &seated_invite_only,
+            &InvitationInput {
+                name: "Invite Only Current Co".into(),
+                email: "invite-only-current@example.test".into(),
+                roles: Vec::new(),
+                companies: Vec::new(),
+            },
+        )
+        .await
+        .map_err(|_| Error::Invalid)?;
+    let cur_token = invitation_token(&mailbox, &before, "invite-only-current@example.test").await?;
+    let cur_user = users
+        .accept_new_member_invitation(db, &cur_token, "invite-only-current-password")
+        .await
+        .map_err(|_| Error::Invalid)?;
+    let cur_desks: Vec<i64> = client
+        .query_one(
+            "SELECT ARRAY(SELECT company_id FROM user_desks WHERE tenant_id=$1 AND user_id=$2 ORDER BY company_id)",
+            &[&admin.tenant(), &cur_user],
+        )
+        .await?
+        .get(0);
+    println!("Invite-only inviter with desk at {other} seats invitee there: desks={cur_desks:?}");
+    if cur_desks != vec![other] {
+        return Err(Error::Internal);
+    }
+    // A legacy open invitation whose stored companies are empty still seats the
+    // account in the tenant's primary company on acceptance.
+    let before = delivered_ids(&mailbox);
+    let legacy = users
+        .invite_member(
+            db,
+            &seated_invite_only,
+            &InvitationInput {
+                name: "Legacy Open Invite".into(),
+                email: "legacy-open-invite@example.test".into(),
+                roles: Vec::new(),
+                companies: Vec::new(),
+            },
+        )
+        .await
+        .map_err(|_| Error::Invalid)?;
+    client
+        .execute(
+            "DELETE FROM user_invitation_companies WHERE tenant_id=$1 AND invitation_id=$2",
+            &[&admin.tenant(), &legacy.id],
+        )
+        .await?;
+    client
+        .execute(
+            "UPDATE user_invitations SET company_id=NULL WHERE tenant_id=$1 AND id=$2",
+            &[&admin.tenant(), &legacy.id],
+        )
+        .await?;
+    let legacy_token =
+        invitation_token(&mailbox, &before, "legacy-open-invite@example.test").await?;
+    let legacy_user = users
+        .accept_new_member_invitation(db, &legacy_token, "legacy-open-password")
+        .await
+        .map_err(|_| Error::Invalid)?;
+    let legacy_desks: Vec<i64> = client
+        .query_one(
+            "SELECT ARRAY(SELECT company_id FROM user_desks WHERE tenant_id=$1 AND user_id=$2 ORDER BY company_id)",
+            &[&admin.tenant(), &legacy_user],
+        )
+        .await?
+        .get(0);
+    println!(
+        "Legacy company-less invitation seats invitee in primary company: desks={legacy_desks:?}"
+    );
+    if legacy_desks != vec![workplace] {
         return Err(Error::Internal);
     }
 
@@ -1346,12 +1432,10 @@ async fn main() -> Result<()> {
     // - Inviting into `workplace` (inside reach) succeeds.
     client
         .batch_execute(&format!(
-            "INSERT INTO persons(id,tenant_id,name,kind,email,code) OVERRIDING SYSTEM VALUE \
-             VALUES(951,1,'Single Co Inviter','human','single-co-inviter@example.test','single-co-inviter'); \
-             INSERT INTO user_identities(id,kind,email,password_hash,last_tenant_id) OVERRIDING SYSTEM VALUE \
+            "INSERT INTO user_identities(id,kind,email,password_hash,last_tenant_id) OVERRIDING SYSTEM VALUE \
              SELECT 951, kind, 'single-co-inviter@example.test', password_hash, 1 FROM user_identities WHERE id = 4; \
-             INSERT INTO users(id,tenant_id,identity_id,person_id,name) OVERRIDING SYSTEM VALUE VALUES(951,1,951,951,'Single Co Inviter'); \
-             INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,951,{workplace}); \
+             INSERT INTO users(id,tenant_id,identity_id,name) OVERRIDING SYSTEM VALUE VALUES(951,1,951,'Single Co Inviter'); \
+             INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,951,{workplace}); \
              INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,951,'admin.user.invite',true),(1,951,'admin.user.desk.manage',true);"
         ))
         .await?;
@@ -1469,7 +1553,7 @@ async fn main() -> Result<()> {
         })?;
     let multi_desks: Vec<i64> = client
         .query_one(
-            "SELECT ARRAY(SELECT d.company_id FROM user_desks d JOIN users u ON u.tenant_id=d.tenant_id AND u.person_id=d.person_id WHERE u.tenant_id=$1 AND u.id=$2 ORDER BY d.company_id)",
+            "SELECT ARRAY(SELECT d.company_id FROM user_desks d WHERE d.tenant_id=$1 AND d.user_id=$2 ORDER BY d.company_id)",
             &[&admin.tenant(), &multi_user],
         )
         .await?

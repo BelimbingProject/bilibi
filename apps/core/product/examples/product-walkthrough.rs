@@ -419,7 +419,7 @@ async fn main() -> Result<(), Error> {
     db.get()
         .await?
         .execute(
-            "DELETE FROM user_desks WHERE tenant_id=1 AND person_id=1",
+            "DELETE FROM user_desks WHERE tenant_id=1 AND user_id=1",
             &[],
         )
         .await?;

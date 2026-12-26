@@ -480,8 +480,8 @@ async fn main() -> Result<(), Failure> {
         sql.batch_execute(
             "INSERT INTO persons(tenant_id,code,name,kind) VALUES(1,'adr19_staff','ADR 19 Staff','human') ON CONFLICT (tenant_id,code) DO NOTHING;
              UPDATE users SET person_id=(SELECT id FROM persons WHERE tenant_id=1 AND code='adr19_staff') WHERE tenant_id=1 AND id=3;
-             DELETE FROM user_desks WHERE tenant_id=1 AND person_id=(SELECT person_id FROM users WHERE tenant_id=1 AND id=3);
-             INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT 1,users.person_id,c.company_id FROM users CROSS JOIN (VALUES(1),(2)) AS c(company_id) WHERE users.tenant_id=1 AND users.id=3;
+             DELETE FROM user_desks WHERE tenant_id=1 AND user_id=3;
+             INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,3,1),(1,3,2);
              INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES
                (1,3,'admin.import.view'),(1,3,'admin.import.create'),(1,3,'admin.export.view') ON CONFLICT DO NOTHING;",
         )
@@ -903,7 +903,7 @@ async fn main() -> Result<(), Failure> {
         {
             let sql = db.get().await?;
             sql.execute(
-                "DELETE FROM user_desks WHERE tenant_id=1 AND person_id=(SELECT person_id FROM users WHERE tenant_id=1 AND id=3)",
+                "DELETE FROM user_desks WHERE tenant_id=1 AND user_id=3",
                 &[],
             )
             .await?;
@@ -912,7 +912,7 @@ async fn main() -> Result<(), Failure> {
         db.get()
             .await?
             .execute(
-                "INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT 1,person_id,2 FROM users WHERE tenant_id=1 AND id=3",
+                "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,3,2)",
                 &[],
             )
             .await?;

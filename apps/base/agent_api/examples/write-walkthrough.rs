@@ -881,14 +881,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         input: json!({"user_id": 3, "company_id": 1, "assigned": true}),
     }];
     plans.commit(db, &admin, &browser, &seat_ops).await?;
-    // Preview and commit agree on a desk write that would change nothing, by
-    // either target, and both say why.
-    let seated_person: i64 = db
-        .get()
-        .await?
-        .query_one("SELECT person_id FROM users WHERE id=3", &[])
-        .await?
-        .get(0);
+    // Preview and commit agree on a desk write that would change nothing,
+    // and both say why.
     let held = "This person already has a desk in that company.";
     for (input, why) in [
         (
@@ -896,11 +890,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             held,
         ),
         (
-            json!({"person_id": seated_person, "company_id": 1, "assigned": true}),
-            held,
-        ),
-        (
-            json!({"person_id": seated_person, "company_id": 2, "assigned": false}),
+            json!({"user_id": 3, "company_id": 2, "assigned": false}),
             "This person has no desk in that company.",
         ),
     ] {
@@ -957,11 +947,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &desk_browser,
         &[PlannedOperation {
             key: "core.user.desk.set".into(),
-            input: json!({"person_id": 1, "assigned": true}),
+            input: json!({"user_id": 1, "assigned": true}),
         }],
     )
     .await?;
-    // The omitted company is the current one, where person 1 already sits.
+    // The omitted company is the current one, where user 1 already sits.
     assert_eq!(desk_preview["valid"], false, "{desk_preview}");
     assert_eq!(desk_preview["work_company_id"], current_company);
     assert_eq!(desk_preview["results"][0]["error"]["reason"], held);
@@ -972,7 +962,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         PlannedOperation {
             key: "core.user.desk.set".into(),
-            input: json!({"company_id": {"$ref": "1.id"}, "person_id": 1, "assigned": true}),
+            input: json!({"company_id": {"$ref": "1.id"}, "user_id": 1, "assigned": true}),
         },
     ];
     let linked_desk_preview = preview(db, &plans, &browser, &linked_desk).await?;
@@ -1032,7 +1022,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         linked_desk_result["company_name"],
         json!("Linked Desk Company")
     );
-    assert_eq!(linked_desk_result["path"], json!("/contacts/1"));
+    assert_eq!(linked_desk_result["path"], json!("/users/1"));
     println!("\ntwo creates in one plan: the second links to the first's new record:");
     let two_creates = [
         PlannedOperation {
@@ -1292,7 +1282,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let desk_ops = json!([{
         "key": "core.user.desk.set",
-        "input": {"assigned": false, "user_id": 1}
+        "input": {"assigned": false, "person_id": 1}
     }]);
     let checked = plans
         .preview_for_door(

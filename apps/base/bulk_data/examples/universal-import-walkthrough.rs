@@ -1503,9 +1503,10 @@ async fn main() -> Result<(), Failure> {
     println!("\n== 9. Import history is the tenant's and needs no desk");
     let owner = admin.scope.user();
     sql.execute(
-        "DELETE FROM user_desks WHERE tenant_id=1 AND person_id=(SELECT person_id FROM users WHERE tenant_id=1 AND id=$1)",
+        "DELETE FROM user_desks WHERE tenant_id=1 AND user_id=$1",
         &[&owner],
-    ).await?;
+    )
+    .await?;
     let no_desk = app.security.guard(db, &login.token).await?;
     if no_desk.current_company().is_some() {
         return Err("fixture unexpectedly has a current company".into());

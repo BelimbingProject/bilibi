@@ -177,12 +177,12 @@ async fn main() -> Result<(), Error> {
         .services
         .get::<PageContracts>(bilibi_agent_api::page::SERVICE)?;
     let sql = bilibi_walkthrough_fixture::checking().await?;
-    let desks = |person: i64| {
+    let desks = |user: i64| {
         let sql = &sql;
         async move {
             sql.query_one(
-                "SELECT ARRAY(SELECT company_id FROM user_desks WHERE person_id=$1 ORDER BY company_id)",
-                &[&person],
+                "SELECT ARRAY(SELECT company_id FROM user_desks WHERE user_id=$1 ORDER BY company_id)",
+                &[&user],
             )
             .await
             .map(|row| row.get::<_, Vec<i64>>(0))
@@ -218,7 +218,7 @@ async fn main() -> Result<(), Error> {
         &contracts,
         &manager,
         &login.token,
-        "person_desks",
+        "user_desks",
         &[
             json!({"type":"desk_remove","id":"2"}),
             json!({"type":"desk_confirm_remove"}),
@@ -230,7 +230,7 @@ async fn main() -> Result<(), Error> {
     app.security.guard(db, &login.token).await?;
     println!("PASS: nobody removes their own desk, the page says why, the session stays");
 
-    sql.execute("DELETE FROM user_desks WHERE person_id=1", &[])
+    sql.execute("DELETE FROM user_desks WHERE user_id=1", &[])
         .await?;
     let login = users
         .login(
@@ -255,8 +255,8 @@ async fn main() -> Result<(), Error> {
                 contract: "core.user.desk.set",
             },
             vec![
-                json!({"company_id":1,"person_id":1,"assigned":true}),
-                json!({"company_id":1,"person_id":3,"assigned":true}),
+                json!({"company_id":1,"user_id":1,"assigned":true}),
+                json!({"company_id":1,"user_id":6,"assigned":true}),
             ],
         )
         .await;
@@ -300,7 +300,7 @@ async fn main() -> Result<(), Error> {
         "the first desk was not assigned"
     );
     assert_eq!(desks(1).await?, [1]);
-    assert_eq!(desks(2).await?, [2], "another account's desks changed");
+    assert_eq!(desks(7).await?, [2], "another account's desks changed");
     let audited: bool = sql
         .query_one(
             "SELECT EXISTS(SELECT 1 FROM base_audit_actions WHERE tenant_id=1 AND actor_id=1 AND event='core.user.desk.set')",
@@ -312,7 +312,7 @@ async fn main() -> Result<(), Error> {
     println!("PASS: a deskless desk manager takes their own first desk, audited");
 
     // The company Desks panel's Add desks takes the same path, on its own.
-    sql.execute("DELETE FROM user_desks WHERE person_id=1", &[])
+    sql.execute("DELETE FROM user_desks WHERE user_id=1", &[])
         .await?;
     let add = |event: &str, ids: Value| {
         [
@@ -365,9 +365,9 @@ async fn main() -> Result<(), Error> {
     assert_eq!(desks(1).await?, [1]);
     println!("PASS: Add desks takes one's own first desk by itself");
 
-    // With no Person yet, the same write creates one. The session that asked
-    // stays signed in and the account's other sessions end.
-    sql.execute("DELETE FROM user_desks WHERE person_id=1", &[])
+    // With no Person, the same write assigns the desk directly to the user
+    // without creating a Person and keeps every session signed in.
+    sql.execute("DELETE FROM user_desks WHERE user_id=1", &[])
         .await?;
     sql.execute("UPDATE users SET person_id=NULL WHERE id=1", &[])
         .await?;
@@ -397,26 +397,24 @@ async fn main() -> Result<(), Error> {
         "an unlinked manager's first desk"
     );
     let seated = app.security.guard(db, &asking.token).await?;
-    let own = seated
-        .actor()
-        .person()
-        .ok_or("no Person was created")?
-        .get();
-    assert_ne!(own, 1, "an existing contact was claimed");
-    assert_eq!(desks(own).await?, [1]);
     assert!(
-        app.security.guard(db, &other.token).await.is_err(),
-        "another session outlived the new Person link"
+        seated.actor().person().is_none(),
+        "a desk assignment must not create or link a Person"
     );
-    println!("PASS: a first desk creates the missing Person, keeps this session, ends the others");
-    sql.execute("DELETE FROM user_desks WHERE person_id=$1", &[&own])
+    assert_eq!(desks(1).await?, [1]);
+    assert!(
+        app.security.guard(db, &other.token).await.is_ok(),
+        "another session should stay signed in when no Person link changed"
+    );
+    println!("PASS: a first desk needs no Person and keeps existing sessions");
+    sql.execute("DELETE FROM user_desks WHERE user_id=1", &[])
         .await?;
     sql.execute("UPDATE users SET person_id=1 WHERE id=1", &[])
         .await?;
 
     // Without tenant-wide company management, a deskless desk manager reaches
     // no company.
-    sql.execute("DELETE FROM user_desks WHERE person_id=1", &[])
+    sql.execute("DELETE FROM user_desks WHERE user_id=1", &[])
         .await?;
     sql.execute(
         "DELETE FROM principal_roles WHERE tenant_id=1 AND user_id=1",
@@ -466,7 +464,7 @@ async fn main() -> Result<(), Error> {
     )
     .await?;
     sql.execute(
-        "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,1,1) ON CONFLICT DO NOTHING",
+        "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,1,1) ON CONFLICT DO NOTHING",
         &[],
     )
     .await?;
@@ -488,7 +486,6 @@ async fn main() -> Result<(), Error> {
          INSERT INTO users(id,tenant_id,identity_id,name) VALUES(911,1,911,'Shared Email Staff'); \
          INSERT INTO persons(id,tenant_id,name,kind,email,code) OVERRIDING SYSTEM VALUE \
          VALUES(911,1,'Dormant Contact','human','automatch@example.test','dormant-contact'); \
-         INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,911,2); \
          INSERT INTO companies(id,tenant_id,name,code,status) OVERRIDING SYSTEM VALUE \
          VALUES(9100,1,'Trading Partner Co','tp_co','active'); \
          INSERT INTO company_relationships(tenant_id,source_organisation_id,target_organisation_id,role_id) \
@@ -566,7 +563,7 @@ async fn main() -> Result<(), Error> {
     println!("PASS: unauthorized caller cannot give desks or trigger Person provisioning");
 
     // Bulk Add desks on `/users` seats BOTH 910 and 911 in one action,
-    // provisioning fresh Persons and never claiming stale Person 911 by email.
+    // without creating or claiming any Person.
     let html = users_page(
         db,
         &admin_pages,
@@ -580,28 +577,19 @@ async fn main() -> Result<(), Error> {
         html.contains("2 desks assigned."),
         "bulk assign desks to 910 and 911 failed"
     );
-    let created_pid: i64 = sql
-        .query_one("SELECT person_id FROM users WHERE id=910", &[])
-        .await?
-        .get::<_, Option<i64>>(0)
-        .expect("Person was not provisioned for user 910");
-    assert_eq!(desks(created_pid).await?, [1]);
-    let fresh_911: i64 = sql
-        .query_one("SELECT person_id FROM users WHERE id=911", &[])
-        .await?
-        .get::<_, Option<i64>>(0)
-        .expect("Person was not provisioned for user 911");
-    assert_ne!(
-        fresh_911, 911,
-        "must not claim pre-existing unlinked Person 911 by email"
-    );
-    assert_eq!(
-        desks(fresh_911).await?,
-        [1],
-        "fresh Person must receive only the reviewed desk, never dormant desks"
-    );
+    for id in [910_i64, 911] {
+        let pid: Option<i64> = sql
+            .query_one("SELECT person_id FROM users WHERE id=$1", &[&id])
+            .await?
+            .get(0);
+        assert!(
+            pid.is_none(),
+            "desk assignment must not create or link a Person for {id}"
+        );
+        assert_eq!(desks(id).await?, [1]);
+    }
     println!(
-        "PASS: bulk Add desks provisions fresh Persons and never claims stale contacts by email"
+        "PASS: bulk Add desks seats unlinked staff directly without creating or claiming contacts"
     );
 
     // Standard Tenant Admin (lacks admin.person.create!) opens `/users` and seats unlinked staff.
@@ -612,7 +600,7 @@ async fn main() -> Result<(), Error> {
          SELECT 912, kind, 'tadmin@example.test', password_hash, 1 FROM user_identities WHERE id = 4; \
          INSERT INTO users(id,tenant_id,identity_id,person_id,name) OVERRIDING SYSTEM VALUE \
          VALUES(912,1,912,912,'Tenant Admin'); \
-         INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,912,1); \
+         INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,912,1); \
          INSERT INTO principal_roles(tenant_id,user_id,role_id) \
          SELECT 1, 912, id FROM roles WHERE tenant_id=1 AND code='tenant_admin' AND is_system; \
          INSERT INTO user_identities(id,kind,email,password_hash,last_tenant_id) OVERRIDING SYSTEM VALUE \
@@ -651,18 +639,21 @@ async fn main() -> Result<(), Error> {
         ta_html.contains("Desk assigned."),
         "standard Tenant Admin must be able to give a desk to an unlinked staff member"
     );
-    let ta_person: i64 = sql
+    let ta_person: Option<i64> = sql
         .query_one("SELECT person_id FROM users WHERE id=913", &[])
         .await?
-        .get::<_, Option<i64>>(0)
-        .expect("Tenant Admin desk grant did not provision Person");
-    assert_eq!(desks(ta_person).await?, [1]);
+        .get(0);
+    assert!(
+        ta_person.is_none(),
+        "Tenant Admin desk grant must not create a Person"
+    );
+    assert_eq!(desks(913).await?, [1]);
     println!(
         "PASS: standard Tenant Admin (without admin.person.create) opens /users and gives a desk"
     );
 
     // Out-of-reach desk grant (single-company manager for company 1 trying to assign company 2)
-    // is refused before provisioning any Person.
+    // is refused cleanly.
     sql.batch_execute(
         "INSERT INTO persons(id,tenant_id,name,kind,email,code) OVERRIDING SYSTEM VALUE \
          VALUES(914,1,'Single Co Manager','human','sc-mgr@example.test','sc-mgr'); \
@@ -670,7 +661,7 @@ async fn main() -> Result<(), Error> {
          SELECT 914, kind, 'sc-mgr@example.test', password_hash, 1 FROM user_identities WHERE id = 4; \
          INSERT INTO users(id,tenant_id,identity_id,person_id,name) OVERRIDING SYSTEM VALUE \
          VALUES(914,1,914,914,'Single Co Manager'); \
-         INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,914,1); \
+         INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,914,1); \
          INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) \
          VALUES(1,914,'admin.user.list',true),(1,914,'admin.user.view',true),(1,914,'admin.user.update',true),(1,914,'admin.user.desk.manage',true); \
          INSERT INTO user_identities(id,kind,email,password_hash,last_tenant_id) OVERRIDING SYSTEM VALUE \
@@ -711,12 +702,10 @@ async fn main() -> Result<(), Error> {
         .query_one("SELECT person_id FROM users WHERE id=915", &[])
         .await?
         .get(0);
-    assert_eq!(
-        persons_before, persons_after,
-        "refused desk grant must not provision a Person"
-    );
+    assert_eq!(persons_before, persons_after);
     assert_eq!(oor_person, None);
-    println!("PASS: out-of-reach desk grant is refused before provisioning any Person");
+    assert_eq!(desks(915).await?, Vec::<i64>::new());
+    println!("PASS: out-of-reach desk grant is refused");
 
     // Single-operating-company tenant (tenant 2 has only company 100):
     // `/users` hides the bulk Add desks header button; `/users/{id}` still seats unlinked staff.
@@ -754,26 +743,30 @@ async fn main() -> Result<(), Error> {
         &contracts,
         &t2_manager,
         &t2_login.token,
-        ("detail", 920),
+        ("user_desks", 920),
         &[
-            json!({"type":"open_add_desk"}),
-            json!({"type":"assign_first_desk","company_id":"100"}),
+            json!({"type":"desk_open_add"}),
+            json!({"type":"desk_picker_pick","value":"100"}),
+            json!({"type":"desk_assign_many"}),
         ],
     )
     .await?;
     assert!(
         t2_detail_html.contains("Desk assigned."),
-        "/users/920 Add desk failed in single-company tenant"
+        "/users/920 user_desks panel Add desks failed in single-company tenant"
     );
-    let t2_pid: i64 = sql
+    let t2_pid: Option<i64> = sql
         .query_one(
             "SELECT person_id FROM users WHERE tenant_id=2 AND id=920",
             &[],
         )
         .await?
-        .get::<_, Option<i64>>(0)
-        .expect("/users/920 Add desk did not auto-create Person");
-    assert_eq!(desks(t2_pid).await?, [100]);
+        .get(0);
+    assert!(
+        t2_pid.is_none(),
+        "/users/920 Add desks must not create a Person"
+    );
+    assert_eq!(desks(920).await?, [100]);
     println!("PASS: single-company tenant hides /users Add desks header button and seats via /users/{{id}}");
 
     connections::Check {
@@ -843,13 +836,16 @@ async fn main() -> Result<(), Error> {
         seated_modal.contains("Desk assigned."),
         "Company Add desks failed to seat unlinked staff 921"
     );
-    let pid_921: i64 = sql
+    let pid_921: Option<i64> = sql
         .query_one("SELECT person_id FROM users WHERE id=921", &[])
         .await?
-        .get::<_, Option<i64>>(0)
-        .expect("Company Add desks did not provision Person for 921");
-    assert_eq!(desks(pid_921).await?, [1]);
-    println!("PASS: Company Add desks searches and seats unlinked staff, provisioning Person");
+        .get(0);
+    assert!(
+        pid_921.is_none(),
+        "Company Add desks must not create a Person"
+    );
+    assert_eq!(desks(921).await?, [1]);
+    println!("PASS: Company Add desks searches and seats unlinked staff without a Person");
 
     let drop_html = page(
         db,
@@ -868,13 +864,16 @@ async fn main() -> Result<(), Error> {
         drop_html.contains("Desk assigned."),
         "Company Desks drop did not accept and seat unlinked staff 922"
     );
-    let pid_922: i64 = sql
+    let pid_922: Option<i64> = sql
         .query_one("SELECT person_id FROM users WHERE id=922", &[])
         .await?
-        .get::<_, Option<i64>>(0)
-        .expect("Company Desks drop did not provision Person for 922");
-    assert_eq!(desks(pid_922).await?, [1]);
-    println!("PASS: Company Desks drag-drop accepts and seats unlinked staff");
+        .get(0);
+    assert!(
+        pid_922.is_none(),
+        "Company Desks drop must not create a Person"
+    );
+    assert_eq!(desks(922).await?, [1]);
+    println!("PASS: Company Desks drag-drop accepts and seats unlinked staff without a Person");
 
     let mut detail_state = pages
         .0
@@ -899,46 +898,37 @@ async fn main() -> Result<(), Error> {
         .await?
         .html;
     assert!(
-        initial_detail.contains("user-desks-card") && initial_detail.contains("user-open-add-desk"),
-        "/users/923 did not render unlinked Desks card with guided Add desk action"
+        initial_detail.contains("user-desks-slot"),
+        "/users/923 did not mount live Desks panel directly for unlinked staff"
     );
-    for event in [
-        json!({"type":"open_add_desk"}),
-        json!({"type":"assign_first_desk","company_id":"1"}),
-    ] {
-        let name = event["type"].as_str().unwrap_or_default();
-        let permit = contracts.permit("core/user.pages", name);
-        let reply = page_write::during(
-            page_write::Event {
-                service: "core/user.pages",
-                name: name.into(),
-                permit,
-            },
-            detail_state.update(LiveRequest {
-                db,
-                scope: &admin_scope,
-                credential: &admin_login.token,
-                input: LiveInput::Event(&event),
-            }),
-        )
-        .await?
-        .html;
-        if name == "assign_first_desk" {
-            assert!(
-                reply.contains("Desk assigned.") && reply.contains("user-desks-slot"),
-                "/users/923 assign_first_desk did not seat user and mount live Desks panel"
-            );
-        }
-    }
-    let pid_923: i64 = sql
+    let detail_desk = page_for(
+        db,
+        &pages,
+        &contracts,
+        &admin_scope,
+        &admin_login.token,
+        ("user_desks", 923),
+        &[
+            json!({"type":"desk_open_add"}),
+            json!({"type":"desk_picker_pick","value":"1"}),
+            json!({"type":"desk_assign_many"}),
+        ],
+    )
+    .await?;
+    assert!(
+        detail_desk.contains("Desk assigned."),
+        "/users/923 user_desks panel did not seat unlinked staff"
+    );
+    let pid_923: Option<i64> = sql
         .query_one("SELECT person_id FROM users WHERE id=923", &[])
         .await?
-        .get::<_, Option<i64>>(0)
-        .expect("/users/923 assign_first_desk did not provision Person for 923");
-    assert_eq!(desks(pid_923).await?, [1]);
-    println!(
-        "PASS: /users/{{id}} guided Add desk seats unlinked staff and mounts live Desks panel"
+        .get(0);
+    assert!(
+        pid_923.is_none(),
+        "/users/923 Add desks must not create a Person"
     );
+    assert_eq!(desks(923).await?, [1]);
+    println!("PASS: /users/{{id}} mounts live Desks panel directly for unlinked staff");
 
     Ok(())
 }

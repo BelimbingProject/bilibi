@@ -689,9 +689,8 @@ async fn erase_reference(
         .await?;
     let initial = app.security.guard(db, &login.token).await?;
     let company = bilibi_affiliation::OrganisationId::new(1)?;
-    let approver_person = initial.actor().person().ok_or("Approver has no Person")?;
     app.user
-        .set_desk(db, receiver, company.get(), approver_person.get(), true)
+        .set_desk(db, receiver, company.get(), initial.user(), true)
         .await?;
     let approver = app.security.guard(db, &login.token).await?;
     assert_eq!(approver.current_company(), Some(company));

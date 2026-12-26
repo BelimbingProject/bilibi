@@ -167,7 +167,7 @@ const COMPANY_FILTER_FROM: usize = 8;
 
 /// The top bar's company switcher (`templates/company_bar.html`): the
 /// company the session works in (`current`, `None` for no desk) and the
-/// person's desks. With one desk or on a tenant-wide page (`tenant_wide`) when
+/// user's desks. With one desk or on a tenant-wide page (`tenant_wide`) when
 /// a desk is active, it is a plain label; when `current` is `None` and no
 /// switcher is shown, nothing is rendered. An archived company
 /// (`current_archived`, `CompanyChoice::archived`) carries an "Archived"

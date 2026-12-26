@@ -342,10 +342,10 @@ async fn main() -> Result<(), Failure> {
                  RETURNING id
              ), staff_account AS (
                  UPDATE users SET person_id=(SELECT id FROM staff_person)
-                 WHERE tenant_id=1 AND id=4 RETURNING person_id
+                 WHERE tenant_id=1 AND id=4 RETURNING id
              )
-             INSERT INTO user_desks(tenant_id,person_id,company_id)
-             SELECT 1,person_id,$1 FROM staff_account ON CONFLICT DO NOTHING",
+             INSERT INTO user_desks(tenant_id,user_id,company_id)
+             SELECT 1,id,$1 FROM staff_account ON CONFLICT DO NOTHING",
             &[&primary_company],
         )
         .await?;

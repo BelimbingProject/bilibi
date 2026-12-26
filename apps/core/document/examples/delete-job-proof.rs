@@ -94,8 +94,8 @@ async fn main() -> Result<()> {
     // signed in to a company.
     db.get().await?.batch_execute(
         "WITH p AS (INSERT INTO persons(tenant_id,code,name,kind) SELECT 1,'delete_job_admin','Delete Job Admin','human' WHERE NOT EXISTS (SELECT 1 FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=1 AND i.email='admin@example.test' AND u.person_id IS NOT NULL) RETURNING id),
-              u AS (UPDATE users SET person_id=p.id FROM p, user_identities i WHERE users.identity_id=i.id AND users.tenant_id=1 AND i.email='admin@example.test' RETURNING users.person_id)
-         INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT 1,person_id,1 FROM u ON CONFLICT DO NOTHING",
+              u AS (UPDATE users SET person_id=p.id FROM p, user_identities i WHERE users.identity_id=i.id AND users.tenant_id=1 AND i.email='admin@example.test' RETURNING users.id)
+         INSERT INTO user_desks(tenant_id,user_id,company_id) SELECT 1,id,1 FROM u ON CONFLICT DO NOTHING",
     ).await?;
     let app = bilibi_web::App::new(&pool, "http://localhost:35564")?;
     for (key, folder) in [

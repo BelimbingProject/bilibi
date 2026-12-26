@@ -1,9 +1,9 @@
 //! Desks panels (`user.company-desks` on Company records,
-//! `user.person-desks` on Person/User records): every write calls
+//! `user.user-desks` on User records): every write calls
 //! `core.user.desk.set`.
 use super::desks_dialog::{
-    add_dialog, is_own_first_staff, resolve_dropped_staff, resolve_pick, write_refusal, AddDialog,
-    PickedItem, PICKER_LIMIT,
+    add_dialog, resolve_dropped_staff, resolve_pick, write_refusal, AddDialog, PickedItem,
+    PICKER_LIMIT,
 };
 use super::{event, render};
 use crate::web::Pages;
@@ -26,8 +26,8 @@ use std::{
 };
 
 bilibi_table_columns::table_columns! { "core/user",
-    static PEOPLE = bilibi_table_columns::TableColumns::new("persons")
-        .viewed_by(&[bilibi_person::VIEW]);
+    static USERS = bilibi_table_columns::TableColumns::new("users")
+        .viewed_by(&[crate::contributions::VIEW, crate::contributions::LIST]);
     static COMPANIES = bilibi_table_columns::TableColumns::new("companies")
         .viewed_by(&[bilibi_company::VIEW, bilibi_company::LIST]);
 }
@@ -67,7 +67,7 @@ struct View<'a> {
 
 struct PendingRemoval {
     company_id: i64,
-    person_id: i64,
+    user_id: i64,
     label: String,
 }
 
@@ -103,9 +103,12 @@ impl Desks {
             vec![
                 BuiltinColumn::new("name", "Name")
                     .sortable("name")
-                    .grid_field("persons.name"),
-                BuiltinColumn::new("email", "Email").sortable("email"),
-                BuiltinColumn::new("verified", "Email verified"),
+                    .grid_field("users.name"),
+                BuiltinColumn::new("email", "Email")
+                    .sortable("email")
+                    .grid_field("users.email"),
+                BuiltinColumn::new("verified", "Email verified")
+                    .grid_field("users.email_verified_at"),
             ]
         } else {
             vec![
@@ -125,7 +128,7 @@ impl Desks {
                 .ok_or(Error::Invalid)?,
             company,
             framed: request.framed,
-            // columns: COMPANIES, PEOPLE
+            // columns: COMPANIES, USERS
             columns: ListColumns::mount(&table_id, builtins).map_err(|_| Error::Internal)?,
             list: ListState::parse(request.query, SPEC.clone()).map_err(|_| Error::Internal)?,
             notice: None,
@@ -215,37 +218,24 @@ impl Desks {
     async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
         self.pages.require(db, scope, bilibi_company::VIEW).await?;
         if !self.company {
-            let person = bilibi_party_ids::PersonId::new(self.id).map_err(|_| Error::Invalid)?;
-            match self.pages.users.persons.read(db, scope, person).await {
-                Ok(_) => {}
-                // The account detail page mounts this panel for holders of
-                // `admin.user.view` and `admin.company.view`, who may not hold
-                // `core.person.view`. Prove that a live staff account in this
-                // tenant is linked to the person before listing their desks.
-                Err(Error::Forbidden)
-                    if self
-                        .pages
-                        .allowed(db, scope, crate::contributions::VIEW)
-                        .await? =>
-                {
-                    let client = db.get().await?;
-                    let linked = client
-                        .query_opt(
-                            "SELECT 1 FROM users WHERE tenant_id=$1 AND person_id=$2 AND kind='staff' AND deleted_at IS NULL LIMIT 1",
-                            &[&scope.tenant(), &self.id],
-                        )
-                        .await?
-                        .is_some();
-                    if !linked {
-                        return Err(Error::NotFound);
-                    }
-                }
-                Err(error) => return Err(error),
+            self.pages
+                .require(db, scope, crate::contributions::VIEW)
+                .await?;
+            let client = db.get().await?;
+            let exists = client
+                .query_opt(
+                    "SELECT 1 FROM users WHERE tenant_id=$1 AND id=$2 AND kind='staff' AND deleted_at IS NULL LIMIT 1",
+                    &[&scope.tenant(), &self.id],
+                )
+                .await?
+                .is_some();
+            if !exists {
+                return Err(Error::NotFound);
             }
         }
         let client = db.get().await?;
-        let can_view_person = self.company
-            && bilibi_authz::holds_proof(&**client, scope, bilibi_person::VIEW).await?;
+        let can_view_user = self.company
+            && bilibi_authz::holds_proof(&**client, scope, crate::contributions::VIEW).await?;
         let can_manage = if !bilibi_authz::holds_proof(&**client, scope, crate::DESK_MANAGE).await?
         {
             false
@@ -279,10 +269,10 @@ impl Desks {
         let desc = self.list.sort_dir == Some(SortDir::Desc);
         let order = if self.company {
             match (self.list.sort_by.as_deref(), desc) {
-                (Some("email"), false) => "lower(staff.email) ASC, p.id ASC",
-                (Some("email"), true) => "lower(staff.email) DESC, p.id DESC",
-                (_, true) => "lower(p.name) DESC, p.id DESC",
-                _ => "lower(p.name) ASC, p.id ASC",
+                (Some("email"), false) => "lower(COALESCE(u.work_email, i.email)) ASC, u.id ASC",
+                (Some("email"), true) => "lower(COALESCE(u.work_email, i.email)) DESC, u.id DESC",
+                (_, true) => "lower(u.name) DESC, u.id DESC",
+                _ => "lower(u.name) ASC, u.id ASC",
             }
         } else {
             match (self.list.sort_by.as_deref(), desc) {
@@ -294,18 +284,16 @@ impl Desks {
         };
         let sql = if self.company {
             format!(
-                "SELECT p.id, p.name, staff.email, staff.verified, count(*) OVER () AS total, false AS archived, ''::text AS code, 'active'::text AS status \
+                "SELECT u.id, u.name, COALESCE(u.work_email, i.email) AS email, \
+                        (CASE WHEN u.work_email IS NULL THEN i.email_verified_at \
+                              WHEN lower(u.work_email)=u.recovery_email THEN u.recovery_verified_at \
+                         END IS NOT NULL) AS verified, \
+                        count(*) OVER () AS total, false AS archived, ''::text AS code, 'active'::text AS status \
                  FROM user_desks d \
-                 JOIN persons p ON p.tenant_id = d.tenant_id AND p.id = d.person_id \
-                 JOIN LATERAL ( \
-                     SELECT COALESCE(u.work_email,i.email) AS email, (CASE WHEN u.work_email IS NULL THEN i.email_verified_at WHEN lower(u.work_email)=u.recovery_email THEN u.recovery_verified_at END IS NOT NULL) AS verified \
-                     FROM users u \
-                     JOIN user_identities i ON i.id = u.identity_id \
-                     WHERE u.tenant_id = p.tenant_id AND u.person_id = p.id AND u.kind = 'staff' AND u.deleted_at IS NULL \
-                     ORDER BY u.id LIMIT 1 \
-                 ) staff ON true \
-                 WHERE d.tenant_id = $1 AND d.company_id = $2 AND p.retired_at IS NULL \
-                   AND ($5::text IS NULL OR p.name ILIKE $5 OR staff.email ILIKE $5) \
+                 JOIN users u ON u.tenant_id = d.tenant_id AND u.id = d.user_id \
+                 JOIN user_identities i ON i.id = u.identity_id AND i.deleted_at IS NULL \
+                 WHERE d.tenant_id = $1 AND d.company_id = $2 AND u.kind = 'staff' AND u.deleted_at IS NULL \
+                   AND ($5::text IS NULL OR u.name ILIKE $5 OR COALESCE(u.work_email, i.email) ILIKE $5) \
                  ORDER BY {order} LIMIT $3 OFFSET $4"
             )
         } else {
@@ -313,7 +301,7 @@ impl Desks {
                 "SELECT c.id, c.name, ''::text AS email, false AS verified, count(*) OVER () AS total, (c.status = 'archived') AS archived, c.code, c.status \
                  FROM user_desks d \
                  JOIN companies c ON c.tenant_id = d.tenant_id AND c.id = d.company_id \
-                 WHERE d.tenant_id = $1 AND d.person_id = $2 AND c.deleted_at IS NULL \
+                 WHERE d.tenant_id = $1 AND d.user_id = $2 AND c.deleted_at IS NULL \
                    AND ($5::text IS NULL OR c.name ILIKE $5 OR c.code ILIKE $5 OR c.legal_name ILIKE $5) \
                  ORDER BY {order} LIMIT $3 OFFSET $4"
             )
@@ -372,11 +360,11 @@ impl Desks {
             let mut item = if self.company {
                 let email: String = row.get("email");
                 let verified: bool = row.get("verified");
-                let name_cell = if can_view_person {
-                    let href = format!("/contacts/{id}");
+                let name_cell = if can_view_user {
+                    let href = format!("/users/{id}");
                     render(&RecordLink {
                         workspace: self.framed,
-                        kind: "core/person",
+                        kind: "core/user",
                         record_id: &id_str,
                         href: &href,
                         class: "font-medium text-ink-strong hover:underline",
@@ -503,7 +491,7 @@ impl Desks {
         pagination.page_event = "desk_page";
         pagination.filters_event = "desk_filters";
         pagination.target = &self.anchor;
-        let table = if self.company { &PEOPLE } else { &COMPANIES };
+        let table = if self.company { &USERS } else { &COMPANIES };
         let ids: Vec<String> = rows.iter().map(|row| row.key.clone()).collect();
         table.load(db, scope, &mut self.columns, ids).await?;
         let client = db.get().await?;
@@ -759,7 +747,7 @@ impl LiveState<Scope, Error> for Desks {
                                     let client = request.db.get().await?;
                                     if self.company {
                                         for &user_id in &ids {
-                                            own_first |= is_own_first_staff(
+                                            own_first |= crate::desks::is_own_first(
                                                 &**client,
                                                 request.scope,
                                                 user_id,
@@ -787,7 +775,7 @@ impl LiveState<Scope, Error> for Desks {
                                             if self.company {
                                                 json!({"company_id": self.id, "user_id": target, "assigned": true})
                                             } else {
-                                                json!({"company_id": target, "person_id": self.id, "assigned": true})
+                                                json!({"company_id": target, "user_id": self.id, "assigned": true})
                                             }
                                         })
                                         .collect();
@@ -829,7 +817,7 @@ impl LiveState<Scope, Error> for Desks {
                             let label = if self.company {
                                 client
                                     .query_opt(
-                                        "SELECT name FROM persons WHERE tenant_id = $1 AND id = $2",
+                                        "SELECT name FROM users WHERE tenant_id = $1 AND id = $2 AND kind = 'staff' AND deleted_at IS NULL",
                                         &[&request.scope.tenant(), &target_id],
                                     )
                                     .await?
@@ -845,14 +833,14 @@ impl LiveState<Scope, Error> for Desks {
                                     .map(|row| row.get::<_, String>(0))
                                     .unwrap_or_else(|| "this company".into())
                             };
-                            let (company_id, person_id) = if self.company {
+                            let (company_id, user_id) = if self.company {
                                 (self.id, target_id)
                             } else {
                                 (target_id, self.id)
                             };
                             self.pending = Some(PendingRemoval {
                                 company_id,
-                                person_id,
+                                user_id,
                                 label,
                             });
                         }
@@ -873,7 +861,7 @@ impl LiveState<Scope, Error> for Desks {
                                     &call,
                                     json!({
                                         "company_id": pending.company_id,
-                                        "person_id": pending.person_id,
+                                        "user_id": pending.user_id,
                                         "assigned": false,
                                     }),
                                 )

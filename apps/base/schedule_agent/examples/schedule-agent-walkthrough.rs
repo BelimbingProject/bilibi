@@ -183,8 +183,8 @@ async fn main() -> Result<()> {
             .await?;
         client
             .execute(
-                "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(2,$1,100) ON CONFLICT DO NOTHING",
-                &[&person2],
+                "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(2,5,100) ON CONFLICT DO NOTHING",
+                &[],
             )
             .await?;
         for cap in [

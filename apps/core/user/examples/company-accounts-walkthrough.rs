@@ -38,8 +38,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map(|a| a.id)
             .collect::<Vec<_>>()
     );
-    users.set_desk(db, &manager, 1, 2, true).await?;
-    users.set_desk(db, &manager, 2, 2, false).await?;
+    users.set_desk(db, &manager, 1, 7, true).await?;
+    users.set_desk(db, &manager, 2, 7, false).await?;
     println!(
         "Desk removed: {:?}",
         users
@@ -49,12 +49,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map(|a| a.id)
             .collect::<Vec<_>>()
     );
-    users.set_desk(db, &manager, 2, 2, true).await?;
+    users.set_desk(db, &manager, 2, 7, true).await?;
     let account = users.company_account(db, &manager, 2, 7).await?;
     println!(
-        "Desk restored: user {}, person {}, company {}",
+        "Desk restored: user {}, person {:?}, company {}",
         account.id,
-        account.person.get(),
+        account.person.map(|id| id.get()),
         account.organisation.get()
     );
     // Staff dropped on the company Access panel open the same review as Add
@@ -87,7 +87,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "Other tenant refused: {}",
         users.company_account(db, &manager, 100, 7).await.is_err()
     );
-    // Tenant 2 has one company, so linking a Person gives the desk there.
+    // Linking a Person does not touch desks; seating is direct on user_id.
     let other_login = users
         .login(
             db,
@@ -115,13 +115,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let sql = bilibi_walkthrough_fixture::checking().await?;
     let seated: bool = sql
         .query_one(
-            "SELECT EXISTS(SELECT 1 FROM user_desks WHERE tenant_id=2 AND person_id=$1 AND company_id=100)",
-            &[&linked.id.get()],
+            "SELECT EXISTS(SELECT 1 FROM user_desks WHERE tenant_id=2 AND user_id=5 AND company_id=100)",
+            &[],
         )
         .await?
         .get(0);
-    assert!(seated, "linking in a one-company tenant gave no desk");
-    println!("Linking in a one-company tenant gave the desk: {seated}");
+    assert!(!seated, "linking a Person must not assign desks");
+    println!("Linking a Person did not alter desks: {seated}");
     let contractor = bilibi_party_ids::PersonId::new(2)?;
     let version = persons.read(db, &manager, contractor).await?.version;
     persons.retire(db, &manager, contractor, version).await?;

@@ -331,7 +331,7 @@ async fn main() -> Result<(), Failure> {
     db.get().await?.batch_execute(
         "INSERT INTO persons(id,tenant_id,code,name,kind) VALUES(4,1,'alex_admin','Alex Admin','human'),(11,1,'lee_viewer','Lee Viewer','human') ON CONFLICT DO NOTHING; \
          UPDATE users SET person_id=4 WHERE tenant_id=1 AND id=4; UPDATE users SET person_id=11 WHERE tenant_id=1 AND id=2; \
-         INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,4,1),(1,11,1) ON CONFLICT DO NOTHING; \
+         INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,4,1),(1,2,1) ON CONFLICT DO NOTHING; \
          SELECT setval(pg_get_serial_sequence('persons','id'),(SELECT max(id) FROM persons));",
     ).await?;
     let app = bilibi_web::App::new(&pool, "http://127.0.0.1:43877")?;

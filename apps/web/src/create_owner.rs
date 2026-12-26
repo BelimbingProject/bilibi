@@ -14,7 +14,7 @@ const USAGE: &str = "usage: bilibi-web create-owner --email ADDRESS [--name NAME
 Creates the first owner account of this install (the platform operator's administrator) and
 emails the owner a link to claim it: they choose their password there, then set up 2FA.
 Safe to repeat: once an owner exists it creates no other, finishes that owner's unfinished
-Person, business affiliation and first desk, resends the claim link while no password has
+desk, resends the claim link while no password has
 been chosen, and reports the claim. --company-name is needed only while no
 platform-operator company exists yet. Pass --recover with the replacement owner’s email to
 recover an existing installation.";
@@ -149,26 +149,22 @@ pub async fn create_owner(pool: &bilibi_database_pool::Pool, args: &[String]) ->
     claim(db, &app, &origin).await
 }
 
-/// The owner's Person, business affiliation and first desk, finished when an
-/// earlier run left them unfinished.
+/// The owner's first desk, finished when an earlier run left it unfinished.
+/// Settling does not create a contact.
 async fn settle(db: &mut Db, app: &crate::App) -> Result<()> {
     match app.user.settle_bootstrap_affiliation(db).await {
-        Ok(BootstrapAffiliation::Linked { .. }) => {
-            println!(
-                "The owner now has a Person, business affiliation and desk in the platform operator's company."
-            );
+        Ok(BootstrapAffiliation::Seated) => {
+            println!("The owner now has a desk in the platform operator's company.");
             Ok(())
         }
         Ok(BootstrapAffiliation::Deferred(reason)) => {
-            eprintln!("The owner's Person, business affiliation and first desk are not ready yet: {reason}.");
+            eprintln!("The owner's desk is not ready yet: {reason}.");
             println!("Next: fix that, then rerun the same command.");
             Err(Error::Invalid)
         }
         Ok(_) => Ok(()),
         Err(error) => {
-            eprintln!(
-                "The owner's Person, business affiliation and first desk could not be set up."
-            );
+            eprintln!("The owner's desk could not be set up.");
             println!("Next: rerun the same command.");
             Err(error)
         }

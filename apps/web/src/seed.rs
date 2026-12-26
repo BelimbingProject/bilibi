@@ -13,10 +13,10 @@
 //! receipt is refused: no existing account is promoted.
 //!
 //! The administrator works in the operator's company. Once
-//! per receipt, Core User gives the administrator an agent Person, a business
-//! affiliation and an explicit desk in that company (`bilibi_user::bootstrap`),
-//! including on a database bootstrapped before that step existed. A settled
-//! receipt is never revisited.
+//! per receipt, Core User gives the administrator an explicit desk in that
+//! company (`bilibi_user::bootstrap`) and does not create a contact, including
+//! on a database bootstrapped before that step existed. A settled receipt is
+//! never revisited.
 use bilibi_authz::grants::Grants;
 use bilibi_base::audit::{record_action, Attribution};
 use bilibi_company::{self as primary, NewCompany, ProvisionOutcome};
@@ -88,15 +88,15 @@ pub async fn seed(pool: &bilibi_database_pool::Pool, at_startup: bool) -> Result
         .services
         .get::<bilibi_user::UserService>("core/user.accounts")?;
     match users.settle_bootstrap_affiliation(db).await? {
-        BootstrapAffiliation::Linked { person, affiliation } => println!(
-            "Administrator {ADMIN_EMAIL} now has agent Person {person}, affiliation {affiliation} and an explicit desk in the platform operator's company."
+        BootstrapAffiliation::Seated => println!(
+            "Administrator {ADMIN_EMAIL} now has a desk in the platform operator's company."
         ),
         BootstrapAffiliation::AlreadyLinked if !at_startup => println!(
             "Administrator {ADMIN_EMAIL} already names a Person; its existing links are kept."
         ),
-        BootstrapAffiliation::Deferred(reason) if !at_startup => println!(
-            "Administrator {ADMIN_EMAIL} did not receive a Person, business affiliation and first desk: {reason}."
-        ),
+        BootstrapAffiliation::Deferred(reason) if !at_startup => {
+            println!("Administrator {ADMIN_EMAIL} did not receive a desk: {reason}.")
+        }
         _ => {}
     }
     Ok(())

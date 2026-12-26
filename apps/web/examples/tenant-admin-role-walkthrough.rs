@@ -219,7 +219,7 @@ async fn main() -> Result<()> {
     app.user.set_desk(db, &scope, 2, 1, true).await?;
     let assigned: bool = checking
         .query_one(
-            "SELECT EXISTS(SELECT 1 FROM user_desks WHERE tenant_id=1 AND person_id=1 AND company_id=2)",
+            "SELECT EXISTS(SELECT 1 FROM user_desks WHERE tenant_id=1 AND user_id=1 AND company_id=2)",
             &[],
         )
         .await?
@@ -228,7 +228,7 @@ async fn main() -> Result<()> {
     app.user.set_desk(db, &scope, 2, 1, false).await?;
     let removed: bool = checking
         .query_one(
-            "SELECT NOT EXISTS(SELECT 1 FROM user_desks WHERE tenant_id=1 AND person_id=1 AND company_id=2)",
+            "SELECT NOT EXISTS(SELECT 1 FROM user_desks WHERE tenant_id=1 AND user_id=1 AND company_id=2)",
             &[],
         )
         .await?

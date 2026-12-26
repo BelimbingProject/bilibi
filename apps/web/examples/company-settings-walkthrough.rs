@@ -545,7 +545,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await?;
         client
             .execute(
-                "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(2,50,100),(2,50,102) ON CONFLICT DO NOTHING",
+                "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(2,5,100),(2,5,102) ON CONFLICT DO NOTHING",
                 &[],
             )
             .await?;
@@ -1292,7 +1292,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .await?;
             client
                 .execute(
-                    "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(2,50,$1) ON CONFLICT DO NOTHING",
+                    "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(2,5,$1) ON CONFLICT DO NOTHING",
                     &[&cid],
                 )
                 .await?;
@@ -1488,7 +1488,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await?;
         client
             .execute(
-                "DELETE FROM user_desks WHERE tenant_id=2 AND person_id=50 AND company_id>=201",
+                "DELETE FROM user_desks WHERE tenant_id=2 AND user_id=5 AND company_id>=201",
                 &[],
             )
             .await?;
@@ -1692,7 +1692,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .await?;
             client
                 .execute(
-                    "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(2,50,103) ON CONFLICT DO NOTHING",
+                    "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(2,5,103) ON CONFLICT DO NOTHING",
                     &[],
                 )
                 .await?;
@@ -1902,7 +1902,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await?;
         client
             .execute(
-                "DELETE FROM user_desks WHERE tenant_id=2 AND person_id=50 AND company_id=103",
+                "DELETE FROM user_desks WHERE tenant_id=2 AND user_id=5 AND company_id=103",
                 &[],
             )
             .await?;
@@ -1931,7 +1931,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let client = db.get().await?;
         client
             .execute(
-                "DELETE FROM user_desks WHERE tenant_id=2 AND person_id=50",
+                "DELETE FROM user_desks WHERE tenant_id=2 AND user_id=5",
                 &[],
             )
             .await?;
@@ -1987,7 +1987,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let client = db.get().await?;
         client
             .execute(
-                "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(2,50,100)",
+                "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(2,5,100)",
                 &[],
             )
             .await?;

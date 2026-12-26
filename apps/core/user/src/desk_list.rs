@@ -10,19 +10,16 @@ use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use tokio_postgres::GenericClient;
 
-/// Staff accounts with a sign-in, and their live Person (`p`) when linked.
-/// `$1` is the tenant.
+/// Staff accounts with a sign-in. `$1` is the tenant.
 pub(crate) const ACCOUNTS: &str = "FROM users u \
      JOIN user_identities i ON i.id = u.identity_id AND i.deleted_at IS NULL \
-     LEFT JOIN persons p ON p.tenant_id = u.tenant_id AND p.id = u.person_id AND p.retired_at IS NULL \
      WHERE u.tenant_id = $1 AND u.kind = 'staff' AND u.deleted_at IS NULL \
        AND u.status IN ('active', 'disabled')";
 
 /// One row: either a live desk or a staff account without one
 /// (`company == None`).
 pub(crate) struct StaffDeskRow {
-    pub user: Option<i64>,
-    pub person: Option<i64>,
+    pub user: i64,
     pub display_name: String,
     pub email: String,
     pub company: Option<i64>,
@@ -33,20 +30,18 @@ pub(crate) struct StaffDeskRow {
 impl StaffDeskRow {
     fn from_row(row: &tokio_postgres::Row) -> Self {
         Self {
-            person: row.get(0),
+            user: row.get(0),
             display_name: row.get(1),
             email: row.get::<_, Option<String>>(2).unwrap_or_default(),
             company: row.get(3),
             company_name: row.get(4),
-            user: row.get(5),
-            company_archived: row.get(6),
+            company_archived: row.get(5),
         }
     }
 
     fn json(&self) -> Value {
         json!({
             "user_id": self.user,
-            "person_id": self.person,
             "name": self.display_name,
             "email": self.email,
             "company_id": self.company,
@@ -76,30 +71,24 @@ async fn search(
     let order = "lower(display_name) ASC, lower(COALESCE(company_name, '')) ASC, sort_id ASC";
     let matching = format!(
         "WITH unified AS ( \
-             SELECT d.person_id AS person_id, d.person_name AS display_name, \
-                    COALESCE(staff.email, '') AS email, d.company_id AS company_id, \
-                    d.company_name AS company_name, staff.user_id AS user_id, \
+             SELECT d.user_id AS user_id, d.user_name AS display_name, \
+                    COALESCE(u.work_email, i.email) AS email, d.company_id AS company_id, \
+                    d.company_name AS company_name, \
                     (c.status = 'archived') AS company_archived, d.id AS sort_id \
              FROM {LIVE_DESKS} d \
+             JOIN users u ON u.tenant_id = d.tenant_id AND u.id = d.user_id \
+             JOIN user_identities i ON i.id = u.identity_id AND i.deleted_at IS NULL \
              JOIN companies c ON c.tenant_id = d.tenant_id AND c.id = d.company_id \
-             LEFT JOIN LATERAL ( \
-                 SELECT u.id AS user_id, COALESCE(u.work_email,i.email) AS email \
-                 FROM users u \
-                 JOIN user_identities i ON i.id = u.identity_id AND i.deleted_at IS NULL \
-                 WHERE u.tenant_id = d.tenant_id AND u.person_id = d.person_id \
-                   AND u.kind = 'staff' AND u.deleted_at IS NULL \
-                 ORDER BY u.id LIMIT 1 \
-             ) staff ON true \
              WHERE d.tenant_id = $1 \
              UNION ALL \
-             SELECT p.id AS person_id, COALESCE(p.name, u.name) AS display_name, \
-                    COALESCE(u.work_email,i.email) AS email, NULL::bigint AS company_id, \
-                    NULL::text AS company_name, u.id AS user_id, \
+             SELECT u.id AS user_id, u.name AS display_name, \
+                    COALESCE(u.work_email, i.email) AS email, NULL::bigint AS company_id, \
+                    NULL::text AS company_name, \
                     false AS company_archived, u.id AS sort_id \
              {ACCOUNTS} \
-               AND (u.person_id IS NULL OR NOT EXISTS ( \
+               AND NOT EXISTS ( \
                    SELECT 1 FROM {LIVE_DESKS} d \
-                   WHERE d.tenant_id = u.tenant_id AND d.person_id = u.person_id)) \
+                   WHERE d.tenant_id = u.tenant_id AND d.user_id = u.id) \
          ), matching AS ( \
              SELECT * FROM unified \
              WHERE ($2::text IS NULL OR display_name ILIKE $2 OR email ILIKE $2 \
@@ -110,8 +99,8 @@ async fn search(
     let rows = client
         .query(
             &format!(
-                "{matching} SELECT person_id, display_name, email, company_id, company_name, \
-                        user_id, company_archived, count(*) OVER () AS total \
+                "{matching} SELECT user_id, display_name, email, company_id, company_name, \
+                        company_archived, count(*) OVER () AS total \
                  FROM matching ORDER BY {order} LIMIT $4 OFFSET $5"
             ),
             &[
@@ -124,7 +113,7 @@ async fn search(
         )
         .await?;
     let total = match rows.first() {
-        Some(row) => row.get(7),
+        Some(row) => row.get(6),
         None if query.offset > 0 => client
             .query_one(
                 &format!("{matching} SELECT count(*) FROM matching"),
@@ -198,5 +187,5 @@ pub(crate) fn list_schema() -> Value {
     }})
 }
 pub(crate) fn list_output() -> Value {
-    json!({"type":"array","items":{"type":"object","description":"One desk: user_id, person_id, name, email, company_id, company_name and company_archived. A staff account without a desk is one row whose company_id and company_name are null; its person_id is null too until it has a contact record."}})
+    json!({"type":"array","items":{"type":"object","description":"One desk: user_id, name, email, company_id, company_name and company_archived. A staff account without a desk is one row whose company_id and company_name are null."}})
 }

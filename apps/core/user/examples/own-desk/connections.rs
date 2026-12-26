@@ -134,7 +134,7 @@ impl Check<'_> {
     async fn clear_person(&self, user: i64) -> Result<(), Error> {
         self.sql
             .execute(
-                "DELETE FROM user_desks WHERE tenant_id=1 AND person_id=(SELECT person_id FROM users WHERE id=$1)",
+                "DELETE FROM user_desks WHERE tenant_id=1 AND user_id=$1",
                 &[&user],
             )
             .await?;
@@ -257,22 +257,29 @@ impl Check<'_> {
         assert!(!self.signed_in(db, &linked).await);
         println!("PASS: removing one's own link ends the session and the AI connections");
 
-        // One's own first desk on `/users/{id}`, which creates the Person.
+        // One's own first desk on `/users/{id}`, without a Person.
         self.clear_person(OWN).await?;
         let (asking, elsewhere) = (self.sign_in(db, OWN).await?, self.sign_in(db, OWN).await?);
         let here = self.connect(db, &asking, "Own desk app").await?;
         let there = self.connect(db, &elsewhere, "Own desk other app").await?;
         let desk = [
-            json!({"type":"open_add_desk"}),
-            json!({"type":"assign_first_desk","company_id":"1"}),
+            json!({"type":"desk_open_add"}),
+            json!({"type":"desk_picker_pick","value":"1"}),
+            json!({"type":"desk_assign_many"}),
         ];
-        let html = self.send(db, &asking, "detail", OWN, &desk).await?;
+        let html = self.send(db, &asking, "user_desks", OWN, &desk).await?;
         assert!(
             html.contains("Desk assigned."),
             "the first desk was not given"
         );
-        self.both_stay(db, "taking one's own first desk", &asking, [&here, &there])
-            .await?;
+        assert_eq!(self.person_of(OWN).await?, None);
+        for app in [&here, &there] {
+            assert_eq!(self.works(db, app).await?, None);
+        }
+        assert!(
+            self.signed_in(db, &asking).await,
+            "taking one's own first desk must keep the browser signed in"
+        );
         println!("PASS: taking one's own first desk keeps the session and every AI connection");
 
         self.somebody_else(db).await
@@ -294,13 +301,13 @@ impl Check<'_> {
 
         for company in [1, 2] {
             self.users
-                .set_desk(db, &manager.scope, company, PERSONS[1], true)
+                .set_desk(db, &manager.scope, company, COLLEAGUE, true)
                 .await?;
         }
         let colleague = self.sign_in(db, COLLEAGUE).await?;
         let app = self.connect(db, &colleague, "Colleague seated app").await?;
         self.users
-            .set_desk(db, &manager.scope, 2, PERSONS[1], false)
+            .set_desk(db, &manager.scope, 2, COLLEAGUE, false)
             .await?;
         self.ended(db, &app, "a removed desk").await?;
         assert!(!self.signed_in(db, &colleague).await);
@@ -310,15 +317,20 @@ impl Check<'_> {
         let colleague = self.sign_in(db, COLLEAGUE).await?;
         let app = self.connect(db, &colleague, "Colleague desk app").await?;
         let desk = [
-            json!({"type":"open_add_desk"}),
-            json!({"type":"assign_first_desk","company_id":"1"}),
+            json!({"type":"desk_open_add"}),
+            json!({"type":"desk_picker_pick","value":"1"}),
+            json!({"type":"desk_assign_many"}),
         ];
-        let html = self.send(db, &manager, "detail", COLLEAGUE, &desk).await?;
-        assert!(html.contains("Desk assigned."), "the colleague got no desk");
-        self.ended(db, &app, "a first desk from somebody else")
+        let html = self
+            .send(db, &manager, "user_desks", COLLEAGUE, &desk)
             .await?;
-        assert!(!self.signed_in(db, &colleague).await);
-        println!("PASS: a first desk from somebody else ends the session and the AI connections");
+        assert!(html.contains("Desk assigned."), "the colleague got no desk");
+        assert_eq!(self.person_of(COLLEAGUE).await?, None);
+        assert_eq!(self.works(db, &app).await?, None);
+        assert!(self.signed_in(db, &colleague).await);
+        println!(
+            "PASS: adding a desk for an unlinked colleague needs no Person and keeps sessions"
+        );
         Ok(())
     }
 }
