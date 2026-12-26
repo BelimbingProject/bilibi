@@ -290,25 +290,25 @@ impl Plans {
                 Some((index, reference))
             })
             .collect();
-        for chunk in refs.chunks(100) {
-            let input = json!({"references": chunk.iter().map(|(_, r)| r).collect::<Vec<_>>()});
+        if !refs.is_empty() {
+            let input = json!({"references": refs.iter().map(|(_, r)| r).collect::<Vec<_>>()});
             let read = match self
                 .registry
                 .call_in(&tx, &scope, "base.records.resolve", &input)
                 .await
             {
-                Ok(read) => read,
+                Ok(read) => Some(read),
                 Err(
                     Error::Forbidden
                     | Error::UnknownOperation
                     | Error::ChannelNotAllowed
                     | Error::Backend(Database::Forbidden),
-                ) => break,
+                ) => None,
                 Err(error) => return Err(error),
             };
-            for ((index, reference), record) in chunk.iter().zip(
-                read["result"]["references"]
-                    .as_array()
+            for ((index, reference), record) in refs.iter().zip(
+                read.as_ref()
+                    .and_then(|read| read["result"]["references"].as_array())
                     .into_iter()
                     .flatten(),
             ) {
