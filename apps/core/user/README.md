@@ -40,7 +40,7 @@ Base Records kind `user` names and links staff accounts through the same tenant,
 | Not sent | The notification was read, the channel is off or not installed, or the account can no longer sign in. |
 | Retried | Up to 12 attempts, about an hour. |
 | Given up | `failed_at` is set and the page says the last notification did not arrive. The next one that arrives, or turning the channel on again, clears it. |
-| Email | The sign-in address, through `base/mail`, with the platform wording `core.user.notification`. |
+| Email | The account's email (for a company account, its [work email](scim.md#people-and-sign-in)), through `base/mail`, with the platform wording `core.user.notification`. |
 | Owner's own email | A notice with `Notice::email` queues one `core/user-notice-email-delivery` job for each recipient in place of the email channel's, decided on `core.user.notice-email.deliver`, whether or not they turned email on. The owner's writer decides what it says and whether it still goes; retries and failures work as above. A 2FA reset is emailed even when the account can no longer sign in, unless it was erased. |
 
 `examples/notification-channels-walkthrough.rs` shows all of this with a stand-in messaging Extension.
@@ -452,7 +452,7 @@ Two limits, both operator settings (Settings › Session), with these defaults:
 | Lock length | 1 minute, doubling with each lock in a row, up to 15 | `user.sign_in.lock_minutes` |
 | Attempts per sender address, any account | 10 per minute | `user.sign_in.per_sender_per_minute` |
 
-- **One counter:** wrong passwords share `user_credential_attempts` with two-factor (migration `018-credential-attempts.sql`), kind `sign_in`, counted apart from kind `step_up` so guessing at the form never blocks the owner's own 2FA checks. One window/lock rule: `src/credential_attempts.rs`; sign-in side: the password step in `src/identity.rs` (`password_identity`) and the limit in `src/sign_in.rs`, before any second-factor challenge.
+- **One counter:** wrong passwords share `user_credential_attempts` with two-factor (migration `018-credential-attempts.sql`), kind `sign_in`, counted apart from kind `step_up` so guessing at the form never blocks the owner's own 2FA checks. One window/lock rule: `src/credential_attempts.rs`; sign-in side: the password step in `src/password_sign_in.rs` (`password_identity`) and the limit in `src/sign_in.rs`, before any second-factor challenge.
 - **A stranger cannot keep it locked:** a wrong password while locked is not counted and never extends the lock.
 - **Hidden from strangers:** a locked account gets the same answer as a wrong password, even with the right one; unknown addresses are not counted per account (the per-sender limit covers them). Over the per-sender limit the form says "Too many sign-in attempts", naming no account.
 - **Visible to the owner:** failures and locks are audited (`user.sign_in.failed`, `user.sign_in.locked`, actor the system principal `sign-in`); the owner is emailed a reset link when the first lock of a run starts (later locks of the same run mail nothing, so a stranger cannot flood the inbox). A customer administrator cannot inspect or clear the shared credential lock.

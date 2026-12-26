@@ -588,7 +588,7 @@ impl UserService {
                 )
                 .await?;
         }
-        recovery_address::record(&mut tx, &c, user, &identity).await?;
+        recovery_address::record(&mut tx, c, user, &identity).await?;
         let amr = identity.claims["amr"].as_array();
         let mfa = amr
             .is_some_and(|values| c.config.mfa_amr.iter().any(|s| values.contains(&json!(s))))
