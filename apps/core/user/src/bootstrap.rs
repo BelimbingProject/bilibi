@@ -327,9 +327,11 @@ impl UserService {
     /// platform-operator tenant, the grant-all role through Authz's bootstrap
     /// seam, and the one-time bootstrap receipt that makes it the
     /// installation owner, on one audited transaction as the `create-owner`
-    /// system principal. With recovery it assigns the receipt to active operator staff or creates a claim.
-    /// After initial setup, `settle_bootstrap_affiliation` assigns the first
-    /// desk and does not create a contact.
+    /// system principal. With recovery it assigns the receipt to active operator staff or creates a claim,
+    /// and seats that account in the operator company. A desk at another company does not
+    /// count, and a company that cannot take a desk commits nothing.
+    /// After initial setup, `settle_bootstrap_affiliation` assigns the desk in the
+    /// receipt's company and does not create a contact. A desk elsewhere does not settle it.
     pub async fn create_first_administrator(
         &self,
         db: &mut Db,

@@ -330,7 +330,7 @@ Owner claim: sent
 
 - `--company-name` (and optional `--company-code`, `--tenant-name`) is needed only while no operator company exists; `bilibi-web platform-provision` may have made one.
 - `--name` defaults to the part of the email before `@`.
-- **Run it again at any time.** It never creates a second owner. It finishes an unfinished desk, resends the link while the owner has not chosen a password, and reports the claim. It does not create a contact. The last line is always `Owner claim: <state>`:
+- **Run it again at any time.** It never creates a second owner. It finishes a missing desk in the operator company. A desk at another company does not count. It resends the link while the owner has not chosen a password, and reports the claim. It does not create a contact. The last line is always `Owner claim: <state>`:
 
 | State | Meaning |
 | --- | --- |
@@ -354,7 +354,7 @@ If the current owner is unavailable, use the trusted server terminal to name a r
 sudo scripts/install-server.sh create-owner production --recover --email replacement@example.com
 ```
 
-An active staff account keeps its existing sign-in and roles. An unused address receives a claim link for a new account. The command records the ownership change in the audit log and attempts to notify the former owner. To report the recorded owner's claim status, rerun `create-owner` without `--recover`.
+An active staff account keeps its existing sign-in and roles, and gets a desk in the operator company when it does not already have one there. A desk at another company does not count. When that company cannot take a desk, the command records nothing. An unused address receives a claim link for a new account. The command records the ownership change in the audit log and attempts to notify the former owner. To report the recorded owner's claim status, rerun `create-owner` without `--recover`.
 
 ## Outgoing mail
 
