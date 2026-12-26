@@ -107,7 +107,11 @@ pub(super) async fn bell_html(
 ) -> Result<String> {
     let (unread, items) = {
         let client = db.get().await?;
-        notifications::unread_and_recent(&**client, scope, RECENT).await?
+        if todo_tab {
+            (notifications::unread(&**client, scope).await?, Vec::new())
+        } else {
+            notifications::unread_and_recent(&**client, scope, RECENT).await?
+        }
     };
     // Owner adapters acquire their own connections. Never hold one of ours
     // while invoking them: concurrent bells could otherwise exhaust the pool.
@@ -127,10 +131,9 @@ pub(super) async fn bell_html(
     let todo_more = read.more || !read.skipped.is_empty();
     let todos = if full && !read.lists.is_empty() {
         let client = db.get().await?;
-        let locale = users.locales.resolve(&**client, scope, None).await?.locale;
         let display = users
             .display
-            .display(&**client, scope, None, locale)
+            .for_actor(&**client, scope, &users.locales, None)
             .await?;
         read.lists
             .into_iter()

@@ -239,17 +239,26 @@ async fn render_inbox(
     let client = db.get().await?;
     let client = &**client;
     let status = Status::parse(list.filters.get("filter").map_or("all", String::as_str));
-    let total = u64::try_from(notifications::count(client, scope, status).await?)
-        .map_err(|_| Error::Internal)?;
-    // A read row can leave the Unread filter's last page empty; show the new last page.
-    list.clamp_to_last_page(total.div_ceil(list.page_size), true);
-    let unread = notifications::unread(client, scope).await?;
     let limit = i64::try_from(list.page_size).map_err(|_| Error::Invalid)?;
     let offset = i64::try_from(list.offset()).map_err(|_| Error::Invalid)?;
-    let found = notifications::list(client, scope, status, limit, offset).await?;
-    let locale = users.locales.resolve(client, scope, None).await?.locale;
-    let display = users.display.display(client, scope, None, locale).await?;
-    let rows = found
+    let page = notifications::page(
+        client,
+        scope,
+        notifications::PageRequest::Inbox(status),
+        limit,
+        offset,
+    )
+    .await?;
+    let unread = page.unread.ok_or(Error::Internal)?;
+    let total = u64::try_from(page.total).map_err(|_| Error::Internal)?;
+    let effective_offset = u64::try_from(page.offset).map_err(|_| Error::Internal)?;
+    list.page = effective_offset / list.page_size + 1;
+    let display = users
+        .display
+        .for_actor(client, scope, &users.locales, None)
+        .await?;
+    let rows = page
+        .items
         .into_iter()
         .map(|item| {
             let icon = item.icon.clone().unwrap_or_else(|| "notify".into());

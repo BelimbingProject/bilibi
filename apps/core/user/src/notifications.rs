@@ -172,60 +172,80 @@ pub async fn count(client: &impl GenericClient, scope: &Scope, status: Status) -
         .get(0))
 }
 
-/// Newest first, `limit` rows from `offset`, and the matching total from one snapshot.
+/// The agent keeps the requested offset. The inbox moves an out-of-range
+/// request to the last matching page, or to page one if no rows match.
+pub(crate) enum PageRequest {
+    Agent,
+    Inbox(Status),
+}
+
+pub(crate) struct Page {
+    pub items: Vec<Item>,
+    pub total: i64,
+    pub unread: Option<i64>,
+    pub offset: i64,
+}
+
+/// Reads the rows and matching total from one snapshot, even on an empty page.
+/// For the inbox, the same snapshot supplies the unread count and the offset
+/// used by both the row query and the pager.
 pub(crate) async fn page(
     client: &impl GenericClient,
     scope: &Scope,
-    status: Status,
+    request: PageRequest,
     limit: i64,
     offset: i64,
-) -> DbResult<(Vec<Item>, i64)> {
+) -> DbResult<Page> {
     if !(1..=300).contains(&limit) || offset < 0 {
         return Err(Error::Invalid);
     }
+    let (status, start, unread) = match request {
+        PageRequest::Agent => (Status::All, "$4::bigint", "NULL::bigint"),
+        PageRequest::Inbox(status) => {
+            // Reuse the filtered count on Unread. Otherwise the badge can use
+            // the partial unread index independently of the filtered count.
+            let unread = match status {
+                Status::Unread => "count(*)",
+                _ => "(SELECT count(*) FROM notifications WHERE tenant_id=$1 AND user_id=$2 AND read_at IS NULL)",
+            };
+            (
+                status,
+                "LEAST($4::bigint, GREATEST(c.total - 1, 0) / $3 * $3)",
+                unread,
+            )
+        }
+    };
     let sql = format!(
-        "WITH matched AS (
-            SELECT {COLUMNS} FROM notifications WHERE tenant_id=$1 AND user_id=$2{clause}
-        ),
-        counted AS (
-            SELECT count(*)::bigint AS total FROM matched
-        ),
-        page AS (
-            SELECT id,type,title,body,url,icon,read_at IS NOT NULL AS read,created_at
-            FROM matched
-            ORDER BY created_at DESC,id DESC
-            LIMIT $3 OFFSET $4
+        "WITH counted AS (
+            SELECT count(*) AS total, {unread} AS unread
+            FROM notifications WHERE tenant_id=$1 AND user_id=$2{clause}
         )
-        SELECT c.total,p.id,p.type,p.title,p.body,p.url,p.icon,p.read,p.created_at
+        SELECT p.*,c.total,c.unread,bounds.page_offset
         FROM counted c
-        LEFT JOIN page p ON true
-        ORDER BY p.created_at DESC NULLS LAST,p.id DESC NULLS LAST",
-        COLUMNS = "id,type,title,body,url,icon,read_at,created_at",
+        CROSS JOIN LATERAL (VALUES ({start})) bounds(page_offset)
+        LEFT JOIN LATERAL (
+            SELECT {COLUMNS} FROM notifications
+            WHERE tenant_id=$1 AND user_id=$2{clause}
+            ORDER BY created_at DESC,id DESC
+            LIMIT $3 OFFSET bounds.page_offset
+        ) p ON true
+        ORDER BY p.created_at DESC,p.id DESC",
         clause = status.clause(),
     );
     let rows = client
         .query(&sql, &[&scope.tenant(), &scope.user(), &limit, &offset])
         .await?;
-    let total = rows.first().map_or(0, |row| row.get(0));
-    let items = rows
-        .iter()
-        .filter_map(|row| {
-            let id: Option<i64> = row.get(1);
-            id.map(|id| Item {
-                id,
-                kind: row.get(2),
-                title: row.get(3),
-                body: row.get(4),
-                url: row
-                    .get::<_, Option<String>>(5)
-                    .filter(|url| bilibi_notifications::local_path(url)),
-                icon: row.get(6),
-                read: row.get(7),
-                created_at: row.get(8),
-            })
-        })
-        .collect();
-    Ok((items, total))
+    let counts = rows.first().ok_or(Error::Internal)?;
+    Ok(Page {
+        total: counts.get("total"),
+        unread: counts.get("unread"),
+        offset: counts.get("page_offset"),
+        items: rows
+            .iter()
+            .filter(|row| row.get::<_, Option<i64>>(0).is_some())
+            .map(item)
+            .collect(),
+    })
 }
 
 /// Newest first, `limit` rows from `offset`.
