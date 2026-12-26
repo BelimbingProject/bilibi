@@ -33,13 +33,18 @@ bilibi-axi hello
 | `read --file <path\|->` | Calls up to 20 reads at once; each entry of `results` has its own answer or `error` | `POST /api/v1/reads` |
 | `plan <key> [field=value ...]` or `plan --file <path\|->` | Checks writes without writing; prints the review and a `ref` | `POST /api/v1/plans` |
 | `commit <ref> [--code-stdin] [--without-review]` (plus `plan`'s arguments when values were not saved) | Sends the operations `plan` saved under the ref: asks for their review again, and writes when it is still the one reviewed (`--without-review` sends `without_review: true` when Permissions is **Save without asking** or **Full access**, or when `plan` answers `without_approval`) | `POST /api/v1/plans`, then `POST /api/v1/plans/commit` |
+| `review <key> [field=value ...] [--replaces <id>]` or `review --file <path\|-> [--replaces <id>]` | Opens a Bilibi review link the person can edit and approve | `POST /api/v1/reviews` |
 
-- **Values.** `field=value` reads the value as JSON when it parses (`3`, `true`, `[1,2]`) and as text otherwise; write `field='"3"'` for the text 3. A `--file` is a JSON list of `{"key":…,"input":{…}}` steps, for `plan` and for `read`.
+- **Values.** `field=value` reads the value as JSON when it parses (`3`, `true`, `[1,2]`) and as text otherwise; write `field='"3"'` for the text 3. A `--file` can be a JSON list of `{"key":…,"input":{…}}` steps for `plan`, `read` or `review`. For one review operation applied to multiple entries, `review --file` also accepts a JSON object containing only `key` and `entries`. Pass replacement metadata through `--replaces`.
 - **Output** is [TOON](https://toonformat.dev): `key: value` lines, `name[N]{columns}:` tables and a `help[N]:` list of the next commands. `--json` prints the server's JSON instead.
 - **Exit codes:** 0 done, 1 refused or failed (`error:` and `code:` say why), 2 wrong usage. A list of several exits 0 even when some entries were refused.
 - **Self-report.** Set `BILIBI_AGENT_SELF_REPORT` to `harness/model-version-effort`; it is sent with every request as evidence, never authority (`apps/web/README.md`).
 
+Share the `review_url` from `review` so the person can edit and save in Bilibi. See [editable write reviews](../base/agent_api/README.md#editable-write-reviews) for the status and access rules.
+
 ### Reviewed writes and the ref
+
+**Upgrade note.** Upgrade the Bilibi server to version 0.3.0 or later before using this CLI to plan and commit reviewed writes. The CLI needs the server's review digest to check that the plan still matches.
 
 `plan` prints the server's review and a `ref`: the whole SHA-256 (64 hex characters) of what was reviewed and where.
 
@@ -47,9 +52,9 @@ bilibi-axi hello
 | --- | --- |
 | The address and the sign-in the plan was made with | A ref cannot be used on another Bilibi, or under another sign-in to the same one |
 | The ordered operations and their inputs, with the values the review filled in | What is written is what was reviewed, such as a call's default times |
-| The server's review itself: every preview, the company it resolved, the instance | A record that changed since, or a different company, is another plan |
+| The [server’s review digest and request key](../base/agent_api/README.md#reviewed-safe-writes) | A change to the reviewed preview requires a fresh ref |
 
-`commit <ref>` rechecks the saved operations with the server. If the write is pending, it goes ahead only when the new review gives the same ref. If the ref has changed, it answers `STALE_REF` and writes nothing. `plan` keeps the reviewed operations in an owner-only file beside the sign-in. It never saves write-only values, which include secrets and file contents, only their field names: give `commit <ref>` the same operation arguments as `plan` again, and a missing one is refused as `MISSING_INPUT` before anything is sent. The file includes the server's request key. Repeating a committed ref returns [the server's saved-write receipt](../base/agent_api/README.md#reviewed-safe-writes). In JSON output, the CLI places the receipt fields at the top level alongside any waiting-chat count. `STALE_REF`, `PLAN_REJECTED`, sign-out or the next run after a day removes the file. The server still rechecks every operation when it commits: the ref is this door's guard, not an approval Bilibi relies on.
+`commit <ref>` rechecks the saved operations with the server. If the write is pending, it goes ahead only when the new review gives the same ref. If the ref has changed, it answers `STALE_REF` and writes nothing. `plan` keeps the reviewed operations in an owner-only file beside the sign-in. It never saves write-only values, which include secrets and file contents, only their field names: give `commit <ref>` the same operation arguments as `plan` again, and a missing one is refused as `MISSING_INPUT` before anything is sent. The file includes the server's request key. Repeating a committed ref returns [the server's saved-write receipt](../base/agent_api/README.md#reviewed-safe-writes). In JSON output, the CLI places the receipt fields at the top level alongside any waiting-chat count. Pending refs from before the switch to the server review digest require a new `plan`. `STALE_REF`, `PLAN_REJECTED`, sign-out or the next run after a day removes the file. The server still rechecks every operation when it commits: the ref is this door's guard, not an approval Bilibi relies on.
 
 **Permissions.** `hello` prints the effective `permission` and `permission_label`. Pass `--without-review` only for **Save without asking** or **Full access**, or when `plan` answers `without_approval`; otherwise **Ask before saving** refuses with `REVIEW_REQUIRED` and `settings_url` ([ADR 37](../../docs/architecture/decisions/37-save-without-asking-on-ai-connections.md)). Actions that always need 2FA still ask for it.
 

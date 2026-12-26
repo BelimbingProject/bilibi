@@ -113,6 +113,7 @@ pub struct Reviews {
     pub(crate) changed: broadcast::Sender<String>,
     /// Wakes a live page that shows this person's open review cards.
     pages: broadcast::Sender<bilibi_ui::page::Change>,
+    notices: Option<std::sync::Arc<bilibi_notifications::NotificationBoundary>>,
 }
 
 #[derive(Clone)]
@@ -142,6 +143,16 @@ impl Reviews {
         Self {
             changed: broadcast::channel(128).0,
             pages: broadcast::channel(64).0,
+            notices: None,
+        }
+    }
+
+    pub fn with_notices(
+        notices: std::sync::Arc<bilibi_notifications::NotificationBoundary>,
+    ) -> Self {
+        Self {
+            notices: Some(notices),
+            ..Self::new()
         }
     }
 
@@ -150,6 +161,9 @@ impl Reviews {
             tenant,
             user: Some(user),
         });
+        if let Some(notices) = &self.notices {
+            notices.todos_changed_now(tenant, &[user]);
+        }
     }
 
     /// The chat page subscribes so a new review card appears without waiting
@@ -188,12 +202,14 @@ impl Reviews {
     async fn create(
         &self,
         db: &mut Db,
-        scope: &bilibi_tenancy::Scope,
+        request: &Session<'_>,
         id: &str,
         card: &Value,
         operations: &Value,
-        replaces: Option<&str>,
+        registry: &Registry,
     ) -> Result<()> {
+        let replaces = card["replaces"].as_str();
+        let scope = request.scope;
         let agent = scope.agent().ok_or(Error::Forbidden)?;
         let session = agent
             .browser_session_fingerprint()
@@ -205,6 +221,30 @@ impl Reviews {
             .transaction()
             .await
             .map_err(bilibi_database::Error::from)?;
+        let live = request.authority.verify(&tx).await?.scope;
+        if (live.tenant(), live.user()) != (scope.tenant(), scope.user())
+            || live
+                .agent()
+                .map(|agent| (agent.connection(), agent.browser_session_fingerprint()))
+                != Some((agent.connection(), Some(session)))
+        {
+            return Err(bilibi_database::Error::Unauthorized.into());
+        }
+        // A connection can stay live while its permission to propose a write changes.
+        let reach = crate::reach::capabilities(&*tx, &live).await?;
+        for step in operations.as_array().ok_or(Error::Forbidden)? {
+            let key = step["key"].as_str().ok_or(Error::UnknownOperation)?;
+            let op = registry
+                .operations
+                .get(key)
+                .ok_or(Error::UnknownOperation)?
+                .definition;
+            if !op.channels.allows(live.channel())
+                || !crate::reach::allows(op.capability, &live, &reach)
+            {
+                return Err(Error::Forbidden);
+            }
+        }
         tx.execute(
             "INSERT INTO base_agent_api_reviews(id,tenant_id,user_id,connection_id,browser_session_hash,card,original_operations,agent_self_report,client_identity) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
             &[&id, &scope.tenant(), &scope.user(), &agent.connection(), &session, card, operations, &report, &client_identity],
@@ -667,9 +707,7 @@ fn step(index: usize, value: Value) -> Result<crate::plans::PlannedOperation> {
         )),
     }
 }
-/// Either `key` with `entries`, or ordered `operations`; never a mixture, and
-/// no argument the schema does not declare except the host-consumed
-/// `agent_self_report`, which the dispatcher removes first.
+/// MCP consumes `agent_self_report` before draft validation. HTTP takes it from a header.
 fn draft(input: Value) -> Result<(Vec<crate::plans::PlannedOperation>, bool)> {
     const USAGE: &str = "Call review_entries with either `key` and `entries` (one write key, several records) or `operations` (ordered steps, each {\"key\", \"input\"}).";
     let Value::Object(mut object) = input else {
@@ -743,7 +781,7 @@ fn draft(input: Value) -> Result<(Vec<crate::plans::PlannedOperation>, bool)> {
         )),
     }
 }
-pub(crate) async fn open(
+pub async fn open(
     db: &mut bilibi_database::Db,
     registry: &Registry,
     plans: &Plans,
@@ -934,14 +972,7 @@ pub(crate) async fn open(
     }
     session
         .reviews
-        .create(
-            db,
-            session.scope,
-            &review_id,
-            &card,
-            &operations_json,
-            replaces.as_deref(),
-        )
+        .create(db, session, &review_id, &card, &operations_json, registry)
         .await?;
     Ok(card)
 }

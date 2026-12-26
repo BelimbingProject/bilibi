@@ -175,6 +175,50 @@ async fn upload_link(addr: &str, token: &str) -> Outcome<String> {
         .ok_or_else(|| "the upload link commit returned no URL".into())
 }
 
+/// One raw HTTP JSON request to `/api/v1` (or `/mcp`) with a bearer token and optional extra headers.
+async fn api_json(
+    addr: &str,
+    method: &str,
+    path: &str,
+    token: &str,
+    extra_headers: &[(&str, &str)],
+    body: Option<&Value>,
+) -> Outcome<(u16, Value)> {
+    let mut stream = TcpStream::connect(addr).await?;
+    let payload = body.map(Value::to_string).unwrap_or_default();
+    let mut headers = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nAccept: application/json\r\nAuthorization: Bearer {token}\r\n"
+    );
+    for (name, val) in extra_headers {
+        headers.push_str(&format!("{name}: {val}\r\n"));
+    }
+    if body.is_some() {
+        headers.push_str(&format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            payload.len()
+        ));
+    }
+    headers.push_str("\r\n");
+    stream.write_all(headers.as_bytes()).await?;
+    if !payload.is_empty() {
+        stream.write_all(payload.as_bytes()).await?;
+    }
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await?;
+    let text = String::from_utf8_lossy(&raw);
+    let (head, resp_body) = text.split_once("\r\n\r\n").ok_or("api sent no body")?;
+    let status = head
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse().ok())
+        .unwrap_or(0);
+    Ok((
+        status,
+        serde_json::from_str(resp_body).unwrap_or(Value::Null),
+    ))
+}
+
 /// One raw HTTP POST of bytes with a bearer token: the AI Connect upload
 /// door. Returns the status and the JSON answer.
 async fn post_bytes(
@@ -1267,6 +1311,652 @@ async fn main() -> Outcome {
             text.starts_with("HTTP/1.1 406")
                 && text.contains("Accept: application/json, text/event-stream"),
             text,
+        );
+    }
+
+    println!("== CLI review stability across chat counts, desk switches and changed values");
+    {
+        let cli_conn_id = access
+            .list_connections(db, &admin)
+            .await?
+            .into_iter()
+            .find(|c| c.agent_id == "two doors: command line")
+            .ok_or("missing CLI connection")?
+            .id;
+        let saved_file = std::fs::read_to_string(scratch.join("admin").join(format!(
+            "{}.json",
+            cli_hello["server_name"].as_str().unwrap_or_default()
+        )))?;
+        let http_token = serde_json::from_str::<Value>(&saved_file)?["access_token"]
+            .as_str()
+            .ok_or("missing CLI access_token")?
+            .to_owned();
+
+        // 10a. Plan while chat_waiting is 0, arrive a chat message (chat_waiting=1), then commit.
+        let (chat_plan, _) = cli
+            .json(&[
+                "plan",
+                "core.company.create",
+                "name=Chat Arrival Trading",
+                "status=active",
+            ])
+            .await?;
+        let chat_ref = chat_plan["ref"]
+            .as_str()
+            .ok_or("chat_plan omitted ref")?
+            .to_owned();
+        checks.expect(
+            "initial CLI plan carries no waiting chat count",
+            chat_plan.get("chat_waiting").is_none() && chat_plan["review_digest"].is_string(),
+            &chat_plan,
+        );
+        let conv_id = "11111111111111111111111111111111";
+        let msg_live = "22222222222222222222222222222221";
+        {
+            let client = db.get().await?;
+            client
+                .execute(
+                    "INSERT INTO core_agent_chat_conversations(id,tenant_id,user_id,title) VALUES($1,1,$2,'CLI check')",
+                    &[&conv_id,&admin.user()],
+                )
+                .await?;
+            client
+                .execute(
+                    "INSERT INTO core_agent_chat_messages(id,conversation_id,tenant_id,user_id,direction,connection_id,body,status,scheduled) VALUES($1,$2,1,$4,'staff',$3,'Ping while reviewing','queued',false)",
+                    &[&msg_live, &conv_id, &cli_conn_id, &admin.user()],
+                )
+                .await?;
+        }
+        let (hello_waiting, _) = cli.json(&["hello"]).await?;
+        checks.expect(
+            "incoming chat raises chat_waiting on HTTP answers",
+            hello_waiting["chat_waiting"] == 1,
+            &hello_waiting,
+        );
+        let (chat_committed, chat_exit) = cli
+            .json_with(&["commit", &chat_ref, "--code-stdin"], Some(CODE))
+            .await?;
+        checks.expect(
+            "incoming chat preserves a reviewed CLI write",
+            chat_exit == 0
+                && chat_committed["committed"] != false
+                && chat_committed["results"].is_array(),
+            &chat_committed,
+        );
+
+        // 10b. Plan while chat_waiting=1, collect and acknowledge chat (chat_waiting disappears), then commit.
+        let (collect_plan, _) = cli
+            .json(&[
+                "plan",
+                "core.company.create",
+                "name=Chat Collected Trading",
+                "status=active",
+            ])
+            .await?;
+        let collect_ref = collect_plan["ref"]
+            .as_str()
+            .ok_or("collect_plan omitted ref")?
+            .to_owned();
+        let (st_next, next_body) = api_json(
+            &addr,
+            "POST",
+            "/api/v1/chat/next",
+            &http_token,
+            &[],
+            Some(&json!({"wait_seconds": 0})),
+        )
+        .await?;
+        checks.expect(
+            "HTTP client collects waiting chat message",
+            st_next == 200 && next_body["messages"][0]["message_id"] == msg_live,
+            &next_body,
+        );
+        let (st_ack, _) = api_json(
+            &addr,
+            "POST",
+            "/api/v1/chat/next",
+            &http_token,
+            &[],
+            Some(&json!({"wait_seconds": 0, "ack": [msg_live]})),
+        )
+        .await?;
+        let (hello_cleared, _) = cli.json(&["hello"]).await?;
+        checks.expect(
+            "acknowledging chat clears chat_waiting",
+            st_ack == 200 && hello_cleared.get("chat_waiting").is_none(),
+            &hello_cleared,
+        );
+        let (collect_committed, collect_exit) = cli
+            .json_with(&["commit", &collect_ref, "--code-stdin"], Some(CODE))
+            .await?;
+        checks.expect(
+            "collecting chat preserves a reviewed CLI write",
+            collect_exit == 0 && collect_committed["results"].is_array(),
+            &collect_committed,
+        );
+
+        // A desk change cannot redirect a reviewed write to the new desk.
+        let second_company_id: i64 = {
+            let (other_plan, _) = cli
+                .json(&["plan", write_key, "name=Desk Two Branch", "status=active"])
+                .await?;
+            let (done_co, other_exit) = cli
+                .json_with(
+                    &[
+                        "commit",
+                        other_plan["ref"].as_str().ok_or("missing second plan")?,
+                        "--code-stdin",
+                    ],
+                    Some(CODE),
+                )
+                .await?;
+            checks.expect("second company saved", other_exit == 0, &done_co);
+            let cid = done_co
+                .pointer("/results/0/result/result/record/id")
+                .and_then(Value::as_i64)
+                .ok_or("failed to create second company")?;
+            db.get()
+                .await?
+                .execute(
+                    "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,3,$1) ON CONFLICT DO NOTHING",
+                    &[&cid],
+                )
+                .await?;
+            cid
+        };
+        let (desk_plan, _) = cli
+            .json(&[
+                "plan",
+                "core.activity.create",
+                "tags=[\"task\"]",
+                "title=Desk Switch Check",
+            ])
+            .await?;
+        let desk_ref = desk_plan["ref"]
+            .as_str()
+            .ok_or("desk_plan omitted ref")?
+            .to_owned();
+        set_connection(
+            db,
+            cli_conn_id,
+            &format!("UPDATE core_agent_connections SET acting_company_id = {second_company_id} WHERE id = $1"),
+        )
+        .await?;
+        let (desk_commit, desk_exit) = cli.json(&["commit", &desk_ref]).await?;
+        set_connection(
+            db,
+            cli_conn_id,
+            "UPDATE core_agent_connections SET acting_company_id = NULL WHERE id = $1",
+        )
+        .await?;
+        let saved_at = db
+            .get()
+            .await?
+            .query_opt(
+                "SELECT company_id FROM core_activities WHERE tenant_id=$1 AND subject=$2",
+                &[&admin.tenant(), &"Desk Switch Check"],
+            )
+            .await?
+            .map(|row| row.get::<_, i64>(0));
+        checks.expect(
+            "a desk switch cannot redirect a reviewed CLI write",
+            match saved_at {
+                Some(company) => {
+                    desk_exit == 0
+                        && desk_plan["work_company_id"] == company
+                        && company != second_company_id
+                }
+                None => desk_exit == 1 && desk_commit["code"] == "STALE_REF",
+            },
+            &desk_commit,
+        );
+
+        // 10d. Changed reviewed value (new duplicate changes preview) stops a reviewed CLI write.
+        let (dup_plan, _) = cli
+            .json(&[
+                "plan",
+                "core.company.create",
+                "name=Changed Review Value Co",
+                "status=active",
+            ])
+            .await?;
+        let dup_ref = dup_plan["ref"]
+            .as_str()
+            .ok_or("dup_plan omitted ref")?
+            .to_owned();
+        let (other_plan, _) = cli
+            .json(&[
+                "plan",
+                write_key,
+                "name=Changed Review Value Co",
+                "status=active",
+            ])
+            .await?;
+        let (intervening, other_exit) = cli
+            .json_with(
+                &[
+                    "commit",
+                    other_plan["ref"].as_str().ok_or("missing second plan")?,
+                    "--code-stdin",
+                ],
+                Some(CODE),
+            )
+            .await?;
+        checks.expect("second company saved", other_exit == 0, &intervening);
+        let (dup_commit, dup_exit) = cli
+            .json_with(&["commit", &dup_ref, "--code-stdin"], Some(CODE))
+            .await?;
+        checks.expect(
+            "a changed reviewed preview stops a reviewed CLI write",
+            dup_exit == 1
+                && matches!(
+                    dup_commit["code"].as_str(),
+                    Some("STALE_REF" | "PLAN_REJECTED")
+                ),
+            &dup_commit,
+        );
+
+        println!("== HTTP-only review links and scheduled requests without an MCP grant");
+        // Device grants normally include MCP. Exercise a grant with only the API.
+        set_connection(
+            db,
+            cli_conn_id,
+            "UPDATE core_agent_connections SET resource=NULL WHERE id=$1",
+        )
+        .await?;
+        let (mcp_refused_status, _) = api_json(
+            &addr,
+            "POST",
+            "/mcp",
+            &http_token,
+            &[("Accept", "application/json, text/event-stream")],
+            Some(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"hello","arguments":{}}})),
+        )
+        .await?;
+        checks.expect(
+            "an HTTP API token is refused at /mcp",
+            mcp_refused_status == 401,
+            mcp_refused_status,
+        );
+        let msg_sched_write = "22222222222222222222222222222222";
+        let msg_sched_read = "22222222222222222222222222222223";
+        {
+            let client = db.get().await?;
+            for (mid, text) in [
+                (msg_sched_write, "Scheduled: prepare new supplier review"),
+                (msg_sched_read, "Scheduled: summarize open to-dos"),
+            ] {
+                client
+                    .execute(
+                        "INSERT INTO core_agent_chat_messages(id,conversation_id,tenant_id,user_id,direction,connection_id,body,status,scheduled) VALUES($1,$2,1,$5,'staff',$3,$4,'queued',true)",
+                        &[&mid, &conv_id, &cli_conn_id, &text, &admin.user()],
+                    )
+                    .await?;
+            }
+        }
+        let (st_sched, sched_next) = api_json(
+            &addr,
+            "POST",
+            "/api/v1/chat/next",
+            &http_token,
+            &[],
+            Some(&json!({"wait_seconds": 0})),
+        )
+        .await?;
+        checks.expect(
+            "HTTP client collects scheduled requests",
+            st_sched == 200
+                && sched_next["messages"]
+                    .as_array()
+                    .is_some_and(|m| m.len() == 2),
+            &sched_next,
+        );
+        let (sched_plan, _) = cli
+            .json(&[
+                "plan",
+                "core.company.create",
+                "name=Scheduled Supplier Co",
+                "status=active",
+            ])
+            .await?;
+        let (st_sched_commit, sched_commit_err) = api_json(
+            &addr,
+            "POST",
+            "/api/v1/plans/commit",
+            &http_token,
+            &[("X-Bilibi-Chat-Message-Id", msg_sched_write)],
+            Some(&json!({
+                "operations": sched_plan["operations"],
+                "request_key": sched_plan["request_key"],
+                "without_review": true
+            })),
+        )
+        .await?;
+        checks.expect(
+            "scheduled commit over HTTP is refused and names POST /api/v1/reviews",
+            st_sched_commit == 409
+                && sched_commit_err["error"] == "scheduled_review_required"
+                && sched_commit_err["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("/api/v1/reviews")),
+            &sched_commit_err,
+        );
+        let (st_rev, http_rev) = api_json(
+            &addr,
+            "POST",
+            "/api/v1/reviews",
+            &http_token,
+            &[("X-Bilibi-Chat-Message-Id", msg_sched_write)],
+            Some(&json!({
+                "key": "core.company.create",
+                "entries": [{"name": "Scheduled Supplier Co", "status": "active"}]
+            })),
+        )
+        .await?;
+        let http_rev_id = http_rev["review_id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let expected_rev_url = format!("{origin}/ai/reviews/{http_rev_id}");
+        checks.expect(
+            "HTTP-only client creates a same-origin Bilibi review link",
+            st_rev == 200
+                && http_rev_id.len() == 32
+                && http_rev["review_url"].as_str() == Some(expected_rev_url.as_str()),
+            &http_rev,
+        );
+        checks.expect(
+            "HTTP review creation returns link identifiers and standard API metadata only",
+            http_rev.as_object().is_some_and(|fields| {
+                fields.keys().all(|field| {
+                    matches!(
+                        field.as_str(),
+                        "review_id"
+                            | "review_url"
+                            | "tenant_id"
+                            | "tenant_name"
+                            | "chat_waiting"
+                            | "company_left_out"
+                    )
+                })
+            }),
+            &http_rev,
+        );
+        let (st_reply_write, reply_write) = api_json(
+            &addr,
+            "POST",
+            "/api/v1/chat/reply",
+            &http_token,
+            &[],
+            Some(&json!({
+                "message_id": msg_sched_write,
+                "text": format!("Prepared review: {expected_rev_url}")
+            })),
+        )
+        .await?;
+        let (st_reply_read, reply_read) = api_json(
+            &addr,
+            "POST",
+            "/api/v1/chat/reply",
+            &http_token,
+            &[],
+            Some(&json!({
+                "message_id": msg_sched_read,
+                "text": "Summary: 1 pending AI review waits for you."
+            })),
+        )
+        .await?;
+        checks.expect(
+            "HTTP client answers scheduled write with review link and scheduled read-only summary straight to chat",
+            st_reply_write == 200
+                && reply_write["status"] == "replied"
+                && st_reply_read == 200
+                && reply_read["status"] == "replied",
+            json!([reply_write, reply_read]),
+        );
+        let _ = api_json(
+            &addr,
+            "POST",
+            "/api/v1/chat/next",
+            &http_token,
+            &[],
+            Some(&json!({"wait_seconds": 0, "ack": [msg_sched_write, msg_sched_read]})),
+        )
+        .await?;
+
+        println!("== To do and paged AI reviews: 6 and 100 pending reviews");
+        db.get()
+            .await?
+            .execute(
+                "UPDATE base_agent_api_reviews SET status='cancelled',outcome='{\"reason\":\"reset\"}'::jsonb,ended_at=now(),card='{}'::jsonb,original_operations='[]'::jsonb WHERE tenant_id=1 AND user_id=$1 AND status IN ('open','refused')",
+                &[&admin.user()],
+            )
+            .await?;
+        let first_co_id = id.unwrap_or(1);
+        let first_co_ver: i64 = db
+            .get()
+            .await?
+            .query_one("SELECT version FROM companies WHERE id=$1", &[&first_co_id])
+            .await?
+            .get(0);
+        let second_co_ver: i64 = db
+            .get()
+            .await?
+            .query_one(
+                "SELECT version FROM companies WHERE id=$1",
+                &[&second_company_id],
+            )
+            .await?
+            .get(0);
+        // Open 6 pending reviews: 3 via CLI (HTTP) and 3 via MCP, sharing operation titles across two companies.
+        let mut cli_review_ids = Vec::new();
+        let mut mcp_review_ids = Vec::new();
+        for idx in 0..3 {
+            let (cid, ver) = if idx % 2 == 0 {
+                (first_co_id, first_co_ver)
+            } else {
+                (second_company_id, second_co_ver)
+            };
+            let (cli_review, rev_exit) = cli
+                .json(&[
+                    "review",
+                    "core.company.update",
+                    &format!("company_id={cid}"),
+                    &format!("version={ver}"),
+                    &format!("fields={{\"name\":\"Pending Update CLI {idx}\"}}"),
+                ])
+                .await?;
+            checks.expect("CLI opens pending review", rev_exit == 0, rev_exit);
+            let (mcp_review, mcp_err) = mcp(
+                &addr,
+                &token,
+                "review_entries",
+                json!({
+                    "key": "core.company.update",
+                    "entries": [{"company_id": cid, "version": ver, "fields":{"name": format!("Pending Update MCP {idx}")}}]
+                }),
+            )
+            .await?;
+            checks.expect("MCP opens pending review", !mcp_err, mcp_err);
+            cli_review_ids.push(
+                cli_review["review_id"]
+                    .as_str()
+                    .ok_or("CLI omitted review ID")?
+                    .to_owned(),
+            );
+            mcp_review_ids.push(
+                mcp_review["review_id"]
+                    .as_str()
+                    .ok_or("MCP omitted review ID")?
+                    .to_owned(),
+            );
+        }
+        let (todos_6_cli, _) = cli.json(&["read", "core.user.todo.list"]).await?;
+        let (todos_6_mcp, _) = mcp(
+            &addr,
+            &token,
+            "read",
+            json!({"key": "core.user.todo.list", "input": {}}),
+        )
+        .await?;
+        // The status action belongs only to the connection that opened the card.
+        for (answer, own_ids, other_ids) in [
+            (&todos_6_cli, &cli_review_ids, &mcp_review_ids),
+            (&todos_6_mcp, &mcp_review_ids, &cli_review_ids),
+        ] {
+            let items = answer["result"]["lists"]
+                .as_array()
+                .and_then(|lists| lists.iter().find(|l| l["label"] == "AI reviews"))
+                .and_then(|list| list["items"].as_array())
+                .ok_or("missing AI reviews preview")?;
+            checks.expect(
+                "each preview has reviews from both connections",
+                items.len() == 5
+                    && items
+                        .iter()
+                        .any(|item| own_ids.iter().any(|id| item["record"]["id"] == id.as_str()))
+                    && items.iter().any(|item| {
+                        other_ids
+                            .iter()
+                            .any(|id| item["record"]["id"] == id.as_str())
+                    }),
+                json!(items),
+            );
+            for item in items {
+                let id = item["record"]["id"]
+                    .as_str()
+                    .ok_or("preview omitted review ID")?;
+                let expected = if own_ids.iter().any(|own| own == id) {
+                    json!({"operation":"review_status", "input":{"review_id":id}})
+                } else if other_ids.iter().any(|other| other == id) {
+                    Value::Null
+                } else {
+                    return Err("preview returned a review outside its fixture".into());
+                };
+                checks.expect(
+                    "only the originating connection can check a review's status",
+                    item["next"] == expected,
+                    item,
+                );
+            }
+        }
+        let ai_list_6 = todos_6_cli["result"]["lists"]
+            .as_array()
+            .and_then(|lists| lists.iter().find(|l| l["label"] == "AI reviews"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        checks.expect(
+            "Six pending AI reviews, five previewed, with links to all pending reviews",
+            ai_list_6["count"] == 6
+                && ai_list_6["more"] == false
+                && ai_list_6["has_more_items"] == true
+                && ai_list_6["path"] == "/ai/reviews"
+                && ai_list_6["next_operation"] == "core.agent.review.list"
+                && ai_list_6["continuation_scope"] == "all_pending"
+                && ai_list_6["items"].as_array().is_some_and(|items| {
+                    items.len() == 5
+                        && items.iter().any(|i| {
+                            i["title"].as_str().is_some_and(|t| {
+                                t.contains("Two Doors Trading") && t.contains("two doors:")
+                            })
+                        })
+                        && items.iter().any(|i| {
+                            i["title"]
+                                .as_str()
+                                .is_some_and(|t| t.contains("Desk Two Branch"))
+                        })
+                }),
+            &ai_list_6,
+        );
+        let (paged_6, paged_6_exit) = cli.json(&["read", "core.agent.review.list"]).await?;
+        checks.expect(
+            "core.agent.review.list returns all 6 pending reviews with permitted record labels, app and time",
+            paged_6_exit == 0
+                && paged_6["result"]["count"] == 6
+                && paged_6["result"]["has_more"] == false
+                && paged_6["result"]["next_page"].is_null()
+                && paged_6["result"]["reviews"].as_array().is_some_and(|rows| {
+                    rows.len() == 6
+                        && rows.iter().any(|r| r["record"] == "Two Doors Trading" && r["app"] == "two doors: command line" && r["created_label"].is_string())
+                        && rows.iter().any(|r| r["record"] == "Desk Two Branch" && r["app"] == "two doors: MCP")
+                }),
+            &paged_6,
+        );
+
+        // Grow from 6 to 100 pending reviews and verify capped 99+ count vs full paged continuation.
+        let holder_hash: Vec<u8> = db
+            .get()
+            .await?
+            .query_one(
+                "SELECT browser_session_hash FROM base_agent_api_reviews WHERE tenant_id=1 AND user_id=$1 AND status='open' LIMIT 1",
+                &[&admin.user()],
+            )
+            .await?
+            .get(0);
+        {
+            let client = db.get().await?;
+            for idx in 6..100_u32 {
+                let rid = format!("{idx:032x}");
+                let card = json!({"operation": {"title": "Update company"}, "linked": false});
+                let ops = json!([{"key": "core.company.update", "input": {"company_id": first_co_id, "version": first_co_ver, "fields":{"name": format!("Bulk {idx}")}}}]);
+                client
+                    .execute(
+                        "INSERT INTO base_agent_api_reviews(id,tenant_id,user_id,connection_id,browser_session_hash,card,original_operations,status) VALUES($1,1,$6,$2,$3,$4,$5,'open')",
+                        &[&rid, &cli_conn_id, &holder_hash, &card, &ops, &admin.user()],
+                    )
+                    .await?;
+            }
+        }
+        let (todos_100, _) = cli.json(&["read", "core.user.todo.list"]).await?;
+        let ai_list_100 = todos_100["result"]["lists"]
+            .as_array()
+            .and_then(|lists| lists.iter().find(|l| l["label"] == "AI reviews"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        checks.expect(
+            "100 pending AI reviews show 99+ with links to all pending reviews",
+            ai_list_100["count"] == 99
+                && ai_list_100["more"] == true
+                && ai_list_100["has_more_items"] == true
+                && ai_list_100["path"] == "/ai/reviews"
+                && ai_list_100["next_operation"] == "core.agent.review.list",
+            &ai_list_100,
+        );
+        let (p1, _) = cli
+            .json(&["read", "core.agent.review.list", "page=1", "page_size=60"])
+            .await?;
+        let (p2, _) = cli
+            .json(&["read", "core.agent.review.list", "page=2", "page_size=60"])
+            .await?;
+        let expected_ids: std::collections::HashSet<_> = cli_review_ids
+            .into_iter()
+            .chain(mcp_review_ids)
+            .chain((6..100_u32).map(|id| format!("{id:032x}")))
+            .collect();
+        let first_page = p1["result"]["reviews"]
+            .as_array()
+            .ok_or("missing first page")?;
+        let second_page = p2["result"]["reviews"]
+            .as_array()
+            .ok_or("missing second page")?;
+        let seen_ids: std::collections::HashSet<_> = first_page
+            .iter()
+            .chain(second_page)
+            .filter_map(|item| item["review_id"].as_str().map(str::to_owned))
+            .collect();
+        checks.expect(
+            "core.agent.review.list pages through all 100 pending reviews without loss or duplicates",
+            p1["result"]["count"] == 100
+                && p1["result"]["has_more"] == true
+                && p1["result"]["next_page"] == 2
+                && p2["result"]["count"] == 100
+                && p2["result"]["has_more"] == false
+                && p2["result"]["next_page"].is_null()
+                && first_page.len() == 60
+                && second_page.len() == 40
+                && expected_ids.len() == 100
+                && seen_ids == expected_ids,
+            json!([first_page.len(), second_page.len(), seen_ids.len()]),
         );
     }
 

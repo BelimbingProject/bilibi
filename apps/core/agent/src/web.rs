@@ -100,6 +100,7 @@ impl Page<Scope, Error> for Pages {
     fn keywords(&self, operation: &str) -> &'static [&'static str] {
         match operation {
             "connections" => &["connect ai", "ai bot", "mcp"],
+            "reviews" => &["pending reviews", "ai approvals", "review entries"],
             "chat_list" => &["ask ai", "bot chat"],
             _ => &[],
         }
@@ -107,11 +108,10 @@ impl Page<Scope, Error> for Pages {
     fn title(&self, operation: &str) -> Option<&'static str> {
         match operation {
             "connections" => Some("My settings"),
+            "reviews" => Some("AI reviews"),
             "review" => Some("Review entries"),
             "confirm" => Some(crate::confirm_page::CONFIRM_TITLE),
             "chat_list" | "chat_detail" => Some("AI Chat"),
-            // Named so the shell's search finds it: a person holding a code
-            // gets here without the app's link.
             "device" => Some(DEVICE_TITLE),
             _ => None,
         }
@@ -134,6 +134,11 @@ impl Page<Scope, Error> for Pages {
                 }
                 "connections" => {
                     ConnectionsPage::new(self.clone(), None)?
+                        .view(request.db, scope)
+                        .await?
+                }
+                "reviews" => {
+                    crate::reviews_ui::ReviewsListPage::new(self.clone(), request.query)?
                         .view(request.db, scope)
                         .await?
                 }
@@ -192,6 +197,10 @@ impl Page<Scope, Error> for Pages {
                     AuthorizePage::new(request.db, self.clone(), request.query, scope).await?,
                 ),
                 "connections" => Box::new(ConnectionsPage::new(self.clone(), Some(scope.clone()))?),
+                "reviews" => Box::new(crate::reviews_ui::ReviewsListPage::new(
+                    self.clone(),
+                    request.query,
+                )?),
                 "review" => Box::new(BrowserReviewPage::new(self.clone(), request.path)?),
                 "confirm" => Box::new(crate::confirm_page::ConfirmPage::new(
                     self.clone(),
@@ -333,6 +342,17 @@ impl BrowserReviewPage {
             Html::render(&EmptyState::missing(title, reason).id("agent-review-ended"))
                 .map_err(|_| Error::Internal)?
         };
+        let mut body = if self.frame == "review-card" {
+            Html::render(&bilibi_ui::BackLink {
+                href: crate::reviews_ui::REVIEWS_PATH,
+                id: "agent-review-back",
+                title: "AI reviews",
+                class: "",
+            })
+            .map_err(|_| Error::Internal)?
+        } else {
+            Html::EMPTY
+        };
         let header = Html::render(&bilibi_ui::Header {
             title: Html::text("Review entries"),
             subtitle: if open {
@@ -343,7 +363,7 @@ impl BrowserReviewPage {
             ..Default::default()
         })
         .map_err(|_| Error::Internal)?;
-        let mut body = header;
+        body.push(&header);
         body.push(&content);
         Html::render(&bilibi_ui::Page {
             id: "agent-review-page",

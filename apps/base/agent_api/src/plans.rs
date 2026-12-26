@@ -744,6 +744,7 @@ impl Plans {
             if let Some(why) = self.without_approval(operations) {
                 response["without_approval"] = json!(why);
             }
+            crate::plan_review::attach_digest(&plan_scope, &instance.origin, &mut response);
         }
         tx.commit().await.map_err(bilibi_database::Error::from)?;
         Ok(response)
@@ -1633,7 +1634,7 @@ plan_setting!(
 );
 
 // Explicitly sort at every depth, even if another crate enables preserve_order.
-fn canonical(value: &Value) -> Value {
+pub(super) fn canonical(value: &Value) -> Value {
     match value {
         Value::Object(fields) => Value::Object(
             fields

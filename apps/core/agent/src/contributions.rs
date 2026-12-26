@@ -140,6 +140,9 @@ inventory::submit! { Contribution::new(ROUTES, "core/agent.authorize", provenanc
 inventory::submit! { Contribution::new(ROUTES, "core/agent.connections", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
     method: Method::Get, path: "/settings/ai-connections", service: "core/agent.pages", operation: "connections", access: Access::SignedIn, framed: true,
 }) }
+inventory::submit! { Contribution::new(ROUTES, "core/agent.reviews", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
+    method: Method::Get, path: "/ai/reviews", service: "core/agent.pages", operation: "reviews", access: Access::SignedIn, framed: true,
+}) }
 inventory::submit! { Contribution::new(ROUTES, "core/agent.review", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
     method: Method::Get, path: "/ai/reviews/{review}", service: "core/agent.pages", operation: "review", access: Access::SignedIn, framed: false,
 }) }

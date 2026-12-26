@@ -37,6 +37,7 @@ mod working;
 use provider::prove_provider;
 mod registration;
 mod retention;
+mod reviews_ui;
 mod role_caps;
 mod role_caps_ui;
 mod save_without_asking_ui;
@@ -2977,6 +2978,7 @@ inventory::submit! {
             connections_ops::bind(access.clone(), contracts.clone())?;
             chat_push_ops::bind(access.clone(), contracts.clone())?;
             current_page::bind(access.clone())?;
+            reviews_ui::bind(services, access.clone())?;
             role_caps::bind(access.clone(), contracts.clone())?;
             tenant_switch::bind(access.clone(), contracts)?;
             Ok(access) } }, bilibi_module_registry::Service { id: "core/agent.pages", factory: |services| Ok(Arc::new(bilibi_ui::page::PageService(Arc::new(web::Pages {

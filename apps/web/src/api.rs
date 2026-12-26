@@ -11,6 +11,8 @@
 //! the account and its party facets (`AgentAccess::seal`), then seals a fresh
 //! scope carrying the agent facet. Nothing is cached across requests.
 use crate::{agent_targets, App};
+#[path = "api_reviews.rs"]
+mod reviews;
 use axum::{
     body::Body,
     extract::{ConnectInfo, FromRequest, Path, Query, Request, State},
@@ -156,6 +158,7 @@ pub fn router(app: App) -> Router<App> {
         .route("/api/v1/operations/{key}/call", post(call))
         .route("/api/v1/plans", post(plan))
         .route("/api/v1/plans/commit", post(commit))
+        .route("/api/v1/reviews", post(reviews::create))
         .route("/api/v1/bulk-data/uploads", post(bulk_upload))
         .route("/api/v1/chat/next", post(chat_next))
         .route("/api/v1/chat/reply", post(chat_reply))
@@ -658,6 +661,7 @@ async fn descriptor(State(app): State<App>) -> Response {
             "api_version": "1",
             "plan_endpoint": format!("{base}/api/v1/plans"),
             "commit_endpoint": format!("{base}/api/v1/plans/commit"),
+            "reviews_endpoint": format!("{base}/api/v1/reviews"),
             "server_name": instance.server_name(),
             "mcp_endpoint": mcp_resource(&app),
             "device_authorization_endpoint": format!("{base}/oauth/device_authorization"),

@@ -13,6 +13,7 @@
 //! client talks to one address (`wire.rs`).
 mod commands;
 mod refusal;
+mod reviews;
 mod sign_in;
 mod store;
 mod toon;
@@ -34,7 +35,7 @@ const DEFAULT_WAIT: u64 = 120;
 const REFRESH_MARGIN: u64 = 60;
 
 const USAGE: &str = "usage: bilibi-axi [command] [args] [flags]
-commands[11]:
+commands[12]:
   (none)                          where this machine is signed in, and what to run next
   login <address> [--name <app>]  start sign-in: prints a code and a link for the person
   login --wait [seconds]          finish sign-in once the person approved (default 120)
@@ -47,6 +48,7 @@ commands[11]:
   plan <key> [field=value ...] | plan --file <path|->     check writes; prints a ref
   commit <ref> [--code-stdin]     write the operations saved under that ref; after it, repeat
                                   plan's arguments when plan says values were not saved
+  review <key> [field=value ...] | review --file <path|-> [--replaces <id>]  open a Bilibi review link
 flags[3]:
   --json           print the server's JSON instead of TOON
   --server <name>  use this saved sign-in instead of the last one
@@ -264,6 +266,7 @@ impl Cli {
             "read" => self.read(args).await,
             "plan" => self.plan(args).await,
             "commit" => self.commit(args).await,
+            "review" => self.review(args).await,
             other => Err(Problem::usage(format!("`{other}` is not a command"))),
         }
     }
