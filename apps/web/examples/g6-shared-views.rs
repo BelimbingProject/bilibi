@@ -76,7 +76,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &[&session_id(&reader_token), &uuid::Uuid::new_v4().simple().to_string()],
         ).await?;
         client.execute(
-            "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,1,2),(1,2,1) ON CONFLICT DO NOTHING",
+            "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,1,2),(1,7,1) ON CONFLICT DO NOTHING",
             &[],
         ).await?;
         role = client.query_one(

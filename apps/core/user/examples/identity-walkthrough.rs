@@ -316,15 +316,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .person()
         .ok_or("fixture person missing")?
         .get();
-    let manager_person = manager
-        .actor()
-        .person()
-        .ok_or("fixture manager person missing")?
-        .get();
-    users.set_desk(db, &manager, 1, person, true).await?;
+    let contractor_user = contractor.user();
+    let manager_user = manager.user();
     users
-        .set_desk(db, &manager, 2, manager_person, true)
+        .set_desk(db, &manager, 1, contractor_user, true)
         .await?;
+    users.set_desk(db, &manager, 2, manager_user, true).await?;
     let sql = bilibi_walkthrough_fixture::checking().await?;
     let chosen = authentication
         .authenticate_session(
@@ -402,7 +399,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         async move {
             barrier_a.wait().await;
             users_a
-                .set_desk(&mut db, &manager_a, 2, person, false)
+                .set_desk(&mut db, &manager_a, 2, contractor_user, false)
                 .await
         }
     });
@@ -413,7 +410,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         async move {
             barrier_b.wait().await;
             users_b
-                .set_desk(&mut db, &manager_b, 1, person, false)
+                .set_desk(&mut db, &manager_b, 1, contractor_user, false)
                 .await
         }
     });
@@ -430,7 +427,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     println!("Opposite-company desk writes completed without deadlock, keeping one desk: true");
     users
-        .set_desk(&mut *db, &manager, removed, person, true)
+        .set_desk(&mut *db, &manager, removed, contractor_user, true)
         .await
         .map_err(|error| format!("Could not restore the desk for archive proof: {error}"))?;
     let mut proof_client = bilibi_walkthrough_fixture::checking().await?;
@@ -444,7 +441,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut db = pool.open();
         async move {
             remove_users
-                .set_desk(&mut db, &remove_manager, 2, person, false)
+                .set_desk(&mut db, &remove_manager, 2, contractor_user, false)
                 .await
         }
     });
@@ -469,12 +466,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!(
         "Cross-tenant assignment refused: {}",
         users
-            .set_desk(db, &manager, 100, person, true)
+            .set_desk(db, &manager, 100, contractor_user, true)
             .await
             .is_err()
     );
     users
-        .set_desk(&mut *db, &manager, 2, person, true)
+        .set_desk(&mut *db, &manager, 2, contractor_user, true)
         .await
         .map_err(|error| format!("Could not prepare company 2 desk for archive: {error}"))?;
     sql.execute(
@@ -666,7 +663,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         async move {
             write_ready.wait().await;
             write_users
-                .set_desk(&mut db, &write_manager, 2, person, true)
+                .set_desk(&mut db, &write_manager, 2, contractor_user, true)
                 .await
         }
     });
@@ -691,15 +688,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let impersonated_session = app.security.guard(db, &impersonation_login.token).await?;
     let retained_desk: bool = sql
         .query_one(
-            "SELECT EXISTS(SELECT 1 FROM user_desks WHERE tenant_id=$1 AND person_id=$2 AND company_id=$3)",
-            &[&1_i64, &person, &1_i64],
+            "SELECT EXISTS(SELECT 1 FROM user_desks WHERE tenant_id=$1 AND user_id=$2 AND company_id=$3)",
+            &[&1_i64, &contractor_user, &1_i64],
         )
         .await?
         .get(0);
     let archived_desk: bool = sql
         .query_one(
-            "SELECT EXISTS(SELECT 1 FROM user_desks WHERE tenant_id=$1 AND person_id=$2 AND company_id=$3)",
-            &[&1_i64, &person, &2_i64],
+            "SELECT EXISTS(SELECT 1 FROM user_desks WHERE tenant_id=$1 AND user_id=$2 AND company_id=$3)",
+            &[&1_i64, &contractor_user, &2_i64],
         )
         .await?
         .get(0);
@@ -741,8 +738,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     // Access to an archived company only narrows: a desk there can be
     // removed, and no new desk is given.
-    users.set_desk(&mut *db, &manager, 2, person, false).await?;
-    let reassigned = users.set_desk(db, &manager, 2, person, true).await;
+    users
+        .set_desk(&mut *db, &manager, 2, contractor_user, false)
+        .await?;
+    let reassigned = users.set_desk(db, &manager, 2, contractor_user, true).await;
     if !matches!(reassigned, Err(bilibi_database::Error::Forbidden)) {
         return Err(
             format!("A desk in an archived company was not refused: {reassigned:?}").into(),
@@ -761,33 +760,40 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .is_ok()
     );
     if !matches!(
-        users.set_desk(&mut *db, &manager, 1, person, false).await,
+        users
+            .set_desk(&mut *db, &manager, 1, contractor_user, false)
+            .await,
         Err(bilibi_database::Error::Refused(_))
     ) {
         return Err("The last desk was removed".into());
     }
     println!("The last desk cannot be removed: true");
-    users.unlink(db, &manager, contractor.user()).await?;
-    let no_desk = authentication
-        .authenticate(
-            &**sql,
-            contractor.tenant(),
-            contractor.user(),
-            String::new(),
-        )
+    // Unlinking or changing the contact leaves the account's desks untouched.
+    users.unlink(db, &manager, contractor_user).await?;
+    let still_seated = authentication
+        .authenticate(&**sql, contractor.tenant(), contractor_user, String::new())
         .await?;
+    if still_seated.current_company().map(|id| id.get()) != Some(1) {
+        return Err("Unlinking contact dropped the account's desk".into());
+    }
     println!(
-        "No desks: {:?}; tenant account remains active",
-        no_desk.current_company().map(|id| id.get())
+        "Unlinking contact keeps the account's desk: {:?}; tenant account remains active",
+        still_seated.current_company().map(|id| id.get())
     );
     users
         .link_person(
             db,
             &manager,
-            contractor.user(),
+            contractor_user,
             bilibi_party_ids::PersonId::new(person)?,
         )
         .await?;
+    let relinked = authentication
+        .authenticate(&**sql, contractor.tenant(), contractor_user, String::new())
+        .await?;
+    if relinked.current_company().map(|id| id.get()) != Some(1) {
+        return Err("Relinking contact changed the account's desk".into());
+    }
     account_bounds(&app, db, &users).await
 }
 

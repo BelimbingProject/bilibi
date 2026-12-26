@@ -343,8 +343,8 @@ async fn main() -> Result<()> {
         .await?;
     client
         .execute(
-            "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(2,$1,100)",
-            &[&cas_owner_person],
+            "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(2,5,100)",
+            &[],
         )
         .await?;
     let operator_tenant: i64 = client
@@ -426,8 +426,8 @@ async fn main() -> Result<()> {
         .get(0);
     client
         .execute(
-            "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES($1,$2,$3)",
-            &[&operator_tenant, &op_person_raw, &op_company],
+            "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES($1,$2,$3)",
+            &[&operator_tenant, &op_user, &op_company],
         )
         .await?;
     client
@@ -592,8 +592,8 @@ async fn main() -> Result<()> {
         .await?;
     client
         .execute(
-            "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(2,$1,100)",
-            &[&cas_ad_person_raw],
+            "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(2,$1,100)",
+            &[&op_cas_ad_user],
         )
         .await?;
 

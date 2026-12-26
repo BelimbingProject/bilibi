@@ -754,7 +754,7 @@ async fn main() -> Result<()> {
             .await?;
         client
             .execute(
-                "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,1,2) ON CONFLICT DO NOTHING",
+                "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,1,2) ON CONFLICT DO NOTHING",
                 &[],
             )
             .await?;
@@ -1073,7 +1073,7 @@ async fn main() -> Result<()> {
                 "INSERT INTO persons(id,tenant_id,code,name,kind) OVERRIDING SYSTEM VALUE VALUES(9401,1,'WT-DESKS','Two desks','human'); \
                  INSERT INTO user_identities(id,kind,email,password_hash,last_tenant_id) OVERRIDING SYSTEM VALUE SELECT 94, kind, 'two-desks@example.test', password_hash, 1 FROM user_identities WHERE id = 4; \
                  INSERT INTO users(id,tenant_id,identity_id,name,person_id) VALUES(94,1,94,'Two desks',9401); \
-                 INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,9401,1),(1,9401,2); \
+                 INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,94,1),(1,94,2); \
                  UPDATE users SET last_desk_id=2 WHERE id=94; \
                  INSERT INTO principal_roles(tenant_id,user_id,role_id) SELECT 1, 94, id FROM roles WHERE tenant_id = 1 AND grant_all AND name = 'admin'",
             )

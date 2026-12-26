@@ -113,6 +113,7 @@ impl UserService {
             return Ok(BootstrapAffiliation::Settled);
         }
         if scope.actor().person().is_some() {
+            crate::desks::ensure_desk_in(&mut tx, tenant, user, Some(company)).await?;
             mark_settled(tx.sql()).await?;
             tx.commit().await?;
             return Ok(BootstrapAffiliation::AlreadyLinked);
@@ -162,7 +163,7 @@ impl UserService {
             Err(error) => return Err(error),
         };
         match self
-            .initialize_desk_in(&mut tx, &scope, user, person, organisation)
+            .link_initial_person_in(&mut tx, &scope, user, person)
             .await
         {
             Ok(_) => {}
@@ -174,6 +175,7 @@ impl UserService {
                 ))
             }
         }
+        crate::desks::ensure_desk_in(&mut tx, tenant, user, Some(company)).await?;
         mark_settled(tx.sql()).await?;
         tx.commit().await?;
         Ok(BootstrapAffiliation::Linked {
@@ -466,6 +468,10 @@ impl UserService {
                     .email;
                 let (old_user, old_email) = previous.ok_or(Error::Internal)?;
                 let receipt_replaced = old_user != user;
+                let seated =
+                    crate::desks::ensure_desk_in(&mut tx, tenant, user, Some(operator.company))
+                        .await?
+                        .is_some();
                 if receipt_replaced {
                     tx.sql().execute(
                         "UPDATE user_bootstrap SET user_id=$2,admin_email=$3,affiliation_settled_at=now()
@@ -483,6 +489,8 @@ impl UserService {
                     tx.commit().await?;
                     db.release();
                     self.email_recovered_owner(db, tenant, &old_email).await;
+                } else if seated {
+                    tx.commit().await?;
                 }
                 return Ok(FirstAdministratorCreated {
                     user,
@@ -541,6 +549,7 @@ impl UserService {
                     .await?,
             )
         };
+        crate::desks::ensure_desk_in(&mut tx, tenant, user, Some(operator.company)).await?;
         let (tenant_name, company_name, company_code): (String, String, String) =
             (names.get(0), names.get(1), names.get(2));
         let receipt_replaced = previous.is_some();

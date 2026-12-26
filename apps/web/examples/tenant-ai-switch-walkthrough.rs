@@ -224,7 +224,7 @@ async fn main() -> Result<()> {
             .await?;
         client
             .execute(
-                "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(2,100,100) ON CONFLICT DO NOTHING",
+                "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(2,5,100) ON CONFLICT DO NOTHING",
                 &[],
             )
             .await?;

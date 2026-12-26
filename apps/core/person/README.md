@@ -230,7 +230,7 @@ Contributed panels are grouped into five addressable tabs (`?tab=<key>`, default
 | `overview` | Overview | Identity, Personal contacts, `person.affiliations`, `person.addresses`, `person.overview.*` |
 | `activity` | Activity | `person.activities`, `person.documents`, `person.activity.*` |
 | `related` | Related | `record.relationships`, `person.related.*`, and any other `core/person` panel slot (default fallback) |
-| `access` | Access | `person.accounts`, `person.desks`, `person.portal-access`, `person.access.*` |
+| `access` | Access | `person.accounts`, `person.portal-access`, `person.access.*` |
 | `consent` | Consent | `person.consent`, `person.consent.*` |
 
 Domains can place a `core/person` embed on a specific tab by naming its slot with one of the `person.<tab>.*` prefixes above; any other slot lands on `Related` automatically with no breaking changes.
@@ -270,7 +270,7 @@ Companies and contacts have linked postal addresses, owned by [Core Address](../
 
 `PersonService::create_in` composes the same authorized creation inside a caller-owned `MutationTransaction`, so atomic account provisioning never opens an inner transaction. It retains validation, field policy and after-commit notifications.
 
-`PersonService::provision_in` is the same creation for a system principal (`Context::system`) that has authorized it itself, such as company sign-in creating an account or a membership invitation seating the company it names. It checks no capability and refuses a user context. `PersonService::provision_for_staff_desk_in` provisions a fresh Person for an unlinked staff account during desk assignment inside the acting administrator's audited transaction after proving `admin.user.desk.manage` and `admin.user.update`, so Tenant Admins can give a desk without holding `admin.person.create`. In a tenant-setup scope, which never holds `admin.user.update`, it asks for `admin.user.desk.manage` alone: Core User first proves the account is the operator's own sign-in, added as the tenant's first owner.
+`PersonService::provision_in` is the same creation for a system principal (`Context::system`) that has authorized it itself, such as company sign-in creating an account. It checks no capability and refuses a user context.
 
 `PersonService::update_provisioned_contact_in` updates a provisioned Person in the same caller-owned system transaction as account provisioning. The caller proves its ownership; the owner retains validation, retirement checks, audit capture and notifications.
 

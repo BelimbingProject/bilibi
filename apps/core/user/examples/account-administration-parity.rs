@@ -1799,7 +1799,7 @@ async fn main() -> Result<(), Error> {
              SELECT n,'staff','link'||n||'@example.test',i.password_hash,1 FROM user_identities i, generate_series(301,302) n WHERE i.id=1;
              INSERT INTO users(id,tenant_id,identity_id,name,person_id) OVERRIDING SYSTEM VALUE VALUES
              (301,1,301,'Link Plain',301),(302,1,302,'Link Admin',302);
-             INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,301,1),(1,302,1);
+             INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,301,1),(1,302,1);
              INSERT INTO principal_roles(tenant_id,user_id,role_id) VALUES(1,302,{admin_role});
              INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES
              (1,{user},'admin.user.sso.manage',true),(1,{user},'admin.authz.role.update',true),(1,{user},'admin.authz.role.list',true)

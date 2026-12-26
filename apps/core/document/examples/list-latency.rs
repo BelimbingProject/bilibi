@@ -267,8 +267,8 @@ async fn main() -> Result<()> {
     // readers hold the Documents capabilities directly.
     db.get().await?.batch_execute(
         "WITH p AS (INSERT INTO persons(tenant_id,code,name,kind) SELECT 1,'list_latency_admin','List Latency Admin','human' WHERE NOT EXISTS (SELECT 1 FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=1 AND i.email='admin@example.test' AND u.person_id IS NOT NULL) RETURNING id),
-              u AS (UPDATE users SET person_id=p.id FROM p, user_identities i WHERE users.identity_id=i.id AND users.tenant_id=1 AND i.email='admin@example.test' RETURNING users.person_id)
-         INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT 1,person_id,1 FROM u ON CONFLICT DO NOTHING;
+              u AS (UPDATE users SET person_id=p.id FROM p, user_identities i WHERE users.identity_id=i.id AND users.tenant_id=1 AND i.email='admin@example.test' RETURNING users.id)
+         INSERT INTO user_desks(tenant_id,user_id,company_id) SELECT 1,id,1 FROM u ON CONFLICT DO NOTHING;
          INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed)
          SELECT 1, u, c, true FROM unnest(ARRAY[1,2,3,7]) u, unnest(ARRAY['core.document.view','core.document.download','base.search.records.list']) c
          ON CONFLICT DO NOTHING;",

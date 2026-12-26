@@ -32,8 +32,6 @@ const TAB: &str = "people";
 const PANEL: &str = "company-panel-user-company-desks";
 /// The fixture's platform operator: ai@agent.my, grant-all in tenant 1.
 const OPERATOR: i64 = 6;
-/// The operator's Person.
-const OPERATOR_PERSON: i64 = 3;
 
 type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>;
 
@@ -151,7 +149,7 @@ async fn main() -> Result<()> {
         .batch_execute(
             "UPDATE persons SET name='Staging Bootstrap' WHERE id=3; \
          UPDATE users SET name='Kiat Owner' WHERE id=6; \
-         INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,3,1); \
+         INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,6,1); \
          UPDATE users SET last_desk_id=1 WHERE id=6;",
         )
         .await?;
@@ -266,8 +264,8 @@ async fn main() -> Result<()> {
         .get()
         .await?
         .query_one(
-            "SELECT count(*) FROM user_desks WHERE tenant_id=1 AND person_id=$1 AND company_id=2",
-            &[&OPERATOR_PERSON],
+            "SELECT count(*) FROM user_desks WHERE tenant_id=1 AND user_id=$1 AND company_id=2",
+            &[&OPERATOR],
         )
         .await?
         .get(0);

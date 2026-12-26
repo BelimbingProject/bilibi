@@ -279,8 +279,8 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     // 1d. Company requires SSO (pre-tx in `identity.rs`).
     check
         .execute(
-            "INSERT INTO user_desks(tenant_id,person_id,company_id) \
-             SELECT 1,person_id,1 FROM users WHERE tenant_id=1 AND id=7 ON CONFLICT DO NOTHING",
+            "INSERT INTO user_desks(tenant_id,user_id,company_id) \
+             VALUES(1,7,1) ON CONFLICT DO NOTHING",
             &[],
         )
         .await?;

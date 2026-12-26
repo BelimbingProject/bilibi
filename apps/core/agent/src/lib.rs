@@ -2030,12 +2030,6 @@ impl AgentAccess {
         let _ = self
             .clear_recovered_tenant_refusal(db, claims.connection)
             .await;
-        if scope.tenant() != claims.tenant
-            && scope.actor().person().is_none()
-            && self.users.seat_acting_member(db, &scope).await?
-        {
-            return Box::pin(self.seal(db, claims, trace, self_report)).await;
-        }
         Ok(scope)
     }
     /// Records the identity an authenticated agent request stated for its

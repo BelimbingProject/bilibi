@@ -23,4 +23,4 @@ UPDATE users SET person_id=3 WHERE tenant_id=1 AND id=6 AND person_id IS NULL;
 SELECT setval(pg_get_serial_sequence('persons','id'),GREATEST((SELECT max(id) FROM persons),1));
 SELECT setval(pg_get_serial_sequence('person_affiliations','id'),GREATEST((SELECT max(id) FROM person_affiliations),1));
 
-INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,1,1),(1,2,2) ON CONFLICT(tenant_id,person_id,company_id) DO NOTHING;
+INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,1,1),(1,7,2) ON CONFLICT(tenant_id,user_id,company_id) DO NOTHING;

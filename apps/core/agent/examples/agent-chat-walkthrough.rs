@@ -431,7 +431,7 @@ async fn main() {
             .expect("person 100 in tenant B");
         client
             .execute(
-                "INSERT INTO user_desks(tenant_id, person_id, company_id) VALUES($1, 100, 100) ON CONFLICT DO NOTHING",
+                "INSERT INTO user_desks(tenant_id, user_id, company_id) VALUES($1, 5, 100) ON CONFLICT DO NOTHING",
                 &[&tenant_b],
             )
             .await
@@ -2479,20 +2479,6 @@ async fn main() {
                 .await
                 .expect("person t2")
                 .get(0);
-            client
-                .execute(
-                    "INSERT INTO user_desks(tenant_id, person_id, company_id) VALUES($1, $2, 1)",
-                    &[&tenant_a, &person_t1],
-                )
-                .await
-                .expect("desk t1");
-            client
-                .execute(
-                    "INSERT INTO user_desks(tenant_id, person_id, company_id) VALUES($1, $2, 100)",
-                    &[&tenant_b, &person_t2],
-                )
-                .await
-                .expect("desk t2");
             let user_t1: i64 = client
                 .query_one(
                     "INSERT INTO users(tenant_id, kind, status, name, identity_id, person_id, last_desk_id) \
@@ -2511,6 +2497,20 @@ async fn main() {
                 .await
                 .expect("user t2")
                 .get(0);
+            client
+                .execute(
+                    "INSERT INTO user_desks(tenant_id, user_id, company_id) VALUES($1, $2, 1)",
+                    &[&tenant_a, &user_t1],
+                )
+                .await
+                .expect("desk t1");
+            client
+                .execute(
+                    "INSERT INTO user_desks(tenant_id, user_id, company_id) VALUES($1, $2, 100)",
+                    &[&tenant_b, &user_t2],
+                )
+                .await
+                .expect("desk t2");
             for (tid, uid) in [(tenant_a, user_t1), (tenant_b, user_t2)] {
                 let role_id: i64 = client
                     .query_one(
@@ -3325,9 +3325,8 @@ async fn main() {
             .await
             .expect("db")
             .execute(
-                "INSERT INTO user_desks(tenant_id, person_id, company_id) \
-                 SELECT $1, u.person_id, 2 FROM users u \
-                 WHERE u.tenant_id=$1 AND u.id=$2 AND u.person_id IS NOT NULL \
+                "INSERT INTO user_desks(tenant_id, user_id, company_id) \
+                 VALUES($1, $2, 2) \
                  ON CONFLICT DO NOTHING",
                 &[&tenant_a, &user_a],
             )

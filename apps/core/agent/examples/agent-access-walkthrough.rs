@@ -122,9 +122,9 @@ async fn check_deskless_contact_review(
     // shape as a newly admitted tenant admin. Do this after the desk tests.
     db.get()
         .await?
-        .execute(
-            "UPDATE users SET person_id=NULL,last_desk_id=NULL WHERE tenant_id=1 AND id=6",
-            &[],
+        .batch_execute(
+            "DELETE FROM user_desks WHERE tenant_id=1 AND user_id=6;
+             UPDATE users SET person_id=NULL,last_desk_id=NULL WHERE tenant_id=1 AND id=6",
         )
         .await?;
     let actor = authentication
@@ -922,7 +922,7 @@ async fn check_role_cap_cancellation_scope(
         .get()
         .await?
         .query(
-            "INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT 1,u.person_id,c FROM users u CROSS JOIN unnest(ARRAY[1,2]::bigint[]) c WHERE u.tenant_id=1 AND u.id=1 AND u.person_id IS NOT NULL ON CONFLICT DO NOTHING RETURNING company_id",
+            "INSERT INTO user_desks(tenant_id,user_id,company_id) SELECT 1,u.id,c FROM users u CROSS JOIN unnest(ARRAY[1,2]::bigint[]) c WHERE u.tenant_id=1 AND u.id=1 ON CONFLICT DO NOTHING RETURNING company_id",
             &[],
         )
         .await?
@@ -1025,7 +1025,7 @@ async fn check_role_cap_cancellation_scope(
         db.get()
             .await?
             .execute(
-                "DELETE FROM user_desks WHERE tenant_id=1 AND company_id=$1 AND person_id=(SELECT person_id FROM users WHERE tenant_id=1 AND id=1)",
+                "DELETE FROM user_desks WHERE tenant_id=1 AND company_id=$1 AND user_id=1",
                 &[&company],
             )
             .await?;
@@ -2274,7 +2274,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     println!("\n== provider desk and agent plan binding ==");
     db.get().await?
         .execute(
-            "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,3,1),(1,3,2) ON CONFLICT DO NOTHING",
+            "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,6,1),(1,6,2) ON CONFLICT DO NOTHING",
             &[],
         )
         .await?;
@@ -2447,7 +2447,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     db.get()
         .await?
         .execute(
-            "DELETE FROM user_desks WHERE tenant_id=1 AND person_id=3 AND company_id=2",
+            "DELETE FROM user_desks WHERE tenant_id=1 AND user_id=6 AND company_id=2",
             &[],
         )
         .await?;
@@ -2460,7 +2460,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     println!("captured desk removed after preview; commit refused: true");
     db.get().await?
         .execute(
-            "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,3,2) ON CONFLICT DO NOTHING",
+            "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,6,2) ON CONFLICT DO NOTHING",
             &[],
         )
         .await?;
@@ -2468,7 +2468,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     // Another session holds the desk row.
     let held_desk = bilibi_walkthrough_fixture::Held::open(
         &pool,
-        "SELECT id FROM user_desks WHERE tenant_id=1 AND person_id=3 AND company_id=2 FOR UPDATE",
+        "SELECT id FROM user_desks WHERE tenant_id=1 AND user_id=6 AND company_id=2 FOR UPDATE",
     )
     .await?;
     // A desk row held by another transaction: the workplace proof takes the
@@ -2496,7 +2496,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     .map_err(|_| Error::Internal)??;
     let kept: bool = db.get().await?
         .query_one(
-            "SELECT c.status='archived' AND EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=c.tenant_id AND d.company_id=c.id AND d.person_id=3) FROM companies c WHERE c.tenant_id=1 AND c.id=2",
+            "SELECT c.status='archived' AND EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=c.tenant_id AND d.company_id=c.id AND d.user_id=6) FROM companies c WHERE c.tenant_id=1 AND c.id=2",
             &[],
         )
         .await?

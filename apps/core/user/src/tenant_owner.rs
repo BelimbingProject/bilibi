@@ -526,9 +526,10 @@ impl UserService {
                 },
             )
             .await?;
-            self.initialize_desk_in(tx, &scope, user, person, organisation)
+            self.link_initial_person_in(tx, &scope, user, person)
                 .await?;
         }
+        crate::desks::ensure_desk_in(tx, tenant, user, Some(company)).await?;
         Ok(())
     }
 }

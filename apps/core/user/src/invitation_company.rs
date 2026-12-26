@@ -1,44 +1,30 @@
 //! Desk selection for staff membership invitations. The invitation authorizes
 //! the first desk(s) through the same `DESK_MANAGE` company-reach guard as
-//! `core.user.desk.set`, and acceptance creates them in the membership
-//! transaction.
+//! `core.user.desk.set`, and acceptance assigns them directly to the user in
+//! the membership transaction without creating a contact.
 use crate::{accounts::field_error, InvitationError, UserService};
 use bilibi_company::{
     is_operating_in, operating_standing, require_writable_in, OperatingCompany, OperatingStanding,
     WriteError,
 };
 use bilibi_database::{Context, Error, MutationTransaction, Result};
-use bilibi_party_ids::OrganisationId;
-use bilibi_person::{PersonInput, PersonKind};
 use bilibi_tenancy::Scope;
 
 /// Audit principal for an acceptance that seats a company. The invitation
-/// authorised the Person and the desk; the invitee is not that authority.
+/// authorised the desk; the invitee is not that authority.
 pub(crate) const ACCEPT_PRINCIPAL: &str = "invitation-accept";
 
 /// Upper bound on operating companies selected on one invitation.
 pub(crate) const MAX_INVITATION_COMPANIES: usize = 50;
 
 /// First-owner bootstrap keeps the owner as the actor. Ordinary acceptance
-/// runs as the system because it can provision the Person and first desk.
+/// runs as the system because it assigns the first desk.
 pub(crate) fn accept_context(tenant: i64, user: i64, owner: bool) -> Context {
     if owner {
         Context::user(tenant, user, "user.invitation.accept")
     } else {
         Context::system(tenant, ACCEPT_PRINCIPAL, "user.invitation.accept")
     }
-}
-
-/// A contact name holds 160 characters. The account keeps the display name;
-/// the Person receives this prefix, on a character boundary, so a longer
-/// name still gets a desk.
-pub(crate) fn contact_name(name: &str) -> String {
-    name.trim()
-        .chars()
-        .take(160)
-        .collect::<String>()
-        .trim_end()
-        .to_owned()
 }
 
 /// The role-assignment sentence for a company that is not one of this tenant.
@@ -58,16 +44,6 @@ pub(crate) async fn companies(
     scope: &Scope,
 ) -> Result<Vec<OperatingCompany>> {
     crate::desks::manageable_operating_companies(client, scope).await
-}
-
-/// The sole eligible operating company, using at most two rows to detect
-/// ambiguity. Trading partners (customers, vendors and prospects outside the
-/// primary hierarchy) do not count as competing workplaces.
-pub(crate) async fn sole_company(
-    client: &(impl tokio_postgres::GenericClient + Sync),
-    tenant: i64,
-) -> Result<Option<i64>> {
-    bilibi_company::sole_writable_operating_company(client, tenant).await
 }
 
 /// Suggests a default operating company from the inviter's manageable
@@ -124,8 +100,9 @@ pub(crate) async fn resolve_company(
 ///   `DESK_MANAGE` target guard, writability, and operating standing.
 /// - When no company is supplied:
 ///   - If the inviter cannot manage desks in any operating company (e.g., an
-///     invite-only custom role without `admin.user.desk.manage`), returns an
-///     empty list so the invitation succeeds without assigning a desk.
+///     invite-only custom role without `admin.user.desk.manage`), falls back to
+///     the inviter's current operating company, else the tenant's primary
+///     company, so every accepted staff account gets a desk.
 ///   - If a default manageable operating company exists (current eligible desk
 ///     or sole manageable operating company), authorizes and returns it.
 ///   - If the inviter can manage multiple operating companies without a
@@ -136,16 +113,19 @@ pub(crate) async fn resolve_companies(
     requested: &[i64],
 ) -> std::result::Result<Vec<i64>, InvitationError> {
     if requested.is_empty() {
-        let manageable = companies(client, scope).await?;
-        if manageable.is_empty() {
-            return Ok(Vec::new());
-        }
-        let chosen = scope
+        let current = scope
             .default_company()
             .map_err(|withheld| {
                 InvitationError::Validation(vec![field_error("company_id", withheld.refusal())])
             })?
-            .map(|id| id.get())
+            .map(|id| id.get());
+        let manageable = companies(client, scope).await?;
+        if manageable.is_empty() {
+            let fallback =
+                crate::desks::resolve_fallback_company(client, scope.tenant(), current).await?;
+            return Ok(fallback.into_iter().collect());
+        }
+        let chosen = current
             .filter(|id| manageable.iter().any(|company| company.id == *id))
             .or_else(|| (manageable.len() == 1).then(|| manageable[0].id));
         return match chosen {
@@ -251,17 +231,12 @@ pub(crate) async fn company_names(
     Ok(names)
 }
 
-/// After the membership is active: when the invitation carries authorized
-/// operating companies, provisions a fresh Person (if the account has none)
-/// through `PersonService::provision_in` and assigns desks in every stored
-/// company via [`UserService::initialize_desks_in`].
-///
-/// An invitation with no stored companies (for example, sent by an invite-only
-/// role without `admin.user.desk.manage`) leaves the member deskless rather
-/// than inventing an unauthorized desk. Existing unlinked contacts are never
-/// claimed by email.
+/// After the membership is active: assigns desks in every stored operating
+/// company directly to `user` without creating a contact. When an older open
+/// invitation carried no company, falls back to the tenant's primary company
+/// via [`crate::desks::ensure_desk_in`].
 pub(crate) async fn seat(
-    service: &UserService,
+    _service: &UserService,
     tx: &mut MutationTransaction<'_>,
     tenant: i64,
     user: i64,
@@ -284,45 +259,25 @@ pub(crate) async fn seat(
         None => Vec::new(),
     };
     if companies.is_empty() {
+        if crate::desks::ensure_desk_in(tx, tenant, user, None)
+            .await?
+            .is_none()
+            && !crate::desks::seated(tx.sql(), tenant, user).await?
+        {
+            return Err(reissue());
+        }
         return Ok(());
     }
-    let mut organisations = Vec::with_capacity(companies.len());
-    for company in companies {
+    for &company in &companies {
         match require_writable_in(tx.sql(), tenant, company, true).await {
             Ok(_) if is_operating_in(tx.sql(), tenant, company).await? => {}
             Err(WriteError::Access(error)) => return Err(error),
             _ => return Err(reissue()),
         }
-        organisations.push(OrganisationId::new(company).map_err(|_| Error::Internal)?);
     }
-    let scope = service
-        .authentication
-        .authenticate(tx.sql(), tenant, user, String::new())
-        .await?;
-    let person = if let Some(person) = scope.actor().person() {
-        person
-    } else {
-        service
-            .persons
-            .provision_in(
-                tx,
-                &PersonInput {
-                    name: contact_name(&scope.user_name),
-                    kind: PersonKind::Human,
-                    email: Some(scope.email.clone()),
-                    phone: None,
-                },
-            )
-            .await
-            .map_err(|error| match error {
-                bilibi_person::WriteError::Backend(error) => error,
-                _ => Error::Invalid,
-            })?
-            .id
-    };
-    service
-        .initialize_desks_in(tx, &scope, user, person, &organisations)
-        .await?;
+    for company in companies {
+        crate::desks::write_record_in(tx, tenant, company, user).await?;
+    }
     Ok(())
 }
 

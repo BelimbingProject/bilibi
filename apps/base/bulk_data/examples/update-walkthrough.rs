@@ -672,7 +672,7 @@ async fn main() -> Result<(), Failure> {
         .await
         .expect("started");
     sql.execute(
-        "DELETE FROM user_desks WHERE tenant_id=1 AND person_id=1 AND company_id=1",
+        "DELETE FROM user_desks WHERE tenant_id=1 AND user_id=1 AND company_id=1",
         &[],
     )
     .await?;
@@ -689,7 +689,7 @@ async fn main() -> Result<(), Failure> {
         .get(0);
     println!("  person changes under its trace: {changed}");
     sql.execute(
-        "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,1,1) ON CONFLICT(tenant_id,person_id,company_id) DO NOTHING",
+        "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,1,1) ON CONFLICT(tenant_id,user_id,company_id) DO NOTHING",
         &[],
     )
     .await?;

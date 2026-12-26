@@ -70,7 +70,7 @@ async fn setup_fixture(
         .batch_execute(
             "INSERT INTO persons(id,tenant_id,code,name,kind) VALUES(4,1,'alex_admin','Alex Admin','human') ON CONFLICT DO NOTHING; \
              UPDATE users SET person_id=4 WHERE tenant_id=1 AND id=4; \
-             INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,4,1) ON CONFLICT DO NOTHING; \
+             INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,4,1) ON CONFLICT DO NOTHING; \
              INSERT INTO persons(id,tenant_id,code,name,kind,email) VALUES(940,1,'portal_role_customer','Siti Portal Customer','human','siti.roles@example.test') ON CONFLICT DO NOTHING; \
              SELECT setval(pg_get_serial_sequence('persons','id'), GREATEST((SELECT max(id) FROM persons), 1000));",
         )

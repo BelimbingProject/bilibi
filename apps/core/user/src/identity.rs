@@ -331,7 +331,7 @@ impl ActorVerifier for AccountVerifier {
                     "SELECT ARRAY(
                          SELECT d.company_id
                          FROM user_desks d
-                         JOIN users u ON u.tenant_id=d.tenant_id AND u.person_id=d.person_id AND u.id=$2
+                         JOIN users u ON u.tenant_id=d.tenant_id AND u.id=d.user_id AND u.id=$2
                          JOIN companies c ON c.tenant_id=d.tenant_id AND c.id=d.company_id
                          WHERE d.tenant_id=$1 AND u.kind='staff' AND u.deleted_at IS NULL AND c.deleted_at IS NULL
                          ORDER BY c.status='archived',
@@ -511,11 +511,12 @@ pub(crate) async fn list_accounts_on(
 }
 
 /// Writes the Person link, audited as the account, and ends the account's
-/// sessions and AI connections when that Person changes: its identity and desk
-/// reach would otherwise be stale until their next check. `own` is the holder's
-/// own request: when it gives the account its first Person, the AI connections
-/// and the session that asked stay and take that Person. Replacing or clearing
-/// a Person ends them whoever asks. Announced only after the commit.
+/// sessions and AI connections when that Person changes: its identity facet
+/// would otherwise be stale until the next check. Desks belong to the account
+/// and are untouched. `own` is the holder's own request: when it gives the
+/// account its first Person, the AI connections and the session that asked stay
+/// and take that Person. Replacing or clearing a Person ends them whoever asks.
+/// Announced only after the commit.
 pub(crate) async fn save_links_keeping(
     service: &UserService,
     tx: &mut MutationTransaction<'_>,
@@ -529,12 +530,11 @@ pub(crate) async fn save_links_keeping(
         .mutate(move |sql| {
             Box::pin(async move {
                 sql.execute(
-                    "UPDATE users SET person_id=$3,last_desk_id=CASE WHEN person_id IS NOT DISTINCT FROM $3 THEN last_desk_id ELSE NULL END,version=version+1,updated_at=now() WHERE tenant_id=$1 AND id=$2 AND kind='staff'",
+                    "UPDATE users SET person_id=$3,version=version+1,updated_at=now() WHERE tenant_id=$1 AND id=$2 AND kind='staff'",
                     &[
                         &tenant,
                         &id,
                         &links.person.map(PersonId::get),
-
                     ],
                 )
                 .await?;
@@ -635,27 +635,14 @@ impl UserService {
     ) -> std::result::Result<AccountLinks, LinkError> {
         self.set_person_link(db, scope, user, Some(person)).await
     }
-    /// Initializes a new staff account's person and desk in the creator's transaction.
-    pub(crate) async fn initialize_desk_in(
+    /// Links a newly bootstrapped staff account to its initial Person in the
+    /// creator's transaction. Desks are assigned separately via `desks.rs`.
+    pub(crate) async fn link_initial_person_in(
         &self,
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
         user: i64,
         person: PersonId,
-        company: OrganisationId,
-    ) -> Result<AccountLinks> {
-        self.initialize_desks_in(tx, scope, user, person, &[company])
-            .await
-    }
-    /// Initializes a new staff account's person and one or more desks in the
-    /// creator's transaction.
-    pub(crate) async fn initialize_desks_in(
-        &self,
-        tx: &mut MutationTransaction<'_>,
-        scope: &Scope,
-        user: i64,
-        person: PersonId,
-        companies: &[OrganisationId],
     ) -> Result<AccountLinks> {
         let row = tx
             .sql()
@@ -671,13 +658,10 @@ impl UserService {
             person: Some(person),
         };
         save_links(self, tx, user, before, links).await?;
-        for company in companies {
-            crate::desks::write_in(tx, scope, company.get(), person.get()).await?;
-        }
         Ok(links)
     }
-    /// Removes the staff account's Person link. Its sessions end because the
-    /// identity and the desks reached through that Person have changed.
+    /// Removes the staff account's Person link. Its sessions end because its
+    /// identity facet has changed; desks belong to the account and stay.
     pub async fn unlink(
         &self,
         db: &mut Db,
@@ -783,9 +767,6 @@ impl UserService {
             (user == scope.user()).then_some(&scope),
         )
         .await?;
-        if let Some(person) = person {
-            crate::desks::seat_sole_in(tx, scope.tenant(), person.get()).await?;
-        }
         Ok((links, account.version + 1))
     }
 }

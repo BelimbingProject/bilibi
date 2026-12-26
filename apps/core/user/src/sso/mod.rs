@@ -476,7 +476,7 @@ impl UserService {
     sql.execute("INSERT INTO users(id,tenant_id,identity_id,name,person_id,work_email) VALUES($1,$2,$3,$4,$5,$6)",&[&id,&tenant,&created.identity,&name,&person,&email]).await?;
     Ok((id,vec![created.change,change("user",id,json!(null),json!({"name":name,"work_email":email,"identity_id":created.identity,"person_id":person,"affiliation_id":affiliation,"organisation_id":company,"provisioned_by":"sso"}))]))
    })).await?;
-            crate::desks::provision_in(&mut tx, company, person).await?;
+            crate::desks::provision_in(&mut tx, company, id).await?;
             self.insert_external_link(&mut tx, c, id, &identity).await?;
             tx.mutate(move|sql|Box::pin(async move{sql.execute("UPDATE user_external_identities SET provisioned=true WHERE tenant_id=$1 AND provider_id=$2 AND user_id=$3",&[&tenant,&provider,&id]).await?;Ok(((),vec![change("user.sso_provisioning",id,json!(null),json!({"provider":provider,"provisioned":true}))]))})).await?;
             provisioned = true;
@@ -802,7 +802,7 @@ impl UserService {
         scope: &Scope,
     ) -> Result<bool> {
         let company = scope.current_company().map(|company| company.get());
-        let row=sql.query_one("SELECT NOT EXISTS(SELECT 1 FROM user_identity_providers p JOIN companies c ON c.tenant_id=p.tenant_id AND c.id=p.company_id AND c.deleted_at IS NULL WHERE p.tenant_id=$1 AND p.company_id=$4 AND p.enabled AND p.enforce_sso AND p.break_glass_user IS DISTINCT FROM $2 AND EXISTS(SELECT 1 FROM user_external_identities i WHERE i.tenant_id=p.tenant_id AND i.provider_id=p.id AND i.user_id=$2) AND EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=p.tenant_id AND d.company_id=p.company_id AND d.person_id=$3))",&[&scope.tenant(),&scope.user(),&scope.actor().person().map(|id|id.get()),&company]).await?;
+        let row=sql.query_one("SELECT NOT EXISTS(SELECT 1 FROM user_identity_providers p JOIN companies c ON c.tenant_id=p.tenant_id AND c.id=p.company_id AND c.deleted_at IS NULL WHERE p.tenant_id=$1 AND p.company_id=$3 AND p.enabled AND p.enforce_sso AND p.break_glass_user IS DISTINCT FROM $2 AND EXISTS(SELECT 1 FROM user_external_identities i WHERE i.tenant_id=p.tenant_id AND i.provider_id=p.id AND i.user_id=$2) AND EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=p.tenant_id AND d.company_id=p.company_id AND d.user_id=$2))",&[&scope.tenant(),&scope.user(),&company]).await?;
         Ok(row.get(0))
     }
     /// A connection whose sealed settings cannot be opened is left out and logged;

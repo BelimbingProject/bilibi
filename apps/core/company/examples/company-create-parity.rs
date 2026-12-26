@@ -202,7 +202,7 @@ async fn main() -> Result<(), Error> {
     let mut client = bilibi_walkthrough_fixture::checking().await?;
     client
         .execute(
-            "DELETE FROM user_desks WHERE tenant_id=$1 AND person_id=$2",
+            "DELETE FROM user_desks WHERE tenant_id=$1 AND user_id=$2",
             &[&1_i64, &1_i64],
         )
         .await?;
@@ -1089,7 +1089,7 @@ async fn main() -> Result<(), Error> {
         .await?;
     client
         .execute(
-            "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES($1,$2,$3)",
+            "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES($1,$2,$3)",
             &[&tenant, &1_i64, &1_i64],
         )
         .await?;

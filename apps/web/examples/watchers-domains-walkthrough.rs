@@ -311,7 +311,8 @@ async fn walkthrough() -> Result<()> {
         person
     };
     if admin.current_company().is_none() {
-        users.set_desk(db, &admin, 1, person.get(), true).await?;
+        let _ = person;
+        users.set_desk(db, &admin, 1, admin.user(), true).await?;
     }
     let client = db.get().await?;
     admin = auth

@@ -455,8 +455,8 @@ async fn main() -> Result<(), Failure> {
          UPDATE users SET person_id=11 WHERE tenant_id=1 AND id=2;
          UPDATE users SET person_id=12 WHERE tenant_id=1 AND id=3;
          UPDATE users SET person_id=2 WHERE tenant_id=1 AND id=7;
-         INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES
-            (1,4,1),(1,11,1),(1,12,1),(1,2,1)
+         INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES
+            (1,4,1),(1,2,1),(1,3,1),(1,7,1)
          ON CONFLICT DO NOTHING;
          SELECT setval(pg_get_serial_sequence('persons','id'),(SELECT max(id) FROM persons));",
         )

@@ -4,7 +4,6 @@
 //! tenant-wide `/users` index belongs to User Administration (K13).
 use bilibi_database::Db;
 mod detail;
-mod detail_desk;
 mod invite;
 mod ownership;
 mod profile;

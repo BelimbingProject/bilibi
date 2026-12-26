@@ -237,8 +237,8 @@ async fn main() -> Result<()> {
             WHERE NOT EXISTS (SELECT 1 FROM users u JOIN user_identities i ON i.id=u.identity_id
                 WHERE u.tenant_id=1 AND i.email='admin@example.test' AND u.person_id IS NOT NULL) RETURNING id),
           u AS (UPDATE users SET person_id=p.id FROM p,user_identities i
-            WHERE users.identity_id=i.id AND users.tenant_id=1 AND i.email='admin@example.test' RETURNING users.person_id)
-          INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT 1,person_id,1 FROM u ON CONFLICT DO NOTHING;
+            WHERE users.identity_id=i.id AND users.tenant_id=1 AND i.email='admin@example.test' RETURNING users.id)
+          INSERT INTO user_desks(tenant_id,user_id,company_id) SELECT 1,id,1 FROM u ON CONFLICT DO NOTHING;
          INSERT INTO platform_operator(tenant_id) VALUES(1) ON CONFLICT DO NOTHING",
     ).await?;
 
@@ -619,11 +619,13 @@ async fn main() -> Result<()> {
             h.scope.mutation_context("core.document.proof.no_desk"),
         )
         .await?;
-    let removed = tx.sql().execute(
-        "DELETE FROM user_desks d USING users u WHERE d.tenant_id=$1 AND u.tenant_id=d.tenant_id
-             AND u.id=$2 AND u.person_id=d.person_id AND d.company_id=$3",
-        &[&h.scope.tenant(), &h.scope.user(), &doc_pending.company_id],
-    ).await?;
+    let removed = tx
+        .sql()
+        .execute(
+            "DELETE FROM user_desks WHERE tenant_id=$1 AND user_id=$2 AND company_id=$3",
+            &[&h.scope.tenant(), &h.scope.user(), &doc_pending.company_id],
+        )
+        .await?;
     let preview_refused = h
         .documents
         .preview_update(

@@ -591,7 +591,7 @@ impl UserService {
             let row:i64=sql.query_one("INSERT INTO user_scim_users(tenant_id,provider_id,resource_id,user_id,document,person_id,affiliation_id) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id",&[&tenant,&provider,&id,&user,&saved,&person,&affiliation]).await?.get(0);
             Ok((user,vec![created.change,change("user",user,Value::Null,json!({"name":name,"work_email":email,"identity_id":created.identity,"person_id":person,"affiliation_id":affiliation,"organisation_id":company,"provisioned_by":"scim"})),change("user.scim_user",row,Value::Null,saved)]))
         })).await?;
-        crate::desks::provision_in(tx, company, person).await?;
+        crate::desks::provision_in(tx, company, user).await?;
         // The provisioning administrator explicitly controls the immutable subject.
         // No email lookup ever links an existing account.
         if let (Some(subject), Some(issuer)) = (
@@ -686,7 +686,14 @@ impl UserService {
             ]))
         })).await?;
         if active {
-            let has_desk = tx.sql().query_opt("SELECT 1 FROM user_desks WHERE tenant_id=$1 AND person_id=$2 AND company_id=$3", &[&c.tenant,&person,&c.company]).await?.is_some();
+            let has_desk = tx
+                .sql()
+                .query_opt(
+                    "SELECT 1 FROM user_desks WHERE tenant_id=$1 AND user_id=$2 AND company_id=$3",
+                    &[&c.tenant, &user, &c.company],
+                )
+                .await?
+                .is_some();
             if has_desk {
                 self.scim_apply_roles(tx, c, user).await?;
             } else {
@@ -753,7 +760,7 @@ impl UserService {
     ) -> Result<()> {
         let mut after = 0_i64;
         loop {
-            let users=tx.sql().query("SELECT s.user_id,s.active,(EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=u.tenant_id AND d.person_id=u.person_id AND d.company_id=$3) AND u.person_id=s.person_id AND u.deleted_at IS NULL) IS TRUE FROM user_scim_users s JOIN users u ON u.tenant_id=s.tenant_id AND u.id=s.user_id WHERE s.tenant_id=$1 AND s.provider_id=$2 AND ($4::text[] IS NULL OR s.resource_id=ANY($4)) AND s.user_id>$5 ORDER BY s.user_id LIMIT 200", &[&c.tenant,&c.id,&c.company,&members,&after]).await?;
+            let users=tx.sql().query("SELECT s.user_id,s.active,(EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=u.tenant_id AND d.user_id=u.id AND d.company_id=$3) AND u.person_id=s.person_id AND u.deleted_at IS NULL) IS TRUE FROM user_scim_users s JOIN users u ON u.tenant_id=s.tenant_id AND u.id=s.user_id WHERE s.tenant_id=$1 AND s.provider_id=$2 AND ($4::text[] IS NULL OR s.resource_id=ANY($4)) AND s.user_id>$5 ORDER BY s.user_id LIMIT 200", &[&c.tenant,&c.id,&c.company,&members,&after]).await?;
             if users.is_empty() {
                 break;
             }

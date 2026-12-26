@@ -35,7 +35,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
          INSERT INTO persons(id,tenant_id,code,name,kind)
          SELECT n,1,'diary_'||n,'Planner '||n,'human' FROM unnest(ARRAY[20,101,103]) n;
          UPDATE users SET person_id=CASE WHEN id=2 THEN 20 ELSE id END WHERE tenant_id=1 AND id IN (2,101,103);
-         INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,20,1),(1,101,1),(1,103,1);
+         INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,2,1),(1,101,1),(1,103,1);
          INSERT INTO core_activities(id,tenant_id,company_id,subject,status,starts_at,ends_at,assignee_user_id,created_by)
          OVERRIDING SYSTEM VALUE VALUES
          (1,1,1,'First','scheduled','2030-01-01 09:00Z','2030-01-01 10:30Z',101,2),
@@ -233,11 +233,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ),
         (
             "UPDATE core_activities SET company_id=1 WHERE tenant_id=1 AND id=508;
-          DELETE FROM user_desks WHERE tenant_id=1 AND person_id=101",
+          DELETE FROM user_desks WHERE tenant_id=1 AND user_id=101",
             &busy,
         ),
         (
-            "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,101,1)",
+            "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,101,1)",
             &visible,
         ),
     ] {
