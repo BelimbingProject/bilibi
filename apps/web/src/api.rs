@@ -1189,7 +1189,8 @@ impl Agent {
         // A busy bot learns of waiting chat from any other call (ADR 40): a
         // count only, never message text. The answer also names the tenant it
         // ran in, unless it already does.
-        if note_chat && !result.as_ref().is_ok_and(is_receipt) {
+        if note_chat {
+            let receipt = result.as_ref().is_ok_and(is_receipt);
             if let Ok(Value::Object(body)) = &mut result {
                 let waiting = self.access.chat_waiting(db, &self.scope).await;
                 if waiting > 0 {
@@ -1198,15 +1199,17 @@ impl Agent {
                         json!(waiting),
                     );
                 }
-                if !body.contains_key("tenant_id") && !body.contains_key("tenant_name") {
-                    body.insert("tenant_id".into(), json!(self.scope.tenant()));
-                    body.insert("tenant_name".into(), json!(self.scope.tenant_name));
-                }
-                if let Some(withheld) = self.scope.withheld_company() {
-                    body.insert(
-                        bilibi_base::agent_api::mcp::COMPANY_LEFT_OUT_FIELD.into(),
-                        bilibi_base::agent_api::mcp::company_left_out(withheld),
-                    );
+                if !receipt {
+                    if !body.contains_key("tenant_id") && !body.contains_key("tenant_name") {
+                        body.insert("tenant_id".into(), json!(self.scope.tenant()));
+                        body.insert("tenant_name".into(), json!(self.scope.tenant_name));
+                    }
+                    if let Some(withheld) = self.scope.withheld_company() {
+                        body.insert(
+                            bilibi_base::agent_api::mcp::COMPANY_LEFT_OUT_FIELD.into(),
+                            bilibi_base::agent_api::mcp::company_left_out(withheld),
+                        );
+                    }
                 }
             }
         }

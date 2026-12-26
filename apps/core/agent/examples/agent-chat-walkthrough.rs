@@ -1054,6 +1054,28 @@ async fn main() {
         key.is_string() && planned["result"]["structuredContent"]["valid"] == true,
         "plan the connection name",
     );
+    let rename_request = json!({"operations":rename,"request_key":key});
+    let (_, renamed) = mcp_call(&origin, &token2, "commit", rename_request.clone()).await;
+    ensure(
+        renamed["result"]["isError"] == false,
+        "save the connection name with one staff message queued",
+    );
+    let (_, rename_receipt) = mcp_call(&origin, &token2, "commit", rename_request).await;
+    ensure(
+        rename_receipt["result"]["structuredContent"]["replayed"] == true
+            && rename_receipt["result"]["structuredContent"]["chat_waiting"] == 1
+            && rename_receipt["result"]["content"]
+                .as_array()
+                .is_some_and(|lines| lines.iter().any(|line| line["text"] == "chat waiting: 1")),
+        "an MCP receipt signals the queued staff message in structured and text output",
+    );
+    let rename = json!([{"key":"core.agent.connection.rename","input":{"label":"Second desk"}}]);
+    let (_, planned) = mcp_call(&origin, &token2, "plan", json!({"operations":rename})).await;
+    let key = &planned["result"]["structuredContent"]["request_key"];
+    ensure(
+        key.is_string() && planned["result"]["structuredContent"]["valid"] == true,
+        "plan another connection name before switching tenants",
+    );
     let (st, mcp_plan_b) = mcp_call(&origin, &token2, "plan", switch_to_b.clone()).await;
     ensure(
         st == 200 && mcp_plan_b.pointer("/result/isError") != Some(&json!(true)),

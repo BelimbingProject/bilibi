@@ -550,11 +550,14 @@ impl Cli {
         }
         let mut body = json!({"operations": operations,"request_key":key});
         let mut review = self.api("/plans", Some(&body)).await?;
-        if let Some(saved @ Value::Object(_)) = review
+        if let Some(Value::Object(mut saved)) = review
             .as_object_mut()
             .and_then(|body| body.remove("committed"))
         {
-            return Self::committed(saved);
+            if let Some(waiting) = review.get_mut("chat_waiting") {
+                saved.insert("chat_waiting".into(), waiting.take());
+            }
+            return Self::committed(Value::Object(saved));
         }
         if review.get("valid").and_then(Value::as_bool) != Some(true) {
             self.store.forget_plan(&name, &reference);
