@@ -12,9 +12,7 @@ use bilibi_authz::{authorize_proof, holds_proof, reach_admits, reach_proof, Reac
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_events::{Events, NewEvent};
 use bilibi_party_ids::PersonId;
-use bilibi_principal_directory::{
-    DirectoryClient, DirectoryFuture, PrincipalDirectory, PrincipalKind, PrincipalRef, Query,
-};
+use bilibi_principal_directory::{DirectoryClient, DirectoryFuture};
 use bilibi_records::Records;
 use bilibi_tenancy::{ProofClient, ReadClient, Scope};
 use jiff::Timestamp;
@@ -419,8 +417,7 @@ async fn seen(
         })
 }
 
-/// Directory reads on a borrowed client, so a preview checks an assignee on
-/// the plan's own transaction.
+/// Resolve the invitation sender's name on the worker's transaction.
 pub(crate) struct Directory<'c>(pub &'c dyn ReadClient);
 impl DirectoryClient for Directory<'_> {
     fn query<'a>(
@@ -436,7 +433,7 @@ impl DirectoryClient for Directory<'_> {
 /// and the events it records.
 pub(crate) struct Store<'s> {
     pub records: &'s Records,
-    pub directory: &'s PrincipalDirectory,
+    pub authentication: &'s bilibi_tenancy::Authentication,
     pub events: &'s Events,
     pub notifications: &'s bilibi_notifications::NotificationBoundary,
     pub queue: &'s bilibi_queue::Queue,
@@ -492,15 +489,12 @@ impl Store<'_> {
         scope: &Scope,
         user: i64,
     ) -> Result<bool> {
-        let Ok(principal) = PrincipalRef::new(PrincipalKind::User, user) else {
-            return Ok(false);
-        };
-        let ranked = self
-            .directory
-            .rank(&Directory(client), scope, &[principal], &Query::default())
-            .await
-            .map_err(|_| Error::Internal)?;
-        Ok(!ranked.named.is_empty())
+        // Directory names survive deactivation for historical records.
+        Ok(self
+            .authentication
+            .live_staff(client, scope, &[user])
+            .await?
+            == [user])
     }
     /// The draft's field rules, then each touched reference for this actor.
     /// Returns the draft as it will be stored: checked references in their
@@ -528,7 +522,10 @@ impl Store<'_> {
         }
         if let (true, Some(assignee)) = (touched.assignee, draft.assignee) {
             if assignee > 0 && !self.active_account(client, scope, assignee).await? {
-                errors.push(FieldError::new("assignee", "is not an active account"));
+                errors.push(FieldError::new(
+                    "assignee",
+                    "Choose an active staff account.",
+                ));
             }
         }
         if touched.guests && draft.guests.len() <= model::MAX_GUESTS {

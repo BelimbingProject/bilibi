@@ -1,6 +1,6 @@
 //! A full first page of overlaps must never hide the next busy colleague.
 //! Run with scripts/run-walkthroughs.sh activity-availability.
-use bilibi_activity::{Activities, SERVICE};
+use bilibi_activity::{Activities, Patch, WriteError, SERVICE};
 use bilibi_agent_api::{page, Registry};
 use bilibi_database::Error;
 use serde_json::json;
@@ -246,6 +246,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(&reply["result"]["accounts"], expected, "after {change}");
     }
 
+    // The directory can still name a colleague after provisioning switches
+    // them off. The same account must stop being assignable immediately.
+    let activities = app.services.get::<Activities>(SERVICE)?;
+    let version = activities.get(&db, &scope, 4).await?.version;
+    let patch = Patch {
+        assignee: Some(103),
+        ..Patch::default()
+    };
+    for active in [false, true] {
+        client
+            .execute(
+                "UPDATE user_scim_users SET active=$1 WHERE tenant_id=1 AND user_id=103",
+                &[&active],
+            )
+            .await?;
+        let plan = activities
+            .preview_update(&**db.get().await?, &scope, 4, version, &patch)
+            .await;
+        if active {
+            plan?;
+        } else {
+            assert!(
+                matches!(plan, Err(WriteError::Invalid(errors)) if errors.iter().any(|e| e.field == "assignee"))
+            );
+        }
+    }
+
     input["except_id"] = json!(3);
     assert!(registry.read(&mut db, &scope, key, &input).await.is_err());
     input["except_id"] = json!(4);
@@ -323,7 +350,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
     let scope = app.security.guard(&db, &login.token).await?;
-    let activities = app.services.get::<Activities>(SERVICE)?;
     let connection = db.get().await?;
     bilibi_authz::authorize_company_proof(&**connection, &scope, 1, bilibi_activity::VIEW).await?;
     let bounds = (
