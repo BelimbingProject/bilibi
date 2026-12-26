@@ -243,6 +243,17 @@ pub struct InvitationResultPage<'a> {
     pub resend: bool,
 }
 
+/// The email-confirmation card, signed in or signed out.
+#[derive(Template)]
+#[template(path = "verify_email.html")]
+pub struct VerifyEmailPage<'a> {
+    pub heading: &'a str,
+    pub message: &'a str,
+    pub href: &'a str,
+    pub confirm: bool,
+    pub action: &'a str,
+}
+
 impl InvitationPage {
     pub fn new(form: &InvitationForm) -> askama::Result<Self> {
         Ok(Self {

@@ -368,9 +368,37 @@ async fn main() -> Outcome<()> {
         recipients(&sent) == [SHARED],
         "one mail, to the verified company address",
     )?;
+    let internal: String = client
+        .query_one(
+            "SELECT i.email FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.id=$1",
+            &[&pat],
+        )
+        .await?
+        .get(0);
+    check(
+        !users
+            .reset_link_valid(db, &internal, &token(&sent[0])?)
+            .await?,
+        "the recovery link belongs to the provider mailbox",
+    )?;
     users
         .reset_password(db, SHARED, &token(&sent[0])?, "first-company-pass")
         .await?;
+    let session = users.login(db, SHARED, "first-company-pass").await?;
+    check(
+        client
+            .query_one(
+                "SELECT email_verified_at IS NULL FROM user_identities WHERE email=$1",
+                &[&internal],
+            )
+            .await?
+            .get(0)
+            && users
+                .send_email_verification(db, &session.token, &session.csrf)
+                .await
+                .is_err(),
+        "company accounts confirm their address with the provider",
+    )?;
     check(
         world.lands_in(db, &app, SHARED, "first-company-pass").await == Some((1, pat)),
         "the new password signs in to the company account",
@@ -484,13 +512,6 @@ async fn main() -> Outcome<()> {
                 .is_some_and(|subject| subject.ends_with(&format!("({workspace})")))
         })
         .ok_or("no company link")?;
-    let internal: String = client
-        .query_one(
-            "SELECT i.email FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.id=$1",
-            &[&pat],
-        )
-        .await?
-        .get(0);
     let second: i64 = client
         .query_one(
             "INSERT INTO users(tenant_id,name,status,identity_id) SELECT 2,name,'active',identity_id FROM users WHERE id=$1 RETURNING id",

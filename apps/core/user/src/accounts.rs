@@ -137,6 +137,16 @@ pub(crate) fn profile_fields(
     }
 }
 
+pub(crate) fn validate_new_address(email: &str) -> std::result::Result<(), AccountError> {
+    if email.ends_with(".invalid") || bilibi_mail::Address::new(None, email).is_err() {
+        return Err(AccountError::Validation(vec![field_error(
+            "email",
+            EMAIL_FORMAT,
+        )]));
+    }
+    Ok(())
+}
+
 pub(crate) fn profile_version(scope: &Scope, account: &Account) -> String {
     Sha256::digest(
         json!([scope.tenant(), account.id, account.version, account.email])
@@ -178,6 +188,7 @@ pub(crate) async fn email_taken(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProfileOutcome {
     pub email_changed: bool,
+    pub confirmation_queued: bool,
 }
 
 /// One menu page the signed-in account may open: a landing-page choice.
@@ -466,9 +477,13 @@ impl UserService {
         }
         let email_changed = account.email != email;
         if account.name == name && !email_changed {
-            return Ok(ProfileOutcome { email_changed });
+            return Ok(ProfileOutcome {
+                email_changed,
+                confirmation_queued: false,
+            });
         }
         if email_changed {
+            validate_new_address(&email)?;
             self.sessions
                 .require_portable_authority(tx.sql(), &scope)
                 .await?;
@@ -491,6 +506,10 @@ impl UserService {
                 )
                 .await?;
                 if email_changed {
+                    sql.execute(
+                        "DELETE FROM password_reset_tokens WHERE identity_id=$1",
+                        &[&identity],
+                    ).await?;
                     sql.execute(
                         "UPDATE user_identities SET email=$3,email_verified_at=NULL,updated_at=now() WHERE id=(SELECT identity_id FROM users WHERE tenant_id=$1 AND id=$2)",
                         &[&tenant, &user, &new_email],
@@ -515,7 +534,24 @@ impl UserService {
             })
         })
         .await?;
-        Ok(ProfileOutcome { email_changed })
+        let mut confirmation_queued = false;
+        if email_changed {
+            match self.queue_email_verification(tx, &scope).await {
+                Ok(queued) => confirmation_queued = queued,
+                Err(crate::CredentialError::VerificationUnavailable) => {
+                    bilibi_module_registry::server_log!(
+                        Warning,
+                        "mail: confirmation for user {user} was not queued: verification is not configured"
+                    );
+                }
+                Err(crate::CredentialError::Other(error)) => return Err(error.into()),
+                Err(_) => return Err(Error::Internal.into()),
+            }
+        }
+        Ok(ProfileOutcome {
+            email_changed,
+            confirmation_queued,
+        })
     }
 
     /// The menu pages the actor can open right now, in menu order: the only

@@ -369,10 +369,7 @@ fn find_notice(reply: &Value, id: i64) -> Result<&Value> {
         .ok_or_else(|| format!("missing notification {id}").into())
 }
 
-async fn recovery_mail(
-    mailbox: &bilibi_mail::Mailbox,
-    before: usize,
-) -> Result<bilibi_mail::Parsed> {
+async fn wait_mail(mailbox: &bilibi_mail::Mailbox, before: usize) -> Result<bilibi_mail::Parsed> {
     for _ in 0..50 {
         let entries = mailbox.entries()?;
         if entries.len() > before {
@@ -384,7 +381,7 @@ async fn recovery_mail(
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    Err("recovery email did not arrive".into())
+    Err("email did not arrive".into())
 }
 
 async fn action_count(client: &tokio_postgres::Client, key: &str) -> Result<i64> {
@@ -932,7 +929,7 @@ async fn main() -> Result<()> {
             )
             .await?;
         }
-        let mail = recovery_mail(&mailbox, before).await?;
+        let mail = wait_mail(&mailbox, before).await?;
         ensure(
             mail.to.len() == 1
                 && mail.to[0].email == "viewer@example.test"
@@ -1472,6 +1469,10 @@ async fn main() -> Result<()> {
             &format!("browser and AI history use {key}"),
         )?;
     }
+    confirmation::run(db, &app, &mailbox).await?;
     println!("PASS user settings browser and AI Connect parity");
     Ok(())
 }
+
+#[path = "support/confirmation.rs"]
+mod confirmation;

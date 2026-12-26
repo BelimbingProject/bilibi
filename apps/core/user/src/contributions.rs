@@ -74,6 +74,7 @@ inventory::submit! { Contribution::new(VOCABULARY, "core/user", Provenance { mod
     system_principals: &[bilibi_authz::SystemPrincipalDefinition { name: crate::alerts::PRINCIPAL, capabilities: &[crate::alerts::DELIVER, crate::alerts::EMAIL_DELIVER] }],
 }) }
 inventory::submit! { Contribution::new(CREDENTIAL_PATHS, "core/user.reset-password", Provenance { module: "core/user", source: file!(), line: line!() }, &CredentialPath { path: "/reset-password/{token}" }) }
+inventory::submit! { Contribution::new(CREDENTIAL_PATHS, "core/user.verify-email", Provenance { module: "core/user", source: file!(), line: line!() }, &CredentialPath { path: "/verify-email/{token}" }) }
 inventory::submit! { Contribution::new(CREDENTIAL_PATHS, "core/user.accept-invitation", Provenance { module: "core/user", source: file!(), line: line!() }, &CredentialPath { path: "/accept/{token}" }) }
 inventory::submit! { Contribution::new(CREDENTIAL_PATHS, "core/user.resend-invitation", Provenance { module: "core/user", source: file!(), line: line!() }, &CredentialPath { path: "/accept/{token}/resend" }) }
 inventory::submit! { Contribution::new(CREDENTIAL_PATHS, "core/user.portal-reset-password", Provenance { module: "core/user", source: file!(), line: line!() }, &CredentialPath { path: "/portal/reset/{token}" }) }

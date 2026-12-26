@@ -3,12 +3,13 @@
 //! Signing needs `BILIBI_USER_SIGNING_KEY` (64 hex characters), kept apart from
 //! the Settings and Media keys; without it verification is unavailable.
 use crate::{CredentialError, UserService};
-use bilibi_database::Db;
-use bilibi_database::{Change, Context, Error};
+use bilibi_database::{Change, Context, Db, Error, MutationTransaction};
 use bilibi_mail::{Address, Message};
+use bilibi_tenancy::Scope;
 use hmac::{Hmac, KeyInit, Mac};
 use serde_json::json;
 use sha2::Sha256;
+use tokio_postgres::GenericClient;
 
 const MAX_AGE_SECONDS: i64 = 3600;
 
@@ -76,7 +77,146 @@ fn decode_hex(text: &str) -> Option<Vec<u8>> {
         .flatten()
 }
 
+const RECIPIENT: &str = "SELECT i.id,i.email,i.email_verified_at IS NOT NULL,
+    extract(epoch FROM clock_timestamp())::bigint,
+    i.verification_sent_at > clock_timestamp() - interval '1 minute',u.name
+    FROM users u JOIN user_identities i ON i.id=u.identity_id
+    JOIN tenants t ON t.id=u.tenant_id
+    WHERE u.tenant_id=$1 AND u.id=$2 AND u.kind='staff' AND u.work_email IS NULL
+    AND lower(i.email) NOT LIKE '%.invalid'
+    AND u.status='active' AND u.deleted_at IS NULL
+    AND i.status='active' AND i.deleted_at IS NULL
+    AND t.status='active' AND t.deleted_at IS NULL";
+
+struct Recipient {
+    identity: i64,
+    email: String,
+    verified: bool,
+    now: i64,
+    recent: bool,
+    name: String,
+}
+
+async fn recipient(
+    sql: &(impl GenericClient + Sync),
+    tenant: i64,
+    user: i64,
+    lock: bool,
+) -> Result<Option<Recipient>, Error> {
+    let query = if lock {
+        format!("{RECIPIENT} FOR UPDATE OF u,i FOR SHARE OF t")
+    } else {
+        RECIPIENT.to_owned()
+    };
+    let Some(row) = sql.query_opt(&query, &[&tenant, &user]).await? else {
+        return Ok(None);
+    };
+    Ok(Some(Recipient {
+        identity: row.get(0),
+        email: row.get(1),
+        verified: row.get(2),
+        now: row.get(3),
+        recent: row.get::<_, Option<bool>>(4).unwrap_or(false),
+        name: row.get(5),
+    }))
+}
+
+struct Delivery {
+    identity: i64,
+    message: Message,
+    link: String,
+}
+
+pub(crate) fn wait_to_resend() -> Error {
+    Error::Refused("Wait a minute before requesting another link.".into())
+}
+
 impl UserService {
+    pub(crate) fn verification_configured(&self) -> bool {
+        self.signer.key.is_some()
+    }
+
+    async fn prepare_verification(
+        &self,
+        sql: &tokio_postgres::Transaction<'_>,
+        scope: &Scope,
+        lock: bool,
+    ) -> Result<Option<Delivery>, CredentialError> {
+        self.sessions.require_portable_authority(sql, scope).await?;
+        let (tenant, user) = (scope.tenant(), scope.user());
+        let to = recipient(sql, tenant, user, lock)
+            .await?
+            .ok_or(Error::Forbidden)?;
+        if to.verified {
+            return Err(CredentialError::AlreadyVerified);
+        }
+        let token = self.signer.sign(tenant, user, &to.email, to.now)?;
+        if to.recent {
+            return Ok(None);
+        }
+        let link = format!("{}/verify-email/{token}", self.origin);
+        let wording = self
+            .templates
+            .platform_wording(crate::wording::EMAIL_VERIFICATION, &[])?;
+        let address = Address::new(Some(&to.name), &to.email)
+            .or_else(|_| Address::new(None, &to.email))
+            .map_err(|_| Error::Invalid)?;
+        let message = Message::text(
+            address,
+            wording["subject"].clone(),
+            crate::wording::around_link(&wording, &link),
+        );
+        Ok(Some(Delivery {
+            identity: to.identity,
+            message,
+            link,
+        }))
+    }
+
+    pub(crate) async fn preview_verification(
+        &self,
+        sql: &tokio_postgres::Transaction<'_>,
+        scope: &Scope,
+    ) -> Result<(), CredentialError> {
+        self.prepare_verification(sql, scope, false)
+            .await?
+            .ok_or_else(wait_to_resend)?;
+        Ok(())
+    }
+
+    // Reserve the minute on the locked identity, in the caller's transaction.
+    // A preview or rolled-back profile change never spends the mail budget.
+    async fn reserve_verification(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+    ) -> Result<Option<Delivery>, CredentialError> {
+        let Some(mail) = self.prepare_verification(tx.sql(), scope, true).await? else {
+            return Ok(None);
+        };
+        let identity = mail.identity;
+        tx.mutate(move |sql| {
+            Box::pin(async move {
+                sql.execute(
+                    "UPDATE user_identities SET verification_sent_at=clock_timestamp() WHERE id=$1",
+                    &[&identity],
+                )
+                .await?;
+                Ok((
+                    (),
+                    vec![Change {
+                        kind: "user_identity".into(),
+                        id: identity,
+                        old: json!({}),
+                        new: json!({"email_confirmation":"requested"}),
+                    }],
+                ))
+            })
+        })
+        .await?;
+        Ok(Some(mail))
+    }
+
     /// Emails the signed-in account a verification link for its current address.
     pub async fn send_email_verification(
         &self,
@@ -84,50 +224,67 @@ impl UserService {
         token: &str,
         csrf: &str,
     ) -> Result<(), CredentialError> {
-        let client = db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let scope = self.sessions.activity(&**client, token).await?;
         if scope.csrf != csrf {
             return Err(Error::Forbidden.into());
         }
-        let (tenant, user) = (scope.tenant(), scope.user());
-        let row = client
-            .query_opt(
-                "SELECT u.name,i.email,i.email_verified_at IS NOT NULL FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.status='active' AND i.deleted_at IS NULL WHERE u.tenant_id=$1 AND u.id=$2 AND u.status='active' AND u.deleted_at IS NULL",
-                &[&tenant, &user],
+        let mut tx = self
+            .mutations
+            .begin(
+                &mut *client,
+                scope.mutation_context("user.send_verification"),
             )
-            .await
-            .map_err(Error::from)?
-            .ok_or(Error::Unauthorized)?;
-        let (name, email, verified): (String, String, bool) = (row.get(0), row.get(1), row.get(2));
-        if verified {
-            return Err(CredentialError::AlreadyVerified);
-        }
-        let issued = time_now(client).await?;
-        let link = format!(
-            "{}/verify-email/{}",
-            self.origin,
-            self.signer.sign(tenant, user, &email, issued)?
-        );
-        let wording = self
-            .templates
-            .platform_wording(crate::wording::EMAIL_VERIFICATION, &[])?;
-        let message = Message::text(
-            Address::new(Some(&name), &email).map_err(|_| Error::Invalid)?,
-            wording["subject"].clone(),
-            crate::wording::around_link(&wording, &link),
-        );
+            .await?;
+        let mail = self
+            .reserve_verification(&mut tx, &scope)
+            .await?
+            .ok_or_else(wait_to_resend)?;
+        tx.commit().await?;
         db.release();
         self.mailer
-            .deliver_linked_for(db, tenant, &message, Some(&link))
+            .deliver_linked_for(db, scope.tenant(), &mail.message, Some(&mail.link))
             .await
             .map(|_| ())
-            .map_err(|error| {
-                bilibi_module_registry::server_log!(
-                    Warning,
-                    "mail: verification for user {user} was not delivered: {error}"
-                );
-                CredentialError::Delivery
-            })
+            .map_err(|_| CredentialError::Delivery)
+    }
+
+    /// A quick correction still saves the address even during the cooldown.
+    pub(crate) async fn queue_email_verification(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+    ) -> Result<bool, CredentialError> {
+        let Some(mail) = self.reserve_verification(tx, scope).await? else {
+            return Ok(false);
+        };
+        let (tenant, user) = (scope.tenant(), scope.user());
+        let (mailer, background) = (self.mailer.clone(), self.background.clone());
+        tx.after_commit(move || {
+            background.spawn("an email verification", move |mut db| async move {
+                if let Err(error) = mailer
+                    .deliver_linked_for(&mut db, tenant, &mail.message, Some(&mail.link))
+                    .await
+                {
+                    bilibi_module_registry::server_log!(
+                        Warning,
+                        "mail: verification for user {user} was not delivered: {error}"
+                    );
+                }
+            });
+        });
+        Ok(true)
+    }
+
+    /// Returns whether the address named by a valid link is already confirmed.
+    pub async fn email_verification_status(
+        &self,
+        db: &Db,
+        link: &str,
+    ) -> Result<bool, CredentialError> {
+        let link = Link::parse(link)?;
+        let client = db.get().await.map_err(Error::from)?;
+        Ok(link.check(&self.signer, &**client, false).await?.verified)
     }
 
     /// The link proves control of the mailbox, so no sign-in is required.
@@ -136,56 +293,29 @@ impl UserService {
         db: &mut Db,
         link: &str,
     ) -> Result<Verification, CredentialError> {
-        let invalid = || CredentialError::InvalidOrExpiredToken;
-        let parts: Vec<_> = link.split('.').collect();
-        let [version, tenant, user, issued, tag] = parts[..] else {
-            return Err(invalid());
-        };
-        let (tenant, user, issued): (i64, i64, i64) = (
-            tenant.parse().map_err(|_| invalid())?,
-            user.parse().map_err(|_| invalid())?,
-            issued.parse().map_err(|_| invalid())?,
-        );
-        let tag = decode_hex(tag).ok_or_else(invalid)?;
-        if version != "v1" || tenant <= 0 || user <= 0 {
-            return Err(invalid());
-        }
+        let link = Link::parse(link)?;
         let client = db.get_mut().await.map_err(Error::from)?;
-        let row = client
-            .query_opt(
-                "SELECT i.email,i.email_verified_at IS NOT NULL,extract(epoch from now())::bigint FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.status='active' AND i.deleted_at IS NULL JOIN tenants t ON t.id=u.tenant_id WHERE u.tenant_id=$1 AND u.id=$2 AND u.status='active' AND u.deleted_at IS NULL AND t.deleted_at IS NULL AND t.status='active'",
-                &[&tenant, &user],
-            )
-            .await
-            .map_err(Error::from)?
-            .ok_or_else(invalid)?;
-        let (email, verified, now): (String, bool, i64) = (row.get(0), row.get(1), row.get(2));
-        // MAC first, in constant time; age is reported only for authentic links.
-        self.signer
-            .mac(tenant, user, &email, issued)?
-            .verify_slice(&tag)
-            .map_err(|_| invalid())?;
-        if now - issued > MAX_AGE_SECONDS || issued > now + 60 {
-            return Err(invalid());
-        }
-        if verified {
-            return Ok(Verification::AlreadyVerified);
-        }
         let mut tx = self
             .mutations
             .begin(
                 &mut *client,
-                Context::user(tenant, user, "user.verify_email"),
+                Context::user(link.tenant, link.user, "user.verify_email"),
             )
             .await?;
-        let identity = crate::sign_in_identity::id(tx.sql(), tenant, user).await?;
+        // Hold the address, membership and tenant through both the check and the write.
+        let to = link.check(&self.signer, tx.sql(), true).await?;
+        if to.verified {
+            tx.rollback().await?;
+            return Ok(Verification::AlreadyVerified);
+        }
         let marked = tx
             .mutate(move |sql| {
                 Box::pin(async move {
                     let changed = sql
                         .execute(
-                            "UPDATE user_identities SET email_verified_at=now(),updated_at=now() WHERE id=(SELECT identity_id FROM users WHERE tenant_id=$1 AND id=$2) AND email_verified_at IS NULL",
-                            &[&tenant, &user],
+                            "UPDATE user_identities SET email_verified_at=now(),updated_at=now()
+                 WHERE id=$1 AND email=$2 AND email_verified_at IS NULL",
+                            &[&to.identity, &to.email],
                         )
                         .await?;
                     if changed != 1 {
@@ -195,7 +325,7 @@ impl UserService {
                         (),
                         vec![Change {
                             kind: "user_identity".into(),
-                            id: identity,
+                            id: to.identity,
                             old: json!({"email_verified":false}),
                             new: json!({"email_verified":true}),
                         }],
@@ -208,17 +338,62 @@ impl UserService {
                 tx.commit().await?;
                 Ok(Verification::Verified)
             }
-            // A concurrent click verified it first.
-            Err(Error::NotFound) => Ok(Verification::AlreadyVerified),
+            Err(Error::NotFound) => Err(CredentialError::InvalidOrExpiredToken),
             Err(error) => Err(error.into()),
         }
     }
 }
 
-async fn time_now(client: &tokio_postgres::Client) -> Result<i64, CredentialError> {
-    Ok(client
-        .query_one("SELECT extract(epoch from now())::bigint", &[])
-        .await
-        .map_err(Error::from)?
-        .get(0))
+struct Link {
+    tenant: i64,
+    user: i64,
+    issued: i64,
+    tag: Vec<u8>,
+}
+impl Link {
+    fn parse(link: &str) -> Result<Self, CredentialError> {
+        let invalid = || CredentialError::InvalidOrExpiredToken;
+        let mut parts = link.split('.');
+        let [Some("v1"), Some(tenant), Some(user), Some(issued), Some(tag), None] =
+            std::array::from_fn(|_| parts.next())
+        else {
+            return Err(invalid());
+        };
+        let tenant = tenant.parse().map_err(|_| invalid())?;
+        let user = user.parse().map_err(|_| invalid())?;
+        if tenant <= 0 || user <= 0 || tag.len() != 64 {
+            return Err(invalid());
+        }
+        Ok(Self {
+            tenant,
+            user,
+            issued: issued.parse().map_err(|_| invalid())?,
+            tag: decode_hex(tag).ok_or_else(invalid)?,
+        })
+    }
+
+    async fn check(
+        &self,
+        signer: &Signer,
+        sql: &(impl GenericClient + Sync),
+        lock: bool,
+    ) -> Result<Recipient, CredentialError> {
+        let invalid = || CredentialError::InvalidOrExpiredToken;
+        let to = recipient(sql, self.tenant, self.user, lock)
+            .await?
+            .ok_or_else(invalid)?;
+        signer
+            .mac(self.tenant, self.user, &to.email, self.issued)?
+            .verify_slice(&self.tag)
+            .map_err(|_| invalid())?;
+        if !(to.now - MAX_AGE_SECONDS..=to.now + 60).contains(&self.issued)
+            || !matches!(
+                crate::identity::standing(sql, self.tenant, self.user).await?,
+                crate::identity::Standing::Live(_)
+            )
+        {
+            return Err(invalid());
+        }
+        Ok(to)
+    }
 }

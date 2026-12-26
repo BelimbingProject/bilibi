@@ -737,7 +737,8 @@ impl UserService {
     }
 
     /// Consumes the one-time token, replaces the password and ends every
-    /// session of the account. Unknown, frozen, expired and reused tokens are
+    /// session of the account. A link sent to the sign-in address marks that
+    /// address verified. Unknown, frozen, expired and reused tokens are
     /// indistinguishable.
     pub async fn reset_password(
         &self,
@@ -791,6 +792,16 @@ impl UserService {
         if locked != Some(identity) {
             return Err(CredentialError::InvalidOrExpiredToken);
         }
+        // The link proves the address it was sent to. An internal company
+        // address is not that mailbox, so only a matching sign-in email is verified.
+        let proves_sign_in: bool = tx
+            .sql()
+            .query_one(
+                "SELECT lower(email)=$2 AND lower(email) NOT LIKE '%.invalid' AND email_verified_at IS NULL FROM user_identities WHERE id=$1",
+                &[&identity, &email],
+            )
+            .await?
+            .get(0);
         let claimed = tx
             .mutate(move |sql| {
                 Box::pin(async move {
@@ -805,15 +816,21 @@ impl UserService {
                         return Err(Error::NotFound);
                     }
                     sql.execute(
-                        "UPDATE user_identities SET password_hash=$2,password_version=password_version+1,updated_at=now() WHERE id=$1",
-                        &[&identity, &replacement],
+                        "UPDATE user_identities SET password_hash=$2,password_version=password_version+1,email_verified_at=CASE WHEN $3 THEN now() ELSE email_verified_at END,updated_at=now() WHERE id=$1",
+                        &[&identity, &replacement, &proves_sign_in],
                     )
                     .await?;
+                    let mut old = json!({"password_hash":"previous"});
+                    let mut new = json!({"password_hash":"replaced"});
+                    if proves_sign_in {
+                        old["email_verified"] = json!(false);
+                        new["email_verified"] = json!(true);
+                    }
                     let mut changes = vec![Change {
                         kind: "user_identity".into(),
                         id: identity,
-                        old: json!({"password_hash":"previous"}),
-                        new: json!({"password_hash":"replaced"}),
+                        old,
+                        new,
                     }];
                     // The emailed link proves the holder: a sign-in lock ends.
                     let kind = crate::credential_attempts::Kind::SignIn;
