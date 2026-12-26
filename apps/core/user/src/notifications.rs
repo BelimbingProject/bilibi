@@ -172,8 +172,8 @@ pub async fn count(client: &impl GenericClient, scope: &Scope, status: Status) -
         .get(0))
 }
 
-/// The agent asks for an exact offset. The inbox follows the last remaining
-/// page when a row leaves the current filter.
+/// The agent keeps the requested offset. The inbox moves an out-of-range
+/// request to the last matching page, or to page one if no rows match.
 pub(crate) enum PageRequest {
     Agent,
     Inbox(Status),
@@ -186,7 +186,9 @@ pub(crate) struct Page {
     pub offset: i64,
 }
 
-/// One snapshot, including counts on empty pages. Only the inbox needs an unread badge.
+/// Reads the rows and matching total from one snapshot, even on an empty page.
+/// For the inbox, the same snapshot supplies the unread count and the offset
+/// used by both the row query and the pager.
 pub(crate) async fn page(
     client: &impl GenericClient,
     scope: &Scope,
