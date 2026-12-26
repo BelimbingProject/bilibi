@@ -1,12 +1,6 @@
-//! Manual walkthrough against an explicitly disposable database that already
-//! ran `migrate` and `seed-production` (the ISO list). Real app services and
-//! walkthrough-fixture sessions, no assertions: it prints each outcome for
-//! inspection. It installs the fixture and rewrites tenant 1's used
-//! currencies, rates and base currency, so never point it at a shared database.
-//!
-//! ```sh
-//! BILIBI_CURRENCY_DEMO=disposable cargo run -p bilibi-currency --example currency-walkthrough --locked
-//! ```
+//! See "Runtime check" in `apps/core/currency/README.md` for setup and usage.
+//! The walkthrough installs fixtures and changes company and currency data
+//! in tenant 1. Use a disposable database.
 use bilibi_agent_api::page::{Call, PageContracts, SERVICE as PAGE_CONTRACTS};
 use bilibi_currency::{
     Currencies, Date, Decimal, Places, Quote, RateInput, Refusal, Request, Share, DISPLAY_READ,
@@ -721,6 +715,74 @@ async fn main() -> Result<(), Error> {
         {
             return Err("expected viewer display currency to be None after clear".into());
         }
+    }
+    // Exercise the page with repeated, inherited and archived bases. The
+    // last company is outside the page: its bad setting must not be decoded.
+    let pages = app
+        .services
+        .get::<bilibi_ui::page::PageService<Scope, bilibi_database::Error>>(
+            "core/currency.pages",
+        )?;
+    db.get().await?.batch_execute(
+        "INSERT INTO companies(id,tenant_id,name,code,status)
+         SELECT n,1,'Extra '||n,'extra_'||n,'active' FROM generate_series(101,139) n ON CONFLICT DO NOTHING;
+         UPDATE companies SET status='archived' WHERE tenant_id=1 AND id=3;
+         INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted)
+         VALUES ('currency.base',1,'company',1,to_jsonb('SGD'::text),false),
+                ('currency.base',1,'company',3,to_jsonb('HRK'::text),false),
+                ('currency.base',1,'company',100,'123',false),
+                ('currency.base',1,'company',999,'123',false),
+                ('currency.base',1,'company',139,'123',false);"
+    ).await?;
+    let settings = app
+        .services
+        .get::<bilibi_settings::Settings>("base/settings.store")?;
+    let ids = [
+        OrganisationId::new(2)?,
+        OrganisationId::new(100)?,
+        OrganisationId::new(999)?,
+    ];
+    let values = settings
+        .company_values_for(&**db.get().await?, &admin, bilibi_currency::BASE_KEY, &ids)
+        .await?;
+    if values != vec![(2, json!("SGD"))] {
+        return Err("a missing or foreign company supplied a base".into());
+    }
+    let empty = Default::default();
+    let html = pages
+        .0
+        .render(bilibi_ui::page::PageRequest {
+            operation: "currencies",
+            scope: Some(&admin),
+            path: &empty,
+            query: &empty,
+            body: &[],
+            framed: false,
+            db,
+        })
+        .await?
+        .html;
+    for (id, code, editable) in [
+        (1, "SGD", true),
+        (2, "SGD", true),
+        (3, "HRK", false),
+        (4, "", true),
+    ] {
+        let field = html
+            .split_once(&format!("id=\"currency-company-{id}\""))
+            .and_then(|(_, rest)| rest.split_once('>'))
+            .ok_or("missing company currency")?
+            .0;
+        if !field.contains(&format!("data-value=\"{code}\""))
+            || !field.contains(&format!("data-editable=\"{editable}\""))
+        {
+            return Err(format!("wrong currency or edit permission for company {id}").into());
+        }
+    }
+    if html.matches("id=\"currency-company-fact-").count() != 100
+        || html.contains("Private other-tenant company")
+    {
+        return Err("unexpected company currency list".into());
     }
     Ok(())
 }

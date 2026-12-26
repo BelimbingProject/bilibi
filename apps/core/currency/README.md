@@ -84,7 +84,7 @@ All three are tenant capabilities contributed to `tenant_owner`. `current`, `cho
 ## Pages and agents
 
 - `/currencies`: one page, one menu item, two tabs kept in the address.
-  - **Base currency** (the default): the tenant's base currency and each company's own, chosen in place from every current currency, the used ones first. Each shows its full label (`ALL — Albanian lek`); an archived company is marked so and shows its currency without an edit control, because it refuses every change.
+  - **Base currency** (the default). Choose the tenant or company base in place from current currencies, with used currencies first. Each row shows the full currency label, even for a withdrawn currency. A company without its own base follows the tenant base. The tab marks archived companies and displays their base read-only.
   - **Exchange rates** (`?tab=rates`): the rates, edited in place, a dialog to add one (its refusal listed above the fields and dropped from a field once it changes), the row's delete icon that opens a confirm, and a currency conversion calculator: two rows of an amount and its currency that answer each other through the same `convert` modules use, with the rate's date and source on one line and "Add this rate" when none is recent enough. The tab's guidance says how long a rate applies and the oldest rate a conversion uses. The date fields start as today on the tenant's [day](../../base/datetime/README.md#company-days).
 - Operations: `core.currency.list`, `.rates.list`, `.convert` and `.display.read` (reads), and the reviewed writes `.base.set`, `.display.set`, `.rates.set` and `.rates.delete`. The Currencies page and the Appearance display-currency panel call these same contracts (`core/currency.pages` `PageWrites`).
 
@@ -97,3 +97,5 @@ BILIBI_CURRENCY_DEMO=disposable cargo run -p bilibi-currency --example currency-
 ```
 
 It prints a person without the capability refused, the base and rates marking currencies used, each conversion path, rounding at 0 and 3 places, stale and missing rates, a second tenant keeping its own, `check` marking a new currency used while refusing a withdrawn or unknown code, and the per-account preferred display currency flow (default unset, `core.currency.display.read`/`.set`, stale version conflict, withdrawn/unknown refusal, not marking used, per-account isolation, `NoRate` fallback, live-rate conversion and clearing).
+
+The walkthrough also checks which companies appear on the Base currency tab, their stored overrides, and whether each base is editable.
