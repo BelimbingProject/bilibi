@@ -46,8 +46,8 @@ Every example under `apps/**/examples` that checks and exits runs, each on its o
 | Step | Job | What it does |
 | --- | --- | --- |
 | Select | `Select the walkthroughs` | `scripts/select-walkthroughs.py` picks what the pull request runs, then spreads it over at most six jobs by the build and run times the last `main` run recorded, plus one job for the reports timing proof and one for the mounted group. |
-| Build once | `Build the walkthroughs` | Compiles the app, the fixture and each module's dependencies once, from `main`'s saved Rust build, and shares every compiled crate with the walkthrough jobs as an artifact. Linked examples are not shared (each is about 170 MB). |
-| Run | `Walkthroughs (N of M)`, `Walkthroughs (reports)`, `Walkthroughs (mounted)` | Restores the compiled crates, compiles and links its own examples in one Cargo call, and runs them with `scripts/run-walkthroughs.sh`, three at once. The reports timing proof is the only walkthrough in its job. The mounted group runs one at a time. |
+| Build once | `Build the walkthroughs` | Restores `main`'s saved Rust build and builds the app and fixture. The runner uses Cargo's package graph to select warm-up examples that add package coverage beyond those binaries and earlier selections. The job shares compiled crates as an artifact and discards the linked warm-up examples (each is about 170 MB). |
+| Run | `Walkthroughs (N of M)`, `Walkthroughs (reports)`, `Walkthroughs (mounted)` | Restores the compiled crates, builds and links the examples it runs, and runs them with `scripts/run-walkthroughs.sh`, three at once. The reports timing proof is the only walkthrough in its job. The mounted group runs one at a time. |
 
 - **Three tiers:** a pull request runs a fraction of the walkthroughs, `main` runs everything every few hours, and the nightly run repeats the full set from a clean database.
 

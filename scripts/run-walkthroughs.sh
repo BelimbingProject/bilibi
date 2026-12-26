@@ -907,10 +907,9 @@ prepare_stylesheet
 binary_packages=(bilibi-web bilibi-walkthrough-fixture)
 "${cargo_build[@]}" --locked "${binary_packages[@]/#/--package=}" --bins
 
-# Cargo builds each package's library and dev dependencies with any one
-# of its examples. Skip the disposable link when the app, fixture or a
-# previously selected example already builds them all. Consumers still
-# build every selected program, including colliding names, as before.
+# Use package IDs to estimate which disposable links add dependencies
+# to the shared build. Include direct dev dependencies for example
+# candidates, since the binary build does not enable them.
 if [[ $build_only == 1 ]]; then
   candidates=()
   for entry in "${entries[@]}"; do
