@@ -151,6 +151,14 @@ pub trait ActorVerifier: Send + Sync {
     ) -> ProofFuture<'a, Option<OrganisationId>> {
         Box::pin(async { Ok(None) })
     }
+    fn live_staff_for_assignment<'a>(
+        &'a self,
+        _client: &'a dyn ProofClient,
+        _tenant: i64,
+        _account: i64,
+    ) -> ProofFuture<'a, bool> {
+        Box::pin(async { Ok(false) })
+    }
     /// Which of `accounts` of `tenant` are live staff now, by the standing
     /// [`ActorVerifier::verify`] applies, in id order. The default asks
     /// `verify` once per account; Core User answers in one read.
@@ -1048,6 +1056,18 @@ impl Authentication {
             .get()
             .ok_or(Error::Unauthorized)?
             .verify(client, scope.tenant(), account)
+            .await
+    }
+    pub async fn live_staff_for_assignment(
+        &self,
+        client: &dyn ProofClient,
+        scope: &Scope,
+        account: i64,
+    ) -> Result<bool> {
+        self.verifier
+            .get()
+            .ok_or(Error::Unauthorized)?
+            .live_staff_for_assignment(client, scope.tenant(), account)
             .await
     }
     /// Which of `accounts` are live staff of the scope's tenant, in id order:

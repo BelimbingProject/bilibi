@@ -246,32 +246,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(&reply["result"]["accounts"], expected, "after {change}");
     }
 
-    // The directory can still name a colleague after provisioning switches
-    // them off. The same account must stop being assignable immediately.
     let activities = app.services.get::<Activities>(SERVICE)?;
-    let version = activities.get(&db, &scope, 4).await?.version;
-    let patch = Patch {
-        assignee: Some(103),
-        ..Patch::default()
-    };
-    for active in [false, true] {
-        client
-            .execute(
-                "UPDATE user_scim_users SET active=$1 WHERE tenant_id=1 AND user_id=103",
-                &[&active],
-            )
-            .await?;
-        let plan = activities
-            .preview_update(&**db.get().await?, &scope, 4, version, &patch)
-            .await;
-        if active {
-            plan?;
-        } else {
-            assert!(
-                matches!(plan, Err(WriteError::Invalid(errors)) if errors.iter().any(|e| e.field == "assignee"))
-            );
-        }
-    }
 
     input["except_id"] = json!(3);
     assert!(registry.read(&mut db, &scope, key, &input).await.is_err());
@@ -303,6 +278,63 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(!row.contains("Staff only") && !row.contains("First"));
     assert!(!row.contains("meet.example.test") && !row.contains("invite-fixture"));
     assert!(!page.contains("id=\"activity-retry-availability\""));
+
+    let original = activities.get(&db, &scope, 4).await?;
+    assert_eq!(original.assignee_user_id, 2);
+    let patch = Patch {
+        assignee: Some(103),
+        ..Patch::default()
+    };
+    let (_, proposed) = activities
+        .preview_update(&**db.get().await?, &scope, 4, original.version, &patch)
+        .await?;
+    assert_eq!(proposed.assignee, Some(103));
+    for active in [false, true] {
+        client
+            .execute(
+                "UPDATE user_scim_users SET active=$1 WHERE tenant_id=1 AND user_id=103",
+                &[&active],
+            )
+            .await?;
+        let plan = activities
+            .preview_update(&**db.get().await?, &scope, 4, original.version, &patch)
+            .await;
+        if active {
+            assert_eq!(plan?.1.assignee, Some(103));
+        } else {
+            assert!(
+                matches!(plan, Err(WriteError::Invalid(errors)) if errors.iter().any(|e| e.field == "assignee"))
+            );
+        }
+
+        let connection = db.get_mut().await?;
+        let mut tx = app
+            .mutations
+            .begin(
+                &mut *connection,
+                scope.mutation_context("activity.availability.reassign"),
+            )
+            .await?;
+        let saved = activities
+            .update(&mut tx, &scope, 4, original.version, &patch)
+            .await;
+        if active {
+            saved?;
+            tx.commit().await?;
+        } else {
+            assert!(
+                matches!(saved, Err(WriteError::Invalid(errors)) if errors.iter().any(|e| e.field == "assignee"))
+            );
+            tx.rollback().await?;
+        }
+        let persisted = activities.get(&db, &scope, 4).await?;
+        let expected = if active {
+            (103, original.version + 1)
+        } else {
+            (2, original.version)
+        };
+        assert_eq!((persisted.assignee_user_id, persisted.version), expected);
+    }
 
     input["user_ids"] = json!([101]);
     client.execute("UPDATE principal_capabilities SET is_allowed=false WHERE tenant_id=1 AND user_id=2 AND capability='core.activity.manage'", &[]).await?;

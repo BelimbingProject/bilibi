@@ -489,12 +489,15 @@ impl Store<'_> {
         scope: &Scope,
         user: i64,
     ) -> Result<bool> {
-        // Directory names survive deactivation for historical records.
-        Ok(self
+        match self
             .authentication
-            .live_staff(client, scope, &[user])
-            .await?
-            == [user])
+            .account_identity(client, scope, user)
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err(Error::Unauthorized | Error::Invalid) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
     /// The draft's field rules, then each touched reference for this actor.
     /// Returns the draft as it will be stored: checked references in their
@@ -521,7 +524,12 @@ impl Store<'_> {
             }
         }
         if let (true, Some(assignee)) = (touched.assignee, draft.assignee) {
-            if assignee > 0 && !self.active_account(client, scope, assignee).await? {
+            if assignee > 0
+                && !self
+                    .authentication
+                    .live_staff_for_assignment(client, scope, assignee)
+                    .await?
+            {
                 errors.push(FieldError::new(
                     "assignee",
                     "Choose an active staff account.",
