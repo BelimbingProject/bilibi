@@ -1,7 +1,7 @@
 //! Erasure approval for the walkthroughs, the way an operator and an approver
 //! reach it: publish the case's default rules once per company, send a
 //! verified erasure for approval, then decide it through the case's action
-//! (`Engine::execute_action`), as Waiting for my approval does.
+//! (`Engine::execute_action`), as Waiting for me does.
 use bilibi_database::Db;
 use bilibi_database::MutationBoundary;
 use bilibi_privacy::{Privacy, RequestView, ERASURE_CASE, ERASURE_DECIDE};

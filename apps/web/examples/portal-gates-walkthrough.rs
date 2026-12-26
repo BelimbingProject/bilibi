@@ -931,8 +931,8 @@ async fn main() -> Result<std::process::ExitCode> {
         assert_eq!(status, 200, "{path} opens once gates pass");
         if path == "/portal" {
             assert!(
-                body.contains("Your portal") && !body.contains("Your customer portal"),
-                "/portal must use plain 'Your portal' copy"
+                !body.contains("Your portal") && !body.contains("Your customer portal"),
+                "/portal welcome has no line under the name"
             );
         }
         if path == "/portal/account" {

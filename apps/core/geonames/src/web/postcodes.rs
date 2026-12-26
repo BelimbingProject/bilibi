@@ -117,7 +117,7 @@ bilibi_ui::record_fields! { "core/geonames", mod fields {
     COUNTRY: bilibi_ui::RecordField::new("country_iso", "Country", bilibi_ui::RecordFieldType::String).slot("country_name"),
     POSTCODE: bilibi_ui::RecordField::new("postcode", "Postcode", bilibi_ui::RecordFieldType::String),
     PLACE_NAME: bilibi_ui::RecordField::new("place_name", "Place name", bilibi_ui::RecordFieldType::String),
-    ADMIN1: bilibi_ui::RecordField::new("admin1_division", "First-level division", bilibi_ui::RecordFieldType::String).slot("admin1_code"),
+    ADMIN1: bilibi_ui::RecordField::new("admin1_division", "State or province", bilibi_ui::RecordFieldType::String).slot("admin1_code"),
     LATITUDE: bilibi_ui::RecordField::new("latitude", "Latitude", bilibi_ui::RecordFieldType::Float),
     LONGITUDE: bilibi_ui::RecordField::new("longitude", "Longitude", bilibi_ui::RecordFieldType::Float),
     ACCURACY: bilibi_ui::RecordField::new("accuracy", "Accuracy", bilibi_ui::RecordFieldType::String),
@@ -130,7 +130,7 @@ fn builtins() -> Vec<BuiltinColumn> {
         sortable("place_name", "Place name", "postcodes-sort-place"),
         sortable(
             "admin1_code",
-            "First-level division",
+            "State or province",
             "postcodes-sort-admin1",
         ),
         sortable("updated_at", "Updated", "postcodes-sort-updated"),

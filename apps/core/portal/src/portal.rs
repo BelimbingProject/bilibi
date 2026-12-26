@@ -144,7 +144,7 @@ impl Home {
         }
         let mut body = render(&Header {
             title: Html::text(&format!("Welcome, {}", scope.user_name)),
-            subtitle: "Your portal",
+            subtitle: "",
             ..Header::default()
         })?;
         let mut card = Html::text(&notice["body"]);

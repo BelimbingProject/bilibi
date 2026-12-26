@@ -272,7 +272,7 @@ bilibi_dashboard::contribute!(
     "core/user",
     bilibi_dashboard::Widget::new(
         "base-dashboard-user-stats",
-        "Users with desks",
+        "Users",
         "user.dashboard-users"
     )
     .order(20)
