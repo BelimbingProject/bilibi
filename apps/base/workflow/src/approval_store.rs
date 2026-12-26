@@ -918,18 +918,24 @@ impl Engine {
         if facts.company != saved.company || facts.revision != saved.revision {
             return Err(Error::Conflict);
         }
-        let (_, policy) = self
+        let (policy_id, policy) = self
             .current_policy(sql, scope, facts.company, case.key)
             .await?;
-        let snapshot: ApprovalPolicy = serde_json::from_value(
-            sql.query_one(
-                "SELECT policy FROM base_workflow_approval_policies WHERE tenant_id=$1 AND id=$2",
-                &[&scope.tenant(), &saved.policy_id],
+        let saved_policy: ApprovalPolicy;
+        let snapshot = if policy_id == saved.policy_id {
+            &policy
+        } else {
+            saved_policy = serde_json::from_value(
+                sql.query_one(
+                    "SELECT policy FROM base_workflow_approval_policies WHERE tenant_id=$1 AND id=$2",
+                    &[&scope.tenant(), &saved.policy_id],
+                )
+                .await?
+                .get(0),
             )
-            .await?
-            .get(0),
-        )
-        .map_err(|_| Error::Invalid)?;
+            .map_err(|_| Error::Invalid)?;
+            &saved_policy
+        };
         policy.validate(&case)?;
         snapshot.validate(&case)?;
         let stage = saved.stages.get(saved.stage_index).ok_or(Error::Invalid)?;
