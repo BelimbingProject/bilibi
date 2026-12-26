@@ -183,6 +183,7 @@ pub(crate) struct Page {
     pub items: Vec<Item>,
     pub total: i64,
     pub unread: Option<i64>,
+    pub offset: i64,
 }
 
 /// One snapshot, including counts on empty pages. Only the inbox needs an unread badge.
@@ -197,7 +198,7 @@ pub(crate) async fn page(
         return Err(Error::Invalid);
     }
     let (status, start, unread) = match request {
-        PageRequest::Agent => (Status::All, "$4", "NULL::bigint"),
+        PageRequest::Agent => (Status::All, "$4::bigint", "NULL::bigint"),
         PageRequest::Inbox(status) => {
             // Reuse the filtered count on Unread. Otherwise the badge can use
             // the partial unread index independently of the filtered count.
@@ -217,13 +218,14 @@ pub(crate) async fn page(
             SELECT count(*) AS total, {unread} AS unread
             FROM notifications WHERE tenant_id=$1 AND user_id=$2{clause}
         )
-        SELECT p.*,c.total,c.unread
+        SELECT p.*,c.total,c.unread,bounds.page_offset
         FROM counted c
+        CROSS JOIN LATERAL (VALUES ({start})) bounds(page_offset)
         LEFT JOIN LATERAL (
             SELECT {COLUMNS} FROM notifications
             WHERE tenant_id=$1 AND user_id=$2{clause}
             ORDER BY created_at DESC,id DESC
-            LIMIT $3 OFFSET {start}
+            LIMIT $3 OFFSET bounds.page_offset
         ) p ON true
         ORDER BY p.created_at DESC,p.id DESC",
         clause = status.clause(),
@@ -235,6 +237,7 @@ pub(crate) async fn page(
     Ok(Page {
         total: counts.get("total"),
         unread: counts.get("unread"),
+        offset: counts.get("page_offset"),
         items: rows
             .iter()
             .filter(|row| row.get::<_, Option<i64>>(0).is_some())

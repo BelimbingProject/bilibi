@@ -251,7 +251,8 @@ async fn render_inbox(
     .await?;
     let unread = page.unread.ok_or(Error::Internal)?;
     let total = u64::try_from(page.total).map_err(|_| Error::Internal)?;
-    list.clamp_to_last_page(total.div_ceil(list.page_size), true);
+    let effective_offset = u64::try_from(page.offset).map_err(|_| Error::Internal)?;
+    list.page = effective_offset / list.page_size + 1;
     let display = users
         .display
         .for_actor(client, scope, &users.locales, None)
