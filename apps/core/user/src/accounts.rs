@@ -515,6 +515,19 @@ impl UserService {
             })
         })
         .await?;
+        if email_changed {
+            match self.queue_email_verification(tx, tenant, user).await {
+                Ok(()) | Err(crate::CredentialError::AlreadyVerified) => {}
+                Err(crate::CredentialError::VerificationUnavailable) => {
+                    bilibi_module_registry::server_log!(
+                        Warning,
+                        "mail: confirmation for user {user} was not queued: verification is not configured"
+                    );
+                }
+                Err(crate::CredentialError::Other(error)) => return Err(error.into()),
+                Err(_) => return Err(Error::Internal.into()),
+            }
+        }
         Ok(ProfileOutcome { email_changed })
     }
 
