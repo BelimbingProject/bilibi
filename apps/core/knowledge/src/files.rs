@@ -1,7 +1,7 @@
 //! Private `base/media` attachment ownership (`core.knowledge.article`),
 //! staging for 1-step `article.create` and `article.save`, bounded 4 MiB AI
 //! file reads (`core.knowledge.file.read`), and portal customer downloads.
-use crate::{store, Knowledge, AUTHOR, FILE_RECORD, MANAGE, MAX_FILES, PORTAL_VIEW, VIEW};
+use crate::{portal, store, Knowledge, AUTHOR, FILE_RECORD, MANAGE, MAX_FILES, PORTAL_VIEW, VIEW};
 use bilibi_agent_api::{inline_file, InlineFile, INLINE_READ_BYTES};
 use bilibi_authz::{authorize_portal, authorize_proof, holds_proof};
 use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
@@ -143,10 +143,12 @@ impl SubjectOwner for KnowledgeFiles {
                 return self.authorize(client, scope, action, subject_id).await;
             }
             if scope.actor().kind() == AccountKind::Customer {
+                let portal = PortalScope::seal(scope.clone())?;
                 authorize_proof(client, scope, PORTAL_VIEW).await?;
                 if !store::portal_enabled_proof(client, scope.tenant()).await? {
                     return Err(Error::NotFound);
                 }
+                portal::enforce_installed_portal_hooks(client, &portal).await?;
                 let visible = client
                     .query_opt(
                         "SELECT 1 FROM core_knowledge_files f \
@@ -412,6 +414,7 @@ impl Knowledge {
             if !store::portal_is_enabled(&self.settings, &**client, fresh.scope().tenant()).await? {
                 return Err(Error::NotFound);
             }
+            portal::enforce_portal_hooks(&**client, &fresh, &self.portal_hooks).await?;
             let exists = client
                 .query_opt(
                     "SELECT 1 FROM core_knowledge_files f \

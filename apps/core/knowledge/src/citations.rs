@@ -69,41 +69,21 @@ impl Citation {
         if fragment.is_empty() || fragment.len() > 200 {
             return None;
         }
-        if let Some((s_str, e_str)) = fragment.split_once('-') {
-            if !s_str.is_empty()
-                && !e_str.is_empty()
-                && s_str.bytes().all(|b| b.is_ascii_digit())
-                && e_str.bytes().all(|b| b.is_ascii_digit())
-            {
-                let start = s_str.parse::<i32>().ok()?;
-                let end = e_str.parse::<i32>().ok()?;
-                if start >= 0 && (start < end || (start == 0 && end == 0)) {
-                    return Some(Self {
-                        article_id,
-                        revision_id,
-                        revision_number: 0,
-                        position: 0,
-                        slug: String::new(),
-                        start,
-                        end,
-                    });
-                }
-            }
-        }
         let valid_slug = fragment
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_');
         if !valid_slug {
             return None;
         }
+        let (start, end) = digit_span(fragment).unwrap_or((0, 0));
         Some(Self {
             article_id,
             revision_id,
             revision_number: 0,
             position: 0,
             slug: fragment.to_owned(),
-            start: 0,
-            end: 0,
+            start,
+            end,
         })
     }
 
@@ -115,6 +95,20 @@ impl Citation {
                 || self.start < self.end
                 || (self.start == 0 && self.end == 0))
     }
+}
+
+fn digit_span(fragment: &str) -> Option<(i32, i32)> {
+    let (start_text, end_text) = fragment.split_once('-')?;
+    if start_text.is_empty()
+        || end_text.is_empty()
+        || !start_text.bytes().all(|b| b.is_ascii_digit())
+        || !end_text.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let start = start_text.parse::<i32>().ok()?;
+    let end = end_text.parse::<i32>().ok()?;
+    (start >= 0 && (start < end || (start == 0 && end == 0))).then_some((start, end))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -299,13 +293,18 @@ fn judge_citation(
             resolved.revision_number = rev.number;
             if resolved.slug.is_empty() && resolved.start == 0 && resolved.end == 0 {
                 resolved.slug = passages::SUMMARY_SLUG.into();
-            } else if !resolved.slug.is_empty() && resolved.start == 0 && resolved.end == 0 {
-                if let Some(sec) = passages::outline(&rev.draft.body_markdown)
-                    .into_iter()
-                    .find(|s| s.slug == resolved.slug)
-                {
-                    resolved.start = sec.start;
-                    resolved.end = sec.end;
+            } else if !resolved.slug.is_empty() {
+                let span_alias = resolved.slug == format!("{}-{}", resolved.start, resolved.end);
+                if (resolved.start == 0 && resolved.end == 0) || span_alias {
+                    if let Some(sec) = passages::outline(&rev.draft.body_markdown)
+                        .into_iter()
+                        .find(|s| s.slug == resolved.slug)
+                    {
+                        resolved.start = sec.start;
+                        resolved.end = sec.end;
+                    } else if span_alias && resolved.start < resolved.end {
+                        resolved.slug.clear();
+                    }
                 }
             }
             match live {
@@ -347,4 +346,29 @@ async fn live_by_article(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Citation;
+
+    #[test]
+    fn digit_fragment_keeps_its_slug_and_span() {
+        let citation = Citation::from_key("knowledge:4@9#2024-2025").expect("key");
+        assert_eq!(citation.slug, "2024-2025");
+        assert_eq!((citation.start, citation.end), (2024, 2025));
+        assert_eq!(citation.key(), "knowledge:4@9#2024-2025");
+    }
+
+    #[test]
+    fn legacy_span_key_keeps_character_offsets() {
+        let citation = Citation::from_key("knowledge:4@9#0-10").expect("key");
+        assert_eq!(citation.slug, "0-10");
+        assert_eq!((citation.start, citation.end), (0, 10));
+        let legacy = Citation {
+            slug: String::new(),
+            ..citation
+        };
+        assert_eq!(legacy.key(), "knowledge:4@9#0-10");
+    }
 }

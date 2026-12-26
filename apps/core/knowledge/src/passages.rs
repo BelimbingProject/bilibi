@@ -3,7 +3,7 @@
 //! synchronous publish-time passage indexing into `core_knowledge_passages`.
 use bilibi_database::{Error, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::HashSet;
 use tokio_postgres::{GenericClient, Transaction};
 
 /// Target character length before packing splits a section at paragraph breaks.
@@ -83,14 +83,14 @@ pub fn slugify(title: &str) -> String {
     }
 }
 
-fn unique_slug(base: &str, seen: &mut HashMap<String, usize>) -> String {
-    let count = seen.entry(base.to_owned()).or_insert(0);
-    *count += 1;
-    if *count == 1 {
-        base.to_owned()
-    } else {
-        format!("{base}-{count}")
+fn unique_slug(base: &str, seen: &mut HashSet<String>) -> String {
+    let mut n = 2usize;
+    let mut candidate = base.to_owned();
+    while !seen.insert(candidate.clone()) {
+        candidate = format!("{base}-{n}");
+        n += 1;
     }
+    candidate
 }
 
 /// Extract the full heading outline of `markdown`, with each section's subtree
@@ -230,21 +230,24 @@ pub(crate) fn resolve_cited_text(
     end: i32,
 ) -> Option<String> {
     if let Some(slug) = slug.map(str::trim).filter(|s| !s.is_empty()) {
+        let span_alias = slug == format!("{start}-{end}");
         if slug == SUMMARY_SLUG && start == 0 && end == 0 {
             let head = head_text(title, summary);
             return (!head.is_empty()).then_some(head);
         }
-        if start == 0 && end == 0 {
-            if slug == INTRO_SLUG {
+        if span_alias || (start == 0 && end == 0) {
+            if !span_alias && slug == INTRO_SLUG {
                 let first_heading = parse_raw_headings(markdown)
                     .first()
                     .map_or(markdown.len(), |h| h.byte_start);
                 let intro = markdown[..first_heading].trim();
                 return (!intro.is_empty()).then(|| cut_chars(intro, MAX_CHARS).to_owned());
             }
-            let found = extract_sections(markdown, &[slug.to_owned()]).pop();
-            if let Some((_, text)) = found {
+            if let Some((_, text)) = extract_sections(markdown, &[slug.to_owned()]).pop() {
                 return Some(text);
+            }
+            if span_alias && start < end {
+                return slice_chars(markdown, start, end);
             }
         }
     }
@@ -445,8 +448,7 @@ fn parse_raw_headings(markdown: &str) -> Vec<ParsedSection> {
 }
 
 fn parse_sections(markdown: &str) -> Vec<ParsedSection> {
-    let mut seen_slugs = HashMap::new();
-    seen_slugs.insert(SUMMARY_SLUG.into(), 1);
+    let mut seen_slugs = HashSet::from([SUMMARY_SLUG.to_owned(), INTRO_SLUG.to_owned()]);
     let mut sections = vec![ParsedSection {
         level: 0,
         title: String::new(),
@@ -583,4 +585,36 @@ fn split_oversized(markdown: &str, start: usize, end: usize) -> Vec<(usize, usiz
         spans.push((from, last));
     }
     spans
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{outline, replace_section, resolve_cited_text};
+
+    #[test]
+    fn issued_heading_slugs_stay_unique() {
+        let markdown = "## Reset\n\nFirst.\n\n## Reset 2\n\nSecond.\n\n## Reset\n\nThird.\n";
+        let slugs: Vec<_> = outline(markdown).into_iter().map(|s| s.slug).collect();
+        assert_eq!(slugs, ["reset", "reset-2", "reset-3"]);
+        let patched = replace_section(markdown, "reset-3", "## Reset\n\nReplaced.").unwrap();
+        assert!(patched.contains("First."));
+        assert!(patched.contains("Second."));
+        assert!(patched.contains("Replaced."));
+        assert!(!patched.contains("Third."));
+    }
+
+    #[test]
+    fn digit_heading_is_quoted_ahead_of_the_same_span() {
+        let body = "## 2024-2025\n\nFiscal year.\n";
+        let text =
+            resolve_cited_text("Notes", "", body, Some("2024-2025"), 2024, 2025).expect("heading");
+        assert!(text.contains("Fiscal year"));
+    }
+
+    #[test]
+    fn unmatched_digit_span_still_quotes_characters() {
+        let text =
+            resolve_cited_text("Notes", "", "abcdefghijMORE", Some("0-10"), 0, 10).expect("span");
+        assert_eq!(text, "abcdefghij");
+    }
 }

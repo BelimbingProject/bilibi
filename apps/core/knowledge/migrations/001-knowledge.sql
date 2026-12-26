@@ -7,15 +7,15 @@
 CREATE FUNCTION core_knowledge_search_terms(
     config regconfig,
     title text,
-    questions text[],
+    questions text,
     summary text,
     body text,
-    tags text[]
+    tags text
 ) RETURNS tsvector LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
     SELECT setweight(to_tsvector(config, coalesce(title, '')), 'A')
-        || setweight(to_tsvector(config, array_to_string(coalesce(questions, '{}'::text[]), ' ')), 'A')
+        || setweight(to_tsvector(config, coalesce(questions, '')), 'A')
         || setweight(to_tsvector(config, coalesce(summary, '')), 'B')
-        || setweight(to_tsvector(config, array_to_string(coalesce(tags, '{}'::text[]), ' ')), 'B')
+        || setweight(to_tsvector(config, coalesce(tags, '')), 'B')
         || setweight(to_tsvector(config, coalesce(body, '')), 'C')
 $$;
 
@@ -101,16 +101,23 @@ CREATE TABLE core_knowledge_revisions (
     deleted_at timestamptz,
     version bigint NOT NULL DEFAULT 1 CHECK (version >= 1),
     search_vector tsvector GENERATED ALWAYS AS (
-        core_knowledge_search_terms('english', title, questions, summary, body_markdown, tags)
+        core_knowledge_search_terms(
+            'english',
+            title,
+            array_to_string(coalesce(questions, '{}'::text[]), ' '),
+            summary,
+            body_markdown,
+            array_to_string(coalesce(tags, '{}'::text[]), ' ')
+        )
     ) STORED,
     simple_search_vector tsvector GENERATED ALWAYS AS (
         core_knowledge_search_terms(
             'simple',
             bilibi_searchable(title),
-            questions,
+            bilibi_searchable(array_to_string(coalesce(questions, '{}'::text[]), ' ')),
             bilibi_searchable(summary),
             bilibi_searchable(body_markdown),
-            tags
+            bilibi_searchable(array_to_string(coalesce(tags, '{}'::text[]), ' '))
         )
     ) STORED,
     UNIQUE (tenant_id, id),

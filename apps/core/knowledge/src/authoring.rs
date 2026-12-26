@@ -187,6 +187,18 @@ pub(crate) async fn check_can_publish_or_submit_on(
     Ok("published")
 }
 
+pub(crate) fn preview_publish_status(
+    candidate: &'static str,
+    publish_at: &str,
+) -> Result<&'static str> {
+    if candidate != "published" {
+        return Ok(candidate);
+    }
+    let later = crate::publishing::parse_instant(publish_at)?
+        .is_some_and(|instant| instant > jiff::Timestamp::now());
+    Ok(if later { "approved" } else { candidate })
+}
+
 fn merge_draft_for_save(existing: &Draft, input: &SaveArticleInput) -> Result<Draft> {
     let mut body = match &input.body_markdown {
         Some(raw) => raw.clone(),
@@ -389,7 +401,8 @@ impl Knowledge {
             gaps::check_closes_gap(client, scope.tenant(), gap_id).await?;
         }
         let target_status = if input.publish {
-            check_can_publish_or_submit_on(self, client, &scope).await?
+            let candidate = check_can_publish_or_submit_on(self, client, &scope).await?;
+            preview_publish_status(candidate, &cleaned.publish_at)?
         } else {
             "draft"
         };
@@ -549,7 +562,8 @@ impl Knowledge {
             gaps::check_closes_gap(client, scope.tenant(), gap_id).await?;
         }
         let target_status = if input.publish {
-            check_can_publish_or_submit_on(self, client, &scope).await?
+            let candidate = check_can_publish_or_submit_on(self, client, &scope).await?;
+            preview_publish_status(candidate, &merged.publish_at)?
         } else {
             "draft"
         };
@@ -723,5 +737,27 @@ impl Knowledge {
         }
 
         self.revision_on(tx.sql(), &scope, article_id, None).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::preview_publish_status;
+
+    #[test]
+    fn future_publish_previews_as_approved() {
+        let later = (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(24)).to_string();
+        assert_eq!(
+            preview_publish_status("published", &later).unwrap(),
+            "approved"
+        );
+        assert_eq!(
+            preview_publish_status("published", "").unwrap(),
+            "published"
+        );
+        assert_eq!(
+            preview_publish_status("in_review", &later).unwrap(),
+            "in_review"
+        );
     }
 }

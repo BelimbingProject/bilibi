@@ -3,7 +3,10 @@
 //! and service-context draft creation (`draft_from`).
 use crate::{
     approval::{self, MoveStep, CASE_KEY, REVIEW_SUBJECT_KEY},
-    authoring::{check_can_publish_or_submit_on, publish_or_submit_draft_in, CreateArticleInput},
+    authoring::{
+        check_can_publish_or_submit_on, preview_publish_status, publish_or_submit_draft_in,
+        CreateArticleInput,
+    },
     store, workflow, Draft, Knowledge, Reference, Revision, APPROVE, ARTICLE_RECORD, AUTHOR,
     MANAGE, PUBLISH, REVISION_RECORD, VIEW,
 };
@@ -32,7 +35,7 @@ impl Knowledge {
         input: &TransitionInput,
     ) -> Result<Value> {
         let scope = self.fresh(client, scope, VIEW).await?;
-        let rev = self
+        let mut rev = self
             .revision_on(client, &scope, input.article_id, None)
             .await?;
         if rev.version != input.version {
@@ -41,7 +44,8 @@ impl Knowledge {
         let target = match input.to.trim() {
             "publish" | "published" => {
                 if rev.status == "draft" {
-                    check_can_publish_or_submit_on(self, client, &scope).await?
+                    let candidate = check_can_publish_or_submit_on(self, client, &scope).await?;
+                    preview_publish_status(candidate, &rev.draft.publish_at)?
                 } else if rev.status == "approved" {
                     bilibi_authz::authorize_key(client, &scope, PUBLISH).await?;
                     "published"
@@ -69,6 +73,11 @@ impl Knowledge {
                 if !holds_proof(client, &scope, APPROVE).await? {
                     bilibi_authz::authorize_key(client, &scope, PUBLISH).await?;
                 }
+                let expire_id = unpublish_revision_id(&rev);
+                if expire_id != rev.id {
+                    rev = store::revision_by_id(client, scope.tenant(), expire_id).await?;
+                }
+                ensure_can_expire(&rev.status)?;
                 "expired"
             }
             _ => {
@@ -187,15 +196,22 @@ impl Knowledge {
                 }
             }
             "unpublish" | "expired" => {
+                let expire_id = unpublish_revision_id(&rev);
+                let target = if expire_id == rev.id {
+                    rev.clone()
+                } else {
+                    store::revision_by_id(tx.sql(), scope.tenant(), expire_id).await?
+                };
+                ensure_can_expire(&target.status)?;
                 self.workflow
                     .transition_in(
                         tx,
                         &scope,
                         workflow::REVISION_SUBJECT,
-                        rev.id,
+                        target.id,
                         "expired",
                         bilibi_workflow::Request {
-                            expected_version: Some(rev.version),
+                            expected_version: Some(target.version),
                             comment: input.comment.clone(),
                             ..Default::default()
                         },
@@ -359,6 +375,23 @@ impl Knowledge {
             None,
         )
         .await
+    }
+}
+
+fn unpublish_revision_id(active: &Revision) -> i64 {
+    active
+        .published_revision_id
+        .filter(|id| *id != active.id)
+        .unwrap_or(active.id)
+}
+
+fn ensure_can_expire(status: &str) -> Result<()> {
+    if matches!(status, "published" | "approved") {
+        Ok(())
+    } else {
+        Err(Error::refused(format!(
+            "Cannot move a {status} revision to expired."
+        )))
     }
 }
 

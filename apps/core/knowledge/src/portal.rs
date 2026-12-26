@@ -14,7 +14,10 @@ use bilibi_module_registry::Catalog;
 use bilibi_settings::{Settings, Target as SettingTarget};
 use bilibi_tenancy::{PortalScope, ProofClient, ProofFuture};
 use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
 use tokio_postgres::{GenericClient, Row};
+
+static INSTALLED_PORTAL_HOOKS: OnceLock<Vec<&'static PortalVisibilityHook>> = OnceLock::new();
 
 /// Optional consumer hook (`core/knowledge.portal_hooks`) allowing an installed
 /// Domain to gate portal help visibility on additional tenant state without Core
@@ -114,11 +117,36 @@ pub(crate) async fn portal_enabled_proof(client: &dyn ProofClient, tenant: i64) 
 pub(crate) fn collect_portal_hooks(
 ) -> bilibi_module_registry::Result<Vec<&'static PortalVisibilityHook>> {
     let catalog = Catalog::discover(&bilibi_module_registry::discover()?)?;
-    catalog
+    let hooks = catalog
         .entries::<PortalVisibilityHook>(PORTAL_HOOKS)?
         .iter()
         .map(|entry| entry.get::<PortalVisibilityHook>())
-        .collect()
+        .collect::<bilibi_module_registry::Result<Vec<_>>>()?;
+    let _ = INSTALLED_PORTAL_HOOKS.set(hooks.clone());
+    Ok(hooks)
+}
+
+pub(crate) async fn enforce_portal_hooks(
+    client: &dyn ProofClient,
+    portal: &PortalScope,
+    hooks: &[&'static PortalVisibilityHook],
+) -> Result<()> {
+    for hook in hooks {
+        if !(hook.check)(client, portal).await? {
+            return Err(Error::NotFound);
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn enforce_installed_portal_hooks(
+    client: &dyn ProofClient,
+    portal: &PortalScope,
+) -> Result<()> {
+    let Some(hooks) = INSTALLED_PORTAL_HOOKS.get() else {
+        return Err(Error::NotFound);
+    };
+    enforce_portal_hooks(client, portal, hooks).await
 }
 
 fn decode_customer_article(row: &Row, files: Vec<ArticleFile>) -> CustomerArticle {
@@ -155,11 +183,7 @@ impl Knowledge {
         if !allowed {
             return Err(Error::NotFound);
         }
-        for hook in &self.portal_hooks {
-            if !(hook.check)(client, &fresh).await? {
-                return Err(Error::NotFound);
-            }
-        }
+        enforce_portal_hooks(client, &fresh, &self.portal_hooks).await?;
         Ok(fresh)
     }
 
