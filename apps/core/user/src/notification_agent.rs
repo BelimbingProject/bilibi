@@ -53,10 +53,19 @@ impl ReadHandler for List {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let page = input["page"].as_i64().unwrap_or(1);
-            let status = notifications::Status::All;
             let sql = client.sql_client().await?;
-            let (items, count) =
-                notifications::page(sql, scope, status, PAGE_SIZE, (page - 1) * PAGE_SIZE).await?;
+            let notifications::Page {
+                items,
+                total: count,
+                ..
+            } = notifications::page(
+                sql,
+                scope,
+                notifications::PageRequest::Agent,
+                PAGE_SIZE,
+                (page - 1) * PAGE_SIZE,
+            )
+            .await?;
             let records = &users()?.records;
             // No owner's read check asks for a company's own sign-in, so with a
             // company left out, access cannot be shown for any record.
