@@ -5,9 +5,8 @@
 use crate::model::{self, Draft, FieldError, Guest, Response, Shape, Status};
 use crate::series::{self, Apply, Frequency, Repeat, Series};
 use crate::{
-    Activity, Conflict, Direction, GuestRow, Invites, Patch, Priority, Reference, WriteError,
-    WriteResult, GUEST_RECORD, MANAGE, MANAGE_ALL, RECORD, SERIES_RECORD, TAG_RECORD, VIEW,
-    VIEW_ALL,
+    Activity, Direction, GuestRow, Invites, Patch, Priority, Reference, WriteError, WriteResult,
+    GUEST_RECORD, MANAGE, MANAGE_ALL, RECORD, SERIES_RECORD, TAG_RECORD, VIEW, VIEW_ALL,
 };
 use bilibi_authz::{authorize_proof, holds_proof, reach_admits, reach_proof, Reach};
 use bilibi_database::{Change, Error, MutationTransaction, Result};
@@ -23,11 +22,13 @@ use serde_json::{json, Value};
 use std::time::SystemTime;
 use tokio_postgres::{types::ToSql, Row, Transaction};
 
+mod availability;
 mod filing;
 mod listing;
 mod system_close;
 mod visibility;
 
+pub use availability::{Availability, Overlap};
 pub(crate) use filing::{filing_company, resolve_filing_company};
 
 /// Where a new activity is filed and who for: the account it is created as
@@ -315,62 +316,6 @@ pub(crate) fn guest_row(row: &Row) -> Result<GuestRow> {
         invited_at: time(row.get("invited_at"))?,
         invite_sent_at: time(row.get("invite_sent_at"))?,
     })
-}
-
-/// Open calls and meetings between `starts_at` and `ends_at` that any of
-/// `users` takes part in (as assignee, or as an account guest who has not
-/// declined), other than `except`. The title shows only for an activity the
-/// reader takes part in or oversees: a busy colleague's private meeting stays
-/// private.
-pub(crate) async fn conflicts(
-    client: &dyn ReadClient,
-    scope: &Scope,
-    starts_at: Timestamp,
-    ends_at: Timestamp,
-    users: &[i64],
-    except: Option<i64>,
-) -> Result<Vec<Conflict>> {
-    let reader = reader(client, scope).await?;
-    if users.is_empty() || starts_at >= ends_at {
-        return Ok(Vec::new());
-    }
-    let users: Vec<i64> = users.iter().copied().take(model::MAX_GUESTS).collect();
-    let except = except.unwrap_or(0);
-    let rows = client
-        .query(
-            &format!("SELECT p.user_id,a.id,a.subject,a.starts_at,a.ends_at,({oversees} OR {MINE}) AS visible
-               FROM core_activities a
-               JOIN LATERAL (
-                    SELECT a.assignee_user_id AS user_id
-                    UNION
-                    SELECT g.guest_user_id FROM core_activity_guests g
-                     WHERE g.tenant_id=a.tenant_id AND g.activity_id=a.id AND g.guest_user_id IS NOT NULL AND g.response<>'declined'
-               ) p ON p.user_id = ANY($4)
-              WHERE a.tenant_id=$1 AND a.deleted_at IS NULL AND a.starts_at IS NOT NULL AND a.ends_at IS NOT NULL AND a.status='scheduled'
-                AND a.starts_at < $6 AND a.ends_at > $5 AND a.id<>$7
-              ORDER BY a.starts_at,a.id,p.user_id LIMIT 50", oversees = reader.oversees()),
-            &[
-                &reader.tenant,
-                &reader.user,
-                &reader.all,
-                &users,
-                &SystemTime::from(starts_at),
-                &SystemTime::from(ends_at),
-                &except,
-            ],
-        )
-        .await?;
-    rows.iter()
-        .map(|row| {
-            Ok(Conflict {
-                user: row.get(0),
-                activity: row.get(1),
-                title: row.get::<_, bool>(5).then(|| row.get(2)),
-                starts_at: time(Some(row.get(3)))?.ok_or(Error::Internal)?,
-                ends_at: time(Some(row.get(4)))?.ok_or(Error::Internal)?,
-            })
-        })
-        .collect()
 }
 
 /// Every write needs `core.activity.manage`, the capability the operations

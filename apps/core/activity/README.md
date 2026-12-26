@@ -88,7 +88,7 @@ Every write runs in the caller's `MutationTransaction` with its sealed scope and
 | `add_guest`, `remove_guest` | Invites an active account, a person the actor may view or an email address (at most 50 guests); removes anyone but the assignee (`AssigneeNotRemovable`). No version; the activity is locked |
 | `respond` | Records `accepted`, `declined`, `tentative` or `none`. An account guest answers for themselves with `core.activity.view`; anyone else's answer needs the right to change the activity |
 | `send_invites` | For an open call or meeting still ahead: stamps every guest but the sender `invited_at`, tells account guests in the bell, and queues the invitation email to the others (Invitations) |
-| `conflicts(starts_at, ends_at, users, except)` | Other open calls and meetings those accounts take part in at that time (as assignee, or a guest who has not declined); another activity's title only for a reader who takes part in it. The record page draws it as **Free** or **Busy** beside each account guest (the title only when the reader may see it), before any invitation goes out |
+| `availability_on(client, scope, starts_at, ends_at, users, except)` | One diary answer for each distinct active staff account. The Guests section and `core.activity.availability` share the check below |
 | `feed_key`, `feed_keys(FeedKeyQuery)`, `create_feed_key`, `revoke_feed_key`, `feed(token)` | The calendar feed key and its read ([Calendar feed](#calendar-feed)). `feed_keys` is a page of the tenant's keys for a holder of `core.activity.feed.manage`: searched by the person's name or account email (`base/principal_directory`), sorted by when each was made or last read |
 | `repoint(from, to)` | Moves every live activity related to `from` onto `to`, after `base/records.check` of both; used when a record is converted into another (a lead into a person) |
 | `get`, `guests`, `guest_emails`, `list(Filter)`, `for_record`, `follow_up`, `may_create`, `may_edit`, `may_edit_all` | Reads under the rule above, on the caller's unit of work (`db`). `get_on` and `may_edit_on` take the caller's connection or transaction instead, for a module reading inside its own write. `Filter::between` reads calls and meetings that overlap a range and tasks due in it (up to `CALENDAR_LIMIT`, 501, a page); `Filter::series` one series' occurrences in order; `Sort::Nearest(at)` puts the ones nearest an instant first |
@@ -113,6 +113,14 @@ Errors: `Invalid` with field errors, `Stale`, `NotFound`, `Forbidden`, `AlreadyC
 - **Change series** (`update_series`) copies the fields a patch names to one occurrence and the later ones, or to all. A new start, end or due time moves each open occurrence by the same wall-clock amount and gives it the same length; held and completed ones keep the times they happened at. Status changes one occurrence at a time. Each occurrence is checked first, so one refusal changes none.
 - **Delete series** (`delete_series`) removes one occurrence and the later ones, or all of them, held and completed ones included. A repeating row on the Activities list has a **Delete series** action (following or all) that opens the record page's dialog and calls the same contract with the same refusals; "only this one" stays the row's own Delete on the record page. On both pages the dialog names the version the occurrence had when it opened, so an edit made while it was up refuses the delete (`Stale`); close the dialog and open it again.
 - The rule itself never changes: to repeat differently, delete the later occurrences and create a new series.
+
+## Diary availability
+
+A colleague is busy when a scheduled call or meeting overlaps the requested time and they are the assignee or an account guest who has not declined. Adjacent meetings are fine. The assignee counts once even if they also appear as a guest. A check needs `core.activity.view`. The caller may exclude one activity they can read when moving it.
+
+The check returns every account and at most one example per busy account from the same snapshot. Each example gives only the time inside the requested interval and whether there are more overlaps. Participants and oversight readers also get the title. Access through a shared related record does not reveal the title here. A failed check gives no free times.
+
+When someone is busy, the check looks up to 24 hours ahead for the first common opening of the same length. It checks the diary alone. Working hours and external calendars can differ. An overlap never stops a save.
 
 ## Calendar
 
