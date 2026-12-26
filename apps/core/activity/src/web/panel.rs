@@ -307,7 +307,10 @@ impl Panel {
             .activities
             .for_record_filtered(db, scope, &self.record, filter)
             .await?;
-        if let Some(id) = self.just_created.filter(|id| !page.entries.iter().any(|a| a.id == *id)) {
+        if let Some(id) = self
+            .just_created
+            .filter(|id| !page.entries.iter().any(|a| a.id == *id))
+        {
             match self.pages.activities.get(db, scope, id).await {
                 Ok(activity)
                     if activity.related.as_ref() == Some(&self.record)

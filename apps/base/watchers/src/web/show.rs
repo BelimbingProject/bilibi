@@ -190,10 +190,7 @@ impl Show {
     ) -> Result<()> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
         let kind = get("type").ok_or(Error::Invalid)?;
-        if self
-            .script_run
-            .handle(kind, value)?
-        {
+        if self.script_run.handle(kind, value)? {
             return Ok(());
         }
         match kind {
@@ -369,7 +366,10 @@ impl Show {
         review: Option<&crate::Review>,
         running: bool,
         can_approve: bool,
-        script: Option<(&crate::definition::Definition, &super::script_run::PickerResults)>,
+        script: Option<(
+            &crate::definition::Definition,
+            &super::script_run::PickerResults,
+        )>,
     ) -> Result<Html> {
         let (display, labels) = context;
         let watchers = &self.pages.watchers;
@@ -606,17 +606,23 @@ impl Show {
         let runnable = view.summary.running.filter(|_| can_run).and_then(|number| {
             super::script_run::runnable(&view, number).map(|definition| (number, definition))
         });
-        let picker_results = self.script_run
+        let picker_results = self
+            .script_run
             .results(
                 &**client,
                 &pages.watchers,
                 scope,
                 &view.summary.trigger,
-                runnable.as_ref().map(|(number, definition)| (*number, definition)),
+                runnable
+                    .as_ref()
+                    .map(|(number, definition)| (*number, definition)),
             )
             .await;
         let script_for = |number| {
-            runnable.as_ref().filter(|(running, _)| *running == number).map(|(_, definition)| (definition, &picker_results))
+            runnable
+                .as_ref()
+                .filter(|(running, _)| *running == number)
+                .map(|(_, definition)| (definition, &picker_results))
         };
         db.release();
         let header = render(Header {

@@ -79,7 +79,11 @@ async fn query_trigger_records(
         root.scoped_source()
     );
     let company = scope.current_company().map(|c| c.get());
-    let pattern = if exact { query.to_owned() } else { escape_like(query) };
+    let pattern = if exact {
+        query.to_owned()
+    } else {
+        escape_like(query)
+    };
     let Ok(explain_row) = client
         .query_one(
             &format!("EXPLAIN (FORMAT JSON) {sql}"),
@@ -97,7 +101,10 @@ async fn query_trigger_records(
         return (kind_label, Vec::new());
     }
     let Ok(rows) = client
-        .query(&sql, &[&scope.tenant(), &scope.user(), &company, &pattern, &exact])
+        .query(
+            &sql,
+            &[&scope.tenant(), &scope.user(), &company, &pattern, &exact],
+        )
         .await
     else {
         return (kind_label, Vec::new());
@@ -128,7 +135,10 @@ pub(super) fn runnable(view: &WatcherView, number: i32) -> Option<Definition> {
     if view.summary.state == WatcherState::Off || view.summary.running != Some(number) {
         return None;
     }
-    let version = view.versions.iter().find(|version| version.number == number)?;
+    let version = view
+        .versions
+        .iter()
+        .find(|version| version.number == number)?;
     let definition = Definition::parse(&version.definition, &mut Vec::new())?;
     definition.scripts().next()?;
     Some(definition)
@@ -148,7 +158,8 @@ impl ScriptRunner {
             return PickerResults::default();
         };
         let scripts = definition.scripts().count();
-        self.states.retain(|&(number, script), _| number == version && script <= scripts);
+        self.states
+            .retain(|&(number, script), _| number == version && script <= scripts);
         let Some(trigger) = watchers.trigger(trigger) else {
             self.states.clear();
             return PickerResults::default();
@@ -163,9 +174,12 @@ impl ScriptRunner {
             let state = self.states.entry((version, script)).or_default();
             if let Some(id) = state.selected.as_ref() {
                 if !results.selections.contains_key(id) {
-                    let (label, hits) = query_trigger_records(client, scope, &catalog, table, id, true).await;
+                    let (label, hits) =
+                        query_trigger_records(client, scope, &catalog, table, id, true).await;
                     results.table_label = label;
-                    results.selections.insert(id.clone(), hits.into_iter().next());
+                    results
+                        .selections
+                        .insert(id.clone(), hits.into_iter().next());
                 }
                 if results.selections[id].is_some() {
                     continue;
@@ -174,7 +188,8 @@ impl ScriptRunner {
             }
             let query = state.query.trim();
             if !results.searches.contains_key(query) {
-                let (label, hits) = query_trigger_records(client, scope, &catalog, table, query, false).await;
+                let (label, hits) =
+                    query_trigger_records(client, scope, &catalog, table, query, false).await;
                 results.table_label = label;
                 results.searches.insert(query.to_owned(), hits);
             }
@@ -284,7 +299,10 @@ pub(super) fn cards(
         let picker_id = format!("{form_id}-subject");
         let state = runner.states.get(&(version, number));
         let query = state.map_or("", |s| s.query.as_str());
-        let hits = results.searches.get(query.trim()).map_or(&[][..], Vec::as_slice);
+        let hits = results
+            .searches
+            .get(query.trim())
+            .map_or(&[][..], Vec::as_slice);
         let selected = state.and_then(|s| {
             let id = s.selected.as_ref()?;
             let label = &results.selections.get(id)?.as_ref()?.label;

@@ -123,7 +123,7 @@ Open **Administration → Work calendars** and choose **Work calendars** or **Ho
 - A new calendar's zone starts as the current company's `localization.timezone` (else the tenant's); the default month, year and dates are today there.
 - "Today" for the version in force (the record's In force and Zone today, the list's zone) is the calendar's date in that version's zone, never the database session's date, so the pages agree whatever zone the database runs in.
 - A write against a version that moved on since the page read it says so and asks for a reload; nothing is overwritten.
-- The week editor and the exception dialog say what Off, Rest and Holiday mean, and that closing at or before opening runs past midnight. Opening-hours time inputs (`Opens` and `Closes`) appear only on working days.
+- In the week editor and exception dialog, use **Opens** and **Closes** to enter each period on a working day. **Add hours** adds another period. See [Periods and zones](#periods-and-zones) for overnight periods.
 - Grid table `work_calendars` (keyed by code): code, name, status, substitution, zone today and included sets (by label), behind `.list`.
 
 ### Retirement

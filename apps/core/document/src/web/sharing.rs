@@ -6,8 +6,8 @@ use crate::{AccessGrant, VIEW};
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    error_sentence, params, Alert, Button, ButtonVariant, Card, Choice, CreateButton, ErrorSummary, Fact,
-    Facts, Field, Form, Html, InputKind, Modal, MultiSelect, SectionHeading, StatusKind,
+    error_sentence, params, Alert, Button, ButtonVariant, Card, Choice, CreateButton, ErrorSummary,
+    Fact, Facts, Field, Form, Html, InputKind, Modal, MultiSelect, SectionHeading, StatusKind,
 };
 use jiff::tz::TimeZone;
 use serde_json::{json, Value};
@@ -141,7 +141,10 @@ impl StaffSharing {
                         if !draft.hits.iter().any(|hit| hit.id == id) {
                             return Err(Error::Invalid);
                         }
-                        let hits = pages.users.search_staff(db, scope, VIEW, &draft.query).await?;
+                        let hits = pages
+                            .users
+                            .search_staff(db, scope, VIEW, &draft.query)
+                            .await?;
                         let hit = hits.iter().find(|hit| hit.id == id).ok_or(Error::Invalid)?;
                         let label = staff_label(hit);
                         draft.selected.push((id, label));
@@ -227,7 +230,10 @@ impl StaffSharing {
                 }
                 let partial = !draft.selected.is_empty();
                 let mut message = if partial {
-                    format!("Access saved for {granted} of {} people.", granted + draft.selected.len())
+                    format!(
+                        "Access saved for {granted} of {} people.",
+                        granted + draft.selected.len()
+                    )
                 } else {
                     "Access saved.".into()
                 };

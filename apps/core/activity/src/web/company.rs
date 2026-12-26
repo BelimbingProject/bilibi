@@ -50,10 +50,7 @@ pub(crate) fn create_buttons(prefix: &str) -> Result<Html> {
 }
 
 /// Default to the writable desk or the sole writable operating company.
-pub(crate) fn default_company(
-    scope: &Scope,
-    companies: &[(i64, String)],
-) -> Option<i64> {
+pub(crate) fn default_company(scope: &Scope, companies: &[(i64, String)]) -> Option<i64> {
     if let Some(id) = crate::store::filing_company(scope) {
         if companies.iter().any(|(cid, _)| *cid == id) {
             return Some(id);

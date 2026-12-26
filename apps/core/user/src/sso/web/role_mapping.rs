@@ -96,7 +96,9 @@ pub(super) fn to_map(
             return Err(format!("Group mapping {}: enter a group name.", idx + 1));
         }
         if map.insert(group.clone(), row.roles.clone()).is_some() {
-            return Err(format!("Group “{group}” already has a mapping. Keep one row for it."));
+            return Err(format!(
+                "Group “{group}” already has a mapping. Keep one row for it."
+            ));
         }
     }
     Ok(map)

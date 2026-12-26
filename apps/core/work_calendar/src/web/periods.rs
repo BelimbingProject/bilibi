@@ -83,10 +83,7 @@ pub(super) fn restore(
     ensure_working_defaults(values, prefix, day_type);
 }
 
-pub(super) fn sync_week(
-    values: &mut HashMap<String, String>,
-    previous: &HashMap<String, String>,
-) {
+pub(super) fn sync_week(values: &mut HashMap<String, String>, previous: &HashMap<String, String>) {
     for (day, _) in week::DAYS {
         let day_type = values
             .get(&format!("{day}_type"))

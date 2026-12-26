@@ -996,7 +996,12 @@ impl Index {
             tabs: vec![
                 Tab {
                     id: "activities-display-calendar",
-                    ..Tab::button("display", "calendar", "Calendar", self.display == Display::Calendar)
+                    ..Tab::button(
+                        "display",
+                        "calendar",
+                        "Calendar",
+                        self.display == Display::Calendar,
+                    )
                 },
                 Tab {
                     id: "activities-display-list",
@@ -1004,7 +1009,12 @@ impl Index {
                 },
                 Tab {
                     id: "activities-display-board",
-                    ..Tab::button("display", "board", "Status tiles", self.display == Display::Board)
+                    ..Tab::button(
+                        "display",
+                        "board",
+                        "Status tiles",
+                        self.display == Display::Board,
+                    )
                 },
             ],
         })?);

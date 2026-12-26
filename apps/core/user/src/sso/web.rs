@@ -362,7 +362,8 @@ impl State {
                     .iter()
                     .map(|role| Choice::new(&role.name, role.id.to_string()))
                     .collect();
-                let selected_roles: std::collections::BTreeSet<i64> = self.mapping_rows
+                let selected_roles: std::collections::BTreeSet<i64> = self
+                    .mapping_rows
                     .iter()
                     .flat_map(|row| row.roles.iter().copied())
                     .chain(c.default_role)
@@ -436,15 +437,23 @@ impl State {
                                         "Client secret in authorization header",
                                         "client_secret_basic",
                                     ),
-                                    Choice::new("Client secret in request body", "client_secret_post"),
+                                    Choice::new(
+                                        "Client secret in request body",
+                                        "client_secret_post",
+                                    ),
                                     Choice::new("Public client (no secret)", "none"),
                                 ])
                                 .value(c.protocol["token_auth"].as_str().unwrap_or("auto"))
-                                .errors(self.errors.get("token_auth").cloned().into_iter().collect()),
+                                .errors(
+                                    self.errors.get("token_auth").cloned().into_iter().collect(),
+                                ),
                         )?,
                     ]);
                 } else {
-                    let protocol = self.raw_protocol.clone().unwrap_or_else(|| c.protocol.to_string());
+                    let protocol = self
+                        .raw_protocol
+                        .clone()
+                        .unwrap_or_else(|| c.protocol.to_string());
                     fields.push(render(
                         &Field::named("protocol")
                             .label("Method configuration (JSON)")
@@ -771,13 +780,15 @@ impl State {
                         Ok(protocol) => c.protocol = protocol,
                         Err(_) => {
                             self.raw_protocol = Some(protocol.into());
-                            self.errors.insert("protocol".into(), "Enter valid JSON.".into());
+                            self.errors
+                                .insert("protocol".into(), "Enter valid JSON.".into());
                         }
                     }
                 } else if kind == "draft_configure" {
                     c.protocol = json!({});
                 } else {
-                    self.errors.insert("protocol".into(), "Enter the method configuration.".into());
+                    self.errors
+                        .insert("protocol".into(), "Enter the method configuration.".into());
                 }
                 c.email_claim = get("email_claim").into();
                 c.name_claim = get("name_claim").into();

@@ -7,7 +7,7 @@
 - Activities and their guests (`core_activities`, `core_activity_guests`).
 - Repeating series: the rule (`core_activity_series`) and one activity per occurrence.
 - One Calendar page at `/activities`, opening on the week from the Core menu, with a list and task status tiles, one record page (`/activities/{id}`) and the Activities panel on record pages.
-- The home panel **My work** (`my-work`): the signed-in person's open tasks (assignee only) and planned calls and meetings (assignee, or a guest who has not declined), overdue first, then today, then the next 7 days. A repeating series shows only its next open occurrence, and View all opens the same list as the bell's See all. Each row links to the activity and names the related record. Close uses `core.activity.close`. A person who cannot view activities is not offered the panel.
+- The home panel **My work** (`my-work`): the signed-in person's open tasks (assignee only) and planned calls and meetings (assignee, or a guest who has not declined), overdue first, then today, then the next 7 days. A repeating series shows only its next open occurrence, and View all opens the same list as the bell's See all. Each row links to the activity and names the related record. See [Closing and reopening](#closing-and-reopening) for row actions. A person who cannot view activities is not offered the panel.
 - Reminders: the bell's To do lists an open task, call or meeting as soon as it exists. A per-tenant scheduled sweep then reminds the assignee with a new bell notification at the activity's own offsets (else the creator's default, else the tenant's) and can email that reminder ([Reminders](#reminders)). The Activities list's “My to-do activities” filter shows the same open work as the bell.
 - Invitations: Send invites, the bell notice to colleagues, the invitation email worker, and the `core/activity.invitation_gates` registry a Domain contributes its contact rules to.
 - The calendar feed: one read-only iCalendar link per person, and its key ([Calendar feed](#calendar-feed)).
@@ -40,7 +40,7 @@ Not here: pulling in outside calendars (Google, Outlook, iCalendar subscriptions
 
 | Field | Notes |
 | --- | --- |
-| `company_id` | Filing company: defaults to the creator's current desk, or an explicit writable operating company chosen on the create form / passed as `company_id` on `core.activity.create`. It grants no access |
+| `company_id` | Filing company: `core.activity.create` takes an explicit writable operating company or defaults to the creator's current desk. See [Company selection](#company-selection) for the browser defaults. It grants no access |
 | tags (`core_activity_tags`) | Base Picklists codes (`core.activity.tags`). The four shape codes `call`, `meeting`, `task`, `note` are locked and name the shape, so the tag picker never offers them; every other tag is the tenant's own. A note carries no status |
 | `subject` | 1–160 characters (`title` in the operations) |
 | `status` | One vocabulary: `scheduled`, `held`, `not_held`, `canceled`, `not_started`, `in_progress`, `pending_input`, `completed`, `deferred`, or none. Which ones a shape offers is the model's rule: calls and meetings `scheduled`/`held`/`not_held`/`canceled`, tasks the five task statuses, notes none |
@@ -78,7 +78,7 @@ Every write runs in the caller's `MutationTransaction` with its sealed scope and
 | `create_system_event` | The same for one uniform event: its shape comes from its tags, exactly as for a person (`SystemEventInput`). |
 | `create_system_call` | The same for a verified call event: it sets the locked `call` tag (removing any other shape tag), direction, outcome and times, and a held call must already have ended (`SystemCallInput`). |
 | `close_system_task(id, related, reason)` | For the named principal that filed the task (`filed_by_principal`), under the same `core.activity.system.create` and in a transaction of its own, when what the task was for has passed: closes it as `deferred` (nobody did it, so it is not `completed` and records no `core/activity.happened`) and adds `reason` as the last line of its description, so the assignee sees why. The reason must be text a description may hold, and not blank. A task gone, already closed, no longer about `related`, or filed by a person or another principal is left alone (`false`) |
-| `update` | Changes the fields a `Patch` names, fenced on `version`; reassigning keeps the old assignee as a guest. A status that is no longer a closing one clears `closed_at`, which the record page's **Reopen** does |
+| `update` | Changes the fields a `Patch` names, fenced on `version`; reassigning keeps the old assignee as a guest. An open status clears `closed_at` |
 | `close` | Calls and meetings to `held`, tasks to `completed` |
 | `close_and_create_new` | Closes, and returns an unsaved copy with the same values and guests |
 | `delete` | Soft delete, fenced on `version` |
@@ -120,7 +120,7 @@ Errors: `Invalid` with field errors, `Stale`, `NotFound`, `Forbidden`, `AlreadyC
 
 - Calls and meetings are drawn from start to end; a task at its due time, 30 minutes long. Notes and tasks without a due date are not on it. Colour is the kind (call, meeting, task), never a status.
 - **Year.** Twelve small months; each day shows how many items it holds (`!` and red when one is overdue) and links to its day view. The numbers come from one count per day (`day_counts`), not from the items, so they are right however busy the year is.
-- **Create from a free slot.** Click a free time (or drag down it; a tap on touch) and Add at this time asks for a meeting, a call or a task, then opens the same New dialog (`core.activity.create_*`) with the start and end filled in (a task falls due at the start; a call in the future is planned). A click, tap or Enter on an empty day uses 09:00 for an hour. A slot in another person's column of the shared view preselects that person. To assign the activity to yourself, select your own name in **Assigned to**. When the desk is not the sole writable operating company, the form shows a **Company** combobox defaulting to the writable desk or sole writable company. A reader who may not create activities gets no slot events.
+- **Create from a free slot.** Click a free time (or drag down it; a tap on touch) and Add at this time asks for a meeting, a call or a task, then opens the same New dialog with the start and end filled in (a task falls due at the start; a call in the future is planned). A click, tap or Enter on an empty day uses 09:00 for an hour. A slot in another person's column of the shared view preselects that person. To assign the activity to yourself, select your own name in **Assigned to**. Slot actions require create permission and an available [filing company](#company-selection).
 - **Overdue and soon.** An open call, meeting or task whose start or due time has passed is marked **Overdue** (red tint and the word); one starting or due inside the next 24 hours is **Due soon** (amber). The same marks show on the status tiles and the Status badge. The 24 hours is the default of the tenant setting `core.activity.imminent_hours` (**Due soon window (hours)** on Settings › Activities, 1 to 720).
 - The shared view puts each assignee of the activities shown in a column, the reader first; nobody else's private activities appear.
 - Non-working days of the reader's company's default work calendar are marked (rest, off, holiday and its name).
@@ -131,7 +131,15 @@ The New dialog is titled for the kind (Log a call, New meeting, New task, New no
 
 The New dialog shows the time fields its kind saves: Starts and Ends for a call or meeting, Due and Start for a task, none for a note. Changing **What it is** carries times you typed across: a call or meeting's Starts and Ends become a task's Start and Due and back (a task with only one of them gives Starts that time and Ends an hour later), and a note keeps them for the next kind. Log call opens on the last 15 minutes and New meeting on the next full hour, so a subject alone saves. Those filled-in times follow **What it is** and a call's **Status**: a held call gets the last 15 minutes, a planned call or a meeting the next full hour. Change **Starts** and a pre-filled **Ends** (including one from a calendar slot, its More options or Mark done and create new) moves with it in the browser, keeping the same length, until you edit Ends yourself. **What it is** and **Status** keep times you typed, or that came from a calendar slot or Mark done and create new; a calendar slot's start is also the **Due** if you switch to a task.
 
-A record's **Activities** panel lists every kind in one table. Use **Kind** to narrow the list. Saving an activity keeps it visible until you change the filter. The filter resets to **All kinds** if it would hide the new activity. **Mark done** closes the activity immediately. **Reopen** restores its previous open status when recorded, or uses the default open status.
+A record's **Activities** panel lists every kind in one table. Use **Kind** to narrow the list. Saving an activity keeps it visible until you change the filter. The filter resets to **All kinds** if it would hide the new activity.
+
+### Company selection
+
+Activity create forms default to the current desk when it is writable or to the sole writable operating company. The **Company** picker is hidden when the desk is the only choice. If you have create permission and no company is writable, the page explains how to get an operating company.
+
+### Closing and reopening
+
+**Mark done** closes a task, call or meeting from its row in the list, a record’s Activities panel or My work. The confirmation message offers **Reopen** even when the closed row leaves the current view. **Reopen** on a closed activity uses `core.activity.update` to restore its last open status, or the default open status when no usable status was recorded.
 
 ### Status tiles
 
@@ -274,7 +282,7 @@ Any record page shows the generic panel by placing `core/activity.record` with i
 2. Open **Core › Calendar** and choose **New task**: pick a related record, set a due time a few minutes ahead. The bell's **To do** tab lists it at once, before any schedule has run.
 3. Activity reminders run as installed. If someone disabled or paused them, enable and resume **Activity reminders** on System › Schedule; a tenant administrator can withdraw scheduled work on Administration › Security › Access › Automation access.
 4. When the reminder comes due, the assignee gets a new bell notification linking the activity, and an email too if email reminders are on. The row was already in To do; it opens the related record.
-5. Choose **New meeting**, set **Repeats** to Weekly on two days, **Ends** after 6 times, and save: the record page says how it repeats, **See all** lists the six, and **Change series** moves the later ones to another hour. The **Calendar** view shows them on the week, and dragging one moves only it.
+5. Choose **New meeting**, set **Repeats** to **Weekly**, select two days in **On**, set **Ends** to **After a number of times**, enter 6 in **Times**, and save: the record page says how it repeats, **See all** lists the six, and **Change series** moves the later ones to another hour. The **Calendar** view shows them on the week, and dragging one moves only it.
 6. For a meeting, choose **New meeting**, set a time a few minutes ahead and save. On its page add a person or an email address as a guest, then **Send invites**: the email lands in the development mailbox (`.local/mailbox`) and a colleague guest gets the invitation in the bell, answers it on the page, and sees the meeting in To do.
 7. In **My settings › Calendar**, under **Reminders for new activities**, pick "1 hour and 10 minutes before" and email on, and save. A meeting you create now starts with them; on its page, **Reminders** and **Email reminders** change them in place. Add an email-address guest, **Send invites**, then **Create person** on that guest to turn the address into a person. The sweep runs as installed: the next sweep reminds the assignee and emails the guest.
 
