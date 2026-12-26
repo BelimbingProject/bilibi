@@ -30,7 +30,7 @@ Resolution is user → selected company → tenant → global → declared defau
 filtering to the definition's allowed scopes. A stored JSON null is a real
 nullable override; missing runtime state resolves to null. `Resolved.source`
 is absent for a default; `overridden` means a row at the exact requested target.
-Bulk reads use one uncached SQL snapshot and only the requested scope identities.
+`resolve_many` reads stored values for the requested keys and scope identities in one uncached SQL snapshot.
 
 When upgrading a wrapper that reads Settings, change its client argument so it also accepts an operation's handed transaction:
 
@@ -49,7 +49,7 @@ Use `Settings::get_global_with_row` when a decision needs a global setting and o
 
 **A constraint (`CONSTRAINTS`) is a rule over 2–8 defined, unencrypted settings at one scope.** Each must be defined at that one scope only (boot refuses otherwise), so no value of the rule is inherited from another scope and a write elsewhere cannot break it. Writing any of them locks all of them in key order, then refuses the write (`Invalid`) unless the rule holds for the values that scope resolves; a refusal, or any failure while checking, poisons the transaction, so no other value of that save commits; `constraint_messages(key)` gives the rule's sentence, which System Settings shows beside the refused value. `base/privacy` uses it so a retention period is never below its legal minimum.
 
-`company_values(client, actor, key)` returns every company's own stored value of one non-secret, company-scope key in the actor's tenant (absent when a company set none): for rules that must honour each company at once, such as `base/privacy`'s audit legal minimums. `company_values_for(client, actor, key, ids)` restricts that read to live companies among the supplied IDs, including archived companies. The caller supplies only IDs the reader may see.
+`company_values(client, actor, key)` returns the tenant's stored company values for one non-secret, company-scope key, for rules such as audit legal minimums. `company_values_for(client, actor, key, ids)` reads values for the supplied IDs that the Company directory finds in the actor's tenant, including archived companies. It returns no values when no Company directory is installed. The caller must authorize access to the supplied IDs. Both reads omit companies with no stored value and return `Invalid` if a selected row fails validation.
 
 `Target` is a request, not permission. The actor is a sealed Tenancy `Scope`.
 User means the actor's own account; tenant means their tenant. A named system
@@ -63,7 +63,7 @@ An owning module marks an exact, global-scoped definition seeded during installa
 
 Use `Setting::definition()` when reading a contribution's metadata. It accepts `Setting::Definition` and the builder variants returned by `principal_read`, `manage_capability` and `install_seeded`.
 
-`Settings::new` leaves that decision unbound, so a principal is refused until `with_authorization` binds Tenancy's decision (the module factory does). Each company read,
+`Settings::new` leaves that decision unbound, so a principal is refused until `with_authorization` binds Tenancy's decision (the module factory does). Each single-target company read,
 write, and delete calls `base/tenancy.parties` on the same DB connection. A missing
 provider refuses. A read resolves an archived company's values (its reports stay readable); a write or delete needs the organisation proof, which refuses an archived company. Core owns this binding; Settings never queries Company tables.
 Global writes/delete additionally reprove the explicit platform operator.

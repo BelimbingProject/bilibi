@@ -1,12 +1,6 @@
-//! Manual walkthrough against an explicitly disposable database that already
-//! ran `migrate` and `seed-production` (the ISO list). Real app services and
-//! walkthrough-fixture sessions. It prints the outcomes for
-//! inspection. It installs the fixture and rewrites tenant 1's used
-//! currencies, rates and base currency, so never point it at a shared database.
-//!
-//! ```sh
-//! BILIBI_CURRENCY_DEMO=disposable cargo run -p bilibi-currency --example currency-walkthrough --locked
-//! ```
+//! See "Runtime check" in `apps/core/currency/README.md` for setup and usage.
+//! The walkthrough installs fixtures and changes company and currency data
+//! in tenant 1. Use a disposable database.
 use bilibi_agent_api::page::{Call, PageContracts, SERVICE as PAGE_CONTRACTS};
 use bilibi_currency::{
     Currencies, Date, Decimal, Places, Quote, RateInput, Refusal, Request, Share, DISPLAY_READ,
