@@ -1435,7 +1435,7 @@ async fn main() -> Outcome {
             &collect_committed,
         );
 
-        // 10c. Changed company stops a reviewed CLI write.
+        // A desk change cannot redirect a reviewed write to the new desk.
         let second_company_id: i64 = {
             let (other_plan, _) = cli
                 .json(&["plan", write_key, "name=Desk Two Branch", "status=active"])
@@ -1489,9 +1489,25 @@ async fn main() -> Outcome {
             "UPDATE core_agent_connections SET acting_company_id = NULL WHERE id = $1",
         )
         .await?;
+        let saved_at = db
+            .get()
+            .await?
+            .query_opt(
+                "SELECT company_id FROM core_activities WHERE tenant_id=$1 AND subject=$2",
+                &[&admin.tenant(), &"Desk Switch Check"],
+            )
+            .await?
+            .map(|row| row.get::<_, i64>(0));
         checks.expect(
-            "a changed working company stops a reviewed CLI write as STALE_REF",
-            desk_exit == 1 && desk_commit["code"] == "STALE_REF",
+            "a desk switch cannot redirect a reviewed CLI write",
+            match saved_at {
+                Some(company) => {
+                    desk_exit == 0
+                        && desk_plan["work_company_id"] == company
+                        && company != second_company_id
+                }
+                None => desk_exit == 1 && desk_commit["code"] == "STALE_REF",
+            },
             &desk_commit,
         );
 
