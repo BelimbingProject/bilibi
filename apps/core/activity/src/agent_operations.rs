@@ -1,6 +1,7 @@
 //! Operation contracts for activities. Pages and panels call the write
 //! contracts too; references are `{kind, id}` in input (`{label, path}` on read).
 use crate::{
+    diary::{PRIVATE_ACTIVITY, SHARED_ACTIVITY},
     Activities, Activity, Apply, Common, Direction, Draft, EventInput, Filter, Frequency, Guest,
     GuestRow, Mine, Patch, Priority, Reference, Repeat, Response, Shape, State, Status, WriteError,
     MANAGE, MAX_OCCURRENCES, MAX_REMINDERS, MAX_REMINDER_MINUTES, MAX_TAGS, VIEW,
@@ -1259,19 +1260,18 @@ fn reference_schema() -> Value {
         "id":{"type":"string","maxLength":64}
     }})
 }
-/// Who reads it besides the people taking part. `note`: a note about a
-/// contact is shared by default. The labels name the audience the read rule
-/// enforces (README, "Who sees an activity").
-fn shared_schema(note: bool) -> Value {
-    let default = if note {
-        "true (the default for a note about a contact, a person): people who may view the related record see it too. false: private, the default for a note about any other record."
+fn shared_schema(creating: bool) -> Value {
+    let default = if creating {
+        "A new note about a contact is shared by default. Other new activities are private by default."
     } else {
-        "true: people who may view the related record see it too. false (the default): private."
+        "Omit to keep the current choice."
     };
-    json!({"type":"boolean","title":"Visibility","description":format!("{default} Private still lets you, the assignee, account guests and oversight readers (core.activity.all.view) see it. Sharing needs a related record."),
+    let shared = format!("Sharing lets people who can view the related record read the activity too. {SHARED_ACTIVITY}");
+    let private = format!("You, the assignee, invited colleagues and people who oversee activities can read private activities. {PRIVATE_ACTIVITY}");
+    json!({"type":"boolean","title":"Visibility","description":format!("{default} Sharing needs a related record. {shared} {private}"),
     "x-bilibi-boolean-labels":{
-        "true":{"label":"Shared","description":"People who can view the related record can read it, as well as you, the assignee and invited colleagues."},
-        "false":{"label":"Private","description":"Not shown to readers of the related record. You, the assignee, invited colleagues and people allowed to oversee activities can still read it."}
+        "true":{"label":"Shared","description":shared},
+        "false":{"label":"Private","description":private}
     }})
 }
 fn guest_schema() -> Value {
@@ -1290,7 +1290,6 @@ fn common_properties() -> serde_json::Map<String, Value> {
         "title": {"type":"string","maxLength":160,"description":"The subject, 1–160 characters."},
         "company_id": {"type":"integer","minimum":1,"description":"Operating company ID to file under; defaults to your current desk when omitted."},
         "related": reference_schema(),
-        "shared": shared_schema(false),
         "assignee_user_id": {"type":"integer","minimum":1,"description":"An active account; you when omitted."},
         "guests": guests_schema(),
         "description": {"type":"string","maxLength":10000},

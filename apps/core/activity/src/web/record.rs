@@ -922,7 +922,10 @@ impl Detail {
         options: &[(&str, &str)],
         editable: bool,
     ) -> Result<Html> {
-        let field = self.inline(words, a, key, current.0, editable);
+        let mut field = self.inline(words, a, key, current.0, editable);
+        if key == "shared" && a.shape().timed() {
+            field = field.hint(crate::diary::activity_sharing_hint(a.related.is_some()));
+        }
         let editor = render(
             Field::named(key)
                 .id(format!("activity-{}-editor", key.replace('_', "-")))

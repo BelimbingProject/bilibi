@@ -456,7 +456,7 @@ impl Dialog {
                     None => "Everyone who can see the related record sees this".to_owned(),
                 }
             }
-            _ => "Only you, the assignee and guests see this".to_owned(),
+            _ => "You, the assignee, invited colleagues and people who oversee activities can read this".to_owned(),
         }
     }
 
@@ -1360,6 +1360,9 @@ impl Dialog {
             .kind(InputKind::Switch)
             .value(if self.shared { "true" } else { "false" })
             .errors(self.sentences(words, "shared"));
+        if self.kind.timed() {
+            sharing = sharing.hint(crate::diary::activity_sharing_hint(self.related.is_some()));
+        }
         if self.related.is_none() {
             sharing = sharing.disabled();
         }

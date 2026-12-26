@@ -12,9 +12,20 @@ use serde_json::{json, Value};
 
 pub(crate) const KEY: &str = "core.activity.diary_sharing";
 pub(crate) const SET: &str = "core.activity.set_diary_sharing";
+pub(crate) const SHARED_ACTIVITY: &str = "Colleagues in the same company may see the title and time of shared calls and meetings in availability checks.";
+pub(crate) const PRIVATE_ACTIVITY: &str =
+    "Private calls and meetings show only as busy in availability checks.";
 pub(crate) const LEVELS: [(&str, &str); 2] =
     [("Busy or free", "busy"), ("Title and time", "title")];
 const OWN: Target = Target::User { company: None };
+
+pub(crate) fn activity_sharing_hint(can_share: bool) -> String {
+    if can_share {
+        format!("{SHARED_ACTIVITY} {PRIVATE_ACTIVITY}")
+    } else {
+        PRIVATE_ACTIVITY.to_owned()
+    }
+}
 
 fn accepts(value: &Value) -> bool {
     LEVELS.iter().any(|(_, code)| value == *code)
