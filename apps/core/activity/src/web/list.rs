@@ -277,13 +277,8 @@ impl Index {
         value: &Value,
     ) -> Result<Option<LiveBody>> {
         let name = event(value)?;
-        if let Some(dialog) = &mut self.dialog {
-            if dialog
-                .event(db, &self.pages, scope, credential, name, value)
-                .await?
-            {
-                return Ok(None);
-            }
+        if Dialog::event(&mut self.dialog, db, &self.pages, scope, credential, name, value).await? {
+            return Ok(None);
         }
         match name {
             "browser_timezone" => self.zone.accept(value),

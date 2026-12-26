@@ -16,6 +16,8 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 const FORM: &str = "activity";
+const PICK_RELATED: &str = "draft_pick_related";
+const CLEAR_RELATED: &str = "draft_clear_related";
 /// The weekly days, a multi-select: posted as an array under this key.
 const DAYS: &str = "activity[repeat_days][]";
 /// Long text fields post up to this many characters.
@@ -433,7 +435,7 @@ impl Dialog {
 
     /// The dialog's own events; `false` for an event it does not own.
     pub async fn event(
-        &mut self,
+        dialog: &mut Option<Self>,
         db: &mut Db,
         pages: &Pages,
         scope: &Scope,
@@ -441,9 +443,21 @@ impl Dialog {
         name: &str,
         value: &Value,
     ) -> Result<bool> {
-        self.tag_vocabulary(db, pages, scope).await?;
+        let Some(dialog) = dialog else {
+            return Ok(matches!(
+                name,
+                "activity_change"
+                    | "tag_search"
+                    | "tag_pick"
+                    | "tag_remove"
+                    | "tag_create"
+                    | PICK_RELATED
+                    | CLEAR_RELATED
+            ));
+        };
+        dialog.tag_vocabulary(db, pages, scope).await?;
         match name {
-            "activity_change" => self.read(db, pages, scope, value).await?,
+            "activity_change" => dialog.read(db, pages, scope, value).await?,
             "tag_search" => {
                 let query: String = value["query"]
                     .as_str()
@@ -454,7 +468,7 @@ impl Dialog {
                     .collect();
                 let connection = db.get().await?;
                 let client = &**connection;
-                self.tag_hits = pages
+                dialog.tag_hits = pages
                     .picklists
                     .choices(client, scope, crate::TAGS, None)
                     .await?
@@ -467,7 +481,7 @@ impl Dialog {
                     .take(20)
                     .map(|choice| (choice.value, choice.label))
                     .collect();
-                self.tag_query = query;
+                dialog.tag_query = query;
             }
             "tag_pick" | "tag_remove" => {
                 let code: String = value["value"]
@@ -476,13 +490,13 @@ impl Dialog {
                     .chars()
                     .take(64)
                     .collect();
-                if let Some(at) = self.tags.iter().position(|tag| *tag == code) {
-                    self.tags.remove(at);
+                if let Some(at) = dialog.tags.iter().position(|tag| *tag == code) {
+                    dialog.tags.remove(at);
                 } else if name == "tag_pick"
-                    && self.tags.len() < crate::model::MAX_TAGS
+                    && dialog.tags.len() < crate::model::MAX_TAGS
                     && crate::Shape::parse(&code).is_none()
                 {
-                    self.tags.push(code);
+                    dialog.tags.push(code);
                 }
             }
             "tag_create" => {
@@ -525,18 +539,18 @@ impl Dialog {
                     .await
                 {
                     Ok(_) => {
-                        if !self.tags.contains(&code)
-                            && self.tags.len() < crate::model::MAX_TAGS
+                        if !dialog.tags.contains(&code)
+                            && dialog.tags.len() < crate::model::MAX_TAGS
                             && crate::Shape::parse(&code).is_none()
                         {
-                            self.tags.push(code.clone());
+                            dialog.tags.push(code.clone());
                         }
                         let connection = db.get().await?;
-                        self.tag_choices = pages
+                        dialog.tag_choices = pages
                             .picklists
                             .choices(&**connection, scope, crate::TAGS, None)
                             .await?;
-                        self.errors.remove("tags");
+                        dialog.errors.remove("tags");
                     }
                     Err(error) => {
                         let message =
@@ -560,30 +574,30 @@ impl Dialog {
                                     .collect::<Vec<_>>()
                                     .join(" "),
                             };
-                        self.errors.entry("tags".into()).or_default().push(message);
+                        dialog.errors.entry("tags".into()).or_default().push(message);
                     }
                 }
             }
-            "pick_related" => {
+            PICK_RELATED => {
                 let (kind, id) = value["record"]
                     .as_str()
                     .and_then(|v| v.split_once(':'))
                     .ok_or(Error::Invalid)?;
-                self.related = pages
+                dialog.related = pages
                     .records
                     .resolve(db, scope, &[Reference::new(kind, id)])
                     .await?
                     .into_iter()
                     .next();
-                self.errors.remove("related");
-                self.hits.clear();
-                self.query.clear();
+                dialog.errors.remove("related");
+                dialog.hits.clear();
+                dialog.query.clear();
             }
-            "clear_related" => {
-                self.related = None;
-                self.shared = false;
-                self.hits.clear();
-                self.query.clear();
+            CLEAR_RELATED => {
+                dialog.related = None;
+                dialog.shared = false;
+                dialog.hits.clear();
+                dialog.query.clear();
             }
             _ => return Ok(false),
         }
@@ -1301,7 +1315,7 @@ impl Dialog {
             selected
                 .as_ref()
                 .map(|(value, pill)| (value.as_str(), pill.clone())),
-            ("pick_related", "clear_related"),
+            (PICK_RELATED, CLEAR_RELATED),
             self.sentences(words, "related"),
         ))?);
         // Tags: the tenant's own vocabulary, searched and chosen from it, or

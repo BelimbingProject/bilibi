@@ -125,13 +125,8 @@ impl Panel {
         value: &Value,
     ) -> Result<()> {
         let name = event(value)?;
-        if let Some(dialog) = &mut self.dialog {
-            if dialog
-                .event(db, &self.pages, scope, credential, name, value)
-                .await?
-            {
-                return Ok(());
-            }
+        if Dialog::event(&mut self.dialog, db, &self.pages, scope, credential, name, value).await? {
+            return Ok(());
         }
         match name {
             "browser_timezone" => self.zone.accept(value),
@@ -229,7 +224,6 @@ impl Panel {
                 );
             }
             "clear_notice" | "clear-flash" => self.notice = None,
-            "activity_change" | "tag_search" | "tag_pick" | "tag_remove" => {}
             _ => return Err(Error::Invalid),
         }
         Ok(())
