@@ -6,7 +6,7 @@ use bilibi_authz::grants::Grants;
 use bilibi_base::session::session_id;
 use bilibi_grid::{PageColumns, PageViews, View, ViewCaller, PAGE_VIEWS, SHARE_VIEWS};
 use bilibi_tenancy::{Authentication, ProofFuture, Scope};
-use bilibi_ui::{BuiltinColumn, ListSpec, ListState, SortDir};
+use bilibi_ui::{BuiltinColumn, Choice, FilterToolbar, ListSpec, ListState, SortDir, ToolbarControl};
 use serde_json::json;
 use std::collections::HashMap;
 use tokio_postgres::Transaction;
@@ -962,6 +962,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &bilibi_base::datetime::DisplayContext::anonymous(),
         )
         .await?;
+    let toolbar = FilterToolbar::new(
+        "view-filters",
+        vec![
+            ToolbarControl::select(
+                "source",
+                "source",
+                "Source",
+                "manual",
+                vec![Choice::new("All", ""), Choice::new("Manual", "manual")],
+            ),
+            ToolbarControl::text("min", "min", "Minimum score", "0").numeric(),
+            ToolbarControl::text("max", "max", "Maximum score", "50").numeric(),
+            ToolbarControl::text("city", "city", "City", " Lima "),
+            ToolbarControl::date("since", "since", "Since", "2026-11-06"),
+            ToolbarControl::text("notes", "notes", "Notes", " "),
+        ],
+    );
+    let filtered = modal_columns
+        .flex_table("modal-test", vec![])
+        .filtered(toolbar.words())
+        .view_name();
+    assert_eq!(
+        filtered,
+        "Manual · Minimum score 0 · Maximum score 50 · City Lima · Since 6 Nov 2026"
+    );
     let name = modal_columns
         .flex_table("modal-test", vec![])
         .sorted(Some("name"), Some(SortDir::Desc))
