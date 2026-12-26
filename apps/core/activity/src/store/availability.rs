@@ -95,7 +95,10 @@ impl Activities {
             .filter_map(|guest| guest.user_id)
             .collect();
         users.push(activity.assignee_user_id);
-        let staff = self.authentication.live_staff(client, scope, &users).await?;
+        let staff = self
+            .authentication
+            .live_staff(client, scope, &users)
+            .await?;
         busy_accounts(client, scope, bounds, &staff, Some(activity.id)).await
     }
 }
