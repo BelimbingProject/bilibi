@@ -98,7 +98,7 @@ Documents is a `base/custom_fields` record type (`document`): an administrator a
 - **Add document** (`quick_create`, with `core.document.manage`) files a document in one step, from the list header and from a record's Documents panel. One form takes a file or an https link, an optional name, a category and a type, and one **Add document** receives the file, keeps it and creates the document through `core.document.create`. **More details** opens the full New document form on the same page, holding the chosen file (kept first), the name, link, category, type and related record.
 - The name is the file's name when left blank (a link needs one). The category and type start at the pick-lists' defaults (`other` out of the box; an operator changes or clears them on the pick-lists page) and can be changed in the form. Status, publish date and the rest take the same defaults as any create.
 - From the panel, or from the list filtered to one record (`related=<kind>:<id>`), the new document is related to that record in the same write. The New document dialog on a filtered list does the same.
-- A refusal (size, type, scan, a missing name) stays in the form with the file kept, so Add document can be pressed again. A file another document you may see already holds is filed anyway; the message says how many hold it.
+- If creating the document is refused after the file is kept, correct the form and press **Add document** again. If the file itself is refused, check the file error and choose a file that meets the requirements. A file another document you may see already holds is filed anyway. The message says how many hold it.
 - The New document dialog (**More details**, or the list address with `new=1`) is the place for a publish date, status, sub-category and an arbitrary related record.
 
 ## Preview
@@ -127,7 +127,7 @@ While a revision's scan is pending, its Media draft is retained (`Media::retain_
 
 The New document, New revision and Add document dialogs take the file through one resumable input (`UploadSpec::resumable`), so a large upload shows its progress and survives a dropped connection; the contract is `docs/live-pages.md` (Resumable uploads) and `apps/base/media/README.md` (Resumable uploads).
 
-- **Progress:** the chosen file's row shows the percentage received while it arrives; Upload (in the Add document dialog, Add document and More details) waits until every byte is there.
+- **Progress:** the file row shows how much has arrived. **Add document** and **More details** wait for the file to finish arriving. In New document and New revision, **Upload file** opens the picker and the dialog keeps the file automatically when the upload finishes. If **Upload** is still available at 100%, press it to retry. Once the dialog shows **Uploaded**, press **Save document** or **Save revision**.
 - **Resume:** the bytes wait on Media's staging disk (`media.upload.staging_disk`). While the New document dialog is open the list's address carries `new=1`, so the remount after a dropped connection opens it again and the file carries on from the bytes already there. After a reload, or in a dialog the remount does not reopen (New revision, Add document), choosing the same file again continues it, until `media.upload.staging_hours` passes.
 - **Limit:** the input is declared with the tenant's effective limit (the smaller of `core.document.max_upload_bytes` and `artifacts.max_bytes`), read when the page opens, so a larger file is refused before its bytes arrive; the host lowers it further to Media's staging limit (`media.max_bytes`, never below 64 MiB, at most 512 MiB). `store_file` checks the limit again. Without a staging disk the input holds the bytes in memory, at most 64 MiB, and a drop starts again.
 - **Scan:** a resumed file is stored like any other: `store_file` stages it through Media, and it stays held, unreadable, until the scan calls it clean.
@@ -140,7 +140,7 @@ Internal revisions store the ledger file ID and either a clean Artifact ID or a 
 
 A file stored but never attached is removed at once when the dialog lets go of it, and otherwise a day after it was stored.
 
-- The New document, Add document and New revision dialogs discard the file they hold (`Documents::discard_files`) when another upload replaces it or the dialog is closed (`close_modal`, `close_quick`, listed beside `upload` as page writes outside a contract). A file a refused create keeps stays, so the person can try again.
+- In New document, Add document and New revision, **Change file** clears the current file and shows the picker again. If the dialog has already stored the file, it discards that file before you pick a replacement. Closing the dialog also discards a stored file (`Documents::discard_files`).
 
 - Every other case (a tab closed, a dropped connection, a refused copy, a discard that failed) waits for the job: storing a file queues a `core/document-file-discard` job, available 24 hours later, in the transaction that reserves its ledger row, so every stored file has its way out.
 - The job runs as the system principal `document-file-cleaner`, which holds only `core.document.discard.settle`. A file attached by then is left alone.

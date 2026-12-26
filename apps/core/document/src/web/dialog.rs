@@ -373,25 +373,28 @@ impl State {
         Ok(body)
     }
     fn upload(&self, prefix: &str, uploads: &Uploads) -> Result<Html> {
-        let actions = if self.stored.is_none() && uploads.entries(UPLOAD).any(|entry| entry.done()) {
-            render(Button {
-                id: &format!("{prefix}-upload-button"),
-                button_type: "submit",
-                working: "Uploading…",
-                body: Html::text("Upload"),
-                ..Button::default()
-            })?
-        } else {
-            Html::EMPTY
-        };
-        render(Form {
+        let mut upload = render(Form {
             id: &format!("{prefix}-upload"),
             event: "upload",
             change: false,
             class: "ui-after",
             body: self.file_control(prefix, uploads, false)?,
-            actions,
-        })
+            actions: Html::EMPTY,
+        })?;
+        // The automatic submit keeps the form's contents while it is pending.
+        // Render its retry outside that form so the final chunk can reveal it.
+        if self.stored.is_none() && uploads.entries(UPLOAD).any(|entry| entry.done()) {
+            upload.push(&render(Button {
+                id: &format!("{prefix}-upload-button"),
+                class: "ui-after",
+                button_type: "button",
+                event: "upload",
+                working: "Uploading…",
+                body: Html::text("Upload"),
+                ..Button::default()
+            })?);
+        }
+        Ok(upload)
     }
 }
 

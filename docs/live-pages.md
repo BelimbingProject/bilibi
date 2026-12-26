@@ -260,6 +260,8 @@ card is the running specimen.
 
 For a single-file form where choosing a file is the action, `FileInput::immediate()` draws its label as a button and submits the enclosing form after the file arrives. A refused or interrupted upload does not submit. The form's event consumes the file as usual.
 
+`FileInput::change_event(event)` is for single-entry inputs. While the input holds a valid entry, **Change file** takes the place of the picker and sends the owner's event with the key `change_file`. The owner clears the entry and discards any file it has already stored before the picker returns. An invalid entry still offers **Remove**.
+
 The host owns the stream. A chosen file is announced as an `upload` intent
 (`{"type":"upload","target":"page","upload":"statement","entries":[{"ref":"1","name":"x.csv","size":1200,"content_type":"text/csv"}]}`),
 queued and acknowledged like any other; the host registers each entry under
@@ -278,7 +280,7 @@ server has no memory budget for (`UploadBudget`,
 `session.live.upload_buffer_bytes`) marks it `busy` and gives back what the
 entry held; bytes are also given back when the owner consumes the file, the
 entry is removed or the page closes. A completed or
-refused entry re-renders its owner under the owner's guard; a removal is the
+refused entry re-renders its owner under the owner's guard; **Remove** sends the
 `upload_cancel` intent (`{"type":"upload_cancel","target":"page","id":7}`).
 Ids are unique per socket, so a frame never reaches another state's entry,
 and a dropped socket ends every stream: the remounted state holds no bytes.
