@@ -686,14 +686,7 @@ impl UserService {
             ]))
         })).await?;
         if active {
-            let has_desk = tx
-                .sql()
-                .query_opt(
-                    "SELECT 1 FROM user_desks WHERE tenant_id=$1 AND user_id=$2 AND company_id=$3",
-                    &[&c.tenant, &user, &c.company],
-                )
-                .await?
-                .is_some();
+            let has_desk = tx.sql().query_opt("SELECT 1 FROM user_desks WHERE tenant_id=$1 AND user_id=$2 AND company_id=$3", &[&c.tenant, &user, &c.company]).await?.is_some();
             if has_desk {
                 self.scim_apply_roles(tx, c, user).await?;
             } else {
