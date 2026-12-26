@@ -52,7 +52,7 @@ pub(crate) const MINE: &str = "(a.created_by=$2 OR a.assignee_user_id=$2 OR EXIS
 
 /// The columns a guest row is read with.
 pub(crate) const GUEST_COLUMNS: &str =
-    "id,guest_user_id,guest_person_id,guest_email,role,response,invited_at,invite_sent_at";
+    "id,guest_user_id,guest_person_id,guest_email,role,response,invited_at,invite_sent_at,invite_sent_for_at";
 
 pub(crate) fn time(value: Option<SystemTime>) -> Result<Option<Timestamp>> {
     value
@@ -315,6 +315,7 @@ pub(crate) fn guest_row(row: &Row) -> Result<GuestRow> {
         response: row.get("response"),
         invited_at: time(row.get("invited_at"))?,
         invite_sent_at: time(row.get("invite_sent_at"))?,
+        invite_sent_for_at: time(row.get("invite_sent_for_at"))?,
     })
 }
 
@@ -2066,12 +2067,12 @@ impl Store<'_> {
                         .query(
                             &format!(
                                 "WITH targets AS MATERIALIZED (
-                                     SELECT id, invited_at, invite_sent_at FROM core_activity_guests
+                                     SELECT id, invited_at, invite_sent_at, invite_sent_for_at FROM core_activity_guests
                                      WHERE tenant_id=$1 AND activity_id=$2 AND id=ANY($3)
                                      ORDER BY id FOR UPDATE
                                  ), request AS (
                                      SELECT greatest(clock_timestamp(),
-                                         max(greatest(invited_at, invite_sent_at)) + interval '1 microsecond') AS at
+                                         max(greatest(invited_at, invite_sent_at, invite_sent_for_at)) + interval '1 microsecond') AS at
                                      FROM targets
                                  )
                                  UPDATE core_activity_guests SET invited_at=request.at FROM request

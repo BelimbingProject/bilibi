@@ -316,6 +316,7 @@ pub struct GuestRow {
     /// When that invitation's email went out; account guests are told in the
     /// bell and have none.
     pub invite_sent_at: Option<jiff::Timestamp>,
+    pub invite_sent_for_at: Option<jiff::Timestamp>,
 }
 
 /// Planned guests on preview, guests queued for email or notified in the
@@ -995,6 +996,7 @@ inventory::submit! { Module {
         ("core-activity-013-uniform-events", include_str!("../migrations/013-uniform-events.sql")),
         ("core-activity-014-filed-by-principal", include_str!("../migrations/014-filed-by-principal.sql")),
         ("core-activity-015-previous-open-status", include_str!("../migrations/015-previous-open-status.sql")),
+        ("core-activity-016-invitation-send-request", include_str!("../migrations/016-invitation-send-request.sql")),
     ],
     services: &[Service { id: SERVICE, factory: |s| {
         let records: Arc<Records> = s.get(bilibi_records::SERVICE)?;

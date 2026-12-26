@@ -1515,7 +1515,7 @@ impl Detail {
             } else {
                 let unconfirmed = guest
                     .invited_at
-                    .filter(|at| guest.invite_sent_at.is_none_or(|sent| sent < *at));
+                    .filter(|at| guest.invite_sent_for_at.is_none_or(|sent_for| sent_for < *at));
                 (
                     ("Invitation email unconfirmed", unconfirmed),
                     guest.invite_sent_at,

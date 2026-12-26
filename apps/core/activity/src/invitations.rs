@@ -160,7 +160,7 @@ async fn clear_unsent(
             "SELECT g.id FROM core_activity_guests g
              JOIN core_activities a ON a.tenant_id=g.tenant_id AND a.id=g.activity_id AND a.deleted_at IS NULL
              WHERE g.tenant_id=$1 AND g.activity_id=$2 AND g.invited_at=$3 AND g.guest_user_id IS NULL
-               AND (g.invite_sent_at IS NULL OR g.invite_sent_at < g.invited_at)
+               AND (g.invite_sent_for_at IS NULL OR g.invite_sent_for_at < g.invited_at)
              ORDER BY g.id FOR UPDATE OF g",
             &[&tenant, &id, &system(Some(invited_at))],
         )
@@ -175,7 +175,7 @@ async fn clear_unsent(
         Box::pin(async move {
             let rows = sql
                 .query(
-                    "UPDATE core_activity_guests SET invited_at=invite_sent_at WHERE tenant_id=$1 AND id=ANY($2) RETURNING id,invited_at",
+                    "UPDATE core_activity_guests SET invited_at=invite_sent_for_at WHERE tenant_id=$1 AND id=ANY($2) RETURNING id,invited_at",
                     &[&tenant, &waiting],
                 )
                 .await?;
@@ -339,7 +339,7 @@ impl InviteJob {
         }
         let targets = client
             .query(
-                "SELECT id,guest_person_id,guest_email FROM core_activity_guests WHERE tenant_id=$1 AND activity_id=$2 AND invited_at=$3 AND guest_user_id IS NULL AND (invite_sent_at IS NULL OR invite_sent_at < invited_at) ORDER BY id",
+                "SELECT id,guest_person_id,guest_email FROM core_activity_guests WHERE tenant_id=$1 AND activity_id=$2 AND invited_at=$3 AND guest_user_id IS NULL AND (invite_sent_for_at IS NULL OR invite_sent_for_at < invited_at) ORDER BY id",
                 &[&scope.tenant(), &id, &system(Some(invited_at))],
             )
             .await?;
@@ -430,7 +430,12 @@ impl InviteJob {
                 Box::pin(async move {
                     let rows = sql
                         .query(
-                            "UPDATE core_activity_guests SET invite_sent_at=greatest(clock_timestamp(), invited_at) WHERE tenant_id=$1 AND activity_id=$2 AND id=$3 AND invited_at=$4 RETURNING id",
+                            "UPDATE core_activity_guests
+                             SET invite_sent_at=clock_timestamp(), invite_sent_for_at=$4,
+                                 invited_at=greatest(invited_at, $4)
+                             WHERE tenant_id=$1 AND activity_id=$2 AND id=$3 AND guest_user_id IS NULL
+                               AND (invite_sent_for_at IS NULL OR invite_sent_for_at < $4)
+                             RETURNING id",
                             &[&tenant, &id, &guest, &system(Some(invited_at))],
                         )
                         .await?;
@@ -440,7 +445,7 @@ impl InviteJob {
                             kind: GUEST_RECORD.into(),
                             id: row.get(0),
                             old: json!({"activity_id": id, "invite_sent": false}),
-                            new: json!({"activity_id": id, "invite_sent": true, "invited_at": invited_at.to_string()}),
+                            new: json!({"activity_id": id, "invite_sent": true, "invite_sent_for_at": invited_at.to_string()}),
                         })
                         .collect();
                     Ok(((), changes))
