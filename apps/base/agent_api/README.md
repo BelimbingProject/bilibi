@@ -335,7 +335,7 @@ The card shows a **Receipt** with a status for each entry. Saved entries link to
 
 When a commit reply is lost or leaves the write unconfirmed, the card calls MCP `review_status` with `batch.rows` and `batch.operations` from the exact commit. Omit `wait_seconds` for a batch lookup. A match returns `batch.receipt` and the matching `batch.rows`. The receipt includes [saved record references](#reviewed-safe-writes) when the caller can still read them. The card can show these references without the original change details. A temporary request limit pauses the card before it retries the lookup once.
 
-If the lookup remains inconclusive, the card marks the batch **Not confirmed** and stops further writes. Only the lookup retries automatically. Verify the entries through reads before drafting another review. Use the receipt’s record link when available. In Bilibi, you can also use **Search Bilibi**. Chat links to the outcome under **Check unconfirmed save**. An inline card can ask the assistant to verify the entries.
+If the lookup remains inconclusive, the card marks the batch **Not confirmed** and stops further writes. Only the lookup retries automatically. Verify the entries through reads before drafting another review. Use the receipt’s record link when available. The original review link opens the outcome in Bilibi, where you can use **Search Bilibi**. An inline card can ask the assistant to verify the entries.
 
 ### Field controls from schemas
 

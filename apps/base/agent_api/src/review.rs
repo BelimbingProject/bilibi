@@ -160,24 +160,25 @@ impl Reviews {
         }
     }
 
-    /// Pending reviews and outcomes to check for the signed-in person.
-    pub async fn for_chat(
+    /// Open and refused reviews for the signed-in person, newest first.
+    /// Empty while viewing as someone else.
+    pub async fn open_for(
         &self,
         db: &Db,
         scope: &bilibi_tenancy::Scope,
-    ) -> Result<Vec<(String, bool)>> {
+    ) -> Result<Vec<String>> {
         if scope.impersonator().is_some() {
             return Ok(Vec::new());
         }
         let client = db.get().await.map_err(bilibi_database::Error::from)?;
         let rows = client
             .query(
-                "SELECT id,status='uncertain' FROM base_agent_api_reviews WHERE tenant_id=$1 AND user_id=$2 AND erased_at IS NULL AND status IN ('open','refused','uncertain') ORDER BY (status='uncertain'),created_at DESC LIMIT 5",
+                "SELECT id FROM base_agent_api_reviews WHERE tenant_id=$1 AND user_id=$2 AND erased_at IS NULL AND status IN ('open','refused') ORDER BY created_at DESC LIMIT 5",
                 &[&scope.tenant(), &scope.user()],
             )
             .await
             .map_err(bilibi_database::Error::from)?;
-        Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
+        Ok(rows.iter().map(|row| row.get(0)).collect())
     }
 
     /// Store a new review and, in the same transaction, end the pending

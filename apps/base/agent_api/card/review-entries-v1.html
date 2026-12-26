@@ -1089,7 +1089,7 @@ function receipt() {
 function renderReviews() {
   $('reviews').hidden=false;$('reviews').classList.remove('stale');
   const summary=receipt();
-  const rows=state.rows.map((row,index)=>({row,index})).filter(({row})=>row.state!=='uncertain'&&(row.preview||row.error||row.result));
+  const rows=state.rows.map((row,index)=>({row,index})).filter(({row})=>row.preview||row.error||row.result);
   $('reviews').replaceChildren(...[summary,rows.length&&el('h2',{text:'Changes'})].filter(Boolean));
   rows.slice(0,state.renderedReviews).forEach(({row,index})=>{
     const detail=el('article',{},[el('h2',{text:(index+1)+'. '+(state.data.linked?stepTitle(row):row.operation?.title||state.data.operation.title)+(row.state==='done'?' · Saved':'')})]);

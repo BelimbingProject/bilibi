@@ -326,28 +326,16 @@ fn bot_status_card(states: &BotStates) -> Result<Html> {
 }
 
 async fn reviews(pages: &Pages, db: &mut Db, scope: &Scope) -> Result<Html> {
-    let reviews = pages
+    let open = pages
         .reviews
-        .for_chat(db, scope)
+        .open_for(db, scope)
         .await
         .map_err(|error| match error {
             bilibi_agent_api::Error::Backend(error) => error,
             _ => Error::Internal,
         })?;
     let mut html = Html::EMPTY;
-    for (id, uncertain) in reviews {
-        if uncertain {
-            html.push(
-                &Html::render(&Button {
-                    id: &format!("check-review-{id}"),
-                    href: &format!("/ai/reviews/{id}"),
-                    body: Html::text("Check unconfirmed save"),
-                    ..Button::default()
-                })
-                .map_err(|_| Error::Internal)?,
-            );
-            continue;
-        }
+    for id in open {
         let frame = format!("review-card-{id}");
         let src = bilibi_ui::Assets::url("/assets/review-entries-v1.html");
         html.push(
