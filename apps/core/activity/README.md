@@ -18,7 +18,7 @@ Not here: pulling in outside calendars (Google, Outlook, iCalendar subscriptions
 
 ## Who sees an activity
 
-**An activity is private to the people taking part:** the creator, the assignee and account guests. Filing company, desk and a link to a record grant nothing.
+**Activity record access starts with the people taking part.** Filing company, desk and a link to a record grant no access on their own.
 
 | Reader | Sees it |
 | --- | --- |
@@ -26,7 +26,7 @@ Not here: pulling in outside calendars (Google, Outlook, iCalendar subscriptions
 | Anyone who may view the related record | Only when the activity is **shared** (`shared = true`, which needs a related record) |
 | Holder of `core.activity.all.view` | Every activity of the tenant (oversight; no contributed role holds it). With reach "my team's" (#683), those assigned to someone in one of the reader's Core teams; "mine" adds nothing |
 
-- The new-activity dialog, the record's **Who can see it** choice and the agent review describe activity record access and the separate [diary audience](#diary-availability). Colleagues in the same company may see the title and time of shared calls and meetings in availability checks. Private calls and meetings show only as busy in those checks.
+- The new-activity dialog, the record's **Who can see it** choice and the agent review explain activity record access and the separate [diary audience](#diary-availability).
 - The Activities panel on a record and **New** on that record's filtered list open the new-activity dialog with sharing on. The personal calendar opens it with sharing off. Removing **Related to** turns sharing off. A new note about a contact (a related person) through the agent opens as **Shared**. Other new activities through the agent open as **Private**. An explicit choice takes precedence.
 - The same rule answers reads of activity records across `get`, the list, panels, the agent operations, `base/records` pills and the bell. A shared activity counts when the related record's owner answers `Readable` for the reader (`RecordOwner::authorize`). See [Diary availability](#diary-availability) for the separate scheduling check.
 - The list without a record filter shows the activities you take part in. Shared activities on a record show on that record's panel and on `/activities?related=<kind>:<id>`, after `base/records.check` of the record for you.
@@ -119,7 +119,7 @@ Errors: `Invalid` with field errors, `Stale`, `NotFound`, `Forbidden`, `AlreadyC
 
 Diary availability requires tenant-wide Activity View (`core.activity.view`) and tenant-wide Activity Manage (`core.activity.manage`). The planning company must pass the same filing check as activity creation. Only active staff accounts in the tenant are eligible.
 
-In **My settings › Calendar › Diary sharing**, choose what colleagues in the same company see when they check your availability. The choice applies immediately to existing and new entries. You or your agent can change your own choice with `core.activity.set_diary_sharing` without an Activity View grant.
+In **My settings › Calendar › Diary sharing**, choose what colleagues in the same company see when they check your availability. The choice applies immediately to existing and new entries. An Activity View grant is unnecessary to change your own choice. An agent acting for your signed-in account can use `core.activity.set_diary_sharing`. Impersonated sessions and service principals cannot change this setting.
 
 | Choice | What colleagues see |
 | --- | --- |
@@ -128,9 +128,9 @@ In **My settings › Calendar › Diary sharing**, choose what colleagues in the
 
 A scheduled call or meeting makes the assignee and each account guest who has not declined busy for any positive overlap. Private activities (`shared = false`) and activities outside the planning company contribute only to the busy flag, even for people who can open the record. The busy flag also remains when a field restriction withholds the subject, start or end.
 
-The reader, creator, assignee and every account guest must be active staff with desks in the filing company for an entry to appear. The narrowest choice among the creator, assignee and all account guests applies, even when checking just one colleague. The check omits the location, description, Join link field, internal notes, related records and guest identities. A title containing a link with an explicit scheme such as `https://` or a recognised meeting credential appears as **Scheduled activity**. Bare addresses, including meeting addresses without a scheme, remain visible. Keep confidential information out of shared titles. Activity record access follows its own permissions.
+The reader, creator, assignee and every account guest must be active staff with desks in the filing company for an entry to appear. The narrowest choice among the creator, assignee and all account guests applies, including guests who declined. The check omits the location, description, Join link field, internal notes, related records and guest identities. A title containing `://` or a recognised meeting credential appears as **Scheduled activity**. A bare meeting address alone does not trigger masking. Keep confidential information out of shared titles. Activity record access follows its own permissions.
 
-- **On the record page**, an open call or meeting checks its eligible assignee and non-declined account guests, excluding the displayed activity. The guest list shows availability and shared entries. If the check fails for a reason other than permission, use **Retry**.
+- **On the record page**, an open call or meeting checks its eligible assignee and non-declined account guests, excluding the displayed activity. **Guests** shows availability and shared entries. The busy count links to **Guests**. If the check fails for a reason other than permission, use **Retry**. You can save with busy guests.
 - **When planning with `core.activity.availability`**, give a start and a later, exclusive end with UTC offsets and up to microsecond precision. Use `company_id` to choose a writable operating company. Otherwise the check uses the filing company of the activity named by `except_id`, or your current desk when there is no exclusion. You must be able to read an activity to exclude it. The request is refused if any account is ineligible. See the [operation schema](src/agent_availability.rs) for the request and response fields.
 
 ## Calendar
