@@ -204,18 +204,19 @@ async fn verify_owner(
 ) -> Result<(i64, i64)> {
     let row = client
         .query_one(
-            "SELECT t.id,c.id,u.status,i.email,p.kind,
+            "SELECT t.id,c.id,u.status,i.email,
+                u.person_id IS NULL
+                    AND NOT EXISTS(SELECT 1 FROM persons p WHERE p.tenant_id=t.id)
+                    AND NOT EXISTS(SELECT 1 FROM person_affiliations a WHERE a.tenant_id=t.id),
                 EXISTS(SELECT 1 FROM principal_roles x JOIN roles r ON r.tenant_id=x.tenant_id AND r.id=x.role_id WHERE x.tenant_id=t.id AND x.user_id=u.id AND r.code='tenant_owner' AND r.is_system AND NOT r.grant_all)
                 AND (SELECT count(*) FROM principal_roles x WHERE x.tenant_id=t.id AND x.user_id=u.id)=1,
-                EXISTS(SELECT 1 FROM person_affiliations a WHERE a.tenant_id=t.id AND a.person_id=u.person_id AND a.organisation_id=c.id AND a.unlinked_at IS NULL),
-                EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=t.id AND d.person_id=u.person_id AND d.company_id=c.id),
+                EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=t.id AND d.user_id=u.id AND d.company_id=c.id),
                 EXISTS(SELECT 1 FROM user_invitations accepted WHERE accepted.tenant_id=t.id AND accepted.id=b.invitation_id AND accepted.accepted_at IS NOT NULL)
              FROM tenants t
              JOIN tenant_primary_companies x ON x.tenant_id=t.id
              JOIN companies c ON c.tenant_id=t.id AND c.id=x.company_id
              JOIN users u ON u.tenant_id=t.id AND u.id=$1
              JOIN user_identities i ON i.id=u.identity_id
-             JOIN persons p ON p.tenant_id=t.id AND p.id=u.person_id
              JOIN user_tenant_owner_bootstraps b ON b.tenant_id=t.id AND b.user_id=u.id AND b.company_id=c.id
              WHERE t.name=$2 AND c.name='Customer Company Sdn. Bhd.' AND c.code='customer'",
             &[&user, &workspace],
@@ -223,11 +224,10 @@ async fn verify_owner(
         .await?;
     let owner_ready = row.get::<_, String>(2) == "active"
         && row.get::<_, String>(3) == email
-        && row.get::<_, String>(4) == "human"
+        && row.get::<_, bool>(4)
         && row.get::<_, bool>(5)
         && row.get::<_, bool>(6)
-        && row.get::<_, bool>(7)
-        && row.get::<_, bool>(8);
+        && row.get::<_, bool>(7);
     if !owner_ready {
         return Err(Error::Refused(format!(
             "Owner account {user} was not fully set up for {workspace}"

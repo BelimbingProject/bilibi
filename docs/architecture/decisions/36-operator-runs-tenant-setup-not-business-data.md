@@ -4,7 +4,7 @@
 **Status:** Proposed
 **Agents:** claude-code/opus-5.5, claude-code/opus-5.5 (joining as staff at creation, #1769)
 **Scope:** What the platform operator may change in another tenant without a membership, and how it is recorded
-**Last Updated:** 2026-12-21
+**Last Updated:** 2026-12-27
 
 ## Decision
 
@@ -49,7 +49,7 @@ A marked capability puts the boundary where the knowledge is: the module that de
 - **An operator may join a tenant as staff only while creating it** (`join_as_staff`). The tenant is empty then, so no existing data is opened, and the customer's own person can own it from the start. The membership holds the Staff role, shows on the tenant's Users and in its audit trail, and is the tenant's to change or remove. The authority is Tenancy's `CreatedTenant` receipt, which no later request can produce.
 - **The operator never raises their own membership from setup.** A setup scope is refused when it gives a role or a direct permission to an account of the operator's own identity, unless that account owns the tenant today (an ownership whose dates have passed does not count). Otherwise joining as staff, or being invited with a narrow role, would be a way to any role.
 - A field the tenant restricts from any role stays closed to the operator, like an unattended principal, so the operator cannot read or edit a tax ID or registration number the tenant has restricted.
-- An operator who names their own sign-in as a tenant's first owner, or joined as staff while creating the tenant and still holds the Staff role, may give that account its first desk from setup, in the primary company, instead of on its first visit. That creates the account's own contact record and nothing about anyone else; every other account without a contact record stays closed to setup, because linking one needs `admin.user.update`.
+- An operator who names their own sign-in as a tenant's first owner, or joins as staff while creating the tenant, gets a desk in the primary company in that same transaction. The desk does not create a contact. From setup, `core.user.desk.set` seats any staff account the same way, and that write does not create a contact either.
 - A setup scope reaches no desk, so company-scoped work (`authorize_work_target`) refuses it, and a queued job started under it cannot re-prove its person.
 - The audit hash chain covers the actor id, not `actor_tenant_id`; the column is protected by the evidence guard like other non-chained facts.
 - A new setup capability is a review decision: mark it only when it configures the tenant and reads or changes no business record.

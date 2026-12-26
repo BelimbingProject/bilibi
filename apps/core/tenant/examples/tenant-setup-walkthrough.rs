@@ -488,20 +488,6 @@ async fn main() -> Result<(), Error> {
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
         .reconcile(db)
         .await?;
-    let client = db.get().await?;
-    let manager_person: i64 = client
-        .query_one(
-            "INSERT INTO persons(tenant_id,code,name,kind,email) VALUES($1,'other_manager','Other Manager','human','manager@other.example.test') RETURNING id",
-            &[&CUSTOMER],
-        )
-        .await?
-        .get(0);
-    client
-        .execute(
-            "UPDATE users SET person_id=$2 WHERE tenant_id=$1 AND id=5",
-            &[&CUSTOMER, &manager_person],
-        )
-        .await?;
     let desk_set = plans
         .commit(
             db,
@@ -509,7 +495,7 @@ async fn main() -> Result<(), Error> {
             &authority,
             &[PlannedOperation {
                 key: "core.user.desk.set".into(),
-                input: json!({"company_id": 100, "person_id": manager_person, "assigned": true}),
+                input: json!({"company_id": 100, "user_id": 5, "assigned": true}),
             }],
         )
         .await;
@@ -521,8 +507,8 @@ async fn main() -> Result<(), Error> {
         .get()
         .await?
         .query_one(
-            "SELECT EXISTS(SELECT 1 FROM user_desks WHERE tenant_id=$1 AND person_id=$2 AND company_id=100)",
-            &[&CUSTOMER, &manager_person],
+            "SELECT EXISTS(SELECT 1 FROM user_desks WHERE tenant_id=$1 AND user_id=5 AND company_id=100)",
+            &[&CUSTOMER],
         )
         .await?
         .get(0);
@@ -547,7 +533,7 @@ async fn main() -> Result<(), Error> {
             &authority,
             &[PlannedOperation {
                 key: "core.user.desk.set".into(),
-                input: json!({"company_id": trade, "person_id": manager_person, "assigned": true}),
+                input: json!({"company_id": trade, "user_id": 5, "assigned": true}),
             }],
         )
         .await;
@@ -621,8 +607,8 @@ async fn main() -> Result<(), Error> {
         .await?;
     client
         .execute(
-            "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES($1,$2,100)",
-            &[&CUSTOMER, &staff_person],
+            "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES($1,$2,100)",
+            &[&CUSTOMER, &staff_user],
         )
         .await?;
     let staff_login = app
@@ -650,19 +636,17 @@ async fn main() -> Result<(), Error> {
             &staff_browser,
             &[PlannedOperation {
                 key: "core.user.desk.set".into(),
-                input: json!({"company_id": 100, "person_id": manager_person, "assigned": false}),
+                input: json!({"company_id": 100, "user_id": 5, "assigned": false}),
             }],
         )
         .await;
-    let staff_assign = users
-        .set_desk(db, &staff_scope, 100, manager_person, true)
-        .await;
+    let staff_assign = users.set_desk(db, &staff_scope, 100, 5, true).await;
     let desk_kept: bool = db
         .get()
         .await?
         .query_one(
-            "SELECT EXISTS(SELECT 1 FROM user_desks WHERE tenant_id=$1 AND person_id=$2 AND company_id=100)",
-            &[&CUSTOMER, &manager_person],
+            "SELECT EXISTS(SELECT 1 FROM user_desks WHERE tenant_id=$1 AND user_id=5 AND company_id=100)",
+            &[&CUSTOMER],
         )
         .await?
         .get(0);
@@ -677,7 +661,6 @@ async fn main() -> Result<(), Error> {
         plans: &plans,
         registry: &registry,
         authentication: &authentication,
-        users: &users,
         operator: &operator,
         browser: &browser,
     };

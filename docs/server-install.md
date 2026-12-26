@@ -322,7 +322,7 @@ sudo scripts/install-server.sh create-owner production --email owner@example.com
 ```
 Platform operator ready: tenant 1 “Example Operations”, company 1 “Example Operations”.
 Recorded installation owner: owner@example.com (account 1).
-The owner now has a Person, business affiliation and desk in the platform operator's company.
+The owner now has a desk in the platform operator's company.
 A claim link was emailed to owner@example.com. The owner opens it, chooses a password, signs in at https://erp.example.com/login and sets up 2FA.
 Next: when the owner has chosen a password and set up 2FA, rerun the same command to confirm.
 Owner claim: sent
@@ -330,7 +330,7 @@ Owner claim: sent
 
 - `--company-name` (and optional `--company-code`, `--tenant-name`) is needed only while no operator company exists; `bilibi-web platform-provision` may have made one.
 - `--name` defaults to the part of the email before `@`.
-- **Run it again at any time.** It never creates a second owner. It finishes an unfinished Person, affiliation and desk, resends the link while the owner has not chosen a password, and reports the claim. The last line is always `Owner claim: <state>`:
+- **Run it again at any time.** It never creates a second owner. It finishes a missing desk in the operator company. A desk at another company does not count. It resends the link while the owner has not chosen a password, and reports the claim. It does not create a contact. The last line is always `Owner claim: <state>`:
 
 | State | Meaning |
 | --- | --- |
@@ -354,7 +354,7 @@ If the current owner is unavailable, use the trusted server terminal to name a r
 sudo scripts/install-server.sh create-owner production --recover --email replacement@example.com
 ```
 
-An active staff account keeps its existing sign-in and roles. An unused address receives a claim link for a new account. The command records the ownership change in the audit log and attempts to notify the former owner. To report the recorded owner's claim status, rerun `create-owner` without `--recover`.
+An active staff account keeps its existing sign-in and roles, and gets a desk in the operator company when it does not already have one there. A desk at another company does not count. When that company cannot take a desk, the command records nothing. An unused address receives a claim link for a new account. The command records the ownership change in the audit log and attempts to notify the former owner. To report the recorded owner's claim status, rerun `create-owner` without `--recover`.
 
 ## Outgoing mail
 
@@ -384,9 +384,9 @@ sudo scripts/install-server.sh tenant-provision production \
     --owner-email owner@acme.example
 ```
 
-Use a separate email address for each first owner. The address must be unused by any staff sign-in on the installation when the invitation is sent and when it is accepted. The link works once and uses the [default invitation duration](../apps/core/user/README.md#membership-invitations). The recipient chooses a password on the invitation page and is signed in, subject to the usual [sign-in checks](../apps/web/README.md#sign-in). Acceptance gives the owner a Person, business affiliation and first desk in the primary company.
+Use a separate email address for each first owner. The address must be unused by any staff sign-in on the installation when the invitation is sent and when it is accepted. The link works once and uses the [default invitation duration](../apps/core/user/README.md#membership-invitations). The recipient chooses a password on the invitation page and is signed in, subject to the usual [sign-in checks](../apps/web/README.md#sign-in). Acceptance gives the owner a desk in the primary company. It does not create a contact.
 
-The audit log records `user.tenant_owner.invited` as **System · tenant-provision**. The part of the email address before `@` supplies the initial Person name.
+The audit log records `user.tenant_owner.invited` as **System · tenant-provision**. The part of the email address before `@` supplies the account name.
 
 Record the tenant ID reported by the command. If delivery fails after commit, the command exits unsuccessfully and reports the same ID; the invitation records the outcome, so the tenant's setup page (Administration → Tenancy → Tenants, then the tenant) shows a failed email and offers **Send again**. To recover from failed delivery or an expired link, reissue using that ID.
 

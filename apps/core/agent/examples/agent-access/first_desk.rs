@@ -53,13 +53,13 @@ async fn run(db: &Db, sql: &str) -> Checked<()> {
     Ok(())
 }
 
-/// The account's Person and how many desks that Person has.
+/// The account's Person and how many desks the account has.
 async fn standing(db: &Db, user: i64) -> Checked<(Option<i64>, i64)> {
     let row = db
         .get()
         .await?
         .query_one(
-            "SELECT u.person_id,(SELECT count(*) FROM user_desks d WHERE d.tenant_id=u.tenant_id AND d.person_id=u.person_id) FROM users u WHERE u.id=$1",
+            "SELECT u.person_id,(SELECT count(*) FROM user_desks d WHERE d.tenant_id=u.tenant_id AND d.user_id=u.id) FROM users u WHERE u.id=$1",
             &[&user],
         )
         .await?;
@@ -122,21 +122,6 @@ pub(super) async fn check(
         Ok(grants.seal(db, &claims, "first-desk", None).await?)
     };
 
-    // The browser asks for `admin.user.update` before it creates a Person.
-    let scope = seal(db).await?;
-    let refused = plans.commit(db, &scope, &authority, &[desk(1, USER)]).await;
-    if refused.is_ok() || standing(db, USER).await? != (None, 0) {
-        return Err(
-            format!("a first desk was given without admin.user.update: {refused:?}").into(),
-        );
-    }
-    println!("Refused without admin.user.update, as in the browser");
-    run(
-        db,
-        &format!("INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,{USER},'admin.user.update',true)"),
-    )
-    .await?;
-
     // Another tenant's company, and a plan shared with another step.
     let scope = seal(db).await?;
     let foreign = plans
@@ -151,7 +136,7 @@ pub(super) async fn check(
                 desk(1, USER),
                 PlannedOperation {
                     key: "core.user.desk.set".into(),
-                    input: json!({"company_id": 2, "person_id": 1, "assigned": true}),
+                    input: json!({"company_id": 2, "user_id": 1, "assigned": true}),
                 },
             ],
         )
@@ -167,14 +152,14 @@ pub(super) async fn check(
         .commit(db, &scope, &authority, &[desk(1, USER)])
         .await?;
     let (person, desks) = standing(db, USER).await?;
-    let person = person.ok_or("the first desk created no Person")?;
     let after = seal(db).await?;
-    if desks != 1
-        || after.actor().person().map(|own| own.get()) != Some(person)
-        || live(db, asking).await? != (true, Some(person))
-        || live(db, other).await? != (true, Some(person))
+    if person.is_some()
+        || desks != 1
+        || after.current_company().map(|c| c.get()) != Some(1)
+        || live(db, asking).await? != (true, None)
+        || live(db, other).await? != (true, None)
     {
-        return Err("both connections must stay with the new Person".into());
+        return Err("both connections must stay with the new desk and no Person".into());
     }
     let redeemed = grants
         .exchange_code(
@@ -190,41 +175,33 @@ pub(super) async fn check(
     let approved = grants
         .authenticate(db, &redeemed.access_token, Some(resource))
         .await?;
-    if live(db, approved.connection).await? != (true, Some(person)) {
-        return Err("an approval from before the desk must connect as the new Person".into());
+    if live(db, approved.connection).await? != (true, None) {
+        return Err("an approval from before the desk must connect cleanly".into());
     }
     let token = grants
         .refresh(db, super::CLIENT_ID, &tokens.refresh_token, None)
         .await;
     let _ = token.map_err(|error| format!("the kept connection cannot refresh: {error}"))?;
-    let named: Value = done["results"][0]["result"]["result"]["person_id"].clone();
-    println!("First desk saved for new Person {named}; both connections and an open approval stay");
+    let named: Value = done["results"][0]["result"]["result"]["user_id"].clone();
+    println!("First desk saved for user {named}; both connections and an open approval stay");
 
-    // With a Person but no desk, the same write adds the desk and changes no
-    // credential.
-    run(
-        db,
-        &format!("DELETE FROM user_desks WHERE person_id={person}"),
-    )
-    .await?;
+    // Deleting and re-adding the desk keeps the connection.
+    run(db, &format!("DELETE FROM user_desks WHERE user_id={USER}")).await?;
     let scope = seal(db).await?;
     plans
         .commit(db, &scope, &authority, &[desk(1, USER)])
         .await?;
-    if standing(db, USER).await? != (Some(person), 1) || !live(db, asking).await?.0 {
-        return Err("a first desk for an existing Person must keep the connection".into());
+    if standing(db, USER).await? != (None, 1) || !live(db, asking).await?.0 {
+        return Err("re-adding a first desk must keep the connection".into());
     }
-    println!("First desk saved for an existing Person");
+    println!("First desk saved again cleanly");
 
     let actor = desk_manager(db, sessions, SIGNED_OUT, "signed-out-desk@example.test").await?;
     let (asking, tokens) = connect(db, grants, &actor, "Signed out desk agent").await?;
     let (other, _) = connect(db, grants, &actor, "Other signed out desk agent").await?;
     run(
         db,
-        &format!(
-            "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,{SIGNED_OUT},'admin.user.update',true);
-             DELETE FROM sessions WHERE tenant_id=1 AND user_id={SIGNED_OUT};"
-        ),
+        &format!("DELETE FROM sessions WHERE tenant_id=1 AND user_id={SIGNED_OUT};"),
     )
     .await?;
     let claims = grants.authenticate(db, &tokens.access_token, None).await?;
@@ -237,10 +214,10 @@ pub(super) async fn check(
         .commit(db, &scope, &authority, &[desk(1, SIGNED_OUT)])
         .await?;
     let (person, desks) = standing(db, SIGNED_OUT).await?;
-    if person.is_none()
+    if person.is_some()
         || desks != 1
-        || live(db, asking).await? != (true, person)
-        || live(db, other).await? != (true, person)
+        || live(db, asking).await? != (true, None)
+        || live(db, other).await? != (true, None)
     {
         return Err("a first desk after sign-out must keep both connections".into());
     }
@@ -248,7 +225,7 @@ pub(super) async fn check(
         .refresh(db, super::CLIENT_ID, &tokens.refresh_token, None)
         .await
         .map_err(|error| format!("the signed-out connection cannot refresh: {error}"))?;
-    println!("First desk saved for new Person after the enabling browser session ended");
+    println!("First desk saved after the enabling browser session ended");
     Ok(())
 }
 
@@ -294,7 +271,7 @@ pub(super) async fn reviewed_company(
     };
     for (explicit, card) in [(false, false), (true, false), (false, true)] {
         let before = grants.seal(db, &claims, "desk-review", None).await?;
-        let mut input = json!({"person_id":2,"assigned":true});
+        let mut input = json!({"user_id":7,"assigned":true});
         if explicit {
             input["company_id"] = json!(1);
         }
@@ -364,7 +341,7 @@ pub(super) async fn reviewed_company(
             .get()
             .await?
             .execute(
-                "DELETE FROM user_desks WHERE tenant_id=1 AND person_id=2 AND company_id=1",
+                "DELETE FROM user_desks WHERE tenant_id=1 AND user_id=7 AND company_id=1",
                 &[],
             )
             .await?;
@@ -404,7 +381,7 @@ pub(super) async fn reviewed_company(
             .get()
             .await?
             .query_one(
-                "SELECT count(*) FROM user_desks WHERE tenant_id=1 AND person_id=2 AND company_id=$1",
+                "SELECT count(*) FROM user_desks WHERE tenant_id=1 AND user_id=7 AND company_id=$1",
                 &[&company],
             )
             .await?
@@ -427,7 +404,7 @@ pub(super) async fn reviewed_company(
             let assigned = named == 1 || desks(db, named).await? == 0;
             let operations = [PlannedOperation {
                 key: "core.user.desk.set".into(),
-                input: json!({"company_id":named,"person_id":2,"assigned":assigned}),
+                input: json!({"company_id":named,"user_id":7,"assigned":assigned}),
             }];
             let review = if card {
                 tool(
@@ -470,7 +447,7 @@ pub(super) async fn reviewed_company(
             if named == 1 {
                 run(
                     db,
-                    "DELETE FROM user_desks WHERE tenant_id=1 AND person_id=2 AND company_id=1",
+                    "DELETE FROM user_desks WHERE tenant_id=1 AND user_id=7 AND company_id=1",
                 )
                 .await?;
             }

@@ -220,7 +220,7 @@ inventory::submit! {
 
 // The account panels other owners' pages mount by embed id (`crate::panels`;
 // `user.company-sso`, `user.person-accounts`, `user.company-desks`,
-// `user.person-desks`, `user.dashboard-users`, `user.dashboard-people`).
+// `user.user-desks`, `user.dashboard-users`, `user.dashboard-people`).
 // `user.company-sso` is gated by `admin.user.sso.manage`; the Person accounts
 // panel by `admin.user.view`, whose link controls then prove
 // `admin.user.update` per write. Both desk panels are gated by
@@ -306,12 +306,10 @@ embed!(
     Access::Capability(bilibi_company::VIEW)
 );
 embed!(
-    "user.person-desks",
-    "person.desks",
-    EmbedContext::Record {
-        kind: "core/person"
-    },
-    "person_desks",
+    "user.user-desks",
+    "user.desks",
+    EmbedContext::Record { kind: "core/user" },
+    "user_desks",
     Access::Capability(bilibi_company::VIEW)
 );
 

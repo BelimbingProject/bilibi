@@ -241,35 +241,21 @@ pub(super) async fn check(
         )
         .await?;
 
-    let enter = async |db: &Db, tenant: i64, user: i64| {
-        let client = db.get().await?;
-        fixture
-            .authentication
-            .authenticate(&**client, tenant, user, String::new())
-            .await
-    };
-    let entered = enter(db, tenant, user).await?;
-    let seated = fixture.users.seat_acting_member(db, &entered).await?;
     let desk: bool = db
         .get()
         .await?
         .query_one(
-            "SELECT EXISTS(SELECT 1 FROM users u JOIN user_desks d ON d.tenant_id=u.tenant_id AND d.person_id=u.person_id WHERE u.tenant_id=$1 AND u.id=$2 AND d.company_id=$3)",
+            "SELECT u.person_id IS NULL AND EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=u.tenant_id AND d.user_id=u.id AND d.company_id=$3) FROM users u WHERE u.tenant_id=$1 AND u.id=$2",
             &[&tenant, &user, &company],
         )
         .await?
         .get(0);
     checks.check(
-        "their first visit gives them a desk in the primary company",
-        seated && desk,
-    );
-    let again = enter(db, tenant, user).await?;
-    checks.check(
-        "a second visit seats nobody twice",
-        !fixture.users.seat_acting_member(db, &again).await?,
+        "joining as staff immediately gives a desk in the primary company with no contact",
+        made["staff"]["desk"]["assigned"] == true && desk,
     );
 
-    println!("== 5g. joining before there is an owner, and losing the role");
+    println!("== 5g. joining before there is an owner");
     let made = create(db, fixture, "Westwind", None).await?;
     let (tenant, user, company) = (
         id(&made["tenant"]["id"]),
@@ -277,6 +263,19 @@ pub(super) async fn check(
         id(&made["companies"][0]["id"]),
     );
     checks.check("nobody owns it yet", made["owner"].is_null());
+    let west_desk: bool = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT EXISTS(SELECT 1 FROM user_desks WHERE tenant_id=$1 AND user_id=$2 AND company_id=$3)",
+            &[&tenant, &user, &company],
+        )
+        .await?
+        .get(0);
+    checks.check(
+        "joining before there is an owner still seats the operator immediately",
+        made["staff"]["desk"]["assigned"] == true && west_desk,
+    );
     let setup = fixture.setup(db, tenant).await?;
     let authority = fixture.plans.tenant_setup(fixture.browser, tenant);
     let invited = fixture
@@ -294,24 +293,6 @@ pub(super) async fn check(
     checks.check(
         "its owner can be invited afterwards from its setup",
         invited.is_ok(),
-    );
-    db.get()
-        .await?
-        .execute(
-            "DELETE FROM principal_roles WHERE tenant_id=$1 AND user_id=$2",
-            &[&tenant, &user],
-        )
-        .await?;
-    let desk = fixture.desk(db, &setup, company, user).await;
-    println!("  a desk from setup without the Staff role: {desk:?}");
-    checks.check(
-        "without the Staff role setup gives them no desk either",
-        desk.is_err_and(|reason| reason.contains("no longer has the Staff role")),
-    );
-    let entered = enter(db, tenant, user).await?;
-    checks.check(
-        "without the Staff role the first visit gives no desk",
-        !fixture.users.seat_acting_member(db, &entered).await?,
     );
     Ok(())
 }

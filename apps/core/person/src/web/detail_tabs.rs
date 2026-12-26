@@ -101,9 +101,8 @@ fn tab_and_rank(slot: &str) -> (DetailTab, u8) {
         s if matches_prefix(s, "person.related") => (DetailTab::Related, 1),
 
         "person.accounts" => (DetailTab::Access, 0),
-        "person.desks" => (DetailTab::Access, 1),
-        "person.portal-access" => (DetailTab::Access, 2),
-        s if matches_prefix(s, "person.access") => (DetailTab::Access, 3),
+        "person.portal-access" => (DetailTab::Access, 1),
+        s if matches_prefix(s, "person.access") => (DetailTab::Access, 2),
 
         "person.consent" => (DetailTab::Consent, 0),
         s if matches_prefix(s, "person.consent") => (DetailTab::Consent, 1),

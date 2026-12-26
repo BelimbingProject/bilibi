@@ -500,7 +500,7 @@ async fn main() -> Result<()> {
         .query_opt(
             "SELECT u.id, u.person_id FROM users u WHERE u.tenant_id = 1 AND u.kind = 'staff' \
              AND u.deleted_at IS NULL AND u.person_id IS NOT NULL \
-             AND NOT EXISTS (SELECT 1 FROM user_desks d WHERE d.tenant_id = 1 AND d.company_id = 2 AND d.person_id = u.person_id) \
+             AND NOT EXISTS (SELECT 1 FROM user_desks d WHERE d.tenant_id = 1 AND d.company_id = 2 AND d.user_id = u.id) \
              AND u.id <> 6 ORDER BY u.id LIMIT 1",
             &[],
         )

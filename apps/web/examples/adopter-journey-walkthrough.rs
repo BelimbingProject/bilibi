@@ -705,21 +705,12 @@ async fn run_journey(
     // AI Connect + import journey with a role and NO desk (`user_desks = 0`).
     {
         let client = db.get().await?;
-        let member_person_id: Option<i64> = client
-            .query_one(
-                "SELECT person_id FROM users WHERE tenant_id = $1 AND id = $2",
+        client
+            .execute(
+                "DELETE FROM user_desks WHERE tenant_id = $1 AND user_id = $2",
                 &[&ctx.tenant_id, &ctx.member_user_id],
             )
-            .await?
-            .get(0);
-        if let Some(person_id) = member_person_id {
-            client
-                .execute(
-                    "DELETE FROM user_desks WHERE tenant_id = $1 AND person_id = $2",
-                    &[&ctx.tenant_id, &person_id],
-                )
-                .await?;
-        }
+            .await?;
         client
             .execute(
                 "UPDATE users SET last_desk_id = NULL WHERE tenant_id = $1 AND id = $2",
@@ -1167,9 +1158,8 @@ async fn run_journey(
     let member_desks: i64 = client
         .query_one(
             "SELECT count(*)
-             FROM user_desks d
-             JOIN users u ON u.tenant_id = d.tenant_id AND u.person_id = d.person_id
-             WHERE u.tenant_id = $1 AND u.id = $2",
+             FROM user_desks
+             WHERE tenant_id = $1 AND user_id = $2",
             &[&ctx.tenant_id, &ctx.member_user_id],
         )
         .await?

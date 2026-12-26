@@ -1461,7 +1461,9 @@ async fn main() -> Result<(), Error> {
         )
         .await?;
     let browser = app.security.guard(db, &login.token).await?;
-    assert!(browser.actor().person().is_none() && browser.current_company().is_none());
+    // Unlinking the contact ends the session and clears the person. The desk
+    // stays on the account, so the next sign-in still has a company.
+    assert!(browser.actor().person().is_none() && browser.current_company().is_some());
     let agent = Agent::connect(&access, db, &browser).await?;
     let own_version = version(&client, tenant, user).await?;
     commit(
@@ -1473,7 +1475,7 @@ async fn main() -> Result<(), Error> {
     )
     .await?;
     checks.check(
-        "AI can rename a member without a desk",
+        "AI can rename a member after unlinking their contact",
         version(&client, tenant, user).await? == own_version + 1,
         (),
     );
@@ -1799,7 +1801,7 @@ async fn main() -> Result<(), Error> {
              SELECT n,'staff','link'||n||'@example.test',i.password_hash,1 FROM user_identities i, generate_series(301,302) n WHERE i.id=1;
              INSERT INTO users(id,tenant_id,identity_id,name,person_id) OVERRIDING SYSTEM VALUE VALUES
              (301,1,301,'Link Plain',301),(302,1,302,'Link Admin',302);
-             INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,301,1),(1,302,1);
+             INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,301,1),(1,302,1);
              INSERT INTO principal_roles(tenant_id,user_id,role_id) VALUES(1,302,{admin_role});
              INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES
              (1,{user},'admin.user.sso.manage',true),(1,{user},'admin.authz.role.update',true),(1,{user},'admin.authz.role.list',true)

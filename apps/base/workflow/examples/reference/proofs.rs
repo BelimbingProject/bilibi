@@ -878,12 +878,12 @@ async fn email_delivery(
         let client = db.get().await?;
         client
             .batch_execute(
-                "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,2,1) ON CONFLICT DO NOTHING;
+                "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,7,1) ON CONFLICT DO NOTHING;
                  DELETE FROM principal_roles WHERE tenant_id=1 AND user_id=7;
                  INSERT INTO principal_roles(tenant_id,user_id,role_id,company_id) VALUES(1,7,1,1);
                  INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,1,'reference.approval.view');
                  INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,7,'admin.company.tenant-wide.manage',true),(1,7,'companies.update',true);
-                 UPDATE users SET last_desk_id=(SELECT id FROM user_desks WHERE tenant_id=1 AND person_id=2 AND company_id=2) WHERE tenant_id=1 AND id=7",
+                 UPDATE users SET last_desk_id=(SELECT id FROM user_desks WHERE tenant_id=1 AND user_id=7 AND company_id=2) WHERE tenant_id=1 AND id=7",
             )
             .await?;
     }

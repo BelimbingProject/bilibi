@@ -7,11 +7,9 @@
 //! operator's own transaction (the tenant create, or the owner choice for an
 //! existing empty tenant).
 //!
-//! An operator's own membership is seated (Person, affiliation and a desk in
-//! the primary company) at its first entry, on a transaction that belongs to
-//! that membership: the operator's transaction of the other tenant cannot
-//! write that tenant's Person. The operator may also seat it earlier from the
-//! tenant's setup, with `core.user.desk.set` (`desks::check_setup_owner`).
+//! An operator's own membership receives its desk in the tenant's primary
+//! company directly in the same audited transaction, without creating a
+//! contact record.
 use crate::{
     accounts::{email_taken, field_error, validate_email, FieldError},
     memberships::{digest, token},
@@ -19,7 +17,6 @@ use crate::{
     UserService,
 };
 use bilibi_audit::{record_action, Attribution};
-use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
 use serde_json::json;
@@ -89,16 +86,17 @@ pub struct PreparedOwner {
 }
 
 impl PreparedOwner {
-    /// `desk` says where the owner's first desk is and when they get it: the
-    /// commit that names an owner never seats them.
+    /// `desk` says where the owner's first desk is and whether it is already
+    /// assigned (active self-owned accounts receive it at once; invited owners
+    /// receive it on acceptance).
     pub fn to_json(&self) -> serde_json::Value {
-        let (status, when) = if self.kind == "own_sign_in" {
-            ("active", "when they first open the tenant, or earlier with core.user.desk.set for this company_id and user_id, under this tenant_id")
+        if self.kind == "own_sign_in" {
+            json!({"user_id":self.user,"kind":self.kind,"email":self.email,"status":"active",
+                "desk":{"company_id":self.company,"assigned":true}})
         } else {
-            ("invited", "when they accept the invitation")
-        };
-        json!({"user_id":self.user,"kind":self.kind,"email":self.email,"status":status,
-            "desk":{"company_id":self.company,"assigned":false,"given":when}})
+            json!({"user_id":self.user,"kind":self.kind,"email":self.email,"status":"invited",
+                "desk":{"company_id":self.company,"assigned":false,"given":"when they accept the invitation"}})
+        }
     }
 }
 
@@ -301,6 +299,7 @@ impl UserService {
         let role = self
             .grant_owner_in(tx, OwnerGrant::Operator(scope), tenant, user)
             .await?;
+        crate::desks::ensure_desk_in(tx, tenant, user, Some(company)).await?;
         tx.mutate(move |sql| {
             Box::pin(async move {
                 sql.execute(
@@ -423,88 +422,5 @@ impl UserService {
             email: invitation.email,
             company,
         })
-    }
-
-    /// Seats an operator's own membership at its first entry, whether they
-    /// chose themselves as the first owner or joined as staff
-    /// (`join_created_tenant_in`): its Person, an affiliation with the
-    /// tenant's primary company and a desk there. `tx` belongs to that membership (a sign-in, the browser tenant
-    /// switch). Anything else, or a membership already seated, writes nothing
-    /// and answers `false`.
-    /// Call it before the entering session exists: linking the Person ends
-    /// the membership's sessions (`save_links`).
-    pub(crate) async fn seat_first_entry_in(
-        &self,
-        tx: &mut MutationTransaction<'_>,
-        scope: &Scope,
-    ) -> Result<bool> {
-        let context = tx.context();
-        if context.tenant != scope.tenant()
-            || context.actor.kind != "user"
-            || context.actor.id != scope.user().to_string()
-            || scope.impersonator().is_some()
-            || scope.actor().person().is_some()
-        {
-            return Ok(false);
-        }
-        let owner = tx
-            .sql()
-            .query_opt(
-                "SELECT b.company_id FROM user_tenant_owner_bootstraps b
-                 JOIN users u ON u.tenant_id=b.tenant_id AND u.id=b.user_id
-                 JOIN companies c ON c.tenant_id=b.tenant_id AND c.id=b.company_id AND c.deleted_at IS NULL
-                 WHERE b.tenant_id=$1 AND b.user_id=$2 AND b.invitation_id IS NULL
-                   AND u.person_id IS NULL AND u.status='active' AND u.deleted_at IS NULL
-                 FOR UPDATE OF b,u",
-                &[&scope.tenant(), &scope.user()],
-            )
-            .await?;
-        let row = match owner {
-            Some(row) => Some(row),
-            // Staff the tenant has since taken the Staff role from enter
-            // without a desk: an administrator there decides.
-            None => {
-                tx.sql()
-                    .query_opt(
-                        "SELECT j.company_id FROM user_operator_joins j
-                         JOIN users u ON u.tenant_id=j.tenant_id AND u.id=j.user_id
-                         JOIN companies c ON c.tenant_id=j.tenant_id AND c.id=j.company_id AND c.deleted_at IS NULL
-                         WHERE j.tenant_id=$1 AND j.user_id=$2
-                           AND u.person_id IS NULL AND u.status='active' AND u.deleted_at IS NULL
-                           AND EXISTS (SELECT 1 FROM authz_roles_for(j.tenant_id,j.user_id,NULL) p JOIN roles r ON r.tenant_id=p.tenant_id AND r.id=p.role_id
-                               WHERE r.is_system AND r.code=$3 AND p.company_id IS NULL AND p.via IS NULL)
-                         FOR UPDATE OF j,u",
-                        &[&scope.tenant(), &scope.user(), &bilibi_authz::STAFF_ROLE],
-                    )
-                    .await?
-            }
-        };
-        let Some(row) = row else {
-            return Ok(false);
-        };
-        self.seat_owner_in(tx, scope.tenant(), scope.user(), row.get(0))
-            .await?;
-        Ok(true)
-    }
-
-    /// Seats the operator's own membership an AI connection works in,
-    /// at its first request there: the same seating as the browser's first
-    /// entry, in a transaction of its own attributed to that membership with
-    /// the agent facet. `scope` is the acting scope Core User proved. Answers
-    /// whether it wrote, so the caller proves the request again with the
-    /// Person and desk. Call it with no other connection or transaction held.
-    pub async fn seat_acting_member(&self, db: &mut Db, scope: &Scope) -> Result<bool> {
-        let client = db.get_mut().await?;
-        let mut tx = self
-            .mutations
-            .begin(client, scope.mutation_context("user.first_entry.seated"))
-            .await?;
-        if self.seat_first_entry_in(&mut tx, scope).await? {
-            tx.commit().await?;
-            Ok(true)
-        } else {
-            tx.rollback().await?;
-            Ok(false)
-        }
     }
 }

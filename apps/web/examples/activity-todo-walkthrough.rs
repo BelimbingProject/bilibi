@@ -203,7 +203,7 @@ async fn main() -> Result<(), Failure> {
     bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
     // The manager files activities under their selected desk.
     db.get().await?.execute(
-        "UPDATE users SET last_desk_id=(SELECT id FROM user_desks WHERE tenant_id=1 AND person_id=1 AND company_id=1) WHERE tenant_id=1 AND id=1",
+        "UPDATE users SET last_desk_id=(SELECT id FROM user_desks WHERE tenant_id=1 AND user_id=1 AND company_id=1) WHERE tenant_id=1 AND id=1",
         &[],
     ).await?;
     let app = bilibi_web::App::new(&pool, "http://127.0.0.1:43237")?;

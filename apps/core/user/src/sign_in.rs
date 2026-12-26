@@ -216,7 +216,6 @@ impl UserService {
             )
             .await?;
         } else {
-            self.seat_first_entry_in(&mut tx, &scope).await?;
             admit(&mut tx, &scope, &login, AuthenticationAuthority::portable()).await?;
         }
         tx.commit().await?;
@@ -278,7 +277,7 @@ impl UserService {
         id: i64,
     ) -> Result<()> {
         let company = scope.current_company().map(|company| company.get());
-        let live:bool=sql.query_one("SELECT p.identity_provider_id IS NULL OR EXISTS(SELECT 1 FROM user_identity_providers c JOIN user_external_identities i ON i.tenant_id=c.tenant_id AND i.provider_id=c.id JOIN user_external_sessions e ON e.tenant_id=c.tenant_id AND e.provider_id=c.id WHERE c.tenant_id=p.tenant_id AND c.id=p.identity_provider_id AND c.company_id=$4 AND c.enabled AND i.user_id=p.user_id AND e.user_id=p.user_id AND EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=c.tenant_id AND d.company_id=c.company_id AND d.person_id=$3) AND e.id=p.external_session_id) FROM user_sign_ins p WHERE p.tenant_id=$1 AND p.id=$2",&[&scope.tenant(),&id,&scope.actor().person().map(|id|id.get()),&company]).await?.get(0);
+        let live:bool=sql.query_one("SELECT p.identity_provider_id IS NULL OR EXISTS(SELECT 1 FROM user_identity_providers c JOIN user_external_identities i ON i.tenant_id=c.tenant_id AND i.provider_id=c.id JOIN user_external_sessions e ON e.tenant_id=c.tenant_id AND e.provider_id=c.id WHERE c.tenant_id=p.tenant_id AND c.id=p.identity_provider_id AND c.company_id=$3 AND c.enabled AND i.user_id=p.user_id AND e.user_id=p.user_id AND EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=c.tenant_id AND d.company_id=c.company_id AND d.user_id=p.user_id) AND e.id=p.external_session_id) FROM user_sign_ins p WHERE p.tenant_id=$1 AND p.id=$2",&[&scope.tenant(),&id,&company]).await?.get(0);
         if !live {
             return Err(Error::Unauthorized);
         }
@@ -704,7 +703,6 @@ impl UserService {
         // Delivery/verification can take time. Expiry and standing still win.
         let login = credential(false);
         transition(&mut tx, &held.scope, pending.id, "admitted").await?;
-        self.seat_first_entry_in(&mut tx, &held.scope).await?;
         admit(&mut tx, &held.scope, &login, held.authority).await?;
         let tenant = held.scope.tenant();
         let id = pending.id;

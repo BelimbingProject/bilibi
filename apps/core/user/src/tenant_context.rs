@@ -233,9 +233,6 @@ impl UserService {
                 target_scope.mutation_context("user.tenant.switch"),
             )
             .await?;
-        // Seat an operator's own membership before the session moves: linking
-        // its Person ends that membership's sessions.
-        self.seat_first_entry_in(&mut tx, &target_scope).await?;
         let current_id = bilibi_session::session_id(token);
         let next_id = bilibi_session::session_id(&new_token);
         let old_session = current_id.clone();

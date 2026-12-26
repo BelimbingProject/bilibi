@@ -79,14 +79,14 @@ async fn main() -> Result<()> {
     db.get().await?.batch_execute(
         "WITH p1 AS (INSERT INTO persons(tenant_id,code,name,kind) SELECT 1,'expiry_admin','Expiry Admin','human' WHERE NOT EXISTS (SELECT 1 FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=1 AND i.email='admin@example.test' AND u.person_id IS NOT NULL) RETURNING id)
          UPDATE users SET person_id=p1.id FROM p1, user_identities i WHERE users.identity_id=i.id AND users.tenant_id=1 AND i.email='admin@example.test';
-         INSERT INTO user_desks(tenant_id,person_id,company_id)
-         SELECT 1,u.person_id,c FROM users u JOIN user_identities i ON i.id=u.identity_id CROSS JOIN (VALUES(1),(2)) AS cs(c)
-         WHERE u.tenant_id=1 AND i.email='admin@example.test' AND u.person_id IS NOT NULL ON CONFLICT DO NOTHING;
+         INSERT INTO user_desks(tenant_id,user_id,company_id)
+         SELECT 1,u.id,c FROM users u JOIN user_identities i ON i.id=u.identity_id CROSS JOIN (VALUES(1),(2)) AS cs(c)
+         WHERE u.tenant_id=1 AND i.email='admin@example.test' ON CONFLICT DO NOTHING;
          WITH p2 AS (INSERT INTO persons(tenant_id,code,name,kind) SELECT 2,'expiry_other_admin','Other Expiry Admin','human' WHERE NOT EXISTS (SELECT 1 FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=2 AND i.email='manager@other.example.test' AND u.person_id IS NOT NULL) RETURNING id)
          UPDATE users SET person_id=p2.id FROM p2, user_identities i WHERE users.identity_id=i.id AND users.tenant_id=2 AND i.email='manager@other.example.test';
-         INSERT INTO user_desks(tenant_id,person_id,company_id)
-         SELECT 2,u.person_id,100 FROM users u JOIN user_identities i ON i.id=u.identity_id
-         WHERE u.tenant_id=2 AND i.email='manager@other.example.test' AND u.person_id IS NOT NULL ON CONFLICT DO NOTHING;
+         INSERT INTO user_desks(tenant_id,user_id,company_id)
+         SELECT 2,u.id,100 FROM users u JOIN user_identities i ON i.id=u.identity_id
+         WHERE u.tenant_id=2 AND i.email='manager@other.example.test' ON CONFLICT DO NOTHING;
          INSERT INTO platform_operator(singleton,tenant_id) VALUES(true,1) ON CONFLICT DO NOTHING",
     ).await?;
     db.get()

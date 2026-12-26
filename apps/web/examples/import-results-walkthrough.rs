@@ -196,7 +196,7 @@ async fn company_scope_proof(
         sql.batch_execute(
             "INSERT INTO persons(tenant_id,code,name,kind) VALUES(1,'grid_company_staff','Grid company staff','human') ON CONFLICT (tenant_id,code) DO NOTHING;
          UPDATE users SET person_id=(SELECT id FROM persons WHERE tenant_id=1 AND code='grid_company_staff') WHERE tenant_id=1 AND id=3;
-         INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT 1,person_id,company FROM users CROSS JOIN (VALUES(1),(2)) c(company) WHERE tenant_id=1 AND id=3 ON CONFLICT DO NOTHING;
+         INSERT INTO user_desks(tenant_id,user_id,company_id) SELECT 1,id,company FROM users CROSS JOIN (VALUES(1),(2)) c(company) WHERE tenant_id=1 AND id=3 ON CONFLICT DO NOTHING;
          INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES
            (1,3,'admin.import.view'),(1,3,'admin.import.create'),(1,3,'admin.export.view'),(1,3,'admin.bulk-update.view'),
            (1,3,'admin.person.import'),(1,3,'admin.person.export') ON CONFLICT DO NOTHING;
@@ -507,7 +507,7 @@ async fn company_scope_proof(
     db.get()
         .await?
         .execute(
-            "DELETE FROM user_desks WHERE tenant_id=1 AND person_id=(SELECT person_id FROM users WHERE tenant_id=1 AND id=$1)",
+            "DELETE FROM user_desks WHERE tenant_id=1 AND user_id=$1",
             &[&user],
         )
         .await?;
@@ -559,7 +559,7 @@ async fn company_scope_proof(
         "an upload for a company the person has no access to is refused by name",
     )?;
     let desk = |company: i64| {
-        format!("INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT 1,person_id,{company} FROM users WHERE tenant_id=1 AND id=$1 ON CONFLICT DO NOTHING")
+        format!("INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,$1,{company}) ON CONFLICT DO NOTHING")
     };
     db.get().await?.execute(&desk(1), &[&user]).await?;
     db.get()

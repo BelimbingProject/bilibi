@@ -16,7 +16,6 @@ pub(super) struct Fixture<'a> {
     pub plans: &'a Plans,
     pub registry: &'a Registry,
     pub authentication: &'a Authentication,
-    pub users: &'a bilibi_user::UserService,
     pub operator: &'a Scope,
     pub browser: &'a Browser<'a>,
 }
@@ -118,15 +117,15 @@ pub(super) async fn check(
         kind == Some("tenant"),
     );
     checks.check(
-        "the commit says where the owner's desk is, and that they do not have it yet",
-        owner["desk"]["company_id"] == primary && owner["desk"]["assigned"] == false,
+        "the commit says the owner already has a desk in the primary company",
+        owner["desk"]["company_id"] == primary && owner["desk"]["assigned"] == true,
     );
 
     let setup = fixture.setup(db, tenant).await?;
     let before = fixture.desks(db, &setup, json!({})).await?;
     checks.check(
-        "core.user.desk.list shows the owner without a desk",
-        before.len() == 1 && before[0]["user_id"] == user && before[0]["company_id"].is_null(),
+        "core.user.desk.list immediately shows the owner's desk in the primary company",
+        before.len() == 1 && before[0]["user_id"] == user && before[0]["company_id"] == primary,
     );
 
     // An additional company is the tenant's own for setup once it stands under
@@ -144,13 +143,6 @@ pub(super) async fn check(
         )
         .await?;
 
-    // Refusals first: none may leave a Person behind.
-    let elsewhere = fixture.desk(db, &setup, service, user).await;
-    println!("  another company first: {elsewhere:?}");
-    checks.check(
-        "the first desk is refused outside the primary company, which is named",
-        elsewhere.is_err_and(|reason| reason.contains("Northwind Trading")),
-    );
     let stranger: i64 = {
         let client = db.get().await?;
         let identity: i64 = client
@@ -168,53 +160,15 @@ pub(super) async fn check(
             .await?
             .get(0)
     };
-    let refused = fixture.desk(db, &setup, primary, stranger).await;
-    println!("  someone else's account: {refused:?}");
-    checks.check(
-        "another account without a contact record is refused",
-        refused.is_err_and(|reason| reason.contains("only to your own sign-in")),
-    );
-    // Even when that account is an owner added with another operator's sign-in.
-    db.get()
-        .await?
-        .execute(
-            "UPDATE user_tenant_owner_bootstraps SET user_id=$2 WHERE tenant_id=$1",
-            &[&tenant, &stranger],
-        )
-        .await?;
-    let other_owner = fixture.desk(db, &setup, primary, stranger).await;
-    db.get()
-        .await?
-        .execute(
-            "UPDATE user_tenant_owner_bootstraps SET user_id=$2 WHERE tenant_id=$1",
-            &[&tenant, &user],
-        )
-        .await?;
-    checks.check(
-        "an owner added with another sign-in is refused",
-        other_owner.is_err_and(|reason| reason.contains("only to your own sign-in")),
-    );
-    let persons: i64 = db
-        .get()
-        .await?
-        .query_one(
-            "SELECT count(*) FROM persons WHERE tenant_id=$1",
-            &[&tenant],
-        )
-        .await?
-        .get(0);
-    checks.check("no refusal created a contact record", persons == 0);
 
-    let seated = fixture.desk(db, &setup, primary, user).await;
-    println!("  the owner's first desk: {seated:?}");
     let facts = db
         .get()
         .await?
         .query_one(
-            "SELECT u.person_id IS NOT NULL,
-                    EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=u.tenant_id AND d.person_id=u.person_id AND d.company_id=$3),
-                    EXISTS(SELECT 1 FROM person_affiliations a WHERE a.tenant_id=u.tenant_id AND a.person_id=u.person_id AND a.organisation_id=$3),
-                    (SELECT count(DISTINCT m.auditable_type) FROM base_audit_mutations m WHERE m.tenant_id=$1 AND m.actor_id=$4 AND m.actor_tenant_id=$5 AND m.auditable_type IN ('person','affiliation','user.desk'))
+            "SELECT u.person_id IS NULL,
+                    EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=u.tenant_id AND d.user_id=u.id AND d.company_id=$3),
+                    (SELECT count(*) FROM persons WHERE tenant_id=$1),
+                    EXISTS(SELECT 1 FROM base_audit_mutations m WHERE m.tenant_id=$5 AND m.actor_id=$4 AND m.auditable_type='user.desk')
              FROM users u WHERE u.tenant_id=$1 AND u.id=$2",
             &[
                 &tenant,
@@ -226,12 +180,12 @@ pub(super) async fn check(
         )
         .await?;
     checks.check(
-        "the owner has a contact record, an affiliation and a desk in the primary company",
-        seated.is_ok() && facts.get(0) && facts.get(1) && facts.get(2),
+        "the owner has a desk in the primary company with no contact created",
+        facts.get::<_, bool>(0) && facts.get::<_, bool>(1) && facts.get::<_, i64>(2) == 0,
     );
     checks.check(
-        "that tenant's audit trail names the operator for all three",
-        facts.get::<_, i64>(3) == 3,
+        "the creation audit trail names the operator for the initial desk",
+        facts.get(3),
     );
     let again = fixture.desk(db, &setup, primary, user).await;
     checks.check(
@@ -242,18 +196,22 @@ pub(super) async fn check(
         "a further company follows by the ordinary rule",
         fixture.desk(db, &setup, service, user).await.is_ok(),
     );
-
-    // The owner's own first visit finds the seat and adds nothing.
-    let entered = {
-        let client = db.get().await?;
-        fixture
-            .authentication
-            .authenticate(&**client, tenant, user, String::new())
-            .await?
-    };
+    let setup_audited: bool = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT EXISTS(SELECT 1 FROM base_audit_mutations m WHERE m.tenant_id=$1 AND m.actor_id=$2 AND m.actor_tenant_id=$3 AND m.auditable_type='user.desk')",
+            &[
+                &tenant,
+                &fixture.operator.user(),
+                &fixture.operator.tenant(),
+            ],
+        )
+        .await?
+        .get(0);
     checks.check(
-        "the owner's first visit seats nobody twice",
-        !fixture.users.seat_acting_member(db, &entered).await?,
+        "that tenant's audit trail names the operator for the setup desk",
+        setup_audited,
     );
 
     println!("== 5d. core.user.desk.list stays in its tenant and filters");

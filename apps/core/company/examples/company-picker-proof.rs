@@ -402,7 +402,7 @@ async fn main() -> Result<(), Error> {
         .link_person(db, &manager, staff.user(), clerk_person.id)
         .await?;
     app.user
-        .set_desk(db, &manager, ai_source, clerk_person.id.get(), true)
+        .set_desk(db, &manager, ai_source, staff.user(), true)
         .await?;
     let staff_login = app
         .user

@@ -258,8 +258,8 @@ async fn main() -> Result<(), BoxError> {
              (5,1,'sam_staff','Sam Staff','human') ON CONFLICT DO NOTHING; \
              UPDATE users SET person_id=4 WHERE tenant_id=1 AND id=4; \
              UPDATE users SET person_id=5 WHERE tenant_id=1 AND id=3; \
-             INSERT INTO user_desks(tenant_id,person_id,company_id) \
-             VALUES(1,1,1),(1,4,1),(1,3,1),(1,5,1) ON CONFLICT DO NOTHING; \
+             INSERT INTO user_desks(tenant_id,user_id,company_id) \
+             VALUES(1,1,1),(1,4,1),(1,6,1),(1,3,1) ON CONFLICT DO NOTHING; \
              SELECT setval(pg_get_serial_sequence('persons','id'),(SELECT max(id) FROM persons));",
         )
         .await?;

@@ -228,7 +228,7 @@ async fn main() -> Result<()> {
     // gives its two independent handlers explicit disposable identities.
     db.get().await?.batch_execute("INSERT INTO persons(id,tenant_id,code,name,kind) VALUES(4,1,'alex_admin','Alex Admin','human') ON CONFLICT DO NOTHING; \
         UPDATE users SET person_id=4 WHERE tenant_id=1 AND id=4; \
-        INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,4,1),(1,3,1) ON CONFLICT DO NOTHING; \
+        INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,4,1),(1,6,1) ON CONFLICT DO NOTHING; \
         SELECT setval(pg_get_serial_sequence('persons','id'),(SELECT max(id) FROM persons));").await?;
     let app = bilibi_web::App::new(&pool, "http://localhost:35574")?;
     async fn login(db: &mut Db, app: &bilibi_web::App, email: &str) -> Result<Scope> {
@@ -1947,7 +1947,7 @@ async fn main() -> Result<()> {
         .batch_execute(
             "INSERT INTO persons(tenant_id,code,name,kind) VALUES(1,'elsewhere_reviewer','Elsewhere Reviewer','human'); \
              WITH n AS (SELECT nextval(pg_get_serial_sequence('users','id'))::bigint AS user_id), source AS (SELECT i.password_hash FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.id=4), i AS (INSERT INTO user_identities(kind,email,password_hash,last_tenant_id) SELECT 'staff','elsewhere@example.test',source.password_hash,1 FROM n CROSS JOIN source RETURNING id) INSERT INTO users(id,tenant_id,identity_id,name,person_id) SELECT n.user_id,1,i.id,'Elsewhere Reviewer',p.id FROM i CROSS JOIN n CROSS JOIN persons p WHERE p.code='elsewhere_reviewer' AND p.tenant_id=1; \
-             INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT 1,id,2 FROM persons WHERE tenant_id=1 AND code='elsewhere_reviewer'; \
+             INSERT INTO user_desks(tenant_id,user_id,company_id) SELECT 1,u.id,2 FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=1 AND i.email='elsewhere@example.test'; \
              INSERT INTO principal_roles(tenant_id,user_id,role_id) SELECT 1,u.id,3 FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=1 AND i.email='elsewhere@example.test'; \
              INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,3,'privacy.request.view'),(1,3,'privacy.request.approve') ON CONFLICT DO NOTHING;",
         )
@@ -2058,7 +2058,7 @@ async fn main() -> Result<()> {
     client
         .batch_execute("INSERT INTO persons(tenant_id,code,name,kind) VALUES(1,'privacy_viewer','Lee Viewer','human'); \
             UPDATE users SET person_id=(SELECT id FROM persons WHERE tenant_id=1 AND code='privacy_viewer') WHERE tenant_id=1 AND id=2; \
-            INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT 1,person_id,1 FROM users WHERE tenant_id=1 AND id=2; \
+            INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,2,1); \
             INSERT INTO principal_roles(tenant_id,user_id,role_id) VALUES(1,2,4) ON CONFLICT DO NOTHING")
         .await?;
     let viewer = login(db, &app, "viewer@example.test").await?;

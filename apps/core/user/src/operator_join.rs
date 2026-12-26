@@ -52,9 +52,9 @@ impl UserService {
     }
 
     /// Adds the operator's own sign-in to the tenant this transaction created,
-    /// with the Staff role. They get a desk in `company` at their first entry
-    /// (`seat_first_entry_in`). Call it after the first owner is prepared,
-    /// which needs a tenant with no account.
+    /// with the Staff role and a desk in `company` in the same transaction.
+    /// Call it after the first owner is prepared, which needs a tenant with no
+    /// account.
     pub async fn join_created_tenant_in(
         &self,
         tx: &mut MutationTransaction<'_>,
@@ -108,11 +108,12 @@ impl UserService {
             .sso_grants
             .grant_operator_staff_in(tx, scope, receipt, user)
             .await?;
+        crate::desks::ensure_desk_in(tx, tenant, user, Some(company)).await?;
         self.record_join(tx, scope, tenant, user, role, &name, &email)
             .await?;
         Ok(json!({
             "user_id": user, "name": name, "email": email, "role": bilibi_authz::STAFF_ROLE,
-            "desk": {"company_id": company, "assigned": false, "given": "when they first open the tenant"},
+            "desk": {"company_id": company, "assigned": true},
         }))
     }
 

@@ -132,8 +132,8 @@ async fn main() -> Result<()> {
             .await?;
         client
             .execute(
-                "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,3,1),(1,$1,1)",
-                &[&person],
+                "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,6,1),(1,2,1)",
+                &[],
             )
             .await?;
     }

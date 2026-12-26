@@ -1095,7 +1095,7 @@ async fn main() -> Outcome {
     db.get().await?.batch_execute(
         "WITH person AS (INSERT INTO persons(tenant_id,code,name,kind) VALUES(1,'records_admin','Records Admin','human') RETURNING id),
          linked AS (UPDATE users SET person_id=(SELECT id FROM person) WHERE tenant_id=1 AND id=4)
-         INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT 1,id,1 FROM person;
+         INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,4,1);
          UPDATE persons SET retired_at=now() WHERE tenant_id=1 AND id=2;
          UPDATE companies SET deleted_at=now() WHERE tenant_id=1 AND id=62;
          INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,2,'admin.company.view',false),(1,2,'admin.company.list',false) ON CONFLICT DO NOTHING;

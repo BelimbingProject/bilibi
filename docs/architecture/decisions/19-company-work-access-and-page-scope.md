@@ -4,10 +4,12 @@
 **Status:** Accepted. Writes, imports, exports, bulk updates and operating-company page reach follow it (see [What is built](#what-is-built)).
 **Agents:** codex/gpt-6 (author), grok-build/grok-4.7-high (revision, implementation), claude-code/opus-5.5-high (accepted revision), antigravity/gemini-4-neon-high (bulk export and bulk update amendment)
 **Scope:** Assignment to a company's work, the company switcher, page scope and the company captured by background jobs
-**Last Updated:** 2026-12-25
+**Last Updated:** 2026-12-27
 
 The owner agreed this design on 2026-10-31 and directed its revision on 2026-12-05: let the user do things; company is just a data point about the user. On 2026-12-08 the owner decided the one-company default, shared data across a tenant's companies, and a separate tenant for true separation. Amended 2026-11-08: an archived company stays readable to the people with desks there (see [Archived workplaces stay readable](#archived-workplaces-stay-readable)).
 Amended 2026-12-11: the owner asked that staff always get a desk, so no staff member is left without one.
+Amended 2026-12-26: the owner decided that an active staff account without a desk is a misconfiguration. Administrators see it as an error, with a button that adds the desk.
+Amended 2026-12-27: desks belong to users (`user_desks` is keyed by `user_id`), not contacts. Assigning a desk does not create a contact. SSO and SCIM still provision a Person with a new account; that Person is not the desk key.
 
 ## Company is a field, not a session gate
 
@@ -21,7 +23,7 @@ Company is a field on a record. A missing desk or current company never blocks a
 - A write whose record belongs to one company takes the company from the record. When the record names none, it defaults to the session's desk, or to the sole operating company the role reaches. With neither, that owner refuses in its own preview, in words.
 - A list shows every operating company the actor can reach. Company is a column and a filter on that list. The filter's empty choice is all of those companies.
 - A create form carries an explicit company field. When the session has a current desk and that company is reachable, the field defaults to it.
-- The current desk remains a default and a convenience only. The top bar may still show it and switch it. The switcher is still the person's desks, not a grant.
+- The current desk remains a default and a convenience only. The top bar may still show it and switch it. The switcher is still the user's desks, not a grant.
 - A tenant with one company uses that company automatically. Nobody sees or chooses a desk there, invited members included.
 - A tenant with several companies shares its data among them. Each record is labelled by company (a field, defaulting to the desk) and lists filter by it.
 - "This person works only for company X" is the role-assignment company limit ([ADR 20](./20-company-role-assignments.md)), not a desk.
@@ -36,7 +38,7 @@ Rejected:
 - Exempting operations from the gate one by one: each report produced one more exemption, and the next operation along still failed.
 - A segregated mode that keeps one tenant's companies apart: a separate tenant already does that, with its own users and data.
 - Hiding company-scoped menu items until a desk exists hides pages that can name a company themselves.
-- Creating a Person and a desk on invitation, so a gate can pass, invents a workplace the invitation did not assign. Superseded 2026-12-11: the owner asked that staff always get a desk, and the invitation now names (or defaults to) the company it seats.
+- Creating a Person and a desk on invitation, so a gate can pass, invents a workplace the invitation did not assign. Superseded 2026-12-11 and amended 2026-12-27: the owner asked that staff always get a desk, and desks belong to users without creating a contact. The invitation names (or defaults to) the company it seats. When the inviter may not give desks, that is the inviter's own company, or else the primary company.
 
 ### What is built
 
@@ -54,7 +56,7 @@ The operator runs Bilibi for tenants. Each tenant is a walled-off customer of Bi
 
 Desks switch between that group's own companies. Customer and supplier records are contacts the group trades with, never switch targets. Accountants serving separate clients will switch tenants when tenant switching is built (issue 147); the desk switcher does not cross those walls.
 
-A staff user account belongs to its tenant. A person's desks are their links to workplaces; there is no separate own company. A new account gets a desk in the company where it is created. One desk gives a plain company label; several give a switcher that remembers the last desk used.
+A staff user account belongs to its tenant. A user's desks are their links to workplaces; there is no separate own company and contacts play no part in desk logic. A new account gets a desk in the company where it is created. One desk gives a plain company label; several give a switcher that remembers the last desk used.
 
 The previous switcher offered the account’s affiliation company, or every live company with `admin.company.tenant-wide.manage`. Creating a supplier record could therefore make it appear as a workplace.
 
@@ -70,7 +72,7 @@ ADR 10 established background operation contracts. This decision replaces its af
 
 **Contacts you trade with, workplaces you work in.** A company becomes a workplace when people have desks there; the switcher lists your desks only; the top bar always means “I am working in X”.
 
-A company's existing record page has a Staff section (`Access` tab) listing staff who may work in it. Someone with desk-management and company-manage authority ([Core User: Desks](../../../apps/core/user/README.md#desks)) can add or remove a person, including assigning themselves a desk. Every change is audited. The person's or user's existing page presents the same relationship as Company access. These entry points and agent actions call one operation contract.
+A company's existing record page has a Staff section (`Access` tab) listing staff who may work in it. Someone with desk-management and company-manage authority ([Core User: Desks](../../../apps/core/user/README.md#desks)) can add or remove a user, including assigning themselves a desk. Every change is audited. The user's existing page presents the same relationship as Desks. These entry points and agent actions call one operation contract.
 
 The switcher's workplaces come from explicit desks within the same tenant. A customer or supplier without desks remains a trading-contact record and does not appear in anyone's switcher.
 
@@ -78,9 +80,9 @@ Work assignment does not create company-specific roles or decide whether a membe
 
 ### Offer only assigned companies
 
-The switcher offers the person's explicit desks. `admin.company.tenant-wide.manage` no longer expands that list.
+The switcher offers the user's explicit desks. `admin.company.tenant-wide.manage` no longer expands that list.
 
-Tenancy accepts a chosen company only while the person has a desk there and the company remains live. The proof runs on every authenticated request. Removing a desk assignment revokes that company's provider-sourced roles and ends the person's sessions in the same transaction. The next sign-in selects another valid desk. A staff member's last desk cannot be removed, so a removal never leaves them without one; a deskless staff member from before that rule lands on the home page (`/dashboard`) with a notice explaining how to ask an administrator for a desk (or an **Add a desk** link to `/users` when they may manage desks). Existing protection against live events acting under a different company remains in force.
+Tenancy accepts a chosen company only while the user has a desk there and the company remains live. The proof runs on every authenticated request. Removing a desk assignment revokes that company's provider-sourced roles and ends the user's sessions in the same transaction. The next sign-in selects another valid desk. A staff member's last desk cannot be removed, and every path that makes a staff account active leaves it with a desk. A staff member without a desk lands on the home page (`/dashboard`) with an error saying so (and an **Add a desk** link when they may manage desks). Existing protection against live events acting under a different company remains in force.
 
 Cross-tenant companies and customer portal accounts remain outside the staff switcher. Impersonation continues to use the viewed person's access and keeps the operator's parked choice separate.
 
@@ -125,7 +127,7 @@ Bulk Data import runs, bulk updates and tenant-wide exports are the tenant's and
 
 ## Consequences
 
-Assignment changes are audited through MutationBoundary. Schema changes use new migrations; no applied migration is edited and no compatibility path is introduced. As a narrow owner-approved exception to the no-conversion rule, the new migration turns existing development staff company links into first desks so local development workplaces are preserved. It converts no grants and authorizes no other conversion or compatibility path.
+Assignment changes are audited through MutationBoundary. Schema changes use new migrations; no applied migration is edited and no compatibility path is introduced. As a narrow owner-approved exception to the no-conversion rule, the new migration turns existing development staff company links into first desks so local development workplaces are preserved. It converts no grants. Migration `core-user-053-user-keyed-desks` is the later exception: it rekeys an existing desk from the contact onto each non-deleted staff account linked to that contact, and it does not backfill an account that has none ([Core User: Desks](../../../apps/core/user/README.md#desks)). No other conversion or compatibility path is authorized.
 
 Implementation must preserve a distinct proof for company-record administration and company work. A desk assignment must make ordinary company-scoped work possible with its existing action capability, without accidentally granting administration of that company's record.
 
