@@ -151,9 +151,9 @@ pub trait ActorVerifier: Send + Sync {
     ) -> ProofFuture<'a, Option<OrganisationId>> {
         Box::pin(async { Ok(None) })
     }
-    fn live_staff_for_assignment<'a>(
+    fn hold_staff_assignment<'a>(
         &'a self,
-        _client: &'a dyn ProofClient,
+        _tx: &'a tokio_postgres::Transaction<'_>,
         _tenant: i64,
         _account: i64,
     ) -> ProofFuture<'a, bool> {
@@ -1058,16 +1058,16 @@ impl Authentication {
             .verify(client, scope.tenant(), account)
             .await
     }
-    pub async fn live_staff_for_assignment(
+    pub async fn hold_staff_assignment(
         &self,
-        client: &dyn ProofClient,
+        tx: &tokio_postgres::Transaction<'_>,
         scope: &Scope,
         account: i64,
     ) -> Result<bool> {
         self.verifier
             .get()
             .ok_or(Error::Unauthorized)?
-            .live_staff_for_assignment(client, scope.tenant(), account)
+            .hold_staff_assignment(tx, scope.tenant(), account)
             .await
     }
     /// Which of `accounts` are live staff of the scope's tenant, in id order:

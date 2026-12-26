@@ -226,35 +226,34 @@ impl ActorVerifier for AccountVerifier {
             Ok(())
         })
     }
-    fn live_staff_for_assignment<'a>(
+    fn hold_staff_assignment<'a>(
         &'a self,
-        client: &'a dyn ProofClient,
+        tx: &'a tokio_postgres::Transaction<'_>,
         tenant: i64,
         account: i64,
     ) -> ProofFuture<'a, bool> {
         Box::pin(async move {
-            let person = bilibi_tenancy::held_row(
-                client,
-                "SELECT p.id FROM users u JOIN persons p
-                   ON p.tenant_id=u.tenant_id AND p.id=u.person_id
-                 WHERE u.tenant_id=$1 AND u.id=$2 AND u.kind='staff'",
-                "FOR SHARE OF p",
-                &[&tenant, &account],
-            )
-            .await?
-            .map(|row| row.get::<_, i64>(0));
-            let account_held = bilibi_tenancy::held_row(
-                client,
-                "SELECT u.id FROM users u
-                 WHERE u.tenant_id=$1 AND u.id=$2 AND u.kind='staff'
-                   AND u.person_id IS NOT DISTINCT FROM $3",
-                "FOR SHARE OF u",
-                &[&tenant, &account, &person],
-            )
-            .await?
-            .is_some();
+            let person = tx
+                .query_opt(
+                    "SELECT p.id FROM users u JOIN persons p
+                       ON p.tenant_id=u.tenant_id AND p.id=u.person_id
+                     WHERE u.tenant_id=$1 AND u.id=$2 AND u.kind='staff'
+                     FOR SHARE OF p",
+                    &[&tenant, &account],
+                )
+                .await?
+                .map(|row| row.get::<_, i64>(0));
+            let account_held = tx
+                .query_opt(
+                    "SELECT u.id FROM users u
+                     WHERE u.tenant_id=$1 AND u.id=$2 AND u.kind='staff'
+                       AND u.person_id IS NOT DISTINCT FROM $3 FOR SHARE OF u",
+                    &[&tenant, &account, &person],
+                )
+                .await?
+                .is_some();
             Ok(account_held
-                && crate::staff_choices::live_staff(client, tenant, &[account]).await? == [account])
+                && crate::staff_choices::live_staff(tx, tenant, &[account]).await? == [account])
         })
     }
     /// One read under the same standing rule as the staff search.

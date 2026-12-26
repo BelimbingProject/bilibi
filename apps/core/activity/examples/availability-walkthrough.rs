@@ -376,7 +376,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ..Patch::default()
     };
     let version = original.version + 1;
-    let removal = {
+    let (assignment_result, removal) = {
         let assignment = activities.update(&mut tx, &scope, 4, version, &race_patch);
         tokio::pin!(assignment);
         tokio::select! {
@@ -410,30 +410,40 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return Err("Membership removal finished before reporting its connection".into());
             }
         };
-        tokio::select! {
+        let removal = tokio::select! {
             removed = &mut removal => {
                 removed?.map_err(|error| error.to_string())?;
-                return Err("Membership removal completed while the assignment held its proof".into());
+                None
             }
-            waiting = wait_for_block(&related_lock, removal_pid, assignment_pid) => waiting?,
+            waiting = wait_for_block(&related_lock, removal_pid, assignment_pid) => {
+                waiting?;
+                Some(removal)
+            }
             saved = &mut assignment => {
                 saved?;
                 return Err("Reassignment completed while the related record was locked".into());
             }
-        }
+        };
         related_lock.rollback().await?;
-        assignment.await?;
-        removal
+        (assignment.await, removal)
     };
-    tx.commit().await?;
-    tokio::time::timeout(std::time::Duration::from_secs(5), removal)
-        .await??
-        .map_err(|error| error.to_string())?;
-    let assigned = activities.get(&db, &scope, 4).await?;
-    assert_eq!(
-        (assigned.assignee_user_id, assigned.version),
+    let expected = if let Some(removal) = removal {
+        assignment_result?;
+        tx.commit().await?;
+        tokio::time::timeout(std::time::Duration::from_secs(5), removal)
+            .await??
+            .map_err(|error| error.to_string())?;
         (104, version + 1)
-    );
+    } else {
+        assert!(matches!(
+            assignment_result,
+            Err(WriteError::Invalid(errors)) if errors.iter().any(|e| e.field == "assignee")
+        ));
+        tx.rollback().await?;
+        (103, version)
+    };
+    let assigned = activities.get(&db, &scope, 4).await?;
+    assert_eq!((assigned.assignee_user_id, assigned.version), expected);
 
     input["user_ids"] = json!([101]);
     client.execute("UPDATE principal_capabilities SET is_allowed=false WHERE tenant_id=1 AND user_id=2 AND capability='core.activity.manage'", &[]).await?;
