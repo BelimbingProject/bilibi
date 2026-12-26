@@ -103,7 +103,9 @@ A tenant's custom fields (`base/custom_fields`, ADR 21) are data, not declaratio
 
 ## Shared label rendering
 
-The Web host calls `render_labels` for initial pages, mounts and live fragments. Grid maps tenant overrides to visible Grid identities and registered record-field vocabulary through each field's declared column path. Shared controls consume the resulting map through [UI's tenant field labels](../ui/README.md#tenant-field-labels).
+Grid's `render_labels` maps tenant overrides to visible Grid identities and registered record-field vocabulary through each field's declared column path. When the tenant has no overrides, Grid returns an empty map without walking the catalog. Shared controls consume the map through [UI's tenant field labels](../ui/README.md#tenant-field-labels).
+
+Web loads the map once per field-label render scope. On tab return, a page-targeted wake or a page refresh triggered by an upload chunk, the page, its panels and any shell content drawn in that refresh share the map.
 
 `Catalog::resolve` applies the tenant's field overrides automatically. The lower-level `column::resolve` resolves structural paths with module defaults; use `Catalog::resolve` for tenant words. Built-in list columns whose IDs match Grid fields resolve overrides even without `RecordFields`.
 
