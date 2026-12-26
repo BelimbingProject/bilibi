@@ -1,6 +1,6 @@
 //! A diary check grants no access to the activity record.
 use super::{get, guests, resolve_filing_company};
-use crate::{Activities, Activity, GuestRow, Response, WriteError, VIEW};
+use crate::{Activities, Activity, GuestRow, Response, VIEW, WriteError};
 use bilibi_authz::authorize_proof;
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::{ReadClient, Scope};
@@ -23,7 +23,6 @@ pub struct DiaryEntry {
     pub ends_at: Timestamp,
     pub location: Option<String>,
     pub meeting_type: Option<String>,
-    pub join_url: Option<String>,
     pub description: Option<String>,
     pub direction: Option<String>,
 }
@@ -62,7 +61,8 @@ impl Activities {
         if staff != users {
             return Err(Error::Invalid);
         }
-        busy_accounts(client, &scope, bounds, &users, except, company).await
+        self.busy_accounts(client, &scope, bounds, &users, except, company)
+            .await
     }
 
     pub(crate) async fn record_with_availability(
@@ -117,7 +117,8 @@ impl Activities {
             .authentication
             .live_staff(client, scope, &users)
             .await?;
-        busy_accounts(client, scope, bounds, &staff, Some(activity.id), company).await
+        self.busy_accounts(client, scope, bounds, &staff, Some(activity.id), company)
+            .await
     }
 }
 
@@ -148,21 +149,23 @@ fn interval(start: Timestamp, end: Timestamp) -> Result<(SystemTime, SystemTime)
     Ok((start.into(), end.into()))
 }
 
-async fn busy_accounts(
-    client: &dyn ReadClient,
-    scope: &Scope,
-    (start, end): (SystemTime, SystemTime),
-    users: &[i64],
-    except: Option<i64>,
-    company: i64,
-) -> Result<Availability> {
-    if users.is_empty() {
-        return Ok(Availability::new());
-    }
-    // Keep the tenant-wide busy check. Only disclose entries filed at a
-    // common workplace. Reduce over *all* participants before projecting to
-    // the requested accounts, even if a guest declined or the creator left.
-    let rows = client.query(
+impl Activities {
+    async fn busy_accounts(
+        &self,
+        client: &dyn ReadClient,
+        scope: &Scope,
+        (start, end): (SystemTime, SystemTime),
+        users: &[i64],
+        except: Option<i64>,
+        company: i64,
+    ) -> Result<Availability> {
+        if users.is_empty() {
+            return Ok(Availability::new());
+        }
+        // Keep the tenant-wide busy check. Only disclose entries filed at a
+        // common workplace. Reduce over *all* participants before projecting to
+        // the requested accounts, even if a guest declined or the creator left.
+        let rows = client.query(
         "WITH overlapping AS (
             SELECT a.id, a.assignee_user_id, a.created_by, a.shared AND a.company_id=$6 AS shared
               FROM core_activities a
@@ -184,11 +187,9 @@ async fn busy_accounts(
          ), colleagues AS (
              SELECT u.id FROM users u
                JOIN user_desks d ON d.tenant_id=u.tenant_id AND d.person_id=u.person_id
-               JOIN persons p ON p.tenant_id=d.tenant_id AND p.id=d.person_id
-              WHERE u.tenant_id=$1 AND d.company_id=$6 AND p.retired_at IS NULL
-                AND u.kind='staff' AND u.status='active' AND u.deleted_at IS NULL
+              WHERE u.tenant_id=$1 AND d.company_id=$6
          ), sharing AS (
-             SELECT p.id, min(CASE WHEN c.id IS NULL OR s.is_encrypted THEN 0
+             SELECT p.id, array_agg(DISTINCT p.account) AS accounts, min(CASE WHEN c.id IS NULL OR s.is_encrypted THEN 0
                                    WHEN s.id IS NULL OR s.value=to_jsonb('title'::text) THEN 1
                                    WHEN s.value=to_jsonb('full'::text) THEN 2 ELSE 0 END) AS level
                FROM participants p JOIN overlapping o ON o.id=p.id AND o.shared
@@ -202,30 +203,117 @@ async fn busy_accounts(
          SELECT b.account, a.subject, a.starts_at, a.ends_at,
                 CASE WHEN s.level=2 THEN a.location END,
                 CASE WHEN s.level=2 THEN a.meeting_type END,
-                CASE WHEN s.level=2 THEN a.join_url END,
                 CASE WHEN s.level=2 THEN a.description END,
-                CASE WHEN s.level=2 THEN a.direction END
+                CASE WHEN s.level=2 THEN a.direction END,
+                CASE WHEN a.id IS NOT NULL THEN s.accounts END,
+                a.join_url
            FROM busy b LEFT JOIN sharing s ON s.id=b.id
            LEFT JOIN core_activities a ON a.tenant_id=$1 AND a.id=b.id AND s.level>0
           ORDER BY b.account, a.starts_at, a.id",
         &[&scope.tenant(), &users, &start, &end, &except, &company, &scope.user(), &crate::diary::KEY],
     ).await?;
-    let mut result: Availability = users.iter().map(|&user| (user, Diary::default())).collect();
-    for row in rows {
-        let diary = result.entry(row.get(0)).or_default();
-        diary.busy = true;
-        if let Some(title) = row.get(1) {
+        let mut participants: Vec<_> = rows
+            .iter()
+            .filter_map(|row| row.get::<_, Option<Vec<i64>>>(8))
+            .flatten()
+            .collect();
+        if !participants.is_empty() {
+            participants.push(scope.user());
+            participants.sort_unstable();
+            participants.dedup();
+        }
+        let live = self
+            .authentication
+            .live_staff(client, scope, &participants)
+            .await?;
+        let reader_is_live = live.binary_search(&scope.user()).is_ok();
+        let mut result: Availability = users.iter().map(|&user| (user, Diary::default())).collect();
+        for row in rows {
+            let diary = result.entry(row.get(0)).or_default();
+            diary.busy = true;
+            if !reader_is_live
+                || !row.get::<_, Option<Vec<i64>>>(8).is_some_and(|accounts| {
+                    accounts
+                        .iter()
+                        .all(|account| live.binary_search(account).is_ok())
+                })
+            {
+                continue;
+            }
+            let join_url: Option<String> = row.get(9);
+            let join_url = join_url
+                .as_deref()
+                .and_then(|url| url::Url::parse(url).ok());
+            let mut secrets = Vec::new();
+            if let Some(url) = &join_url {
+                secrets.extend(
+                    url.path_segments()
+                        .into_iter()
+                        .flatten()
+                        .filter(|segment| !matches!(*segment, "join" | "meeting" | "meet"))
+                        .map(str::to_owned),
+                );
+                secrets.extend(url.query_pairs().map(|(_, value)| value.into_owned()));
+                secrets.extend(
+                    [Some(url.username()), url.password(), url.fragment()]
+                        .into_iter()
+                        .flatten()
+                        .map(str::to_owned),
+                );
+                secrets.retain(|secret| !secret.is_empty());
+            }
+            let text = |index| diary_text(row.get(index), &secrets);
             diary.entries.push(DiaryEntry {
-                title,
+                title: text(1).unwrap_or_else(|| "Scheduled activity".to_owned()),
                 starts_at: super::time(row.get(2))?.ok_or(Error::Internal)?,
                 ends_at: super::time(row.get(3))?.ok_or(Error::Internal)?,
-                location: row.get(4),
-                meeting_type: row.get(5),
-                join_url: row.get(6),
-                description: row.get(7),
-                direction: row.get(8),
+                location: text(4),
+                meeting_type: text(5),
+                description: text(6),
+                direction: row.get(7),
             });
         }
+        Ok(result)
     }
-    Ok(result)
+}
+
+fn diary_text(text: Option<String>, secrets: &[String]) -> Option<String> {
+    text.filter(|text| {
+        let lower = text.to_lowercase();
+        let words = lower
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let words = format!(" {words} ");
+        let has_join_instruction = [
+            "password",
+            "passcode",
+            "pass code",
+            "meeting id",
+            "meeting code",
+            "access code",
+            "join code",
+            "dial in",
+            "conference id",
+            "conference code",
+            "pin",
+            "pwd",
+            "token",
+        ]
+        .iter()
+        .any(|label| words.contains(&format!(" {label} ")));
+        let has_link = lower.contains("://")
+            || lower.split_whitespace().any(|word| {
+                let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+                word.split(['/', '?', '#', ':']).next().is_some_and(|host| {
+                    host.rsplit_once('.').is_some_and(|(name, suffix)| {
+                        !name.is_empty()
+                            && !suffix.is_empty()
+                            && suffix.chars().all(|c| c.is_ascii_alphabetic())
+                    })
+                })
+            });
+        !has_join_instruction && !has_link && !secrets.iter().any(|secret| text.contains(secret))
+    })
 }

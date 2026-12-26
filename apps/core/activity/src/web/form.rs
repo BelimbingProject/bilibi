@@ -15,7 +15,6 @@ use bilibi_ui::{
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-mod guests;
 mod repeat;
 
 const FORM: &str = "activity";
@@ -48,7 +47,6 @@ pub(crate) struct Dialog {
     /// Readers of the related record see it too.
     shared: bool,
     guests: Vec<Guest>,
-    colleague_query: String,
     /// Weekly: the days chosen, by code.
     days: Vec<String>,
     /// The tags chosen, by Base Picklists code.
@@ -143,7 +141,6 @@ impl Dialog {
             assignee: None,
             shared: false,
             guests: Vec::new(),
-            colleague_query: String::new(),
             days: Vec::new(),
             tags: Vec::new(),
             tag_query: String::new(),
@@ -476,7 +473,6 @@ impl Dialog {
     ) -> Result<bool> {
         enum DraftEvent {
             Change,
-            Colleague,
             SearchTags,
             PickTag,
             RemoveTag,
@@ -487,7 +483,6 @@ impl Dialog {
 
         let event = match name {
             "activity_change" => DraftEvent::Change,
-            "colleague_search" | "colleague_pick" | "colleague_remove" => DraftEvent::Colleague,
             "tag_search" => DraftEvent::SearchTags,
             "tag_pick" => DraftEvent::PickTag,
             "tag_remove" => DraftEvent::RemoveTag,
@@ -502,7 +497,6 @@ impl Dialog {
         dialog.tag_vocabulary(db, pages, scope).await?;
         match event {
             DraftEvent::Change => dialog.read(db, pages, scope, value).await?,
-            DraftEvent::Colleague => dialog.colleague_event(name, value)?,
             DraftEvent::SearchTags => {
                 let query: String = value["query"]
                     .as_str()
@@ -1049,9 +1043,9 @@ impl Dialog {
 
     /// The dialog: its fields for the kind, the related-record picker, and
     /// Cancel and Save.
-    pub async fn render(
+    pub fn render(
         &self,
-        (db, pages): (&Db, &Pages),
+        pages: &Pages,
         scope: &Scope,
         words: &bilibi_grid::RecordWords,
         prefix: &str,
@@ -1213,6 +1207,19 @@ impl Dialog {
                     .errors(self.sentences(words, "assignee")),
             )?);
         }
+        fields.push(
+            self.field(words, prefix, "description", "Description")
+                .kind(InputKind::Textarea)
+                .attr("rows", "3"),
+        );
+        if self.kind != Shape::Note {
+            fields.push(
+                self.field(words, prefix, "internal_notes", "Internal notes")
+                    .kind(InputKind::Textarea)
+                    .attr("rows", "2")
+                    .hint("Never sent to guests."),
+            );
+        }
         let mut body = Html::EMPTY;
         if self.submitted && !self.errors.is_empty() {
             let mut summary = ErrorSummary::new(format!("{prefix}-errors"));
@@ -1259,20 +1266,6 @@ impl Dialog {
         }
         for field in fields.iter().skip(1) {
             body.push(&render(field)?);
-        }
-        body.push(&self.colleagues(db, pages, scope, prefix).await?);
-        body.push(&render(
-            self.field(words, prefix, "description", "Description")
-                .kind(InputKind::Textarea)
-                .attr("rows", "3"),
-        )?);
-        if self.kind != Shape::Note {
-            body.push(&render(
-                self.field(words, prefix, "internal_notes", "Internal notes")
-                    .kind(InputKind::Textarea)
-                    .attr("rows", "2")
-                    .hint("Never sent to guests."),
-            )?);
         }
         if !folded.is_empty() {
             let summary = match self.kind {
@@ -1371,16 +1364,11 @@ impl Dialog {
             sharing = sharing.disabled();
         }
         body.push(&render(sharing)?);
-        let others = self
-            .guests
-            .iter()
-            .filter(|g| !matches!(g, Guest::User(_)))
-            .count();
-        if others > 0 {
+        if !self.guests.is_empty() {
             body.push(&Html::text(&format!(
                 "{} guest{} from the closed activity will be invited again.",
-                others,
-                if others == 1 { "" } else { "s" }
+                self.guests.len(),
+                if self.guests.len() == 1 { "" } else { "s" }
             )));
         }
         let mut actions = render(Button {

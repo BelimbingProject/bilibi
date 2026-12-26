@@ -271,7 +271,7 @@ inventory::submit! { Contribution::new(bilibi_public::PUBLIC_LINKS, "core/activi
 // The person's own page for it, among their settings.
 inventory::submit! { Contribution::new(ROUTES, "core/activity.feed_settings", provenance!(), &Route {
     method: Method::Get, path: "/settings/calendar-feed", service: crate::web::SERVICE, operation: "feed",
-    access: Access::Capability(VIEW), framed: true,
+    access: Access::SignedIn, framed: true,
     company_scope: CompanyScope::Tenant,
 }) }
 

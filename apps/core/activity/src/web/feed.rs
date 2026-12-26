@@ -5,7 +5,7 @@
 //! person's link, as a list with search, sort and pages in the address, and
 //! revokes any. Every write calls the operation contract agents use
 //! (`core.activity.create_feed_key`, `.revoke_feed_key`).
-use super::{event, refusal, render, sentences, BrowserZone, Clock, Pages, Refusal};
+use super::{BrowserZone, Clock, Pages, Refusal, event, refusal, render, sentences};
 use crate::{FeedKeyPage, FeedKeyQuery, FeedKeySort};
 use askama::Template;
 use bilibi_agent_api::Error as ContractError;
@@ -13,14 +13,15 @@ use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    list_state::{InvalidPageSize, FILTERS_FORM},
-    page::*,
-    params, Alert, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, ColumnsOutcome,
+    Alert, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, ColumnsOutcome,
     ConfirmDialog, EmptyState, Fact, Facts, FilterToolbar, FlashGroup, FlexRow, FlexTable, Form,
-    Header, Html, IconButton, ListColumns, ListSpec, ListState, PageCounts, Pagination, ProofInput,
-    SectionHeading, SortDir, StatusKind, TableEmpty, ToolbarControl, NO_FLASH,
+    Header, Html, IconButton, ListColumns, ListSpec, ListState, NO_FLASH, PageCounts, Pagination,
+    ProofInput, SectionHeading, SortDir, StatusKind, TableEmpty, ToolbarControl,
+    list_state::{FILTERS_FORM, InvalidPageSize},
+    page::*,
+    params,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{Arc, LazyLock},
@@ -140,13 +141,18 @@ impl Feed {
         match self.pages.contracts.submit(db, &call, input).await {
             Ok(result) => Ok(Some(result)),
             Err(error) => {
-                let action = if contract == crate::diary::SET {
-                    "change diary sharing"
+                let (action, retry) = if contract == crate::diary::SET {
+                    (
+                        "change diary sharing",
+                        "Could not save diary sharing. Try again.",
+                    )
                 } else {
-                    "change calendar feed links"
+                    (
+                        "change calendar feed links",
+                        "The link was not changed. Try again.",
+                    )
                 };
-                let message = match refusal(error, action, "Could not save the change. Try again.")?
-                {
+                let message = match refusal(error, action, retry)? {
                     Refusal::Message(message) => message,
                     Refusal::Fields(fields) => sentences(&fields),
                 };
@@ -163,10 +169,14 @@ impl Feed {
         credential: &str,
         value: &Value,
     ) -> Result<()> {
-        match event(value)? {
+        let name = event(value)?;
+        if !matches!(name, "browser_timezone" | "save_diary" | "clear-flash") {
+            bilibi_authz::authorize_proof(&**db.get().await?, scope, crate::VIEW).await?;
+        }
+        match name {
             "browser_timezone" => self.zone.accept(value),
             "make_link" | "replace_link" => {
-                let name = if event(value)? == "make_link" {
+                let name = if name == "make_link" {
                     "make_link"
                 } else {
                     "replace_link"
@@ -345,7 +355,14 @@ impl Feed {
     }
 
     async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
-        let proof = match &self.confirm {
+        let can_view =
+            match bilibi_authz::authorize_proof(&**db.get().await?, scope, crate::VIEW).await {
+                Ok(()) => true,
+                Err(Error::Forbidden) => false,
+                Err(error) => return Err(error),
+            };
+        let confirm = self.confirm.as_ref().filter(|_| can_view);
+        let proof = match confirm {
             Some(Confirm::Make) => Some((
                 "make_link",
                 "Make your calendar link",
@@ -371,6 +388,92 @@ impl Feed {
             });
         }
         let clock = Clock::new(db, &self.pages, scope, self.zone.zone.as_deref()).await?;
+        let (reminders, own, link, everyone, administrator) = if can_view {
+            let (everyone, administrator) = match self.everyone(db, scope, &clock).await? {
+                Some(everyone) => (everyone, true),
+                None => (Html::EMPTY, false),
+            };
+            (
+                super::reminder_defaults::settings(db, &self.pages, scope).await?,
+                self.own_link(db, scope, &clock).await?,
+                self.new_link()?,
+                everyone,
+                administrator,
+            )
+        } else {
+            (Html::EMPTY, Html::EMPTY, Html::EMPTY, Html::EMPTY, false)
+        };
+        let dialog = match self.confirm.as_ref().filter(|_| can_view) {
+            None => Html::EMPTY,
+            Some(Confirm::Make | Confirm::Replace) => Html::EMPTY,
+            Some(Confirm::Revoke) => render(
+                ConfirmDialog {
+                    id: "feed-confirm",
+                    consequence: "Revoke your calendar link?",
+                    detail: "It stops working at once. Make a new one any time.",
+                    confirm: "Revoke",
+                    working: "Revoking…",
+                    confirm_event: "revoke_link",
+                    cancel_event: "cancel_confirm",
+                }
+                .destructive(),
+            )?,
+            Some(Confirm::RevokeUser(_, name)) => render(
+                ConfirmDialog {
+                    id: "feed-confirm",
+                    consequence: &format!("Revoke {name}’s calendar link?"),
+                    detail: "It stops working at once. They can make a new one.",
+                    confirm: "Revoke",
+                    working: "Revoking…",
+                    confirm_event: "revoke_link",
+                    cancel_event: "cancel_confirm",
+                }
+                .destructive(),
+            )?,
+        };
+        let mut flash = NO_FLASH;
+        if let Some((kind, message)) = &self.flash {
+            match kind {
+                StatusKind::Success => flash.success = message,
+                _ => flash.error = message,
+            }
+        }
+        let html = render(View {
+            flash: render(FlashGroup {
+                id: "feed-flash",
+                flash,
+            })?,
+            header: render(Header {
+                title: Html::text("My settings"),
+                ..Header::default()
+            })?,
+            sharing: super::availability::sharing(&self.pages, db, scope).await?,
+            reminders,
+            own,
+            link,
+            everyone,
+            dialog,
+        })?;
+        let region = render(super::Region {
+            id: "feed-region",
+            target: false,
+            timezone_request: self.zone.request(),
+            body: html,
+        })?;
+        Ok(LiveBody {
+            html: region.to_string(),
+            // The list's search, sort and page belong to the address only
+            // for the administrator who sees the list.
+            query: if administrator {
+                self.list.to_params()
+            } else {
+                HashMap::new()
+            },
+            ..LiveBody::default()
+        })
+    }
+
+    async fn own_link(&self, db: &Db, scope: &Scope, clock: &Clock) -> Result<Html> {
         let mine = self.pages.activities.feed_key(db, scope).await?;
         let mut actions = Html::EMPTY;
         let facts = vec![
@@ -436,18 +539,20 @@ impl Feed {
             items: facts,
         })?);
         body.push(&actions);
-        let own = render(Card {
+        render(Card {
             id: "feed-own",
             body,
             ..Card::default()
-        })?;
-        let link = match &self.link {
+        })
+    }
+
+    fn new_link(&self) -> Result<Html> {
+        match &self.link {
             Some(link) => {
                 let mut body = render(SectionHeading {
                     id: "feed-link-heading",
                     title: "Your new link",
-                    description:
-                        "Paste this into a calendar app to subscribe, as the link is shown once.",
+                    description: "Paste this into a calendar app to subscribe, as the link is shown once.",
                     ..SectionHeading::default()
                 })?;
                 body.push(&render(LinkBox { link })?);
@@ -455,82 +560,10 @@ impl Feed {
                     id: "feed-link-card",
                     body,
                     ..Card::default()
-                })?
+                })
             }
-            None => Html::EMPTY,
-        };
-        let (everyone, administrator) = match self.everyone(db, scope, &clock).await? {
-            Some(everyone) => (everyone, true),
-            None => (Html::EMPTY, false),
-        };
-        let dialog = match &self.confirm {
-            None => Html::EMPTY,
-            Some(Confirm::Make | Confirm::Replace) => Html::EMPTY,
-            Some(Confirm::Revoke) => render(
-                ConfirmDialog {
-                    id: "feed-confirm",
-                    consequence: "Revoke your calendar link?",
-                    detail: "It stops working at once. Make a new one any time.",
-                    confirm: "Revoke",
-                    working: "Revoking…",
-                    confirm_event: "revoke_link",
-                    cancel_event: "cancel_confirm",
-                }
-                .destructive(),
-            )?,
-            Some(Confirm::RevokeUser(_, name)) => render(
-                ConfirmDialog {
-                    id: "feed-confirm",
-                    consequence: &format!("Revoke {name}’s calendar link?"),
-                    detail: "It stops working at once. They can make a new one.",
-                    confirm: "Revoke",
-                    working: "Revoking…",
-                    confirm_event: "revoke_link",
-                    cancel_event: "cancel_confirm",
-                }
-                .destructive(),
-            )?,
-        };
-        let mut flash = NO_FLASH;
-        if let Some((kind, message)) = &self.flash {
-            match kind {
-                StatusKind::Success => flash.success = message,
-                _ => flash.error = message,
-            }
+            None => Ok(Html::EMPTY),
         }
-        let html = render(View {
-            flash: render(FlashGroup {
-                id: "feed-flash",
-                flash,
-            })?,
-            header: render(Header {
-                title: Html::text("My settings"),
-                ..Header::default()
-            })?,
-            sharing: super::availability::sharing(&self.pages, db, scope).await?,
-            reminders: super::reminder_defaults::settings(db, &self.pages, scope).await?,
-            own,
-            link,
-            everyone,
-            dialog,
-        })?;
-        let region = render(super::Region {
-            id: "feed-region",
-            target: false,
-            timezone_request: self.zone.request(),
-            body: html,
-        })?;
-        Ok(LiveBody {
-            html: region.to_string(),
-            // The list's search, sort and page belong to the address only
-            // for the administrator who sees the list.
-            query: if administrator {
-                self.list.to_params()
-            } else {
-                HashMap::new()
-            },
-            ..LiveBody::default()
-        })
     }
 
     /// The dialog that asks for the operator's current authenticator code
@@ -729,8 +762,7 @@ impl Feed {
         let mut body = render(SectionHeading {
             id: "feed-everyone-heading",
             title: "Everyone's links",
-            description:
-                "Revoke a link that should no longer work, such as one that was shared by mistake.",
+            description: "Revoke a link that should no longer work, such as one that was shared by mistake.",
             ..SectionHeading::default()
         })?;
         let form = self.list.filters_form();

@@ -146,7 +146,7 @@ pub(crate) struct Detail {
     query: String,
     hits: Vec<Hit>,
     guest_query: String,
-    guest_hits: Vec<bilibi_ui::PickerHit>,
+    guest_hits: Vec<Hit>,
     guest_email: String,
     /// The Change series dialog, when open.
     series_form: Option<SeriesForm>,
@@ -576,46 +576,21 @@ impl Detail {
                     self.guest_hits = if self.guest_query.trim().is_empty() {
                         Vec::new()
                     } else {
-                        let people = self
-                            .pages
+                        self.pages
                             .records
                             .search(db, scope, &["person"], &self.guest_query)
-                            .await?;
-                        let mut hits: Vec<_> = self
-                            .pages
-                            .users
-                            .search_staff(db, scope, crate::MANAGE, &self.guest_query)
                             .await?
-                            .into_iter()
-                            .map(|user| bilibi_ui::PickerHit {
-                                value: format!("user:{}", user.id),
-                                label: user.name,
-                                kind_label: "Colleague".into(),
-                                instant: None,
-                            })
-                            .collect();
-                        hits.extend(self.pages.records.picker_hits(&people).into_iter().map(
-                            |mut hit| {
-                                hit.kind_label = "Contact".into();
-                                hit
-                            },
-                        ));
-                        hits
                     };
                 }
             }
             "pick_guest" => {
-                let (kind, id) = value["record"]
+                let person = value["record"]
                     .as_str()
-                    .and_then(|v| v.split_once(':'))
+                    .and_then(|v| v.strip_prefix("person:"))
+                    .and_then(|v| v.parse::<i64>().ok())
                     .ok_or(Error::Invalid)?;
-                let id = id.parse::<i64>().map_err(|_| Error::Invalid)?;
-                let guest = match kind {
-                    "user" => json!({"user_id": id}),
-                    "person" => json!({"person_id": id}),
-                    _ => return Err(Error::Invalid),
-                };
-                self.add_guest(db, scope, credential, name, guest).await?;
+                self.add_guest(db, scope, credential, name, json!({"person_id": person}))
+                    .await?;
             }
             "clear_guest" => {
                 self.guest_query.clear();
@@ -1590,9 +1565,9 @@ impl Detail {
                 "activity-guest",
                 "guest",
                 "person",
-                "Add a colleague or contact",
+                "Add a person",
                 &self.guest_query,
-                &self.guest_hits,
+                &self.pages.records.picker_hits(&self.guest_hits),
                 None,
                 ("pick_guest", "clear_guest"),
                 Vec::new(),
@@ -1935,18 +1910,14 @@ impl Detail {
             });
         }
         if let Some(dialog) = &self.dialog {
-            body.push(
-                &dialog
-                    .render(
-                        (db, &self.pages),
-                        scope,
-                        &words,
-                        "activity-new",
-                        "close_modal",
-                        self.framed,
-                    )
-                    .await?,
-            );
+            body.push(&dialog.render(
+                &self.pages,
+                scope,
+                &words,
+                "activity-new",
+                "close_modal",
+                self.framed,
+            )?);
         }
         if let (Some(form), true) = (&self.series_form, editable) {
             body.push(&series_dialog(&a, form)?);

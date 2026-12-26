@@ -1,15 +1,14 @@
 //! One personal choice for diary checks, independent of activity record access.
-use crate::{agent_operations::owner, Activities, VIEW};
+use crate::{Activities, agent_operations::owner};
 use bilibi_agent_api::{
-    invalid, Channels, Definitions, Handler, Operation, OperationClient, OperationFuture,
-    ReadHandler, WriteHandler, DEFINITIONS,
+    Channels, DEFINITIONS, Definitions, Handler, Operation, OperationClient, OperationFuture,
+    SIGNED_IN, WriteHandler, invalid,
 };
-use bilibi_authz::authorize_proof;
 use bilibi_database::{Error, MutationTransaction, Result};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_settings::{Definition, ScopeKind, Setting, Target, Validator, ValueType};
 use bilibi_tenancy::{ReadClient, Scope};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub(crate) const KEY: &str = "core.activity.diary_sharing";
 pub(crate) const SET: &str = "core.activity.set_diary_sharing";
@@ -33,7 +32,6 @@ inventory::submit! { Contribution::new(bilibi_settings::DEFINITIONS, KEY, Proven
 impl Activities {
     async fn diary_owner(&self, client: &dyn ReadClient, scope: &Scope) -> Result<Scope> {
         let scope = self.authentication.reprove(client, scope).await?;
-        authorize_proof(client, &scope, VIEW).await?;
         if scope.impersonator().is_some() || scope.principal().is_some() {
             return Err(Error::Forbidden);
         }
@@ -61,22 +59,6 @@ impl Activities {
 }
 
 struct Sharing;
-impl ReadHandler for Sharing {
-    fn owner(&self) -> &'static str {
-        crate::MODULE
-    }
-    fn call<'a>(
-        &'a self,
-        client: &'a dyn OperationClient,
-        scope: &'a Scope,
-        _: &'a Value,
-    ) -> OperationFuture<'a> {
-        Box::pin(
-            async move { Ok(json!({"level":owner()?.diary_sharing(client, scope).await?}).into()) },
-        )
-    }
-}
-
 fn level(input: &Value) -> bilibi_agent_api::Result<Value> {
     if !accepts(&input["level"]) {
         return Err(invalid("level", "choose busy, title or full"));
@@ -125,8 +107,7 @@ fn choice() -> Value {
 }
 inventory::submit! { Contribution::new(DEFINITIONS, "core/activity.diary", Provenance { module: crate::MODULE, source: file!(), line: line!() }, &Definitions {
     operations: &[
-        Operation { key: KEY, title: "Read your diary sharing choice", summary: "See what colleagues can see when they check your availability.", keywords: &["calendar", "privacy"], capability: VIEW, input: || json!({"type":"object","properties":{}}), output: choice, handler: Handler::Read(&Sharing), channels: Channels::Every, step_up: &[] },
-        Operation { key: SET, title: "Change diary sharing", summary: "Choose what colleagues see when they check your availability.", keywords: &["calendar", "privacy"], capability: VIEW, input: choice, output: choice, handler: Handler::SafeWrite(&Sharing), channels: Channels::Every, step_up: &[] },
+        Operation { key: SET, title: "Change diary sharing", summary: "Choose what colleagues see when they check your availability.", keywords: &["calendar", "privacy"], capability: SIGNED_IN, input: choice, output: choice, handler: Handler::SafeWrite(&Sharing), channels: Channels::Every, step_up: &[] },
     ],
     guides: &[],
 }) }

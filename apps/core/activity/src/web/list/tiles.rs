@@ -4,7 +4,7 @@
 //! `core.activity.update`, and the dialog that asks which kind a free
 //! calendar slot is for. A child of `list.rs`, so it shares `Index`'s state.
 use super::Index;
-use crate::web::{availability, refusal, render, sentences, urgency, Clock, Refusal};
+use crate::web::{refusal, render, sentences, urgency, Clock, Refusal};
 use crate::{Activity, Filter, Shape, Sort, State, Status};
 use askama::Template;
 use bilibi_database::Db;
@@ -347,13 +347,7 @@ impl Index {
     /// (a meeting, a call or a task) and whether it is all day or an
     /// interval, saved straight through the kind's own create contract.
     /// More options carries every typed value into the full form instead.
-    pub(super) async fn slot_dialog(
-        &self,
-        db: &Db,
-        scope: &Scope,
-        clock: &Clock,
-        slot: &Slot,
-    ) -> Result<Html> {
+    pub(super) fn slot_dialog(&self, clock: &Clock, slot: &Slot) -> Result<Html> {
         let mut summary = clock.time("activities-slot-summary-start", slot.start)?;
         summary.push(&Html::text(" to "));
         summary.push(&clock.time("activities-slot-summary-end", slot.end)?);
@@ -432,33 +426,6 @@ impl Index {
                 .attr("data-follows-minutes", &length.as_mins().to_string());
         }
         body.push(&render(ends)?);
-        if let Some((user, _)) = slot
-            .assignee
-            .as_ref()
-            .filter(|_| slot.kind.timed() && slot.errors.is_empty())
-        {
-            match availability::planned(
-                &self.pages,
-                db,
-                scope,
-                &slot.company_id,
-                (slot.start, slot.end),
-                &[*user],
-            )
-            .await
-            {
-                Ok(check) => {
-                    if let Some(diary) = check.get(user) {
-                        body.push(&render(bilibi_ui::Cluster {
-                            parts: vec![availability::show(clock, "activities-slot", diary)?],
-                        })?);
-                    }
-                }
-                Err(Error::Forbidden) => (),
-                Err(Error::Invalid) => body.push(&Html::text("Choose an active colleague.")),
-                Err(error) => return Err(error),
-            }
-        }
         let mut actions = render(Button {
             id: "activities-slot-cancel",
             button_type: "button",
@@ -482,16 +449,14 @@ impl Index {
             body: Html::text("Save"),
             ..Button::default()
         })?);
-        let form = Form {
+        let form = render(Form {
             id: "activities-slot-form",
-            event: "slot_change",
-            change: slot.assignee.is_some(),
+            event: "slot_save",
+            change: false,
             body,
             actions,
             ..Form::default()
-        }
-        .submit_event("slot_save")
-        .map_err(|_| Error::Internal)?;
+        })?;
         render(SlotDialog { summary, form })
     }
 }

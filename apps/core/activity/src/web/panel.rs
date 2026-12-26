@@ -408,18 +408,14 @@ impl Panel {
             })?);
         }
         if let Some(dialog) = &self.dialog {
-            content.push(
-                &dialog
-                    .render(
-                        (db, &self.pages),
-                        scope,
-                        &words,
-                        &format!("{anchor}-new"),
-                        "close_modal",
-                        self.framed,
-                    )
-                    .await?,
-            );
+            content.push(&dialog.render(
+                &self.pages,
+                scope,
+                &words,
+                &format!("{anchor}-new"),
+                "close_modal",
+                self.framed,
+            )?);
         }
         let card = render(Card {
             id: &format!("{anchor}-card"),

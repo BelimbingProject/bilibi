@@ -343,7 +343,7 @@ impl Index {
                 }
             }
             "cancel_slot" => self.slot = None,
-            "slot_change" | "slot_save" => {
+            "slot_save" => {
                 let form = params::form_values_checked(value, "slot", params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
                 let Some(mut slot) = self.slot.take() else {
@@ -364,7 +364,7 @@ impl Index {
                     self.notice = Some(CalendarNotice::Error(super::NO_DESK.into()));
                     return Ok(None);
                 }
-                if name == "slot_change" || !slot.errors.is_empty() {
+                if !slot.errors.is_empty() {
                     self.slot = Some(slot);
                     return Ok(None);
                 }
@@ -1122,24 +1122,20 @@ impl Index {
             }
         };
         if let Some(slot) = &self.slot {
-            body.push(&self.slot_dialog(db, scope, &clock, slot).await?);
+            body.push(&self.slot_dialog(&clock, slot)?);
         }
         if let Some(open) = &self.series_delete {
             body.push(&series_delete::dialog(&open.title, &open.errors, false)?);
         }
         if let Some(dialog) = &self.dialog {
-            body.push(
-                &dialog
-                    .render(
-                        (db, &self.pages),
-                        scope,
-                        &words,
-                        "activities-new",
-                        "close_modal",
-                        self.framed,
-                    )
-                    .await?,
-            );
+            body.push(&dialog.render(
+                &self.pages,
+                scope,
+                &words,
+                "activities-new",
+                "close_modal",
+                self.framed,
+            )?);
         }
         let region = render(Region {
             id: "activities-region",
