@@ -140,49 +140,60 @@ impl Ending for InvitesEnded {
                 .as_str()
                 .and_then(|at| at.parse().ok())
                 .ok_or(Error::Invalid)?;
-            let tenant = scope.tenant();
-            let waiting: Vec<i64> = tx
-                .sql()
-                .query(
-                    "SELECT g.id FROM core_activity_guests g
-                     JOIN core_activities a ON a.tenant_id=g.tenant_id AND a.id=g.activity_id AND a.deleted_at IS NULL
-                     WHERE g.tenant_id=$1 AND g.activity_id=$2 AND g.invited_at=$3 AND g.guest_user_id IS NULL
-                       AND (g.invite_sent_at IS NULL OR g.invite_sent_at < g.invited_at)
-                     ORDER BY g.id FOR UPDATE OF g",
-                    &[&tenant, &id, &system(Some(invited_at))],
-                )
-                .await?
-                .iter()
-                .map(|row| row.get(0))
-                .collect();
-            if waiting.is_empty() {
-                return Ok(());
-            }
-            tx.mutate(move |sql| {
-                Box::pin(async move {
-                    let rows = sql
-                        .query(
-                            "UPDATE core_activity_guests SET invited_at=invite_sent_at WHERE tenant_id=$1 AND id=ANY($2) RETURNING id,invited_at",
-                            &[&tenant, &waiting],
-                        )
-                        .await?;
-                    let changes = rows
-                        .iter()
-                        .map(|row| {
-                            Ok(Change {
-                                kind: GUEST_RECORD.into(),
-                                id: row.get(0),
-                                old: json!({"activity_id": id, "invited_at": invited_at.to_string()}),
-                                new: json!({"activity_id": id, "invited_at": store::time(row.get(1))?.map(|at| at.to_string())}),
-                            })
-                        })
-                        .collect::<Result<_>>()?;
-                    Ok(((), changes))
-                })
-            })
-            .await
+            clear_unsent(tx, scope, id, invited_at).await
         })
     }
+}
+
+/// A completed job can also leave guests unsent (for example, a contact
+/// gate declined). Only settle this request, never a later resend.
+async fn clear_unsent(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    id: i64,
+    invited_at: Timestamp,
+) -> Result<()> {
+    let tenant = scope.tenant();
+    let waiting: Vec<i64> = tx
+        .sql()
+        .query(
+            "SELECT g.id FROM core_activity_guests g
+             JOIN core_activities a ON a.tenant_id=g.tenant_id AND a.id=g.activity_id AND a.deleted_at IS NULL
+             WHERE g.tenant_id=$1 AND g.activity_id=$2 AND g.invited_at=$3 AND g.guest_user_id IS NULL
+               AND (g.invite_sent_at IS NULL OR g.invite_sent_at < g.invited_at)
+             ORDER BY g.id FOR UPDATE OF g",
+            &[&tenant, &id, &system(Some(invited_at))],
+        )
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    if waiting.is_empty() {
+        return Ok(());
+    }
+    tx.mutate(move |sql| {
+        Box::pin(async move {
+            let rows = sql
+                .query(
+                    "UPDATE core_activity_guests SET invited_at=invite_sent_at WHERE tenant_id=$1 AND id=ANY($2) RETURNING id,invited_at",
+                    &[&tenant, &waiting],
+                )
+                .await?;
+            let changes = rows
+                .iter()
+                .map(|row| {
+                    Ok(Change {
+                        kind: GUEST_RECORD.into(),
+                        id: row.get(0),
+                        old: json!({"activity_id": id, "invited_at": invited_at.to_string()}),
+                        new: json!({"activity_id": id, "invited_at": store::time(row.get(1))?.map(|at| at.to_string())}),
+                    })
+                })
+                .collect::<Result<_>>()?;
+            Ok(((), changes))
+        })
+    })
+    .await
 }
 
 /// A person's email as the reader may read it: none when restricted or
@@ -321,8 +332,8 @@ impl InviteJob {
         let client = db.get_mut().await?;
         // Read as the sender: an activity they can no longer see is not sent.
         let activity = store::get(&**client, &scope, id).await?;
-        if activity.is_closed() {
-            return Ok(true);
+        if activity.is_closed() || activity.starts_at.is_none_or(|at| at <= Timestamp::now()) {
+            return Err(Error::Forbidden);
         }
         let targets = client
             .query(
@@ -358,6 +369,7 @@ impl InviteJob {
         )
         .await?;
         let mut delivered = true;
+        let mut skipped = false;
         for row in &targets {
             // Taken again each turn: the mail below returns the connection
             // while the relay works (ADR 38).
@@ -372,6 +384,7 @@ impl InviteJob {
                 (None, address) => address,
             };
             let Some(email) = email else {
+                skipped = true;
                 continue;
             };
             let invitee = Invitee {
@@ -385,9 +398,11 @@ impl InviteJob {
                 invited_at.as_microsecond()
             );
             if !allowed(execution, &mut *client, &scope, &invitee, &key, guest).await? {
+                skipped = true;
                 continue;
             }
             let Ok(to) = Address::new(None, &email) else {
+                skipped = true;
                 continue;
             };
             let mut message = Message::text(to, subject.clone(), body.clone());
@@ -434,6 +449,14 @@ impl InviteJob {
                 })
             })
             .await?;
+            tx.commit().await?;
+        }
+        if delivered && skipped {
+            let client = db.get_mut().await?;
+            let mut tx = execution
+                .begin(&mut *client, "core.activity.invite")
+                .await?;
+            clear_unsent(&mut tx, &scope, id, invited_at).await?;
             tx.commit().await?;
         }
         Ok(delivered)

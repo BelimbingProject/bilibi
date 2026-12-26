@@ -2030,20 +2030,19 @@ impl Store<'_> {
         {
             return Err(WriteError::Forbidden);
         }
-        let emailable = crate::invitations::guest_emails(client, scope, &guests)
-            .await
-            .len();
+        let emails = crate::invitations::guest_emails(client, scope, &guests).await;
+        let (guests, skipped): (Vec<_>, Vec<_>) = guests
+            .into_iter()
+            .partition(|g| g.user_id.is_some() || emails.contains_key(&g.id));
         Ok(Invites {
             activity,
             guests,
-            emailable,
+            skipped: skipped.into_iter().map(|g| g.id).collect(),
+            emailable: emails.len(),
         })
     }
 
-    /// Stamps every guest but the actor as invited now, tells the account
-    /// guests in the bell, and queues the email to the others (the
-    /// invitation worker, which runs as the actor), all in the caller's
-    /// transaction.
+    /// Stamp only guests who will get a bell notification or an email job.
     pub(crate) async fn send_invites(
         &self,
         tx: &mut MutationTransaction<'_>,
@@ -2051,15 +2050,28 @@ impl Store<'_> {
         id: i64,
     ) -> WriteResult<Invites> {
         let activity = editable_now(tx.sql(), scope, id, true).await?;
-        let invites = self.invitable(tx.sql(), scope, activity).await?;
-        let (tenant, user, activity_id) = (scope.tenant(), scope.user(), invites.activity.id);
+        let mut invites = self.invitable(tx.sql(), scope, activity).await?;
+        let accounts: Vec<i64> = invites.guests.iter().filter_map(|g| g.user_id).collect();
+        let accounts = self.notifications.eligible(tx, &accounts).await?;
+        invites.guests.retain(|g| {
+            if g.user_id.is_some_and(|id| !accounts.contains(&id)) {
+                invites.skipped.push(g.id);
+                return false;
+            }
+            true
+        });
+        if invites.guests.is_empty() {
+            return Ok(invites);
+        }
+        let ids: Vec<i64> = invites.guests.iter().map(|g| g.id).collect();
+        let (tenant, activity_id) = (scope.tenant(), invites.activity.id);
         let (invited_at, invited) = tx
             .mutate(move |sql| {
                 Box::pin(async move {
                     let rows = sql
                         .query(
-                            &format!("UPDATE core_activity_guests SET invited_at=now() WHERE tenant_id=$1 AND activity_id=$2 AND guest_user_id IS DISTINCT FROM $3 RETURNING {GUEST_COLUMNS}"),
-                            &[&tenant, &activity_id, &user],
+                            &format!("UPDATE core_activity_guests SET invited_at=now() WHERE tenant_id=$1 AND activity_id=$2 AND id=ANY($3) RETURNING {GUEST_COLUMNS}"),
+                            &[&tenant, &activity_id, &ids],
                         )
                         .await?;
                     let invited = rows.iter().map(guest_row).collect::<Result<Vec<_>>>()?;
@@ -2080,8 +2092,6 @@ impl Store<'_> {
                 })
             })
             .await?;
-        let accounts: Vec<i64> = invited.iter().filter_map(|g| g.user_id).collect();
-        let accounts = self.notifications.eligible(tx, &accounts).await?;
         if !accounts.is_empty() {
             let kind = invites.activity.shape().label().to_lowercase();
             let title: String = invites.activity.title.chars().take(140).collect();
@@ -2107,9 +2117,8 @@ impl Store<'_> {
                 .await?;
         }
         Ok(Invites {
-            activity: invites.activity,
             guests: invited,
-            emailable: invites.emailable,
+            ..invites
         })
     }
 }

@@ -1194,13 +1194,25 @@ impl WriteHandler for Respond {
 }
 
 struct SendInvites;
-fn invites_record(invites: &crate::Invites) -> Value {
-    json!({
+fn invites_record(invites: &crate::Invites, preview: bool) -> Value {
+    let mut result = json!({
         "activity": record(&invites.activity, None),
         "guests": invites.guests.iter().map(guest_record).collect::<Vec<_>>(),
-        "notified_in_bell": invites.guests.iter().filter(|g| g.user_id.is_some()).count(),
-        "emailed": invites.emailable,
-    })
+        "skipped_guest_ids": invites.skipped,
+    });
+    let bell = invites
+        .guests
+        .iter()
+        .filter(|g| g.user_id.is_some())
+        .count();
+    if preview {
+        result["email_planned"] = json!(invites.emailable);
+        result["bell_planned"] = json!(bell);
+    } else {
+        result["email_queued"] = json!(invites.emailable);
+        result["notified_in_bell"] = json!(bell);
+    }
+    result
 }
 impl WriteHandler for SendInvites {
     fn owner(&self) -> &'static str {
@@ -1223,7 +1235,7 @@ impl WriteHandler for SendInvites {
                 .preview_send_invites(client, scope, id(input)?)
                 .await
                 .map_err(|e| invalid(e, ""))?;
-            Ok(invites_record(&invites).into())
+            Ok(invites_record(&invites, true).into())
         })
     }
     fn commit<'a>(
@@ -1237,7 +1249,7 @@ impl WriteHandler for SendInvites {
                 .send_invites(tx, scope, id(input)?)
                 .await
                 .map_err(|e| invalid(e, ""))?;
-            Ok(invites_record(&invites).into())
+            Ok(invites_record(&invites, false).into())
         })
     }
 }
@@ -1529,7 +1541,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "core/activity.operations", 
         Operation { key: "core.activity.add_guest", title: "Invite a guest", summary: "Add a colleague's account, a person or an email address as a guest of an activity you may change.", keywords: KEYWORDS, capability: MANAGE, input: add_guest_schema, output: review_output, handler: Handler::SafeWrite(&ADD_GUEST), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.activity.remove_guest", title: "Remove a guest", summary: "Remove a guest from an activity you may change. The assignee stays until the activity is reassigned.", keywords: KEYWORDS, capability: MANAGE, input: guest_id_schema, output: review_output, handler: Handler::SafeWrite(&REMOVE_GUEST), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.activity.respond", title: "Answer an invitation", summary: "Record a guest's answer: accepted, declined, tentative or none. You answer for yourself; recording someone else's needs the right to change the activity.", keywords: KEYWORDS, capability: VIEW, input: respond_schema, output: review_output, handler: Handler::SafeWrite(&RESPOND), channels: Channels::Every, step_up: &[] },
-        Operation { key: "core.activity.send_invites", title: "Send invitations", summary: "Invite every guest but you to an open call or meeting still ahead: colleagues in the bell, everyone else by email.", keywords: KEYWORDS, capability: MANAGE, input: get_schema, output: review_output, handler: Handler::SafeWrite(&SEND_INVITES), channels: Channels::Every, step_up: &[] },
+        Operation { key: "core.activity.send_invites", title: "Send invitations", summary: "Notify colleagues in the bell and queue email for other guests. Check invite_sent_at on each guest for sent mail.", keywords: KEYWORDS, capability: MANAGE, input: get_schema, output: review_output, handler: Handler::SafeWrite(&SEND_INVITES), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.activity.delete", title: "Delete an activity", summary: "Remove an activity, using the stored version. In a repeating series it removes only this occurrence.", keywords: KEYWORDS, capability: MANAGE, input: version_schema, output: review_output, handler: Handler::SafeWrite(&DELETE), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.activity.update_series", title: "Change a repeating series", summary: "Change the fields named in patch on one occurrence and the later ones, or on every occurrence of its series.", keywords: KEYWORDS, capability: MANAGE, input: update_series_schema, output: review_output, handler: Handler::SafeWrite(&UPDATE_SERIES), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.activity.delete_series", title: "Delete a repeating series", summary: "Remove one occurrence and the later ones, or every occurrence of its series, held and completed ones included.", keywords: KEYWORDS, capability: MANAGE, input: delete_series_schema, output: review_output, handler: Handler::SafeWrite(&DELETE_SERIES), channels: Channels::Every, step_up: &[] },

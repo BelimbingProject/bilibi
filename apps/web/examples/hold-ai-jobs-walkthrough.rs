@@ -811,13 +811,25 @@ async fn main() -> Result<()> {
         json!({"id": meeting_id, "guest": {"email": "guest@example.test"}}),
     )
     .await?;
-    let (_, c_invites) = api_plan_and_commit(
+    let (p_invites, c_invites) = api_plan_and_commit(
         &addr,
         &token_t1,
         "core.activity.send_invites",
         json!({"id": meeting_id}),
     )
     .await?;
+    let planned = &p_invites.json()["results"][0]["preview"]["result"];
+    let queued = op_result(&c_invites);
+    checks.check(
+        "An invitation plan and queue entry do not claim an email was sent",
+        planned["email_planned"] == 1
+            && planned.get("email_queued").is_none()
+            && planned.get("emailed").is_none()
+            && queued["email_queued"] == 1
+            && queued.get("emailed").is_none()
+            && queued["guests"][0]["invite_sent_at"].is_null(),
+        format!("plan={} commit={}", p_invites.status, c_invites.status),
+    );
     let job_invites: i64 = db
         .get()
         .await?
@@ -1473,7 +1485,7 @@ async fn main() -> Result<()> {
             && sent.as_ref() == Some(&first_sent)
             && activity_page.status == 200
             && activity_page.body.contains("email sent")
-            && !activity_page.body.contains("email pending"),
+            && !activity_page.body.contains("Email queued"),
         format!(
             "invited_at={invited:?} invite_sent_at={sent:?} first_sent={first_sent} page={}",
             activity_page.status

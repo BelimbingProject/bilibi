@@ -88,7 +88,7 @@ Every write runs in the caller's `MutationTransaction` with its sealed scope and
 | `reminder_defaults`, `set_reminder_defaults` | The reader's own default offsets and email choice ([Reminders](#reminders)) |
 | `add_guest`, `remove_guest` | Invites an active account, a person the actor may view or an email address (at most 50 guests); removes anyone but the assignee (`AssigneeNotRemovable`). No version; the activity is locked |
 | `respond` | Records `accepted`, `declined`, `tentative` or `none`. An account guest answers for themselves with `core.activity.view`; anyone else's answer needs the right to change the activity |
-| `send_invites` | For an open call or meeting still ahead: stamps every guest but the sender `invited_at`, tells account guests in the bell, and queues the invitation email to the others (Invitations) |
+| `send_invites` | For an open call or meeting still ahead: stamps `invited_at` for eligible guests other than the sender, tells account guests in the bell, and queues the invitation email to the others (Invitations) |
 | `availability_on(client, scope, (starts_at, ends_at), users, except, company)` | Checks [diary availability](#diary-availability) |
 | `feed_key`, `feed_keys(FeedKeyQuery)`, `create_feed_key`, `revoke_feed_key`, `feed(token)` | The calendar feed key and its read ([Calendar feed](#calendar-feed)). `feed_keys` is a page of the tenant's keys for a holder of `core.activity.feed.manage`: searched by the person's name or account email (`base/principal_directory`), sorted by when each was made or last read |
 | `repoint(from, to)` | Moves every live activity related to `from` onto `to`, after `base/records.check` of both; used when a record is converted into another (a lead into a person) |
@@ -221,7 +221,9 @@ There is no second reminder system for meetings. Each occurrence of a series is 
 
 ## Invitations
 
-**Send invites tells colleagues in the bell and emails everyone else.** In the caller's transaction it stamps each guest but the sender `invited_at`, notifies the account guests (`core.activity.invitation`, linking the activity), and queues `core/activity-invites` (`{activity_id, invited_at}`), which runs as the sender under `core.activity.manage`.
+**Send invites notifies eligible colleagues in the bell and queues email for guests with a usable address.** Preview reports `bell_planned` and `email_planned`. Commit reports `notified_in_bell` and `email_queued`. Both return `skipped_guest_ids`. The sender is excluded. The transaction stamps `invited_at` only for the guests included, sends the bell notification (`core.activity.invitation`) and queues `core/activity-invites` (`{activity_id, invited_at}`) as the sender under `core.activity.manage`.
+
+Only the worker records `invite_sent_at` after the mail transport accepts the message. Compare it with `invited_at` on `core.activity.get` to distinguish a previous send from the current request. Acceptance does not prove receipt.
 
 For each guest without an account invited at that moment and not yet sent, the worker:
 

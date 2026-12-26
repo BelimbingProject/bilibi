@@ -318,13 +318,13 @@ pub struct GuestRow {
     pub invite_sent_at: Option<jiff::Timestamp>,
 }
 
-/// Who Send invites reached: every guest but the sender. Account guests are
-/// told in the bell; `emailable` of the others have an address the sender
-/// may use and are emailed by the invitation worker.
+/// Planned guests on preview, guests queued for email or notified in the
+/// bell on commit. Only a guest's invite_sent_at proves an email went out.
 #[derive(Clone, Debug)]
 pub struct Invites {
     pub activity: Activity,
     pub guests: Vec<GuestRow>,
+    pub skipped: Vec<i64>,
     pub emailable: usize,
 }
 
