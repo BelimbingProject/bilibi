@@ -31,9 +31,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     assert!(app.security.guard(db, &viewer_login.token).await.is_err());
     assert!(users.login(db, old, password).await.is_err());
-    let recovered_login = users.login(db, recovered, password).await?;
+    assert!(users.login(db, recovered, password).await.is_err());
+    let reset = "b".repeat(64);
+    let client = db.get().await?;
+    client
+        .execute(
+            "INSERT INTO password_reset_tokens(identity_id,token_hash,expires_at) SELECT id,$2,now()+interval '1 hour' FROM user_identities WHERE lower(email)=$1",
+            &[&recovered, &Sha256::digest(reset.as_bytes()).to_vec()],
+        )
+        .await?;
+    db.release();
+    users
+        .reset_password(db, recovered, &reset, "recovered-password")
+        .await?;
+    let recovered_login = users.login(db, recovered, "recovered-password").await?;
     app.security.guard(db, &recovered_login.token).await?;
-    println!("PASS: server-owner mailbox recovery moved the address and ended the old session");
+    println!("PASS: server-owner mailbox recovery moved the address, removed the password and ended the old session");
 
     assert!(matches!(
         users.delete_orphan_identity(db, "admin@example.test").await,

@@ -156,11 +156,11 @@ impl UserService {
         let before = target.email.clone();
         let recovered = new_email.clone();
         tx.mutate(move |sql| Box::pin(async move {
-            sql.execute("UPDATE user_identities SET email=$2,email_verified_at=now(),updated_at=now() WHERE id=$1", &[&identity,&recovered]).await?;
+            sql.execute("UPDATE user_identities SET email=$2,email_verified_at=now(),password_hash='!recovered',password_version=password_version+1,updated_at=now() WHERE id=$1", &[&identity,&recovered]).await?;
             sql.execute("DELETE FROM password_reset_tokens WHERE identity_id=$1", &[&identity]).await?;
-            let mut changes = vec![Change { kind:"user_identity".into(), id:identity, old:json!({"email":before}), new:json!({"email":recovered,"recovered_by":RECOVER_PRINCIPAL}) }];
-            let stale = sql.query("SELECT tenant_id,id,work_email,recovery_email FROM users WHERE identity_id=$1 AND (work_email IS NOT NULL OR recovery_email IS NOT NULL) ORDER BY tenant_id,id FOR UPDATE", &[&identity]).await?;
-            sql.execute("UPDATE users SET work_email=NULL,recovery_email=NULL,recovery_verified_at=NULL,recovery_providers='{}',version=version+1,updated_at=now() WHERE identity_id=$1", &[&identity]).await?;
+            let mut changes = vec![Change { kind:"user_identity".into(), id:identity, old:json!({"email":before,"password_hash":"previous"}), new:json!({"email":recovered,"password_hash":"removed","recovered_by":RECOVER_PRINCIPAL}) }];
+            let stale = sql.query("SELECT tenant_id,id,work_email,recovery_email FROM users WHERE identity_id=$1 AND (work_email IS NOT NULL OR recovery_email IS NOT NULL OR recovery_providers<>'{}') ORDER BY tenant_id,id FOR UPDATE", &[&identity]).await?;
+            sql.execute("UPDATE users SET work_email=NULL,recovery_email=NULL,recovery_verified_at=NULL,recovery_providers='{}',version=version+1,updated_at=now() WHERE identity_id=$1 AND (work_email IS NOT NULL OR recovery_email IS NOT NULL OR recovery_providers<>'{}')", &[&identity]).await?;
             for row in stale {
                 let old = if row.get::<_, i64>(0) == tenant {
                     json!({"work_email":row.get::<_, Option<String>>(2),"recovery_email":row.get::<_, Option<String>>(3)})
@@ -185,7 +185,7 @@ impl UserService {
         let message = Message::text(
             Address::new(Some(&target.name), &new_email).map_err(|_| IdentityLifecycleError::Invalid)?,
             "Your Bilibi sign-in email was recovered",
-            format!("A server administrator changed your Bilibi sign-in email to this address. Every existing session was signed out.\n\n{}/login\n", self.origin),
+            format!("A server administrator changed your Bilibi sign-in email to this address. Every existing session was signed out and the old password was removed.\n\nSet a new password with Forgot your password:\n{}/forgot-password\n", self.origin),
         );
         tx.after_commit(move || {
             sessions.announce(ended);

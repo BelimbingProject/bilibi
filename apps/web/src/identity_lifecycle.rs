@@ -3,7 +3,7 @@
 use bilibi_database::{Error, Result};
 use bilibi_user::{IdentityLifecycleError, IdentityRecovery};
 
-const RECOVER_USAGE: &str = "usage: bilibi-web identity-recover --email OLD --new-email NEW\nRecovers a portable sign-in address, verifies the operator-attested new mailbox and signs every membership out.";
+const RECOVER_USAGE: &str = "usage: bilibi-web identity-recover --email OLD --new-email NEW\nRecovers a portable sign-in address, verifies the operator-attested new mailbox, removes the password and signs every membership out.";
 const DELETE_USAGE: &str = "usage: bilibi-web identity-delete --email ADDRESS --confirm ADDRESS\nPermanently anonymises a portable identity only after its last membership was removed.";
 const RETENTION_USAGE: &str = "usage: bilibi-web identity-retention\nAnonymises up to 100 unused portable identities older than the operator's Unused sign-in retention setting.";
 
@@ -38,7 +38,7 @@ pub async fn recover(pool: &bilibi_database_pool::Pool, args: &[String]) -> Resu
         &std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://localhost:3000".into()),
     )?;
     match app.user.recover_identity_email(db, old, new).await.map_err(report)? {
-        IdentityRecovery::Recovered => println!("Recovered the portable sign-in from {old} to {new}, signed it out everywhere and sent a notice to the new address."),
+        IdentityRecovery::Recovered => println!("Recovered the portable sign-in from {old} to {new}, removed its password, signed it out everywhere and sent a notice to the new address. The person sets a new password with Forgot your password."),
         IdentityRecovery::Unchanged => println!("The portable sign-in already uses {new}. Nothing changed."),
     }
     Ok(())

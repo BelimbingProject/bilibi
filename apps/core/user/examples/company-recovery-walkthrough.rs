@@ -721,6 +721,12 @@ async fn main() -> Outcome<()> {
             &[&team],
         )
         .await?;
+    client
+        .execute(
+            "UPDATE user_identities SET password_hash=(SELECT i.password_hash FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.id=5) WHERE id=(SELECT identity_id FROM users WHERE id=$1)",
+            &[&team],
+        )
+        .await?;
     users
         .recover_identity_email(db, &team_sign_in, "team-new@company.test")
         .await?;
@@ -748,9 +754,36 @@ async fn main() -> Outcome<()> {
     users
         .request_password_reset(db, "team-new@company.test")
         .await?;
+    let sent = mails(&mailbox, before, 1).await?;
     check(
-        recipients(&mails(&mailbox, before, 1).await?) == ["team-new@company.test"],
+        recipients(&sent) == ["team-new@company.test"],
         "mail goes to the recovered address",
+    )?;
+    check(
+        users
+            .login(
+                db,
+                "team-new@company.test",
+                bilibi_walkthrough_fixture::PASSWORD,
+            )
+            .await
+            .is_err(),
+        "the previous password no longer signs in",
+    )?;
+    users
+        .reset_password(
+            db,
+            "team-new@company.test",
+            &token(&sent[0])?,
+            "new-holder-pass",
+        )
+        .await?;
+    check(
+        users
+            .login(db, "team-new@company.test", "new-holder-pass")
+            .await
+            .is_ok(),
+        "the new holder sets a password and signs in",
     )?;
     Ok(())
 }
