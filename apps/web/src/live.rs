@@ -1730,29 +1730,44 @@ impl<S: Side> Session<S> {
         }
         Ok(())
     }
-    async fn update(
+    async fn refresh_target(
         &mut self,
         db: &mut Db,
         app: &App,
         token: &str,
         target: &str,
-        input: LiveInput<'_>,
-    ) -> Result<Vec<Value>> {
-        self.update_with_reply(db, app, token, target, input, PageReply::Full)
-            .await
-    }
-    async fn update_with_reply(
-        &mut self,
-        db: &mut Db,
-        app: &App,
-        token: &str,
-        target: &str,
-        input: LiveInput<'_>,
-        reply: PageReply,
     ) -> Result<Vec<Value>> {
         let scope = self.scope(db, app, token).await?;
-        self.update_with_scope(db, app, token, &scope, target, input, reply)
+        self.refresh_target_with_scope(db, app, token, &scope, target)
             .await
+    }
+    async fn refresh_target_with_scope(
+        &mut self,
+        db: &mut Db,
+        app: &App,
+        token: &str,
+        scope: &S::Context,
+        target: &str,
+    ) -> Result<Vec<Value>> {
+        let mut redraw = async |db: &mut Db| {
+            self.update_with_scope(
+                db,
+                app,
+                token,
+                scope,
+                target,
+                LiveInput::Refresh,
+                PageReply::Full,
+            )
+            .await
+        };
+        // Share labels across the page, its panels and the shell for this read
+        // only. An isolated panel loads its own labels after its access check.
+        if target == "page" {
+            crate::render_fields(db, Some(S::scope(scope)), redraw).await
+        } else {
+            redraw(db).await
+        }
     }
     async fn update_with_scope(
         &mut self,
@@ -2623,10 +2638,7 @@ impl<S: Side> Session<S> {
                     json!({"type":"chunk", "id":id, "received":outcome.received, "size":outcome.size, "done":outcome.done}),
                 ];
                 if outcome.done {
-                    messages.extend(
-                        self.update(db, app, token, &target, LiveInput::Refresh)
-                            .await?,
-                    );
+                    messages.extend(self.refresh_target(db, app, token, &target).await?);
                 }
                 Ok(messages)
             }
@@ -2634,10 +2646,7 @@ impl<S: Side> Session<S> {
                 let code = error.map_or("unknown", |error| error.code());
                 let mut messages = vec![json!({"type":"chunk", "id":id, "error":code})];
                 if error.is_some() {
-                    messages.extend(
-                        self.update(db, app, token, &target, LiveInput::Refresh)
-                            .await?,
-                    );
+                    messages.extend(self.refresh_target(db, app, token, &target).await?);
                 }
                 Ok(messages)
             }
@@ -3185,7 +3194,7 @@ pub async fn run<S: Side>(
                                 Ok(vec![json!({"type":"ack", "target":"page"})])
                             } else {
                                 // Back in view: the page catches up at once.
-                                page_load::during(true, session.update(db, &app, &token, "page", LiveInput::Refresh)).await
+                                page_load::during(true, session.refresh_target(db, &app, &token, "page")).await
                             }
                         },
                         Ok(event) if tenant_switched => {
@@ -3269,7 +3278,7 @@ pub async fn run<S: Side>(
                     Some(if session.shell.contains_key(&target) {
                         session.refresh_shell_panel(db, &app, &token, &scope, &target).await
                     } else {
-                        session.update_with_scope(db, &app, &token, &scope, &target, LiveInput::Refresh, PageReply::Full).await
+                        session.refresh_target_with_scope(db, &app, &token, &scope, &target).await
                     })
                 }).await;
                 match drawn {

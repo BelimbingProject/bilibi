@@ -354,6 +354,9 @@ pub async fn render_labels(
 ) -> std::result::Result<bilibi_ui::FieldLabels, bilibi_database::Error> {
     let names = bilibi_labels::field_labels(client, scope).await?;
     let installed = installed().map_err(|_| bilibi_database::Error::Internal)?;
+    if names.is_empty() {
+        return Ok(bilibi_ui::FieldLabels::default());
+    }
     let mut words = std::collections::BTreeMap::new();
     for root in installed.tables() {
         for field in root.visible_fields() {
