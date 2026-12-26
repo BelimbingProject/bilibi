@@ -67,6 +67,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 
 #[derive(Clone)]
 struct ReviewServices {
+    access: Arc<crate::AgentAccess>,
     reviews: Arc<Reviews>,
     records: Arc<Records>,
     display: Arc<DisplayPolicy>,
@@ -75,8 +76,12 @@ struct ReviewServices {
 
 static SERVICES: OnceLock<Arc<ReviewServices>> = OnceLock::new();
 
-pub(crate) fn bind(services: &Services) -> bilibi_module_registry::Result<()> {
+pub(crate) fn bind(
+    services: &Services,
+    access: Arc<crate::AgentAccess>,
+) -> bilibi_module_registry::Result<()> {
     let shared = Arc::new(ReviewServices {
+        access,
         reviews: services.get("base/agent_api.reviews")?,
         records: services.get(bilibi_records::SERVICE)?,
         display: services.get("base/datetime.display")?,
@@ -180,6 +185,19 @@ fn review_error(err: bilibi_agent_api::Error) -> Error {
     }
 }
 
+fn draft_company(row: &PendingReview) -> Option<&str> {
+    let [step] = row.original_operations.as_array()?.as_slice() else {
+        return None;
+    };
+    if step["key"] != "core.company.create" {
+        return None;
+    }
+    step["input"]["name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+}
+
 async fn enrich_pending(
     db: &mut Db,
     scope: &Scope,
@@ -235,9 +253,34 @@ async fn enrich_pending(
             })
             .collect()
     };
+    // A new company has no reference yet. Only the browser that may
+    // open its card can see a draft name. Never pass draft text to another app.
+    let mut visible_drafts = HashSet::new();
+    if scope.channel() == bilibi_tenancy::Channel::Web {
+        for id in rows
+            .iter()
+            .filter(|row| draft_company(row).is_some())
+            .map(|row| row.connection_id)
+            .collect::<HashSet<_>>()
+        {
+            if svc
+                .access
+                .review_claims(db, scope, id, scope.tenant(), scope.user())
+                .await
+                .is_ok()
+            {
+                visible_drafts.insert(id);
+            }
+        }
+    }
     rows.into_iter()
         .zip(targets)
         .map(|(row, target)| {
+            let draft = visible_drafts
+                .contains(&row.connection_id)
+                .then(|| draft_company(&row))
+                .flatten()
+                .map(str::to_owned);
             let entry_count = row
                 .original_operations
                 .as_array()
@@ -273,7 +316,7 @@ async fn enrich_pending(
                 operation_title: row.title,
                 entry_count,
                 status: row.status,
-                record_label,
+                record_label: record_label.or(draft),
                 record_path,
                 record_kind,
                 record_id,
@@ -322,10 +365,10 @@ impl TodoSource for ReviewTodos {
                         .record_label
                         .map(|r| format!(" · {r}"))
                         .unwrap_or_default();
-                    row.title = format!(
-                        "{}{record} · {} · {}",
-                        item.heading, item.app, item.created.text
-                    );
+                    row.title = format!("{}{record} · {}", item.heading, item.app);
+                    if scope.agent().is_some() {
+                        row.title.push_str(&format!(" · {}", item.created.text));
+                    }
                 }
             }
             Ok(batch)
@@ -374,6 +417,7 @@ impl ReviewsListPage {
 
     pub(crate) async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let svc = ReviewServices {
+            access: self.pages.access.clone(),
             reviews: self.pages.reviews.clone(),
             records: self.pages.records.clone(),
             display: self.pages.display.clone(),

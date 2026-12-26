@@ -61,6 +61,7 @@ impl BellGroup {
                 Ok(BellRow {
                     due: item
                         .due_at
+                        .or_else(|| (list.key == "base.agent_api.reviews").then_some(item.since))
                         .map(|due| super::instant(display, due.into()))
                         .transpose()?,
                     title,
