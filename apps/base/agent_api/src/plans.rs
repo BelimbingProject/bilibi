@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 use std::{future::Future, sync::Arc};
 use tokio_postgres::Transaction;
 
+const MAX_PLAN_OPERATIONS: usize = 100;
 const WORKPLACE_PROOF_BOUNDS: &str = "SET LOCAL lock_timeout = '150ms'";
 
 pub(super) async fn max_operations(settings: &Settings, client: &dyn ReadClient) -> Result<u64> {
@@ -508,17 +509,17 @@ impl Plans {
         tx: &Transaction<'_>,
         operations: &[PlannedOperation],
     ) -> Result<String> {
+        let encoded = self.encode_operations(operations)?;
+        self.admit_operations(tx, operations).await?;
+        Ok(encoded)
+    }
+
+    async fn admit_operations(
+        &self,
+        tx: &Transaction<'_>,
+        operations: &[PlannedOperation],
+    ) -> Result<()> {
         let max = max_operations(&self.settings, tx).await?;
-        if operations.is_empty()
-            || operations
-                .iter()
-                .any(|op| op.key.len() > 255 || !op.input.is_object())
-        {
-            return Err(Error::InvalidInput(std::collections::BTreeMap::from([(
-                "operations".into(),
-                vec!["must be a bounded non-empty list of key/input objects".into()],
-            )])));
-        }
         if operations.len() as u64 > max {
             return Err(Error::InvalidInput(std::collections::BTreeMap::from([(
                 "operations".into(),
@@ -539,7 +540,21 @@ impl Plans {
                 vec!["Change AI permissions or switch tenant or company in a separate plan.".into()],
             )])));
         }
-        self.check_operation_mix(operations)?;
+        self.check_operation_mix(operations)
+    }
+
+    fn encode_operations(&self, operations: &[PlannedOperation]) -> Result<String> {
+        if operations.is_empty()
+            || operations.len() > MAX_PLAN_OPERATIONS
+            || operations
+                .iter()
+                .any(|op| op.key.len() > 255 || !op.input.is_object())
+        {
+            return Err(Error::InvalidInput(std::collections::BTreeMap::from([(
+                "operations".into(),
+                vec!["must be a bounded non-empty list of key/input objects".into()],
+            )])));
+        }
         let encoded = canonical(
             &serde_json::to_value(operations).map_err(|_| bilibi_database::Error::Invalid)?,
         )
@@ -877,7 +892,7 @@ impl Plans {
                 authority.verify(&tx).await.map_err(Error::from)
             })
             .await?;
-        let encoded = self.shape(&tx, operations).await?;
+        let encoded = self.encode_operations(operations)?;
         let (receipt, answer) = self
             .receipt(&tx, &identity, scope, &encoded, key, review_commit, false)
             .await?;
@@ -1011,7 +1026,7 @@ impl Plans {
                     .map_err(Error::from)
             })
             .await?;
-        let encoded = self.shape(&tx, request.operations).await?;
+        let encoded = self.encode_operations(request.operations)?;
         let (receipt, answer) = self
             .receipt(
                 &tx,
@@ -1027,6 +1042,7 @@ impl Plans {
             tx.rollback().await.map_err(bilibi_database::Error::from)?;
             return Ok(Open::Replay(saved));
         }
+        self.admit_operations(&tx, request.operations).await?;
         let binding = matching_binding(request.scope, &identity)?;
         let source = match (
             request.review_commit,
@@ -1616,7 +1632,7 @@ use bilibi_settings::{Definition, Editor, ScopeKind, Setting, ValueType};
 // Operator-editable in the Settings editor; the MCP limit sits
 // beside them in `mcp.rs`.
 macro_rules! plan_setting {
-    ($key:literal,$default:literal,$min:literal,$max:literal,$label:literal,$help:literal) => {
+    ($key:literal,$default:literal,$min:literal,$max:expr,$label:literal,$help:literal) => {
         inventory::submit! { Contribution::new(bilibi_settings::DEFINITIONS,$key,Provenance {module:"base/agent_api",source:file!(),line:line!()}, &Setting::Definition(Definition {
             value_type:ValueType::Integer,scopes:&[ScopeKind::Global],default:||json!($default),nullable:false,encrypted:false,minimum:Some($min),maximum:Some($max),validator:None,
             editor:Some(Editor { group:"Agent API", label:$label, help:$help, capability:None, reveal_duration_ms: 5_000 }),
@@ -1627,7 +1643,7 @@ plan_setting!(
     "agent_api.plan_max_operations",
     20,
     1.0,
-    100.0,
+    MAX_PLAN_OPERATIONS as f64,
     "Operations per agent plan",
     "Most changes an agent can propose in one plan."
 );

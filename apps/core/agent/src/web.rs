@@ -330,8 +330,25 @@ impl BrowserReviewPage {
                     _ => ("Review ended", "There is nothing left to review."),
                 }
             };
-            Html::render(&EmptyState::missing(title, reason).id("agent-review-ended"))
-                .map_err(|_| Error::Internal)?
+            let ended = if review.status == "uncertain" {
+                let reason = if review.verification_targets.is_empty() {
+                    reason.to_owned()
+                } else {
+                    format!("{reason} {}", review.verification_targets.join(" / "))
+                };
+                EmptyState::missing(title, reason).action(
+                    Html::render(&Button {
+                        id: "search-unconfirmed-records",
+                        href: "/search",
+                        body: Html::text("Search Bilibi"),
+                        ..Button::default()
+                    })
+                    .map_err(|_| Error::Internal)?,
+                )
+            } else {
+                EmptyState::missing(title, reason)
+            };
+            Html::render(&ended.id("agent-review-ended")).map_err(|_| Error::Internal)?
         };
         let header = Html::render(&bilibi_ui::Header {
             title: Html::text("Review entries"),

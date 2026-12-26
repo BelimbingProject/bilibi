@@ -680,6 +680,9 @@ fn scrub_outcome(
         .iter()
         .any(|id| by_id.get(id).is_some_and(|c| c.sole_proprietorship));
     if any_sole {
+        if let Some(fields) = outcome.as_object_mut() {
+            changed |= fields.remove("verification_targets").is_some();
+        }
         if let Some(slot) = outcome.get_mut("summary") {
             if *slot != json!(ERASED) && !slot.is_null() {
                 *slot = json!(ERASED);

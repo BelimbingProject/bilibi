@@ -123,36 +123,7 @@ tr[data-state=done] { background:var(--success-surface); } tr[data-state=exclude
   .import-grid td .cell-label { display:block; color:var(--ink-muted); font-size:11px; }
   .import-grid td:empty { display:none; }
 }
-@media(pointer:coarse) {
-  .import-grid input:not([type=checkbox]),.import-grid select { min-height:40px; }
-  .import-grid .entry-actions label { display:flex; align-items:center; min-height:40px; gap:6px; }
-}
-.state { display:block; margin-top:4px; font-size:11px; }
-.status { padding:8px 12px; border-radius:6px; background:var(--info-surface); color:var(--info-ink); }
-.status[data-tone=ready] { display:none; }
-.status[data-tone=danger] { background:var(--danger-surface); color:var(--danger-ink); }
-.status[data-tone=success] { background:var(--success-surface); color:var(--success-ink); }
-.status[data-tone=warning] { background:var(--warning-surface); color:var(--warning-ink); }
-.clear-note { color:var(--warning-ink); }
-.more { padding:8px 12px; justify-content:space-between; }
-#actions { position:sticky; bottom:0; padding:8px 0; background:var(--color-background-primary,var(--surface)); }
-.preview { padding:12px; display:grid; gap:8px; }
-.preview>article { border-top:1px solid var(--line); padding-top:8px; }
-summary { cursor:pointer; font-weight:600; }
-dl { margin:4px 0 8px; } dl>div { display:grid; grid-template-columns:minmax(100px,1fr) minmax(0,3fr); gap:8px; padding:3px 0; border-bottom:1px solid var(--line); }
-dt { color:var(--ink-muted); } dd { margin:0; overflow-wrap:anywhere; white-space:pre-wrap; }
-a { color:var(--color-text-info,var(--info)); }
-.suggestions { display:grid; gap:4px; max-height:180px; overflow:auto; }
-.suggestions button { text-align:left; white-space:normal; }
-progress { width:100%; height:6px; accent-color:var(--action); }
-fieldset { border:1px solid var(--line); border-radius:6px; padding:8px; min-width:0; }
-legend { font-size:11px; color:var(--ink-muted); }
-@media(max-width:500px) { main { padding:8px; } dl>div { grid-template-columns:1fr; gap:2px; } .preview { padding:8px; } }
-@media(pointer:coarse) {
-  input,select,button { min-height:40px; }
-  /* Leave room for the browser shell footer when its header wraps. */
-  :root[data-bilibi-browser] #actions { padding-bottom:calc(8px + 2rem); }
-}
+@media(pointer:coarse) { input,select { min-height:40px; } button { min-height:40px; } }
 </style></head><body>
 <div id="replaced" role="alert" hidden></div>
 <main><div class="row"><div class="grow"><h1 id="title">Review entries</h1><p class="muted" id="subtitle"></p></div><button id="fullscreen" hidden>Expand grid</button></div>
@@ -933,11 +904,11 @@ async function waitUntilRequest(deadline,checked,total,message='') {
     if(message) {
       const seconds=Math.ceil(remaining/1000);
       status(message+' Retrying in '+seconds+' '+(seconds===1?'second':'seconds')+'…','warning');
-      $('progress-label').textContent='Checked '+checked+' / '+total+' · retrying in '+seconds+'s';
+      if(total)$('progress-label').textContent='Checked '+checked+' / '+total+' · retrying in '+seconds+'s';
     }
     await new Promise(resolve=>setTimeout(resolve,Math.min(1000,remaining)));
   }
-  if(message)status('Checking entries on '+'Bilibi'+'…');
+  if(message&&total)status('Checking entries on '+'Bilibi'+'…');
   return !state.cancelled;
 }
 function reserveRequest() {
@@ -1086,16 +1057,32 @@ const recordLink=(path,text)=>{
   }catch(_){return null;}
 };
 // What happened to every entry: saved (with links), not saved, not confirmed or still waiting.
+function verificationTarget(row) {
+  const preview=previewFor(row);
+  const name=[preview.before?.name,preview.name,preview.record?.name,preview.company,
+    preview.person?.name,row.input.name,row.input.code].find(value=>typeof value==='string'&&value.trim());
+  const identity=Object.entries(schemaFor(row).properties||{}).find(([key,schema])=>
+    !schema.writeOnly&&(key==='id'||key.endsWith('_id'))&&Number.isSafeInteger(row.input[key]));
+  const reference=identity&&label(identity[0])+' '+row.input[identity[0]];
+  const operation=row.operation?.title||state.data.operation.title;
+  const title=[operation,name,reference].filter(Boolean).join(' · ');
+  return {title,path:preview.url||preview.path,query:name};
+}
 function receipt() {
   if(!state.rows.some(row=>['done','uncertain','cancelled'].includes(row.state))&&!state.rows.some(row=>row.saveError))return null;
   const items=state.rows.map((row,index)=>{
-    const title=(index+1)+'. '+(state.data.linked?stepTitle(row):typeof row.input.name==='string'?row.input.name:row.operation?.title||state.data.operation.title);
+    const target=row.state==='uncertain'?verificationTarget(row):null;
+    const title=(index+1)+'. '+(target?target.title:state.data.linked?stepTitle(row):typeof row.input.name==='string'?row.input.name:row.operation?.title||state.data.operation.title);
     const [tone,word]=row.state==='done'?['success','Saved']:row.state==='uncertain'?['warning','Not confirmed']:row.saveError?['danger','Not saved']:row.state==='excluded'?['info','Not included']:row.state==='cancelled'?['info','Not saved (cancelled)']:['info','Pending'];
     const parts=[el('span',{class:'badge','data-tone':tone,text:word}),title];
     if(row.state==='done') {
-      const result=unwrap(row.result)||{},name=result.name||result.title||result.label||result.record?.name||result.person?.name||result.code;
+      const result=unwrap(row.result??row.receiptRecord)||{},name=result.name||result.title||result.label||result.record?.name||result.person?.name||result.code;
       if(name&&!title.includes(name))parts.push(': '+name);
       const path=result.url||result.path,link=typeof path==='string'&&recordLink(path,'Open record ↗');
+      if(link)parts.push(' · ',link);
+    } else if(target) {
+      const link=(typeof target.path==='string'&&recordLink(target.path,'Check record ↗'))||
+        (browserReview&&target.query&&recordLink('/search?q='+encodeURIComponent(target.query),'Search Bilibi ↗'));
       if(link)parts.push(' · ',link);
     } else if(row.saveError)parts.push(' — '+errorText(row.saveError));
     return el('li',{},parts);
@@ -1288,14 +1275,20 @@ function explainBlocked() {
 }
 async function checkBatch({review_id,review_rows,operations}) {
   if(!review_id||!review_rows)return null;
-  status('Checking which entries were saved…');
-  try {
-    const {body,failed}=await tool('review_status',{review_id,batch:{rows:review_rows,operations}});
-    const batch=body?.batch;
-    if(!failed&&body?.review_id===review_id&&batch?.receipt?.replayed===true&&
-      Array.isArray(batch.rows)&&batch.rows.length===review_rows.length&&batch.rows.every((row,i)=>row===review_rows[i]))
-      return {body:batch.receipt,failed:false};
-  }catch(_){}
+  for(let attempt=0;attempt<2;attempt++) {
+    if(!await waitUntilRequest(state.nextToolAt,0,0,attempt?'The server request limit was reached.':''))return null;
+    status('Checking which entries were saved…');
+    reserveRequest();
+    try {
+      const {body,failed}=await tool('review_status',{review_id,batch:{rows:review_rows,operations}});
+      const batch=body?.batch;
+      if(!failed&&body?.review_id===review_id&&batch?.receipt?.replayed===true&&
+        Array.isArray(batch.rows)&&batch.rows.length===review_rows.length&&batch.rows.every((row,i)=>row===review_rows[i]))
+        return {body:batch.receipt,failed:false};
+      if(!failed||!rateLimited(body))return null;
+    }catch(error){if(!rateLimited(error))return null;}
+    state.nextToolAt=Date.now()+60_000;
+  }
   return null;
 }
 async function approve(stepUpCode) {
@@ -1309,7 +1302,7 @@ async function approve(stepUpCode) {
     const copy=clone(plannedByRow.get(row));scrubWriteOnly(schemaFor(row),copy.input);return copy;
   });
   const finalRows=includedRows.map(row=>row.index);
-  const doneResults=()=>includedRows.map(row=>row.state==='done'?(row.result??null):null);
+  const doneResults=()=>includedRows.map(row=>row.state==='done'?(row.result??row.receiptRecord??null):null);
   state.saving=true;busy(true);$('progress').hidden=false;$('progress').max=total;$('progress').value=0;
   for(const batch of pending)for(const row of batch.rows) {
     row.saveError=null;row.approved=new Map();
@@ -1335,12 +1328,14 @@ async function approve(stepUpCode) {
       if(!answer) {
         state.uncertain=true;
         for(const row of batch.rows)row.state='uncertain';
-        const detail={final_operations:finalOperations,final_rows:finalRows,results:doneResults(),reason:'Save not confirmed.'};
-        context('Read the unconfirmed entries before proposing another write.',{rows:contextRows(batch.rows,positions),summary:reviewSummary()});
         scrubRows(state.rows);discardPlans();
+        const verification_targets=batch.rows.map(row=>verificationTarget(row).title);
+        const detail={final_operations:finalOperations,final_rows:finalRows,results:doneResults(),verification_targets,reason:'Save not confirmed.'};
+        context('Read the unconfirmed entries before proposing another write.',{rows:contextRows(batch.rows,positions),summary:reviewSummary()});
         status('Check the unconfirmed entries before trying again.','warning');
         await outcome('uncertain',detail);
-        if(!browserReview)$('status').append(' ',el('button',{text:'Ask assistant to verify',onclick:()=>request('ui/message',{role:'user',content:[{type:'text',text:'Verify the uncertain '+state.data.key+' review on Bilibi through reads before proposing another write.'}]}).catch(()=>status('Ask your assistant to check the records.','warning'))}));
+        if(browserReview)$('status').append(' ',recordLink('/search','Search Bilibi ↗'));
+        else $('status').append(' ',el('button',{text:'Ask assistant to verify',onclick:()=>request('ui/message',{role:'user',content:[{type:'text',text:'Verify the uncertain '+state.data.key+' review on Bilibi through reads before proposing another write.'}]}).catch(()=>status('Ask your assistant to check the records.','warning'))}));
         return;
       }
       if(answer.failed) {
@@ -1360,8 +1355,8 @@ async function approve(stepUpCode) {
       for(const [index,row] of batch.rows.entries()) {
         const op=clone(batch.operations[index]);scrubWriteOnly(schemaFor(row),op.input);
         row.committedOp=op;row.state='done';
-        // A receipt can omit records. Its indices belong to this batch, not the whole review.
-        row.result=committedResult(answer.body.replayed?results.find(entry=>entry.index===index):results[index]);
+        if(answer.body.replayed)row.receiptRecord=results.find(entry=>entry.index===index);
+        else row.result=committedResult(results[index]);
         row.preview=null;
       }
       scrubRows(batch.rows);batch.operations.length=0;

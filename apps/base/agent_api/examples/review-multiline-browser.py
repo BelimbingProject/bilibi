@@ -37,7 +37,7 @@ const importInstance = {...instance,label:'Production',role:'Production',environ
 const importRows = Array.from({length:426},(_,i)=>({
   name:'Company '+(i+1),code:'company_'+(i+1),metadata:{source_customer_codes:[i+1]},
 }));
-let importCommits = 0, recoveredCommits = 0, outcomeAcknowledged = false;
+let importCommits = 0, recoveredCommits = 0, receiptChecks = 0, outcomeAcknowledged = false;
 const companyDraft = () => {
   if(stage===10) return objectsEntered ? companyInput : {name:companyInput.name};
   if(stage===18) return objectsEntered ? {name:companyInput.name,metadata:{id:9007199254740991}} : {name:companyInput.name};
@@ -554,7 +554,8 @@ addEventListener('message', event => {
           JSON.stringify(params.arguments.review_rows)==='[1]',
           'Hydrated partial review must commit only the remaining batch.');
         recoveredCommits++;
-        reply({structuredContent:{instance,results:[{result:{id:102}}]}});
+        if(stage===19)reply({isError:true,structuredContent:{write_outcome:'unknown'}});
+        else reply({structuredContent:{instance,results:[{result:{id:102}}]}});
         return;
       }
       if([8,9,11].includes(stage)) {
@@ -607,6 +608,14 @@ addEventListener('message', event => {
       expect(importCommits===425&&params.arguments.status==='saved','The import must save exactly the included entries.');
       reply({structuredContent:{status:'saved'}});
       next();
+    } else if(method==='tools/call' && params.name==='review_status' && params.arguments.batch) {
+      const {rows,operations}=params.arguments.batch;
+      expect(stage===19 && JSON.stringify(rows)==='[1]' && operations.length===1 &&
+        operations[0].input.name==='Batch One','The read must identify the exact submitted batch.');
+      if(++receiptChecks===1)reply({isError:true,structuredContent:{error:'rate_limit'}});
+      else reply({structuredContent:{review_id:'company-review',batch:{rows,receipt:{
+        replayed:true,results:[{index:0,kind:'company',id:'102',path:'/companies/102'}]
+      }}}});
     } else if(method==='tools/call' && params.name==='review_outcome' && stage>=19) {
       expect(params.arguments.status==='saved' &&
         JSON.stringify(params.arguments.outcome.final_operations.map(o=>o.input.name))==='["Batch Zero","Batch One"]',
@@ -633,8 +642,12 @@ addEventListener('message', event => {
       const message=params.content?.[0]?.text;
       if(message?.startsWith('Review complete')) {
         expect(stage===19&&outcomeAcknowledged,'The assistant must not receive a completion message before the stored outcome.');
-        expect(frame.contentDocument.querySelector('#status').dataset.tone==='success',
+        const doc=frame.contentDocument;
+        expect(doc.querySelector('#status').dataset.tone==='success',
           'The browser must show success after the stored outcome is acknowledged.');
+        expect(receiptChecks===2 && doc.querySelector('.receipt a')?.pathname==='/companies/102' &&
+          !doc.querySelector('#reviews').textContent.includes('Index: 0'),
+          'The throttled lookup must recover the record link without rendering receipt metadata as changes.');
         reply({});
         next();
         return;
@@ -692,7 +705,7 @@ if __name__ == "__main__":
     with serve() as origin, tempfile.TemporaryDirectory(dir=".") as profile:
         run = subprocess.run(
             ["chromium", "--headless", "--no-sandbox", "--disable-dev-shm-usage",
-             f"--user-data-dir={profile}", "--dump-dom", "--virtual-time-budget=20000", origin],
+             f"--user-data-dir={profile}", "--dump-dom", "--virtual-time-budget=100000", origin],
             text=True, capture_output=True, timeout=40, check=True,
         )
     expected = '<output id="result">PASS: saved-query, Company JSON and responsive import review</output>'

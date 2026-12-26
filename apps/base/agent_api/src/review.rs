@@ -123,6 +123,7 @@ pub struct BrowserReview {
     pub user: i64,
     pub card: Value,
     pub status: String,
+    pub verification_targets: Vec<String>,
     /// True only when Bilibi cancelled this review because the tenant AI Connect switch turned off.
     pub cancelled_by_tenant_switch: bool,
     /// True only when an upgrade cancelled this review.
@@ -160,20 +161,19 @@ impl Reviews {
         }
     }
 
-    /// Open and refused reviews for the signed-in person, newest first.
-    /// Empty while viewing as someone else. Titles are the card's own words.
-    pub async fn open_for(
+    /// Pending reviews and outcomes to check for the signed-in person.
+    pub async fn for_chat(
         &self,
         db: &Db,
         scope: &bilibi_tenancy::Scope,
-    ) -> Result<Vec<(String, String)>> {
+    ) -> Result<Vec<(String, bool)>> {
         if scope.impersonator().is_some() {
             return Ok(Vec::new());
         }
         let client = db.get().await.map_err(bilibi_database::Error::from)?;
         let rows = client
             .query(
-                "SELECT id,COALESCE(card#>>'{operation,title}','AI changes') FROM base_agent_api_reviews WHERE tenant_id=$1 AND user_id=$2 AND status IN ('open','refused') ORDER BY created_at DESC LIMIT 5",
+                "SELECT id,status='uncertain' FROM base_agent_api_reviews WHERE tenant_id=$1 AND user_id=$2 AND erased_at IS NULL AND (status IN ('open','refused') OR (status='uncertain' AND outcome ? 'verification_targets')) ORDER BY (status='uncertain'),created_at DESC LIMIT 5",
                 &[&scope.tenant(), &scope.user()],
             )
             .await
@@ -270,7 +270,7 @@ impl Reviews {
             .ok_or(Error::Forbidden)?;
         let client = db.get().await.map_err(bilibi_database::Error::from)?;
         let row = client.query_opt(
-            "SELECT connection_id,tenant_id,user_id,card,status,agent_self_report,client_identity,committed_batches,COALESCE(outcome->>'cancelled_by' = 'tenant_ai_switch', false),COALESCE(outcome->>'cancelled_by' = 'upgrade', false) FROM base_agent_api_reviews WHERE id=$1 AND ((tenant_id=$2 AND user_id=$3) OR browser_session_hash=sha256(convert_to(encode($4,'hex'),'UTF8')))",
+            "SELECT connection_id,tenant_id,user_id,card,status,agent_self_report,client_identity,committed_batches,COALESCE(outcome->>'cancelled_by' = 'tenant_ai_switch', false),COALESCE(outcome->>'cancelled_by' = 'upgrade', false),CASE WHEN status='uncertain' AND erased_at IS NULL THEN outcome->'verification_targets' END FROM base_agent_api_reviews WHERE id=$1 AND ((tenant_id=$2 AND user_id=$3) OR browser_session_hash=sha256(convert_to(encode($4,'hex'),'UTF8')))",
             &[&id, &scope.tenant(), &scope.user(), &session],
         ).await.map_err(bilibi_database::Error::from)?.ok_or(Error::Forbidden)?;
         let mut card: Value = row.get(3);
@@ -281,6 +281,10 @@ impl Reviews {
         {
             card["committed_batches"] = committed_batches;
         }
+        let verification_targets = row
+            .get::<_, Option<Value>>(10)
+            .and_then(|targets| serde_json::from_value(targets).ok())
+            .unwrap_or_default();
         Ok(BrowserReview {
             id: id.to_owned(),
             connection: row.get(0),
@@ -288,6 +292,7 @@ impl Reviews {
             user: row.get(2),
             card,
             status: row.get(4),
+            verification_targets,
             cancelled_by_tenant_switch: row.get(8),
             cancelled_by_upgrade: row.get(9),
             agent_self_report: row.get(5),
