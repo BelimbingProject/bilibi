@@ -896,31 +896,51 @@ unmount_container() {
 # Pinning refuses a checkout with uncommitted changes; the other walkthroughs
 # do not need the pin, so that is not a reason to run none of them.
 step 'Pin the composition and build the app and the fixture'
-cargo metadata --format-version 1 >/dev/null
+cargo metadata --format-version 1 >"$work/metadata"
 python3 scripts/discover-modules.py --pin ||
   echo '::warning::The composition is not pinned, so records-equivalence will fail'
 prepare_stylesheet
 "${cargo_build[@]}" --locked -p bilibi-web -p bilibi-walkthrough-fixture --bins
 
-# Each module's examples are built with that module's own dependencies, which
-# can compile some shared crates a second way. Building one example per module
-# compiles all of them; the job that runs a walkthrough then only compiles and
-# links its own examples. The examples themselves are not kept: each is a whole
-# linked app, too large to hand between jobs.
+# Cargo builds each package's library and dev dependencies with any one
+# of its examples. Skip the disposable link when the app, fixture or a
+# previously selected example already builds them all. Consumers still
+# build every selected program, including colliding names, as before.
 if [[ $build_only == 1 ]]; then
-  built=()
-  pairs=()
+  candidates=()
   for entry in "${entries[@]}"; do
     IFS='|' read -r group _ folder example _ <<<"$entry"
-    # A mounted composition is rebuilt when it is mounted.
-    [[ $group == mounted ]] && continue
-    # One built alone (see ambiguous) is compiled its own way, so build each.
-    if ! ambiguous "$example"; then
-      [[ " ${built[*]} " == *" $folder "* ]] && continue
-      built+=("$folder")
-    fi
-    pairs+=("$folder|$example")
+    [[ $group == mounted ]] || candidates+=("$folder|$example")
   done
+  python3 - "$work/metadata" "${candidates[@]}" >"$work/warm" <<'PY'
+import json, sys
+from pathlib import Path
+
+graph = json.loads(Path(sys.argv[1]).read_text())
+packages = {Path(p["manifest_path"]).parent: p["id"] for p in graph["packages"]}
+nodes = {node["id"]: node["deps"] for node in graph["resolve"]["nodes"]}
+covered = set()
+
+def cover(package):
+    if package in covered:
+        return
+    covered.add(package)
+    for dep in nodes[package]:
+        if any(kind["kind"] != "dev" for kind in dep["dep_kinds"]):
+            cover(dep["pkg"])
+
+for folder in ("apps/web", "fixtures/walkthrough"):
+    cover(packages[Path(folder).resolve()])
+for pair in sys.argv[2:]:
+    package = packages[Path(pair.split("|")[0]).resolve()]
+    deps = {dep["pkg"] for dep in nodes[package]}
+    if package not in covered or deps - covered:
+        print(pair)
+        cover(package)
+        for dep in deps:
+            cover(dep)
+PY
+  mapfile -t pairs <"$work/warm"
   step 'Build the dependencies of the selected walkthroughs'
   build_examples "${pairs[@]}"
   for pair in "${pairs[@]}"; do
