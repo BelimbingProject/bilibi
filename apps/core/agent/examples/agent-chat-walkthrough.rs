@@ -932,9 +932,26 @@ async fn main() {
         &[],
     )
     .await;
+    let saved_in = |answer: &Value, tenant: i64, company: i64| {
+        answer["replayed"] == true
+            && answer["tenant_id"] == tenant
+            && answer["work_company_id"] == company
+            && answer.get("tenant_name").is_none()
+    };
     ensure(
-        st == 200 && again_b["results"] == commit_b["results"],
-        &format!("a repeated tenant switch returns its first answer: status={st} body={again_b}"),
+        st == 200 && again_b == json!({"replayed": true}),
+        "HTTP confirms the save after the connection switches tenants",
+    );
+    let (st, recheck_b) = post_json(
+        &format!("{origin}/api/v1/plans"),
+        &token1,
+        &json!({"operations":switch_to_b["operations"],"request_key":plan_b["request_key"]}),
+        &[],
+    )
+    .await;
+    ensure(
+        st == 200 && recheck_b == json!({"committed":{"replayed":true}}),
+        "HTTP recheck confirms the save without naming a workplace",
     );
     let company =
         json!([{"key":"core.company.create","input":{"name":"Second Company","code":"Second"}}]);
@@ -968,11 +985,22 @@ async fn main() {
         &[],
     )
     .await;
+    let count: i64 = db
+        .get()
+        .await
+        .expect("db")
+        .query_one(
+            "SELECT count(*) FROM companies WHERE tenant_id=$1 AND name='Second Company'",
+            &[&tenant_b],
+        )
+        .await
+        .expect("count companies")
+        .get(0);
     ensure(
-        st == 200 && again_company["results"] == first_company["results"],
-        &format!("a repeat after the company count changed returns its first answer: status={st} body={again_company}"),
+        st == 200 && saved_in(&again_company, tenant_b, 100) && count == 1,
+        "a repeat after the company count changed confirms one company",
     );
-    println!("OK: repeated tenant switch and sole-company writes return their first answers");
+    println!("OK: receipts name the workplace of saves in the working tenant");
     let (_, thread_moved, _) = access
         .get_conversation(&mut db, &scope_a, &conv_id, None)
         .await
@@ -1026,6 +1054,28 @@ async fn main() {
         key.is_string() && planned["result"]["structuredContent"]["valid"] == true,
         "plan the connection name",
     );
+    let rename_request = json!({"operations":rename,"request_key":key});
+    let (_, renamed) = mcp_call(&origin, &token2, "commit", rename_request.clone()).await;
+    ensure(
+        renamed["result"]["isError"] == false,
+        "save the connection name with one staff message queued",
+    );
+    let (_, rename_receipt) = mcp_call(&origin, &token2, "commit", rename_request).await;
+    ensure(
+        rename_receipt["result"]["structuredContent"]["replayed"] == true
+            && rename_receipt["result"]["structuredContent"]["chat_waiting"] == 1
+            && rename_receipt["result"]["content"]
+                .as_array()
+                .is_some_and(|lines| lines.iter().any(|line| line["text"] == "chat waiting: 1")),
+        "an MCP receipt signals the queued staff message in structured and text output",
+    );
+    let rename = json!([{"key":"core.agent.connection.rename","input":{"label":"Second desk"}}]);
+    let (_, planned) = mcp_call(&origin, &token2, "plan", json!({"operations":rename})).await;
+    let key = &planned["result"]["structuredContent"]["request_key"];
+    ensure(
+        key.is_string() && planned["result"]["structuredContent"]["valid"] == true,
+        "plan another connection name before switching tenants",
+    );
     let (st, mcp_plan_b) = mcp_call(&origin, &token2, "plan", switch_to_b.clone()).await;
     ensure(
         st == 200 && mcp_plan_b.pointer("/result/isError") != Some(&json!(true)),
@@ -1035,6 +1085,15 @@ async fn main() {
     ensure(
         st == 200 && mcp_commit_b.pointer("/result/isError") != Some(&json!(true)),
         "MCP commit switch conn2 to tenant B",
+    );
+    let (_, repeated) = mcp_call(&origin, &token2, "commit", json!({"operations":switch_to_b["operations"],"request_key":mcp_plan_b["result"]["structuredContent"]["request_key"]})).await;
+    let switches: i64 = db.get().await.expect("db").query_one(
+        "SELECT count(*) FROM base_audit_actions WHERE tenant_id=$1 AND event='user.tenant.switched'",
+        &[&tenant_b],
+    ).await.expect("count switches").get(0);
+    ensure(
+        repeated["result"]["structuredContent"] == json!({"replayed":true}) && switches == 2,
+        "MCP confirms the earlier save with one switch per connection",
     );
     let (_, moved_write) = mcp_call(
         &origin,

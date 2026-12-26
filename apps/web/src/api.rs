@@ -465,6 +465,16 @@ pub(crate) fn record_urls(origin: &str, value: &mut Value) {
     }
     visit(origin, value);
     bilibi_base::agent_api::retarget_origin(origin, value);
+    if let Some(receipt) = value
+        .get_mut("committed")
+        .filter(|receipt| receipt["replayed"] == true)
+    {
+        bilibi_base::agent_api::retarget_origin(origin, receipt);
+    }
+}
+
+pub(crate) fn is_receipt(answer: &Value) -> bool {
+    answer["replayed"] == true || answer["committed"]["replayed"] == true
 }
 
 /// What a plan or commit operated on: each operation with its input and, for
@@ -1180,6 +1190,7 @@ impl Agent {
         // count only, never message text. The answer also names the tenant it
         // ran in, unless it already does.
         if note_chat {
+            let receipt = result.as_ref().is_ok_and(is_receipt);
             if let Ok(Value::Object(body)) = &mut result {
                 let waiting = self.access.chat_waiting(db, &self.scope).await;
                 if waiting > 0 {
@@ -1188,15 +1199,17 @@ impl Agent {
                         json!(waiting),
                     );
                 }
-                if !body.contains_key("tenant_id") && !body.contains_key("tenant_name") {
-                    body.insert("tenant_id".into(), json!(self.scope.tenant()));
-                    body.insert("tenant_name".into(), json!(self.scope.tenant_name));
-                }
-                if let Some(withheld) = self.scope.withheld_company() {
-                    body.insert(
-                        bilibi_base::agent_api::mcp::COMPANY_LEFT_OUT_FIELD.into(),
-                        bilibi_base::agent_api::mcp::company_left_out(withheld),
-                    );
+                if !receipt {
+                    if !body.contains_key("tenant_id") && !body.contains_key("tenant_name") {
+                        body.insert("tenant_id".into(), json!(self.scope.tenant()));
+                        body.insert("tenant_name".into(), json!(self.scope.tenant_name));
+                    }
+                    if let Some(withheld) = self.scope.withheld_company() {
+                        body.insert(
+                            bilibi_base::agent_api::mcp::COMPANY_LEFT_OUT_FIELD.into(),
+                            bilibi_base::agent_api::mcp::company_left_out(withheld),
+                        );
+                    }
                 }
             }
         }
@@ -1238,6 +1251,7 @@ impl Agent {
 /// plan's own transaction. The binding names the connection, not the rotating
 /// access token, so a refreshed token can still commit its connection's plan.
 pub(crate) struct Grant<'a> {
+    pub(crate) records: &'a bilibi_base::records::Records,
     pub(crate) access: &'a AgentAccess,
     pub(crate) claims: &'a AgentClaims,
     pub(crate) trace: &'a Trace,
@@ -1272,6 +1286,9 @@ impl Grant<'_> {
     }
 }
 impl PlanAuthority for Grant<'_> {
+    fn record_on_path(&self, path: &str) -> Option<(&'static str, String)> {
+        self.records.record_on_path(path)
+    }
     fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
         self.verify_with(tx, true)
     }
@@ -1845,6 +1862,7 @@ async fn plan(State(app): State<App>, request: Request) -> Response {
         targets = planned_targets(&app, &operations, None);
         named = keys(&operations);
         let authority = Grant {
+            records: &app.api.records,
             access: &app.api.access,
             claims: &agent.claims,
             trace: &agent.trace,
@@ -1901,10 +1919,17 @@ async fn plan(State(app): State<App>, request: Request) -> Response {
         }
     }
     .await;
+    let operation = if result.as_ref().is_ok_and(is_receipt) {
+        targets.clear();
+        setup = None;
+        "agent_api.receipt"
+    } else {
+        "agent_api.plan"
+    };
     let result = with_record_urls(&app, named_setup_tenant(result, setup));
     let named: Vec<&str> = named.iter().map(String::as_str).collect();
     agent
-        .answer(db, &named, Some("agent_api.plan".into()), targets, result)
+        .answer(db, &named, Some(operation.into()), targets, result)
         .await
 }
 
@@ -1961,6 +1986,7 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
             return Err(invalid_request());
         }
         let authority = Grant {
+            records: &app.api.records,
             access: &app.api.access,
             claims: &agent.claims,
             trace: &agent.trace,
@@ -1996,7 +2022,9 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
             }
         };
         if let Ok(answer) = &committed {
-            targets = planned_targets(&app, &operations, Some(answer));
+            if !is_receipt(answer) {
+                targets = planned_targets(&app, &operations, Some(answer));
+            }
         }
         match committed {
             Ok(answer) => Ok(answer),
@@ -2032,10 +2060,16 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
         }
     }
     .await;
+    let operation = if result.as_ref().is_ok_and(is_receipt) {
+        setup = None;
+        "agent_api.receipt"
+    } else {
+        "agent_api.commit"
+    };
     let result = with_record_urls(&app, named_setup_tenant(result, setup));
     let named: Vec<&str> = named.iter().map(String::as_str).collect();
     agent
-        .answer(db, &named, Some("agent_api.commit".into()), targets, result)
+        .answer(db, &named, Some(operation.into()), targets, result)
         .await
 }
 
@@ -2136,6 +2170,7 @@ async fn bulk_upload(State(app): State<App>, request: Request) -> Response {
                 )
             })?;
         let authority = Grant {
+            records: &app.api.records,
             access: &app.api.access,
             claims: &agent.claims,
             trace: &agent.trace,

@@ -67,6 +67,10 @@ pub struct PlanIdentity {
 /// company and person eligibility on this transaction, holding the relevant
 /// credential/eligibility locks until commit. No cached request Scope suffices.
 pub trait PlanAuthority: Send + Sync {
+    /// Map a saved destination to a record for a fresh read. This grants no access.
+    fn record_on_path(&self, _path: &str) -> Option<(&'static str, String)> {
+        None
+    }
     fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity>;
     /// Reproves the caller's identity without taking the credential or session
     /// row hold yet, so `Plans` can acquire caller holds and target account locks
@@ -116,6 +120,9 @@ impl TenantSetup<'_> {
     }
 }
 impl PlanAuthority for TenantSetup<'_> {
+    fn record_on_path(&self, path: &str) -> Option<(&'static str, String)> {
+        self.inner.record_on_path(path)
+    }
     fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
         Box::pin(self.verify_with(tx, true))
     }
@@ -154,7 +161,12 @@ struct CommitRequest<'a> {
 
 enum Open<'a> {
     Write(Box<CommitSession<'a>>),
-    Replay(Value),
+    Replay(crate::receipt::Saved),
+}
+
+enum CompletedCommit {
+    Write(Value),
+    Replay(crate::receipt::Saved),
 }
 
 struct CommitSession<'a> {
@@ -870,6 +882,13 @@ impl Plans {
             .receipt(&tx, &identity, scope, &encoded, key, review_commit, false)
             .await?;
         tx.rollback().await.map_err(bilibi_database::Error::from)?;
+        let answer = match answer {
+            Some(saved) => Some(
+                self.replay_answer(client, authority, operations, saved)
+                    .await?,
+            ),
+            None => None,
+        };
         Ok((receipt.and_then(|r| r.workplace), answer))
     }
 
@@ -961,8 +980,15 @@ impl Plans {
             }
         };
         self.on_connection_door(db, async |client| {
-            self.commit_on(client, &request, (&preview_prepared, &prepared))
-                .await
+            match self
+                .commit_on(client, &request, (&preview_prepared, &prepared))
+                .await?
+            {
+                CompletedCommit::Write(answer) => Ok(answer),
+                CompletedCommit::Replay(saved) => Ok(self
+                    .replay_answer(client, authority, operations, saved)
+                    .await?),
+            }
         })
         .await
     }
@@ -997,13 +1023,9 @@ impl Plans {
                 true,
             )
             .await?;
-        if let Some(answer) = answer {
-            self.workplace_proof(&tx, async {
-                request.authority.verify(&tx).await.map_err(Error::from)
-            })
-            .await?;
+        if let Some(saved) = answer {
             tx.rollback().await.map_err(bilibi_database::Error::from)?;
-            return Ok(Open::Replay(answer));
+            return Ok(Open::Replay(saved));
         }
         let binding = matching_binding(request.scope, &identity)?;
         let source = match (
@@ -1083,12 +1105,12 @@ impl Plans {
         client: &mut tokio_postgres::Client,
         request: &CommitRequest<'_>,
         prepared: (&[PreviewFacts], &[Option<Value>]),
-    ) -> std::result::Result<Value, DoorError> {
+    ) -> std::result::Result<CompletedCommit, DoorError> {
         let (preview_prepared, _) = prepared;
         let operations = request.operations;
         {
             let mut session = match self.open_commit_session(client, request, true).await? {
-                Open::Replay(answer) => return Ok(answer),
+                Open::Replay(saved) => return Ok(CompletedCommit::Replay(saved)),
                 Open::Write(session) => *session,
             };
             let preview_result = self
@@ -1109,7 +1131,8 @@ impl Plans {
             if valid {
                 return self
                     .finish_commit_session(session, request, reservations, prepared, false)
-                    .await;
+                    .await
+                    .map(CompletedCommit::Write);
             }
             if !can_retry_simulated {
                 session.tx.rollback().await?;
@@ -1125,7 +1148,7 @@ impl Plans {
         }
         let sim_reservations = {
             let mut sim_session = match self.open_commit_session(client, request, false).await? {
-                Open::Replay(answer) => return Ok(answer),
+                Open::Replay(saved) => return Ok(CompletedCommit::Replay(saved)),
                 Open::Write(session) => *session,
             };
             let sim_result = self
@@ -1145,7 +1168,7 @@ impl Plans {
             sim_reservations
         };
         let session = match self.open_commit_session(client, request, true).await? {
-            Open::Replay(answer) => return Ok(answer),
+            Open::Replay(saved) => return Ok(CompletedCommit::Replay(saved)),
             Open::Write(session) => *session,
         };
         if let Err(error) = self
@@ -1157,6 +1180,7 @@ impl Plans {
         }
         self.finish_commit_session(session, request, sim_reservations, prepared, true)
             .await
+            .map(CompletedCommit::Write)
     }
     async fn finish_commit_session(
         &self,

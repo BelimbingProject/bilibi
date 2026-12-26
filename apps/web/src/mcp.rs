@@ -213,6 +213,7 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
     } = agent;
     let scope = scope.over_mcp();
     let authority = Grant {
+        records: &edge.records,
         access: &edge.access,
         claims: &claims,
         trace: &trace,
@@ -231,6 +232,11 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
     } else if operation == "mcp.commit" {
         outcome = step_up_confirm_link(db, &app, &scope, &message, outcome).await;
     }
+    let receipt = operation == "mcp.commit"
+        && matches!(
+            &outcome,
+            Outcome::Reply(reply) if reply.pointer("/result/structuredContent").is_some_and(api::is_receipt)
+        );
     // A busy bot learns of waiting chat from any other call (ADR 40): a count
     // only, and never on the chat tools themselves, which carry the tenant
     // in their own answers. Every other answer names the tenant it ran in.
@@ -239,16 +245,22 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
             if reply.pointer("/result/structuredContent").is_some() {
                 let waiting = edge.access.chat_waiting(db, &scope).await;
                 protocol::note_chat_waiting(reply, waiting);
-                protocol::note_company_left_out(reply, &scope);
-                // A platform operator's call on another tenant's setup names
-                // that tenant in its own `tenant_id` argument: no note.
-                if message.pointer("/params/arguments/tenant_id").is_none() {
-                    protocol::note_tenant(reply, scope.tenant(), &scope.tenant_name);
+                if !receipt {
+                    protocol::note_company_left_out(reply, &scope);
+                    // A platform operator's call on another tenant's setup names
+                    // that tenant in its own `tenant_id` argument: no note.
+                    if message.pointer("/params/arguments/tenant_id").is_none() {
+                        protocol::note_tenant(reply, scope.tenant(), &scope.tenant_name);
+                    }
                 }
             }
         }
     }
-    let targets = targets(&app, &message, &outcome);
+    let (operation, targets) = if receipt {
+        ("mcp.receipt".to_owned(), Vec::new())
+    } else {
+        (operation, targets(&app, &message, &outcome))
+    };
     answer(
         &app,
         outcome,

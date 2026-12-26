@@ -314,7 +314,7 @@ async fn main() -> Result<()> {
             .await?;
         client
             .execute(
-                "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,1,'admin.person.create',true),(1,1,'admin.person.view',true) ON CONFLICT(tenant_id,user_id,capability) DO UPDATE SET is_allowed=true",
+                "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,1,'admin.person.create',true),(1,1,'admin.person.view',true),(1,1,'admin.person.list',true),(1,1,'base.records.view',true) ON CONFLICT(tenant_id,user_id,capability) DO UPDATE SET is_allowed=true",
                 &[],
             )
             .await?;
@@ -389,14 +389,32 @@ async fn main() -> Result<()> {
         mcp_call(&addr, &auth, "tools/call", args.clone()),
         mcp_call(&addr, &auth, "tools/call", args.clone())
     );
-    let mcp_commit = first?;
-    let repeated = second?.json();
-    let original = mcp_commit.json();
+    let first = first?.json();
+    let second = second?.json();
+    let (mcp_json, repeated) = if first["result"]["structuredContent"]["replayed"] == true {
+        (second, first)
+    } else {
+        (first, second)
+    };
+    let contacts = db
+        .get()
+        .await?
+        .query(
+            "SELECT id FROM persons WHERE tenant_id=$1 AND email=$2",
+            &[&1_i64, &"ada.wt@example.test"],
+        )
+        .await?;
+    let contact_id = contacts.first().map(|row| row.get::<_, i64>(0).to_string());
     run.check(
-        "Concurrent commits return the same saved contact",
-        original["result"]["isError"] == false
-            && original["result"]["structuredContent"] == repeated["result"]["structuredContent"],
-        "same receipt",
+        "Concurrent commits save once and acknowledge the earlier save",
+        contacts.len() == 1
+            && mcp_json["result"]["isError"] == false
+            && mcp_json["result"]["structuredContent"]["results"].is_array()
+            && repeated["result"]["isError"] == false
+            && repeated["result"]["structuredContent"]["replayed"] == true
+            && repeated["result"]["structuredContent"]["results"][0]["id"].as_str()
+                == contact_id.as_deref(),
+        "one write result and one acknowledgement",
     );
     let mut changed = args;
     changed["arguments"]["operations"][0]["input"]["name"] = json!("Another contact");
@@ -407,7 +425,6 @@ async fn main() -> Result<()> {
             && refused["result"]["structuredContent"]["error"] == "invalid_input",
         "different request",
     );
-    let mcp_json = mcp_commit.json();
     let structured = &mcp_json["result"]["structuredContent"];
     let person_path = structured["results"][0]["path"]
         .as_str()
@@ -460,11 +477,14 @@ async fn main() -> Result<()> {
     });
     let reviewed_commit = mcp_call(&addr, &auth, "tools/call", reviewed_args.clone()).await?;
     let again = mcp_call(&addr, &auth, "tools/call", reviewed_args).await?;
+    let acknowledgement = again.json();
     run.check(
-        "The review returns its saved batch",
-        again.json()["result"]["structuredContent"]
-            == reviewed_commit.json()["result"]["structuredContent"],
-        "same review receipt",
+        "The review acknowledges a saved batch",
+        acknowledgement["result"]["isError"] == false
+            && acknowledgement["result"]["structuredContent"]["replayed"] == true
+            && acknowledgement["result"]["structuredContent"]["links"][0]["path"]
+                == reviewed_commit.json()["result"]["structuredContent"]["links"][0]["path"],
+        "one review acknowledgement",
     );
     let reviewed_json = reviewed_commit.json();
     let rc_sc = &reviewed_json["result"]["structuredContent"];
@@ -601,10 +621,14 @@ async fn main() -> Result<()> {
     )
     .await?;
     let api_json = api_commit.json();
+    let saved_id = company_id.to_string();
     run.check(
-        "The same update returns its original result",
-        retry.status == 200 && retry.json() == api_commit.json(),
-        "same update receipt",
+        "The same update acknowledges the earlier save",
+        retry.status == 200
+            && retry.json()["replayed"] == true
+            && retry.json()["results"][0]["id"].as_str() == Some(saved_id.as_str())
+            && retry.json()["links"][0]["path"].as_str() == Some(company_path.as_str()),
+        "update acknowledgement",
     );
     run.check(
         "/api/v1/plans/commit returns path, url, links and unprompted next",

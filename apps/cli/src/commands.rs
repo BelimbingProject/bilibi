@@ -550,12 +550,14 @@ impl Cli {
         }
         let mut body = json!({"operations": operations,"request_key":key});
         let mut review = self.api("/plans", Some(&body)).await?;
-        // The API adds tenant and instance information to the outer reply.
-        if let Some(body) = review.as_object_mut() {
-            if let Some(Value::Object(saved)) = body.remove("committed") {
-                body.extend(saved);
-                return Self::committed(review);
+        if let Some(Value::Object(mut saved)) = review
+            .as_object_mut()
+            .and_then(|body| body.remove("committed"))
+        {
+            if let Some(waiting) = review.get_mut("chat_waiting") {
+                saved.insert("chat_waiting".into(), waiting.take());
             }
+            return Self::committed(Value::Object(saved));
         }
         if review.get("valid").and_then(Value::as_bool) != Some(true) {
             self.store.forget_plan(&name, &reference);
@@ -595,10 +597,24 @@ impl Cli {
         let doc = Doc::default()
             .put("committed", true)
             .put_some("instance", committed.pointer("/instance/notice").cloned());
+        let help = if committed["replayed"] == true {
+            "Tell the person the change was already saved and include any returned Bilibi links."
+        } else {
+            "Tell the person what was saved, naming the instance, and include the returned Bilibi links in your reply without waiting to be asked; never invent a URL"
+        };
         Ok(Reply {
-            doc: fields(doc, &committed, &["links", "results"]).help(&[
-                "Tell the person what was saved, naming the instance, and include the returned Bilibi links in your reply without waiting to be asked; never invent a URL".to_owned(),
-            ]),
+            doc: fields(
+                doc,
+                &committed,
+                &[
+                    "replayed",
+                    "tenant_id",
+                    "work_company_id",
+                    "links",
+                    "results",
+                ],
+            )
+            .help(&[help.to_owned()]),
             raw: committed,
         })
     }

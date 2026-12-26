@@ -5,7 +5,7 @@
 //! 30 days.
 use crate::{
     plan_work_company::Workplace,
-    plans::{PlanIdentity, PlannedOperation, Plans},
+    plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
     review_batches::ReviewCommit,
     Error, Result,
 };
@@ -29,6 +29,28 @@ pub(crate) struct Receipt {
     binding: Vec<u8>,
     cipher: Encryption,
     pub(crate) workplace: Option<Workplace>,
+}
+
+pub(crate) struct Saved {
+    workplace: Option<Workplace>,
+    answer: Value,
+    binding: String,
+}
+
+fn record_reference(authority: &dyn PlanAuthority, entry: &Value) -> Option<Value> {
+    if let (Some(kind), Some(pointer)) = (
+        entry["created"]["kind"].as_str(),
+        entry["created"]["id_pointer"].as_str(),
+    ) {
+        let id = match entry["result"]["result"].pointer(pointer)? {
+            Value::Number(number) => number.to_string(),
+            Value::String(id) => id.clone(),
+            _ => return None,
+        };
+        return Some(json!({"kind":kind,"id":id}));
+    }
+    let (kind, id) = authority.record_on_path(entry["path"].as_str()?)?;
+    Some(json!({"kind":kind,"id":id}))
 }
 
 fn mismatch() -> Error {
@@ -104,7 +126,7 @@ impl Plans {
         key: Option<&str>,
         review: Option<&ReviewCommit<'_>>,
         lock: bool,
-    ) -> Result<(Option<Receipt>, Option<Value>)> {
+    ) -> Result<(Option<Receipt>, Option<Saved>)> {
         let batch;
         let key = if let Some(review) = review {
             // A review can contain several independent, even identical, rows.
@@ -179,16 +201,145 @@ impl Plans {
             }
             return Ok((Some(receipt), None));
         };
-        if let Some(review) = review {
+        let workplace = if let Some(review) = review {
             let agent = scope.agent().ok_or(Error::Forbidden)?;
-            if tx.query_opt("SELECT 1 FROM base_agent_api_reviews WHERE tenant_id=$1 AND user_id=$2 AND connection_id=$3 AND id=$4 AND browser_session_hash=$5 AND erased_at IS NULL AND (status NOT IN ('cancelled','replaced') OR outcome->>'cancelled_by'='upgrade')",
+            tx.query_opt("SELECT card->'workplace' FROM base_agent_api_reviews WHERE tenant_id=$1 AND user_id=$2 AND connection_id=$3 AND id=$4 AND browser_session_hash=$5 AND erased_at IS NULL AND (status NOT IN ('cancelled','replaced') OR outcome->>'cancelled_by'='upgrade')",
                 &[&tenant,&scope.user(),&agent.connection(),&review.id,&agent.browser_session_fingerprint()])
-                .await.map_err(Database::from)?.is_none() {
-                return Err(Error::Forbidden);
+                .await.map_err(Database::from)?.ok_or(Error::Forbidden)?.get(0)
+        } else {
+            row.get(3)
+        };
+        let answer = receipt.cipher.decrypt(&sealed, &receipt.binding)?;
+        let workplace = Workplace::load(workplace)
+            .ok()
+            .filter(|w| w.tenant == row.get::<_, i64>(0));
+        Ok((
+            None,
+            Some(Saved {
+                workplace,
+                answer,
+                binding: identity.credential_binding.clone(),
+            }),
+        ))
+    }
+
+    // A waiting retry can see a completed write only after taking the key lock.
+    // Release it before starting the consistent snapshot required by Records.
+    pub(crate) async fn replay_answer(
+        &self,
+        client: &mut tokio_postgres::Client,
+        authority: &dyn PlanAuthority,
+        operations: &[PlannedOperation],
+        saved: Saved,
+    ) -> Result<Value> {
+        let tx = client
+            .build_transaction()
+            .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+            .start()
+            .await
+            .map_err(Database::from)?;
+        let live = self
+            .workplace_proof(&tx, async {
+                authority.verify(&tx).await.map_err(Error::from)
+            })
+            .await?;
+        if live.credential_binding != saved.binding {
+            return Err(Error::Forbidden);
+        }
+        let mut answer = json!({"replayed": true});
+        let Some(workplace) = saved.workplace.filter(|w| w.tenant == live.scope.tenant()) else {
+            return Ok(answer);
+        };
+        let scope = match self
+            .workplace_proof(
+                &tx,
+                self.plan_scope(
+                    &tx,
+                    &live.scope,
+                    &live.scope,
+                    operations,
+                    crate::plan_work_company::WorkplaceSource::Plan(workplace),
+                ),
+            )
+            .await
+        {
+            Ok(scope) if scope.current_company() == workplace.company => scope,
+            Ok(_)
+            | Err(
+                Error::Forbidden
+                | Error::InvalidInput(_)
+                | Error::Backend(Database::Forbidden | Database::Unauthorized),
+            ) => return Ok(answer),
+            Err(error) => return Err(error),
+        };
+        answer["tenant_id"] = json!(workplace.tenant);
+        answer["work_company_id"] = json!(workplace.company);
+        let mut results = Vec::new();
+        let mut links = Vec::new();
+        let refs: Vec<_> = operations
+            .iter()
+            .enumerate()
+            .filter_map(|(index, op)| {
+                if self.registry.operations.get(op.key.as_str())?.output["x-one-time-secret"]
+                    == true
+                {
+                    return None;
+                }
+                let entry = &saved.answer["results"][index];
+                let reference = record_reference(authority, entry)?;
+                Some((index, reference))
+            })
+            .collect();
+        if !refs.is_empty() {
+            let input = json!({"references": refs.iter().map(|(_, r)| r).collect::<Vec<_>>()});
+            let read = match self
+                .registry
+                .call_in(&tx, &scope, "base.records.resolve", &input)
+                .await
+            {
+                Ok(read) => Some(read),
+                Err(
+                    Error::Forbidden
+                    | Error::UnknownOperation
+                    | Error::ChannelNotAllowed
+                    | Error::Backend(Database::Forbidden),
+                ) => None,
+                Err(error) => return Err(error),
+            };
+            for ((index, reference), record) in refs.iter().zip(
+                read.as_ref()
+                    .and_then(|read| read["result"]["references"].as_array())
+                    .into_iter()
+                    .flatten(),
+            ) {
+                if !record["label"].is_string()
+                    || record["id"] != reference["id"]
+                    || record["kind"] != reference["kind"]
+                {
+                    continue;
+                }
+                let mut result = json!({"index":index,"kind":record["kind"],"id":record["id"]});
+                if record["path"].is_string()
+                    && record["path"] == saved.answer["results"][*index]["path"]
+                {
+                    result["path"] = record["path"].clone();
+                }
+                results.push(result);
             }
         }
-        let answer = receipt.cipher.decrypt(&sealed, &receipt.binding)?;
-        Ok((None, Some(answer)))
+        if !results.is_empty() {
+            let origin = bilibi_system_instance::Instance::resolve(&self.settings, &tx)
+                .await?
+                .origin;
+            crate::result_page::receipt_links(&tx, self, &scope, &origin, &mut results, &mut links)
+                .await?;
+            answer["results"] = json!(results);
+            if !links.is_empty() {
+                answer["links"] = json!(links);
+            }
+        }
+        tx.commit().await.map_err(Database::from)?;
+        Ok(answer)
     }
 
     pub(crate) fn stored_answer(&self, operations: &[PlannedOperation], answer: &Value) -> Value {

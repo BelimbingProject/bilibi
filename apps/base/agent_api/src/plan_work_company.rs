@@ -11,8 +11,8 @@ use tokio_postgres::Transaction;
 /// Keep a deskless review distinct from one that has yet to choose a desk.
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Workplace {
-    tenant: i64,
-    company: Option<OrganisationId>,
+    pub(crate) tenant: i64,
+    pub(crate) company: Option<OrganisationId>,
 }
 
 impl Workplace {
