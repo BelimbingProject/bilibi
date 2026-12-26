@@ -782,7 +782,7 @@ async fn main() -> Result<(), Error> {
             return Err(format!("wrong currency or edit permission for company {id}").into());
         }
     }
-    if html.matches("id=\"currency-companies-row-").count() != 100
+    if html.matches("id=\"currency-company-fact-").count() != 100
         || html.contains("Private other-tenant company")
     {
         return Err("unexpected company currency list".into());
@@ -818,7 +818,7 @@ async fn main() -> Result<(), Error> {
             })
             .await?
             .html;
-        if html.matches("id=\"currency-companies-row-").count() != expected_rows {
+        if html.matches("id=\"currency-company-fact-").count() != expected_rows {
             return Err(format!("wrong company row count for {key}={value}").into());
         }
         if expected_rows == 0 {

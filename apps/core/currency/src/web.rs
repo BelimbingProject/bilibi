@@ -36,10 +36,9 @@ use bilibi_ui::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest,
     },
-    params, BuiltinColumn, Button, Card, CommitStates, CommitStatus, EmptyState, Fact, Facts,
-    FilterToolbar, FlashMap, FlexRow, FlexTable, Fold, Header, Html, InlineChoice, InlineField,
-    ListColumns, ListSpec, ListState, PageCounts, Pagination, StatusKind, Tab, TableEmpty, Tabs,
-    ToolbarControl, NO_FLASH,
+    params, Button, Card, CommitStates, CommitStatus, EmptyState, Fact, Facts, FilterToolbar,
+    FlashMap, Fold, Header, Html, InlineChoice, InlineField, ListSpec, ListState, PageCounts,
+    Pagination, StatusKind, Tab, Tabs, ToolbarControl, NO_FLASH,
 };
 use serde_json::{json, Value};
 use std::{
@@ -202,7 +201,6 @@ struct TabBody {
 struct BaseTab {
     pages: Pages,
     companies: ListState,
-    columns: ListColumns,
     shown: usize,
     statuses: CommitStates,
     notice: Option<(StatusKind, String)>,
@@ -213,15 +211,6 @@ impl BaseTab {
         Ok(Self {
             pages,
             companies: Self::list(query)?,
-            // no table: effective currencies combine company overrides and the tenant default
-            columns: ListColumns::mount(
-                "currency-companies",
-                vec![
-                    BuiltinColumn::new("company", "Company"),
-                    BuiltinColumn::new("currency", "Currency"),
-                ],
-            )
-            .map_err(|_| Error::Internal)?,
             shown: 0,
             statuses: CommitStates::default(),
             notice: None,
@@ -249,12 +238,6 @@ impl BaseTab {
                     .map_err(Error::refused)?,
             ),
             "page" => self.companies.put_page(get("page")),
-            "grid" => {
-                self.columns.handle(
-                    &params::string_values_checked(value, params::FIELD_LIMIT)
-                        .map_err(Error::refused)?,
-                );
-            }
             "save_base" => {
                 let submitted = get("value").unwrap_or_default().to_owned();
                 let result = self
@@ -479,7 +462,7 @@ impl BaseTab {
         }
         let list = &self.companies;
         if let Some(page) = companies {
-            let mut rows = Vec::with_capacity(page.rows.len());
+            let mut items = Vec::with_capacity(page.rows.len());
             for company in &page.rows {
                 let own_currency = company_bases.get(&company.id);
                 let own = own_currency.map_or("", |own| own.code.as_str());
@@ -517,17 +500,15 @@ impl BaseTab {
                 } else {
                     company.name.clone()
                 };
-                let row = FlexRow::new(company.id.to_string())
-                    .slot("company", Html::text(&name))
-                    .slot(
-                        "currency",
-                        render(InlineChoice {
-                            field,
-                            display,
-                            editor,
-                        })?,
-                    );
-                rows.push(row);
+                items.push((
+                    name,
+                    format!("currency-company-fact-{}", company.id),
+                    render(InlineChoice {
+                        field,
+                        display,
+                        editor,
+                    })?,
+                ));
             }
             let mut content = render(FilterToolbar::new(
                 "currency-company-filters",
@@ -539,23 +520,34 @@ impl BaseTab {
                     "Search companies",
                 )],
             ))?;
+            if items.is_empty() {
+                content.push(&render(EmptyState::missing(
+                    if page.limited {
+                        "Try a more specific company name."
+                    } else {
+                        "No matching companies"
+                    },
+                    "",
+                ))?);
+            } else {
+                content.push(&render(Facts {
+                    id: "currency-companies",
+                    items: items
+                        .iter()
+                        .map(|(name, id, value)| Fact {
+                            title: name,
+                            id,
+                            value: value.clone(),
+                        })
+                        .collect(),
+                })?);
+            }
             let counts = PageCounts::new(list.page, list.page_size, page.total as u64);
-            let mut table =
-                FlexTable::new("currency-companies", self.columns.flex_columns(), rows).pagination(
-                    Pagination::new("currency-company-pagination", counts, &PAGE_SIZES),
-                );
-            self.columns.apply_to(&mut table);
-            table.caption = "Currency by company";
-            table.framed = false;
-            table.empty = Some(TableEmpty::State(EmptyState::missing(
-                if page.limited {
-                    "Try a more specific company name."
-                } else {
-                    "No matching companies"
-                },
-                "",
-            )));
-            content.push(&render(table)?);
+            content.push(&render(Pagination::new(
+                "currency-company-pagination",
+                counts,
+                &PAGE_SIZES,
+            ))?);
             body.push(&render(Fold {
                 id: "currency-companies-fold",
                 title: "Currency by company",
