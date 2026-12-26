@@ -1356,14 +1356,14 @@ async fn main() -> Outcome {
             let client = db.get().await?;
             client
                 .execute(
-                    "INSERT INTO core_agent_chat_conversations(id,tenant_id,user_id,title) VALUES($1,1,1,'CLI check')",
-                    &[&conv_id],
+                    "INSERT INTO core_agent_chat_conversations(id,tenant_id,user_id,title) VALUES($1,1,$2,'CLI check')",
+                    &[&conv_id,&admin.user()],
                 )
                 .await?;
             client
                 .execute(
-                    "INSERT INTO core_agent_chat_messages(id,conversation_id,tenant_id,user_id,direction,connection_id,body,status,scheduled) VALUES($1,$2,1,1,'staff',$3,'Ping while reviewing','queued',false)",
-                    &[&msg_live, &conv_id, &cli_conn_id],
+                    "INSERT INTO core_agent_chat_messages(id,conversation_id,tenant_id,user_id,direction,connection_id,body,status,scheduled) VALUES($1,$2,1,$4,'staff',$3,'Ping while reviewing','queued',false)",
+                    &[&msg_live, &conv_id, &cli_conn_id, &admin.user()],
                 )
                 .await?;
         }
@@ -1541,7 +1541,13 @@ async fn main() -> Outcome {
         );
 
         println!("== HTTP-only review links and scheduled requests without an MCP grant");
-        // Prove http_token cannot call /mcp (different audience resource).
+        // Device grants normally include MCP. Exercise a grant with only the API.
+        set_connection(
+            db,
+            cli_conn_id,
+            "UPDATE core_agent_connections SET resource=NULL WHERE id=$1",
+        )
+        .await?;
         let (mcp_refused_status, _) = api_json(
             &addr,
             "POST",
@@ -1566,8 +1572,8 @@ async fn main() -> Outcome {
             ] {
                 client
                     .execute(
-                        "INSERT INTO core_agent_chat_messages(id,conversation_id,tenant_id,user_id,direction,connection_id,body,status,scheduled) VALUES($1,$2,1,1,'staff',$3,$4,'queued',true)",
-                        &[&mid, &conv_id, &cli_conn_id, &text],
+                        "INSERT INTO core_agent_chat_messages(id,conversation_id,tenant_id,user_id,direction,connection_id,body,status,scheduled) VALUES($1,$2,1,$5,'staff',$3,$4,'queued',true)",
+                        &[&mid, &conv_id, &cli_conn_id, &text, &admin.user()],
                     )
                     .await?;
             }
@@ -1695,8 +1701,8 @@ async fn main() -> Outcome {
         db.get()
             .await?
             .execute(
-                "UPDATE base_agent_api_reviews SET status='cancelled',outcome='{\"reason\":\"reset\"}'::jsonb,ended_at=now(),card='{}'::jsonb,original_operations='[]'::jsonb WHERE tenant_id=1 AND user_id=1 AND status IN ('open','refused')",
-                &[],
+                "UPDATE base_agent_api_reviews SET status='cancelled',outcome='{\"reason\":\"reset\"}'::jsonb,ended_at=now(),card='{}'::jsonb,original_operations='[]'::jsonb WHERE tenant_id=1 AND user_id=$1 AND status IN ('open','refused')",
+                &[&admin.user()],
             )
             .await?;
         let first_co_id = id.unwrap_or(1);
@@ -1814,8 +1820,8 @@ async fn main() -> Outcome {
             .get()
             .await?
             .query_one(
-                "SELECT browser_session_hash FROM base_agent_api_reviews WHERE tenant_id=1 AND user_id=1 AND status='open' LIMIT 1",
-                &[],
+                "SELECT browser_session_hash FROM base_agent_api_reviews WHERE tenant_id=1 AND user_id=$1 AND status='open' LIMIT 1",
+                &[&admin.user()],
             )
             .await?
             .get(0);
@@ -1827,8 +1833,8 @@ async fn main() -> Outcome {
                 let ops = json!([{"key": "core.company.update", "input": {"company_id": first_co_id, "version": first_co_ver, "fields":{"name": format!("Bulk {idx}")}}}]);
                 client
                     .execute(
-                        "INSERT INTO base_agent_api_reviews(id,tenant_id,user_id,connection_id,browser_session_hash,card,original_operations,status) VALUES($1,1,1,$2,$3,$4,$5,'open')",
-                        &[&rid, &cli_conn_id, &holder_hash, &card, &ops],
+                        "INSERT INTO base_agent_api_reviews(id,tenant_id,user_id,connection_id,browser_session_hash,card,original_operations,status) VALUES($1,1,$6,$2,$3,$4,$5,'open')",
+                        &[&rid, &cli_conn_id, &holder_hash, &card, &ops, &admin.user()],
                     )
                     .await?;
             }
