@@ -855,7 +855,7 @@ impl Plans {
         Ok(plan)
     }
 
-    async fn previous(
+    pub(crate) async fn previous(
         &self,
         db: &mut Db,
         scope: &Scope,

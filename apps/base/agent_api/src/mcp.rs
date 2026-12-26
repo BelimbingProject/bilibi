@@ -808,7 +808,7 @@ async fn run_tool(
                 }
             })
         }
-        "review_status" if (1..=2).contains(&args.len()) => {
+        "review_status" if (1..=3).contains(&args.len()) => {
             let review_id = string(&args, "review_id").ok_or_else(mismatch)?;
             let wait_seconds = args.remove("wait_seconds").map_or(Ok(0), |value| {
                 value
@@ -816,10 +816,39 @@ async fn run_tool(
                     .filter(|seconds| *seconds <= 25)
                     .ok_or_else(mismatch)
             })?;
-            Ok(session
+            let mut status = session
                 .reviews
                 .status(db, session.scope, &review_id, wait_seconds)
-                .await?)
+                .await?;
+            // Read the exact batch through the same bound receipt as a retry.
+            // A missing receipt is never permission to run the write again.
+            if let Some(mut batch) = args.remove("batch") {
+                let rows: Vec<usize> =
+                    serde_json::from_value(batch["rows"].take()).map_err(|_| mismatch())?;
+                let operations = operations(batch["operations"].take())?;
+                if rows.len() != operations.len() {
+                    return Err(mismatch());
+                }
+                let claim = crate::review_batches::ReviewCommit {
+                    id: &review_id,
+                    trusted_card,
+                    rows: Some(&rows),
+                };
+                let (_, receipt) = plans
+                    .previous(
+                        db,
+                        session.scope,
+                        session.authority,
+                        &operations,
+                        None,
+                        Some(&claim),
+                    )
+                    .await?;
+                if let Some(receipt) = receipt {
+                    status["batch"] = json!({"rows": rows, "receipt": receipt});
+                }
+            }
+            Ok(status)
         }
         "review_outcome" if args.len() == 3 => {
             let review_id = string(&args, "review_id").ok_or_else(mismatch)?;
@@ -1174,7 +1203,11 @@ pub fn tools() -> Vec<Value> {
         tool(
             "review_status",
             "Learn the outcome of a review_entries card or browser review without asking the person to retype it. Wait at most 25 seconds, then call again while status is open. When status is saved or edited_and_saved, immediately tell the person what was saved and include the returned Bilibi links (`links`) in your reply without waiting to be asked.",
-            json!({"review_id": {"type":"string","pattern":"^[0-9a-f]{32}$","description":"Required. The review_id returned by review_entries."}, "wait_seconds":{"type":"integer","minimum":0,"maximum":25,"description":"Wait up to 25 seconds for the review to change before answering."}}),
+            json!({"review_id": {"type":"string","pattern":"^[0-9a-f]{32}$","description":"Required. The review_id returned by review_entries."}, "wait_seconds":{"type":"integer","minimum":0,"maximum":25,"description":"Wait up to 25 seconds for the review to change before answering."},
+                "batch": {"type":"object","description":"The review card can check a submitted batch for its receipt.","required":["rows","operations"],"additionalProperties":false,"properties":{
+                    "rows":{"type":"array","items":{"type":"integer","minimum":0},"minItems":1},
+                    "operations":operations("The exact operations submitted for these rows.")
+                }}}),
             true,
         ),
         tool(
@@ -1222,6 +1255,7 @@ fn tool(name: &str, description: &str, mut properties: Value, read: bool) -> Val
                             | "without_review"
                             | "review_id"
                             | "review_rows"
+                            | "batch"
                             | "wait_seconds"
                             | "ack"
                             | "limit"

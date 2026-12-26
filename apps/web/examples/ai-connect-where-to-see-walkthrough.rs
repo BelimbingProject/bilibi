@@ -508,6 +508,29 @@ async fn main() -> Result<()> {
         .as_i64()
         .unwrap_or(1);
 
+    let batch_status = mcp_call(
+        &addr, &auth, "tools/call",
+        json!({"name":"review_status","arguments":{"review_id":review_id,"batch":{"rows":[0],"operations":review_ops}}}),
+    ).await?.json();
+    let batch = &batch_status["result"]["structuredContent"]["batch"];
+    run.check(
+        "The open review can look up its submitted batch",
+        batch["rows"] == json!([0])
+            && batch["receipt"]["replayed"] == true
+            && batch["receipt"]["links"][0]["path"] == company_path,
+        "batch receipt",
+    );
+    let other = mcp_call(
+        &addr, &auth, "tools/call",
+        json!({"name":"review_status","arguments":{"review_id":review_id,"batch":{"rows":[1],"operations":review_ops}}}),
+    ).await?.json();
+    run.check(
+        "Only the requested rows match",
+        other["result"]["isError"] == false
+            && other["result"]["structuredContent"].get("batch").is_none(),
+        "row identity",
+    );
+
     let outcome_reply = mcp_call(
         &addr,
         &auth,
