@@ -178,6 +178,7 @@ impl Dialog {
             field("reason", self.reason_label, reason)
                 .kind(InputKind::Textarea)
                 .attrs(Attrs {
+                    required: self.contract == self.case.policy_contract,
                     maxlength: Some(self.case.reason_characters.to_string()),
                     ..Attrs::default()
                 }),

@@ -212,7 +212,8 @@ pub(super) struct State {
     changed: bool,
     history: Option<ApprovalHistory>,
     pub(super) policy: Option<ApprovalPolicy>,
-    policy_id: i64,
+    pub(super) policy_id: i64,
+    pub(super) optional: bool,
     dialog: Option<Dialog>,
     reason: String,
     /// The line under the dialog's 2FA code after a refused submit.
@@ -307,6 +308,7 @@ impl State {
             history: None,
             policy: None,
             policy_id: 0,
+            optional: false,
             dialog: None,
             reason: String::new(),
             step_up_error: String::new(),
@@ -514,29 +516,28 @@ impl State {
         let result = match self.mode {
             "rules" => {
                 if let (Some(company), Ok(case)) = (company, self.selected_case()) {
+                    self.optional = self.pages.engine.approval_is_optional(case.key)?;
                     match self
                         .pages
                         .engine
-                        .approval_policy(db, scope, case.key, company)
+                        .editor_policy(db, scope, &case, company)
                         .await
                     {
                         Ok((id, policy)) => {
-                            self.policy_id = id;
+                            // Keep a draft fenced to the version the editor actually saw.
                             if self.policy.is_none() {
+                                self.policy_id = id;
                                 self.policy = Some(policy);
                             }
                             Ok(())
                         }
-                        Err(Error::NotFound) => {
-                            self.policy_id = 0;
-                            if self.policy.is_none() {
-                                self.policy = Some((case.default_policy)(&case));
-                            }
-                            Ok(())
+                        Err(e) => {
+                            self.policy = None;
+                            Err(e)
                         }
-                        Err(e) => Err(e),
                     }
                 } else {
+                    self.policy = None;
                     Ok(())
                 }
             }
@@ -1524,7 +1525,11 @@ impl State {
                     self.dialog = None;
                     self.policy = None;
                     let message = if dialog.contract == dialog.case.policy_contract {
-                        "Approval rules were published."
+                        if dialog.input["withdraw"] == true {
+                            "Approval is off for new requests."
+                        } else {
+                            "Approval rules were published."
+                        }
                     } else if dialog.contract == dialog.case.delegation_contract {
                         "Cover was arranged."
                     } else if dialog.contract == dialog.case.revoke_contract {
@@ -1555,6 +1560,11 @@ impl State {
                 Err(bilibi_agent_api::Error::Backend(Error::StepUpRequired { reason, .. })) => {
                     self.step_up_error =
                         bilibi_step_up::inline_refusal(reason, post.field_posted).into();
+                }
+                Err(error)
+                    if error.is_conflict() && dialog.contract == dialog.case.policy_contract =>
+                {
+                    self.error = bilibi_ui::stale_record().into();
                 }
                 Err(_) => {
                     self.error="This could not be saved. Check the reason, refresh the request and review your permissions.".into();
@@ -1745,13 +1755,33 @@ impl State {
                     }
                 }
             }
-            "policy_review" => {
+            "policy_review" | "policy_withdraw" => {
                 self.check_policy_access(request.db, request.scope).await?;
                 let case = self.selected_case()?;
-                let Some(company) = self.chosen_work_company(&input) else {
-                    self.error = "Choose a company.".into();
+                let company = self.work_company.ok_or(Error::Invalid)?;
+                let name = self
+                    .companies
+                    .iter()
+                    .find(|choice| choice.value == company.to_string())
+                    .ok_or(Error::Forbidden)?;
+                let title = format!("{} · {}", case.label, name.label);
+                if kind == "policy_withdraw" {
+                    if !self.optional || self.policy_id <= 0 || self.policy.is_none() {
+                        return Err(Error::Forbidden);
+                    }
+                    self.open_dialog(Dialog {
+                        case,
+                        contract: case.policy_contract,
+                        input: json!({"company":company,"expected":self.policy_id,"withdraw":true}),
+                        title,
+                        detail: "Only new requests will skip approval.".into(),
+                        verb: "Turn off approval".into(),
+                        destructive: true,
+                        reason_label: "Reason",
+                        step_up: None,
+                    });
                     return Ok(());
-                };
+                }
                 let policy = self.policy.as_ref().ok_or(Error::Invalid)?;
                 match policy.validate(&case) {
                     Ok(()) => {
@@ -1761,7 +1791,7 @@ impl State {
                             case,
                             contract: case.policy_contract,
                             input,
-                            title: "Approval rules change".into(),
+                            title,
                             detail: explanation,
                             verb: "Publish".into(),
                             destructive: false,
@@ -2063,6 +2093,10 @@ impl LiveState<Scope, Error> for State {
             match req.input {
                 LiveInput::Refresh => self.load(req.db, req.scope).await?,
                 LiveInput::Params(params) => {
+                    if self.mode == "rules" {
+                        self.selected.clear();
+                        self.policy = None;
+                    }
                     self.list = ListState::parse(
                         params,
                         self.list

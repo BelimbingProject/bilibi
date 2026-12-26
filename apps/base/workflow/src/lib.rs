@@ -184,7 +184,8 @@ inventory::submit! { bilibi_module_registry::Module {
         ("base-workflow-007-approval-exception-context",include_str!("../migrations/007-approval-exception-context.sql")),
         ("base-workflow-008-maintenance-bounds",include_str!("../migrations/008-maintenance-bounds.sql")),
         ("base-workflow-009-outbox-failure",include_str!("../migrations/009-outbox-failure.sql")),
-        ("base-workflow-010-definitions",include_str!("../migrations/010-definitions.sql"))],
+        ("base-workflow-010-definitions",include_str!("../migrations/010-definitions.sql")),
+        ("base-workflow-011-approval-upgrade",include_str!("../migrations/011-approval-upgrade.sql"))],
     services:&[bilibi_module_registry::Service {id:"base/workflow.engine",factory:|services| {
         let origin = std::env::var("APP_ORIGIN")
             .unwrap_or_else(|_| "http://localhost:3000".into())

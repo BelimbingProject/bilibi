@@ -8,6 +8,8 @@ use bilibi_tenancy::{Authentication, Scope};
 use bilibi_workflow::{ClaimOptions, Engine, Request, StartOptions};
 use std::time::{Duration, Instant};
 
+pub(crate) mod optional;
+
 fn check(holds: bool, what: &str) -> Result<()> {
     println!("{} {what}", if holds { "ok  " } else { "FAIL" });
     if holds {

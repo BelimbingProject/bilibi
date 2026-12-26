@@ -1,5 +1,7 @@
 //! Approval persistence and transactional continuation. Owner-first
 //! Workflow lock order and human action replay contract.
+mod policy;
+
 use crate::approval::*;
 use crate::{
     ActionRequest, ActionResult, ApprovalMode, ApprovalPolicy, ApprovalSeat, ApprovalSelector,
@@ -318,151 +320,6 @@ impl Engine {
         }
         Ok(())
     }
-    async fn policy_lock(
-        sql: &Transaction<'_>,
-        scope: &Scope,
-        company: i64,
-        case: &str,
-        exclusive: bool,
-    ) -> Result<()> {
-        let key = format!("workflow.approval:{}:{company}:{case}", scope.tenant());
-        let query = if exclusive {
-            "SELECT pg_advisory_xact_lock(hashtextextended($1,0))"
-        } else {
-            "SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))"
-        };
-        sql.query_one(query, &[&key]).await?;
-        Ok(())
-    }
-    async fn current_policy(
-        &self,
-        sql: &Transaction<'_>,
-        scope: &Scope,
-        company: i64,
-        case: &str,
-    ) -> Result<(i64, ApprovalPolicy)> {
-        let settings = self.approval.settings.as_ref().ok_or(Error::Internal)?;
-        let id = settings
-            .get(
-                sql,
-                scope,
-                bilibi_settings::Target::Company(company.try_into().map_err(|_| Error::Invalid)?),
-                &policy_key(case),
-            )
-            .await?
-            .value
-            .as_i64()
-            .ok_or(Error::NotFound)?;
-        let row=sql.query_opt("SELECT policy FROM base_workflow_approval_policies WHERE tenant_id=$1 AND id=$2 AND company_id=$3 AND case_key=$4",&[&scope.tenant(),&id,&company,&case]).await?.ok_or(Error::NotFound)?;
-        Ok((
-            id,
-            serde_json::from_value(row.get(0)).map_err(|_| Error::Invalid)?,
-        ))
-    }
-    pub async fn approval_policy(
-        &self,
-        db: &mut Db,
-        scope: &Scope,
-        case: &str,
-        company: i64,
-    ) -> Result<(i64, ApprovalPolicy)> {
-        let client = db.get_mut_to_read().await?;
-        let sql = client.transaction().await?;
-        let result = self.approval_policy_on(&sql, scope, case, company).await?;
-        sql.commit().await?;
-        Ok(result)
-    }
-    pub(super) async fn approval_policy_on(
-        &self,
-        sql: &Transaction<'_>,
-        scope: &Scope,
-        case: &str,
-        company: i64,
-    ) -> Result<(i64, ApprovalPolicy)> {
-        let scope = self.live(sql, scope).await?;
-        let declaration = self.approval_case(case)?;
-        bilibi_authz::authorize_key(sql, &scope, declaration.policy_capability).await?;
-        self.adapter(case)?
-            .authorize_company(sql, &scope, company, ApprovalAccess::Policy)
-            .await?;
-        let policy = self.current_policy(sql, &scope, company, case).await?;
-        Ok(policy)
-    }
-    /// The published rules a new owner submission will use, on the handed
-    /// transaction. This uses submission permission rather than policy-management
-    /// permission and holds the shared pointer lock through the owner write.
-    pub async fn approval_submission_policy_on(
-        &self,
-        sql: &Transaction<'_>,
-        scope: &Scope,
-        case: &str,
-        company: i64,
-    ) -> Result<(i64, ApprovalPolicy)> {
-        let scope = self.live(sql, scope).await?;
-        self.approval_identities(sql, &scope).await?;
-        let declaration = self.approval_case(case)?;
-        self.adapter(case)?
-            .authorize_company(sql, &scope, company, ApprovalAccess::Submit)
-            .await?;
-        Self::policy_lock(sql, &scope, company, case, false).await?;
-        let (id, policy) = self.current_policy(sql, &scope, company, case).await?;
-        policy.validate(&declaration)?;
-        Ok((id, policy))
-    }
-    /// Immutable publication, fenced by the reviewed pointer. Settings contains
-    /// only the current id; Workflow owns the single authoritative snapshot.
-    pub async fn publish_approval_policy_in(
-        &self,
-        tx: &mut MutationTransaction<'_>,
-        scope: &Scope,
-        publication: ApprovalPolicyChange<'_>,
-    ) -> Result<i64> {
-        let ApprovalPolicyChange {
-            case,
-            company,
-            expected,
-            policy,
-            reason,
-        } = publication;
-        let engine = self.clone();
-        let scope = scope.clone();
-        let case = case.to_owned();
-        let reason = reason.trim().to_owned();
-        tx.coordinate(move |tx| Box::pin(async move {
-            engine.writer(tx.context(),&scope,company)?; let scope=engine.live(tx.sql(),&scope).await?;
-            let declaration=engine.approval_case(&case)?; check_reason(&declaration,&reason,true)?; policy.validate(&declaration)?;
-            bilibi_authz::authorize_key(tx.sql(),&scope,declaration.policy_capability).await?;
-            let adapter=engine.adapter(&case)?; adapter.authorize_company(tx.sql(),&scope,company,ApprovalAccess::Policy).await?;
-            Self::policy_lock(tx.sql(),&scope,company,&case,true).await?;
-            for stage in policy.stages.iter().chain(policy.rules.iter().flat_map(|r|r.stages.iter())) {
-                for seat in &stage.seats {
-                    for selector in std::iter::once(&seat.selector).chain(seat.escalation.iter()) {
-                        match selector {
-                            ApprovalSelector::Person{account}=>{engine.account_ids(tx.sql(),&scope,*account).await?;},
-                            ApprovalSelector::Role{id}=>{
-                                let rows=bilibi_authz::role_page(tx.sql(),&scope,id-1,1).await?;
-                                if rows.first().is_none_or(|r|r.id!=*id) {return Err(Error::NotFound);}
-                            },
-                            _=>{},
-                        }
-                    }
-                }
-            }
-            let current=match engine.current_policy(tx.sql(),&scope,company,&case).await { Ok((id,_))=>Some(id),Err(Error::NotFound)=>None,Err(e)=>return Err(e) };
-            if current != expected { return Err(Error::Conflict); }
-            let value=serde_json::to_value(&policy).map_err(|_|Error::Invalid)?;
-            let mut canonical=String::new(); crate::process::canonical(&value,&mut canonical);
-            use sha2::Digest; let digest=sha2::Sha256::digest(canonical.as_bytes()).iter().map(|b|format!("{b:02x}")).collect::<String>();
-            let publish_scope=scope.clone(); let publish_case=case.clone();
-            let id=tx.mutate(move |sql| Box::pin(async move {
-                let version:i64=sql.query_one("SELECT coalesce(max(version),0)+1 FROM base_workflow_approval_policies WHERE tenant_id=$1 AND company_id=$2 AND case_key=$3",&[&publish_scope.tenant(),&company,&publish_case]).await?.get(0);
-                let id:i64=sql.query_one("INSERT INTO base_workflow_approval_policies(tenant_id,company_id,case_key,version,policy,digest,reason,publisher,impersonator) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id",&[&publish_scope.tenant(),&company,&publish_case,&version,&value,&digest,&reason,&publish_scope.user(),&publish_scope.impersonator().map(|i|i.user())]).await?.get(0);
-                Ok((id,vec![change("workflow.approval_policy",id,json!({"case":publish_case,"version":version,"policy":value,"digest":digest,"reason":reason}))]))
-            })).await?;
-            engine.approval.settings.as_ref().ok_or(Error::Internal)?.put(tx,&scope,bilibi_settings::Target::Company(company.try_into().map_err(|_|Error::Invalid)?),&policy_key(&case),json!(id)).await?;
-            Ok(id)
-        })).await
-    }
     /// Owner submission uses the same transaction as its immutable revision.
     pub async fn submit_approval_in(
         &self,
@@ -493,7 +350,7 @@ impl Engine {
                 }
             }
             for account in facts.beneficiaries.accounts.clone() {facts.beneficiaries.extend(&engine.account_ids(tx.sql(),&scope,account).await?);}
-            let (policy_id,policy)=engine.current_policy(tx.sql(),&scope,facts.company,&case).await?;
+            let (policy_id,policy)=engine.current_policy(tx.sql(),&scope,facts.company,&case).await?.ok_or(Error::NotFound)?;
             policy.validate(&declaration)?; let stages=policy.route(&facts.facts)?;
             if let Some(row)=tx.sql().query_opt("SELECT * FROM base_workflow_approval_requests WHERE tenant_id=$1 AND idempotency_key=$2 FOR UPDATE",&[&scope.tenant(),&key]).await? {
                 let saved=request(&row)?;
@@ -590,12 +447,9 @@ impl Engine {
             // Acquire run/work before reading requirements, and keep these locks
             // through owner effect, reducer and final aggregate completion.
             engine.lock_approval_run(tx.sql(),&scope,&saved).await?;
-            let (_,live_policy)=engine.current_policy(tx.sql(),&scope,facts.company,case.key).await?;
-            live_policy.validate(&case)?;
-            let policy:ApprovalPolicy=serde_json::from_value(tx.sql().query_one("SELECT policy FROM base_workflow_approval_policies WHERE tenant_id=$1 AND id=$2",&[&scope.tenant(),&saved.policy_id]).await?.get(0)).map_err(|_|Error::Invalid)?;
-            policy.validate(&case)?;
-            check_reason(&case,&vote.reason,!vote.approve || case.approval_reason || policy.approval_reason || live_policy.approval_reason)?;
-            let eligible=engine.eligible(tx.sql(),&scope,Eligibility{case:&case,subject:&subject,facts:&facts,request:&saved,allow_preparer:live_policy.allow_preparer && policy.allow_preparer && case.allow_preparer},seat,&identities).await?.ok_or(Error::Forbidden)?;
+            let (control_id,policy)=engine.request_policy(tx.sql(),&scope,&saved,&case).await?;
+            check_reason(&case,&vote.reason,!vote.approve || case.approval_reason || policy.approval_reason)?;
+            let eligible=engine.eligible(tx.sql(),&scope,Eligibility{case:&case,subject:&subject,facts:&facts,request:&saved,allow_preparer:policy.allow_preparer && case.allow_preparer},seat,&identities).await?.ok_or(Error::Forbidden)?;
             if let Some(operation)=case.step_up {engine.approval.step_up.as_ref().ok_or(Error::Internal)?.require(&scope,operation,&format!("approval:{}",saved.id)).await?;}
             let mut excluded=engine.excluded(tx.sql(),&scope,&saved).await?;
             excluded.extend(&facts.beneficiaries);
@@ -605,11 +459,10 @@ impl Engine {
             let mut exception_participants = excluded.clone();
             exception_participants.extend(&decision_ids);
             let control_reference = if exceptional {
-                let (id,_) = engine.current_policy(tx.sql(),&scope,facts.company,case.key).await?;
-                format!("approval-policy:{id}")
+                format!("approval-policy:{control_id}")
             } else { String::new() };
             let control_reason = if exceptional {
-                tx.sql().query_one("SELECT reason FROM base_workflow_approval_policies WHERE tenant_id=$1 AND id=$2", &[&scope.tenant(), &engine.current_policy(tx.sql(),&scope,facts.company,case.key).await?.0]).await?.get::<_,String>(0)
+                tx.sql().query_one("SELECT reason FROM base_workflow_approval_policies WHERE tenant_id=$1 AND id=$2", &[&scope.tenant(), &control_id]).await?.get::<_,String>(0)
             } else { String::new() };
             let prior=tx.sql().query("SELECT identities,stage_key,seat_key,reason,impersonator FROM base_workflow_approval_decisions WHERE tenant_id=$1 AND request_id=$2",&[&scope.tenant(),&saved.id]).await?;
             let mut completed=0;
@@ -617,17 +470,17 @@ impl Engine {
                 let previous:ApprovalIdentities=serde_json::from_value(row.get(0)).map_err(|_|Error::Invalid)?;
                 let same_stage=row.get::<_,String>(1)==stage.key;
                 if same_stage {completed+=1; if row.get::<_,String>(2)==seat.key {return Err(Error::Conflict);}}
-                if (same_stage || policy.distinct_stages || live_policy.distinct_stages || case.distinct_stages) && previous.overlaps(&decision_ids) {return Err(Error::Forbidden);}
+                if (same_stage || policy.distinct_stages || case.distinct_stages) && previous.overlaps(&decision_ids) {return Err(Error::Forbidden);}
             }
             let terminal=if !vote.approve {Some(ApprovalOutcome::Rejected)} else if (stage.mode==ApprovalMode::Any || completed+1==stage.seats.len()) && saved.stage_index+1==saved.stages.len() {Some(ApprovalOutcome::Approved)} else {None};
             if terminal==Some(ApprovalOutcome::Approved) {
                 let mut excluded=engine.excluded(tx.sql(),&scope,&saved).await?; excluded.extend(&facts.beneficiaries);
                 for (i,row) in prior.iter().enumerate() {
                     if case.forbid_impersonation && row.get::<_,Option<i64>>(4).is_some() {return Err(Error::Forbidden);}
-                    check_reason(&case,&row.get::<_,String>(3),case.approval_reason || policy.approval_reason || live_policy.approval_reason)?;
+                    check_reason(&case,&row.get::<_,String>(3),case.approval_reason || policy.approval_reason)?;
                     let identities:ApprovalIdentities=serde_json::from_value(row.get(0)).map_err(|_|Error::Invalid)?;
-                    if !(live_policy.allow_preparer && policy.allow_preparer && case.allow_preparer) && excluded.overlaps(&identities) {return Err(Error::Forbidden);}
-                    if case.distinct_stages || policy.distinct_stages || live_policy.distinct_stages {
+                    if !(policy.allow_preparer && case.allow_preparer) && excluded.overlaps(&identities) {return Err(Error::Forbidden);}
+                    if case.distinct_stages || policy.distinct_stages {
                         for earlier in &prior[..i] {
                             let ids:ApprovalIdentities=serde_json::from_value(earlier.get(0)).map_err(|_|Error::Invalid)?;
                             if ids.overlaps(&identities) {return Err(Error::Forbidden);}
@@ -918,26 +771,7 @@ impl Engine {
         if facts.company != saved.company || facts.revision != saved.revision {
             return Err(Error::Conflict);
         }
-        let (policy_id, policy) = self
-            .current_policy(sql, scope, facts.company, case.key)
-            .await?;
-        let saved_policy: ApprovalPolicy;
-        let snapshot = if policy_id == saved.policy_id {
-            &policy
-        } else {
-            saved_policy = serde_json::from_value(
-                sql.query_one(
-                    "SELECT policy FROM base_workflow_approval_policies WHERE tenant_id=$1 AND id=$2",
-                    &[&scope.tenant(), &saved.policy_id],
-                )
-                .await?
-                .get(0),
-            )
-            .map_err(|_| Error::Invalid)?;
-            &saved_policy
-        };
-        policy.validate(&case)?;
-        snapshot.validate(&case)?;
+        let (_, policy) = self.request_policy(sql, scope, &saved, &case).await?;
         let stage = saved.stages.get(saved.stage_index).ok_or(Error::Invalid)?;
         let prior=sql.query("SELECT seat_key,identities,stage_key FROM base_workflow_approval_decisions WHERE tenant_id=$1 AND request_id=$2",&[&scope.tenant(),&saved.id]).await?;
         let mut seats = Vec::new();
@@ -958,9 +792,7 @@ impl Engine {
                         subject: &subject,
                         facts: &facts,
                         request: &saved,
-                        allow_preparer: policy.allow_preparer
-                            && snapshot.allow_preparer
-                            && case.allow_preparer,
+                        allow_preparer: policy.allow_preparer && case.allow_preparer,
                     },
                     seat,
                     ids,
@@ -977,7 +809,6 @@ impl Engine {
                         serde_json::from_value(p.get(1)).map_err(|_| Error::Invalid)?;
                     if (p.get::<_, String>(2) == stage.key
                         || policy.distinct_stages
-                        || snapshot.distinct_stages
                         || case.distinct_stages)
                         && previous.overlaps(&accountable)
                     {
@@ -1009,9 +840,7 @@ impl Engine {
             request: saved,
             label: facts.label,
             summary: facts.summary,
-            approval_reason_required: case.approval_reason
-                || policy.approval_reason
-                || snapshot.approval_reason,
+            approval_reason_required: case.approval_reason || policy.approval_reason,
             owner_url: facts.url,
             subject_version: subject.version,
             submitted_at: String::new(),
@@ -1650,12 +1479,7 @@ impl Engine {
             )
             .await?;
         tx.sql().query("SELECT id FROM base_workflow_process_work_items WHERE tenant_id=$1 AND run_id=$2 ORDER BY id FOR UPDATE",&[&tenant,&saved.run_id]).await?;
-        let policy:ApprovalPolicy=serde_json::from_value(tx.sql().query_one("SELECT policy FROM base_workflow_approval_policies WHERE tenant_id=$1 AND id=$2",&[&tenant,&saved.policy_id]).await?.get(0)).map_err(|_|Error::Invalid)?;
-        let (_, live_policy) = self
-            .current_policy(tx.sql(), &scope, facts.company, case.key)
-            .await?;
-        live_policy.validate(&case)?;
-        policy.validate(&case)?;
+        let (_, policy) = self.request_policy(tx.sql(), &scope, &saved, &case).await?;
         let mut due = Vec::new();
         for seat in &stage.seats {
             if tx.sql().query_one("SELECT EXISTS(SELECT 1 FROM base_workflow_approval_decisions WHERE tenant_id=$1 AND request_id=$2 AND stage_key=$3 AND seat_key=$4)",&[&tenant,&id,&stage.key,&seat.key]).await?.get::<_,bool>(0){continue;}
@@ -1703,12 +1527,8 @@ impl Engine {
                         saved: &saved,
                         seat,
                         selector,
-                        allow_preparer: policy.allow_preparer
-                            && live_policy.allow_preparer
-                            && case.allow_preparer,
-                        distinct_stages: policy.distinct_stages
-                            || live_policy.distinct_stages
-                            || case.distinct_stages,
+                        allow_preparer: policy.allow_preparer && case.allow_preparer,
+                        distinct_stages: policy.distinct_stages || case.distinct_stages,
                     },
                 )
                 .await?;
@@ -1726,8 +1546,7 @@ impl Engine {
             .and_then(|v| v.as_object().cloned())
             .unwrap_or_default();
         // Someone who already decided leaves the other seats' holders without any change in responsibility.
-        let distinct_stages =
-            policy.distinct_stages || live_policy.distinct_stages || case.distinct_stages;
+        let distinct_stages = policy.distinct_stages || case.distinct_stages;
         let mut decided = std::collections::BTreeSet::new();
         for row in tx.sql().query("SELECT identities FROM base_workflow_approval_decisions WHERE tenant_id=$1 AND request_id=$2 AND ($3 OR stage_key=$4)",&[&tenant,&id,&distinct_stages,&stage.key]).await? {
             decided.extend(serde_json::from_value::<ApprovalIdentities>(row.get(0)).map_err(|_|Error::Invalid)?.accounts);
@@ -1785,9 +1604,6 @@ impl Engine {
             } else {
                 &seat.selector
             };
-            let (_, live_policy) = self
-                .current_policy(tx.sql(), &scope, facts.company, case.key)
-                .await?;
             let recipients = self
                 .approval_recipients(
                     tx.sql(),
@@ -1799,12 +1615,8 @@ impl Engine {
                         saved: &saved,
                         seat,
                         selector,
-                        allow_preparer: policy.allow_preparer
-                            && live_policy.allow_preparer
-                            && case.allow_preparer,
-                        distinct_stages: policy.distinct_stages
-                            || live_policy.distinct_stages
-                            || case.distinct_stages,
+                        allow_preparer: policy.allow_preparer && case.allow_preparer,
+                        distinct_stages: policy.distinct_stages || case.distinct_stages,
                     },
                 )
                 .await?;
@@ -2036,11 +1848,8 @@ impl Engine {
             return Ok(());
         }
         let stage = saved.stages.get(saved.stage_index).ok_or(Error::Invalid)?;
-        let (_, policy) = self
-            .current_policy(tx.sql(), scope, facts.company, key)
-            .await?;
-        let snapshot:ApprovalPolicy=serde_json::from_value(tx.sql().query_one("SELECT policy FROM base_workflow_approval_policies WHERE tenant_id=$1 AND id=$2",&[&scope.tenant(),&saved.policy_id]).await?.get(0)).map_err(|_|Error::Invalid)?;
         let case = saved.enforce(case)?;
+        let (_, policy) = self.request_policy(tx.sql(), scope, &saved, &case).await?;
         let mut recipients = Vec::new();
         let mut seat_routes = serde_json::Map::new();
         for seat in &stage.seats {
@@ -2055,12 +1864,8 @@ impl Engine {
                         saved: &saved,
                         seat,
                         selector: &seat.selector,
-                        allow_preparer: policy.allow_preparer
-                            && snapshot.allow_preparer
-                            && case.allow_preparer,
-                        distinct_stages: policy.distinct_stages
-                            || snapshot.distinct_stages
-                            || case.distinct_stages,
+                        allow_preparer: policy.allow_preparer && case.allow_preparer,
+                        distinct_stages: policy.distinct_stages || case.distinct_stages,
                     },
                 )
                 .await?;

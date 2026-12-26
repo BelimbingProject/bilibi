@@ -686,6 +686,30 @@ Money comparisons are exact and name the currency. A policy using amount thresho
 
 New policy versions affect new requests. Pending requests keep their routing snapshot and original owner safety floors, while current stronger floors also apply immediately. An incompatible owner declaration refuses the round until recall and fresh submission. A change to the owner's revision needs a fresh, linked request and fresh decisions. Submitting it supersedes older waiting revisions and completes their wait runs without invoking the owner effect; recall refuses a request whose revision or company no longer matches the locked owner.
 
+### Optional approval
+
+Approval stays mandatory unless the adapter returns `true` from `ApprovalAdapter::optional_approval` for the case key. Only opt in when a person with submission rights may finish new work without a second decision.
+
+1. Lock the owner record, authorise the action and check that this is new work. Resume an existing request by its saved ID. Never take the direct path for a pending request or repeat a completed effect.
+2. Call `Engine::optional_approval_submission_policy_on(tx.sql(), scope, case, company)` on that transaction. It checks the person and company and holds the shared lock through commit.
+3. On `Some((id, policy))`, submit through `submit_approval_in`. On `None`, finish through the owner's normal mutation, recording who finished from the sealed scope. Return an audited owner change. No approval or vote took place.
+4. Propagate every error, including `NotFound`. Only an absent setting returns `None`. A broken or misdirected reference fails closed. The mandatory lookup still requires a published rule.
+
+In **Approval rules**, switch off **Require approval for new requests** to withdraw the current version. The same case policy operation accepts `company`, the published ID in `expected`, `withdraw: true` and a reason. Omit `policy` for withdrawal. The operation rechecks the management permission, company and version under the publication lock. Audit records the person and reason. Pending requests keep their saved rules, votes and owner controls, including for cover, reminders and later steps. Publishing again creates a new version.
+
+### Upgrading an existing approval
+
+In the owner's cutover migration, select each distinct tenant and company that already uses approval from the owner's records. Call the following function in the same transaction, before the optional path can run.
+
+```sql
+SELECT base_workflow_install_approval_policy(
+    tenant_id, company_id, 'reference.approval', 'companies.update',
+    'Preserve independent review at upgrade', true
+) FROM companies_with_prior_approval;
+```
+
+Supply the case key, its required decision permission and the upgrade reason. The final argument requires a decision reason and defaults to false. Use this only for an equivalent one-step rule with an independent permission holder and no cover. The first version has a null publisher. A retry preserves later publications and withdrawals. The owner retains its earlier evidence and must account for pending work in its migration.
+
 ### Submission and decisions
 
 An owner calls `submit_approval_in` in its submission transaction with an idempotency key and optional previous request. The stored participant rows retain the complete historical account and Person sets; impersonators and agents remain attributable. Resubmission never reopens an old request or carries its decisions forward.
@@ -749,6 +773,8 @@ Assigned approvers can also be notified by email through `base/mail` when a stag
 - **Direct link and preserved guards:** Every email links directly to `{APP_ORIGIN}/workflow/approvals/{id}` (no unauthenticated one-click decision token). Clicking the link while signed out redirects to `/login` and returns straight to `/workflow/approvals/{id}` after sign-in. Decisions on `/workflow/approvals/{id}` go through the owner's static approval contract, preserving authenticated approver identity, step-up 2FA when configured, self-approval refusal, single-step-per-person enforcement, required rejection reasons, and the full audit trail.
 
 ### Reference proof
+
+After `init` on a fresh disposable database, run `cargo run -p bilibi-workflow --example owner -- proof-optional 4` once before `approval-init`. It installs the upgrade rule, submits work, withdraws through the shared operation, finishes a new record directly and decides the waiting request. It also checks a dangling reference and a mandatory case.
 
 Use the disposable setup described above, then initialize and submit the approval reference:
 

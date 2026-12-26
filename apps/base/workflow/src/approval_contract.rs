@@ -86,6 +86,19 @@ fn number(input: &Value, key: &str) -> bilibi_database::Result<i64> {
 fn text<'a>(input: &'a Value, key: &str) -> bilibi_database::Result<&'a str> {
     input[key].as_str().ok_or(Error::Invalid)
 }
+// Absence of a policy in a malformed publication must never turn approval off.
+fn proposed_policy(input: &Value) -> bilibi_database::Result<Option<ApprovalPolicy>> {
+    match (input.get("withdraw"), input.get("policy")) {
+        (Some(Value::Bool(true)), None) if number(input, "expected")? > 0 => Ok(None),
+        (None | Some(Value::Bool(false)), Some(Value::String(policy))) => {
+            serde_json::from_str(policy)
+                .map(Some)
+                .map_err(|_| Error::Invalid)
+        }
+        _ => Err(Error::Invalid),
+    }
+}
+
 impl WriteHandler for ApprovalContract {
     fn owner(&self) -> &'static str {
         self.owner
@@ -157,21 +170,22 @@ impl WriteHandler for ApprovalContract {
                     json!({"label":item.label,"summary":item.summary,"owner_url":item.owner_url,"company":item.request.company,"request":item.request.id,"revision":item.request.revision,"version":item.request.version,"subject_version":item.subject_version,"decision":input["approve"],"reason":input["reason"],"stage":input["stage"],"seat":input["seat"],"routing_version":item.request.routing_version,"owner_input":input["input"]})
                 }
                 ApprovalContractKind::Policy => {
-                    let policy: ApprovalPolicy =
-                        serde_json::from_str(text(input, "policy")?).map_err(|_| Error::Invalid)?;
-                    policy.validate(&engine.approval_case(self.case)?)?;
-                    let current = match engine
+                    let current = engine
                         .approval_policy_on(sql, scope, self.case, number(input, "company")?)
-                        .await
-                    {
-                        Ok((id, _)) => Some(id),
-                        Err(Error::NotFound) => None,
-                        Err(e) => return Err(e.into()),
-                    };
+                        .await?
+                        .map(|(id, _)| id);
                     if current.unwrap_or(0) != number(input, "expected")? {
                         return Err(Error::Conflict.into());
                     }
-                    json!({"case":self.case,"company":input["company"],"before":current,"policy":policy,"explanation":policy.explanation(),"reason":input["reason"]})
+                    if let Some(policy) = proposed_policy(input)? {
+                        policy.validate(&case)?;
+                        json!({"case":self.case,"company":input["company"],"before":current,"policy":policy,"explanation":policy.explanation(),"reason":input["reason"]})
+                    } else {
+                        if !engine.approval_is_optional(self.case)? {
+                            return Err(Error::Forbidden.into());
+                        }
+                        json!({"case":self.case,"company":input["company"],"before":current,"withdraw":true,"reason":input["reason"]})
+                    }
                 }
                 ApprovalContractKind::Recall => {
                     let history = engine
@@ -220,7 +234,32 @@ impl WriteHandler for ApprovalContract {
                     )
                 }
                 ApprovalContractKind::Policy => {
-                    json!({"policy_id":engine.publish_approval_policy_in(tx,scope,crate::ApprovalPolicyChange{case:self.case,company:number(input,"company")?,expected:match number(input,"expected")?{0=>None,id=>Some(id)},policy:serde_json::from_str(text(input,"policy")?).map_err(|_|Error::Invalid)?,reason:text(input,"reason")?}).await?})
+                    let company = number(input, "company")?;
+                    let expected = number(input, "expected")?;
+                    let reason = text(input, "reason")?;
+                    if let Some(policy) = proposed_policy(input)? {
+                        let id = engine
+                            .publish_approval_policy_in(
+                                tx,
+                                scope,
+                                crate::ApprovalPolicyChange {
+                                    case: self.case,
+                                    company,
+                                    expected: (expected != 0).then_some(expected),
+                                    policy,
+                                    reason,
+                                },
+                            )
+                            .await?;
+                        json!({"policy_id":id})
+                    } else {
+                        engine
+                            .withdraw_approval_policy_in(
+                                tx, scope, self.case, company, expected, reason,
+                            )
+                            .await?;
+                        json!({"withdrawn":expected})
+                    }
                 }
                 ApprovalContractKind::Recall => {
                     engine
@@ -275,7 +314,7 @@ pub fn approval_decision_schema(owner_input: Value) -> Value {
         "reason":{"type":"string","maxLength":4000},"key":{"type":"string","maxLength":255},"input":owner_input}})
 }
 pub fn approval_policy_schema() -> Value {
-    json!({"type":"object","required":["company","expected","policy","reason"],"properties":{"company":{"type":"integer","minimum":1},"expected":{"type":"integer","minimum":0},"policy":{"type":"string","maxLength":65536},"reason":{"type":"string","maxLength":4000}}})
+    json!({"type":"object","required":["company","expected","reason"],"properties":{"company":{"type":"integer","minimum":1},"expected":{"type":"integer","minimum":0},"policy":{"type":"string","maxLength":65536},"withdraw":{"type":"boolean","description":"For optional approvals only. Set true instead of supplying a policy to turn approval off for new requests."},"reason":{"type":"string","maxLength":4000}}})
 }
 pub fn approval_recall_schema() -> Value {
     json!({"type":"object","required":["request","version","reason"],"properties":{"request":{"type":"integer","minimum":1},"version":{"type":"integer","minimum":1},"reason":{"type":"string","maxLength":4000}}})
@@ -324,7 +363,7 @@ macro_rules! declare_approval_case {
             $crate::__inventory::submit! {$crate::__registry::Contribution::new($crate::CONTRIBUTIONS,CASE.key,$crate::__registry::Provenance{module:$owner,source:file!(),line:line!()},&CASE_CONTRIBUTION)}
             static OPERATIONS:&[$crate::__api::Operation]=&[
                 $($crate::__api::Operation{key:$contract,title:"Approval decision",summary:"Review and decide one eligible approval requirement.",keywords:&["approval","decision"],capability:$capability,input:decision_schema,output:||serde_json::json!({"type":"object"}),handler:$crate::__api::Handler::SafeWrite(&$handler),channels:$crate::__api::Channels::Every,step_up:$step_up},)+
-                $crate::__api::Operation{key:$policy,title:"Approval rules",summary:"Review and publish approval rules with a reason.",keywords:&["approval","rules"],capability:CASE.policy_capability,input:$crate::approval_policy_schema,output:||serde_json::json!({"type":"object"}),handler:$crate::__api::Handler::SafeWrite(&POLICY),channels:$crate::__api::Channels::Every,step_up:&[]},
+                $crate::__api::Operation{key:$policy,title:"Approval rules",summary:"Publish rules or turn off optional approvals for new requests.",keywords:&["approval","rules"],capability:CASE.policy_capability,input:$crate::approval_policy_schema,output:||serde_json::json!({"type":"object"}),handler:$crate::__api::Handler::SafeWrite(&POLICY),channels:$crate::__api::Channels::Every,step_up:&[]},
                 $crate::__api::Operation{key:$recall,title:"Approval recall",summary:"Take back a waiting request with a reason.",keywords:&["approval","recall"],capability:CASE.recall_capability,input:$crate::approval_recall_schema,output:||serde_json::json!({"type":"object"}),handler:$crate::__api::Handler::SafeWrite(&RECALL),channels:$crate::__api::Channels::Every,step_up:&[]},
                 $crate::__api::Operation{key:$delegation,title:"Approval cover",summary:"Arrange temporary cover by another permitted person.",keywords:&["approval","cover"],capability:CASE.delegation_capability,input:$crate::approval_delegation_schema,output:||serde_json::json!({"type":"object"}),handler:$crate::__api::Handler::SafeWrite(&DELEGATE),channels:$crate::__api::Channels::Every,step_up:&[]},
                 $crate::__api::Operation{key:$revoke,title:"Approval cover cancellation",summary:"End a cover arrangement with a reason.",keywords:&["approval","cover"],capability:CASE.delegation_capability,input:$crate::approval_revoke_schema,output:||serde_json::json!({"type":"object"}),handler:$crate::__api::Handler::SafeWrite(&REVOKE),channels:$crate::__api::Channels::Every,step_up:&[]},

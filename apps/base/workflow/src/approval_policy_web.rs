@@ -1,12 +1,31 @@
 //! Approval rules editor rendering, draft updates, and field-specific validation.
-use crate::approval_web::{button, button_variant, choices, field, form, render, select, State};
+use crate::approval_web::{button, button_variant, choices, field, render, select, State};
 use crate::*;
 use bilibi_database::{Error, Result};
 use bilibi_ui::*;
 use std::collections::HashMap;
 
 fn render_fields(items: Vec<Field>) -> Result<Vec<Html>> {
-    items.into_iter().map(render).collect()
+    items
+        .into_iter()
+        .map(|item| {
+            if item.kind.is_select() && !item.attrs.disabled {
+                let mut attrs = item.attrs;
+                attrs.required = !item.options.iter().any(|option| option.value.is_empty());
+                render(Combobox {
+                    id: item.id,
+                    name: item.name,
+                    label: item.label,
+                    value: item.value,
+                    options: item.options,
+                    attrs,
+                    ..Combobox::default()
+                })
+            } else {
+                render(item)
+            }
+        })
+        .collect()
 }
 
 fn join_html(parts: Vec<Html>) -> Html {
@@ -46,14 +65,35 @@ fn locked_select(
 
 impl State {
     pub(super) fn policy_parts(&self) -> Result<Vec<Html>> {
-        let Some(policy) = &self.policy else {
+        let company = self.company_field();
+        let approval = self.case_field();
+        if company.options.is_empty() || approval.options.is_empty() {
             return Ok(vec![render(Card {
                 id: "policy-empty-card",
-                body: Html::text(
-                    "No approval rules are available. Check your permissions, or ask your administrator for a desk.",
-                ),
+                body: Html::text("Ask your administrator for access to approval rules."),
                 ..Card::default()
             })?]);
+        }
+        let mut parts = vec![render(Card {
+            id: "policy-selector-card",
+            body: render(Form {
+                id: "policy-case",
+                event: "choose_case",
+                change: true,
+                body: join_html(render_fields(vec![company, approval])?),
+                ..Form::default()
+            })?,
+            ..Card::default()
+        })?];
+        let Some(policy) = &self.policy else {
+            if self.error.is_empty() {
+                parts.push(render(Card {
+                    id: "policy-empty-card",
+                    body: Html::text("Choose a company and approval type."),
+                    ..Card::default()
+                })?);
+            }
+            return Ok(parts);
         };
         let case = self.selected_case()?;
         let capabilities = case
@@ -61,30 +101,29 @@ impl State {
             .iter()
             .map(|a| Choice::from((a.label, a.capability)))
             .collect::<Vec<_>>();
-        let mut parts = vec![
-            render(Card {
-                id: "policy-selector-card",
-                body: form(
-                    "policy-case",
-                    "choose_case",
-                    vec![self.company_field(), self.case_field()],
-                    Html::EMPTY,
-                    true,
-                )?,
-                ..Card::default()
-            })?,
-            render(Alert {
-                kind: StatusKind::Info,
-                id: "policy-summary",
-                body: Html::text(&policy.explanation()),
-                ..Alert::default()
-            })?,
-        ];
+        let published = self.policy_id > 0;
+        if self.optional {
+            parts.push(render(SectionHeading {
+                id: "policy-switch-heading",
+                title: "Require approval for new requests",
+                title_actions: render(Toggle {
+                    id: "policy-switch",
+                    label: "Require approval for new requests",
+                    on: published,
+                    event: if published {
+                        "policy_withdraw"
+                    } else {
+                        "policy_review"
+                    },
+                    ..Toggle::default()
+                })?,
+                ..SectionHeading::default()
+            })?);
+        }
         let mut sections = Vec::new();
         for (i, stage) in policy.stages.iter().enumerate() {
             let mut body = render_fields(vec![
-                field(&format!("s{i}_label"), "Step name", &stage.label)
-                    .hint("Example: Manager approval"),
+                field(&format!("s{i}_label"), "Step name", &stage.label),
                 select(
                     &format!("s{i}_mode"),
                     "Approvals needed",
@@ -164,8 +203,7 @@ impl State {
             for (s, stage) in rule.stages.iter().enumerate() {
                 let prefix = format!("r{r}_s{s}");
                 body.extend(render_fields(vec![
-                    field(&format!("{prefix}_label"), "Step name", &stage.label)
-                        .hint("Example: Finance approval"),
+                    field(&format!("{prefix}_label"), "Step name", &stage.label),
                     select(
                         &format!("{prefix}_mode"),
                         "Approvals needed",
@@ -241,32 +279,58 @@ impl State {
             body: join_html(safety_fields),
             ..Card::default()
         })?);
-        parts.push(render(Form {
+        let fields = render(Form {
             id: "policy-fields",
             event: "policy_draft",
             change: true,
             class: "ui-group-gap",
             body: join_html(sections),
             actions: Html::EMPTY,
-        })?);
-        let mut actions = vec![
-            button_variant(
+        })?;
+        let mut actions = Vec::new();
+        if published || !self.optional {
+            actions.push(button_variant(
                 ButtonVariant::Primary,
                 "Review rules",
                 "policy_review",
                 "",
                 "",
-            )?,
-            button("Add a step", "add_stage", "", "")?,
-        ];
+            )?);
+        }
+        actions.push(button("Add a step", "add_stage", "", "")?);
         if !case.facts.is_empty() {
             actions.push(button("Add an amount or type rule", "add_rule", "", "")?);
         }
-        parts.push(render(Cluster { parts: actions })?);
+        let actions = render(Cluster { parts: actions })?;
+        if self.optional && !published {
+            let summary = match policy.stages.len() {
+                1 => "1 step".to_owned(),
+                count => format!("{count} steps"),
+            };
+            parts.push(render(Fold {
+                id: "policy-draft",
+                title: "Draft rules",
+                summary: &summary,
+                open: !self.error.is_empty(),
+                body: join_html(vec![fields, actions]),
+            })?);
+        } else {
+            parts.extend([fields, actions]);
+        }
         Ok(parts)
     }
 
     pub(super) fn policy_explanation(&self, policy: &ApprovalPolicy) -> String {
+        if let [stage] = policy.stages.as_slice() {
+            if let [seat] = stage.seats.as_slice() {
+                let value = selector_value(&seat.selector);
+                if policy.rules.is_empty() {
+                    if let Some(choice) = self.routes.iter().find(|r| r.value == value) {
+                        return format!("{} · {}", seat.label, choice.label);
+                    }
+                }
+            }
+        }
         let mut text = policy.explanation();
         for stage in policy
             .stages
@@ -490,8 +554,7 @@ fn seat_fields(
     let prefix = format!("{prefix}_a{j}");
     let value = selector_value(&seat.selector);
     vec![
-        field(&format!("{prefix}_label"), "Approver label", &seat.label)
-            .hint("Example: Finance manager"),
+        field(&format!("{prefix}_label"), "Approver label", &seat.label),
         select(
             &format!("{prefix}_capability"),
             "Approval permission",
