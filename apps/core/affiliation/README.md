@@ -163,10 +163,9 @@ On a company the panel is titled **Contacts** and sits on the company **Overview
 the other party as a record link, title, work email, work phone, from, to and
 status, with `ListColumns` show/hide, drag reorder, row height and Compact/
 Normal presets, heading sort on party, title, dates and status, a search over
-the listed rows, 25/50/100/300-row pages and a History filter. "Current"
-lists affiliations in effect on the display calendar's day through the
-owner's `on` filter; "All dated history" includes ended, upcoming and
-unlinked records. The panel reads at most 300 rows before filtering in memory.
+the listed rows, 25/50/100/300-row pages and a History filter.
+
+"Current" uses each affiliation company's [day](../../base/datetime/README.md#company-days). The company panel passes that day to the owner's `on` filter. The person panel checks each company's day after reading the affiliations and resolves company labels in one [directory batch](../../base/tenancy/README.md#organisation-summaries). "All dated history" includes ended, upcoming and unlinked records. The panel reads at most 300 rows before filtering in memory.
 
 With `admin.affiliation.update`, title, work contacts and ISO dates edit in
 place through the shared inline editors with per-fact commit outcomes:
