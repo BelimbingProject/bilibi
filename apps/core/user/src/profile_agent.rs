@@ -20,6 +20,7 @@ use std::{
 pub(crate) const READ: &str = "core.user.profile.read";
 pub(crate) const UPDATE: &str = "core.user.profile.update";
 pub(crate) const REMOVE_IMAGE: &str = "core.user.profile.remove_image";
+pub(crate) const SEND_VERIFICATION: &str = "core.user.profile.send_verification";
 
 static USERS: OnceLock<Arc<UserService>> = OnceLock::new();
 
@@ -105,7 +106,7 @@ impl ReadHandler for Read {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let account = current(client.sql_client().await?, scope).await?;
-            Ok(json!({"name":account.name,"email":account.email,"version":profile_version(scope, &account)}).into())
+            Ok(json!({"name":account.name,"email":account.email,"email_verified":account.email_verified,"version":profile_version(scope, &account)}).into())
         })
     }
 }
@@ -188,6 +189,56 @@ impl WriteHandler for Update {
     }
 }
 
+fn verification_error(error: crate::CredentialError) -> bilibi_agent_api::Error {
+    match error {
+        crate::CredentialError::AlreadyVerified => {
+            Error::Refused("This email address is already confirmed.".into()).into()
+        }
+        crate::CredentialError::VerificationUnavailable => {
+            Error::Refused("The confirmation link could not be sent.".into()).into()
+        }
+        crate::CredentialError::Other(error) => error.into(),
+        _ => Error::Internal.into(),
+    }
+}
+
+struct SendVerification;
+impl WriteHandler for SendVerification {
+    fn owner(&self) -> &'static str {
+        "core/user"
+    }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed("/settings/profile"))
+    }
+    fn audit_as_operation(&self) -> bool {
+        true
+    }
+    fn preview<'a>(
+        &'a self,
+        _client: &'a dyn OperationClient,
+        _scope: &'a Scope,
+        _input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async {
+            Ok(json!({"summary":"Send a confirmation link for my sign-in email"}).into())
+        })
+    }
+    fn commit<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        _input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            users()?
+                .queue_email_verification(tx, scope.tenant(), scope.user())
+                .await
+                .map_err(verification_error)?;
+            Ok(json!({"path":"/settings/profile"}).into())
+        })
+    }
+}
+
 struct RemoveImage;
 impl WriteHandler for RemoveImage {
     fn owner(&self) -> &'static str {
@@ -235,6 +286,7 @@ inventory::submit! { Contribution::new(DEFINITIONS,"core/user.profile",Provenanc
         Operation{key:READ,title:"Read my profile",summary:"Read your name, sign-in email and current version before editing your profile.",keywords:&["profile","name","email","me"],capability:SIGNED_IN,input:empty_schema,output,handler:Handler::Read(&Read),channels:Channels::Every,step_up:&[]},
         Operation{key:UPDATE,title:"Update my profile",summary:"Change your name, portable sign-in email or profile picture. An email change requires the portable browser credential that owns the shared identity.",keywords:&["profile","name","email","picture","me"],capability:SIGNED_IN,input:update_schema,output,handler:Handler::SafeWrite(&Update),channels:Channels::Every,step_up:&[]},
         Operation{key:REMOVE_IMAGE,title:"Remove my profile picture",summary:"Clear your profile picture and show your initials.",keywords:&["profile","picture","image"],capability:SIGNED_IN,input:empty_schema,output,handler:Handler::SafeWrite(&RemoveImage),channels:Channels::Every,step_up:&[]},
+        Operation{key:SEND_VERIFICATION,title:"Send my confirmation link",summary:"Email a one-hour link that confirms your current sign-in address.",keywords:&["profile","email","verify","confirm"],capability:SIGNED_IN,input:empty_schema,output,handler:Handler::SafeWrite(&SendVerification),channels:Channels::Every,step_up:&[]},
     ],guides:&[],
 })}
 

@@ -1472,6 +1472,276 @@ async fn main() -> Result<()> {
             &format!("browser and AI history use {key}"),
         )?;
     }
+    confirm_changed_email(db, &app).await?;
     println!("PASS user settings browser and AI Connect parity");
     Ok(())
+}
+
+/// A changed sign-in email sends a confirmation link, Profile says the new
+/// address is unverified even when the typed address needs no normalisation,
+/// and opening that link marks it verified. An address that was never changed
+/// can send the same link from Profile.
+async fn confirm_changed_email(db: &mut Db, app: &bilibi_web::App) -> Result<()> {
+    // Staff still has the fixture password. The recovery proof replaced the viewer's.
+    let login = app
+        .user
+        .login(
+            db,
+            "staff@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await
+        .map_err(|error| format!("staff login: {error:?}"))?;
+    ensure(!login.pending, "staff signs in without a second step")?;
+    let scope = app.security.guard(db, &login.token).await?;
+    db.get()
+        .await?
+        .execute(
+            "UPDATE user_identities SET email_verified_at=NULL WHERE lower(email)='staff@example.test'",
+            &[],
+        )
+        .await?;
+    let page = app
+        .services
+        .get::<PageService<Scope, Error>>("core/user.profile")?;
+    let mut live = page
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "profile",
+            scope: Some(&scope),
+            path: &Default::default(),
+            query: &Default::default(),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or("mounted viewer profile page")?;
+    let shown = live
+        .update(LiveRequest {
+            db,
+            scope: &scope,
+            credential: &login.token,
+            input: LiveInput::Refresh,
+        })
+        .await?;
+    ensure(
+        shown.html.contains("This email address is unverified.")
+            && shown.html.contains("profile-send-verification"),
+        "an address that was never changed offers a confirmation link",
+    )?;
+    ensure(
+        !shown.html.contains("Your new email address is unverified."),
+        "the save message is not shown before a change",
+    )?;
+    let mailbox = bilibi_mail::Mailbox::new(std::env::var("BILIBI_MAIL_DIR")?.into(), 200);
+    let before_send = mail_count(&mailbox);
+    let sent = live
+        .update(LiveRequest {
+            db,
+            scope: &scope,
+            credential: &login.token,
+            input: LiveInput::Event(&json!({"type":"send_verification"})),
+        })
+        .await?;
+    ensure(
+        sent.html.contains("Confirmation link sent."),
+        "Profile says the confirmation link was sent",
+    )?;
+    let first = wait_mail(&mailbox, before_send).await?;
+    let first_url = mail_link(&first).ok_or("confirmation link in the first email")?;
+    ensure(
+        first_url.contains("/verify-email/")
+            && first
+                .to
+                .first()
+                .is_some_and(|to| to.email == "staff@example.test"),
+        "the first link is a confirmation link for the current address",
+    )?;
+    let hidden = |html: &str, name: &str| -> Result<String> {
+        html.split_once(&format!("name=\"profile[{name}]\" value=\""))
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .map(|(value, _)| value.to_owned())
+            .ok_or_else(|| format!("{name} in the profile form").into())
+    };
+    let before_change = mail_count(&mailbox);
+    let saved = live
+        .update(LiveRequest {
+            db,
+            scope: &scope,
+            credential: &login.token,
+            input: LiveInput::Event(&json!({
+                "type":"save_profile",
+                "profile[name]":"Sam Staff",
+                "profile[email]":"sam.staff@example.test",
+                "profile[landing_menu_id]":"",
+                "profile[version]":hidden(&sent.html, "version")?,
+                "profile[landing_version]":hidden(&sent.html, "landing_version")?,
+            })),
+        })
+        .await?;
+    if !saved.html.contains("Your new email address is unverified.") {
+        return Err("a lowercase email change must say the new address is unverified".into());
+    }
+    ensure(
+        saved.html.contains("profile-send-verification"),
+        "Profile still offers another confirmation link after the change",
+    )?;
+    let second = wait_mail(&mailbox, before_change).await?;
+    let second_url = mail_link(&second).ok_or("confirmation link after the email change")?;
+    ensure(
+        second_url.contains("/verify-email/")
+            && second
+                .to
+                .first()
+                .is_some_and(|to| to.email == "sam.staff@example.test"),
+        "changing the email sends a confirmation link to the new address",
+    )?;
+    let addr = serve(app).await?;
+    let stale = get_page(&addr, &path_of(&first_url)).await?;
+    ensure(
+        stale.body.contains("Link unavailable") && !verified().await?,
+        "a link for the previous address does not confirm the new one",
+    )?;
+    let opened = get_page(&addr, &path_of(&second_url)).await?;
+    ensure(
+        opened.status == 200
+            && opened.body.contains("Email address confirmed")
+            && opened.headers.iter().any(|line| {
+                line.to_ascii_lowercase()
+                    .starts_with("referrer-policy: strict-origin")
+            })
+            && verified().await?,
+        "opening the confirmation link marks the new address verified and masks the token path",
+    )?;
+    let again = get_page(&addr, &path_of(&second_url)).await?;
+    ensure(
+        again.body.contains("Email address already confirmed"),
+        "opening the confirmation link again reports it is already confirmed",
+    )?;
+    let mut tampered = path_of(&second_url);
+    let last = tampered.pop().ok_or("token character")?;
+    tampered.push(if last == '0' { '1' } else { '0' });
+    let refused = get_page(&addr, &tampered).await?;
+    ensure(
+        refused.body.contains("Link unavailable") && verified().await?,
+        "an altered confirmation link is refused and leaves the address verified",
+    )?;
+    let page = app
+        .services
+        .get::<PageService<Scope, Error>>("core/user.profile")?;
+    let mut live = page
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "profile",
+            scope: Some(&scope),
+            path: &Default::default(),
+            query: &Default::default(),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or("remounted viewer profile page")?;
+    let after = live
+        .update(LiveRequest {
+            db,
+            scope: &scope,
+            credential: &login.token,
+            input: LiveInput::Refresh,
+        })
+        .await?;
+    ensure(
+        !after.html.contains("profile-send-verification"),
+        "Profile hides the confirmation link once the address is verified",
+    )?;
+    println!("PASS changed sign-in email confirmation");
+    Ok(())
+}
+
+fn mail_count(mailbox: &bilibi_mail::Mailbox) -> usize {
+    mailbox.entries().map(|entries| entries.len()).unwrap_or(0)
+}
+
+fn mail_link(message: &bilibi_mail::Parsed) -> Option<String> {
+    message
+        .text
+        .as_deref()?
+        .lines()
+        .find(|line| line.starts_with("http"))
+        .map(str::to_owned)
+}
+
+fn path_of(url: &str) -> String {
+    url.split_once("://")
+        .and_then(|(_, rest)| rest.find('/').map(|index| rest[index..].to_owned()))
+        .unwrap_or_else(|| url.to_owned())
+}
+
+async fn wait_mail(mailbox: &bilibi_mail::Mailbox, before: usize) -> Result<bilibi_mail::Parsed> {
+    for _ in 0..50 {
+        if mail_count(mailbox) > before {
+            let newest = mailbox.entries()?.into_iter().next().ok_or("newest mail")?;
+            let wire = mailbox.read(&newest.id)?;
+            return bilibi_mail::parse(wire.as_bytes(), &bilibi_mail::ParseLimits::default())
+                .map_err(|error| format!("parse confirmation mail: {error}").into());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err("no confirmation mail arrived".into())
+}
+
+async fn verified() -> Result<bool> {
+    Ok(bilibi_walkthrough_fixture::checking()
+        .await?
+        .query_one(
+            "SELECT email_verified_at IS NOT NULL FROM user_identities WHERE lower(email)='sam.staff@example.test'",
+            &[],
+        )
+        .await?
+        .get(0))
+}
+
+async fn serve(app: &bilibi_web::App) -> Result<String> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?.to_string();
+    let app = app.clone();
+    tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            bilibi_web::staff_router(app)
+                .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await;
+    });
+    Ok(addr)
+}
+
+struct PageReply {
+    status: u16,
+    headers: Vec<String>,
+    body: String,
+}
+
+async fn get_page(addr: &str, path: &str) -> Result<PageReply> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(addr).await?;
+    let request =
+        format!("GET {path} HTTP/1.1\r\nHost: localhost:35588\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).await?;
+    let mut raw = Vec::new();
+    let _ = stream.read_to_end(&mut raw).await;
+    let text = String::from_utf8_lossy(&raw).to_string();
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((text.as_str(), ""));
+    let mut lines = head.lines();
+    let status = lines
+        .next()
+        .and_then(|line| line.split(' ').nth(1))
+        .and_then(|status| status.parse().ok())
+        .unwrap_or(0);
+    Ok(PageReply {
+        status,
+        headers: lines.map(str::to_owned).collect(),
+        body: body.to_owned(),
+    })
 }
