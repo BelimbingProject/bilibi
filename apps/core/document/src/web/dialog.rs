@@ -1,9 +1,6 @@
-//! The New document and New revision dialogs. A file goes in two steps:
-//! Upload (`upload`, the listed page-write gap) keeps it with `store_file`,
-//! then Save calls the create or add-revision contract with its
-//! `artifact_id`. The owning page holds the `Uploads` the host fills and
-//! passes it in.
-use super::{refusal, render, size, store_refusal, Pages, Refusal};
+//! New documents and revisions use the same file input as Add document.
+//! Save waits for that input and stores its file before calling the contract.
+use super::{refusal, render, store_refusal, Pages, Refusal};
 use crate::{
     Reference, Revision, Source, StoredFile, Upload, FILE_TYPES, LIST_CATEGORY, LIST_STATUS,
     LIST_SUB_CATEGORY, LIST_TYPE, RECORD,
@@ -14,12 +11,9 @@ use bilibi_database::{Error, Result};
 use bilibi_records::{Hit, Resolved};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    choices, error_sentence,
-    page::Uploads,
-    params,
-    upload::{UploadSpec, UploadedFile},
-    ActionLink, Alert, Button, ButtonVariant, Choice, ErrorSummary, Field, Form, Html, InputKind,
-    Modal, ModalWidth, RecordPicker, StatusKind,
+    choices, error_sentence, page::Uploads, params, upload::UploadSpec, ActionLink, Alert, Button,
+    ButtonVariant, Choice, ErrorSummary, Field, Html, InputKind, Modal, ModalWidth, RecordPicker,
+    StatusKind,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -93,7 +87,11 @@ fn label_of(field: &str) -> &'static str {
 #[derive(Default)]
 struct State {
     values: BTreeMap<String, String>,
-    stored: Option<StoredFile>,
+    // The host gives each choice a fresh id, even for the same filename.
+    // Keep its row until the contract succeeds, including across More details.
+    stored: Option<(u64, StoredFile)>,
+    selection_id: Option<u64>,
+    named: bool,
     /// Documents the reader may see that already hold the stored file.
     duplicates: Vec<(i64, String)>,
     errors: BTreeMap<String, Vec<String>>,
@@ -108,6 +106,9 @@ impl State {
         let form = params::form_values_checked(value, FORM, LIMIT).map_err(Error::refused)?;
         for key in keys {
             if let Some(v) = form.get(*key) {
+                if *key == "name" {
+                    self.named |= value["name_typed"].as_bool().unwrap_or(false);
+                }
                 self.values.insert((*key).into(), v.clone());
             }
         }
@@ -116,48 +117,71 @@ impl State {
         }
         Ok(())
     }
-    /// Consumes the chosen file and keeps it with `store_file`.
+    /// Registration refreshes the dialog before any bytes arrive.
+    fn selection(&mut self, uploads: &Uploads) {
+        let entry = uploads.entries(UPLOAD).next();
+        let id = entry.map(|e| e.id);
+        if id != self.selection_id {
+            self.selection_id = id;
+            self.duplicates.clear();
+            self.errors.remove("file");
+            self.notice.clear();
+        }
+        if !self.named && self.value("source") == "internal" {
+            let name = entry.filter(|e| e.valid()).map(|e| e.name.clone());
+            self.values.insert("name".into(), name.unwrap_or_default());
+        }
+    }
+
+    /// A contract retry may reuse its stored file only until the next choice.
     async fn receive(
         &mut self,
         db: &mut Db,
         pages: &Pages,
         scope: &Scope,
-        uploads: &mut Uploads,
-    ) -> Result<()> {
-        self.errors.remove("file");
-        self.notice.clear();
-        let Some(file) = uploads.consume(UPLOAD).into_iter().next() else {
+        uploads: &Uploads,
+    ) -> Result<bool> {
+        self.selection(uploads);
+        if self
+            .stored
+            .as_ref()
+            .is_some_and(|(id, _)| Some(*id) != self.selection_id)
+        {
+            self.discard(db, pages, scope).await;
+        }
+        let Some(id) = self.selection_id else {
             self.errors
-                .insert("file".into(), vec!["needs a file chosen first".into()]);
-            return Ok(());
+                .insert("file".into(), vec!["is required".into()]);
+            return Ok(false);
         };
-        self.keep(db, pages, scope, file).await
-    }
-    /// Keeps one received file with `store_file` and names the document from
-    /// it when the name is still blank.
-    async fn keep(
-        &mut self,
-        db: &mut Db,
-        pages: &Pages,
-        scope: &Scope,
-        file: UploadedFile,
-    ) -> Result<()> {
+        let Some(file) = uploads
+            .ready(UPLOAD)
+            .into_iter()
+            .next()
+            .filter(|_| uploads.errors(UPLOAD).is_empty())
+        else {
+            // The file input shows progress or the specific refusal.
+            return Ok(false);
+        };
+        if self.value("name").trim().is_empty() {
+            self.values.insert("name".into(), file.name.to_owned());
+        }
+        if self.stored.is_some() {
+            return Ok(true);
+        }
         match pages
             .documents
             .store_file(
                 db,
                 scope,
                 Upload {
-                    bytes: &file.bytes,
-                    file_name: &file.name,
+                    bytes: file.bytes,
+                    file_name: file.name,
                 },
             )
             .await
         {
             Ok(stored) => {
-                if self.value("name").trim().is_empty() {
-                    self.values.insert("name".into(), stored.file_name.clone());
-                }
                 self.duplicates = pages
                     .documents
                     .duplicates_of_file(db, scope, &stored.sha256)
@@ -165,21 +189,18 @@ impl State {
                     .into_iter()
                     .map(|d| (d.id, d.name))
                     .collect();
-                // The file this one replaces is never attached now.
-                if let Some(replaced) = self.stored.replace(stored) {
-                    discard(db, pages, scope, replaced).await;
-                }
+                self.stored = Some((id, stored));
             }
             Err(error) => {
                 self.duplicates.clear();
                 self.notice = store_refusal(error)?;
             }
         }
-        Ok(())
+        Ok(self.stored.is_some())
     }
     /// Discards the file the dialog holds, when it is closed without filing.
     async fn discard(&mut self, db: &mut Db, pages: &Pages, scope: &Scope) {
-        if let Some(stored) = self.stored.take() {
+        if let Some((_, stored)) = self.stored.take() {
             discard(db, pages, scope, stored).await;
         }
     }
@@ -314,21 +335,13 @@ impl State {
         }
         Ok(body)
     }
-    /// The Upload step: the file input, or the file kept, with its own form.
+    /// Render inside the form whose submit waits for the upload.
     fn upload(&self, prefix: &str, uploads: &Uploads) -> Result<Html> {
         let mut body = Html::EMPTY;
-        if let Some(stored) = &self.stored {
-            body.push(&Html::text(&format!(
-                "Uploaded: {} ({}). Choose another file to replace it.",
-                stored.file_name,
-                size(stored.byte_size)
-            )));
-        }
         body.push(&render(
             uploads
                 .input(UPLOAD, format!("{prefix}-file"))
-                .label("File")
-                .hint("PDF, Office, OpenDocument, image, text or CSV."),
+                .label("File"),
         )?);
         if let Some(errors) = self.errors.get("file") {
             body.push(&Html::text(
@@ -339,20 +352,7 @@ impl State {
                     .join(" "),
             ));
         }
-        render(Form {
-            id: &format!("{prefix}-upload"),
-            event: "upload",
-            change: false,
-            class: "ui-after",
-            body,
-            actions: render(Button {
-                id: &format!("{prefix}-upload-button"),
-                button_type: "submit",
-                working: "Uploading…",
-                body: Html::text("Upload"),
-                ..Button::default()
-            })?,
-        })
+        Ok(body)
     }
 }
 
@@ -462,11 +462,9 @@ impl NewDocument {
         scope: &Scope,
         name: &str,
         value: &Value,
-        uploads: &mut Uploads,
     ) -> Result<bool> {
         match name {
             "document_change" => self.read(db, pages, scope, value).await?,
-            "upload" => self.state.receive(db, pages, scope, uploads).await?,
             "pick_related" => {
                 let (kind, id) = value["record"]
                     .as_str()
@@ -616,7 +614,7 @@ impl NewDocument {
         }
         match self.source() {
             Source::Internal => {
-                if let Some(stored) = &self.state.stored {
+                if let Some((_, stored)) = &self.state.stored {
                     input["artifact_id"] = json!(stored.artifact_id);
                 }
             }
@@ -635,21 +633,27 @@ impl NewDocument {
         pages: &Pages,
         scope: &Scope,
         credential: &str,
+        uploads: &mut Uploads,
         value: &Value,
     ) -> Result<Option<i64>> {
         self.read(db, pages, scope, value).await?;
         self.state.submitted = true;
         self.state.errors.clear();
         self.state.notice.clear();
-        if self.source() == Source::Internal && self.state.stored.is_none() {
-            self.state
-                .errors
-                .insert("file".into(), vec!["needs to be uploaded first".into()]);
+        if self.source() == Source::Internal
+            && !self.state.receive(db, pages, scope, uploads).await?
+        {
             return Ok(None);
         }
         let call = pages.call(scope, credential, "create", "core.document.create");
         match pages.contracts.submit(db, &call, self.input()).await {
-            Ok(result) => Ok(result["result"]["id"].as_i64()),
+            Ok(result) => {
+                uploads.clear(UPLOAD);
+                if self.source() == Source::External {
+                    self.state.discard(db, pages, scope).await;
+                }
+                Ok(result["result"]["id"].as_i64())
+            }
             Err(error) => {
                 self.state
                     .refused(error, "The document was not saved. Try again.")?;
@@ -659,7 +663,7 @@ impl NewDocument {
     }
 
     pub async fn render(
-        &self,
+        &mut self,
         db: &Db,
         pages: &Pages,
         scope: &Scope,
@@ -670,6 +674,7 @@ impl NewDocument {
         let prefix = "documents-new";
         let cancel_event = "close_modal";
         let (words, revision_words) = words;
+        self.state.selection(uploads);
         let state = &self.state;
         let related_document = self.related_document_id();
         let revision_options = match related_document {
@@ -699,27 +704,30 @@ impl NewDocument {
                 .hint("Enter a related document you can view."),
         };
         let mut body = state.feedback(words, revision_words, prefix)?;
-        let mut fields = vec![select(
+        let mut details = render(select(
             state.field(words, "documents", prefix, "source", "Source"),
             choices(&[("A file", "internal"), ("A link", "external")]),
             "",
-        )];
-        if self.source() == Source::External {
-            fields.push(
+        ))?;
+        if self.source() == Source::Internal {
+            details.push(&state.upload(prefix, uploads)?);
+        } else {
+            details.push(&render(
                 state
                     .field(words, "documents", prefix, "external_url", "Link")
                     .kind(InputKind::Url)
                     .required()
                     .attr("maxlength", "2000")
                     .hint("An https:// address."),
-            );
+            )?);
         }
-        fields.extend([
+        let mut fields = vec![
             state
                 .field(words, "documents", prefix, "name", "Name")
+                .attr("data-edited-marker", "name_typed")
                 .attr("maxlength", "255")
                 .hint(match self.source() {
-                    Source::Internal => "The file's name when left blank.",
+                    Source::Internal => "",
                     Source::External => "Required for a link.",
                 }),
             state
@@ -731,7 +739,7 @@ impl NewDocument {
                 self.options.categories.clone(),
                 "None",
             ),
-        ]);
+        ];
         if !self.options.sub_categories.is_empty() {
             fields.push(select(
                 state.field(words, "documents", prefix, "sub_category", "Sub-category"),
@@ -788,7 +796,6 @@ impl NewDocument {
                 )
                 .attr("maxlength", "100"),
         ]);
-        let mut details = Html::EMPTY;
         for field in fields {
             details.push(&render(field)?);
         }
@@ -820,9 +827,6 @@ impl NewDocument {
                     state.sentences(words, "related"),
                 ))?);
             }
-        }
-        if self.source() == Source::Internal {
-            body.push(&state.upload(prefix, uploads)?);
         }
         body.push(&details_form(
             prefix,
@@ -917,43 +921,7 @@ impl NewRevision {
                 .collect(),
         }
     }
-    /// The dialog's own events; `false` for an event it does not own.
-    pub async fn event(
-        &mut self,
-        db: &mut Db,
-        pages: &Pages,
-        scope: &Scope,
-        name: &str,
-        value: &Value,
-        uploads: &mut Uploads,
-    ) -> Result<bool> {
-        match name {
-            "document_change" => self.state.read(
-                value,
-                &[
-                    "revision",
-                    "change_log",
-                    "external_url",
-                    "label",
-                    "replaces_revision_id",
-                ],
-            )?,
-            "upload" => self.state.receive(db, pages, scope, uploads).await?,
-            _ => return Ok(false),
-        }
-        Ok(true)
-    }
-    /// Saves through `core.document.add_revision`; `true` once saved.
-    pub async fn submit(
-        &mut self,
-        db: &mut Db,
-        pages: &Pages,
-        scope: &Scope,
-        credential: &str,
-        id: i64,
-        version: i64,
-        value: &Value,
-    ) -> Result<bool> {
+    pub fn change(&mut self, value: &Value) -> Result<()> {
         self.state.read(
             value,
             &[
@@ -963,7 +931,21 @@ impl NewRevision {
                 "label",
                 "replaces_revision_id",
             ],
-        )?;
+        )
+    }
+    /// Saves through `core.document.add_revision`; `true` once saved.
+    pub async fn submit(
+        &mut self,
+        db: &mut Db,
+        pages: &Pages,
+        scope: &Scope,
+        credential: &str,
+        document: (i64, i64),
+        uploads: &mut Uploads,
+        value: &Value,
+    ) -> Result<bool> {
+        let (id, version) = document;
+        self.change(value)?;
         self.state.submitted = true;
         self.state.errors.clear();
         self.state.notice.clear();
@@ -999,15 +981,13 @@ impl NewRevision {
             }
         }
         match self.source {
-            Source::Internal => match &self.state.stored {
-                Some(stored) => input["artifact_id"] = json!(stored.artifact_id),
-                None => {
-                    self.state
-                        .errors
-                        .insert("file".into(), vec!["needs to be uploaded first".into()]);
+            Source::Internal => {
+                if !self.state.receive(db, pages, scope, uploads).await? {
                     return Ok(false);
                 }
-            },
+                let (_, stored) = self.state.stored.as_ref().ok_or(Error::Internal)?;
+                input["artifact_id"] = json!(stored.artifact_id);
+            }
             Source::External => input["external_url"] = json!(self.state.value("external_url")),
         }
         let call = pages.call(
@@ -1017,7 +997,10 @@ impl NewRevision {
             "core.document.add_revision",
         );
         match pages.contracts.submit(db, &call, input).await {
-            Ok(_) => Ok(true),
+            Ok(_) => {
+                uploads.clear(UPLOAD);
+                Ok(true)
+            }
             Err(error) => {
                 self.state
                     .refused(error, "The revision was not saved. Try again.")?;
@@ -1026,18 +1009,19 @@ impl NewRevision {
         }
     }
     pub fn render(
-        &self,
+        &mut self,
         uploads: &Uploads,
         words: &bilibi_grid::RecordWords,
         prefix: &str,
         cancel_event: &str,
     ) -> Result<Html> {
+        self.state.selection(uploads);
         let state = &self.state;
         let mut body = state.feedback(words, words, prefix)?;
-        if self.source == Source::Internal {
-            body.push(&state.upload(prefix, uploads)?);
-        }
         let mut details = Html::EMPTY;
+        if self.source == Source::Internal {
+            details.push(&state.upload(prefix, uploads)?);
+        }
         if self.source == Source::External {
             details.push(&render(
                 state

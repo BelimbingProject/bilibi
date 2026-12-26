@@ -437,10 +437,8 @@ impl Detail {
     ) -> Result<Option<LiveBody>> {
         let name = event(value)?;
         if let Some(dialog) = &mut self.dialog {
-            if dialog
-                .event(db, &self.pages, scope, name, value, &mut self.uploads)
-                .await?
-            {
+            if name == "document_change" {
+                dialog.change(value)?;
                 return Ok(None);
             }
         }
@@ -727,6 +725,7 @@ impl Detail {
                 }
             }
             "close_modal" => {
+                self.uploads.clear(dialog::UPLOAD);
                 if let Some(mut dialog) = self.dialog.take() {
                     dialog.discard(db, &self.pages, scope).await;
                 }
@@ -743,8 +742,8 @@ impl Detail {
                         &pages,
                         scope,
                         credential,
-                        self.id,
-                        document.version,
+                        (self.id, document.version),
+                        &mut self.uploads,
                         value,
                     )
                     .await?
@@ -1858,7 +1857,7 @@ impl Detail {
                 }
             });
         }
-        if let Some(dialog) = &self.dialog {
+        if let Some(dialog) = &mut self.dialog {
             body.push(&dialog.render(
                 &self.uploads,
                 &revision_words,

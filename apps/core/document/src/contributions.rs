@@ -600,5 +600,5 @@ inventory::submit! { Contribution::new(PAGE_WRITES, "core/document.pages", prove
         ("copy", "core.document.copy"),
         ("merge", "core.document.merge"),
     ],
-    pending: Pending::Temporary { events: &["upload", "quick_create", "close_modal", "close_quick"], reason: "Storing a file (upload, Add document) and discarding the one a closed dialog stored take bytes outside a contract; Artifacts bounds contract input at 1 MiB. Agent-supplied files: issue 133.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
+    pending: Pending::Temporary { events: &["quick_create", "create", "add_revision", "close_modal", "close_quick"], reason: "The dialogs store and discard private files outside the document and revision contracts. The contracts receive only the stored file reference.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
 }) }

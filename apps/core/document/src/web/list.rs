@@ -270,10 +270,7 @@ impl Index {
     ) -> Result<Option<LiveBody>> {
         let name = event(value)?;
         if let Some(dialog) = &mut self.dialog {
-            if dialog
-                .event(db, &self.pages, scope, name, value, &mut self.uploads)
-                .await?
-            {
+            if dialog.event(db, &self.pages, scope, name, value).await? {
                 return Ok(None);
             }
         }
@@ -342,7 +339,7 @@ impl Index {
                 };
                 if value.get("more").is_some() {
                     let dialog = quick
-                        .expand(db, &pages, scope, &mut self.uploads, value)
+                        .expand(db, &pages, scope, &self.uploads, value)
                         .await?;
                     self.quick = None;
                     self.dialog = Some(dialog);
@@ -381,7 +378,10 @@ impl Index {
                 let Some(dialog) = &mut self.dialog else {
                     return Ok(None);
                 };
-                if let Some(id) = dialog.submit(db, &pages, scope, credential, value).await? {
+                if let Some(id) = dialog
+                    .submit(db, &pages, scope, credential, &mut self.uploads, value)
+                    .await?
+                {
                     self.dialog = None;
                     return Ok(Some(LiveBody {
                         redirect: Some(path(id)),
@@ -802,7 +802,7 @@ impl Index {
             body: render(table)?,
             ..Card::default()
         })?);
-        if let Some(dialog) = &self.dialog {
+        if let Some(dialog) = &mut self.dialog {
             body.push(
                 &dialog
                     .render(
@@ -816,7 +816,7 @@ impl Index {
                     .await?,
             );
         }
-        if let Some(quick) = &self.quick {
+        if let Some(quick) = &mut self.quick {
             body.push(&quick.render(
                 &self.uploads,
                 &words,

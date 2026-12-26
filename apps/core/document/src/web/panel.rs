@@ -266,7 +266,7 @@ impl Panel {
             body,
             ..Card::default()
         })?);
-        if let Some(quick) = &self.quick {
+        if let Some(quick) = &mut self.quick {
             card.push(&quick.render(
                 &self.uploads,
                 &words,
@@ -275,7 +275,7 @@ impl Panel {
                 self.framed,
             )?);
         }
-        if let Some(dialog) = &self.dialog {
+        if let Some(dialog) = &mut self.dialog {
             let revision_words =
                 bilibi_grid::RecordWords::load(&**client, scope, "document_revisions").await?;
             card.push(
@@ -331,10 +331,7 @@ impl Panel {
     ) -> Result<()> {
         let name = event(value)?;
         if let Some(dialog) = &mut self.dialog {
-            if dialog
-                .event(db, &self.pages, scope, name, value, &mut self.uploads)
-                .await?
-            {
+            if dialog.event(db, &self.pages, scope, name, value).await? {
                 return Ok(());
             }
         }
@@ -363,7 +360,7 @@ impl Panel {
                 };
                 if value.get("more").is_some() {
                     let dialog = quick
-                        .expand(db, &pages, scope, &mut self.uploads, value)
+                        .expand(db, &pages, scope, &self.uploads, value)
                         .await?;
                     self.quick = None;
                     self.dialog = Some(dialog);
@@ -390,7 +387,7 @@ impl Panel {
                     return Ok(());
                 };
                 if dialog
-                    .submit(db, &pages, scope, credential, value)
+                    .submit(db, &pages, scope, credential, &mut self.uploads, value)
                     .await?
                     .is_some()
                 {
