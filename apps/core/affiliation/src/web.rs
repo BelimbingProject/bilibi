@@ -18,7 +18,7 @@ use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy};
 use bilibi_locale::Locales;
 use bilibi_module_registry::contributions::{PageWrites, Pending, PAGE_WRITES};
-use bilibi_principal_directory::{PrincipalDirectory, PrincipalKind, PrincipalRef, Query};
+use bilibi_principal_directory::PrincipalDirectory;
 use bilibi_tenancy::{PartyProofs, Scope};
 use bilibi_ui::{
     list_state::{InvalidPageSize, FILTERS_FORM},
@@ -35,6 +35,8 @@ use std::{
     collections::{hash_map, BTreeMap, HashMap},
     sync::{Arc, LazyLock},
 };
+
+mod labels;
 
 bilibi_table_columns::table_columns! { "core/affiliation",
     static AFFILIATIONS = bilibi_table_columns::TableColumns::new("person_affiliations")
@@ -433,43 +435,9 @@ impl Panel {
                 day.insert(self.today(db, scope, Some(company)).await?);
             }
         }
-        let client = db.get().await?;
-        let mut labels: HashMap<i64, String> = HashMap::new();
-        match self.host {
-            Host::Person(_) => {
-                let ids: Vec<_> = days.keys().copied().collect();
-                let companies = self
-                    .pages
-                    .proofs
-                    .organisations_named(&**client, scope, &ids)
-                    .await?;
-                labels.extend(
-                    companies
-                        .into_iter()
-                        .map(|company| (company.id.get(), company.name)),
-                );
-            }
-            Host::Organisation(_) => {
-                let persons: Vec<PrincipalRef> = found
-                    .iter()
-                    .map(|a| {
-                        PrincipalRef::new(PrincipalKind::Person, a.affiliation.person_id.get())
-                    })
-                    .collect::<std::result::Result<_, _>>()
-                    .map_err(|_| Error::Internal)?;
-                if !persons.is_empty() {
-                    let ranked = self
-                        .pages
-                        .directory
-                        .rank(&**client, scope, &persons, &Query::default())
-                        .await
-                        .map_err(|_| Error::Internal)?;
-                    for principal in persons {
-                        labels.insert(principal.id(), ranked.label(principal));
-                    }
-                }
-            }
-        }
+        let labels = self
+            .party_labels(db, scope, &found, days.keys().copied())
+            .await?;
         Ok(found
             .into_iter()
             .map(|affiliation| {
