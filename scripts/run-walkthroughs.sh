@@ -896,7 +896,11 @@ unmount_container() {
 # Pinning refuses a checkout with uncommitted changes; the other walkthroughs
 # do not need the pin, so that is not a reason to run none of them.
 step 'Pin the composition and build the app and the fixture'
-cargo metadata --format-version 1 >"$work/metadata"
+if [[ $build_only == 1 ]]; then
+  cargo metadata --format-version 1 >"$work/metadata"
+else
+  cargo metadata --format-version 1 >/dev/null
+fi
 python3 scripts/discover-modules.py --pin ||
   echo '::warning::The composition is not pinned, so records-equivalence will fail'
 prepare_stylesheet
