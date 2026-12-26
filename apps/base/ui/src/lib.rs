@@ -18,6 +18,8 @@ pub mod board;
 pub mod calendar;
 mod chart;
 mod chart_window;
+mod coded_field;
+pub use coded_field::CodedField;
 mod colour;
 pub use colour::{ColourChoice, ColourInput, ColourRole};
 mod components;

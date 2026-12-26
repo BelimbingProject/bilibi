@@ -277,6 +277,43 @@ function measurePage() {
     add('unnamed', `icon-only ${el.tagName.toLowerCase()}${el.id ? '#' + el.id : ''} has no name or tooltip`);
   }
 
+  // A hidden editor contains its own copy of a fact. Compare only read text.
+  const visible = selector => [...root.querySelectorAll(selector)].filter(el => !el.closest('details:not([open])') && shown(el));
+  const readText = el => el.innerText.trim().replace(/\s+/g, ' ');
+  for (const grid of visible('[data-facts]')) {
+    const facts = [...grid.querySelectorAll(':scope > dl > [data-fact]')].filter(shown);
+    const blanks = facts.filter(fact => {
+      const value = fact.querySelector('dd');
+      if (!value || !shown(value) || readText(value) !== '—') return false;
+      const rect = value.getBoundingClientRect();
+      return rect.top < vh && rect.bottom > 0;
+    });
+    if (facts.length > 10 || blanks.length >= 6) {
+      add('facts', `${grid.querySelector('dl')?.id || 'Facts'}: ${facts.length} fields, ${blanks.length} visible dashes above the fold`);
+    }
+  }
+  const values = new Set(visible('[data-badge], [data-fact] > dd').map(readText));
+  for (const subtitle of visible('[data-page-header] > div:first-child > p')) {
+    if (readText(subtitle) && values.has(readText(subtitle))) {
+      add('echo', 'Page subtitle repeats a badge or fact');
+    }
+  }
+  const headings = visible('h2, h3, [role="heading"]');
+  for (const tab of visible('[data-tab][aria-current="page"]')) {
+    const heading = headings.find(h => tab.compareDocumentPosition(h) & Node.DOCUMENT_POSITION_FOLLOWING);
+    if (heading && readText(tab).replace(/\s+\d+$/, '') === readText(heading)) {
+      add('echo', `Active tab${tab.id ? ' ' + tab.id : ''} repeats the next heading`);
+    }
+  }
+  const cards = visible('[data-card]');
+  for (const empty of visible('[data-empty-state]')) {
+    const card = empty.closest('[data-card]');
+    if (!card || card === cards[0]) continue;
+    if (![...card.querySelectorAll('a[href], button:enabled, input:enabled, [role="button"]')].some(shown)) {
+      add('empty-card', `${card.id || empty.id || 'Secondary card'} is open and empty with no action`);
+    }
+  }
+
   return {viewport: {width: vw, height: vh, coarse}, issues};
 }
 

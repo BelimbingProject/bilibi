@@ -225,3 +225,64 @@ impl UserService {
             .await
     }
 }
+
+/// Read-first owner or assignee. Supply the current staff member separately
+/// from the authorized search results: typing must never change the read value.
+pub struct StaffInlinePicker<'a> {
+    pub id: &'a str,
+    pub label: &'a str,
+    pub selected: Option<&'a StaffChoice>,
+    pub editable: bool,
+    pub editing: bool,
+    pub query: &'a str,
+    pub hits: &'a [StaffChoice],
+    pub open_event: &'a str,
+    pub search_event: &'a str,
+    pub pick_event: &'a str,
+    pub clear_event: &'a str,
+    pub cancel_event: &'a str,
+    pub status: bilibi_ui::CommitStatus,
+}
+
+impl StaffInlinePicker<'_> {
+    /// Search posts `staff[search]`; a pick raises `record=<account id>`.
+    pub fn inline(self) -> bilibi_ui::InlinePicker {
+        bilibi_ui::InlinePicker {
+            id: self.id.into(),
+            label: self.label.into(),
+            form_id: format!("{}-form", self.id),
+            search_name: "staff[search]".into(),
+            selected: self
+                .selected
+                .map(|staff| staff.id.to_string())
+                .unwrap_or_default(),
+            display: self
+                .selected
+                .map(|staff| bilibi_ui::Html::text(&staff.name))
+                .unwrap_or_default(),
+            editable: self.editable,
+            editing: self.editing,
+            query: self.query.into(),
+            placeholder: self.selected.map_or("", |staff| &staff.name).into(),
+            hits: self
+                .hits
+                .iter()
+                .map(|staff| bilibi_ui::PickerHit {
+                    value: staff.id.to_string(),
+                    label: staff.name.clone(),
+                    kind_label: String::new(),
+                    instant: None,
+                })
+                .collect(),
+            open_event: self.open_event.into(),
+            search_event: self.search_event.into(),
+            pick_event: self.pick_event.into(),
+            clear_event: self.clear_event.into(),
+            clear_label: format!("Clear {}", self.label),
+            cancel_event: self.cancel_event.into(),
+            key: String::new(),
+            status: self.status,
+        }
+        .unassigned()
+    }
+}

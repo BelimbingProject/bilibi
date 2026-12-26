@@ -10,6 +10,7 @@ values and their provenance live in `base_settings` through `base/settings`, so
 every read and write carries the sealed tenancy `Scope`. Do not read or write
 those rows directly, and do not keep a second locale list in a template or host.
 
+- [`LocaleField::choices()`](../ui/README.md#coded-fields) offers the supported codes with language and region names in forms and inline facts.
 - `Locales::resolve(client, actor, bootstrap)` follows one order: the actor's own
   override → stored global locale → inference from `Bootstrap` → declared default
   (`en-MY`). It returns `Resolved { locale, language, source, inferred_country,

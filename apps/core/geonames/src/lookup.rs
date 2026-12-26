@@ -796,3 +796,18 @@ fn fold_latin(ch: char) -> Option<&'static str> {
         _ => return None,
     })
 }
+
+/// Country names and ISO codes from the same catalogue as address forms.
+pub struct CountryField;
+
+impl CountryField {
+    pub async fn load(geo: &Geonames, db: &Db) -> Result<bilibi_ui::CodedField> {
+        let options = geo
+            .country_options(db)
+            .await?
+            .into_iter()
+            .map(|(label, iso)| bilibi_ui::Choice::new(label, iso))
+            .collect();
+        Ok(bilibi_ui::CodedField::new(options))
+    }
+}

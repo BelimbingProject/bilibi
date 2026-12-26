@@ -1131,3 +1131,32 @@ impl Currencies {
         Ok(Ok(rate))
     }
 }
+
+/// Current currencies in tenant usage order. Keep aliases searchable in the
+/// list without crowding the closed control or the read value.
+pub struct CurrencyField;
+
+impl CurrencyField {
+    pub async fn load(
+        currencies: &Currencies,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+    ) -> Result<bilibi_ui::CodedField> {
+        let options = currencies
+            .current(client, scope)
+            .await?
+            .into_iter()
+            .map(|currency| {
+                let mut choice = currency.choice();
+                choice.label = format!("{} · {}", currency.code, currency.name);
+                choice.detail = currency
+                    .extra_names()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                choice
+            })
+            .collect();
+        Ok(bilibi_ui::CodedField::new(options))
+    }
+}

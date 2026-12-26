@@ -13,7 +13,7 @@ mod catalog;
 mod money;
 mod numbers;
 
-pub use catalog::{Entry, SUPPORTED};
+pub use catalog::{Entry, LocaleField, SUPPORTED};
 pub use money::{money, money_in_full, round_money, unit_price, UNIT_PRICE_PLACES};
 pub use numbers::{grouped, Numbers};
 
@@ -504,7 +504,7 @@ inventory::submit! {
     Module {
         id: "base/locale",
         layer: bilibi_module_registry::Layer::Base,
-        dependencies: &["base/settings"],
+        dependencies: &["base/settings", "base/ui"],
         migrations: &[],
         services: &[Service { id: "base/locale.locales", factory: |services| {
             Ok(Arc::new(Locales::new(services.get::<Settings>("base/settings.store")?)))

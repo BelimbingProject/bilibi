@@ -26,6 +26,8 @@ Attach a paginated list's `Pagination` directly to its `FlexTable` with `.pagina
 
 ## History
 
+For secondary history, call `history.expandable_card("status-changes", "status change")?`. Use a card ID distinct from the timeline ID. The closed card uses the history label and counts changes. Mark creation with `Circle::Created` to keep it in the timeline but out of the count. An empty or creation-only history returns empty HTML.
+
 Render `history::History::new(id, label, events, &display.timezone, display.mode.as_str())` with `Html::render`. Pass events in display order with stable page-unique IDs and UTC `jiff::Timestamp` instants. The component groups adjacent events by the date in the top-bar zone and follows changes to the display mode.
 
 Set the event circle, person and tags from the facts the reader may see. Use `Person::ai` with the recorded handle for AI changes. Use `Details` with an entry ID and approved display facts; it opens under the entry. For an AI change, name the account it acted for as a fact. Supply display strings and mask sensitive values before passing anything to the component. A failure takes a plain reason and an optional shared `Button` wired to the owner action.
@@ -347,13 +349,19 @@ Below `md` the board shows one column at a time with a column switcher whose lin
 
 Set `PickerHit::instant` from the reader’s `DisplayContext::render` when a hit needs a timestamp. It appears on its own line below the name, so a truncated name leaves the timestamp visible. The timestamp follows the reader’s time display, including device-local time. Use `detail_below()` to place `PickerHit::kind_label` on a second muted line instead of inline, and `open_on_focus()` to open the dropdown with initial hits as soon as the search box takes focus.
 
+## Coded fields
+
+Use `CountryField::load(geo, db).await?`, `CurrencyField::load(currencies, client, scope).await?` or `LocaleField::choices()` from the catalogue owner. Each returns a `CodedField`. Use `.in_form(id, name, label).value(code)` for a searchable `Combobox` or `.inline(field)?` with an `InlineField` holding the saved code for an `InlineChoice`. Both show the catalogue label and post the code. The record owner validates it on save.
+
+For staff assignments use [StaffInlinePicker](../../core/user/README.md#staff-choice). An empty assignment keeps the same pencil and keyboard controls through `InlinePicker::unassigned`.
+
 ## Time zone field
 
 `TimeZoneField` is the one field for an IANA time zone; a page never lists the zones itself. Source: [`src/time_zone.rs`](src/time_zone.rs).
 
 - **Search on the server.** Typing posts `{form}[{key}_search]`; answer with `bilibi_datetime::timezone_hits(query, current)` (at most 20 zones, each with its UTC offset now), so the page never carries the ~600 zones.
 - **In a form** (a create dialog): `in_form(errors)` draws a `RecordPicker` with `form_choice`. A pick fills the hidden `{form}[{key}]` and sends the form's change; the zone then shows with its offset beside Change. Add `hint` and `required` on the returned picker.
-- **As a record fact** that saves at once: `fact(TimeZoneFact { .. })` draws an `InlinePicker`; a pick raises its pick event with `record=<zone>`. Core Company's Time zone fact is the running owner.
+- **As a record fact** that saves at once: `inline(TimeZoneFact { .. })` draws an `InlinePicker`; a pick raises its pick event with `record=<zone>`. Core Company's Time zone fact is the running owner.
 - **Check on save.** A hit raises the bare zone name; the owner still validates it with `bilibi_datetime::valid_timezone`.
 - Pass the held zone with `chosen(zone, offset)`, the offset from `bilibi_datetime::utc_offset_label`.
 

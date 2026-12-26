@@ -537,6 +537,16 @@ pub struct InlinePicker {
 }
 
 impl InlinePicker {
+    /// Empty assignments use the same trigger and keyboard behaviour as
+    /// named assignments. Never offer to clear an already empty value.
+    pub fn unassigned(mut self) -> Self {
+        if self.selected.is_empty() {
+            self.display = Html::text("Unassigned");
+            self.clear_event.clear();
+        }
+        self
+    }
+
     pub fn combobox(&self) -> crate::Combobox {
         crate::Combobox::new(format!("{}-input", self.id), &self.search_name)
             .value(&self.selected)

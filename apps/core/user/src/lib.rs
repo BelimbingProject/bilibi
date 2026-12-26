@@ -536,7 +536,8 @@ pub use contributions::{
     CREATE, DELETE, DESK_MANAGE, INVITE, LIST, RESET_TWO_FACTOR, UPDATE, VIEW,
 };
 pub use staff_choices::{
-    StaffAssignment, StaffChoice, ASSIGNMENTS, STAFF_CHOICE_MAX, STAFF_SEARCH_MAX,
+    StaffAssignment, StaffChoice, StaffInlinePicker, ASSIGNMENTS, STAFF_CHOICE_MAX,
+    STAFF_SEARCH_MAX,
 };
 #[doc(hidden)]
 pub use {

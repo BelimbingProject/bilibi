@@ -6,6 +6,7 @@ The one currency list, the currencies each tenant has used, a base currency, dat
 
 | I need | Call |
 | --- | --- |
+| A form or inline currency fact | [`CurrencyField::load(currencies, client, scope)`](../../base/ui/README.md#coded-fields) shows code and name, with common names such as RM and RMB in search |
 | A currency dropdown | `currencies.combobox(client, scope, id, name, label)`, or `choices` for the options: every current currency, the used ones first |
 | Show a stored code, even a withdrawn one | `currencies.get(client, scope, code)` (`name`, `minor_units`, `withdrawn`, `used`) |
 | Check a code for a **new** record | `currencies.check(&mut tx, scope, code)` in the commit, on the write's own transaction; refuses `Unknown` and `Withdrawn`, and marks the currency used |

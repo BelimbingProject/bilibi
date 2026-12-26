@@ -217,167 +217,51 @@ pub(super) async fn custom_facts<'a>(
         statuses,
         ..
     } = *ctx;
-    let id = company.id;
-    let custom_fields = crate::field_contributions::custom_fields().map_err(|_| Error::Internal)?;
-    let mut facts = Vec::new();
-    for definition in custom_defs {
-        let name = crate::field_contributions::custom_name(&definition.key);
-        let stored = held.get(&definition.key);
-        let parent = definition
-            .parent_field
-            .as_deref()
-            .and_then(|key| held.get(key))
-            .and_then(Value::as_str);
-        let value = stored.and_then(Value::as_str).unwrap_or_default();
-        let id_attr = format!("company-{}", name.replace('_', "-"));
-        if definition.kind == bilibi_custom_fields::Kind::Reference {
-            let pill = reference_pill(named, definition, Some(value), &id_attr, workspace)?;
-            let value_html = if editable {
-                let errors = match statuses.get(&name) {
-                    CommitStatus::Error(message) => vec![message],
-                    _ => Vec::new(),
-                };
-                let target = definition.target.as_deref().ok_or(Error::Internal)?;
-                let selected = pill.map(|pill| (format!("{target}:{value}"), pill));
-                let mut picker = render(&Form {
-                    id: &format!("{id_attr}-form"),
-                    event: CUSTOM_REFERENCE_SEARCH,
-                    change: true,
-                    body: custom_picker(custom, definition, &name, selected, errors, true)?,
-                    ..Form::default()
-                })?;
-                picker.push(&render(&CommitOutcome::saved(
-                    format!("{id_attr}-status"),
-                    statuses.get(&name),
-                ))?);
-                picker
-            } else {
-                match pill {
-                    Some(pill) => render(&pill)?,
-                    None => render(&MutedValue { text: "—" })?,
+    crate::field_contributions::custom_fields()?
+        .inline_facts(
+            client,
+            scope,
+            custom_defs,
+            bilibi_custom_fields::InlineFacts {
+                prefix: "company",
+                record_id: company.id,
+                version: company.version,
+                save_event: "save_custom_field",
+                values: held,
+                display,
+                statuses,
+                editable,
+            },
+            |definition, name, id_attr, value| {
+                let pill = reference_pill(named, definition, Some(value), id_attr, workspace)?;
+                if editable {
+                    let errors = match statuses.get(name) {
+                        CommitStatus::Error(message) => vec![message],
+                        _ => Vec::new(),
+                    };
+                    let target = definition.target.as_deref().ok_or(Error::Internal)?;
+                    let selected = pill.map(|pill| (format!("{target}:{value}"), pill));
+                    let mut picker = render(&Form {
+                        id: &format!("{id_attr}-form"),
+                        event: CUSTOM_REFERENCE_SEARCH,
+                        change: true,
+                        body: custom_picker(custom, definition, name, selected, errors, true)?,
+                        ..Form::default()
+                    })?;
+                    picker.push(&render(&CommitOutcome::saved(
+                        format!("{id_attr}-status"),
+                        statuses.get(name),
+                    ))?);
+                    Ok(picker)
+                } else {
+                    match pill {
+                        Some(pill) => render(&pill),
+                        None => render(&MutedValue { text: "—" }),
+                    }
                 }
-            };
-            facts.push(Fact {
-                title: &definition.label,
-                id: "",
-                value: value_html,
-            });
-            continue;
-        }
-        let codes = bilibi_custom_fields::codes_of(stored);
-        let inline_value = if definition.kind == bilibi_custom_fields::Kind::Choices {
-            codes.join(",")
-        } else {
-            value.to_owned()
-        };
-        let mut field = InlineField::new(
-            id_attr,
-            name.clone(),
-            format!("Edit {}", definition.label),
-            inline_value,
+            },
         )
-        .version(company.version)
-        .allow_empty()
-        .status(statuses.get(&name));
-        field.save_event = "save_custom_field".into();
-        field.id_value = id.to_string();
-        field.editable = editable;
-        if let Some(help) = &definition.help {
-            field.hint = help.clone();
-        }
-        let value_html = match definition.kind {
-            bilibi_custom_fields::Kind::Choice => {
-                let display_text = custom_fields
-                    .choice_text(client, scope, definition, stored)
-                    .await?;
-                let editor = Combobox::new(format!("{name}-input"), &name)
-                    .value(value)
-                    .options(
-                        custom_fields
-                            .choice_options(client, scope, definition, &[value], parent)
-                            .await?,
-                    )
-                    .wrapper_class("mb-0");
-                render(&InlineChoice {
-                    field,
-                    display: Html::text(if display_text.is_empty() {
-                        "—"
-                    } else {
-                        &display_text
-                    }),
-                    editor: render(&editor)?,
-                })?
-            }
-            bilibi_custom_fields::Kind::Choices => {
-                let display_text = custom_fields
-                    .choice_text(client, scope, definition, stored)
-                    .await?;
-                let editor = MultiSelect::new(format!("{name}-input"), &name)
-                    .label(&definition.label)
-                    .in_fact()
-                    .options(
-                        custom_fields
-                            .choice_options(client, scope, definition, &codes, parent)
-                            .await?,
-                    )
-                    .values(codes.iter().map(|code| (*code).to_owned()).collect())
-                    .wrapper_class("mb-0");
-                render(&InlineChoice {
-                    field,
-                    display: Html::text(if display_text.is_empty() {
-                        "—"
-                    } else {
-                        &display_text
-                    }),
-                    editor: render(&editor)?,
-                })?
-            }
-            bilibi_custom_fields::Kind::Date => {
-                field = field.input_type("date");
-                if let Ok(date) = value.parse::<jiff::civil::Date>() {
-                    field = field.display_value(display.render_date(date));
-                }
-                render(&InlineEdit { field })?
-            }
-            bilibi_custom_fields::Kind::LongText => render(&InlineLongText { field, rows: 5 })?,
-            bilibi_custom_fields::Kind::Boolean => {
-                let editor = Field::named(&name)
-                    .id(format!("{name}-input"))
-                    .label(&definition.label)
-                    .value(value)
-                    .kind(InputKind::Switch);
-                render(&InlineChoice {
-                    field,
-                    display: Html::text(match value {
-                        "true" => "Yes",
-                        "false" => "No",
-                        _ => "—",
-                    }),
-                    editor: render(&editor)?,
-                })?
-            }
-            bilibi_custom_fields::Kind::Email => render(&InlineEdit {
-                field: field.input_type("email"),
-            })?,
-            bilibi_custom_fields::Kind::Phone => render(&InlineEdit {
-                field: field.input_type("tel"),
-            })?,
-            bilibi_custom_fields::Kind::Link => render(&InlineEdit {
-                field: field.input_type("url"),
-            })?,
-            bilibi_custom_fields::Kind::Number => render(&InlineEdit {
-                field: field.input_type("text"),
-            })?,
-            bilibi_custom_fields::Kind::Text => render(&InlineEdit { field })?,
-            bilibi_custom_fields::Kind::Reference => unreachable!("handled above"),
-        };
-        facts.push(Fact {
-            title: &definition.label,
-            id: "",
-            value: value_html,
-        });
-    }
-    Ok(facts)
+        .await
 }
 
 pub(super) fn activities_fact<'a>(

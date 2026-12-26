@@ -230,6 +230,8 @@ The account binder locks any delegated credentials and browser sessions (`Creden
 
 ## Staff choice
 
+Use `StaffInlinePicker { .. }.inline()` for a record owner. Supply the selected `StaffChoice` separately from the search hits, or `None` for Unassigned. Opening shows the search in place. Answer `staff[search]` with `search_staff`, then check the chosen account again on save. A pick sends its ID as `record`. Leave `clear_event` empty for a required assignment.
+
 **Use `UserService::search_staff(scope, capability, text)` (or `search_staff_on(client, scope, capability, text)` on your transaction) to pick any active staff account of the tenant for an assignment control.** `PrincipalDirectory` only names accounts you already hold, `list_users` needs `admin.user.list` and `list_company_accounts` is limited to one company's desks.
 
 - **Register the capability.** Declare which of your own capabilities is the authority to assign staff: `bilibi_user::declare_staff_assignment!("domain/module", StaffAssignment::new("domain.module.thing.assign"));`. Boot refuses a key your module did not declare in its own vocabulary, a key declared twice, and a module that does not list `core/user` in its descriptor dependencies.

@@ -10,7 +10,7 @@ use crate::{
 };
 
 /// The field's search and the zone it holds; draw it with [`Self::in_form`]
-/// or [`Self::fact`].
+/// or [`Self::inline`].
 #[derive(Clone, Debug)]
 pub struct TimeZoneField {
     id: String,
@@ -110,7 +110,7 @@ impl TimeZoneField {
     /// A record fact that saves at once: clicking it opens the search in its
     /// place with the held zone marked, a pick raises `pick_event` with
     /// `record=<zone>`, the clear icon `clear_event`, Escape `cancel_event`.
-    pub fn fact(self, fact: TimeZoneFact<'_>) -> InlinePicker {
+    pub fn inline(self, fact: TimeZoneFact<'_>) -> InlinePicker {
         InlinePicker {
             form_id: format!("{}-form", self.id),
             search_name: format!("{}[{}_search]", self.form, self.key),

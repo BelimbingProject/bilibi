@@ -7,6 +7,8 @@
 mod declaration;
 mod definitions;
 mod grid;
+mod inline;
+pub use inline::InlineFacts;
 mod operations;
 mod present;
 mod values;
