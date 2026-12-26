@@ -575,7 +575,7 @@ async fn main() -> Result<()> {
                 .is_some(),
     );
 
-    // Link a Person and desk in Cas AD so the Cas AD membership has full workplace standing.
+    // Link a Person in Cas AD. Accepting the invitation already seated the desk.
     let cas_ad_person_raw: i64 = client
         .query_one(
             "INSERT INTO persons(tenant_id,code,name,kind,email) VALUES(2,'op_cas_ad','Operator Cas AD Person','human',$1) RETURNING id",
@@ -588,12 +588,6 @@ async fn main() -> Result<()> {
         .execute(
             "UPDATE users SET person_id=$1,last_desk_id=100 WHERE tenant_id=2 AND id=$2",
             &[&cas_ad_person_raw, &op_cas_ad_user],
-        )
-        .await?;
-    client
-        .execute(
-            "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(2,$1,100)",
-            &[&op_cas_ad_user],
         )
         .await?;
 

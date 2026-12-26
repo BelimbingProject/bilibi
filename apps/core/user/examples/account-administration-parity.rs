@@ -1461,7 +1461,9 @@ async fn main() -> Result<(), Error> {
         )
         .await?;
     let browser = app.security.guard(db, &login.token).await?;
-    assert!(browser.actor().person().is_none() && browser.current_company().is_none());
+    // Unlinking the contact ends the session and clears the person. The desk
+    // stays on the account, so the next sign-in still has a company.
+    assert!(browser.actor().person().is_none() && browser.current_company().is_some());
     let agent = Agent::connect(&access, db, &browser).await?;
     let own_version = version(&client, tenant, user).await?;
     commit(
@@ -1473,7 +1475,7 @@ async fn main() -> Result<(), Error> {
     )
     .await?;
     checks.check(
-        "AI can rename a member without a desk",
+        "AI can rename a member after unlinking their contact",
         version(&client, tenant, user).await? == own_version + 1,
         (),
     );

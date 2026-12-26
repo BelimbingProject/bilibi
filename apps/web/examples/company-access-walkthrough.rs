@@ -9,9 +9,9 @@
 //! name, so typing `kiat` found nothing even though the signed-in owner was
 //! that account. The run checks that:
 //!
-//! - typing `kiat` finds the owner's Person;
+//! - typing `kiat` finds the owner's account;
 //! - the pick becomes a selected chip;
-//! - Add desks stores the desk row and lists the person.
+//! - Add desks stores the desk row and lists the account.
 //!
 //! Each line says what was checked; a line starting `FAIL` makes the run exit
 //! non-zero.
@@ -279,12 +279,12 @@ async fn main() -> Result<()> {
         "the add is answered by the panel or a page redirect",
         added["type"] == "closed"
             || added["redirect"].as_str() == Some(PATH)
-            || (reply.contains("Staging Bootstrap") && !reply.contains("data-hook=\"Modal\"")),
+            || (reply.contains("Kiat Owner") && !reply.contains("data-hook=\"Modal\"")),
         format!(
             "type {}, redirect {:?}, listed {}, dialog {}",
             added["type"],
             added["redirect"],
-            reply.contains("Staging Bootstrap"),
+            reply.contains("Kiat Owner"),
             reply.contains("data-hook=\"Modal\"")
         ),
     );
