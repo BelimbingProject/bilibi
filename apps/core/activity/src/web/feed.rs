@@ -5,7 +5,7 @@
 //! person's link, as a list with search, sort and pages in the address, and
 //! revokes any. Every write calls the operation contract agents use
 //! (`core.activity.create_feed_key`, `.revoke_feed_key`).
-use super::{BrowserZone, Clock, Pages, Refusal, event, refusal, render, sentences};
+use super::{event, refusal, render, sentences, BrowserZone, Clock, Pages, Refusal};
 use crate::{FeedKeyPage, FeedKeyQuery, FeedKeySort};
 use askama::Template;
 use bilibi_agent_api::Error as ContractError;
@@ -13,15 +13,14 @@ use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    Alert, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, ColumnsOutcome,
-    ConfirmDialog, EmptyState, Fact, Facts, FilterToolbar, FlashGroup, FlexRow, FlexTable, Form,
-    Header, Html, IconButton, ListColumns, ListSpec, ListState, NO_FLASH, PageCounts, Pagination,
-    ProofInput, SectionHeading, SortDir, StatusKind, TableEmpty, ToolbarControl,
-    list_state::{FILTERS_FORM, InvalidPageSize},
+    list_state::{InvalidPageSize, FILTERS_FORM},
     page::*,
-    params,
+    params, Alert, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, ColumnsOutcome,
+    ConfirmDialog, EmptyState, Fact, Facts, FilterToolbar, FlashGroup, FlexRow, FlexTable, Form,
+    Header, Html, IconButton, ListColumns, ListSpec, ListState, PageCounts, Pagination, ProofInput,
+    SectionHeading, SortDir, StatusKind, TableEmpty, ToolbarControl, NO_FLASH,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{Arc, LazyLock},
@@ -552,7 +551,8 @@ impl Feed {
                 let mut body = render(SectionHeading {
                     id: "feed-link-heading",
                     title: "Your new link",
-                    description: "Paste this into a calendar app to subscribe, as the link is shown once.",
+                    description:
+                        "Paste this into a calendar app to subscribe, as the link is shown once.",
                     ..SectionHeading::default()
                 })?;
                 body.push(&render(LinkBox { link })?);
@@ -762,7 +762,8 @@ impl Feed {
         let mut body = render(SectionHeading {
             id: "feed-everyone-heading",
             title: "Everyone's links",
-            description: "Revoke a link that should no longer work, such as one that was shared by mistake.",
+            description:
+                "Revoke a link that should no longer work, such as one that was shared by mistake.",
             ..SectionHeading::default()
         })?;
         let form = self.list.filters_form();

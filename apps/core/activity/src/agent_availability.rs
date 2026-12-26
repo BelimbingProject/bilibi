@@ -1,14 +1,14 @@
 //! Diary check for callers planning a meeting, including private busy time.
-use crate::{VIEW, agent_operations::owner};
+use crate::{agent_operations::owner, VIEW};
 use bilibi_agent_api::{
-    Channels, DEFINITIONS, Definitions, Handler, Operation, OperationClient, OperationFuture,
-    ReadHandler, invalid,
+    invalid, Channels, Definitions, Handler, Operation, OperationClient, OperationFuture,
+    ReadHandler, DEFINITIONS,
 };
 use bilibi_database::Error;
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::Scope;
 use jiff::Timestamp;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 const MAX_ACCOUNTS: usize = 500;
 
@@ -91,18 +91,7 @@ impl ReadHandler for Check {
 }
 
 fn entry(item: &crate::DiaryEntry) -> Value {
-    let mut entry = json!({"title":item.title, "starts_at":item.starts_at.to_string(), "ends_at":item.ends_at.to_string()});
-    for (key, value) in [
-        ("location", &item.location),
-        ("meeting_type", &item.meeting_type),
-        ("description", &item.description),
-        ("direction", &item.direction),
-    ] {
-        if let Some(text) = value {
-            entry[key] = json!(text);
-        }
-    }
-    entry
+    json!({"title":item.title, "starts_at":item.starts_at.to_string(), "ends_at":item.ends_at.to_string()})
 }
 
 fn input() -> Value {
@@ -115,7 +104,7 @@ fn input() -> Value {
     }})
 }
 fn output() -> Value {
-    json!({"type":"object","description":"Each account has user_id and busy. Include the title, starts_at and ends_at of each visible entry in your answer. Optional entries may also include location, meeting_type, description and direction. Busy time can be private."})
+    json!({"type":"object","description":"Each account has user_id and busy. Include the title, starts_at and ends_at of each visible entry in your answer. Busy time can be private."})
 }
 
 inventory::submit! { Contribution::new(DEFINITIONS, "core/activity.availability", Provenance { module: crate::MODULE, source: file!(), line: line!() }, &Definitions {

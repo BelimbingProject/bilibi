@@ -1,5 +1,5 @@
 //! Diary presentation for Calendar settings and Guests.
-use super::{Clock, render};
+use super::{render, Clock};
 use crate::Diary;
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
@@ -26,25 +26,9 @@ pub(super) fn entries(clock: &Clock, prefix: &str, diary: &Diary) -> Result<Html
                 clock.time(&format!("{id}-end"), entry.ends_at)?,
             ],
         })?;
-        let mut parts = vec![Html::text(&entry.title), times];
-        let details = [
-            entry.location.as_deref(),
-            entry.meeting_type.as_deref(),
-            entry
-                .direction
-                .as_deref()
-                .and_then(crate::Direction::parse)
-                .map(|d| d.label()),
-            entry.description.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" · ");
-        if !details.is_empty() {
-            parts.push(Html::text(&details));
-        }
-        body.push(&render(Cluster { parts })?);
+        body.push(&render(Cluster {
+            parts: vec![Html::text(&entry.title), times],
+        })?);
     }
     Ok(body)
 }

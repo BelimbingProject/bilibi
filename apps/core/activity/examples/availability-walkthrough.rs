@@ -1,7 +1,7 @@
 //! A full first page of overlaps must never hide the next busy colleague.
 //! Run with scripts/run-walkthroughs.sh activity-availability.
 use bilibi_activity::{Activities, SERVICE};
-use bilibi_agent_api::{Registry, page};
+use bilibi_agent_api::{page, Registry};
 use bilibi_database::Error;
 use serde_json::json;
 use tokio::{
@@ -81,20 +81,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut too_precise = input.clone();
     too_precise["starts_at"] = json!("2030-01-01T10:00:00.000000001Z");
-    assert!(
-        registry
-            .read(&mut db, &scope, key, &too_precise)
-            .await
-            .is_err()
-    );
+    assert!(registry
+        .read(&mut db, &scope, key, &too_precise)
+        .await
+        .is_err());
     too_precise["starts_at"] = input["starts_at"].clone();
     too_precise["ends_at"] = json!("2030-01-01T11:00:00.000000001Z");
-    assert!(
-        registry
-            .read(&mut db, &scope, key, &too_precise)
-            .await
-            .is_err()
-    );
+    assert!(registry
+        .read(&mut db, &scope, key, &too_precise)
+        .await
+        .is_err());
 
     // More activities than a calendar page and more people than a guest list.
     client.batch_execute(
@@ -121,12 +117,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         json!([{"user_id":101,"busy":true}])
     );
     explicit["company_id"] = json!(100);
-    assert!(
-        registry
-            .read(&mut db, &scope, key, &explicit)
-            .await
-            .is_err()
-    );
+    assert!(registry
+        .read(&mut db, &scope, key, &explicit)
+        .await
+        .is_err());
 
     // The guest we did not ask about can still limit the whole entry.
     client.batch_execute(
@@ -135,7 +129,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
          OVERRIDING SYSTEM VALUE VALUES
          (508,1,1,'Budget review','scheduled','2030-01-01 10:00Z','2030-01-01 10:30Z',
             101,101,true,'company','1','Room 7','Bring figures','Staff only',
-            'https://meet.example.test/join?pwd=invite-fixture','invite-fixture');
+            'https://meet.example.test/j/12345678901?pwd=invite-fixture','invite-fixture');
          INSERT INTO core_activity_tags(tenant_id,activity_id,code) VALUES(1,508,'meeting');
          INSERT INTO core_activity_guests(tenant_id,activity_id,guest_user_id,role) VALUES(1,508,103,'invited');"
     ).await?;
@@ -143,15 +137,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let summary = json!({"title":"Budget review","starts_at":"2030-01-01T10:00:00Z","ends_at":"2030-01-01T10:30:00Z"});
     let busy = json!([{"user_id":101,"busy":true}]);
     let visible = json!([{"user_id":101,"busy":true,"entries":[summary]}]);
-    let full = json!([{"user_id":101,"busy":true,"entries":[{
-        "title":"Budget review","starts_at":"2030-01-01T10:00:00Z","ends_at":"2030-01-01T10:30:00Z",
-        "location":"Room 7","description":"Bring figures"
+    let masked = json!([{"user_id":101,"busy":true,"entries":[{
+        "title":"Scheduled activity","starts_at":"2030-01-01T10:00:00Z","ends_at":"2030-01-01T10:30:00Z"
     }]}]);
     for (change, expected) in [
         ("", &visible),
         (
             "INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted)
-          VALUES('core.activity.diary_sharing',1,'user',101,to_jsonb('full'::text),false)",
+          VALUES('core.activity.diary_sharing',1,'user',101,to_jsonb('title'::text),false)",
             &visible,
         ),
         (
@@ -160,17 +153,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &busy,
         ),
         (
-            "UPDATE base_settings SET value=to_jsonb('full'::text)
+            "UPDATE base_settings SET value=to_jsonb('title'::text)
           WHERE tenant_id=1 AND key='core.activity.diary_sharing' AND scope_id=103",
-            &full,
+            &visible,
         ),
-        (
-            "UPDATE core_activities SET subject='Passcode: invite-fixture',
-                 description='Join at https://meet.example.test/join?pwd=invite-fixture'
-              WHERE tenant_id=1 AND id=508",
+        ("UPDATE core_activities SET subject='Passcode: invite-fixture' WHERE tenant_id=1 AND id=508", &masked),
+        ("UPDATE core_activities SET subject='Zoom 123 4567 8901' WHERE tenant_id=1 AND id=508", &masked),
+        ("UPDATE core_activities SET subject='Project review' WHERE tenant_id=1 AND id=508",
             &json!([{"user_id":101,"busy":true,"entries":[{
-                "title":"Scheduled activity","starts_at":"2030-01-01T10:00:00Z",
-                "ends_at":"2030-01-01T10:30:00Z","location":"Room 7"
+                "title":"Project review","starts_at":"2030-01-01T10:00:00Z","ends_at":"2030-01-01T10:30:00Z"
             }]}]),
         ),
         (
@@ -188,7 +179,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ),
         (
             "UPDATE user_scim_users SET active=true WHERE tenant_id=1 AND user_id=103",
-            &full,
+            &visible,
         ),
         (
             "UPDATE core_activities SET shared=false WHERE tenant_id=1 AND id=508",
@@ -205,7 +196,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ),
         (
             "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,101,1)",
-            &full,
+            &visible,
         ),
     ] {
         client.batch_execute(change).await?;
@@ -237,7 +228,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     assert!(page.contains(">1 guest busy<"));
     let row = guest_row(&page, 9001)?;
-    assert!(row.contains("Budget review") && row.contains("Room 7"));
+    assert!(
+        row.contains("Budget review") && !row.contains("Room 7") && !row.contains("Bring figures")
+    );
     assert!(!row.contains("Staff only") && !row.contains("First"));
     assert!(!row.contains("meet.example.test") && !row.contains("invite-fixture"));
     assert!(!page.contains("id=\"activity-retry-availability\""));
@@ -329,6 +322,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
     assert_eq!(reply["result"], json!({"level":"busy"}));
+    db.release();
+    let saved = get_page(addr, &login.token, "/settings/calendar-feed").await?;
+    assert!(saved.contains(r#"value="busy" checked"#));
+    assert!(!saved.contains(r#"value="title" checked"#));
     server.abort();
     println!("PASS: availability, privacy, adjacency, exclusions, scale and revoked access");
     Ok(())

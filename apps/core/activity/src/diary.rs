@@ -1,22 +1,19 @@
 //! One personal choice for diary checks, independent of activity record access.
-use crate::{Activities, agent_operations::owner};
+use crate::{agent_operations::owner, Activities};
 use bilibi_agent_api::{
-    Channels, DEFINITIONS, Definitions, Handler, Operation, OperationClient, OperationFuture,
-    SIGNED_IN, WriteHandler, invalid,
+    invalid, Channels, Definitions, Handler, Operation, OperationClient, OperationFuture,
+    WriteHandler, DEFINITIONS, SIGNED_IN,
 };
 use bilibi_database::{Error, MutationTransaction, Result};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_settings::{Definition, ScopeKind, Setting, Target, Validator, ValueType};
 use bilibi_tenancy::{ReadClient, Scope};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 pub(crate) const KEY: &str = "core.activity.diary_sharing";
 pub(crate) const SET: &str = "core.activity.set_diary_sharing";
-pub(crate) const LEVELS: [(&str, &str); 3] = [
-    ("Busy or free", "busy"),
-    ("Title and time", "title"),
-    ("Full details", "full"),
-];
+pub(crate) const LEVELS: [(&str, &str); 2] =
+    [("Busy or free", "busy"), ("Title and time", "title")];
 const OWN: Target = Target::User { company: None };
 
 fn accepts(value: &Value) -> bool {
@@ -26,7 +23,7 @@ fn accepts(value: &Value) -> bool {
 inventory::submit! { Contribution::new(bilibi_settings::DEFINITIONS, KEY, Provenance { module: crate::MODULE, source: file!(), line: line!() }, &Setting::Definition(Definition {
     value_type: ValueType::String, scopes: &[ScopeKind::User], default: || json!("title"),
     nullable: false, encrypted: false, minimum: None, maximum: None, editor: None,
-    validator: Some(Validator { accepts, message: "choose busy or free, title and time, or full details" }),
+    validator: Some(Validator { accepts, message: "choose busy or free, or title and time" }),
 })) }
 
 impl Activities {
@@ -61,7 +58,7 @@ impl Activities {
 struct Sharing;
 fn level(input: &Value) -> bilibi_agent_api::Result<Value> {
     if !accepts(&input["level"]) {
-        return Err(invalid("level", "choose busy, title or full"));
+        return Err(invalid("level", "choose busy or title"));
     }
     Ok(input["level"].clone())
 }
@@ -103,7 +100,7 @@ impl WriteHandler for Sharing {
 fn choice() -> Value {
     json!({"type":"object","required":["level"],"properties":{"level":{"type":"string",
         "enum":LEVELS.map(|(_,code)|code),
-        "description":"Busy or free, title and time (default), or full details for colleagues in the same company. Private activities only show as busy."}}})
+        "description":"Title and time (default) or busy or free for colleagues in the same company. Private activities only show as busy."}}})
 }
 inventory::submit! { Contribution::new(DEFINITIONS, "core/activity.diary", Provenance { module: crate::MODULE, source: file!(), line: line!() }, &Definitions {
     operations: &[

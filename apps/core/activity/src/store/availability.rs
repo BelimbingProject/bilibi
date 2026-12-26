@@ -1,6 +1,6 @@
 //! A diary check grants no access to the activity record.
 use super::{get, guests, resolve_filing_company};
-use crate::{Activities, Activity, GuestRow, Response, VIEW, WriteError};
+use crate::{Activities, Activity, GuestRow, Response, WriteError, VIEW};
 use bilibi_authz::authorize_proof;
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::{ReadClient, Scope};
@@ -21,10 +21,6 @@ pub struct DiaryEntry {
     pub title: String,
     pub starts_at: Timestamp,
     pub ends_at: Timestamp,
-    pub location: Option<String>,
-    pub meeting_type: Option<String>,
-    pub description: Option<String>,
-    pub direction: Option<String>,
 }
 
 impl Activities {
@@ -189,9 +185,7 @@ impl Activities {
                JOIN user_desks d ON d.tenant_id=u.tenant_id AND d.person_id=u.person_id
               WHERE u.tenant_id=$1 AND d.company_id=$6
          ), sharing AS (
-             SELECT p.id, array_agg(DISTINCT p.account) AS accounts, min(CASE WHEN c.id IS NULL OR s.is_encrypted THEN 0
-                                   WHEN s.id IS NULL OR s.value=to_jsonb('title'::text) THEN 1
-                                   WHEN s.value=to_jsonb('full'::text) THEN 2 ELSE 0 END) AS level
+             SELECT p.id, array_agg(DISTINCT p.account) AS accounts
                FROM participants p JOIN overlapping o ON o.id=p.id AND o.shared
                LEFT JOIN colleagues c ON c.id=p.account
                LEFT JOIN base_settings s ON s.tenant_id=$1 AND s.scope_type='user'
@@ -199,22 +193,21 @@ impl Activities {
               WHERE EXISTS (SELECT 1 FROM colleagues WHERE id=$7)
                 AND EXISTS (SELECT 1 FROM busy WHERE id=p.id)
               GROUP BY p.id
+             HAVING bool_and(c.id IS NOT NULL AND (s.id IS NULL OR
+                       (s.is_encrypted IS FALSE AND s.value IS NOT DISTINCT FROM to_jsonb('title'::text))))
+         ), disclosed AS (
+             SELECT DISTINCT b.account, s.id FROM busy b LEFT JOIN sharing s ON s.id=b.id
          )
-         SELECT b.account, a.subject, a.starts_at, a.ends_at,
-                CASE WHEN s.level=2 THEN a.location END,
-                CASE WHEN s.level=2 THEN a.meeting_type END,
-                CASE WHEN s.level=2 THEN a.description END,
-                CASE WHEN s.level=2 THEN a.direction END,
-                CASE WHEN a.id IS NOT NULL THEN s.accounts END,
-                a.join_url
-           FROM busy b LEFT JOIN sharing s ON s.id=b.id
-           LEFT JOIN core_activities a ON a.tenant_id=$1 AND a.id=b.id AND s.level>0
-          ORDER BY b.account, a.starts_at, a.id",
+         SELECT d.account, a.subject, a.starts_at, a.ends_at, s.accounts, a.join_url
+           FROM disclosed d
+           LEFT JOIN sharing s ON s.id=d.id
+           LEFT JOIN core_activities a ON a.tenant_id=$1 AND a.id=d.id
+          ORDER BY d.account, a.starts_at, a.id",
         &[&scope.tenant(), &users, &start, &end, &except, &company, &scope.user(), &crate::diary::KEY],
     ).await?;
         let mut participants: Vec<_> = rows
             .iter()
-            .filter_map(|row| row.get::<_, Option<Vec<i64>>>(8))
+            .filter_map(|row| row.get::<_, Option<Vec<i64>>>(4))
             .flatten()
             .collect();
         if !participants.is_empty() {
@@ -232,7 +225,7 @@ impl Activities {
             let diary = result.entry(row.get(0)).or_default();
             diary.busy = true;
             if !reader_is_live
-                || !row.get::<_, Option<Vec<i64>>>(8).is_some_and(|accounts| {
+                || !row.get::<_, Option<Vec<i64>>>(4).is_some_and(|accounts| {
                     accounts
                         .iter()
                         .all(|account| live.binary_search(account).is_ok())
@@ -240,80 +233,54 @@ impl Activities {
             {
                 continue;
             }
-            let join_url: Option<String> = row.get(9);
-            let join_url = join_url
-                .as_deref()
-                .and_then(|url| url::Url::parse(url).ok());
-            let mut secrets = Vec::new();
-            if let Some(url) = &join_url {
-                secrets.extend(
-                    url.path_segments()
-                        .into_iter()
-                        .flatten()
-                        .filter(|segment| !matches!(*segment, "join" | "meeting" | "meet"))
-                        .map(str::to_owned),
-                );
-                secrets.extend(url.query_pairs().map(|(_, value)| value.into_owned()));
-                secrets.extend(
-                    [Some(url.username()), url.password(), url.fragment()]
-                        .into_iter()
-                        .flatten()
-                        .map(str::to_owned),
-                );
-                secrets.retain(|secret| !secret.is_empty());
-            }
-            let text = |index| diary_text(row.get(index), &secrets);
             diary.entries.push(DiaryEntry {
-                title: text(1).unwrap_or_else(|| "Scheduled activity".to_owned()),
+                title: diary_title(row.get(1), row.get(5)),
                 starts_at: super::time(row.get(2))?.ok_or(Error::Internal)?,
                 ends_at: super::time(row.get(3))?.ok_or(Error::Internal)?,
-                location: text(4),
-                meeting_type: text(5),
-                description: text(6),
-                direction: row.get(7),
             });
         }
         Ok(result)
     }
 }
 
-fn diary_text(text: Option<String>, secrets: &[String]) -> Option<String> {
-    text.filter(|text| {
-        let lower = text.to_lowercase();
-        let words = lower
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|word| !word.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ");
-        let words = format!(" {words} ");
-        let has_join_instruction = [
-            "password",
-            "passcode",
-            "pass code",
-            "meeting id",
-            "meeting code",
-            "access code",
-            "join code",
-            "dial in",
-            "conference id",
-            "conference code",
-            "pin",
-            "pwd",
-            "token",
-        ]
-        .iter()
-        .any(|label| words.contains(&format!(" {label} ")));
-        let has_link = lower.contains("://")
-            || lower.split_whitespace().any(|word| {
-                let word = word.trim_matches(|c: char| !c.is_alphanumeric());
-                word.split(['/', '?', '#', ':']).next().is_some_and(|host| {
-                    host.rsplit_once('.').is_some_and(|(name, suffix)| {
-                        !name.is_empty()
-                            && !suffix.is_empty()
-                            && suffix.chars().all(|c| c.is_ascii_alphabetic())
-                    })
-                })
-            });
-        !has_join_instruction && !has_link && !secrets.iter().any(|secret| text.contains(secret))
-    })
+// Never project the join URL. Also withhold a title containing a copied link
+// or meeting credential, even if a numeric ID was grouped for readability.
+fn diary_title(title: String, link: Option<&str>) -> String {
+    let lower = title.to_lowercase();
+    let words: Vec<_> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let labelled = words.windows(2).any(|pair| {
+        matches!(pair[0], "passcode" | "password" | "pin" | "pwd" | "token")
+            && pair[1].chars().any(|c| c.is_ascii_digit())
+    });
+    let copied = link
+        .and_then(|s| url::Url::parse(s).ok())
+        .is_some_and(|url| {
+            let compact = words.concat();
+            let matches = |part: &str| {
+                let key: String = part
+                    .to_lowercase()
+                    .chars()
+                    .filter(|c| c.is_alphanumeric())
+                    .collect();
+                !key.is_empty()
+                    && (words.contains(&part.to_lowercase().as_str())
+                        || (key.len() >= 4 && compact.contains(&key)))
+            };
+            url.path_segments()
+                .into_iter()
+                .flatten()
+                .filter(|s| !matches!(*s, "j" | "join" | "meeting" | "meet"))
+                .any(matches)
+                || url.query_pairs().any(|(_, value)| matches(&value))
+                || url.password().is_some_and(matches)
+                || url.fragment().is_some_and(matches)
+        });
+    if lower.contains("://") || labelled || copied {
+        "Scheduled activity".to_owned()
+    } else {
+        title
+    }
 }
