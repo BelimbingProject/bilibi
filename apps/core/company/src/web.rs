@@ -15,7 +15,7 @@ mod reference_types;
 pub(super) mod relationships;
 mod setup;
 mod views;
-use crate::{lifecycle::Operation, FieldError, Params};
+use crate::{lifecycle::Operation, list_fields::SearchFields, FieldError, Params};
 use bilibi_agent_api::page::{Call, PageContracts};
 use bilibi_database::{Db, Error, Result};
 use bilibi_grid::{PageColumns, PageViews};
@@ -913,7 +913,9 @@ impl CompanyPage {
             "list" => {
                 let mut query = query_params(&self.params);
                 query.field_filters = self.field_filters.clone();
-                let mut listed = crate::list_fields::list(&mut *client, scope, &query).await?;
+                let mut listed =
+                    crate::list_fields::list(&mut *client, scope, &query, SearchFields::All)
+                        .await?;
                 let page = &listed.page;
                 if !page.sort.is_empty() && page.sort != query.sort {
                     self.params.sort_by = Some(page.sort.clone());
@@ -925,7 +927,9 @@ impl CompanyPage {
                     / self.params.page_size as i64) as u64;
                 if !page.limited && self.params.clamp_to_last_page(last, true) {
                     query.page = self.params.page as i64;
-                    listed = crate::list_fields::list(&mut *client, scope, &query).await?;
+                    listed =
+                        crate::list_fields::list(&mut *client, scope, &query, SearchFields::All)
+                            .await?;
                 }
                 let crate::list_fields::Listed { page, offers } = listed;
                 let (catalog, available) = match offers {

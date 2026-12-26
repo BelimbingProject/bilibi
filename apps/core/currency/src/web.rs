@@ -421,12 +421,12 @@ impl BaseTab {
             q: list.search.clone(),
             ..bilibi_company::Params::default()
         };
-        let mut result = bilibi_company::list(client, scope, &params).await;
+        let mut result = bilibi_company::list_by_name(client, scope, &params).await;
         if let Ok(page) = &result {
             let last = (page.total as u64).div_ceil(list.page_size);
             if !page.limited && list.clamp_to_last_page(last, true) && last > 0 {
                 params.page = list.page as i64;
-                result = bilibi_company::list(client, scope, &params).await;
+                result = bilibi_company::list_by_name(client, scope, &params).await;
             }
         }
         let companies = match result {

@@ -727,6 +727,8 @@ async fn main() -> Result<(), Error> {
         "INSERT INTO companies(id,tenant_id,name,code,status)
          SELECT n,1,'Extra '||n,'extra_'||n,'active' FROM generate_series(101,139) n ON CONFLICT DO NOTHING;
          UPDATE companies SET status='archived' WHERE tenant_id=1 AND id=3;
+         UPDATE companies SET legal_name='Invisible Holdings', email='hidden-mail@example.test',
+                              jurisdiction='ZZ' WHERE tenant_id=1 AND id=139;
          INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted)
          VALUES ('currency.base',1,'company',1,to_jsonb('SGD'::text),false),
                 ('currency.base',1,'company',3,to_jsonb('HRK'::text),false),
@@ -794,7 +796,14 @@ async fn main() -> Result<(), Error> {
             &[],
         )
         .await?;
-    for (key, value) in [("company_page", "5"), ("company_search", "Extra 139")] {
+    for (key, value, expected_rows) in [
+        ("company_page", "5", 1),
+        ("company_search", "Extra 139", 1),
+        ("company_search", "extra_139", 0),
+        ("company_search", "Invisible Holdings", 0),
+        ("company_search", "hidden-mail@example.test", 0),
+        ("company_search", "ZZ", 0),
+    ] {
         let query = std::collections::HashMap::from([(key.to_owned(), value.to_owned())]);
         let html = pages
             .0
@@ -809,15 +818,21 @@ async fn main() -> Result<(), Error> {
             })
             .await?
             .html;
+        if html.matches("id=\"currency-companies-row-").count() != expected_rows {
+            return Err(format!("wrong company row count for {key}={value}").into());
+        }
+        if expected_rows == 0 {
+            if !html.contains("No matching companies") {
+                return Err(format!("missing empty state for {key}={value}").into());
+            }
+            continue;
+        }
         let field = html
             .split_once("id=\"currency-company-139\"")
             .and_then(|(_, rest)| rest.split_once('>'))
             .ok_or("company 101 is unreachable")?
             .0;
-        if html.matches("id=\"currency-companies-row-").count() != 1
-            || !field.contains("data-value=\"USD\"")
-            || !field.contains("data-editable=\"true\"")
-        {
+        if !field.contains("data-value=\"USD\"") || !field.contains("data-editable=\"true\"") {
             return Err(format!("wrong company currency for {key}").into());
         }
     }

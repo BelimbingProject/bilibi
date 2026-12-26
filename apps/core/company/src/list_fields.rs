@@ -250,7 +250,17 @@ pub(crate) struct Listed {
     pub offers: Option<(Catalog, Vec<AvailableField>)>,
 }
 
-pub(crate) async fn list(client: &mut Client, scope: &Scope, params: &Params) -> Result<Listed> {
+pub(crate) enum SearchFields {
+    All,
+    Name,
+}
+
+pub(crate) async fn list(
+    client: &mut Client,
+    scope: &Scope,
+    params: &Params,
+    search_fields: SearchFields,
+) -> Result<Listed> {
     params.validate()?;
     bilibi_authz::authorize_key(client, scope, crate::LIST).await?;
     let tx = client
@@ -260,7 +270,7 @@ pub(crate) async fn list(client: &mut Client, scope: &Scope, params: &Params) ->
         .start()
         .await?;
     tx.batch_execute(bilibi_grid::BOUNDS).await?;
-    let result = read(&tx, scope, params).await;
+    let result = read(&tx, scope, params, search_fields).await;
     match result {
         Ok(listed) => {
             tx.commit().await?;
@@ -286,12 +296,13 @@ async fn read(
     tx: &tokio_postgres::Transaction<'_>,
     scope: &Scope,
     params: &Params,
+    search_fields: SearchFields,
 ) -> std::result::Result<Listed, ReadError> {
     let masked = field_contributions::effective_restrictions(tx, scope).await?;
     let catalog = Catalog::for_scope(tx, scope).await.map_err(Error::from)?;
     let fields = available(tx, scope, &catalog, &masked).await?;
     Ok(Listed {
-        page: read_page(tx, scope, params, &masked, &catalog, &fields).await?,
+        page: read_page(tx, scope, params, search_fields, &masked, &catalog, &fields).await?,
         offers: Some((catalog, fields)),
     })
 }
@@ -300,6 +311,7 @@ async fn read_page(
     tx: &tokio_postgres::Transaction<'_>,
     scope: &Scope,
     params: &Params,
+    search_fields: SearchFields,
     masked: &HashSet<String>,
     catalog: &Catalog,
     fields: &[AvailableField],
@@ -370,8 +382,13 @@ async fn read_page(
         Box::new(params.status.clone()),
         Box::new(format!("%{}%", crate::organisation::escape_like(&params.q))),
     ];
-    let searchable = ["name", "code", "legal_name", "email", "jurisdiction"]
-        .into_iter()
+    let columns: &[&str] = match search_fields {
+        SearchFields::All => &["name", "code", "legal_name", "email", "jurisdiction"],
+        SearchFields::Name => &["name"],
+    };
+    let searchable = columns
+        .iter()
+        .copied()
         .filter(|name| !masked.contains(*name))
         .map(|name| format!("lower(r.{name}) LIKE lower($5)"))
         .collect::<Vec<_>>()
