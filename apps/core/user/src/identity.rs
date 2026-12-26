@@ -6,6 +6,7 @@
 //! requests carry the same actor facets. Nothing here grants a capability.
 use crate::{
     contributions::{LIST, UPDATE, VIEW},
+    credential_attempts::Limits,
     password, UserService,
 };
 use bilibi_affiliation::identity::account_standing as affiliation_standing;
@@ -338,6 +339,24 @@ impl ActorVerifier for AccountVerifier {
             let stored: Option<String> = client.query_opt("SELECT i.password_hash FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.deleted_at IS NULL AND i.status='active' WHERE u.tenant_id=$1 AND u.id=$2 AND u.deleted_at IS NULL AND u.status='active' AND NOT EXISTS(SELECT 1 FROM user_scim_users s WHERE s.tenant_id=u.tenant_id AND s.user_id=u.id AND NOT s.active)", &[&tenant,&user]).await?.map(|row| row.get(0));
             password::verify(password, stored.as_deref()).await
         })
+    }
+}
+
+impl UserService {
+    /// Counted after the answer: the audited writes (and at the limit the
+    /// lock and its notice) would otherwise make a wrong password on a real
+    /// address measurably slower than on an unknown one.
+    pub(crate) fn count_wrong_password(&self, tenant: i64, user: i64, limits: Limits) {
+        let mail = self.reset_mail();
+        self.background
+            .spawn("counting a wrong password", move |mut db| async move {
+                if let Err(error) = mail.sign_in_failed(&mut db, tenant, user, limits).await {
+                    bilibi_module_registry::server_log!(
+                        Error,
+                        "sign-in: a wrong password for user {user} was not counted: {error}"
+                    );
+                }
+            });
     }
 }
 

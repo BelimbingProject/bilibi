@@ -76,21 +76,8 @@ pub(crate) async fn password_identity(
         for (tenant, user) in locked {
             users.record_sign_in_refused_async(tenant, user, audience, "locked");
         }
-        // Counted after the answer: the audited writes (and at the limit
-        // the lock and its notice) would otherwise make a wrong password on
-        // a real address measurably slower than on an unknown one.
         for (tenant, user) in wrong {
-            let mail = users.reset_mail();
-            users
-                .background
-                .spawn("counting a wrong password", move |mut db| async move {
-                    if let Err(error) = mail.sign_in_failed(&mut db, tenant, user, limits).await {
-                        bilibi_module_registry::server_log!(
-                            Error,
-                            "sign-in: a wrong password for user {user} was not counted: {error}"
-                        );
-                    }
-                });
+            users.count_wrong_password(tenant, user, limits);
         }
         return Err(CredentialError::Rejected);
     };
