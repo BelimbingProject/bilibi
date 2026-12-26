@@ -1,6 +1,8 @@
 //! A full first page of overlaps must never hide the next busy colleague.
 //! Run with scripts/run-walkthroughs.sh activity-availability.
+use bilibi_activity::{Activities, SERVICE};
 use bilibi_agent_api::Registry;
+use bilibi_database::Error;
 use serde_json::json;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -169,6 +171,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     assert!(!page.contains("id=\"activity-busy-guests\""));
     assert!(!page.contains("id=\"activity-retry-availability\""));
+    client.batch_execute(
+        "UPDATE role_capabilities c SET capability='core.activity.view'
+           FROM roles r
+          WHERE c.tenant_id=1 AND c.role_id=r.id AND r.tenant_id=c.tenant_id
+            AND r.code='company-activity-manager' AND c.capability='core.activity.manage';
+         UPDATE principal_capabilities SET capability='core.activity.manage'
+          WHERE tenant_id=1 AND user_id=2 AND capability='core.activity.view';"
+    ).await?;
+    let scope = app.security.guard(&db, &login.token).await?;
+    let activities = app.services.get::<Activities>(SERVICE)?;
+    let connection = db.get().await?;
+    bilibi_authz::authorize_company_proof(&**connection, &scope, 1, bilibi_activity::VIEW).await?;
+    let bounds = (
+        "2030-01-01T10:00:00Z".parse()?,
+        "2030-01-01T11:00:00Z".parse()?,
+    );
+    for except in [None, Some(4)] {
+        assert!(matches!(
+            activities
+                .availability_on(&**connection, &scope, bounds, &[101], except, Some(1))
+                .await,
+            Err(Error::Forbidden)
+        ));
+    }
     server.abort();
     println!("PASS: availability, privacy, adjacency, exclusions, scale and revoked access");
     Ok(())

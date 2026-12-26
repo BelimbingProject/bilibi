@@ -1,7 +1,7 @@
 //! Free or busy for a requested interval.
 use super::{get, guests, resolve_filing_company};
 use crate::{Activities, Activity, GuestRow, Response, WriteError, VIEW};
-use bilibi_authz::authorize_company_proof;
+use bilibi_authz::authorize_proof;
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::{ReadClient, Scope};
 use jiff::Timestamp;
@@ -26,12 +26,10 @@ impl Activities {
         let previous_company = if let Some(id) = except {
             Some(get(client, &scope, id).await?.company_id)
         } else {
+            authorize_proof(client, &scope, VIEW).await?;
             None
         };
-        let company = authorize_availability(client, &scope, company.or(previous_company)).await?;
-        if except.is_none() {
-            authorize_company_proof(client, &scope, company, VIEW).await?;
-        }
+        authorize_availability(client, &scope, company.or(previous_company)).await?;
         let bounds = interval(starts_at, ends_at)?;
         if users.is_empty() {
             return Err(Error::Invalid);
@@ -106,9 +104,10 @@ async fn authorize_availability(
     client: &dyn ReadClient,
     scope: &Scope,
     company: Option<i64>,
-) -> Result<i64> {
+) -> Result<()> {
     resolve_filing_company(client, scope, company, false)
         .await
+        .map(|_| ())
         .map_err(|error| match error {
             WriteError::Access(error) => error,
             _ => Error::Forbidden,
