@@ -34,7 +34,6 @@ mod scim;
 mod shell;
 mod software_update;
 mod two_factor_reset;
-mod verify_email;
 mod visitor;
 mod webhooks;
 use askama::Template;
@@ -438,7 +437,6 @@ pub fn staff_router(app: App) -> Router {
             "/reset-password/{token}",
             get(auth::reset_page).post(auth::reset),
         )
-        .route("/verify-email/{token}", get(verify_email::page))
         .route(
             "/accept/{token}",
             get(auth::invitation_page).post(auth::accept_invitation),

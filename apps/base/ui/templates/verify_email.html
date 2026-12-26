@@ -1,7 +1,0 @@
-{#- The terminal confirmation card: what the link did and the one way on. -#}
-{% import "components.html" as ui %}
-{% import "credential.html" as credential %}
-<div class="flex flex-col gap-4">
-{% call credential::heading(title=heading, intro=message) %}{% endcall %}
-{% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, id="verify-email-next", class="w-full", href=href) %}{{ action }}{% endcall %}
-</div>
