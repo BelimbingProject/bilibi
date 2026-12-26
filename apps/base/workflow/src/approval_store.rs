@@ -887,7 +887,7 @@ impl Engine {
         scope: &Scope,
         saved: ApprovalRequest,
         ids: &ApprovalIdentities,
-        saved_policy: Value,
+        saved_policy: Option<Value>,
     ) -> Result<ApprovalItem> {
         if saved.state != "awaiting" {
             return Err(Error::Conflict);
@@ -922,8 +922,8 @@ impl Engine {
         let (_, policy) = self
             .current_policy(sql, scope, facts.company, case.key)
             .await?;
-        let snapshot: ApprovalPolicy =
-            serde_json::from_value(saved_policy).map_err(|_| Error::Invalid)?;
+        let snapshot: ApprovalPolicy = serde_json::from_value(saved_policy.ok_or(Error::Internal)?)
+            .map_err(|_| Error::Invalid)?;
         policy.validate(&case)?;
         snapshot.validate(&case)?;
         let stage = saved.stages.get(saved.stage_index).ok_or(Error::Invalid)?;
@@ -1035,7 +1035,8 @@ impl Engine {
         let row = sql
             .query_opt(
                 "SELECT r.*,p.policy AS saved_policy FROM base_workflow_approval_requests r \
-                 JOIN base_workflow_approval_policies p ON p.tenant_id=r.tenant_id AND p.id=r.policy_id \
+                 LEFT JOIN base_workflow_approval_policies p \
+                 ON p.tenant_id=r.tenant_id AND p.id=r.policy_id AND r.state='awaiting' \
                  WHERE r.tenant_id=$1 AND r.id=$2",
                 &[&scope.tenant(), &id],
             )
