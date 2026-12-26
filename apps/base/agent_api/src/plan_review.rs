@@ -2,26 +2,10 @@
 //! so transport delivery notes (such as waiting chat counts) cannot invalidate
 //! a reviewed plan while any change to target, inputs, defaults, warnings or
 //! permission still does.
+use crate::plans::canonical;
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-
-fn canonical(value: &Value) -> Value {
-    match value {
-        Value::Object(map) => {
-            let mut fields: Vec<(&String, &Value)> = map.iter().collect();
-            fields.sort_by(|a, b| a.0.cmp(b.0));
-            Value::Object(
-                fields
-                    .into_iter()
-                    .map(|(name, value)| (name.clone(), canonical(value)))
-                    .collect(),
-            )
-        }
-        Value::Array(items) => Value::Array(items.iter().map(canonical).collect()),
-        other => other.clone(),
-    }
-}
 
 pub(crate) fn attach_digest(scope: &Scope, origin: &str, response: &mut Value) {
     let bound = json!({

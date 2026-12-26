@@ -461,7 +461,7 @@ async fn main() -> Result<()> {
         &addr,
         &auth,
         "tools/call",
-        json!({"name": "review_entries", "arguments": {"key": "core.company.create", "entries": [{"name": "Walkthrough Widgets Sdn Bhd", "code": "WalkWidgets"}]}}),
+        json!({"name": "review_entries", "arguments": {"key": "core.company.create", "entries": [{"name": "Walkthrough Widgets Sdn Bhd", "code": "WalkWidgets", "tax_id": "REVIEW-TAX-001"}]}}),
     )
     .await?;
     let open_sc = &review_open.json()["result"]["structuredContent"];
@@ -567,6 +567,7 @@ async fn main() -> Result<()> {
         "review_status returns saved links, unprompted next, and content text",
         company_path.starts_with("/companies/")
             && status_sc["links"][0]["url"].as_str() == Some(company_url.as_str())
+            && status_sc["outcome"]["final_operations"][0]["input"]["tax_id"] == "REVIEW-TAX-001"
             && status_sc["outcome"]["results"][0]["path"] == company_path
             && status_sc["next"]
                 .as_str()
@@ -574,6 +575,46 @@ async fn main() -> Result<()> {
             && status_text.contains(&company_url),
         format!("links={:?} sc={status_sc}", status_sc["links"]),
     );
+
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO field_restrictions(tenant_id,role_id,table_id,field_id) VALUES(1,1,'companies','tax_id')",
+            &[],
+        )
+        .await?;
+    let status_path = format!("/api/v1/reviews/{review_id}");
+    let restricted_http =
+        send_http(&addr, "GET", &status_path, &[("Authorization", &auth)], &[]).await?;
+    let restricted_mcp = mcp_call(
+        &addr,
+        &auth,
+        "tools/call",
+        json!({"name": "review_status", "arguments": {"review_id": review_id, "wait_seconds": 1}}),
+    )
+    .await?;
+    let status_only = |answer: &Value| {
+        answer["review_id"] == review_id
+            && answer["status"] == outcome_status
+            && ["outcome", "links", "next"]
+                .iter()
+                .all(|key| answer.get(key).is_none())
+    };
+    run.check(
+        "Both review status doors withhold the receipt after tax ID access is withdrawn",
+        restricted_http.status == 200
+            && status_only(&restricted_http.json())
+            && status_only(&restricted_mcp.json()["result"]["structuredContent"])
+            && !restricted_mcp.body.contains("REVIEW-TAX-001"),
+        "The saved status remains available",
+    );
+    db.get()
+        .await?
+        .execute(
+            "DELETE FROM field_restrictions WHERE tenant_id=1 AND role_id=1 AND table_id='companies' AND field_id='tax_id'",
+            &[],
+        )
+        .await?;
 
     let opened_company =
         send_http(&addr, "GET", &company_path, &[("Cookie", &cookie)], &[]).await?;
@@ -705,6 +746,13 @@ async fn main() -> Result<()> {
             &[],
         )
         .await?;
+    let hidden_receipt =
+        send_http(&addr, "GET", &status_path, &[("Authorization", &auth)], &[]).await?;
+    run.check(
+        "Review status withholds the receipt after company view access is withdrawn",
+        hidden_receipt.status == 200 && status_only(&hidden_receipt.json()),
+        "The saved status remains available",
+    );
     let hidden_ops = json!([{"key": "core.company.create", "input": {"name": "Hidden Company Sdn Bhd", "code": "HiddenCo"}}]);
     let hidden_commit = planned_call(
         &addr,

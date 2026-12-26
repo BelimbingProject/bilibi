@@ -836,16 +836,15 @@ async fn run_tool(
             let wait_seconds = args.remove("wait_seconds").map_or(Ok(0), |value| {
                 value.as_u64().filter(|s| *s <= 25).ok_or_else(mismatch)
             })?;
-            let origin = plans.instance(db).await.map_err(Error::from)?.origin;
             let (answer, unchanged) = session
                 .reviews
                 .status_at(
+                    plans,
                     db,
                     session.scope,
                     session.authority,
                     &review_id,
                     wait_seconds,
-                    &origin,
                 )
                 .await?;
             *idle = unchanged;

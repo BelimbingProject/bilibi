@@ -21,7 +21,7 @@ use bilibi_settings::Encryption;
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 use tokio_postgres::Transaction;
 
 pub(crate) struct Receipt {
@@ -37,20 +37,43 @@ pub(crate) struct Saved {
     binding: String,
 }
 
-fn record_reference(authority: &dyn PlanAuthority, entry: &Value) -> Option<Value> {
-    if let (Some(kind), Some(pointer)) = (
-        entry["created"]["kind"].as_str(),
-        entry["created"]["id_pointer"].as_str(),
-    ) {
-        let id = match entry["result"]["result"].pointer(pointer)? {
+fn record_reference(
+    authority: &dyn PlanAuthority,
+    created: Option<(&str, &str)>,
+    result: &Value,
+    path: &Value,
+) -> Option<Value> {
+    if let Some((kind, pointer)) = created {
+        let id = match result.pointer(pointer)? {
             Value::Number(number) => number.to_string(),
             Value::String(id) => id.clone(),
             _ => return None,
         };
         return Some(json!({"kind":kind,"id":id}));
     }
-    let (kind, id) = authority.record_on_path(entry["path"].as_str()?)?;
+    let (kind, id) = authority.record_on_path(path.as_str()?)?;
     Some(json!({"kind":kind,"id":id}))
+}
+
+fn contains_restricted_field(value: &Value, fields: &HashSet<String>) -> bool {
+    match value {
+        Value::Object(object) => {
+            let restricted_custom_value = (object.contains_key("value")
+                || object.contains_key("values"))
+                && object
+                    .get("key")
+                    .and_then(Value::as_str)
+                    .is_some_and(|key| fields.contains(&format!("cf_{key}")));
+            restricted_custom_value
+                || object.iter().any(|(key, value)| {
+                    fields.contains(key) || contains_restricted_field(value, fields)
+                })
+        }
+        Value::Array(items) => items
+            .iter()
+            .any(|item| contains_restricted_field(item, fields)),
+        _ => false,
+    }
 }
 
 fn mismatch() -> Error {
@@ -286,7 +309,15 @@ impl Plans {
                     return None;
                 }
                 let entry = &saved.answer["results"][index];
-                let reference = record_reference(authority, entry)?;
+                let created = entry["created"]["kind"]
+                    .as_str()
+                    .zip(entry["created"]["id_pointer"].as_str());
+                let reference = record_reference(
+                    authority,
+                    created,
+                    &entry["result"]["result"],
+                    &entry["path"],
+                )?;
                 Some((index, reference))
             })
             .collect();
@@ -355,6 +386,130 @@ impl Plans {
             }
         }
         stored
+    }
+
+    pub(crate) async fn may_read_review_receipt(
+        &self,
+        tx: &Transaction<'_>,
+        scope: &Scope,
+        authority: &dyn PlanAuthority,
+        outcome: &Value,
+        origin: &str,
+    ) -> Result<bool> {
+        let (Some(operations), Some(results)) = (
+            outcome["final_operations"].as_array(),
+            outcome["results"].as_array(),
+        ) else {
+            return Ok(false);
+        };
+        if operations.is_empty() || operations.len() != results.len() {
+            return Ok(false);
+        }
+        let mut references = Vec::new();
+        for (step, result) in operations.iter().zip(results) {
+            let Some(operation) = step["key"]
+                .as_str()
+                .and_then(|key| self.registry.operations.get(key))
+            else {
+                return Ok(false);
+            };
+            let crate::Handler::SafeWrite(owner) = operation.definition.handler else {
+                return Ok(false);
+            };
+            if !operation.definition.channels.allows(scope.channel()) {
+                return Ok(false);
+            }
+            let input = &step["input"];
+            let step_scope = crate::input::step_scope(scope, input);
+            match crate::authorize_target(tx, &step_scope, operation.definition.capability, input)
+                .await
+            {
+                Ok(()) => {}
+                Err(Database::Forbidden | Database::Unauthorized) => return Ok(false),
+                Err(error) => return Err(error.into()),
+            }
+            let created = owner
+                .creates()
+                .map(|created| (created.kind, created.id_pointer));
+            if let Some(reference) = record_reference(authority, created, result, &result["path"]) {
+                if created.is_some() {
+                    let destination = record_reference(authority, None, result, &result["path"]);
+                    references.extend(destination.filter(|destination| destination != &reference));
+                }
+                references.push(reference);
+            } else if created.is_none() && result["path"].is_string() {
+                if let Some(company) = crate::input::explicit_company_id(Some(input)) {
+                    references.push(json!({"kind":"company","id":company.to_string()}));
+                } else if owner.uses_selected_work_company()
+                    || !owner
+                        .resolve_page(input, result)
+                        .is_some_and(|page| page.id.is_none() && page.params.is_empty())
+                {
+                    return Ok(false);
+                }
+            } else {
+                return Ok(false);
+            }
+        }
+        let restricted = bilibi_authz::fields::restricted(tx, scope).await?;
+        if !restricted.is_empty() {
+            let kinds: Vec<_> = references
+                .iter()
+                .filter_map(|reference| reference["kind"].as_str())
+                .collect();
+            let aliases = bilibi_authz::fields::withheld_by_record_type(tx, scope, &kinds).await?;
+            let fields = restricted
+                .into_values()
+                .chain(aliases.into_values())
+                .flatten()
+                .collect();
+            if contains_restricted_field(outcome, &fields) {
+                return Ok(false);
+            }
+        }
+        for chunk in references.chunks(100) {
+            let read = match self
+                .registry
+                .call_in(
+                    tx,
+                    scope,
+                    "base.records.resolve",
+                    &json!({"references":chunk}),
+                )
+                .await
+            {
+                Ok(read) => read,
+                Err(
+                    Error::Forbidden
+                    | Error::UnknownOperation
+                    | Error::ChannelNotAllowed
+                    | Error::Backend(Database::Forbidden | Database::Unauthorized),
+                ) => return Ok(false),
+                Err(error) => return Err(error),
+            };
+            let Some(records) = read["result"]["references"].as_array() else {
+                return Ok(false);
+            };
+            if records.len() != chunk.len()
+                || !chunk.iter().zip(records).all(|(reference, record)| {
+                    record["label"].is_string()
+                        && record["id"] == reference["id"]
+                        && record["kind"] == reference["kind"]
+                })
+            {
+                return Ok(false);
+            }
+        }
+        let mut checked: Vec<_> = results
+            .iter()
+            .map(|result| json!({"path": result["path"]}))
+            .collect();
+        crate::result_page::receipt_links(tx, self, scope, origin, &mut checked, &mut Vec::new())
+            .await?;
+        Ok(results
+            .iter()
+            .zip(checked)
+            .all(|(stored, checked)| stored["path"] == checked["path"]))
     }
 }
 

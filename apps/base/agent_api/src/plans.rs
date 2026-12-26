@@ -1633,7 +1633,7 @@ plan_setting!(
 );
 
 // Explicitly sort at every depth, even if another crate enables preserve_order.
-fn canonical(value: &Value) -> Value {
+pub(super) fn canonical(value: &Value) -> Value {
     match value {
         Value::Object(fields) => Value::Object(
             fields

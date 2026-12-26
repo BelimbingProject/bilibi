@@ -488,30 +488,31 @@ impl Reviews {
 
     pub async fn status_at(
         &self,
+        plans: &Plans,
         db: &mut Db,
         scope: &bilibi_tenancy::Scope,
         authority: &dyn PlanAuthority,
         id: &str,
         wait_seconds: u64,
-        origin: &str,
     ) -> Result<(Value, bool)> {
-        let origin = origin.trim_end_matches('/').to_owned();
         async fn read(
+            plans: &Plans,
             db: &mut Db,
             scope: &bilibi_tenancy::Scope,
             authority: &dyn PlanAuthority,
             id: &str,
-            origin: &str,
         ) -> Result<Value> {
             let client = db
                 .get_mut_to_read()
                 .await
                 .map_err(bilibi_database::Error::from)?;
             let tx = client
-                .transaction()
+                .build_transaction()
+                .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+                .start()
                 .await
                 .map_err(bilibi_database::Error::from)?;
-            let (connection, session, _) = prove_standing(&tx, scope, authority).await?;
+            let (connection, session, live) = prove_standing(&tx, scope, authority).await?;
             let row = tx.query_opt(
                 "SELECT status,outcome,browser_session_hash=$5,verified_saved_receipt FROM base_agent_api_reviews WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4",
                 &[&id, &scope.tenant(), &scope.user(), &connection, &session],
@@ -521,25 +522,36 @@ impl Reviews {
             }
             let status: String = row.get(0);
             let saved = matches!(status.as_str(), "saved" | "edited_and_saved");
-            let mut answer = if saved && !row.get::<_, bool>(3) {
-                json!({"review_id": id, "status": "uncertain", "outcome": {
+            let mut answer = json!({"review_id": id, "status": status});
+            let outcome: Option<Value> = row.get(1);
+            if !saved {
+                answer["outcome"] = json!(outcome);
+            } else if !row.get::<_, bool>(3) {
+                answer["status"] = json!("uncertain");
+                answer["outcome"] = json!({
                     "reason": "This review predates verified receipts. Check the records to confirm what was saved."
-                }})
-            } else {
-                json!({"review_id": id, "status": status, "outcome": row.get::<_, Option<Value>>(1)})
-            };
-            if saved && row.get::<_, bool>(3) {
-                let links = outcome_links(&answer["outcome"], origin);
-                answer["next"] = json!(crate::result_page::next_instruction(&links));
-                if !links.is_empty() {
-                    answer["links"] = json!(links);
+                });
+            } else if let Some(outcome) = outcome {
+                let instance =
+                    bilibi_system_instance::Instance::resolve(&plans.settings, &*tx).await?;
+                let origin = instance.origin.trim_end_matches('/');
+                if plans
+                    .may_read_review_receipt(&tx, &live, authority, &outcome, origin)
+                    .await?
+                {
+                    let links = outcome_links(&outcome, origin);
+                    answer["outcome"] = outcome;
+                    answer["next"] = json!(crate::result_page::next_instruction(&links));
+                    if !links.is_empty() {
+                        answer["links"] = json!(links);
+                    }
                 }
             }
             tx.commit().await.map_err(bilibi_database::Error::from)?;
             Ok(answer)
         }
         let mut receiver = self.changed.subscribe();
-        let first = read(db, scope, authority, id, &origin).await?;
+        let first = read(plans, db, scope, authority, id).await?;
         let pending = matches!(first["status"].as_str(), Some("open" | "refused"));
         if !pending || wait_seconds == 0 {
             let idle = pending && first["outcome"].is_null();
@@ -555,7 +567,7 @@ impl Reviews {
             }
         })
         .await;
-        let answer = read(db, scope, authority, id, &origin).await?;
+        let answer = read(plans, db, scope, authority, id).await?;
         let idle = answer["outcome"].is_null() && answer == first;
         Ok((answer, idle))
     }
