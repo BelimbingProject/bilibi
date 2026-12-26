@@ -336,6 +336,7 @@ inventory::submit! { Contribution::new(PAGE_WRITES, "core/activity.pages", prove
         ("remove_guest", "core.activity.remove_guest"),
         ("send_invites", "core.activity.send_invites"),
         ("create_person", "core.activity.create_person_guest"),
+        ("save_diary", crate::diary::SET),
         ("save_reminder_defaults", "core.activity.set_reminder_defaults"),
         ("save_field", "core.activity.update"),
         ("reopen", "core.activity.update"),

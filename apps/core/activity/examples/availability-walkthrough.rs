@@ -32,6 +32,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
            FROM user_identities CROSS JOIN generate_series(101,152) n WHERE id=1;
          INSERT INTO users(id,tenant_id,identity_id,name)
          SELECT n,1,n,'Colleague '||n FROM generate_series(101,152) n;
+         INSERT INTO persons(id,tenant_id,code,name,kind)
+         SELECT n,1,'diary_'||n,'Planner '||n,'human' FROM unnest(ARRAY[20,101,103]) n;
+         UPDATE users SET person_id=CASE WHEN id=2 THEN 20 ELSE id END WHERE tenant_id=1 AND id IN (2,101,103);
+         INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,20,1),(1,101,1),(1,103,1);
          INSERT INTO core_activities(id,tenant_id,company_id,subject,status,starts_at,ends_at,assignee_user_id,created_by)
          OVERRIDING SYSTEM VALUE VALUES
          (1,1,1,'First','scheduled','2030-01-01 09:00Z','2030-01-01 10:30Z',101,2),
@@ -118,6 +122,64 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await
         .is_err());
 
+    // The guest we did not ask about can still limit the whole entry.
+    client.batch_execute(
+        "INSERT INTO core_activities(id,tenant_id,company_id,subject,status,starts_at,ends_at,
+            assignee_user_id,created_by,shared,related_kind,related_id,location,description,internal_notes)
+         OVERRIDING SYSTEM VALUE VALUES
+         (508,1,1,'Budget review','scheduled','2030-01-01 10:00Z','2030-01-01 10:30Z',
+            101,101,true,'company','1','Room 7','Bring figures','Staff only');
+         INSERT INTO core_activity_tags(tenant_id,activity_id,code) VALUES(1,508,'meeting');
+         INSERT INTO core_activity_guests(tenant_id,activity_id,guest_user_id,role) VALUES(1,508,103,'invited');"
+    ).await?;
+    explicit["company_id"] = json!(1);
+    let summary = json!({"title":"Budget review","starts_at":"2030-01-01T10:00:00Z","ends_at":"2030-01-01T10:30:00Z"});
+    let busy = json!([{"user_id":101,"busy":true}]);
+    let visible = json!([{"user_id":101,"busy":true,"entries":[summary]}]);
+    let full = json!([{"user_id":101,"busy":true,"entries":[{
+        "title":"Budget review","starts_at":"2030-01-01T10:00:00Z","ends_at":"2030-01-01T10:30:00Z",
+        "location":"Room 7","description":"Bring figures"
+    }]}]);
+    for (change, expected) in [
+        ("", &visible),
+        (
+            "INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted)
+          VALUES('core.activity.diary_sharing',1,'user',101,to_jsonb('full'::text),false)",
+            &visible,
+        ),
+        (
+            "INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted)
+          VALUES('core.activity.diary_sharing',1,'user',103,to_jsonb('busy'::text),false)",
+            &busy,
+        ),
+        (
+            "UPDATE base_settings SET value=to_jsonb('full'::text)
+          WHERE tenant_id=1 AND key='core.activity.diary_sharing' AND scope_id=103",
+            &full,
+        ),
+        (
+            "UPDATE core_activities SET shared=false WHERE tenant_id=1 AND id=508",
+            &busy,
+        ),
+        (
+            "UPDATE core_activities SET shared=true,company_id=2 WHERE tenant_id=1 AND id=508",
+            &busy,
+        ),
+        (
+            "UPDATE core_activities SET company_id=1 WHERE tenant_id=1 AND id=508;
+          DELETE FROM user_desks WHERE tenant_id=1 AND person_id=101",
+            &busy,
+        ),
+        (
+            "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,101,1)",
+            &full,
+        ),
+    ] {
+        client.batch_execute(change).await?;
+        let reply = registry.read(&mut db, &scope, key, &explicit).await?;
+        assert_eq!(&reply["result"]["accounts"], expected, "after {change}");
+    }
+
     input["except_id"] = json!(3);
     assert!(registry.read(&mut db, &scope, key, &input).await.is_err());
     input["except_id"] = json!(4);
@@ -141,6 +203,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         assert!(!row.contains(">Free</span>"), "guest {guest}");
     }
     assert!(page.contains(">1 guest busy<"));
+    let row = guest_row(&page, 9001)?;
+    assert!(row.contains("Budget review") && row.contains("Room 7"));
+    assert!(!row.contains("Staff only") && !row.contains("First"));
     assert!(!page.contains("id=\"activity-retry-availability\""));
 
     input["user_ids"] = json!([101]);

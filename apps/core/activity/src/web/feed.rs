@@ -62,6 +62,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 struct View {
     flash: Html,
     header: Html,
+    sharing: Html,
     reminders: Html,
     own: Html,
     link: Html,
@@ -139,11 +140,13 @@ impl Feed {
         match self.pages.contracts.submit(db, &call, input).await {
             Ok(result) => Ok(Some(result)),
             Err(error) => {
-                let message = match refusal(
-                    error,
-                    "change calendar feed links",
-                    "The link was not changed. Try again.",
-                )? {
+                let action = if contract == crate::diary::SET {
+                    "change diary sharing"
+                } else {
+                    "change calendar feed links"
+                };
+                let message = match refusal(error, action, "Could not save the change. Try again.")?
+                {
                     Refusal::Message(message) => message,
                     Refusal::Fields(fields) => sentences(&fields),
                 };
@@ -306,6 +309,27 @@ impl Feed {
                     .map_err(Error::refused)?;
                 if let ColumnsOutcome::Sort(key) = self.columns.handle(&values) {
                     self.list.next_sort(&key);
+                }
+            }
+            "save_diary" => {
+                let form = params::form_values_checked(value, "diary", params::FIELD_LIMIT)
+                    .map_err(Error::refused)?;
+                let Some(level) = form.get("level").filter(|level| !level.is_empty()) else {
+                    return Ok(());
+                };
+                if self
+                    .write(
+                        db,
+                        scope,
+                        credential,
+                        "save_diary",
+                        crate::diary::SET,
+                        json!({"level":level}),
+                    )
+                    .await?
+                    .is_some()
+                {
+                    self.flash = Some((StatusKind::Success, "Diary sharing saved.".into()));
                 }
             }
             "save_reminder_defaults" => {
@@ -483,6 +507,7 @@ impl Feed {
                 title: Html::text("My settings"),
                 ..Header::default()
             })?,
+            sharing: super::availability::sharing(&self.pages, db, scope).await?,
             reminders: super::reminder_defaults::settings(db, &self.pages, scope).await?,
             own,
             link,

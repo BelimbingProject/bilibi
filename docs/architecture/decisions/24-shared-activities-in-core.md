@@ -4,7 +4,7 @@
 **Status:** Accepted; implemented
 **Agents:** claude-code/opus-5.5-high (author)
 **Scope:** Tasks, calls, meetings, notes, guests, invitations and reminders in `apps/core/activity`; customer workflows stay in CX
-**Last Updated:** 2026-12-26 (diary availability)
+**Last Updated:** 2026-12-26 (personal diary sharing)
 
 ## Context
 
@@ -30,7 +30,11 @@ Core supplies one list, one record page, panels on the company and person pages,
 
 ### Private by default
 
-The module's [visibility contract](../../../apps/core/activity/README.md#who-sees-an-activity) governs activity records across all entry points. Scheduling uses the separate [diary availability contract](../../../apps/core/activity/README.md#diary-availability) so colleagues can pick a time while keeping private activity records private.
+The module's [visibility contract](../../../apps/core/activity/README.md#who-sees-an-activity) governs activity records across all entry points.
+
+### Diary sharing
+
+Knowing when a conflicting meeting ends and what it is about helps colleagues coordinate without a second conversation. Under the [diary availability contract](../../../apps/core/activity/README.md#diary-availability), colleagues in the same company see the title and time by default. Each person can choose busy or free, or full details, in Calendar settings. The narrowest choice among participants wins. A private call or meeting contributes only to busy time. A diary check never grants record access.
 
 ### Reminders in the same module
 

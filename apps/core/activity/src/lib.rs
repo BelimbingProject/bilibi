@@ -5,6 +5,7 @@ mod agent_feed;
 mod agent_operations;
 mod agent_reminders;
 mod contributions;
+mod diary;
 mod feed;
 mod follow_up;
 mod guest_person;
@@ -53,7 +54,7 @@ pub use series::{
     weekday, weekday_code, Apply, Frequency, Repeat, Series, MAX_OCCURRENCES, WEEKDAYS,
 };
 
-pub use store::Availability;
+pub use store::{Availability, Diary, DiaryEntry};
 
 pub const MODULE: &str = "core/activity";
 pub const SERVICE: &str = "core/activity.activities";

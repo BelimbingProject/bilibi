@@ -146,7 +146,7 @@ pub(crate) struct Detail {
     query: String,
     hits: Vec<Hit>,
     guest_query: String,
-    guest_hits: Vec<Hit>,
+    guest_hits: Vec<bilibi_ui::PickerHit>,
     guest_email: String,
     /// The Change series dialog, when open.
     series_form: Option<SeriesForm>,
@@ -576,21 +576,46 @@ impl Detail {
                     self.guest_hits = if self.guest_query.trim().is_empty() {
                         Vec::new()
                     } else {
-                        self.pages
+                        let people = self
+                            .pages
                             .records
                             .search(db, scope, &["person"], &self.guest_query)
+                            .await?;
+                        let mut hits: Vec<_> = self
+                            .pages
+                            .users
+                            .search_staff(db, scope, crate::MANAGE, &self.guest_query)
                             .await?
+                            .into_iter()
+                            .map(|user| bilibi_ui::PickerHit {
+                                value: format!("user:{}", user.id),
+                                label: user.name,
+                                kind_label: "Colleague".into(),
+                                instant: None,
+                            })
+                            .collect();
+                        hits.extend(self.pages.records.picker_hits(&people).into_iter().map(
+                            |mut hit| {
+                                hit.kind_label = "Contact".into();
+                                hit
+                            },
+                        ));
+                        hits
                     };
                 }
             }
             "pick_guest" => {
-                let person = value["record"]
+                let (kind, id) = value["record"]
                     .as_str()
-                    .and_then(|v| v.strip_prefix("person:"))
-                    .and_then(|v| v.parse::<i64>().ok())
+                    .and_then(|v| v.split_once(':'))
                     .ok_or(Error::Invalid)?;
-                self.add_guest(db, scope, credential, name, json!({"person_id": person}))
-                    .await?;
+                let id = id.parse::<i64>().map_err(|_| Error::Invalid)?;
+                let guest = match kind {
+                    "user" => json!({"user_id": id}),
+                    "person" => json!({"person_id": id}),
+                    _ => return Err(Error::Invalid),
+                };
+                self.add_guest(db, scope, credential, name, guest).await?;
             }
             "clear_guest" => {
                 self.guest_query.clear();
@@ -1474,14 +1499,10 @@ impl Detail {
             } else {
                 Html::EMPTY
             };
-            if let Some(&busy) = guest.user_id.and_then(|user| availability?.get(&user)) {
-                let (kind, label) = if busy {
-                    (BadgeKind::Warning, "Busy")
-                } else {
-                    (BadgeKind::Success, "Free")
-                };
+            let diary = guest.user_id.and_then(|user| availability?.get(&user));
+            if let Some(diary) = diary {
                 who.push(&Html::text(" "));
-                who.push(&render(Badge::status(kind, label))?);
+                who.push(&super::availability::badge(diary)?);
             }
             if a.shape().timed() && guest.user_id.is_none() && !emails.contains_key(&guest.id) {
                 who.push(&Html::text(" "));
@@ -1531,6 +1552,13 @@ impl Detail {
                     ..Button::default()
                 })?);
             }
+            if let Some(diary) = diary {
+                who.push(&super::availability::entries(
+                    clock,
+                    &format!("guest-{}", guest.id),
+                    diary,
+                )?);
+            }
             who.push(&answer);
             let role = match guest.role.as_str() {
                 "creator" => "Creator",
@@ -1562,9 +1590,9 @@ impl Detail {
                 "activity-guest",
                 "guest",
                 "person",
-                "Add a person",
+                "Add a colleague or contact",
                 &self.guest_query,
-                &self.pages.records.picker_hits(&self.guest_hits),
+                &self.guest_hits,
                 None,
                 ("pick_guest", "clear_guest"),
                 Vec::new(),
@@ -1713,7 +1741,7 @@ impl Detail {
         let mut notice = Html::EMPTY;
         match &check {
             Ok(availability) => {
-                let busy = availability.values().filter(|&&busy| busy).count();
+                let busy = availability.values().filter(|diary| diary.busy).count();
                 if busy > 0 {
                     let label = if busy == 1 {
                         "1 guest busy".to_owned()
@@ -1907,14 +1935,18 @@ impl Detail {
             });
         }
         if let Some(dialog) = &self.dialog {
-            body.push(&dialog.render(
-                &self.pages,
-                scope,
-                &words,
-                "activity-new",
-                "close_modal",
-                self.framed,
-            )?);
+            body.push(
+                &dialog
+                    .render(
+                        (db, &self.pages),
+                        scope,
+                        &words,
+                        "activity-new",
+                        "close_modal",
+                        self.framed,
+                    )
+                    .await?,
+            );
         }
         if let (Some(form), true) = (&self.series_form, editable) {
             body.push(&series_dialog(&a, form)?);

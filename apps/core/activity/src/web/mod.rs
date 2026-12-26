@@ -3,6 +3,7 @@
 //! every write calls an operation contract through `PageContracts`
 //! (declared in `PageWrites`). The shapes follow
 //! Core Person's list and record pages and Core Company's record panels.
+mod availability;
 mod company;
 mod feed;
 mod form;

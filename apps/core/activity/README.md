@@ -27,7 +27,7 @@ Not here: pulling in outside calendars (Google, Outlook, iCalendar subscriptions
 | Holder of `core.activity.all.view` | Every activity of the tenant (oversight; no contributed role holds it). With reach "my team's" (#683), those assigned to someone in one of the reader's Core teams; "mine" adds nothing |
 
 - **Private is not "only me".** An unshared activity is still read by its creator, assignee and account guests, and by oversight readers. The operation schemas label `shared` (`x-bilibi-boolean-labels`) with exactly this audience, so the agent review card says it: Shared, "people who can view the related record can read it, as well as you, the assignee and invited colleagues"; Private, "not shown to readers of the related record; you, the assignee, invited colleagues and people allowed to oversee activities can still read it". The Activities panel on a record, and New on that record's filtered list, open the new-activity dialog shared, so colleagues who can see that record see the call, meeting, task or note; the personal calendar opens it private. Removing **Related to** turns sharing off. The box says who will see it ("Everyone who can see {record} sees this", or "Only you, the assignee and guests see this"). A new note about a contact (a related person) through the agent opens as Shared; every other agent create opens as Private; an explicit choice always wins.
-- The same rule answers reads of activity records across `get`, the list, panels, the agent operations, `base/records` pills and the bell. A shared activity counts when the related record's owner answers `Readable` for the reader (`RecordOwner::authorize`). See [Diary availability](#diary-availability) for the separate free/busy check.
+- The same rule answers reads of activity records across `get`, the list, panels, the agent operations, `base/records` pills and the bell. A shared activity counts when the related record's owner answers `Readable` for the reader (`RecordOwner::authorize`). See [Diary availability](#diary-availability) for the separate scheduling check.
 - The list without a record filter shows the activities you take part in. Shared activities on a record show on that record's panel and on `/activities?related=<kind>:<id>`, after `base/records.check` of the record for you.
 - Reports (capability `core.activity.view`) read only the activities the reader takes part in; the shared rule needs the owner's record check, which a Grid source cannot ask. Grid table `activities` has one row per activity, with its shape and all its tag codes as one `tags` text. Grid table `activity_tags` has one row per tag of an activity (the tag code and a few of the activity's fields): use it to filter, group and count by tag. Both tag fields are marked with the tag pick-list, so a report shows each tag's Picklists label in the reader's language and filters, groups and sorts by its code.
 - Changes, Mark done and Delete need `core.activity.manage` and an activity you created or are assigned; with `core.activity.all.manage` as well, any activity you can see that its reach admits (by assignee, rechecked in the write with `reach_admits`). Lists drag and edit others' rows only when it reaches all; with "my team's" each activity's own page decides.
@@ -118,9 +118,20 @@ Errors: `Invalid` with field errors, `Stale`, `NotFound`, `Forbidden`, `AlreadyC
 
 Diary availability requires tenant-wide Activity View (`core.activity.view`) and tenant-wide Activity Manage (`core.activity.manage`). The planning company must pass the same filing check as activity creation. Only active staff accounts in the tenant are eligible.
 
-The check returns only account IDs and one free/busy flag per eligible account. A colleague is busy when a scheduled call or meeting overlaps the requested interval and they are its assignee or an account guest who has not declined. An overlap must last for a positive amount of time. The check covers calls and meetings across the tenant, including private ones.
+In **My settings › Calendar › Diary sharing**, choose what colleagues in the same company see when they check your availability. The choice applies immediately to existing and new entries. Agents read it with `core.activity.diary_sharing` and change it with `core.activity.set_diary_sharing` (your own account only, with Activity View).
 
-- **On the record page**, an open call or meeting checks its eligible assignee and non-declined account guests, excluding the displayed activity. **Free** and **Busy** appear beside eligible guests in **Guests** after a successful check. When someone is busy, the count links to **Guests**. If a check fails for a reason other than permission, use **Retry**. You can save with busy guests.
+| Choice | What colleagues see |
+| --- | --- |
+| Busy or free (`busy`) | One busy flag for the interval |
+| Title and time (`title`, default) | Also the subject, start and end of each visible overlap |
+| Full details (`full`) | Also the location, meeting type, join link, description and call direction when present |
+
+A scheduled call or meeting makes the assignee and each account guest who has not declined busy for any positive overlap. Private activities (`shared = false`) and activities outside the planning company contribute only to the busy flag, even for people who can open the record.
+
+The reader, creator, assignee and every account guest must have desks in the filing company for an entry to appear. The narrowest choice among the creator, assignee and all account guests applies, even when checking just one colleague. The check never gives access to the record, internal notes, related records or guest identities.
+
+- **In New meeting or a planned call**, pick colleagues beside the times. The check updates as you change the guests or times. Picking a slot in a colleague’s lane also checks that colleague. You can save with busy guests.
+- **On the record page**, an open call or meeting checks its eligible assignee and non-declined account guests, excluding the displayed activity. The guest list shows availability and shared entries. If the check fails for a reason other than permission, use **Retry**.
 - **When planning with `core.activity.availability`**, give a start and a later, exclusive end with UTC offsets and up to microsecond precision. Use `company_id` to choose a writable operating company. Otherwise the check uses the filing company of the activity named by `except_id`, or your current desk when there is no exclusion. You must be able to read an activity to exclude it. The request is refused if any account is ineligible. See the [operation schema](src/agent_availability.rs) for the request and response fields.
 
 ## Calendar
@@ -264,7 +275,7 @@ The subject is `core.activity.activity:<id>` and the key `<id>:<version>`. The p
 
 - Step-up: `core.activity.feed_key.create`.
 - Capabilities: `core.activity.view`, `core.activity.manage`, `core.activity.all.view`, `core.activity.all.manage`, `core.activity.feed.manage` (revoke anyone's feed key), `core.activity.mail.settle` (held only by the `activity-mail-monitor` principal; [Invitations](#invitations)). The `tenant_owner` and `staff` roles get `view` and `manage` only.
-- Settings (Settings › Activities, tenant): `core.activity.reminder_minutes`, `core.activity.reminder_email`, `core.activity.imminent_hours`. Personal (user scope, set in My settings › Calendar): `core.activity.default_reminder_minutes`, `core.activity.default_reminder_email`.
+- Settings (Settings › Activities, tenant): `core.activity.reminder_minutes`, `core.activity.reminder_email`, `core.activity.imminent_hours`. Personal (user scope, set in My settings › Calendar): `core.activity.diary_sharing`, `core.activity.default_reminder_minutes`, `core.activity.default_reminder_email`.
 - Schedule `core/activity.reminders` and its Queue worker `core/activity-reminders`; Queue workers `core/activity-invites` and `core/activity-guest-reminders`.
 - Registry `core/activity.invitation_gates` (declared here; Domains contribute).
 - Public link and credential path `/feeds/activities/{token}` (service `core/activity.feed`); page `/settings/calendar-feed`, a tab of My settings.
@@ -285,7 +296,7 @@ Any record page shows the generic panel by placing `core/activity.record` with i
 
 `core.activity.create` of a call (`tags: ["call"]`) takes only a title and direction: with `status` omitted it is `held`, and omitted `starts_at`/`ends_at` become the last 15 minutes (one given time anchors the other; the end defaulted from a past start is never after now). The plan and the review card fill these times, to the minute, and commit never does: send the operations the plan returned (`bilibi-axi commit <ref>` does). A planned call still gives both times. Reads `core.activity.list` (with `from` and `to` a calendar range of up to 500, with `series_id` one series) and `core.activity.get` (with guests and their ids, and the series rule). Reviewed writes `core.activity.create` (task, call, meeting or note by its tag, with an optional `repeat`), `.update`, `.close`, `.add_guest`, `.create_person_guest`, `.remove_guest`, `.respond` (declares `view`: a guest answers for themselves), `.send_invites`, `.delete`, `.update_series` and `.delete_series` (`apply`: `following` or `all`), `.set_reminder_defaults`, `.create_feed_key` and `.revoke_feed_key`; and the reads `core.activity.reminder_defaults` and `core.activity.feed_key`. Guide `core.activity`. References are `{kind, id}`; reads add `label` and `path`. Pages and panels call the same write contracts.
 
-See [Diary availability](#diary-availability) for `core.activity.availability`.
+See [Diary availability](#diary-availability) for `core.activity.availability`, `core.activity.diary_sharing` and `core.activity.set_diary_sharing`.
 
 ## Migrations
 

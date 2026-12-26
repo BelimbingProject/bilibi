@@ -28,7 +28,7 @@ mod listing;
 mod system_close;
 mod visibility;
 
-pub use availability::Availability;
+pub use availability::{Availability, Diary, DiaryEntry};
 pub(crate) use filing::{filing_company, resolve_filing_company};
 
 /// Where a new activity is filed and who for: the account it is created as

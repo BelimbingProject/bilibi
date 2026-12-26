@@ -76,11 +76,34 @@ impl ReadHandler for Check {
                 })?;
             let accounts: Vec<_> = check
                 .into_iter()
-                .map(|(user, busy)| json!({"user_id":user, "busy":busy}))
+                .map(|(user, diary)| {
+                    let mut account = json!({"user_id":user, "busy":diary.busy});
+                    if !diary.entries.is_empty() {
+                        account["entries"] =
+                            Value::Array(diary.entries.iter().map(entry).collect());
+                    }
+                    account
+                })
                 .collect();
             Ok(json!({"accounts":accounts}).into())
         })
     }
+}
+
+fn entry(item: &crate::DiaryEntry) -> Value {
+    let mut entry = json!({"title":item.title, "starts_at":item.starts_at.to_string(), "ends_at":item.ends_at.to_string()});
+    for (key, value) in [
+        ("location", &item.location),
+        ("meeting_type", &item.meeting_type),
+        ("join_url", &item.join_url),
+        ("description", &item.description),
+        ("direction", &item.direction),
+    ] {
+        if let Some(text) = value {
+            entry[key] = json!(text);
+        }
+    }
+    entry
 }
 
 fn input() -> Value {
@@ -93,13 +116,13 @@ fn input() -> Value {
     }})
 }
 fn output() -> Value {
-    json!({"type":"object","description":"accounts has one user_id and busy flag per colleague. Checks scheduled calls and meetings only."})
+    json!({"type":"object","description":"Each account has user_id and busy. Include the title, starts_at and ends_at of each visible entry in your answer. Optional entries may also include location, meeting_type, join_url, description and direction. Busy time can be private."})
 }
 
 inventory::submit! { Contribution::new(DEFINITIONS, "core/activity.availability", Provenance { module: crate::MODULE, source: file!(), line: line!() }, &Definitions {
     operations: &[Operation {
         key: "core.activity.availability", title: "Check availability",
-        summary: "Check who is busy with a call or meeting during the requested time.",
+        summary: "Check who is busy and show the calls and meetings colleagues share at that time.",
         keywords: &["calendar", "free", "busy", "availability", "overlap", "schedule a meeting"],
         capability: VIEW, input, output, handler: Handler::Read(&Check), channels: Channels::Every, step_up: &[],
     }],
