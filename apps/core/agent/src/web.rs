@@ -331,11 +331,6 @@ impl BrowserReviewPage {
                 }
             };
             let ended = if review.status == "uncertain" {
-                let reason = if review.verification_targets.is_empty() {
-                    reason.to_owned()
-                } else {
-                    format!("{reason} {}", review.verification_targets.join(" / "))
-                };
                 EmptyState::missing(title, reason).action(
                     Html::render(&Button {
                         id: "search-unconfirmed-records",

@@ -809,6 +809,12 @@ async fn run_tool(
             })
         }
         "review_status" if (1..=3).contains(&args.len()) => {
+            if args.contains_key("batch") && args.contains_key("wait_seconds") {
+                return Err(Invoke::Protocol(
+                    -32_602,
+                    "Omit wait_seconds when checking a batch receipt.".into(),
+                ));
+            }
             let review_id = string(&args, "review_id").ok_or_else(mismatch)?;
             let wait_seconds = args.remove("wait_seconds").map_or(Ok(0), |value| {
                 value
@@ -1204,7 +1210,7 @@ pub fn tools() -> Vec<Value> {
             "review_status",
             "Learn the outcome of a review_entries card or browser review without asking the person to retype it. Wait at most 25 seconds, then call again while status is open. When status is saved or edited_and_saved, immediately tell the person what was saved and include the returned Bilibi links (`links`) in your reply without waiting to be asked.",
             json!({"review_id": {"type":"string","pattern":"^[0-9a-f]{32}$","description":"Required. The review_id returned by review_entries."}, "wait_seconds":{"type":"integer","minimum":0,"maximum":25,"description":"Wait up to 25 seconds for the review to change before answering."},
-                "batch": {"type":"object","description":"The review card can check a submitted batch for its receipt.","required":["rows","operations"],"additionalProperties":false,"properties":{
+                "batch": {"type":"object","description":"Check a submitted batch for its receipt. Omit wait_seconds.","required":["rows","operations"],"additionalProperties":false,"properties":{
                     "rows":{"type":"array","items":{"type":"integer","minimum":0},"minItems":1},
                     "operations":operations("The exact operations submitted for these rows.")
                 }}}),

@@ -1061,22 +1061,11 @@ const recordLink=(path,text)=>{
   }catch(_){return null;}
 };
 // What happened to every entry: saved (with links), not saved, not confirmed or still waiting.
-function verificationTarget(row) {
-  const preview=previewFor(row);
-  const name=[preview.before?.name,preview.name,preview.record?.name,preview.company,
-    preview.person?.name,row.input.name,row.input.code].find(value=>typeof value==='string'&&value.trim());
-  const identity=Object.entries(schemaFor(row).properties||{}).find(([key,schema])=>
-    !schema.writeOnly&&(key==='id'||key.endsWith('_id'))&&Number.isSafeInteger(row.input[key]));
-  const reference=identity&&label(identity[0])+' '+row.input[identity[0]];
-  const operation=row.operation?.title||state.data.operation.title;
-  const title=[operation,name,reference].filter(Boolean).join(' · ');
-  return {title,path:preview.url||preview.path,query:name};
-}
 function receipt() {
   if(!state.rows.some(row=>['done','uncertain','cancelled'].includes(row.state))&&!state.rows.some(row=>row.saveError))return null;
   const items=state.rows.map((row,index)=>{
-    const target=row.state==='uncertain'?verificationTarget(row):null;
-    const title=(index+1)+'. '+(target?target.title:state.data.linked?stepTitle(row):typeof row.input.name==='string'?row.input.name:row.operation?.title||state.data.operation.title);
+    const operation=row.operation?.title||state.data.operation.title;
+    const title=(index+1)+'. '+(row.state==='uncertain'?operation:state.data.linked?stepTitle(row):typeof row.input.name==='string'?row.input.name:operation);
     const [tone,word]=row.state==='done'?['success','Saved']:row.state==='uncertain'?['warning','Not confirmed']:row.saveError?['danger','Not saved']:row.state==='excluded'?['info','Not included']:row.state==='cancelled'?['info','Not saved (cancelled)']:['info','Pending'];
     const parts=[el('span',{class:'badge','data-tone':tone,text:word}),title];
     if(row.state==='done') {
@@ -1084,9 +1073,9 @@ function receipt() {
       if(name&&!title.includes(name))parts.push(': '+name);
       const path=result.url||result.path,link=typeof path==='string'&&recordLink(path,'Open record ↗');
       if(link)parts.push(' · ',link);
-    } else if(target) {
-      const link=(typeof target.path==='string'&&recordLink(target.path,'Check record ↗'))||
-        (browserReview&&target.query&&recordLink('/search?q='+encodeURIComponent(target.query),'Search Bilibi ↗'));
+    } else if(row.state==='uncertain') {
+      const preview=previewFor(row),path=preview.url||preview.path;
+      const link=typeof path==='string'&&recordLink(path,'Check record ↗');
       if(link)parts.push(' · ',link);
     } else if(row.saveError)parts.push(' — '+errorText(row.saveError));
     return el('li',{},parts);
@@ -1099,7 +1088,7 @@ function receipt() {
 function renderReviews() {
   $('reviews').hidden=false;$('reviews').classList.remove('stale');
   const summary=receipt();
-  const rows=state.rows.map((row,index)=>({row,index})).filter(({row})=>row.preview||row.error||row.result);
+  const rows=state.rows.map((row,index)=>({row,index})).filter(({row})=>row.state!=='uncertain'&&(row.preview||row.error||row.result));
   $('reviews').replaceChildren(...[summary,rows.length&&el('h2',{text:'Changes'})].filter(Boolean));
   rows.slice(0,state.renderedReviews).forEach(({row,index})=>{
     const detail=el('article',{},[el('h2',{text:(index+1)+'. '+(state.data.linked?stepTitle(row):row.operation?.title||state.data.operation.title)+(row.state==='done'?' · Saved':'')})]);
@@ -1333,8 +1322,7 @@ async function approve(stepUpCode) {
         state.uncertain=true;
         for(const row of batch.rows)row.state='uncertain';
         scrubRows(state.rows);discardPlans();
-        const verification_targets=batch.rows.map(row=>verificationTarget(row).title);
-        const detail={final_operations:finalOperations,final_rows:finalRows,results:doneResults(),verification_targets,reason:'Save not confirmed.'};
+        const detail={final_operations:finalOperations,final_rows:finalRows,results:doneResults(),reason:'Save not confirmed.'};
         context('Read the unconfirmed entries before proposing another write.',{rows:contextRows(batch.rows,positions),summary:reviewSummary()});
         status('Check the unconfirmed entries before trying again.','warning');
         await outcome('uncertain',detail);

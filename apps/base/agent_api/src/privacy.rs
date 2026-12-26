@@ -668,9 +668,6 @@ fn scrub_outcome(
         .iter()
         .any(|id| by_id.get(id).is_some_and(|c| c.sole_proprietorship));
     if any_sole {
-        if let Some(fields) = outcome.as_object_mut() {
-            changed |= fields.remove("verification_targets").is_some();
-        }
         if let Some(slot) = outcome.get_mut("summary") {
             if *slot != json!(ERASED) && !slot.is_null() {
                 *slot = json!(ERASED);
@@ -781,7 +778,7 @@ impl Handler for ReviewsStore {
             }
             let rows = client
                 .query(
-                    "SELECT seq,status,created_at::text,ended_at::text,card,original_operations,committed_batches,outcome \
+                    "SELECT seq,status,created_at::text,ended_at::text,card,original_operations,committed_batches,outcome-'verification_targets' \
                      FROM base_agent_api_reviews WHERE tenant_id=$1 AND seq=ANY($2) ORDER BY seq",
                     &[&scope.tenant(), &ids],
                 )
