@@ -128,11 +128,7 @@ fn builtins() -> Vec<BuiltinColumn> {
         sortable("country_name", "Country", "postcodes-sort-country"),
         sortable("postcode", "Postcode", "postcodes-sort-postcode"),
         sortable("place_name", "Place name", "postcodes-sort-place"),
-        sortable(
-            "admin1_code",
-            "State or province",
-            "postcodes-sort-admin1",
-        ),
+        sortable("admin1_code", "State or province", "postcodes-sort-admin1"),
         sortable("updated_at", "Updated", "postcodes-sort-updated"),
     ]
 }
