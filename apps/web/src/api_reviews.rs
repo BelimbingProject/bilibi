@@ -1,8 +1,6 @@
-//! Versioned HTTP API endpoints for editable write reviews (`POST /api/v1/reviews`
-//! and `GET /api/v1/reviews/{id}`), sharing the exact owner validation, session
-//! binding, same-origin `review_url`, and bounded status wait as MCP.
+//! Open an editable review through the same operation as MCP.
 use super::*;
-use bilibi_base::agent_api::{mcp::Session, open_review, valid_review_id};
+use bilibi_base::agent_api::{mcp::Session, open_review};
 
 fn extract_attempt(fields: &Map<String, Value>) -> (Vec<String>, Option<(String, Option<Value>)>) {
     if let Some(key) = fields.get("key").and_then(Value::as_str) {
@@ -96,7 +94,6 @@ pub(super) async fn create(State(app): State<App>, request: Request) -> Response
         }
     }
     .await;
-    let result = with_record_urls(&app, result);
     let named_refs: Vec<&str> = named.iter().map(String::as_str).collect();
     agent
         .answer(
@@ -107,79 +104,4 @@ pub(super) async fn create(State(app): State<App>, request: Request) -> Response
             result,
         )
         .await
-}
-
-pub(super) async fn status(
-    State(app): State<App>,
-    Path(id): Path<String>,
-    uri: Uri,
-    request: Request,
-) -> Response {
-    let mut unit = app.pool.open();
-    let db = &mut unit;
-    let trace = trace(&request);
-    let agent = match authenticate(db, &app, request.headers(), &trace, None).await {
-        Ok(agent) => agent,
-        Err(refusal) => return refusal.into_response(),
-    };
-    let result = async {
-        let Query(query) =
-            Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid_request())?;
-        if query.keys().any(|key| key != "wait_seconds") {
-            return Err(invalid_request());
-        }
-        let wait_seconds = match query.get("wait_seconds") {
-            None => 0,
-            Some(raw) => raw
-                .parse::<u64>()
-                .ok()
-                .filter(|secs| *secs <= 25)
-                .ok_or_else(|| {
-                    api_error(bilibi_base::agent_api::invalid(
-                        "wait_seconds",
-                        "must be a whole number from 0 to 25",
-                    ))
-                })?,
-        };
-        if !valid_review_id(&id) {
-            return Err(api_error(bilibi_base::agent_api::invalid(
-                "review_id",
-                "must be a 32-character lowercase hexadecimal review_id",
-            )));
-        }
-        let authority = Grant {
-            records: &app.api.records,
-            access: &app.api.access,
-            claims: &agent.claims,
-            trace: &agent.trace,
-        };
-        app.api
-            .reviews
-            .status_at(
-                db,
-                &agent.scope,
-                &authority,
-                &id,
-                wait_seconds,
-                origin(&app),
-            )
-            .await
-            .map_err(api_error)
-    }
-    .await;
-    let idle = result.as_ref().is_ok_and(|(_, idle)| *idle);
-    let result = with_record_urls(&app, result.map(|(answer, _)| answer));
-    let mut response = agent
-        .answer(
-            db,
-            &["review_status"],
-            Some("agent_api.review_status".into()),
-            Vec::new(),
-            result,
-        )
-        .await;
-    if let Some(exchange) = response.extensions_mut().get_mut::<Exchange>() {
-        exchange.idle_poll = idle;
-    }
-    response
 }

@@ -1682,12 +1682,6 @@ async fn main() -> Outcome {
             }),
             &http_rev,
         );
-        let (cli_rev_status, status_exit) = cli.json(&["review-status", &http_rev_id]).await?;
-        checks.expect(
-            "HTTP-only client reads review status via GET /api/v1/reviews/{id}",
-            status_exit == 0 && cli_rev_status["status"] == "open",
-            &cli_rev_status,
-        );
         let (st_reply_write, reply_write) = api_json(
             &addr,
             "POST",

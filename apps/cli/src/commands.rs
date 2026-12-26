@@ -670,7 +670,7 @@ fn bind(operations: &mut Value, review: &Value) {
 /// The fields of a server answer: the named ones first, then the rest that
 /// the caller has not printed already. `instance` is left to the caller, who
 /// prints its notice.
-pub(crate) fn fields(mut doc: Doc, answer: &Value, first: &[&str]) -> Doc {
+fn fields(mut doc: Doc, answer: &Value, first: &[&str]) -> Doc {
     let Some(map) = answer.as_object() else {
         return doc.put("result", answer.clone());
     };

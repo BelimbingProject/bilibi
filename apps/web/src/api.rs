@@ -159,7 +159,6 @@ pub fn router(app: App) -> Router<App> {
         .route("/api/v1/plans", post(plan))
         .route("/api/v1/plans/commit", post(commit))
         .route("/api/v1/reviews", post(reviews::create))
-        .route("/api/v1/reviews/{id}", get(reviews::status))
         .route("/api/v1/bulk-data/uploads", post(bulk_upload))
         .route("/api/v1/chat/next", post(chat_next))
         .route("/api/v1/chat/reply", post(chat_reply))
@@ -343,18 +342,13 @@ async fn record(State(app): State<App>, mut request: Request, next: Next) -> Res
         // A successful idle poll proves the app works again: drop the
         // connection's refusal, whichever tenant stored it, so the views stop
         // showing a recovered one.
-        if matches!(
-            exchange.operation.as_deref(),
-            Some("agent_api.chat_next" | "mcp.chat_next")
-        ) {
-            if let Some(scope) = exchange.scope.as_ref() {
-                let db = app.pool.open();
-                if let Err(error) = app.api.access.clear_refusal(&db, scope).await {
-                    bilibi_module_registry::server_log!(
-                        Warning,
-                        "warning: recovered agent refusal was not cleared: {error}"
-                    );
-                }
+        if let Some(scope) = exchange.scope.as_ref() {
+            let db = app.pool.open();
+            if let Err(error) = app.api.access.clear_refusal(&db, scope).await {
+                bilibi_module_registry::server_log!(
+                    Warning,
+                    "warning: recovered agent refusal was not cleared: {error}"
+                );
             }
         }
         if let Ok(value) = HeaderValue::from_str(&trace) {

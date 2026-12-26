@@ -749,7 +749,8 @@ impl Plans {
         tx.commit().await.map_err(bilibi_database::Error::from)?;
         Ok(response)
     }
-    /// Recheck and write the supplied operations in one fresh transaction.
+    /// Recheck and write the supplied operations in one transaction. Authority,
+    /// schemas, capabilities and owner previews are all fresh for this write.
     pub async fn commit(
         &self,
         db: &mut Db,

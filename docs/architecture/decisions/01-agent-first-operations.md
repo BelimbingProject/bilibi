@@ -37,7 +37,7 @@ What this needs from the platform:
 
 Bilibi supplies the environment half of a harness and never runs the agent loop. The agent gets what it needs at the moment it needs it: each module supplies its own contracts, guides, and errors that say what to do next, and every completed write returns where in Bilibi to see the result so the agent offers those links without being asked. If a hint would only help an agent cope with something confusing, fix that thing instead.
 
-**Built now:** `ResultPage` and `WriteHandler::page` / `WriteHandler::resolve_page` in `base/agent_api` attach verified `links` (only mounted staff `GET` routes the caller may open) and unprompted `next` guidance on commit across the Platform write modules and generated guides. See [editable write reviews](../../../apps/base/agent_api/README.md#editable-write-reviews) for review outcome links. **Not built yet:** `WriteHandler::page` declarations in the separate Domain repositories (`bilibi-dom-*`).
+**Built now:** `ResultPage` and `WriteHandler::page` / `WriteHandler::resolve_page` in `base/agent_api` attach verified `links` (only mounted staff `GET` routes the caller may open) and unprompted `next` guidance on `/api/v1/plans/commit`, MCP `commit` and `review_status`, and `bilibi-axi commit`, across all Platform write modules and generated guides. **Not built yet:** `WriteHandler::page` declarations in the separate Domain repositories (`bilibi-dom-*`).
 
 ## Decision
 

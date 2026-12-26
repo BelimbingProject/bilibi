@@ -395,7 +395,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Outcome::Unauthorized => panic!("unexpected MCP Unauthorized"),
         Outcome::Accepted => panic!("unexpected MCP Accepted"),
-        Outcome::IdleReply(_) => panic!("unexpected idle MCP reply"),
     }
     let card_outcome = mcp::card_call(db, &registry, &plans, mcp_session(), "commit", mcp_args)
         .await

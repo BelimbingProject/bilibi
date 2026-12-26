@@ -784,17 +784,17 @@ impl AgentAccess {
             (owner.tenant(), owner.user(), owner.portable_identity());
         let outcome = tx.mutate(move |sql| Box::pin(async move {
             let row = sql.query_opt(
-                "SELECT tenant_id,user_id,identity_id,agent_id,COALESCE(display_label,agent_id) FROM core_agent_connections WHERE id=$1 AND (($4::bigint IS NOT NULL AND identity_id=$4) OR (identity_id IS NULL AND tenant_id=$2 AND user_id=$3)) AND revoked_at IS NULL FOR UPDATE",
+                "SELECT tenant_id,user_id,identity_id,agent_id,COALESCE(display_label,agent_id),enabled_session_id FROM core_agent_connections WHERE id=$1 AND (($4::bigint IS NOT NULL AND identity_id=$4) OR (identity_id IS NULL AND tenant_id=$2 AND user_id=$3)) AND revoked_at IS NULL FOR UPDATE",
                 &[&id, &owner_t, &owner_u, &owner_id],
             ).await?.ok_or(Error::NotFound)?;
-            let (conn_t, conn_u, conn_id, agent_id, label): (i64, i64, Option<i64>, String, String) =
-                (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4));
-            let (changes, cancelled, reviews) =
+            let (conn_t, conn_u, conn_id, agent_id, label, previous): (i64, i64, Option<i64>, String, String, Option<String>) =
+                (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4), row.get(5));
+            let (changes, cancelled) =
                 revoke_rows(sql, conn_t, conn_u, Revoked::One(id), "turned_off").await?;
             if changes.is_empty() { return Err(Error::NotFound); }
-            Ok(((conn_t, conn_u, conn_id, agent_id, label, cancelled, reviews), changes))
+            Ok(((conn_t, conn_u, conn_id, agent_id, label, previous, cancelled), changes))
         })).await;
-        let (conn_t, conn_u, conn_id, agent_id, label, cancelled, reviews) = match outcome {
+        let (conn_t, conn_u, conn_id, agent_id, label, previous, cancelled) = match outcome {
             Ok(v) => v,
             Err(Error::NotFound) => return Err(OAuthError::NotFound),
             Err(e) => return Err(e.into()),
@@ -802,21 +802,23 @@ impl AgentAccess {
         let recipients = self
             .connection_owner_recipients(tx.sql(), conn_t, conn_u, conn_id)
             .await?;
-        let service = self.reviews.clone();
-        let confirmations = self.confirmations.clone();
-        let connections = self.connections.clone();
-        tx.after_commit(move || {
-            service.notify(reviews);
-            for id in cancelled {
-                let _ = confirmations.send(id);
-            }
-            for (tenant, user) in recipients {
-                let _ = connections.send(bilibi_ui::page::Change {
-                    tenant,
-                    user: Some(user),
-                });
-            }
-        });
+        let at: SystemTime = tx
+            .sql()
+            .query_one("SELECT clock_timestamp()", &[])
+            .await?
+            .get(0);
+        self.notify_connection_end(
+            tx,
+            EndReview {
+                id,
+                recipients,
+                previous,
+                cancelled,
+                at,
+                task_name: "ending the revoked connection's reviews",
+                reason: "The AI connection was revoked.",
+            },
+        );
         Ok(ConnectionWriteOutcome {
             id,
             agent_id,

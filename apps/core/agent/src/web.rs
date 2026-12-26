@@ -138,13 +138,9 @@ impl Page<Scope, Error> for Pages {
                         .await?
                 }
                 "reviews" => {
-                    crate::reviews_ui::ReviewsListPage::new(
-                        self.clone(),
-                        request.query,
-                        request.framed,
-                    )?
-                    .view(request.db, scope)
-                    .await?
+                    crate::reviews_ui::ReviewsListPage::new(self.clone(), request.query)?
+                        .view(request.db, scope)
+                        .await?
                 }
                 "review" => {
                     BrowserReviewPage::new(self.clone(), request.path)?
@@ -204,7 +200,6 @@ impl Page<Scope, Error> for Pages {
                 "reviews" => Box::new(crate::reviews_ui::ReviewsListPage::new(
                     self.clone(),
                     request.query,
-                    request.framed,
                 )?),
                 "review" => Box::new(BrowserReviewPage::new(self.clone(), request.path)?),
                 "confirm" => Box::new(crate::confirm_page::ConfirmPage::new(

@@ -51,7 +51,6 @@ bilibi_table_columns::table_columns! { "core/agent",
             ("ended_at", "Pending reviews have not ended"),
             ("seq", "An internal key of the program"),
             ("erased_at", "An internal privacy marker"),
-            ("verified_saved_receipt", "An internal receipt marker"),
         ]);
 }
 
@@ -106,9 +105,6 @@ struct EnrichedReview {
     entry_count: usize,
     status: String,
     record_label: Option<String>,
-    record_path: Option<String>,
-    record_module: Option<&'static str>,
-    record_id: Option<String>,
     app: String,
     created: Rendered,
     created_iso: String,
@@ -202,7 +198,7 @@ async fn enrich_pending(
     }
     // Like the bell's notification read, record visibility alone cannot
     // prove access when a company requires a separate sign-in.
-    let resolved_map: HashMap<(String, String), (String, Option<String>)> =
+    let resolved_map: HashMap<(String, String), String> =
         if wanted.is_empty() || scope.withheld_company().is_some() {
             HashMap::new()
         } else {
@@ -212,7 +208,7 @@ async fn enrich_pending(
                 .into_iter()
                 .filter_map(|res| {
                     let label = res.label?;
-                    Some(((res.reference.kind, res.reference.id), (label, res.path)))
+                    Some(((res.reference.kind, res.reference.id), label))
                 })
                 .collect()
         };
@@ -251,21 +247,7 @@ async fn enrich_pending(
             } else {
                 row.title.clone()
             };
-            let (record_label, record_path, record_module, record_id) = match target {
-                Some(ref r) => match resolved_map.get(&(r.kind.clone(), r.id.clone())) {
-                    Some((label, path)) => (
-                        Some(label.clone()),
-                        path.clone(),
-                        row.target_steps[0]["key"]
-                            .as_str()
-                            .and_then(|key| svc.registry.operations.get(key))
-                            .map(|op| op.provenance.module),
-                        Some(r.id.clone()),
-                    ),
-                    None => (None, None, None, None),
-                },
-                None => (None, None, None, None),
-            };
+            let record_label = target.and_then(|r| resolved_map.get(&(r.kind, r.id)).cloned());
             let app = apps
                 .get(&row.connection_id)
                 .cloned()
@@ -279,9 +261,6 @@ async fn enrich_pending(
                 entry_count,
                 status: row.status,
                 record_label: record_label.or(draft),
-                record_path,
-                record_module,
-                record_id,
                 app,
                 created,
                 created_iso: ts.to_string(),
@@ -367,18 +346,16 @@ pub(crate) struct ReviewsListPage {
     pages: Pages,
     list: ListState,
     columns: ListColumns,
-    framed: bool,
 }
 
 impl ReviewsListPage {
-    pub(crate) fn new(pages: Pages, query: &HashMap<String, String>, framed: bool) -> Result<Self> {
+    pub(crate) fn new(pages: Pages, query: &HashMap<String, String>) -> Result<Self> {
         Ok(Self {
             pages,
             list: parse_list(query)?,
             // columns: REVIEWS
             columns: ListColumns::mount("ai-reviews-list", builtins())
                 .map_err(|_| Error::Internal)?,
-            framed,
         })
     }
 
@@ -447,25 +424,11 @@ impl ReviewsListPage {
                 class: "font-medium text-link hover:underline",
                 body: Html::text(&item.heading),
             }))?;
-            let record_cell = match (
-                item.record_label.as_deref(),
-                item.record_path.as_deref(),
-                item.record_module,
-                item.record_id.as_deref(),
-            ) {
-                (Some(label), Some(path), Some(kind), Some(record_id)) => {
-                    render_fragment(Html::render(&RecordLink {
-                        workspace: self.framed,
-                        kind,
-                        record_id,
-                        href: path,
-                        class: "text-link hover:underline",
-                        body: Html::text(label),
-                    }))?
-                }
-                (Some(label), _, _, _) => Html::text(label),
-                (None, _, _, _) => Html::EMPTY,
-            };
+            let record_cell = item
+                .record_label
+                .as_deref()
+                .map(Html::text)
+                .unwrap_or(Html::EMPTY);
             let (badge_kind, status_label) = if item.status == "refused" {
                 (BadgeKind::Warning, "Needs changes")
             } else {
@@ -637,9 +600,6 @@ impl ReadHandler for ListPendingReviews {
                     if let Some(record) = item.record_label {
                         entry["record"] = json!(record);
                     }
-                    if let Some(record_path) = item.record_path {
-                        entry["record_path"] = json!(record_path);
-                    }
                     entry
                 }).collect::<Vec<_>>(),
             })
@@ -679,7 +639,6 @@ fn list_output_schema() -> Value {
                         "entry_count": {"type": "integer"},
                         "status": {"type": "string"},
                         "record": {"type": "string"},
-                        "record_path": {"type": "string"},
                         "app": {"type": "string"},
                         "created_at": {"type": "string", "description": "UTC."},
                         "created_label": {"type": "string"},

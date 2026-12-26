@@ -111,7 +111,6 @@ pub enum Outcome {
     Accepted,
     /// One JSON-RPC response object, result or error.
     Reply(Value),
-    IdleReply(Value),
     /// The grant stopped proving live inside the request.
     Unauthorized,
     /// Storage failed; nothing was decided.
@@ -224,24 +223,14 @@ pub async fn dispatch(
                     .get("arguments")
                     .cloned()
                     .unwrap_or_else(|| json!({}));
-                let mut idle = false;
-                match invoke(
-                    db, registry, plans, session, name, arguments, false, &mut idle,
-                )
-                .await
-                {
+                match invoke(db, registry, plans, session, name, arguments, false).await {
                     Ok(value) => {
                         let text =
                             (name == "review_entries").then(|| crate::review::text_summary(&value));
                         let note = matches!(name, "commit" | "review_status")
                             .then(|| crate::result_page::links_text(&value))
                             .flatten();
-                        let reply = tool_result_with_note(value, false, text, note);
-                        if idle {
-                            Outcome::IdleReply(json!({"jsonrpc": "2.0", "id": id, "result": reply}))
-                        } else {
-                            result(id, reply)
-                        }
+                        result(id, tool_result_with_note(value, false, text, note))
                     }
                     Err(Invoke::Protocol(code, message)) => error(id, code, &message),
                     Err(Invoke::Refusal(mut body)) => {
@@ -369,7 +358,6 @@ async fn invoke(
     name: &str,
     arguments: Value,
     trusted_card: bool,
-    idle: &mut bool,
 ) -> Result<Value, Invoke> {
     // A call with no session proved nothing; the edge counts those.
     let caller = session.as_ref().map(|session| session.scope);
@@ -384,17 +372,7 @@ async fn invoke(
         _ => None,
     };
     let tenant = arguments[crate::TENANT_ARGUMENT].as_i64();
-    let mut result = run_tool(
-        db,
-        registry,
-        plans,
-        session,
-        name,
-        arguments,
-        trusted_card,
-        idle,
-    )
-    .await;
+    let mut result = run_tool(db, registry, plans, session, name, arguments, trusted_card).await;
     if let Some(scope) = caller {
         let keys: Vec<&str> = named.iter().map(String::as_str).collect();
         match &result {
@@ -516,7 +494,6 @@ async fn run_tool(
     name: &str,
     arguments: Value,
     trusted_card: bool,
-    idle: &mut bool,
 ) -> Result<Value, Invoke> {
     let Some(session) = session else {
         return Err(Invoke::Refusal(json!({"error": "authentication_required"})));
@@ -834,22 +811,15 @@ async fn run_tool(
         "review_status" if (1..=2).contains(&args.len()) => {
             let review_id = string(&args, "review_id").ok_or_else(mismatch)?;
             let wait_seconds = args.remove("wait_seconds").map_or(Ok(0), |value| {
-                value.as_u64().filter(|s| *s <= 25).ok_or_else(mismatch)
+                value
+                    .as_u64()
+                    .filter(|seconds| *seconds <= 25)
+                    .ok_or_else(mismatch)
             })?;
-            let origin = plans.instance(db).await.map_err(Error::from)?.origin;
-            let (answer, unchanged) = session
+            Ok(session
                 .reviews
-                .status_at(
-                    db,
-                    session.scope,
-                    session.authority,
-                    &review_id,
-                    wait_seconds,
-                    &origin,
-                )
-                .await?;
-            *idle = unchanged;
-            Ok(answer)
+                .status(db, session.scope, &review_id, wait_seconds)
+                .await?)
         }
         "review_outcome" if args.len() == 3 => {
             let review_id = string(&args, "review_id").ok_or_else(mismatch)?;
@@ -961,18 +931,7 @@ pub async fn card_call(
     name: &str,
     arguments: Value,
 ) -> std::result::Result<Value, bilibi_database::Error> {
-    match invoke(
-        db,
-        registry,
-        plans,
-        Some(session),
-        name,
-        arguments,
-        true,
-        &mut false,
-    )
-    .await
-    {
+    match invoke(db, registry, plans, Some(session), name, arguments, true).await {
         Ok(value) => Ok(tool_result(value, false)),
         Err(Invoke::Protocol(_, message)) => Ok(tool_result(
             json!({"error":"invalid_request","reason":message}),
@@ -1214,7 +1173,7 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "review_status",
-            "Learn the outcome of a review_entries card or browser review without asking the person to retype it. Wait at most 25 seconds, then call again while status is open. When status is saved or edited_and_saved, immediately tell the person what was saved and include the returned Bilibi links (`links`) in your reply without waiting to be asked. Use authorized read operations to check saved values.",
+            "Learn the outcome of a review_entries card or browser review without asking the person to retype it. Wait at most 25 seconds, then call again while status is open. When status is saved or edited_and_saved, immediately tell the person what was saved and include the returned Bilibi links (`links`) in your reply without waiting to be asked.",
             json!({"review_id": {"type":"string","pattern":"^[0-9a-f]{32}$","description":"Required. The review_id returned by review_entries."}, "wait_seconds":{"type":"integer","minimum":0,"maximum":25,"description":"Wait up to 25 seconds for the review to change before answering."}}),
             true,
         ),

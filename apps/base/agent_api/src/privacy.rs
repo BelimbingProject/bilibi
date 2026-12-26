@@ -6,7 +6,7 @@
 //! - When terminal (`saved`, `edited_and_saved`, `cancelled`, `uncertain`,
 //!   `replaced`), `card`, `original_operations`, and `committed_batches` are
 //!   cleared; `outcome` keeps `summary`, `final_operations`, and `results` (with
-//!   `writeOnly` fields already scrubbed).
+//!   `writeOnly` fields already scrubbed) so `review_status` can report it.
 //! - On privacy erasure, confirmed reviews matching the subject's identifiers
 //!   are cancelled (if pending) and redacted through the `base/agent_api.reviews`
 //!   store; unheld erased Companies also scrub their copied fields (including

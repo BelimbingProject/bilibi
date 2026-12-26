@@ -81,7 +81,7 @@ impl ReviewAgent<'_> {
         )
         .await
         {
-            Outcome::Reply(reply) | Outcome::IdleReply(reply)
+            Outcome::Reply(reply)
                 if reply.get("error").is_none()
                     && reply.pointer("/result/isError") == Some(&Value::Bool(false)) =>
             {
@@ -90,7 +90,7 @@ impl ReviewAgent<'_> {
                     .cloned()
                     .ok_or_else(|| "tool returned no structured content".into())
             }
-            Outcome::Reply(reply) | Outcome::IdleReply(reply) => {
+            Outcome::Reply(reply) => {
                 let body = reply
                     .pointer("/result/structuredContent")
                     .and_then(Value::as_object);
@@ -311,7 +311,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .call(
             db,
             "plan",
-            json!({"review_id": review_id, "operations": [{"key": OPERATION, "input": {
+            json!({"operations": [{"key": OPERATION, "input": {
                 "company_id": 1,
                 "configuration": "not-json",
                 "client_secret": entered_secret,
@@ -335,7 +335,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .call(
             db,
             "plan",
-            json!({"review_id": review_id, "operations": [{"key": OPERATION, "input": entered.clone()}]}),
+            json!({"operations": [{"key": OPERATION, "input": entered.clone()}]}),
         )
         .await?;
     prove(
@@ -347,9 +347,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             db,
             "commit",
             json!({
-                "review_id": review_id,
-                "review_rows": [0],
-                "operations": [{"key": OPERATION, "input": entered}],
+                "request_key":preview["request_key"], "operations": [{"key": OPERATION, "input": entered}],
                 "step_up_code": format!(
                     "core.user.authenticator:{}",
                     authenticator_code(&authenticator, 0)
@@ -422,6 +420,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     db.release();
 
+    let final_operations = json!([{
+        "key": OPERATION,
+        "input": {"company_id": 1, "configuration": configuration},
+    }]);
     agent
         .call(
             db,
@@ -429,7 +431,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             json!({
                 "review_id": review_id,
                 "status": "saved",
-                "outcome": {},
+                "outcome": {"final_operations": final_operations, "results": committed["results"]},
             }),
         )
         .await?;
@@ -438,12 +440,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     prove(
         "review status reports the saved outcome",
-        status["review_id"] == review_id
-            && status["status"] == "saved"
-            && status.get("outcome").is_none()
-            && status.get("results").is_none()
-            && status.get("final_operations").is_none()
-            && !contains(&status, &configuration),
+        status["status"] == "saved",
     )?;
     prove(
         "review status outcome omits both secret values",

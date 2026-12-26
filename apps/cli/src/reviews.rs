@@ -1,6 +1,6 @@
-//! CLI commands for editable write reviews (`review` and `review-status`) and
+//! CLI command for editable write reviews and
 //! local plan reference hashing (`input_ref` and `plan_ref`).
-use crate::{commands::fields, option, pairs, toon::Doc, wire, Cli, Done, Problem, Reply};
+use crate::{option, pairs, toon::Doc, Cli, Done, Problem, Reply};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -137,41 +137,9 @@ impl Cli {
             .put("review_id", review_id)
             .put("review_url", review_url)
             .put_some("replaces", card.get("replaces").cloned())
-            .help(&[
-                format!("Share {review_url} with the person so they can edit and save in Bilibi"),
-                format!(
-                    "Run `bilibi-axi review-status {review_id} --wait 25` to check the outcome"
-                ),
-            ]);
+            .help(&[format!(
+                "Share {review_url} with the person so they can edit and save in Bilibi"
+            )]);
         Ok(Reply { doc, raw: card })
-    }
-
-    pub(crate) async fn review_status(&self, mut args: Vec<String>) -> Done {
-        let wait = option(&mut args, "--wait")?;
-        let [review_id] = args.as_slice() else {
-            return Err(Problem::usage(
-                "give the review_id: review-status <review_id> [--wait <seconds>]",
-            ));
-        };
-        let mut path = format!("/reviews/{}", wire::query(review_id));
-        if let Some(wait) = wait {
-            path.push_str(&format!("?wait_seconds={}", wire::query(&wait)));
-        }
-        let status = self.api(&path, None).await?;
-        let state = status
-            .get("status")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let help = if matches!(state, "open" | "refused") {
-            vec![format!(
-                "Still {state}; run `bilibi-axi review-status {review_id} --wait 25` again while waiting"
-            )]
-        } else {
-            Vec::new()
-        };
-        Ok(Reply {
-            doc: fields(Doc::default(), &status, &["review_id", "status", "links"]).help(&help),
-            raw: status,
-        })
     }
 }

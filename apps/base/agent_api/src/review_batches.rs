@@ -337,32 +337,6 @@ pub(crate) async fn record_batch(
     Ok(())
 }
 
-pub(crate) fn saved_outcome(batches: &Value) -> bilibi_database::Result<Value> {
-    let batches: Vec<CommittedBatch> =
-        serde_json::from_value(batches.clone()).map_err(|_| bilibi_database::Error::Internal)?;
-    let mut saved = std::collections::BTreeMap::new();
-    for batch in batches {
-        for (index, (row, operation)) in batch.rows.into_iter().zip(batch.operations).enumerate() {
-            let entry = batch.results.get(index).unwrap_or(&Value::Null);
-            let mut result = entry["result"].clone();
-            if let Some(fields) = result.as_object_mut() {
-                fields.remove("path");
-                fields.remove("url");
-                if let Some(path) = entry.get("path") {
-                    fields.insert("path".into(), path.clone());
-                }
-            } else if let Some(path) = entry.get("path") {
-                result = json!({"result": result, "path": path});
-            }
-            saved.insert(row, (operation, result));
-        }
-    }
-    let (operations, results): (Vec<_>, Vec<_>) = saved.values().cloned().unzip();
-    Ok(
-        json!({"final_operations": operations, "results": results, "final_rows": saved.keys().collect::<Vec<_>>()}),
-    )
-}
-
 pub(crate) fn normalize_outcome_rows(outcome: &mut Value, batches_value: &Value) {
     let Some(obj) = outcome.as_object_mut() else {
         return;

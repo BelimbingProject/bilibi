@@ -461,26 +461,11 @@ async fn main() -> Result<()> {
         &addr,
         &auth,
         "tools/call",
-        json!({"name": "review_entries", "arguments": {"key": "core.company.create", "entries": [{"name": "Walkthrough Widgets Sdn Bhd", "code": "WalkWidgets", "tax_id": "REVIEW-TAX-001"}, {"name": "Walkthrough Review Supplies", "code": "WalkSupply"}]}}),
+        json!({"name": "review_entries", "arguments": {"key": "core.company.create", "entries": [{"name": "Walkthrough Widgets Sdn Bhd", "code": "WalkWidgets"}]}}),
     )
     .await?;
     let open_sc = &review_open.json()["result"]["structuredContent"];
     let review_id = open_sc["review_id"].as_str().unwrap_or_default().to_owned();
-    let uncommitted = mcp_call(
-        &addr,
-        &auth,
-        "tools/call",
-        json!({
-            "name": "review_outcome",
-            "arguments": {"review_id": review_id, "status": "saved", "outcome": {}}
-        }),
-    )
-    .await?;
-    run.check(
-        "A review with no committed rows cannot be marked saved",
-        uncommitted.json()["result"]["isError"] == true,
-        "the same review can still be committed",
-    );
     let review_ops = json!([{"key": "core.company.create", "input": open_sc["entries"][0]}]);
     let reviewed_args = json!({
         "name": "commit",
@@ -523,92 +508,6 @@ async fn main() -> Result<()> {
         .as_i64()
         .unwrap_or(1);
 
-    let status_path = format!("/api/v1/reviews/{review_id}");
-    let review_fields = |mut answer: Value| {
-        if let Some(fields) = answer.as_object_mut() {
-            for key in [
-                "tenant_id",
-                "tenant_name",
-                "chat_waiting",
-                "company_left_out",
-            ] {
-                fields.remove(key);
-            }
-        }
-        answer
-    };
-    let partial = mcp_call(
-        &addr,
-        &auth,
-        "tools/call",
-        json!({"name":"review_outcome","arguments":{
-            "review_id":review_id,"status":"refused","outcome":{
-                "final_operations":review_ops,
-                "final_rows":[0],
-                "results":[{"path":company_path,"tax_id":"REVIEW-TAX-001"}],
-                "refusal":{"value":"REVIEW-TAX-001"}
-            }
-        }}),
-    )
-    .await?;
-    let partial_http =
-        send_http(&addr, "GET", &status_path, &[("Authorization", &auth)], &[]).await?;
-    let partial_mcp = mcp_call(
-        &addr,
-        &auth,
-        "tools/call",
-        json!({"name":"review_status","arguments":{"review_id":review_id,"wait_seconds":1}}),
-    )
-    .await?;
-    let refused = json!({"review_id":review_id,"status":"refused"});
-    run.check(
-        "Both status doors report a partial refusal without disclosing its payload",
-        partial.json()["result"]["structuredContent"]["status"] == "refused"
-            && partial_http.status == 200
-            && review_fields(partial_http.json()) == refused
-            && review_fields(partial_mcp.json()["result"]["structuredContent"].clone()) == refused
-            && !partial_mcp.body.contains("REVIEW-TAX-001"),
-        "A batch saved before the refusal",
-    );
-
-    let premature = mcp_call(
-        &addr,
-        &auth,
-        "tools/call",
-        json!({"name":"review_outcome","arguments":{
-            "review_id":review_id,"status":"saved","outcome":{"final_rows":[0]}
-        }}),
-    )
-    .await?;
-    let still_pending =
-        send_http(&addr, "GET", &status_path, &[("Authorization", &auth)], &[]).await?;
-    run.check(
-        "Saving the first batch cannot finish a two-row review",
-        premature.json()["result"]["isError"] == true
-            && still_pending.status == 200
-            && review_fields(still_pending.json()) == refused,
-        "The refused review remains available for the second batch",
-    );
-
-    let second_batch = mcp_call(
-        &addr,
-        &auth,
-        "tools/call",
-        json!({"name":"commit","arguments":{
-            "operations":[{"key":"core.company.create","input":open_sc["entries"][1]}],
-            "review_id":review_id,
-            "review_rows":[1]
-        }}),
-    )
-    .await?;
-    let second_json = second_batch.json();
-    let second = &second_json["result"]["structuredContent"]["results"][0];
-    run.check(
-        "The second batch can still save on the same review",
-        second_json["result"]["isError"] == false && second["path"].is_string(),
-        "The unfinished draft survives the premature completion request",
-    );
-
     let outcome_reply = mcp_call(
         &addr,
         &auth,
@@ -618,7 +517,7 @@ async fn main() -> Result<()> {
             "arguments": {
                 "review_id": review_id,
                 "status": "saved",
-                "outcome": {"results": [{"path": "/contacts"}]},
+                "outcome": {"results": [{"ok": true, "result": rc_sc["results"][0]["result"], "path": company_path, "url": company_url}]},
             }
         }),
     )
@@ -649,18 +548,15 @@ async fn main() -> Result<()> {
     let status_text = status_json["result"]["content"][1]["text"]
         .as_str()
         .unwrap_or_default();
-    let saved = json!({"review_id":review_id,"status":"saved","links":[{"path":company_path,"url":company_url},{"path":second["path"],"url":second["url"]}]});
-    let saved_http =
-        send_http(&addr, "GET", &status_path, &[("Authorization", &auth)], &[]).await?;
     run.check(
-        "Both status doors report the saved state and only the verified link",
+        "review_status returns saved links, unprompted next, and content text",
         company_path.starts_with("/companies/")
-            && saved_http.status == 200
-            && review_fields(saved_http.json()) == saved
-            && review_fields(status_sc.clone()) == saved
-            && !status_reply.body.contains("REVIEW-TAX-001")
+            && status_sc["links"][0]["url"].as_str() == Some(company_url.as_str())
+            && status_sc["next"]
+                .as_str()
+                .is_some_and(|n| n.contains("without waiting to be asked"))
             && status_text.contains(&company_url),
-        format!("status={status_sc}"),
+        format!("links={:?} sc={status_sc}", status_sc["links"]),
     );
 
     let opened_company =
