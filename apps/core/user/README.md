@@ -78,12 +78,9 @@ Base Records kind `user` names and links staff accounts through the same tenant,
 | `update_account` / `remove_membership` | Rename a member or remove their membership. See [Account administration](#account-administration-k16-srcaccountsrs-srcaccount_ui) |
 | `invite_member` / `pending_member_invitation` / `revoke_member_invitation` / `member_invitation` / `accept_member_invitation` / `accept_new_member_invitation` / `accept_new_member_invitation_with_return` | Prepare or revoke a tenant account, read the safe facts for its emailed page and accept it with an existing or new sign-in. See "Membership invitations" |
 | `update_profile(token, csrf, name, email)` / `landing_pages` / `landing_choice` / `landing_route` | The signed-in account's own profile and landing page; no capability |
-| `send_email_verification(token, csrf)` / `verify_email(link)` | Send a link to the current sign-in address. The confirmation button records the choice. |
+| `send_email_verification(token, csrf)` / `email_verification_status(link)` / `verify_email(link)` | Send, inspect or confirm a [sign-in email link](#token-storage). |
 
-Refusals are `CredentialError` variants a page maps to a field error or flash
-(`IncorrectPassword`, `Policy`, `InvalidOrExpiredToken`, ...). Unknown, frozen,
-expired, reused and wrong-email tokens are one indistinguishable
-`InvalidOrExpiredToken`.
+Refusals are `CredentialError` variants a page maps to a field error or flash (`IncorrectPassword`, `Policy`, `InvalidOrExpiredToken`, ...). Unknown, frozen, expired, reused and wrong-email password reset tokens are one indistinguishable `InvalidOrExpiredToken`.
 
 Use `password::{hash, verify, check_policy}` for any password work instead of
 calling `argon2` directly. It runs Argon2id on the blocking pool, bounds input
@@ -207,9 +204,9 @@ Every authentication proves the selected desk again. An invalid or absent select
 
 `password_reset_tokens` has one row per sign-in identity, so it can never grow past the identity count. Only the SHA-256 of the 256-bit random token is stored. The plaintext exists in the emailed link alone. A request is throttled to one per 60 seconds and replaces the previous token. Links live three days by default. Operators with `admin.user.password-reset-lifetime.manage` can set the lifetime for newly issued links with `core.user.password_reset_lifetime.set`. The operation takes `minutes` from 15 to 10,080 and writes the installation setting `user.password_reset_minutes`. Consuming a token deletes its row inside the audited transaction, so a racing second use loses. If delivery fails the row is removed so the person can ask again.
 
-Verification links last one hour. Changing the sign-in address ends earlier links, even if the person later restores the same address. Links issued before assignment tracking require a fresh request from Profile. The signature uses `BILIBI_USER_SIGNING_KEY` (64 hex characters, separate from the Settings and Media keys). Without the key, the verification methods return `VerificationUnavailable`. Automatic sends after an address change and manual sends from Profile share a one-minute interval for each sign-in. The interval starts with the committed request (`user_identities.verification_sent_at`).
+Verification links last one hour. Changing the sign-in address ends earlier links, even if the person later restores the same address. Links issued before assignment tracking require a fresh request from Profile. While a link is valid, confirming it again returns the already-confirmed result. The signature uses `BILIBI_USER_SIGNING_KEY` (64 hex characters, separate from the Settings and Media keys). Without the key, Core User cannot issue or validate a confirmation link. Automatic sends after an address change and manual sends from Profile share a one-minute interval for each sign-in across its memberships. The interval starts with the committed request (`user_identities.verification_sent_at`), even if delivery fails.
 
-Emailed links point at `APP_ORIGIN`: `/reset-password/{token}?email=…` and `/verify-email/{token}`, both served by the Web host. The confirmation page works signed out. The token is a credential path, so logs and error reports mask it. Password reset leaves email confirmation unchanged.
+Emailed staff links point at `APP_ORIGIN`. Password resets use `/reset-password/{token}?email=…` and leave email confirmation unchanged. See the [Web route for sign-in email confirmation](../../web/README.md#sign-in-email-confirmation).
 
 ## Account identity
 
@@ -244,7 +241,9 @@ Use `StaffInlinePicker { .. }.inline()` for a record owner. Supply the selected 
 
 `/settings/profile`, `/settings/password` (`src/web.rs`, `templates/password.html`), `/settings/two-factor` (below) and `/settings/appearance` are the signed-in account's own settings inside the shell, on the settings layout of `base/ui/templates/settings.html` with the typed `bilibi_ui::SettingsTab` (adapted to the shared horizontal tabs). Open **My settings** in the account panel at the bottom of the sidebar to start at Profile. AI Connect uses the same layout in `core/agent`. The password form posts to the page (`change-password`, with the session token). The state keeps the field errors of the last attempt (`can't be blank`, the password policy, `does not match password`, `is incorrect`), and a success or failure is a flash in the page until dismissed. The route needs a session and no capability; the current password proves the holder inside `change_password`.
 
-`/settings/profile` (`src/account_ui/profile.rs`) shows the signed-in account's name, email and landing page. To change the name through AI Connect, use `core.user.profile.read` and send the returned version and current email with the new name to `core.user.profile.update`. The same operation saves the browser form. Bilibi checks the version against the current membership and sign-in email before saving. To change the shared sign-in email, open Profile in your own portable browser session so Bilibi can prove you hold that sign-in. Bilibi normalizes the email, rejects an address already in use, clears outstanding password reset links and requests a confirmation email. The new address takes effect immediately. Profile offers **Send confirmation link** in the account holder's portable browser session until the address is confirmed. A quick correction still saves during the one-minute interval. Request another link after the interval. A company sign-in uses the address verified by its provider. SCIM `userName` is tenant-local provisioning data.
+`/settings/profile` (`src/account_ui/profile.rs`) shows the signed-in account's name, email and landing page. To change the name through AI Connect, use `core.user.profile.read` and send the returned version and current email with the new name to `core.user.profile.update`. The same operation saves the browser form. Bilibi checks the version against the current membership and sign-in email before saving.
+
+To change the shared sign-in email, open Profile in your own portable browser session so Bilibi can prove you hold that sign-in. Bilibi normalizes the email and checks its format and availability. The new address takes effect immediately and ends outstanding password reset links for the sign-in. When confirmation is configured and a send is available, Bilibi queues a confirmation email after the save, addressed only to the new sign-in mailbox. Open the link and select **Confirm my email address**. If the message does not arrive or the link expires, use **Send confirmation link** in Profile after the [send interval](#token-storage). You can still correct your address during the interval. If Profile asks you to set up confirmation, contact your administrator. Company sign-in recovery uses the [address verified by the provider](sso.md#recovering-a-company-account). SCIM `userName` is tenant-local provisioning data.
 
 The landing page is the user-scope setting `ui.landing_menu_id` (`accounts::LANDING_KEY`, contributed in `contributions.rs`). The select offers exactly the menu pages the account can open (`landing_pages`, the menu contributions read through the account's effective capabilities). Profile saves the choice through the same reviewed set or restore operation as the connector. The browser sends both versions from the submitted form so an older queued save cannot reuse versions from a later reload. The Web host asks `landing_route` where to go after sign-in and opens the workspace when the choice is unset or unreachable.
 
@@ -549,11 +548,7 @@ Authorization of the link commands is tenant-scoped (K15).
 
 ## Walkthrough
 
-`cargo run -p bilibi-user --example credentials-walkthrough` against a
-disposable database after `migrate` (set
-`BILIBI_DISPOSABLE_CREDENTIALS_DEMO=yes`, `BILIBI_MAIL_DIR` and
-`BILIBI_USER_SIGNING_KEY`). It prints every outcome above and reads the dev
-mailbox to follow the links.
+`cargo run -p bilibi-user --example credentials-walkthrough` against a disposable database after `migrate` (set `BILIBI_DISPOSABLE_CREDENTIALS_DEMO=yes`, `BILIBI_MAIL_DIR` and `BILIBI_USER_SIGNING_KEY`). It reads the dev mailbox and exercises the password reset and email verification facades. For the Profile and signed-out confirmation pages, see [the confirmation cases in the user settings walkthrough](examples/support/confirmation.rs).
 
 `cargo run -p bilibi-user --example memberships-walkthrough` (set `BILIBI_MEMBERSHIPS_DEMO=disposable`, `APP_ORIGIN` and `BILIBI_MAIL_DIR`) proves invitations and [A password ends every tenant's sessions](#a-password-ends-every-tenants-sessions): with sessions and AI Connect apps in tenants 1 and 2, holder change and mailbox reset end both, while refused holder changes end neither.
 
