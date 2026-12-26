@@ -7,7 +7,6 @@ use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
-use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 /// Approvals one bell render reads. The bell lists five and counts up to
 /// this many, then shows `N+`.
@@ -58,25 +57,6 @@ impl Engine {
                 .await?;
             let scope = self.live(sql, scope).await?;
             let ids = self.approval_identities(sql, &scope).await?;
-            let mut runs: Vec<_> = page.entries.iter().map(|entry| entry.item.run_id).collect();
-            runs.sort_unstable();
-            runs.dedup();
-            let mut requests = HashMap::new();
-            if !runs.is_empty() {
-                let rows = sql.query(
-                    "SELECT r.*,p.policy AS saved_policy, \
-                     to_char(r.submitted_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS submitted, \
-                     to_char(r.activated_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS stage_started \
-                     FROM base_workflow_approval_requests r JOIN base_workflow_approval_policies p \
-                     ON p.tenant_id=r.tenant_id AND p.id=r.policy_id \
-                     WHERE r.tenant_id=$1 AND r.run_id=ANY($2) AND r.state='awaiting'",
-                    &[&scope.tenant(), &runs],
-                ).await?;
-                for row in rows {
-                    let run: i64 = row.get("run_id");
-                    requests.entry(run).or_insert_with(Vec::new).push(row);
-                }
-            }
             for candidate in &page.entries {
                 let cursor = crate::PendingCursor {
                     priority: candidate.item.priority,
@@ -89,15 +69,21 @@ impl Engine {
                     id: candidate.item.id,
                 };
                 next = Some(cursor);
-                let Some(rows) = requests.get(&candidate.item.run_id) else {
+                let Some(row) = sql
+                    .query_opt(
+                        "SELECT r.*,p.policy AS saved_policy, \
+                         to_char(r.submitted_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS submitted, \
+                         to_char(r.activated_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS stage_started \
+                         FROM base_workflow_approval_requests r JOIN base_workflow_approval_policies p \
+                         ON p.tenant_id=r.tenant_id AND p.id=r.policy_id \
+                         WHERE r.tenant_id=$1 AND r.run_id=$2 AND r.state='awaiting'",
+                        &[&scope.tenant(), &candidate.item.run_id],
+                    )
+                    .await?
+                else {
                     continue;
                 };
-                // The run index is not unique. As with query_opt, reject
-                // duplicates only when the scan reaches this candidate.
-                let [row] = rows.as_slice() else {
-                    return Err(Error::Internal);
-                };
-                let saved = request(row)?;
+                let saved = request(&row)?;
                 if since.is_some_and(|since| {
                     row.get::<_, std::time::SystemTime>("activated_at") < since.into()
                 }) {
