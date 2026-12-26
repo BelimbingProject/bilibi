@@ -66,6 +66,8 @@ A company account can set a password through the mailbox its provider verified.
 - When the same address also belongs to another sign-in, **Forgot your password?** sends one link per sign-in and names the workspace. Choose a different password for each.
 - A connection that still enforces company sign-in refuses the password until enforcement or the connection is turned off.
 - An account that has not signed in with the provider since this was added has no recorded address yet. While its connection is enabled, its account page asks you to have them sign in with company sign-in once.
+- Unlinking a provider removes the recovery address it supplied, ends the person's sessions and, for a company account, removes the password. Another provider's address stays, and so does everything when a connection is only disabled.
+- `identity-recover` also removes the old work email and recovery address, so people see the new address and mail goes there.
 - Once the same person also belongs to another tenant, the address no longer counts and company accounts accept no password. Their account page says what to do: invite them at a different email, or ask the server owner to run `identity-recover` for the sign-in it names.
 
 ## Trust provider 2FA

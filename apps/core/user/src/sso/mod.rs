@@ -588,7 +588,7 @@ impl UserService {
                 )
                 .await?;
         }
-        recovery_address::record(&mut tx, &c.config, user, &identity).await?;
+        recovery_address::record(&mut tx, &c, user, &identity).await?;
         let amr = identity.claims["amr"].as_array();
         let mfa = amr
             .is_some_and(|values| c.config.mfa_amr.iter().any(|s| values.contains(&json!(s))))
@@ -773,7 +773,7 @@ impl UserService {
         self.sso_grants
             .clear_identity_roles_in(tx, scope, &format!("core.user.sso.{provider}"), user)
             .await?;
-        tx.mutate(move|sql|Box::pin(async move{let rows=sql.query("DELETE FROM user_external_identities WHERE tenant_id=$1 AND provider_id=$2 AND user_id=$3 RETURNING id",&[&tenant,&provider,&user]).await?;Ok(((),rows.iter().map(|r|change("user.external_identity",r.get(0),json!({"provider":provider,"user":user,"linked":true}),json!(null))).collect()))})).await?;
+        recovery_address::unlink(tx, tenant, provider, user).await?;
         let ended = self.sessions.revoke(tx, user, None).await?;
         let sessions = self.sessions.clone();
         tx.after_commit(move || sessions.announce(ended));

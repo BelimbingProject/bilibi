@@ -341,7 +341,7 @@ async fn main() -> Outcome<()> {
             Some(id),
             IdentityConfiguration {
                 enabled: false,
-                ..config
+                ..config.clone()
             },
             None,
         )
@@ -623,6 +623,134 @@ async fn main() -> Outcome<()> {
             Ok(TwoFactorEmailReset::AlreadyOff)
         ),
         "with two workspaces only the sign-in address selects it",
+    )?;
+
+    println!("\n== unlinking a provider ==");
+    users
+        .save_identity_configuration(db, &scope, 1, Some(id), config.clone(), None)
+        .await?;
+    let (other_id, other) = users
+        .save_identity_configuration(
+            db,
+            &scope,
+            1,
+            None,
+            IdentityConfiguration {
+                label: "Second provider".into(),
+                ..config
+            },
+            Some("secret".into()),
+        )
+        .await?;
+    let second_world = World {
+        users: users.clone(),
+        provider: world.provider.clone(),
+        connection: other,
+    };
+    // A wrong subject was linked and its holder set a password.
+    let mut accounts = Vec::new();
+    for (subject, wrong) in [
+        ("lee", "stranger@company.test"),
+        ("kim", "outsider@company.test"),
+    ] {
+        world.company_sign_in(db, subject, wrong, true).await?;
+        let user = account_of(subject).await?;
+        let before = mailbox.entries()?.len();
+        users.request_password_reset(db, wrong).await?;
+        let sent = mails(&mailbox, before, 1).await?;
+        users
+            .reset_password(db, wrong, &token(&sent[0])?, "stranger-password")
+            .await?;
+        let before = mailbox.entries()?.len();
+        users.request_password_reset(db, wrong).await?;
+        let pending = token(&mails(&mailbox, before, 1).await?[0])?;
+        accounts.push((user, wrong, pending));
+    }
+    let (lee, wrong, pending) = accounts.remove(0);
+    let (kim, outsider, _) = accounts.remove(0);
+    client
+        .execute(
+            "INSERT INTO user_external_identities(tenant_id,provider_id,company_id,user_id,issuer,subject) SELECT tenant_id,$2,company_id,user_id,issuer,'kim-2' FROM user_external_identities WHERE tenant_id=1 AND user_id=$1",
+            &[&kim, &other_id],
+        )
+        .await?;
+    second_world
+        .company_sign_in(db, "kim-2", "kim@company.test", true)
+        .await?;
+    let stranger = users.login(db, wrong, "stranger-password").await?;
+    users
+        .unlink_external_identity(db, &scope, &world.connection, lee)
+        .await?;
+    check(
+        recovery_of(lee).await?.is_none() && !users.account(db, &scope, lee).await?.email_verified,
+        "unlinking removes the address the provider supplied",
+    )?;
+    check(
+        app.security.guard(db, &stranger.token).await.is_err()
+            && password_of(lee).await? == "!unlinked"
+            && users.login(db, wrong, "stranger-password").await.is_err()
+            && users
+                .reset_password(db, wrong, &pending, "stranger-again")
+                .await
+                .is_err(),
+        "the session, password and pending link all stop working",
+    )?;
+    let before = mailbox.entries()?.len();
+    users.request_password_reset(db, wrong).await?;
+    check(
+        mails(&mailbox, before, 0).await?.is_empty(),
+        "the unlinked mailbox receives nothing",
+    )?;
+    users
+        .unlink_external_identity(db, &scope, &world.connection, kim)
+        .await?;
+    check(
+        recovery_of(kim).await?.as_deref() == Some("kim@company.test")
+            && password_of(kim).await? == "!unlinked"
+            && users
+                .login(db, outsider, "stranger-password")
+                .await
+                .is_err(),
+        "another provider's recovery address stays",
+    )?;
+
+    println!("\n== identity recovery replaces the work email ==");
+    client
+        .execute(
+            "UPDATE users SET work_email='team@company.test' WHERE identity_id=(SELECT identity_id FROM users WHERE id=$1)",
+            &[&team],
+        )
+        .await?;
+    users
+        .recover_identity_email(db, &team_sign_in, "team-new@company.test")
+        .await?;
+    let left: i64 = client
+        .query_one(
+            "SELECT count(*) FROM users WHERE identity_id=(SELECT identity_id FROM users WHERE id=$1) AND (work_email IS NOT NULL OR recovery_email IS NOT NULL)",
+            &[&team],
+        )
+        .await?
+        .get(0);
+    check(
+        left == 0 && users.account(db, &scope, team).await?.email == "team-new@company.test",
+        "people see the recovered address in every workspace",
+    )?;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let before = mailbox.entries()?.len();
+    users
+        .request_password_reset(db, "team@company.test")
+        .await?;
+    check(
+        mails(&mailbox, before, 0).await?.is_empty(),
+        "the former mailbox cannot recover it",
+    )?;
+    let before = mailbox.entries()?.len();
+    users
+        .request_password_reset(db, "team-new@company.test")
+        .await?;
+    check(
+        recipients(&mails(&mailbox, before, 1).await?) == ["team-new@company.test"],
+        "mail goes to the recovered address",
     )?;
     Ok(())
 }

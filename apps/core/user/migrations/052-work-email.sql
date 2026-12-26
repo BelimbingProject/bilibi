@@ -7,7 +7,8 @@ WHERE s.tenant_id = u.tenant_id AND s.user_id = u.id
   AND i.id = u.identity_id AND i.email LIKE '%.invalid'
   AND u.anonymised_at IS NULL;
 
-ALTER TABLE users ADD COLUMN recovery_email text, ADD COLUMN recovery_verified_at timestamptz;
+ALTER TABLE users ADD COLUMN recovery_email text, ADD COLUMN recovery_verified_at timestamptz,
+  ADD COLUMN recovery_providers bigint[] NOT NULL DEFAULT '{}';
 CREATE INDEX users_recovery_email ON users (recovery_email) WHERE recovery_email IS NOT NULL;
 
 -- Company sign-ins with no live membership in another tenant. Only these may
