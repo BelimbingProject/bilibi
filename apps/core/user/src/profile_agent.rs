@@ -119,7 +119,7 @@ impl ReadHandler for Read {
                     Err(Error::Forbidden) => false,
                     Err(error) => return Err(error.into()),
                 };
-            Ok(json!({"name":account.name,"email":account.email,"email_verified":account.email_verified,"can_confirm":can_confirm,"version":profile_version(scope, &account)}).into())
+            Ok(json!({"name":account.name,"email":account.email,"can_confirm":can_confirm,"version":profile_version(scope, &account)}).into())
         })
     }
 }

@@ -232,6 +232,34 @@ pub(super) async fn run(
         !after.html.contains("profile-send-verification"),
         "Profile hides the confirmation link once the address is verified",
     )?;
+    let restored = app
+        .user
+        .update_profile(
+            db,
+            &login.token,
+            &login.csrf,
+            "Sam Staff",
+            "staff@example.test",
+        )
+        .await?;
+    ensure(restored.email_changed, "the original address is restored")?;
+    let (_, first_token) = first_url
+        .split_once("/verify-email/")
+        .ok_or("original confirmation link token")?;
+    ensure(
+        matches!(
+            app.user.email_verification_status(db, first_token).await,
+            Err(bilibi_user::CredentialError::InvalidOrExpiredToken)
+        ),
+        "the earlier link stays unavailable after the address is restored",
+    )?;
+    ensure(
+        matches!(
+            app.user.verify_email(db, first_token).await,
+            Err(bilibi_user::CredentialError::InvalidOrExpiredToken)
+        ),
+        "the earlier link cannot confirm the restored address",
+    )?;
     println!("PASS changed sign-in email confirmation");
     Ok(())
 }

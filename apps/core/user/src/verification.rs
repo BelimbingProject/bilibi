@@ -1,5 +1,4 @@
-//! Signed, expiring email-verification links. The MAC covers the account's
-//! current email, so changing the address voids every link already sent.
+//! Signed, expiring email-verification links bound to an address assignment.
 //! Signing needs `BILIBI_USER_SIGNING_KEY` (64 hex characters), kept apart from
 //! the Settings and Media keys; without it verification is unavailable.
 use crate::{CredentialError, UserService};
@@ -37,7 +36,7 @@ impl Signer {
         &self,
         tenant: i64,
         user: i64,
-        email: &str,
+        recipient: &Recipient,
         issued: i64,
     ) -> Result<Hmac<Sha256>, CredentialError> {
         let key = self
@@ -47,8 +46,11 @@ impl Signer {
         let mut mac = Hmac::<Sha256>::new_from_slice(key)
             .map_err(|_| CredentialError::VerificationUnavailable)?;
         mac.update(
-            format!("bilibi-user-email-verification-v1|{tenant}|{user}|{email}|{issued}")
-                .as_bytes(),
+            format!(
+                "bilibi-user-email-verification-v2|{tenant}|{user}|{}|{}|{}|{issued}",
+                recipient.identity, recipient.email_assignment_version, recipient.email,
+            )
+            .as_bytes(),
         );
         Ok(mac)
     }
@@ -56,15 +58,15 @@ impl Signer {
         &self,
         tenant: i64,
         user: i64,
-        email: &str,
-        issued: i64,
+        recipient: &Recipient,
     ) -> Result<String, CredentialError> {
+        let issued = recipient.now;
         let tag = self
-            .mac(tenant, user, email, issued)?
+            .mac(tenant, user, recipient, issued)?
             .finalize()
             .into_bytes();
         let tag: String = tag.iter().map(|byte| format!("{byte:02x}")).collect();
-        Ok(format!("v1.{tenant}.{user}.{issued}.{tag}"))
+        Ok(format!("v2.{tenant}.{user}.{issued}.{tag}"))
     }
 }
 fn decode_hex(text: &str) -> Option<Vec<u8>> {
@@ -79,7 +81,7 @@ fn decode_hex(text: &str) -> Option<Vec<u8>> {
 
 const RECIPIENT: &str = "SELECT i.id,i.email,i.email_verified_at IS NOT NULL,
     extract(epoch FROM clock_timestamp())::bigint,
-    i.verification_sent_at > clock_timestamp() - interval '1 minute',u.name
+    i.verification_sent_at > clock_timestamp() - interval '1 minute',u.name,i.email_assignment_version
     FROM users u JOIN user_identities i ON i.id=u.identity_id
     JOIN tenants t ON t.id=u.tenant_id
     WHERE u.tenant_id=$1 AND u.id=$2 AND u.kind='staff' AND u.work_email IS NULL
@@ -95,6 +97,7 @@ struct Recipient {
     now: i64,
     recent: bool,
     name: String,
+    email_assignment_version: i64,
 }
 
 async fn recipient(
@@ -118,6 +121,7 @@ async fn recipient(
         now: row.get(3),
         recent: row.get::<_, Option<bool>>(4).unwrap_or(false),
         name: row.get(5),
+        email_assignment_version: row.get(6),
     }))
 }
 
@@ -150,7 +154,7 @@ impl UserService {
         if to.verified {
             return Err(CredentialError::AlreadyVerified);
         }
-        let token = self.signer.sign(tenant, user, &to.email, to.now)?;
+        let token = self.signer.sign(tenant, user, &to)?;
         if to.recent {
             return Ok(None);
         }
@@ -354,7 +358,7 @@ impl Link {
     fn parse(link: &str) -> Result<Self, CredentialError> {
         let invalid = || CredentialError::InvalidOrExpiredToken;
         let mut parts = link.split('.');
-        let [Some("v1"), Some(tenant), Some(user), Some(issued), Some(tag), None] =
+        let [Some("v2"), Some(tenant), Some(user), Some(issued), Some(tag), None] =
             std::array::from_fn(|_| parts.next())
         else {
             return Err(invalid());
@@ -383,7 +387,7 @@ impl Link {
             .await?
             .ok_or_else(invalid)?;
         signer
-            .mac(self.tenant, self.user, &to.email, self.issued)?
+            .mac(self.tenant, self.user, &to, self.issued)?
             .verify_slice(&self.tag)
             .map_err(|_| invalid())?;
         if !(to.now - MAX_AGE_SECONDS..=to.now + 60).contains(&self.issued)
