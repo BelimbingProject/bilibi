@@ -310,7 +310,23 @@ pub async fn list(
     scope: &Scope,
     params: &Params,
 ) -> Result<Page> {
-    Ok(list_fields::list(client, scope, params).await?.page)
+    Ok(
+        list_fields::list(client, scope, params, list_fields::SearchFields::All)
+            .await?
+            .page,
+    )
+}
+
+pub async fn list_by_name(
+    client: &mut tokio_postgres::Client,
+    scope: &Scope,
+    params: &Params,
+) -> Result<Page> {
+    Ok(
+        list_fields::list(client, scope, params, list_fields::SearchFields::Name)
+            .await?
+            .page,
+    )
 }
 
 pub async fn detail(
