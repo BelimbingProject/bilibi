@@ -433,7 +433,8 @@ impl Dialog {
         }
     }
 
-    /// The dialog's own events; `false` for an event it does not own.
+    /// Acknowledges queued draft events that arrive after the dialog closes.
+    /// Returns `false` for names outside the draft event vocabulary.
     pub async fn event(
         dialog: &mut Option<Self>,
         db: &mut Db,
@@ -585,7 +586,11 @@ impl Dialog {
                                     .collect::<Vec<_>>()
                                     .join(" "),
                             };
-                        dialog.errors.entry("tags".into()).or_default().push(message);
+                        dialog
+                            .errors
+                            .entry("tags".into())
+                            .or_default()
+                            .push(message);
                     }
                 }
             }

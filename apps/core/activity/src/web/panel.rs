@@ -1,8 +1,7 @@
 //! The Activities panel on a record page: the Core company and person
 //! pages, and any record page that renders the generic `record.activities`
-//! embed for its own kind. Tasks and Calls, meetings and notes tabs, Log call,
-//! New meeting, New task and New note with the record filled in, and Mark done
-//! with a confirmation.
+//! embed for its own kind. New activities start with that record filled in,
+//! and Mark done asks for confirmation. See the module README for the tabs.
 use super::{
     event, form::Dialog, icon, refusal, render, sentences, status_badge, BrowserZone, Clock, Pages,
     Refusal, Region, DONE_FAILED, DONE_FORBIDDEN,
@@ -125,7 +124,17 @@ impl Panel {
         value: &Value,
     ) -> Result<()> {
         let name = event(value)?;
-        if Dialog::event(&mut self.dialog, db, &self.pages, scope, credential, name, value).await? {
+        if Dialog::event(
+            &mut self.dialog,
+            db,
+            &self.pages,
+            scope,
+            credential,
+            name,
+            value,
+        )
+        .await?
+        {
             return Ok(());
         }
         match name {
@@ -182,8 +191,6 @@ impl Panel {
                     .is_some()
                 {
                     self.notice = Some((NoticeKind::Success, dialog.created_message()));
-                    // Show the tab the new activity belongs on: tasks carry
-                    // the `task` tag, every other shape sits in Calls, meetings and notes.
                     self.tab = if dialog.shape() == Shape::Task {
                         PanelTab::Tasks
                     } else {

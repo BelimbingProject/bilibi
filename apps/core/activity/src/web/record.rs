@@ -488,7 +488,17 @@ impl Detail {
         value: &Value,
     ) -> Result<Option<LiveBody>> {
         let name = event(value)?;
-        if Dialog::event(&mut self.dialog, db, &self.pages, scope, credential, name, value).await? {
+        if Dialog::event(
+            &mut self.dialog,
+            db,
+            &self.pages,
+            scope,
+            credential,
+            name,
+            value,
+        )
+        .await?
+        {
             return Ok(None);
         }
         match name {
