@@ -43,9 +43,6 @@ bilibi_table_columns::table_columns! { "base/public",
         .labels(&[("is_primary", "Main address")]);
 }
 
-/// The line under the page title, shared with `Page::description` so page search matches it.
-const DESCRIPTION: &str =
-    "What visitors, customers and the people your emails reach see, and where.";
 const DENIED: &str = "manage the public site";
 
 /// The site's hostnames, primary first; a site has few, so one page.
@@ -705,9 +702,6 @@ impl SitePage {
 }
 
 impl Page<Scope, Error> for Pages {
-    fn description(&self, operation: &str) -> Option<&'static str> {
-        (operation == "site").then_some(DESCRIPTION)
-    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         (operation == "site").then_some("Public site")
     }
