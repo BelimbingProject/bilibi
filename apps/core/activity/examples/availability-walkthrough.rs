@@ -1,0 +1,238 @@
+//! A full first page of overlaps must never hide the next busy colleague.
+//! Run with scripts/run-walkthroughs.sh activity-availability.
+use bilibi_activity::{Activities, SERVICE};
+use bilibi_agent_api::Registry;
+use bilibi_database::Error;
+use serde_json::json;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+};
+
+bilibi_walkthrough_fixture::walkthrough_vocabulary!();
+bilibi_walkthrough_fixture::walkthrough_module_roles!();
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::var("BILIBI_AVAILABILITY").as_deref() != Ok("disposable") {
+        return Err("Use BILIBI_AVAILABILITY=disposable on a fresh migrated database".into());
+    }
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut db = pool.open();
+    bilibi_walkthrough_fixture::install(&mut db).await?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let app = bilibi_web::App::new(&pool, &format!("http://{addr}"))?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
+    client.batch_execute(
+        "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed)
+         VALUES (1,2,'core.activity.view',true),(1,2,'core.activity.manage',true);
+         INSERT INTO user_identities(id,kind,email,password_hash,last_tenant_id) OVERRIDING SYSTEM VALUE
+         SELECT n,'staff','staff'||n||'@example.test',password_hash,1
+           FROM user_identities CROSS JOIN generate_series(101,152) n WHERE id=1;
+         INSERT INTO users(id,tenant_id,identity_id,name)
+         SELECT n,1,n,'Colleague '||n FROM generate_series(101,152) n;
+         INSERT INTO core_activities(id,tenant_id,company_id,subject,status,starts_at,ends_at,assignee_user_id,created_by)
+         OVERRIDING SYSTEM VALUE VALUES
+         (1,1,1,'First','scheduled','2030-01-01 09:00Z','2030-01-01 10:30Z',101,2),
+         (2,1,1,'Second','scheduled','2030-01-01 09:30Z','2030-01-01 10:15Z',101,101),
+         (3,1,1,'Confidential','scheduled','2030-01-01 10:15Z','2030-01-01 11:30Z',126,126),
+         (4,1,1,'Moving','scheduled','2030-01-01 10:00Z','2030-01-01 11:00Z',2,2),
+         (5,1,1,'Adjacent','scheduled','2030-01-01 11:00Z','2030-01-01 12:00Z',127,127),
+         (6,1,1,'Earlier','scheduled','2030-01-01 09:00Z','2030-01-01 10:00Z',128,128);
+         INSERT INTO core_activity_tags(tenant_id,activity_id,code)
+         SELECT 1,n,'meeting' FROM generate_series(1,6) n;
+         INSERT INTO core_activity_guests(tenant_id,activity_id,guest_user_id,role)
+         SELECT 1,a,n,'invited' FROM generate_series(101,125) n CROSS JOIN generate_series(1,2) a;
+         INSERT INTO core_activity_guests(tenant_id,activity_id,guest_user_id,role,response)
+         VALUES (1,3,126,'assignee','declined'),(1,3,129,'invited','declined');"
+    ).await?;
+
+    let login = app
+        .user
+        .login(
+            &mut db,
+            "viewer@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await?;
+    let scope = app.security.guard(&db, &login.token).await?;
+    let registry = app.services.get::<Registry>("base/agent_api.registry")?;
+    let key = "core.activity.availability";
+    let mut input = json!({"starts_at":"2030-01-01T10:00:00Z","ends_at":"2030-01-01T11:00:00Z",
+        "user_ids":(101..=126).chain([126,127,128,129,2]).collect::<Vec<_>>(),"except_id":4});
+    let reply = registry.read(&mut db, &scope, key, &input).await?;
+    let rows = reply["result"]["accounts"]
+        .as_array()
+        .ok_or("missing accounts")?;
+    assert_eq!(rows.len(), 30);
+    assert_eq!(rows.iter().filter(|r| r["busy"] == true).count(), 26);
+    assert_eq!(rows[0], json!({"user_id":2,"busy":false}));
+    assert_eq!(rows[1], json!({"user_id":101,"busy":true}));
+    assert_eq!(rows[26], json!({"user_id":126,"busy":true}));
+    for (row, user) in rows[27..].iter().zip(127..=129) {
+        assert_eq!(*row, json!({"user_id":user,"busy":false}));
+    }
+    assert_eq!(reply["result"], json!({"accounts":rows}));
+
+    let mut too_precise = input.clone();
+    too_precise["starts_at"] = json!("2030-01-01T10:00:00.000000001Z");
+    assert!(registry
+        .read(&mut db, &scope, key, &too_precise)
+        .await
+        .is_err());
+    too_precise["starts_at"] = input["starts_at"].clone();
+    too_precise["ends_at"] = json!("2030-01-01T11:00:00.000000001Z");
+    assert!(registry
+        .read(&mut db, &scope, key, &too_precise)
+        .await
+        .is_err());
+
+    // More activities than a calendar page and more people than a guest list.
+    client.batch_execute(
+        "INSERT INTO core_activities(id,tenant_id,company_id,subject,status,starts_at,ends_at,assignee_user_id,created_by) OVERRIDING SYSTEM VALUE
+         SELECT n+6,1,1,'Busy','scheduled',
+                CASE WHEN n=501 THEN '2030-01-01 10:30Z'::timestamptz ELSE '2030-01-01 10:00Z'::timestamptz END,
+                '2030-01-01 11:00Z',CASE WHEN n=501 THEN 152 ELSE 151 END,151
+           FROM generate_series(1,501) n;
+         INSERT INTO core_activity_tags(tenant_id,activity_id,code)
+         SELECT 1,n,'meeting' FROM generate_series(7,507) n;"
+    ).await?;
+    input["user_ids"] = json!((101..=152).collect::<Vec<_>>());
+    let reply = registry.read(&mut db, &scope, key, &input).await?;
+    assert_eq!(
+        reply["result"]["accounts"][51],
+        json!({"user_id":152,"busy":true})
+    );
+
+    let mut explicit = json!({"starts_at":"2030-01-01T10:00:00Z","ends_at":"2030-01-01T11:00:00Z",
+        "user_ids":[101], "company_id":1});
+    let reply = registry.read(&mut db, &scope, key, &explicit).await?;
+    assert_eq!(
+        reply["result"]["accounts"],
+        json!([{"user_id":101,"busy":true}])
+    );
+    explicit["company_id"] = json!(100);
+    assert!(registry
+        .read(&mut db, &scope, key, &explicit)
+        .await
+        .is_err());
+
+    input["except_id"] = json!(3);
+    assert!(registry.read(&mut db, &scope, key, &input).await.is_err());
+    input["except_id"] = json!(4);
+    input["user_ids"] = json!([101, 5]); // Another tenant.
+    assert!(registry.read(&mut db, &scope, key, &input).await.is_err());
+    client
+        .batch_execute(
+            "INSERT INTO core_activity_guests(id,tenant_id,activity_id,guest_user_id,role)
+         OVERRIDING SYSTEM VALUE VALUES (9001,1,4,101,'invited'),(9002,1,4,102,'invited');
+         UPDATE users SET status='deleted',deleted_at=now() WHERE tenant_id=1 AND id=102;",
+        )
+        .await?;
+    db.release();
+    let router = bilibi_web::staff_router(app.clone())
+        .into_make_service_with_connect_info::<std::net::SocketAddr>();
+    let server = tokio::spawn(async move { axum::serve(listener, router).await });
+    let page = meeting_page(addr, &login.token).await?;
+    for (guest, expected) in [(9001, true), (9002, false)] {
+        let row = guest_row(&page, guest)?;
+        assert_eq!(row.contains(">Busy</span>"), expected, "guest {guest}");
+        assert!(!row.contains(">Free</span>"), "guest {guest}");
+    }
+    assert!(page.contains(">1 guest busy<"));
+    assert!(!page.contains("id=\"activity-retry-availability\""));
+
+    input["user_ids"] = json!([101]);
+    client.execute("UPDATE principal_capabilities SET is_allowed=false WHERE tenant_id=1 AND user_id=2 AND capability='core.activity.manage'", &[]).await?;
+    assert!(registry.read(&mut db, &scope, key, &input).await.is_err());
+    client
+        .batch_execute(
+            "DELETE FROM principal_capabilities
+          WHERE tenant_id=1 AND user_id=2 AND capability='core.activity.manage';
+         WITH company_role AS (
+             INSERT INTO roles(tenant_id,name,code,is_system,grant_all,description)
+             VALUES (1,'Company activity manager','company-activity-manager',false,false,'')
+             RETURNING id
+         ), capability AS (
+             INSERT INTO role_capabilities(tenant_id,role_id,capability)
+             SELECT 1,id,'core.activity.manage' FROM company_role
+         )
+         INSERT INTO principal_roles(tenant_id,user_id,role_id,company_id)
+         SELECT 1,2,id,1 FROM company_role;",
+        )
+        .await?;
+    explicit["company_id"] = json!(1);
+    for request in [&explicit, &input] {
+        assert!(matches!(
+            registry.read(&mut db, &scope, key, request).await,
+            Err(bilibi_agent_api::Error::Forbidden)
+        ));
+    }
+    db.release();
+    let page = meeting_page(addr, &login.token).await?;
+    for guest in [9001, 9002] {
+        let row = guest_row(&page, guest)?;
+        assert!(!row.contains(">Busy</span>"), "guest {guest}");
+        assert!(!row.contains(">Free</span>"), "guest {guest}");
+    }
+    assert!(!page.contains("id=\"activity-busy-guests\""));
+    assert!(!page.contains("id=\"activity-retry-availability\""));
+    client
+        .batch_execute(
+            "UPDATE role_capabilities c SET capability='core.activity.view'
+           FROM roles r
+          WHERE c.tenant_id=1 AND c.role_id=r.id AND r.tenant_id=c.tenant_id
+            AND r.code='company-activity-manager' AND c.capability='core.activity.manage';
+         UPDATE principal_capabilities SET capability='core.activity.manage'
+          WHERE tenant_id=1 AND user_id=2 AND capability='core.activity.view';",
+        )
+        .await?;
+    let scope = app.security.guard(&db, &login.token).await?;
+    let activities = app.services.get::<Activities>(SERVICE)?;
+    let connection = db.get().await?;
+    bilibi_authz::authorize_company_proof(&**connection, &scope, 1, bilibi_activity::VIEW).await?;
+    let bounds = (
+        "2030-01-01T10:00:00Z".parse()?,
+        "2030-01-01T11:00:00Z".parse()?,
+    );
+    for except in [None, Some(4)] {
+        assert!(matches!(
+            activities
+                .availability_on(&**connection, &scope, bounds, &[101], except, Some(1))
+                .await,
+            Err(Error::Forbidden)
+        ));
+    }
+    server.abort();
+    println!("PASS: availability, privacy, adjacency, exclusions, scale and revoked access");
+    Ok(())
+}
+
+async fn meeting_page(
+    addr: std::net::SocketAddr,
+    token: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let mut stream = TcpStream::connect(addr).await?;
+    let request = format!(
+        "GET /activities/4 HTTP/1.0\r\nHost: {addr}\r\nCookie: {}={}\r\n\r\n",
+        bilibi_web::STAFF_COOKIE,
+        token
+    );
+    stream.write_all(request.as_bytes()).await?;
+    let mut page = String::new();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        stream.read_to_string(&mut page),
+    )
+    .await??;
+    assert_eq!(page.split_whitespace().nth(1), Some("200"));
+    Ok(page)
+}
+
+fn guest_row(page: &str, guest: i64) -> Result<&str, Box<dyn std::error::Error>> {
+    let id = format!("id=\"activity-guest-{guest}\"");
+    let (_, row) = page.split_once(&id).ok_or("missing guest row")?;
+    let (row, _) = row.split_once("</dd>").ok_or("missing guest row end")?;
+    Ok(row)
+}

@@ -1,5 +1,6 @@
 //! Tasks, calls, meetings and notes on any record (`core/activity`), and their reminders (ADR 24).
 //! Related records use `base/records` references; see `README.md`.
+mod agent_availability;
 mod agent_feed;
 mod agent_operations;
 mod agent_reminders;
@@ -51,6 +52,8 @@ pub use reminder_defaults::{ReminderDefaults, DEFAULT_EMAIL, DEFAULT_MINUTES};
 pub use series::{
     weekday, weekday_code, Apply, Frequency, Repeat, Series, MAX_OCCURRENCES, WEEKDAYS,
 };
+
+pub use store::Availability;
 
 pub const MODULE: &str = "core/activity";
 pub const SERVICE: &str = "core/activity.activities";
@@ -324,17 +327,6 @@ pub struct Invites {
     pub emailable: usize,
 }
 
-/// Another open call or meeting that `user` takes part in at the same time.
-/// `title` is `None` when the reader may not see that activity.
-#[derive(Clone, Debug)]
-pub struct Conflict {
-    pub user: i64,
-    pub activity: i64,
-    pub title: Option<String>,
-    pub starts_at: jiff::Timestamp,
-    pub ends_at: jiff::Timestamp,
-}
-
 pub type WriteResult<T> = std::result::Result<T, WriteError>;
 #[derive(Debug, thiserror::Error)]
 pub enum WriteError {
@@ -445,23 +437,6 @@ impl Activities {
         let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         Ok(invitations::guest_emails(&**client, &scope, guests).await)
-    }
-    /// Other open calls and meetings between `starts_at` and `ends_at` that
-    /// any of `users` takes part in (as assignee, or as an account guest who
-    /// has not declined), other than `except`. Another activity's title shows
-    /// only to a reader who may see it.
-    pub async fn conflicts(
-        &self,
-        db: &Db,
-        scope: &Scope,
-        starts_at: jiff::Timestamp,
-        ends_at: jiff::Timestamp,
-        users: &[i64],
-        except: Option<i64>,
-    ) -> Result<Vec<Conflict>> {
-        let client = db.get().await?;
-        let scope = self.fresh(&**client, scope).await?;
-        store::conflicts(&**client, &scope, starts_at, ends_at, users, except).await
     }
     /// The unsaved copy of a closed activity Mark done and create new offers:
     /// its values, related record and guests, with the status reset.

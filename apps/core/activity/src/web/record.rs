@@ -523,6 +523,8 @@ impl Detail {
                     self.save_field(db, scope, credential, &pick).await?;
                 }
             }
+            // Every render checks the current diary again.
+            "retry_availability" => {}
             "save_field" => self.save_field(db, scope, credential, value).await?,
             "respond" => {
                 let form = params::form_values_checked(value, "answer", params::FIELD_LIMIT)
@@ -1390,14 +1392,13 @@ impl Detail {
         db: &mut Db,
         scope: &Scope,
         a: &Activity,
-        guests: &[GuestRow],
+        (guests, availability): (&[GuestRow], Option<&crate::Availability>),
         (emails, creatable): (&HashMap<i64, String>, &std::collections::HashSet<i64>),
         clock: &Clock,
         editable: bool,
     ) -> Result<Html> {
         let users: Vec<i64> = guests.iter().filter_map(|g| g.user_id).collect();
         let names = self.pages.names(db, scope, &users).await?;
-        let busy = self.availability(db, scope, a, guests).await?;
         let people: Vec<Reference> = guests
             .iter()
             .filter_map(|g| {
@@ -1473,20 +1474,14 @@ impl Detail {
             } else {
                 Html::EMPTY
             };
-            if let (Some(user), Some(busy)) = (guest.user_id, &busy) {
-                if guest.response != Response::Declined.code() {
-                    who.push(&Html::text(" "));
-                    who.push(&match busy.get(&user) {
-                        Some(with) => render(Badge::status(
-                            BadgeKind::Warning,
-                            &match with {
-                                Some(title) => format!("Busy: {title}"),
-                                None => "Busy".to_owned(),
-                            },
-                        ))?,
-                        None => render(Badge::status(BadgeKind::Success, "Free"))?,
-                    });
-                }
+            if let Some(&busy) = guest.user_id.and_then(|user| availability?.get(&user)) {
+                let (kind, label) = if busy {
+                    (BadgeKind::Warning, "Busy")
+                } else {
+                    (BadgeKind::Success, "Free")
+                };
+                who.push(&Html::text(" "));
+                who.push(&render(Badge::status(kind, label))?);
             }
             if a.shape().timed() && guest.user_id.is_none() && !emails.contains_key(&guest.id) {
                 who.push(&Html::text(" "));
@@ -1556,11 +1551,6 @@ impl Detail {
         let mut body = render(SectionHeading {
             id: "activity-guests-heading",
             title: "Guests",
-            description: if a.shape().timed() {
-                "Free or Busy shows whether a colleague has another call or meeting at this time. Send invites tells colleagues in the bell and emails the others."
-            } else {
-                ""
-            },
             ..SectionHeading::default()
         })?;
         body.push(&render(Facts {
@@ -1618,121 +1608,17 @@ impl Detail {
         })
     }
 
-    /// Which account guests are busy for this slot, before anyone is told:
-    /// each busy account maps to the title of the other call or meeting only
-    /// when the reader may see it (`Activities::conflicts` decides), else to
-    /// `None`. `None` overall when the slot has no times or the activity is
-    /// closed, so no badge is drawn.
-    async fn availability(
-        &self,
-        db: &Db,
-        scope: &Scope,
-        a: &Activity,
-        guests: &[GuestRow],
-    ) -> Result<Option<HashMap<i64, Option<String>>>> {
-        let (Some(starts), Some(ends)) = (a.starts_at, a.ends_at) else {
-            return Ok(None);
-        };
-        if !a.shape().timed() || a.is_closed() {
-            return Ok(None);
-        }
-        let users: Vec<i64> = guests.iter().filter_map(|g| g.user_id).collect();
-        if users.is_empty() {
-            return Ok(None);
-        }
-        let conflicts = self
-            .pages
-            .activities
-            .conflicts(db, scope, starts, ends, &users, Some(a.id))
-            .await?;
-        let mut busy = HashMap::new();
-        for c in conflicts {
-            let entry: &mut Option<String> = busy.entry(c.user).or_insert(None);
-            if entry.is_none() {
-                *entry = c.title;
-            }
-        }
-        Ok(Some(busy))
-    }
-
-    /// Other open calls and meetings at the same time for the assignee or
-    /// an account guest who has not declined.
-    async fn overlaps(
-        &self,
-        db: &Db,
-        scope: &Scope,
-        clock: &Clock,
-        a: &Activity,
-        guests: &[GuestRow],
-    ) -> Result<Html> {
-        let (Some(starts), Some(ends)) = (a.starts_at, a.ends_at) else {
-            return Ok(Html::EMPTY);
-        };
-        if !a.shape().timed() || a.is_closed() {
-            return Ok(Html::EMPTY);
-        }
-        let mut users: Vec<i64> = guests
-            .iter()
-            .filter(|g| g.response != Response::Declined.code())
-            .filter_map(|g| g.user_id)
-            .collect();
-        users.push(a.assignee_user_id);
-        users.sort_unstable();
-        users.dedup();
-        let conflicts = self
-            .pages
-            .activities
-            .conflicts(db, scope, starts, ends, &users, Some(a.id))
-            .await?;
-        if conflicts.is_empty() {
-            return Ok(Html::EMPTY);
-        }
-        let ids: Vec<i64> = conflicts.iter().map(|c| c.user).collect();
-        let names = self.pages.names(db, scope, &ids).await?;
-        let busy_time = |at: jiff::Timestamp| {
-            let minute = at
-                .round(
-                    jiff::TimestampRound::new()
-                        .smallest(jiff::Unit::Minute)
-                        .mode(jiff::RoundMode::Floor),
-                )
-                .map_err(|_| Error::Internal)?;
-            clock.time("", minute)
-        };
-        let mut body = Html::text("This overlaps:");
-        for c in conflicts {
-            let what = c.title.as_deref().unwrap_or("another call or meeting");
-            let who = names.get(&c.user).map_or("", String::as_str);
-            body.push(&Html::text(&format!(" {who} has {what} from ")));
-            body.push(&busy_time(c.starts_at)?);
-            body.push(&Html::text(" to "));
-            body.push(&busy_time(c.ends_at)?);
-            body.push(&Html::text("."));
-        }
-        render(Alert {
-            kind: StatusKind::Warning,
-            id: "activity-conflicts",
-            class: "ui-before",
-            body,
-        })
-    }
-
     async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
         let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "activities").await?;
         db.release();
 
         let clock = Clock::new(db, &self.pages, scope, self.zone.zone.as_deref()).await?;
-        let mut a = self.pages.activities.get(db, scope, self.id).await?;
-        // Its tags, one more read on this page's connection: `get` takes a
-        // proof client, which cannot read a list of rows.
-        {
-            let connection = db.get().await?;
-            a.tags = crate::store::tags(&**connection, scope.tenant(), &[a.id])
-                .await?
-                .remove(&a.id)
-                .unwrap_or_default();
-        }
+        let (a, guests, check) = self
+            .pages
+            .activities
+            .record_with_availability(db, scope, self.id)
+            .await?;
         let editable = self.pages.activities.may_edit(db, scope, &a).await?;
         if !editable {
             self.assignee_search = None;
@@ -1824,6 +1710,46 @@ impl Detail {
             actions,
             ..Header::default()
         })?);
+        let mut notice = Html::EMPTY;
+        match &check {
+            Ok(availability) => {
+                let busy = availability.values().filter(|&&busy| busy).count();
+                if busy > 0 {
+                    let label = if busy == 1 {
+                        "1 guest busy".to_owned()
+                    } else {
+                        format!("{busy} guests busy")
+                    };
+                    notice = render(ActionLink {
+                        id: "activity-busy-guests",
+                        title: "See busy guests",
+                        href: "#activity-guests",
+                        body: Html::text(&label),
+                        ..ActionLink::default()
+                    })?;
+                }
+            }
+            Err(Error::Forbidden) => {}
+            Err(_) => {
+                notice = Html::text("We couldn’t check this time. ");
+                notice.push(&render(Button {
+                    id: "activity-retry-availability",
+                    button_type: "button",
+                    event: "retry_availability",
+                    working: "Checking…",
+                    body: Html::text("Retry"),
+                    ..Button::default()
+                })?);
+            }
+        }
+        if !notice.is_empty() {
+            body.push(&render(Alert {
+                kind: StatusKind::Warning,
+                id: "activity-conflicts",
+                class: "ui-after",
+                body: notice,
+            })?);
+        }
         let site_off = crate::reminders::wants_site_reminder(&a)
             && !self
                 .pages
@@ -1834,7 +1760,7 @@ impl Detail {
             body.push(&render(Alert {
                 kind: StatusKind::Warning,
                 id: "activity-reminders-off",
-                class: "ui-before",
+                class: "ui-after",
                 body: Html::text(crate::reminders::SITE_OFF),
             })?);
         }
@@ -1910,8 +1836,6 @@ impl Detail {
             body: text,
             ..Card::default()
         })?);
-        let guests = self.pages.activities.guests(db, scope, self.id).await?;
-        body.push(&self.overlaps(db, scope, &clock, &a, &guests).await?);
         body.push(&self.related(db, scope, &words, &a, editable).await?);
         let emails = self
             .pages
@@ -1943,7 +1867,7 @@ impl Detail {
                     db,
                     scope,
                     &a,
-                    &guests,
+                    (&guests, check.as_ref().ok()),
                     (&emails, &creatable),
                     &clock,
                     editable,

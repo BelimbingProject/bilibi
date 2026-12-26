@@ -1,5 +1,6 @@
 //! Resolving and authorizing the filing company for a new activity.
 use crate::{FieldError, WriteError, WriteResult, MANAGE};
+use bilibi_authz::authorize_proof;
 use bilibi_database::Error;
 use bilibi_tenancy::{ReadClient, Scope};
 
@@ -15,6 +16,7 @@ pub(crate) async fn resolve_filing_company(
     explicit: Option<i64>,
     lock: bool,
 ) -> WriteResult<i64> {
+    authorize_proof(client, scope, MANAGE).await?;
     if let Some(company_id) = explicit.or_else(|| filing_company(scope)) {
         if company_id <= 0 {
             return Err(invalid_company("choose an operating company"));
