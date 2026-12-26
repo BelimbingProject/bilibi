@@ -8,6 +8,7 @@ pub use bilibi_consent as consent;
 pub use bilibi_currency as currency;
 pub use bilibi_document as document;
 pub use bilibi_geonames as geonames;
+pub use bilibi_knowledge as knowledge;
 pub use bilibi_party as party;
 pub use bilibi_person as person;
 pub use bilibi_portal as portal;

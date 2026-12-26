@@ -1,0 +1,62 @@
+# Knowledge
+
+`core/knowledge` (`bilibi-knowledge`, service `core/knowledge.articles`) is the shared tenant knowledge base for how-to guides, company policies, partner documentation, support playbooks and external help answers, with synchronous passage indexing for cited AI answers ([ADR 52](../../../docs/architecture/decisions/52-shared-knowledge-in-core-ai-first.md)).
+
+## What this module owns
+
+- **Articles and revisions** (`core_knowledge_articles`, `core_knowledge_revisions`): lossless Markdown up to 32,000 characters, a direct `summary` (up to 500 characters), up to 10 natural `questions` weighted alongside `title`, audience ladder (`internal`, `partner` or `external`), `for_support` playbook mark (default `false`), category, up to 20 tags, freshness dates (`verified_at`, `review_due_on`), optional scheduled `publish_at` and `expires_at`, and `publish_on_approve`.
+- **Synchronous passage index** (`core_knowledge_passages`): whenever a revision enters `published`, its headings are split into passages inside the same SQL transaction (~1,500-character packing target, 2,000-character maximum, fenced code blocks kept whole, deterministic heading slugs and per-language `pg_ts_config` stemming normalized with `bilibi_searchable`). When a revision leaves `published`, its passages are deleted in that same transaction.
+- **Cited Q&A and citation verification** (`core.knowledge.ask`, `core.knowledge.customer.ask`, `core.knowledge.citations.check`): ranked passages at or above `knowledge.relevance_floor` (default 60%) with `citation_key` (`knowledge:<article_id>@<revision_id>#<slug>`), `url`, character `span` and `verified_at`, or `no_answer` with its reason and redacted `gap_topic`.
+- **Unanswered questions** (`core_knowledge_gaps`, `core.knowledge.gap.*`): deduplicated by `(tenant_id, audience, language, topic_hash)` with `ask_count`, PII-scrubbed `sample_question` (emails, phone numbers and 6+ digit IDs stripped; no customer or visitor identifier stored), optional checked `source` `base/records` pointer, 90-day retention, and automatic resolution when an article linked with `closes_gap_id` publishes.
+- **Optional company approval** (`core.knowledge.approval` on `base/workflow`): `ApprovalAdapter::optional_approval` is `true`. With no published rule on `/workflow/approval-rules`, authors holding `core.knowledge.publish` finish in one audited write. That write publishes now when `publish_at` is empty or already due, and stores `approved` when `publish_at` is still in the future. Create, save and transition previews report that same status. Passages are indexed only when the revision enters `published`. When the primary company publishes an approval rule, `publish: true` submits to the policy seats, and final approval publishes when `publish_on_approve` is `true` and `publish_at` is due.
+- **Related-record links** (`core_knowledge_links` via `base/records`): link articles to any registered record kind without cross-module foreign keys; links help people find articles and never widen article visibility.
+- **Categories, templates, languages, translations and ratings** (`core_knowledge_categories`, `core_knowledge_templates`, `core_knowledge_languages`, `core_knowledge_votes`, `core_knowledge_views`) and private `base/media` attachments (`core_knowledge_files`) with bounded 4 MiB AI file reads (`core.knowledge.file.read`). The first saved language is the workspace default even when `is_base` is omitted or false, and its preview reports `is_base: true`. Saving the current default with `is_base: false` leaves it as the default. A later language stays off the default unless the caller asks for it.
+
+## Access, audience ladder and imported-data mapping
+
+Audiences form a three-rung visibility ladder (`internal`, `partner`, `external`), paired with `for_support` for support-desk playbooks:
+
+- **`internal`**: staff-only guides and policies. Setting `for_support = true` marks an `internal` article as a support playbook so ticket suggestions (`Knowledge::suggest_for_text`, and `ask` with `for_support: true`) find it while skipping HR or internal company policies (`for_support = false`).
+- **`partner`**: guides for outside business accounts (suppliers, resellers, contractors), also visible to staff. Because the Platform today only distinguishes `AccountKind::Staff` and `AccountKind::Customer` (`base/tenancy`) with a single `portal_customer` role (`core/portal`), `partner` articles stay at **staff-only reach** until the Platform adds partner account identity, never widening to customer portal sessions.
+- **`external`**: help articles visible to everyone signed in who may see the portal (`PortalScope` + `portal.knowledge.view`, while `knowledge.portal_enabled` is on), as well as staff and ticket suggestions.
+- **Imported-data mapping**: map legacy `service` articles to `audience = 'internal'` with `for_support = true`, and legacy `customer` articles to `audience = 'external'`.
+
+| Reader | Scope and capability | May read | Never sees |
+| --- | --- | --- | --- |
+| Staff and a staff person's AI | `Scope` + `core.knowledge.view` (`staff`, `tenant_owner`) | All published unexpired articles (`internal`, `partner`, `external`), drafts, revision history, passages, citations and gaps | Other tenants; restricted fields on linked records |
+| Portal account | `PortalScope` + `portal.knowledge.view` (`portal_customer`, while `knowledge.portal_enabled` is on) | Current published, unexpired `external` articles and clean attachments; own usefulness vote | `internal` and `partner` articles, drafts, expired revisions, staff names, total vote/view counts, linked records |
+| Domain bot AI | System `Scope` + `core.knowledge.customer.view` only | Current published, unexpired `external` passages via `Knowledge::ask_customer` | `internal` and `partner` articles, drafts, revision history, or writes beyond `Knowledge::record_gap_in` |
+
+- `core.knowledge.author` (`staff`, `tenant_owner`): create and edit drafts, auto-fork revisions, attach files, link records and create translations.
+- `core.knowledge.publish` (`staff`, `tenant_owner`): publish directly when no company approval rule is active, publish approved revisions, and execute scheduled due publication and expiry (`core-knowledge-publishing`).
+- `core.knowledge.approve` (`tenant_owner`): decide submitted reviews, unpublish live revisions and mark translations up to date.
+- `core.knowledge.manage` (`tenant_owner`): manage categories, templates, languages, approval rules, unlocked drafts authored by other staff, gap dismissal and tenant knowledge settings.
+
+## AI-first operations
+
+| Operation | Capability | Job |
+| --- | --- | --- |
+| `core.knowledge.ask` | `core.knowledge.view` | Answer a question in one read with ranked passages, `citation_key`, `url`, `span` and `verified_at`, or `no_answer` (`gap_topic`) |
+| `core.knowledge.customer.ask` | `core.knowledge.customer.view` | External-only passage Q&A for a Domain bot system principal (no `audience` parameter) |
+| `core.knowledge.citations.check` | `core.knowledge.view` | Verify up to 20 slug or span citations against live publication status |
+| `core.knowledge.article.get` | `core.knowledge.view` | Read an article, its heading `outline_only`, or selected `sections` by slug |
+| `core.knowledge.article.create` | `core.knowledge.author` | Create a guide (with `creates()`, `for_support`, inline `files`, `links`, `closes_gap_id` and one-step `publish: true`) |
+| `core.knowledge.article.save` | `core.knowledge.author` | Update a draft or auto-fork a live guide, patch one section via `replace_section`, attach files and `publish: true` |
+| `core.knowledge.file.read` | `core.knowledge.view` | Read a clean revision attachment up to 4 MiB (UTF-8 text or base64) |
+| `core.knowledge.gap.record` | `core.knowledge.view` | Record an unanswered question (`without_approval`, PII-scrubbed, deduplicated) |
+| `core.knowledge.gap.list` | `core.knowledge.view` | List unanswered questions ordered by `ask_count` |
+
+## Privacy and scheduled work
+
+- `core/knowledge.readers` (`base/personal_data`, kind `core.knowledge.rating`): locates, exports and erases a person's staff and portal votes and daily view rows while keeping anonymous aggregate counts on revisions.
+- `core/knowledge.gaps` (`base/personal_data`, kind `core.knowledge.gap`): locates, exports and erases unanswered-question rows linked to a person record and clears `sample_question` in audit evidence.
+- `core/knowledge.publishing` (`Reach::EachTenant`, every 5 minutes UTC, principal `core-knowledge-publishing`): publishes due `approved` revisions, expires elapsed `approved` and `published` revisions, and purges `core_knowledge_gaps` past their 90-day `expires_at` when not under legal hold.
+
+## Proof
+
+Run on a migrated and seeded disposable PostgreSQL 18 database:
+
+```sh
+BILIBI_KNOWLEDGE_WALKTHROUGH=disposable BILIBI_KNOWLEDGE_WALKTHROUGH_ROOT=/path/to/empty/dir \
+  cargo run -p bilibi-knowledge --example knowledge-walkthrough --locked
+```

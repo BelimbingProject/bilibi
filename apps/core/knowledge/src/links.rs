@@ -1,0 +1,378 @@
+//! Generic cross-module related-record links (`core_knowledge_links`) via
+//! `base/records`. Links help staff find articles from related work without
+//! widening article access.
+use crate::{store, Knowledge, Reference, Revision, AUTHOR, LINK_RECORD, VIEW};
+use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
+use bilibi_tenancy::Scope;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tokio_postgres::{GenericClient, Transaction};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelatedLink {
+    pub id: i64,
+    pub article_id: i64,
+    pub record: Reference,
+    pub linked_by: i64,
+    pub linked_at: String,
+}
+
+pub(crate) async fn article_exists(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    article_id: i64,
+) -> Result<()> {
+    if article_id <= 0 {
+        return Err(Error::NotFound);
+    }
+    client
+        .query_opt(
+            "SELECT 1 FROM core_knowledge_articles WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL",
+            &[&tenant, &article_id],
+        )
+        .await?
+        .map(|_| ())
+        .ok_or(Error::NotFound)
+}
+
+pub(crate) async fn insert_links_in(
+    sql: &Transaction<'_>,
+    tenant: i64,
+    user: i64,
+    article_id: i64,
+    references: &[Reference],
+) -> Result<Vec<Change>> {
+    let mut changes = Vec::new();
+    for reference in references {
+        let inserted = sql
+            .query_opt(
+                "INSERT INTO core_knowledge_links(tenant_id, article_id, record_kind, record_id, linked_by) \
+                 VALUES ($1, $2, $3, $4, $5) \
+                 ON CONFLICT (tenant_id, article_id, record_kind, record_id) DO NOTHING \
+                 RETURNING id",
+                &[&tenant, &article_id, &reference.kind, &reference.id, &user],
+            )
+            .await?;
+        if let Some(row) = inserted {
+            let link_id: i64 = row.get(0);
+            changes.push(Change {
+                kind: LINK_RECORD.into(),
+                id: link_id,
+                old: json!({}),
+                new: json!({
+                    "article_id": article_id,
+                    "record_kind": reference.kind,
+                    "record_id": reference.id,
+                }),
+            });
+        }
+    }
+    Ok(changes)
+}
+
+pub(crate) async fn list_for_article_on(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    article_id: i64,
+) -> Result<Vec<RelatedLink>> {
+    article_exists(client, tenant, article_id).await?;
+    Ok(client
+        .query(
+            "SELECT id, article_id, record_kind, record_id, linked_by, to_json(linked_at)#>>'{}' \
+             FROM core_knowledge_links \
+             WHERE tenant_id=$1 AND article_id=$2 \
+             ORDER BY id DESC LIMIT 100",
+            &[&tenant, &article_id],
+        )
+        .await?
+        .into_iter()
+        .map(|row| RelatedLink {
+            id: row.get(0),
+            article_id: row.get(1),
+            record: Reference {
+                kind: row.get(2),
+                id: row.get(3),
+            },
+            linked_by: row.get(4),
+            linked_at: row.get(5),
+        })
+        .collect())
+}
+
+impl Knowledge {
+    pub async fn preview_link_record(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        article_id: i64,
+        target: &Reference,
+    ) -> Result<Value> {
+        let scope = self.fresh(client, scope, AUTHOR).await?;
+        article_exists(client, scope.tenant(), article_id).await?;
+        let checked = self
+            .records
+            .check(client, &scope, &target.kind, &target.id)
+            .await?
+            .map_err(|e| Error::refused(e.message()))?;
+        let already = client
+            .query_opt(
+                "SELECT 1 FROM core_knowledge_links \
+                 WHERE tenant_id=$1 AND article_id=$2 AND record_kind=$3 AND record_id=$4",
+                &[&scope.tenant(), &article_id, &checked.kind, &checked.id],
+            )
+            .await?
+            .is_some();
+        Ok(json!({
+            "article_id": article_id,
+            "record": checked,
+            "already_linked": already,
+        }))
+    }
+
+    pub async fn link_record(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        article_id: i64,
+        target: &Reference,
+    ) -> Result<RelatedLink> {
+        if tx.context().tenant != scope.tenant() {
+            return Err(Error::Forbidden);
+        }
+        let scope = self.fresh(tx.sql(), scope, AUTHOR).await?;
+        store::lock(tx.sql(), &scope).await?;
+        article_exists(tx.sql(), scope.tenant(), article_id).await?;
+        let checked = self
+            .records
+            .check(tx.sql(), &scope, &target.kind, &target.id)
+            .await?
+            .map_err(|e| Error::refused(e.message()))?;
+        let (tenant, user) = (scope.tenant(), scope.user());
+        let target_ref = checked.clone();
+        if let Some(row) = tx
+            .sql()
+            .query_opt(
+                "SELECT id, article_id, record_kind, record_id, linked_by, to_json(linked_at)#>>'{}' \
+                 FROM core_knowledge_links \
+                 WHERE tenant_id=$1 AND article_id=$2 AND record_kind=$3 AND record_id=$4",
+                &[&tenant, &article_id, &target_ref.kind, &target_ref.id],
+            )
+            .await?
+        {
+            return Ok(RelatedLink {
+                id: row.get(0),
+                article_id: row.get(1),
+                record: Reference {
+                    kind: row.get(2),
+                    id: row.get(3),
+                },
+                linked_by: row.get(4),
+                linked_at: row.get(5),
+            });
+        }
+        tx.mutate(move |sql| {
+            Box::pin(async move {
+                let changes =
+                    insert_links_in(sql, tenant, user, article_id, std::slice::from_ref(&target_ref)).await?;
+                let row = sql
+                    .query_one(
+                        "SELECT id, article_id, record_kind, record_id, linked_by, to_json(linked_at)#>>'{}' \
+                         FROM core_knowledge_links \
+                         WHERE tenant_id=$1 AND article_id=$2 AND record_kind=$3 AND record_id=$4",
+                        &[&tenant, &article_id, &target_ref.kind, &target_ref.id],
+                    )
+                    .await?;
+                Ok((
+                    RelatedLink {
+                        id: row.get(0),
+                        article_id: row.get(1),
+                        record: Reference {
+                            kind: row.get(2),
+                            id: row.get(3),
+                        },
+                        linked_by: row.get(4),
+                        linked_at: row.get(5),
+                    },
+                    changes,
+                ))
+            })
+        })
+        .await
+    }
+
+    pub async fn preview_unlink_record(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        article_id: i64,
+        target: &Reference,
+    ) -> Result<RelatedLink> {
+        let scope = self.fresh(client, scope, AUTHOR).await?;
+        article_exists(client, scope.tenant(), article_id).await?;
+        let canonical = self
+            .records
+            .check(client, &scope, &target.kind, &target.id)
+            .await?
+            .ok()
+            .unwrap_or_else(|| target.clone());
+        let row = client
+            .query_opt(
+                "SELECT id, article_id, record_kind, record_id, linked_by, to_json(linked_at)#>>'{}' \
+                 FROM core_knowledge_links \
+                 WHERE tenant_id=$1 AND article_id=$2 AND record_kind=$3 AND (record_id=$4 OR record_id=$5) \
+                 ORDER BY id DESC LIMIT 1",
+                &[
+                    &scope.tenant(),
+                    &article_id,
+                    &target.kind,
+                    &target.id,
+                    &canonical.id,
+                ],
+            )
+            .await?
+            .ok_or(Error::NotFound)?;
+        Ok(RelatedLink {
+            id: row.get(0),
+            article_id: row.get(1),
+            record: Reference {
+                kind: row.get(2),
+                id: row.get(3),
+            },
+            linked_by: row.get(4),
+            linked_at: row.get(5),
+        })
+    }
+
+    pub async fn unlink_record(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        article_id: i64,
+        target: &Reference,
+    ) -> Result<()> {
+        if tx.context().tenant != scope.tenant() {
+            return Err(Error::Forbidden);
+        }
+        let found = self
+            .preview_unlink_record(tx.sql(), scope, article_id, target)
+            .await?;
+        let tenant = scope.tenant();
+        tx.mutate(move |sql| {
+            Box::pin(async move {
+                sql.execute(
+                    "DELETE FROM core_knowledge_links WHERE tenant_id=$1 AND id=$2",
+                    &[&tenant, &found.id],
+                )
+                .await?;
+                Ok((
+                    (),
+                    vec![Change {
+                        kind: LINK_RECORD.into(),
+                        id: found.id,
+                        old: json!({
+                            "article_id": found.article_id,
+                            "record_kind": found.record.kind,
+                            "record_id": found.record.id,
+                        }),
+                        new: json!({}),
+                    }],
+                ))
+            })
+        })
+        .await
+    }
+
+    /// Related records linked to `article_id`, filtered to references the
+    /// caller may read (`Records::readable_references`).
+    pub async fn links_for_article(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        article_id: i64,
+    ) -> Result<Vec<RelatedLink>> {
+        let client = db.get().await?;
+        self.links_for_article_on(&**client, scope, article_id)
+            .await
+    }
+
+    pub(crate) async fn links_for_article_on(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        article_id: i64,
+    ) -> Result<Vec<RelatedLink>> {
+        let scope = self.fresh(client, scope, VIEW).await?;
+        let all = list_for_article_on(client, scope.tenant(), article_id).await?;
+        if all.is_empty() {
+            return Ok(all);
+        }
+        let refs: Vec<Reference> = all.iter().map(|l| l.record.clone()).collect();
+        let readable = self
+            .records
+            .readable_references(client, &scope, &refs)
+            .await?;
+        Ok(all
+            .into_iter()
+            .filter(|l| readable.contains(&l.record))
+            .collect())
+    }
+
+    /// Articles linked to `target` (either through `core_knowledge_links` or
+    /// `core_knowledge_articles.source`), honouring merge redirects via
+    /// `Records::matching` inside a `REPEATABLE READ` transaction.
+    pub async fn articles_for_record(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        target: &Reference,
+    ) -> Result<Vec<Revision>> {
+        let client = db.get_mut_to_read().await?;
+        let tx = client
+            .build_transaction()
+            .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+            .start()
+            .await?;
+        let rows = self.articles_for_record_in(&tx, scope, target).await?;
+        tx.commit().await?;
+        Ok(rows)
+    }
+
+    pub(crate) async fn articles_for_record_in(
+        &self,
+        tx: &Transaction<'_>,
+        scope: &Scope,
+        target: &Reference,
+    ) -> Result<Vec<Revision>> {
+        tx.batch_execute(bilibi_grid::BOUNDS).await?;
+        let scope = self.fresh(tx, scope, VIEW).await?;
+        let Some(matched) = self
+            .records
+            .matching(tx, &scope, &target.kind, &target.id)
+            .await?
+        else {
+            return Err(Error::NotFound);
+        };
+        let (tenant, kind, survivor) = matched.parameters();
+        let subquery = matched.sql();
+        let sql = format!(
+            "{} WHERE r.tenant_id=$1 AND a.deleted_at IS NULL AND r.deleted_at IS NULL \
+             AND r.id=a.active_revision_id \
+             AND (\
+                (a.tenant_id, a.source_kind, a.source_id) IN ({subquery}) \
+                OR EXISTS (\
+                    SELECT 1 FROM core_knowledge_links l \
+                    WHERE l.tenant_id=a.tenant_id AND l.article_id=a.id \
+                      AND (l.tenant_id, l.record_kind, l.record_id) IN ({subquery})\
+                )\
+             ) ORDER BY a.id DESC LIMIT 50",
+            store::SELECT_REVISION
+        );
+        let rows = tx
+            .query(&sql, &[&tenant, &kind, &survivor])
+            .await?
+            .into_iter()
+            .map(store::decode_revision)
+            .collect();
+        Ok(rows)
+    }
+}

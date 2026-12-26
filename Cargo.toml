@@ -159,6 +159,7 @@ bilibi-address = { path = "apps/core/address" }
 bilibi-consent = { path = "apps/core/consent" }
 bilibi-currency = { path = "apps/core/currency" }
 bilibi-document = { path = "apps/core/document" }
+bilibi-knowledge = { path = "apps/core/knowledge" }
 bilibi-portal = { path = "apps/core/portal" }
 bilibi-product = { path = "apps/core/product" }
 bilibi-team = { path = "apps/core/team" }

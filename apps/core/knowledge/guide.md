@@ -1,0 +1,30 @@
+# Knowledge base guide
+
+Use Knowledge to answer questions with exact citations, write or update company guides and policies in one call, and log unanswered questions so missing topics get written.
+
+## 1. Answer a question with citations (1 read)
+
+Call `core.knowledge.ask` with `text` and `audience` (`internal` for all staff policies, `partner` for partner and external guides, or `external` for portal-visible help only; pass `for_support: true` to narrow to support playbooks and external help). Cite returned passages by their `citation_key` (`knowledge:<article_id>@<revision_id>#<slug>`) and `url`.
+
+When `answer` is `no_answer` (`no_match` or `below_floor`), call `core.knowledge.gap.record` with the question so staff see what is missing. `core.knowledge.gap.record` needs no confirmation prompt.
+
+{{contract:core.knowledge.ask}}
+
+{{contract:core.knowledge.gap.record}}
+
+## 2. Read one section, check citations or read an attachment
+
+Pass `outline_only: true` or `sections: ["<slug>"]` to `core.knowledge.article.get` to read specific headings of a long guide without loading the whole Markdown body. Use `core.knowledge.citations.check` to verify stored citations and `core.knowledge.file.read` to read a clean attachment up to 4 MiB.
+
+{{contract:core.knowledge.article.get}}
+
+{{contract:core.knowledge.citations.check}}
+
+## 3. Create or patch and publish in 1 write
+
+- **New guide:** call `core.knowledge.article.create` with `title`, `summary`, `questions`, `body_markdown` and `publish: true` (set `for_support: true` on `internal` support playbooks; add optional inline base64 `files`, `links` and `closes_gap_id`). When no company approval rule is active, `publish: true` publishes and indexes passages immediately when due, or holds the revision as `approved` until `publish_at` when a future `publish_at` is set. When an approval rule is active, `publish: true` submits it to the company's reviewers.
+- **Patch a live guide:** call `core.knowledge.article.save` with `article_id`, the active revision's `version`, `replace_section: {"slug": "<slug>", "markdown": "## Heading\n..."}` (or updated fields) and `publish: true`. If the active revision is already published, `save` forks a new revision automatically in the same write. The same due-or-`approved` rule applies.
+
+{{contract:core.knowledge.article.create}}
+
+{{contract:core.knowledge.article.save}}

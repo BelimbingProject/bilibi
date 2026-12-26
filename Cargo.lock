@@ -935,6 +935,7 @@ dependencies = [
  "bilibi-currency",
  "bilibi-document",
  "bilibi-geonames",
+ "bilibi-knowledge",
  "bilibi-party",
  "bilibi-person",
  "bilibi-portal",
@@ -1318,6 +1319,50 @@ dependencies = [
  "url",
  "uuid",
  "webpki-roots",
+]
+
+[[package]]
+name = "bilibi-knowledge"
+version = "0.3.0"
+dependencies = [
+ "base64 0.23.1",
+ "bilibi-agent-api",
+ "bilibi-authz",
+ "bilibi-base",
+ "bilibi-bulk-data",
+ "bilibi-core",
+ "bilibi-database",
+ "bilibi-database-pool",
+ "bilibi-datetime",
+ "bilibi-grid",
+ "bilibi-media",
+ "bilibi-module-registry",
+ "bilibi-notifications",
+ "bilibi-party-ids",
+ "bilibi-personal-data",
+ "bilibi-portal",
+ "bilibi-privacy",
+ "bilibi-queue",
+ "bilibi-records",
+ "bilibi-schedule",
+ "bilibi-search",
+ "bilibi-settings",
+ "bilibi-tenancy",
+ "bilibi-walkthrough-fixture",
+ "bilibi-web",
+ "bilibi-workflow",
+ "hmac 0.13.0",
+ "inventory",
+ "jiff",
+ "regex-lite",
+ "serde",
+ "serde_json",
+ "sha1 0.11.0",
+ "sha2 0.11.1",
+ "tokio",
+ "tokio-postgres",
+ "uuid",
+ "zip",
 ]
 
 [[package]]
