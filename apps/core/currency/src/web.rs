@@ -31,20 +31,36 @@ use bilibi_party_ids::{OrganisationId, PartyId};
 use bilibi_settings::Settings;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
+    list_state::FILTERS_FORM,
     page::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest,
     },
-    params, Button, Card, CommitStates, CommitStatus, Fact, Facts, FlashMap, Fold, Header, Html,
-    InlineChoice, InlineField, StatusKind, Tab, Tabs, NO_FLASH,
+    params, BuiltinColumn, Button, Card, CommitStates, CommitStatus, EmptyState, Fact, Facts,
+    FilterToolbar, FlashMap, FlexRow, FlexTable, Fold, Header, Html, InlineChoice, InlineField,
+    ListColumns, ListSpec, ListState, PageCounts, Pagination, StatusKind, Tab, TableEmpty, Tabs,
+    ToolbarControl, NO_FLASH,
 };
 use serde_json::{json, Value};
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::{Arc, LazyLock},
+};
 
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
 const DENIED: &str = "change currencies";
-/// How many companies the per-company base currencies list.
-const COMPANIES_SHOWN: i64 = 100;
+
+static COMPANY_SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
+    ListSpec {
+        page_sizes: PAGE_SIZES.to_vec(),
+        page_size_param: "per_page".into(),
+        param_prefix: "company_".into(),
+        omit_defaults: true,
+        ..ListSpec::default()
+    }
+    .shared()
+    .expect("company currency list spec")
+});
 
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
@@ -185,18 +201,36 @@ struct TabBody {
 
 struct BaseTab {
     pages: Pages,
+    companies: ListState,
+    columns: ListColumns,
+    shown: usize,
     statuses: CommitStates,
     notice: Option<(StatusKind, String)>,
     flash: Option<(StatusKind, String)>,
 }
 impl BaseTab {
-    fn new(pages: Pages) -> Self {
-        Self {
+    fn new(pages: Pages, query: &HashMap<String, String>) -> Result<Self> {
+        Ok(Self {
             pages,
+            companies: Self::list(query)?,
+            // no table: effective currencies combine company overrides and the tenant default
+            columns: ListColumns::mount(
+                "currency-companies",
+                vec![
+                    BuiltinColumn::new("company", "Company"),
+                    BuiltinColumn::new("currency", "Currency"),
+                ],
+            )
+            .map_err(|_| Error::Internal)?,
+            shown: 0,
             statuses: CommitStates::default(),
             notice: None,
             flash: None,
-        }
+        })
+    }
+
+    fn list(query: &HashMap<String, String>) -> Result<ListState> {
+        ListState::parse(query, COMPANY_SPEC.clone()).map_err(|_| Error::Internal)
     }
 
     async fn event(
@@ -210,6 +244,17 @@ impl BaseTab {
         self.notice = None;
         match get("type").ok_or(Error::Invalid)? {
             "clear-flash" => clear_flash(&mut self.flash, get("key")),
+            "filters" => self.companies.apply_filters(
+                &params::form_values_checked(value, FILTERS_FORM, params::FIELD_LIMIT)
+                    .map_err(Error::refused)?,
+            ),
+            "page" => self.companies.put_page(get("page")),
+            "grid" => {
+                self.columns.handle(
+                    &params::string_values_checked(value, params::FIELD_LIMIT)
+                        .map_err(Error::refused)?,
+                );
+            }
             "save_base" => {
                 let submitted = get("value").unwrap_or_default().to_owned();
                 let result = self
@@ -369,22 +414,30 @@ impl BaseTab {
         }
         // Companies are read through their own owner; a person who may not
         // list them simply gets no per-company section.
-        let companies = match bilibi_company::list(
-            client,
-            scope,
-            &bilibi_company::Params {
-                size: COMPANIES_SHOWN,
-                ..bilibi_company::Params::default()
-            },
-        )
-        .await
-        {
-            Ok(page) => page.rows,
-            Err(Error::Forbidden) => Vec::new(),
+        let list = &mut self.companies;
+        let mut params = bilibi_company::Params {
+            page: list.page as i64,
+            size: list.page_size as i64,
+            q: list.search.clone(),
+            ..bilibi_company::Params::default()
+        };
+        let mut result = bilibi_company::list(client, scope, &params).await;
+        if let Ok(page) = &result {
+            let last = (page.total as u64).div_ceil(list.page_size);
+            if !page.limited && list.clamp_to_last_page(last, true) && last > 0 {
+                params.page = list.page as i64;
+                result = bilibi_company::list(client, scope, &params).await;
+            }
+        }
+        let companies = match result {
+            Ok(page) if page.total > 0 || !list.search.is_empty() || page.limited => Some(page),
+            Ok(_) | Err(Error::Forbidden) => None,
             Err(error) => return Err(error),
         };
+        self.shown = companies.as_ref().map_or(0, |page| page.rows.len());
         let ids: Vec<_> = companies
             .iter()
+            .flat_map(|page| &page.rows)
             .filter_map(|company| OrganisationId::new(company.id).ok())
             .collect();
         let company_bases = pages
@@ -424,9 +477,10 @@ impl BaseTab {
             }
             body.push(&render(MutedHtml { body: hint })?);
         }
-        if !companies.is_empty() {
-            let mut items = Vec::new();
-            for company in &companies {
+        let list = &self.companies;
+        if let Some(page) = companies {
+            let mut rows = Vec::with_capacity(page.rows.len());
+            for company in &page.rows {
                 let own_currency = company_bases.get(&company.id);
                 let own = own_currency.map_or("", |own| own.code.as_str());
                 // The same full label as the base currency, for a company's
@@ -458,37 +512,60 @@ impl BaseTab {
                     &current,
                     own,
                 ))?;
-                items.push((
-                    if company.archived() {
-                        format!("{} (archived)", company.name)
-                    } else {
-                        company.name.clone()
-                    },
-                    format!("currency-company-fact-{}", company.id),
-                    render(&InlineChoice {
-                        field,
-                        display,
-                        editor,
-                    })?,
-                ));
+                let name = if company.archived() {
+                    format!("{} (archived)", company.name)
+                } else {
+                    company.name.clone()
+                };
+                let row = FlexRow::new(company.id.to_string())
+                    .slot("company", Html::text(&name))
+                    .slot(
+                        "currency",
+                        render(InlineChoice {
+                            field,
+                            display,
+                            editor,
+                        })?,
+                    );
+                rows.push(row);
             }
-            let facts = render(Facts {
-                id: "currency-companies",
-                items: items
-                    .iter()
-                    .map(|(name, id, value)| Fact {
-                        title: name,
-                        id,
-                        value: value.clone(),
-                    })
-                    .collect(),
-            })?;
+            let mut content = render(FilterToolbar::new(
+                "currency-company-filters",
+                vec![ToolbarControl::search(
+                    "currency-company-search",
+                    "search",
+                    "Search companies",
+                    &list.search,
+                    "Search companies",
+                )],
+            ))?;
+            let counts = PageCounts::new(list.page, list.page_size, page.total as u64);
+            let mut table =
+                FlexTable::new("currency-companies", self.columns.flex_columns(), rows).pagination(
+                    Pagination::new("currency-company-pagination", counts, &PAGE_SIZES),
+                );
+            self.columns.apply_to(&mut table);
+            table.caption = "Currency by company";
+            table.framed = false;
+            table.empty = Some(TableEmpty::State(EmptyState::missing(
+                if page.limited {
+                    "Try a more specific company name."
+                } else {
+                    "No matching companies"
+                },
+                "",
+            )));
+            content.push(&render(table)?);
             body.push(&render(Fold {
                 id: "currency-companies-fold",
                 title: "Currency by company",
-                summary: "Leave a company empty to follow the base currency.",
-                open: false,
-                body: facts,
+                summary: if manage {
+                    "Clear the company’s currency to use the base currency."
+                } else {
+                    ""
+                },
+                open: !list.to_params().is_empty(),
+                body: content,
             })?);
         }
         Ok(TabBody {
@@ -559,16 +636,15 @@ impl CurrencyPage {
     fn new(pages: Pages, query: &HashMap<String, String>) -> Result<Self> {
         Ok(Self {
             showing: Showing::parse(query),
-            base: BaseTab::new(pages.clone()),
+            base: BaseTab::new(pages.clone(), query)?,
             rates: rates::Rates::new(pages, query)?,
         })
     }
 
-    /// The address of the tab that shows: the rates tab keeps its list's
-    /// page and page size.
+    /// Only the active tab contributes its list to the address.
     fn query(&self) -> HashMap<String, String> {
         match self.showing {
-            Showing::Base => HashMap::new(),
+            Showing::Base => self.base.companies.to_params(),
             Showing::Rates => {
                 let mut query = self.rates.query();
                 query.insert("tab".into(), "rates".into());
@@ -635,7 +711,10 @@ impl LiveState<Scope, Error> for CurrencyPage {
                 LiveInput::Refresh => self.rates.refresh(),
                 LiveInput::Params(values) => {
                     self.showing = Showing::parse(values);
-                    self.rates.params(values)?;
+                    match self.showing {
+                        Showing::Base => self.base.companies = BaseTab::list(values)?,
+                        Showing::Rates => self.rates.params(values)?,
+                    }
                 }
                 LiveInput::Event(value) => match self.showing {
                     Showing::Base => {
@@ -652,7 +731,7 @@ impl LiveState<Scope, Error> for CurrencyPage {
             }
             let html = self.render(request.db, request.scope).await?;
             let (rows, notice) = match self.showing {
-                Showing::Base => (0, self.base.notice.take()),
+                Showing::Base => (self.base.shown, self.base.notice.take()),
                 Showing::Rates => (self.rates.shown(), self.rates.take_notice()),
             };
             Ok(LiveBody {

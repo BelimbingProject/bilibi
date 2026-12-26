@@ -749,13 +749,14 @@ async fn main() -> Result<(), Error> {
         return Err("a missing or foreign company supplied a base".into());
     }
     let empty = Default::default();
+    let first = std::collections::HashMap::from([("company_per_page".into(), "100".into())]);
     let html = pages
         .0
         .render(bilibi_ui::page::PageRequest {
             operation: "currencies",
             scope: Some(&admin),
             path: &empty,
-            query: &empty,
+            query: &first,
             body: &[],
             framed: false,
             db,
@@ -779,10 +780,46 @@ async fn main() -> Result<(), Error> {
             return Err(format!("wrong currency or edit permission for company {id}").into());
         }
     }
-    if html.matches("id=\"currency-company-fact-").count() != 100
+    if html.matches("id=\"currency-companies-row-").count() != 100
         || html.contains("Private other-tenant company")
     {
         return Err("unexpected company currency list".into());
+    }
+    // Give the 101st company a valid override before visiting its page.
+    db.get()
+        .await?
+        .execute(
+            "UPDATE base_settings SET value=to_jsonb('USD'::text)
+         WHERE tenant_id=1 AND scope_type='company' AND scope_id=139 AND key='currency.base'",
+            &[],
+        )
+        .await?;
+    for (key, value) in [("company_page", "5"), ("company_search", "Extra 139")] {
+        let query = std::collections::HashMap::from([(key.to_owned(), value.to_owned())]);
+        let html = pages
+            .0
+            .render(bilibi_ui::page::PageRequest {
+                operation: "currencies",
+                scope: Some(&admin),
+                path: &empty,
+                query: &query,
+                body: &[],
+                framed: false,
+                db,
+            })
+            .await?
+            .html;
+        let field = html
+            .split_once("id=\"currency-company-139\"")
+            .and_then(|(_, rest)| rest.split_once('>'))
+            .ok_or("company 101 is unreachable")?
+            .0;
+        if html.matches("id=\"currency-companies-row-").count() != 1
+            || !field.contains("data-value=\"USD\"")
+            || !field.contains("data-editable=\"true\"")
+        {
+            return Err(format!("wrong company currency for {key}").into());
+        }
     }
     Ok(())
 }
