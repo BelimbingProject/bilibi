@@ -1205,7 +1205,7 @@ pub async fn accept(
 // ---- requests for an account (issue 137, behaviour 7) ---------------------------
 
 /// The one answer a request gets, whether or not the address is known.
-const REQUESTED: &str = "Check your inbox for the original confirmation link.";
+const REQUESTED: &str = "Check your inbox for a confirmation link or contact the company for help.";
 
 struct RegisterCard<'a> {
     name: &'a str,
@@ -1391,19 +1391,12 @@ pub async fn register(
 }
 
 fn verify_card(site: &Site, open: bool, done: bool) -> Result<Response, HttpError> {
-    let mut links = Vec::new();
-    if !open && !done && site.registration {
-        links.push(PortalCardLink {
-            id: "portal-verify-register",
-            href: REGISTER,
-            label: "Request an account",
-        });
-    }
-    links.push(PortalCardLink {
+    let back = SIGN_IN.to_owned();
+    let links = [PortalCardLink {
         id: "portal-verify-back",
-        href: SIGN_IN,
+        href: &back,
         label: "Back to sign in",
-    });
+    }];
     let (error, success, status) = match (open, done) {
         (_, true) => (
             "",
@@ -1412,7 +1405,7 @@ fn verify_card(site: &Site, open: bool, done: bool) -> Result<Response, HttpErro
         ),
         (true, false) => ("", "", StatusCode::OK),
         (false, false) => (
-            "This confirmation link is no longer available.",
+            "This link is invalid, already used or expired. You can request an account again.",
             "",
             StatusCode::NOT_FOUND,
         ),

@@ -1,13 +1,15 @@
 //! The Add document dialog: a child of the dialogs, which it shares `State`,
 //! the pick-list options and the details form with.
 use super::{details_form, select, NewDocument, Options, State, UPLOAD};
-use crate::web::{render, Pages};
+use crate::web::{render, size, Pages};
 use crate::{Source, LIST_CATEGORY, LIST_TYPE};
 use bilibi_database::Db;
 use bilibi_database::Result;
 use bilibi_records::Resolved;
 use bilibi_tenancy::Scope;
-use bilibi_ui::{choices, page::Uploads, Button, Html, InputKind, Modal, ModalWidth};
+use bilibi_ui::{
+    choices, error_sentence, page::Uploads, Button, Html, InputKind, Modal, ModalWidth,
+};
 use serde_json::{json, Value};
 
 /// The document a quick add filed.
@@ -91,7 +93,7 @@ impl QuickDocument {
         }
         match self.source() {
             Source::Internal => {
-                if let Some((_, stored)) = &self.state.stored {
+                if let Some(stored) = &self.state.stored {
                     input["artifact_id"] = json!(stored.artifact_id);
                 }
             }
@@ -110,20 +112,23 @@ impl QuickDocument {
         db: &mut Db,
         pages: &Pages,
         scope: &Scope,
-        uploads: &Uploads,
+        uploads: &mut Uploads,
         value: &Value,
     ) -> Result<NewDocument> {
         self.event("document_change", value)?;
         self.state.notice.clear();
         let mut dialog = NewDocument::new(db, pages, scope, self.fixed.clone()).await?;
-        if self.source() == Source::Internal && uploads.entries(UPLOAD).next().is_some() {
-            self.state.receive(db, pages, scope, uploads).await?;
+        if self.source() == Source::Internal {
+            if let Some(file) = uploads.consume(UPLOAD).into_iter().next() {
+                self.state.keep(db, pages, scope, file).await?;
+            }
         }
-        let defaults = std::mem::take(&mut dialog.state.values);
-        dialog.state = std::mem::take(&mut self.state);
-        for (key, value) in defaults {
-            dialog.state.values.entry(key).or_insert(value);
-        }
+        let state = std::mem::take(&mut self.state);
+        dialog.state.values.extend(state.values);
+        dialog.state.stored = state.stored;
+        dialog.state.replaced = state.replaced;
+        dialog.state.duplicates = state.duplicates;
+        dialog.state.notice = state.notice;
         dialog.load_sub_categories(db, pages, scope).await?;
         Ok(dialog)
     }
@@ -144,26 +149,29 @@ impl QuickDocument {
         self.state.submitted = true;
         self.state.errors.clear();
         self.state.notice.clear();
-        if self.source() == Source::Internal
-            && !self.state.receive(db, pages, scope, uploads).await?
-        {
-            return Ok(None);
+        if self.source() == Source::Internal {
+            match uploads.consume(UPLOAD).into_iter().next() {
+                Some(file) => self.state.keep(db, pages, scope, file).await?,
+                None if self.state.stored.is_some() => {}
+                None => {
+                    self.state
+                        .errors
+                        .insert("file".into(), vec!["needs a file chosen first".into()]);
+                }
+            }
+            if !self.state.errors.is_empty() || !self.state.notice.is_empty() {
+                return Ok(None);
+            }
         }
         let call = pages.call(scope, credential, "create", "core.document.create");
         match pages.contracts.submit(db, &call, self.input()).await {
-            Ok(result) => {
-                uploads.clear(UPLOAD);
-                if self.source() == Source::External {
-                    self.state.discard(db, pages, scope).await;
-                }
-                Ok(Some(Added {
-                    name: result["result"]["name"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned(),
-                    duplicates: self.state.duplicates.len(),
-                }))
-            }
+            Ok(result) => Ok(Some(Added {
+                name: result["result"]["name"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                duplicates: self.state.duplicates.len(),
+            })),
             Err(error) => {
                 self.state
                     .refused(error, "The document was not added. Try again.")?;
@@ -188,7 +196,30 @@ impl QuickDocument {
             "",
         ))?;
         match self.source() {
-            Source::Internal => details.push(&state.upload(prefix, uploads)?),
+            Source::Internal => {
+                details.push(&render(
+                    uploads
+                        .input(UPLOAD, format!("{prefix}-file"))
+                        .label("File")
+                        .hint("PDF, Office, OpenDocument, image, text or CSV."),
+                )?);
+                if let Some(errors) = state.errors.get("file") {
+                    details.push(&Html::text(
+                        &errors
+                            .iter()
+                            .map(|m| error_sentence("File", m))
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    ));
+                }
+                if let Some(stored) = &state.stored {
+                    details.push(&Html::text(&format!(
+                        "Uploaded: {} ({}). Choose another file to replace it.",
+                        stored.file_name,
+                        size(stored.byte_size)
+                    )));
+                }
+            }
             Source::External => details.push(&render(
                 state
                     .field(words, "documents", prefix, "external_url", "Link")
@@ -200,10 +231,9 @@ impl QuickDocument {
         for field in [
             state
                 .field(words, "documents", prefix, "name", "Name")
-                .attr("data-edited-marker", "name_typed")
                 .attr("maxlength", "255")
                 .hint(match self.source() {
-                    Source::Internal => "",
+                    Source::Internal => "The file's name when left blank.",
                     Source::External => "Required for a link.",
                 }),
             select(

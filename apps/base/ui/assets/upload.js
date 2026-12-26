@@ -121,10 +121,13 @@
       };
       this.onSubmit = (event) => {
         if (!this.busy()) return;
+        // A dialog may save details separately from uploading the file.
+        // Even before hashing finishes, that Save must wait for registration.
+        if (event.target !== this.form && event.target.dataset.uploadForm !== this.form.id) return;
         event.preventDefault();
         event.stopImmediatePropagation();
-        this.resume = {submitter: event.submitter || null};
-        this.el.form.setAttribute('aria-busy', 'true');
+        this.resume = {form: event.target, submitter: event.submitter || null};
+        event.target.setAttribute('aria-busy', 'true');
       };
       this.el.addEventListener('change', this.onChange);
       this.wrapper.addEventListener('click', this.onClick);
@@ -133,7 +136,8 @@
       window.addEventListener('bilibi:remounted', this.onRemount);
       this.release = null;
       this.form = this.el.form;
-      if (this.form) this.form.addEventListener('submit', this.onSubmit, true);
+      this.submitRoot = this.form?.closest('dialog') || this.form;
+      this.submitRoot?.addEventListener('submit', this.onSubmit, true);
     },
 
     destroyed() {
@@ -143,7 +147,7 @@
       window.removeEventListener('bilibi:dropped', this.onDrop);
       window.removeEventListener('bilibi:remounted', this.onRemount);
       if (this.release) this.release();
-      if (this.form) this.form.removeEventListener('submit', this.onSubmit, true);
+      this.submitRoot?.removeEventListener('submit', this.onSubmit, true);
       this.pending.clear();
       this.files.clear();
     },
@@ -299,12 +303,12 @@
         return;
       }
       if (!this.resume) return;
-      const {submitter} = this.resume;
+      const {form, submitter} = this.resume;
       this.resume = null;
-      if (!this.form) return;
-      this.form.removeAttribute('aria-busy');
-      if (submitter && submitter.isConnected && submitter.form === this.form) this.form.requestSubmit(submitter);
-      else this.form.requestSubmit();
+      if (!form.isConnected) return;
+      form.removeAttribute('aria-busy');
+      if (submitter && submitter.isConnected && submitter.form === form) form.requestSubmit(submitter);
+      else form.requestSubmit();
     },
 
     // The resumable files whose rows the server still renders: consumed,
@@ -327,8 +331,8 @@
       this.announced = 0;
       // A held submit waits for files that carry on; otherwise it is gone.
       if (this.busy()) return;
+      this.resume?.form.removeAttribute('aria-busy');
       this.resume = null;
-      if (this.form) this.form.removeAttribute('aria-busy');
     },
 
     // The page was remounted on a new socket: announce the carried files

@@ -437,8 +437,10 @@ impl Detail {
     ) -> Result<Option<LiveBody>> {
         let name = event(value)?;
         if let Some(dialog) = &mut self.dialog {
-            if name == "document_change" {
-                dialog.change(value)?;
+            if dialog
+                .event(db, &self.pages, scope, name, value, &mut self.uploads)
+                .await?
+            {
                 return Ok(None);
             }
         }
@@ -742,8 +744,8 @@ impl Detail {
                         &pages,
                         scope,
                         credential,
-                        (self.id, document.version),
-                        &mut self.uploads,
+                        self.id,
+                        document.version,
                         value,
                     )
                     .await?

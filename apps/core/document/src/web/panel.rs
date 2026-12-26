@@ -331,7 +331,10 @@ impl Panel {
     ) -> Result<()> {
         let name = event(value)?;
         if let Some(dialog) = &mut self.dialog {
-            if dialog.event(db, &self.pages, scope, name, value).await? {
+            if dialog
+                .event(db, &self.pages, scope, name, value, &mut self.uploads)
+                .await?
+            {
                 return Ok(());
             }
         }
@@ -360,7 +363,7 @@ impl Panel {
                 };
                 if value.get("more").is_some() {
                     let dialog = quick
-                        .expand(db, &pages, scope, &self.uploads, value)
+                        .expand(db, &pages, scope, &mut self.uploads, value)
                         .await?;
                     self.quick = None;
                     self.dialog = Some(dialog);
@@ -387,7 +390,7 @@ impl Panel {
                     return Ok(());
                 };
                 if dialog
-                    .submit(db, &pages, scope, credential, &mut self.uploads, value)
+                    .submit(db, &pages, scope, credential, value)
                     .await?
                     .is_some()
                 {

@@ -270,7 +270,10 @@ impl Index {
     ) -> Result<Option<LiveBody>> {
         let name = event(value)?;
         if let Some(dialog) = &mut self.dialog {
-            if dialog.event(db, &self.pages, scope, name, value).await? {
+            if dialog
+                .event(db, &self.pages, scope, name, value, &mut self.uploads)
+                .await?
+            {
                 return Ok(None);
             }
         }
@@ -339,7 +342,7 @@ impl Index {
                 };
                 if value.get("more").is_some() {
                     let dialog = quick
-                        .expand(db, &pages, scope, &self.uploads, value)
+                        .expand(db, &pages, scope, &mut self.uploads, value)
                         .await?;
                     self.quick = None;
                     self.dialog = Some(dialog);
@@ -378,10 +381,7 @@ impl Index {
                 let Some(dialog) = &mut self.dialog else {
                     return Ok(None);
                 };
-                if let Some(id) = dialog
-                    .submit(db, &pages, scope, credential, &mut self.uploads, value)
-                    .await?
-                {
+                if let Some(id) = dialog.submit(db, &pages, scope, credential, value).await? {
                     self.dialog = None;
                     return Ok(Some(LiveBody {
                         redirect: Some(path(id)),
