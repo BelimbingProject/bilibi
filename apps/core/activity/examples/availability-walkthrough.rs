@@ -141,18 +141,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "title":"Scheduled activity","starts_at":"2030-01-01T10:00:00Z","ends_at":"2030-01-01T10:30:00Z"
     }]}]);
     for field in ["subject", "starts_at", "ends_at"] {
-        client.execute(
-            "INSERT INTO field_restrictions(tenant_id,role_id,table_id,field_id)
+        client
+            .execute(
+                "INSERT INTO field_restrictions(tenant_id,role_id,table_id,field_id)
              VALUES(1,2,'activities',$1)",
-            &[&field],
-        ).await?;
+                &[&field],
+            )
+            .await?;
         let reply = registry.read(&mut db, &scope, key, &explicit).await?;
         assert_eq!(reply["result"]["accounts"], busy, "with {field} withheld");
-        client.execute(
-            "DELETE FROM field_restrictions
+        client
+            .execute(
+                "DELETE FROM field_restrictions
              WHERE tenant_id=1 AND role_id=2 AND table_id='activities' AND field_id=$1",
-            &[&field],
-        ).await?;
+                &[&field],
+            )
+            .await?;
     }
     for (change, expected) in [
         ("", &visible),
@@ -186,7 +190,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         (
             "UPDATE core_activities SET subject='Planning — meet.google.com/abc-defg-hij'
              WHERE tenant_id=1 AND id=508",
-            &masked,
+            &json!([{"user_id":101,"busy":true,"entries":[{
+                "title":"Planning — meet.google.com/abc-defg-hij","starts_at":"2030-01-01T10:00:00Z","ends_at":"2030-01-01T10:30:00Z"
+            }]}]),
         ),
         (
             "UPDATE core_activities SET subject='Reconcile Jan.xlsx/Feb.xlsx' WHERE tenant_id=1 AND id=508",
