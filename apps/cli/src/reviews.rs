@@ -35,7 +35,7 @@ pub(crate) fn input_ref(
     request_key: &Value,
 ) -> String {
     digest(
-        &json!({"version":1,"address":address,"sign_in":sign_in,"operations":operations,"request_key":request_key}),
+        &json!({"version":1,"address":address,"sign_in":sign_in,"operations":operations,"review":request_key}),
     )
 }
 

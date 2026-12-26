@@ -33,7 +33,6 @@ pub(crate) fn attach_digest(scope: &Scope, origin: &str, response: &mut Value) {
             .withheld_company()
             .map(crate::mcp::company_left_out)
             .unwrap_or(Value::Null),
-        "instance": response.get("instance").unwrap_or(&Value::Null),
         "valid": response.get("valid").unwrap_or(&Value::Null),
         "operations": response.get("operations").unwrap_or(&Value::Null),
         "results": response.get("results").unwrap_or(&Value::Null),

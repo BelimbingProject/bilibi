@@ -816,7 +816,14 @@ async fn run_tool(
             let origin = plans.instance(db).await.map_err(Error::from)?.origin;
             Ok(session
                 .reviews
-                .status_at(db, session.scope, &review_id, wait_seconds, &origin)
+                .status_at(
+                    db,
+                    session.scope,
+                    session.authority,
+                    &review_id,
+                    wait_seconds,
+                    &origin,
+                )
                 .await?)
         }
         "review_outcome" if args.len() == 3 => {

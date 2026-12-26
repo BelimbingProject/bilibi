@@ -6,7 +6,7 @@
 use crate::web::Pages;
 use bilibi_agent_api::{
     Channels, Definitions, Handler, Operation, OperationFuture, PendingReview, ReadHandler,
-    Reviews, DEFINITIONS, SIGNED_IN,
+    Registry, Reviews, DEFINITIONS, SIGNED_IN,
 };
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayPolicy, Format, Precision, Rendered};
@@ -70,6 +70,7 @@ struct ReviewServices {
     access: Arc<crate::AgentAccess>,
     reviews: Arc<Reviews>,
     records: Arc<Records>,
+    registry: Arc<Registry>,
     display: Arc<DisplayPolicy>,
     locales: Arc<Locales>,
 }
@@ -84,6 +85,7 @@ pub(crate) fn bind(
         access,
         reviews: services.get("base/agent_api.reviews")?,
         records: services.get(bilibi_records::SERVICE)?,
+        registry: services.get("base/agent_api.registry")?,
         display: services.get("base/datetime.display")?,
         locales: services.get("base/locale.locales")?,
     });
@@ -104,7 +106,7 @@ struct EnrichedReview {
     status: String,
     record_label: Option<String>,
     record_path: Option<String>,
-    record_kind: Option<String>,
+    record_module: Option<&'static str>,
     record_id: Option<String>,
     app: String,
     created: Rendered,
@@ -120,60 +122,30 @@ fn scalar_id(value: Option<&Value>) -> Option<String> {
     (!id.is_empty() && id.len() <= 64 && !id.contains('/')).then_some(id)
 }
 
-fn step_reference(records: &Records, key: &str, input: &Value) -> Option<Reference> {
-    if let Some(kind) = records.kind_of_operation(key).map(|k| k.key) {
-        let tail = kind.rsplit('.').next();
-        let mut fields = vec!["id".to_owned()];
-        if let Some(tail) = tail {
-            fields.push(format!("{tail}_id"));
-        }
-        if kind == "core.company.company" {
-            fields.push("organisation_id".to_owned());
-        }
-        if let Some(id) = fields
-            .iter()
-            .find_map(|field| scalar_id(input.get(field.as_str())))
-        {
-            return Some(Reference::new(kind, id));
-        }
+fn step_reference(svc: &ReviewServices, step: &Value) -> Option<Reference> {
+    let key = step["key"].as_str()?;
+    let kind = svc.records.kind_of_operation(key)?.key;
+    let registered = svc.registry.operations.get(key)?;
+    let Handler::SafeWrite(owner) = registered.definition.handler else {
+        return None;
+    };
+    if owner.creates().is_some() {
+        return None;
     }
-    for (field, op_probe) in [
-        ("company_id", "core.company.get"),
-        ("organisation_id", "core.company.get"),
-        ("person_id", "core.person.get"),
-    ] {
-        if let (Some(id), Some(kind)) = (
-            scalar_id(input.get(field)),
-            records.kind_of_operation(op_probe).map(|k| k.key),
-        ) {
-            return Some(Reference::new(kind, id));
-        }
-    }
-    None
+    let id_field = format!("{}_id", kind.rsplit('.').next()?);
+    let required = registered.input["required"].as_array()?;
+    let field = [id_field.as_str(), "id"]
+        .into_iter()
+        .find(|field| required.iter().any(|name| name.as_str() == Some(*field)))?;
+    Some(Reference::new(kind, scalar_id(step["ids"].get(field))?))
 }
 
-/// Returns a single target record reference when the review's steps identify one
-/// existing record; multi-record batches return `None`.
-fn review_target(records: &Records, operations: &Value) -> Option<Reference> {
-    let steps = operations.as_array()?;
-    let mut found: Option<Reference> = None;
-    for step in steps {
-        let Some(key) = step.get("key").and_then(Value::as_str) else {
-            continue;
-        };
-        let Some(input) = step.get("input") else {
-            continue;
-        };
-        let Some(reference) = step_reference(records, key, input) else {
-            continue;
-        };
-        match &found {
-            None => found = Some(reference),
-            Some(prev) if prev == &reference => {}
-            Some(_) => return None,
-        }
-    }
-    found
+fn review_target(svc: &ReviewServices, operations: &Value) -> Option<Reference> {
+    let (first, rest) = operations.as_array()?.split_first()?;
+    let target = step_reference(svc, first)?;
+    rest.iter()
+        .all(|step| step_reference(svc, step).as_ref() == Some(&target))
+        .then_some(target)
 }
 
 fn review_error(err: bilibi_agent_api::Error) -> Error {
@@ -183,19 +155,6 @@ fn review_error(err: bilibi_agent_api::Error) -> Error {
         bilibi_agent_api::Error::NotFound => Error::NotFound,
         _ => Error::Internal,
     }
-}
-
-fn draft_company(row: &PendingReview) -> Option<&str> {
-    let [step] = row.original_operations.as_array()?.as_slice() else {
-        return None;
-    };
-    if step["key"] != "core.company.create" {
-        return None;
-    }
-    step["input"]["name"]
-        .as_str()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
 }
 
 async fn enrich_pending(
@@ -232,7 +191,7 @@ async fn enrich_pending(
     db.release();
     let targets: Vec<Option<Reference>> = rows
         .iter()
-        .map(|row| review_target(&svc.records, &row.original_operations))
+        .map(|row| review_target(svc, &row.target_steps))
         .collect();
     let mut wanted: Vec<Reference> = Vec::new();
     for target in targets.iter().flatten() {
@@ -240,26 +199,29 @@ async fn enrich_pending(
             wanted.push(target.clone());
         }
     }
-    let resolved_map: HashMap<(String, String), (String, Option<String>)> = if wanted.is_empty() {
-        HashMap::new()
-    } else {
-        svc.records
-            .resolve(db, scope, &wanted)
-            .await?
-            .into_iter()
-            .filter_map(|res| {
-                let label = res.label?;
-                Some(((res.reference.kind, res.reference.id), (label, res.path)))
-            })
-            .collect()
-    };
+    // Like the bell's notification read, record visibility alone cannot
+    // prove access when a company requires a separate sign-in.
+    let resolved_map: HashMap<(String, String), (String, Option<String>)> =
+        if wanted.is_empty() || scope.withheld_company().is_some() {
+            HashMap::new()
+        } else {
+            svc.records
+                .resolve(db, scope, &wanted)
+                .await?
+                .into_iter()
+                .filter_map(|res| {
+                    let label = res.label?;
+                    Some(((res.reference.kind, res.reference.id), (label, res.path)))
+                })
+                .collect()
+        };
     // A new company has no reference yet. Only the browser that may
     // open its card can see a draft name. Never pass draft text to another app.
     let mut visible_drafts = HashSet::new();
-    if scope.channel() == bilibi_tenancy::Channel::Web {
+    if scope.channel() == bilibi_tenancy::Channel::Web && scope.withheld_company().is_none() {
         for id in rows
             .iter()
-            .filter(|row| draft_company(row).is_some())
+            .filter(|row| row.draft_company.is_some())
             .map(|row| row.connection_id)
             .collect::<HashSet<_>>()
         {
@@ -278,13 +240,9 @@ async fn enrich_pending(
         .map(|(row, target)| {
             let draft = visible_drafts
                 .contains(&row.connection_id)
-                .then(|| draft_company(&row))
-                .flatten()
-                .map(str::to_owned);
-            let entry_count = row
-                .original_operations
-                .as_array()
-                .map_or(1, |items| items.len().max(1));
+                .then_some(row.draft_company)
+                .flatten();
+            let entry_count = row.entry_count;
             let heading = if row.linked && entry_count > 1 {
                 format!("{} (+{} more)", row.title, entry_count - 1)
             } else if entry_count > 1 {
@@ -292,12 +250,15 @@ async fn enrich_pending(
             } else {
                 row.title.clone()
             };
-            let (record_label, record_path, record_kind, record_id) = match target {
+            let (record_label, record_path, record_module, record_id) = match target {
                 Some(ref r) => match resolved_map.get(&(r.kind.clone(), r.id.clone())) {
                     Some((label, path)) => (
                         Some(label.clone()),
                         path.clone(),
-                        Some(r.kind.clone()),
+                        row.target_steps[0]["key"]
+                            .as_str()
+                            .and_then(|key| svc.registry.operations.get(key))
+                            .map(|op| op.provenance.module),
                         Some(r.id.clone()),
                     ),
                     None => (None, None, None, None),
@@ -318,7 +279,7 @@ async fn enrich_pending(
                 status: row.status,
                 record_label: record_label.or(draft),
                 record_path,
-                record_kind,
+                record_module,
                 record_id,
                 app,
                 created,
@@ -350,11 +311,16 @@ impl TodoSource for ReviewTodos {
             if batch.items.is_empty() {
                 return Ok(batch);
             }
+            let ids: Vec<_> = batch
+                .items
+                .iter()
+                .map(|item| item.record_id.clone())
+                .collect();
             let preview = {
                 let client = db.get().await?;
                 self.0
                     .reviews
-                    .list_pending(&**client, scope, batch.items.len() as i64, 0)
+                    .list_pending(&**client, scope, ids.len() as i64, 0, Some(&ids))
                     .await
                     .map_err(review_error)?
             };
@@ -420,6 +386,7 @@ impl ReviewsListPage {
             access: self.pages.access.clone(),
             reviews: self.pages.reviews.clone(),
             records: self.pages.records.clone(),
+            registry: self.pages.registry.clone(),
             display: self.pages.display.clone(),
             locales: self.pages.locales.clone(),
         };
@@ -461,7 +428,7 @@ impl ReviewsListPage {
             let found = self
                 .pages
                 .reviews
-                .list_pending(&**client, scope, limit, offset)
+                .list_pending(&**client, scope, limit, offset, None)
                 .await
                 .map_err(review_error)?;
             (total, found)
@@ -479,26 +446,24 @@ impl ReviewsListPage {
                 class: "font-medium text-link hover:underline",
                 body: Html::text(&item.heading),
             }))?;
-            let record_cell = match (&item.record_label, &item.record_path) {
-                (Some(label), Some(path)) => {
-                    let kind = item
-                        .record_kind
-                        .as_deref()
-                        .and_then(|k| k.split('.').next().zip(k.split('.').nth(1)))
-                        .map(|(a, b)| format!("{a}/{b}"))
-                        .unwrap_or_else(|| "core/company".into());
-                    let rid = item.record_id.as_deref().unwrap_or("");
+            let record_cell = match (
+                item.record_label.as_deref(),
+                item.record_path.as_deref(),
+                item.record_module,
+                item.record_id.as_deref(),
+            ) {
+                (Some(label), Some(path), Some(kind), Some(record_id)) => {
                     render_fragment(Html::render(&RecordLink {
                         workspace: self.framed,
-                        kind: &kind,
-                        record_id: rid,
+                        kind,
+                        record_id,
                         href: path,
                         class: "text-link hover:underline",
                         body: Html::text(label),
                     }))?
                 }
-                (Some(label), None) => Html::text(label),
-                (None, _) => Html::EMPTY,
+                (Some(label), _, _, _) => Html::text(label),
+                (None, _, _, _) => Html::EMPTY,
             };
             let (badge_kind, status_label) = if item.status == "refused" {
                 (BadgeKind::Warning, "Needs changes")
@@ -536,7 +501,7 @@ impl ReviewsListPage {
         }
         let counts = PageCounts::new(self.list.page, self.list.page_size, total);
         let mut table = FlexTable::new("ai-reviews-list", views, rows)
-            .phone_columns(&["record", "app", "created"])
+            .phone_columns(&["review", "status", "record", "app", "created"])
             .pagination(Pagination::new(
                 "ai-reviews-pagination",
                 counts,
@@ -640,7 +605,7 @@ impl ReadHandler for ListPendingReviews {
                 let total = svc.reviews.count_pending(&**client, scope).await?;
                 let found = svc
                     .reviews
-                    .list_pending(&**client, scope, page_size, offset)
+                    .list_pending(&**client, scope, page_size, offset, None)
                     .await?;
                 (total, found)
             };
@@ -734,7 +699,7 @@ inventory::submit! {
             operations: &[Operation {
                 key: LIST_REVIEWS,
                 title: "Pending AI reviews",
-                summary: "List pending AI reviews waiting for you, newest first, with each review link, permitted record label, app and time.",
+                summary: "List all pending AI reviews waiting for you, newest first, with each review link, permitted record label, app and time.",
                 keywords: &["review", "reviews", "pending", "to do", "todo", "waiting", "ai review", "pending reviews"],
                 capability: SIGNED_IN,
                 input: list_input_schema,

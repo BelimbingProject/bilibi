@@ -1738,13 +1738,15 @@ async fn main() -> Outcome {
             .await?
             .get(0);
         // Open 6 pending reviews: 3 via CLI (HTTP) and 3 via MCP, sharing operation titles across two companies.
+        let mut cli_review_ids = Vec::new();
+        let mut mcp_review_ids = Vec::new();
         for idx in 0..3 {
             let (cid, ver) = if idx % 2 == 0 {
                 (first_co_id, first_co_ver)
             } else {
                 (second_company_id, second_co_ver)
             };
-            let (_, rev_exit) = cli
+            let (cli_review, rev_exit) = cli
                 .json(&[
                     "review",
                     "core.company.update",
@@ -1754,7 +1756,7 @@ async fn main() -> Outcome {
                 ])
                 .await?;
             checks.expect("CLI opens pending review", rev_exit == 0, rev_exit);
-            let (_, mcp_err) = mcp(
+            let (mcp_review, mcp_err) = mcp(
                 &addr,
                 &token,
                 "review_entries",
@@ -1765,6 +1767,18 @@ async fn main() -> Outcome {
             )
             .await?;
             checks.expect("MCP opens pending review", !mcp_err, mcp_err);
+            cli_review_ids.push(
+                cli_review["review_id"]
+                    .as_str()
+                    .ok_or("CLI omitted review ID")?
+                    .to_owned(),
+            );
+            mcp_review_ids.push(
+                mcp_review["review_id"]
+                    .as_str()
+                    .ok_or("MCP omitted review ID")?
+                    .to_owned(),
+            );
         }
         let (todos_6_cli, _) = cli.json(&["read", "core.user.todo.list"]).await?;
         let (todos_6_mcp, _) = mcp(
@@ -1775,23 +1789,43 @@ async fn main() -> Outcome {
         )
         .await?;
         // The status action belongs only to the connection that opened the card.
-        for (answer, app) in [
-            (&todos_6_cli, "two doors: command line"),
-            (&todos_6_mcp, "two doors: MCP"),
+        for (answer, own_ids, other_ids) in [
+            (&todos_6_cli, &cli_review_ids, &mcp_review_ids),
+            (&todos_6_mcp, &mcp_review_ids, &cli_review_ids),
         ] {
             let items = answer["result"]["lists"]
                 .as_array()
                 .and_then(|lists| lists.iter().find(|l| l["label"] == "AI reviews"))
                 .and_then(|list| list["items"].as_array())
                 .ok_or("missing AI reviews preview")?;
+            checks.expect(
+                "each preview has reviews from both connections",
+                items.len() == 5
+                    && items
+                        .iter()
+                        .any(|item| own_ids.iter().any(|id| item["record"]["id"] == id.as_str()))
+                    && items.iter().any(|item| {
+                        other_ids
+                            .iter()
+                            .any(|id| item["record"]["id"] == id.as_str())
+                    }),
+                json!(items),
+            );
             for item in items {
-                let own = item["title"]
+                let id = item["record"]["id"]
                     .as_str()
-                    .is_some_and(|title| title.contains(app));
+                    .ok_or("preview omitted review ID")?;
+                let expected = if own_ids.iter().any(|own| own == id) {
+                    json!({"operation":"review_status", "input":{"review_id":id}})
+                } else if other_ids.iter().any(|other| other == id) {
+                    Value::Null
+                } else {
+                    return Err("preview returned a review outside its fixture".into());
+                };
                 checks.expect(
-                    "review status offered only to the originating connection",
-                    item["next"].is_object() == own,
-                    own,
+                    "only the originating connection can check a review's status",
+                    item["next"] == expected,
+                    item,
                 );
             }
         }
@@ -1801,18 +1835,25 @@ async fn main() -> Outcome {
             .cloned()
             .unwrap_or(Value::Null);
         checks.expect(
-            "6 pending AI reviews: exact count 6, uncapped, 1 undisplayed, /ai/reviews route and core.agent.review.list continuation",
+            "Six pending AI reviews, five previewed, with links to all pending reviews",
             ai_list_6["count"] == 6
                 && ai_list_6["more"] == false
-                && ai_list_6["count_capped"] == false
                 && ai_list_6["has_more_items"] == true
-                && ai_list_6["undisplayed_count"] == 1
                 && ai_list_6["path"] == "/ai/reviews"
                 && ai_list_6["next_operation"] == "core.agent.review.list"
+                && ai_list_6["continuation_scope"] == "all_pending"
                 && ai_list_6["items"].as_array().is_some_and(|items| {
                     items.len() == 5
-                        && items.iter().any(|i| i["title"].as_str().is_some_and(|t| t.contains("Two Doors Trading") && t.contains("two doors:")))
-                        && items.iter().any(|i| i["title"].as_str().is_some_and(|t| t.contains("Desk Two Branch")))
+                        && items.iter().any(|i| {
+                            i["title"].as_str().is_some_and(|t| {
+                                t.contains("Two Doors Trading") && t.contains("two doors:")
+                            })
+                        })
+                        && items.iter().any(|i| {
+                            i["title"]
+                                .as_str()
+                                .is_some_and(|t| t.contains("Desk Two Branch"))
+                        })
                 }),
             &ai_list_6,
         );
@@ -1862,12 +1903,10 @@ async fn main() -> Outcome {
             .cloned()
             .unwrap_or(Value::Null);
         checks.expect(
-            "100 pending AI reviews: count capped at 99+, undisplayed_count null, continuation offered",
+            "100 pending AI reviews show 99+ with links to all pending reviews",
             ai_list_100["count"] == 99
                 && ai_list_100["more"] == true
-                && ai_list_100["count_capped"] == true
                 && ai_list_100["has_more_items"] == true
-                && ai_list_100["undisplayed_count"].is_null()
                 && ai_list_100["path"] == "/ai/reviews"
                 && ai_list_100["next_operation"] == "core.agent.review.list",
             &ai_list_100,
@@ -1878,18 +1917,22 @@ async fn main() -> Outcome {
         let (p2, _) = cli
             .json(&["read", "core.agent.review.list", "page=2", "page_size=60"])
             .await?;
-        let mut seen_ids = std::collections::HashSet::new();
-        for page_val in [&p1, &p2] {
-            for item in page_val["result"]["reviews"]
-                .as_array()
-                .into_iter()
-                .flatten()
-            {
-                if let Some(rid) = item["review_id"].as_str() {
-                    seen_ids.insert(rid.to_owned());
-                }
-            }
-        }
+        let expected_ids: std::collections::HashSet<_> = cli_review_ids
+            .into_iter()
+            .chain(mcp_review_ids)
+            .chain((6..100_u32).map(|id| format!("{id:032x}")))
+            .collect();
+        let first_page = p1["result"]["reviews"]
+            .as_array()
+            .ok_or("missing first page")?;
+        let second_page = p2["result"]["reviews"]
+            .as_array()
+            .ok_or("missing second page")?;
+        let seen_ids: std::collections::HashSet<_> = first_page
+            .iter()
+            .chain(second_page)
+            .filter_map(|item| item["review_id"].as_str().map(str::to_owned))
+            .collect();
         checks.expect(
             "core.agent.review.list pages through all 100 pending reviews without loss or duplicates",
             p1["result"]["count"] == 100
@@ -1898,8 +1941,11 @@ async fn main() -> Outcome {
                 && p2["result"]["count"] == 100
                 && p2["result"]["has_more"] == false
                 && p2["result"]["next_page"].is_null()
-                && seen_ids.len() == 100,
-            json!([p1["result"]["count"], seen_ids.len()]),
+                && first_page.len() == 60
+                && second_page.len() == 40
+                && expected_ids.len() == 100
+                && seen_ids == expected_ids,
+            json!([first_page.len(), second_page.len(), seen_ids.len()]),
         );
     }
 

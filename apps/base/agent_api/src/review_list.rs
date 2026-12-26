@@ -14,7 +14,9 @@ pub struct PendingReview {
     pub created_at: SystemTime,
     pub title: String,
     pub linked: bool,
-    pub original_operations: Value,
+    pub entry_count: usize,
+    pub target_steps: Value,
+    pub draft_company: Option<String>,
 }
 
 impl Reviews {
@@ -47,14 +49,36 @@ impl Reviews {
         scope: &Scope,
         limit: i64,
         offset: i64,
+        ids: Option<&[String]>,
     ) -> Result<Vec<PendingReview>> {
         if scope.impersonator().is_some() || limit <= 0 {
             return Ok(Vec::new());
         }
+        let browser = scope.channel() == bilibi_tenancy::Channel::Web;
         let rows = client
             .query(
-                "SELECT id,connection_id,status,created_at,COALESCE(NULLIF(btrim(card#>>'{operation,title}'),''),'AI changes'),COALESCE((card->>'linked')::boolean,false),original_operations FROM base_agent_api_reviews WHERE tenant_id=$1 AND user_id=$2 AND status IN ('open','refused') ORDER BY created_at DESC, seq DESC LIMIT $3 OFFSET $4",
-                &[&scope.tenant(), &scope.user(), &limit, &offset.max(0)],
+                "SELECT id, connection_id, status, created_at,
+                        COALESCE(NULLIF(btrim(card#>>'{operation,title}'),''),'AI changes'),
+                        COALESCE((card->>'linked')::boolean,false),
+                        jsonb_array_length(original_operations),
+                        (SELECT jsonb_agg(DISTINCT jsonb_build_object('key', step->>'key', 'ids',
+                            (SELECT jsonb_object_agg(field, value)
+                             FROM jsonb_each(CASE WHEN jsonb_typeof(step->'input') = 'object'
+                                                  THEN step->'input' ELSE '{}'::jsonb END) AS input(field, value)
+                             WHERE field IN ('id', split_part(step->>'key', '.', -2) || '_id')
+                               AND jsonb_typeof(value) IN ('number','string')
+                               AND length(btrim(value #>> '{}')) BETWEEN 1 AND 64)))
+                         FROM jsonb_array_elements(original_operations) AS steps(step)),
+                        CASE WHEN $6 AND jsonb_array_length(original_operations) = 1
+                                  AND original_operations#>>'{0,key}' = 'core.company.create'
+                                  AND jsonb_typeof(original_operations#>'{0,input,name}') = 'string'
+                                  AND length(btrim(original_operations#>>'{0,input,name}')) BETWEEN 1 AND 160
+                             THEN btrim(original_operations#>>'{0,input,name}') END
+                 FROM base_agent_api_reviews
+                 WHERE tenant_id=$1 AND user_id=$2 AND status IN ('open','refused')
+                   AND ($5::text[] IS NULL OR id=ANY($5))
+                 ORDER BY created_at DESC, seq DESC LIMIT $3 OFFSET $4",
+                &[&scope.tenant(), &scope.user(), &limit, &offset.max(0), &ids, &browser],
             )
             .await
             .map_err(bilibi_database::Error::from)?;
@@ -67,7 +91,9 @@ impl Reviews {
                 created_at: row.get(3),
                 title: row.get(4),
                 linked: row.get(5),
-                original_operations: row.get(6),
+                entry_count: row.get::<_, i32>(6).max(1) as usize,
+                target_steps: row.get::<_, Option<Value>>(7).unwrap_or(Value::Null),
+                draft_company: row.get(8),
             })
             .collect())
     }

@@ -45,9 +45,7 @@ pub(super) async fn create(State(app): State<App>, request: Request) -> Response
     };
     let mut named = vec!["review_entries".to_owned()];
     let result = async {
-        let mut fields = fields?;
-        // Consume optional self-report field when callers mirror MCP arguments.
-        fields.remove(SelfReport::MCP_ARGUMENT);
+        let fields = fields?;
         let (keys, single) = extract_attempt(&fields);
         named = keys;
         let authority = Grant {
@@ -139,9 +137,21 @@ pub(super) async fn status(
                 "must be a 32-character lowercase hexadecimal review_id",
             )));
         }
+        let authority = Grant {
+            access: &app.api.access,
+            claims: &agent.claims,
+            trace: &agent.trace,
+        };
         app.api
             .reviews
-            .status_at(db, &agent.scope, &id, wait_seconds, origin(&app))
+            .status_at(
+                db,
+                &agent.scope,
+                &authority,
+                &id,
+                wait_seconds,
+                origin(&app),
+            )
             .await
             .map_err(api_error)
     }
