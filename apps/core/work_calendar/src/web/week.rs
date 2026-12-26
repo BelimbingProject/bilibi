@@ -147,7 +147,6 @@ pub(super) fn editor(
         if day_type != "working" {
             parts.push(render(periods::PeriodGridRow {
                 fields: vec![type_field],
-                columns: 3,
                 controls: Vec::new(),
             })?);
             continue;
@@ -159,13 +158,11 @@ pub(super) fn editor(
                 periods::pair_fields(form, &id_prefix, day, 0, 1, values, errors(&hours_key), "")?;
             parts.push(render(periods::PeriodGridRow {
                 fields: vec![type_field, open, close],
-                columns: 3,
                 controls: Vec::new(),
             })?);
         } else {
             parts.push(render(periods::PeriodGridRow {
                 fields: vec![type_field],
-                columns: 3,
                 controls: Vec::new(),
             })?);
             for i in 0..n {
@@ -179,7 +176,6 @@ pub(super) fn editor(
                 let remove = periods::remove_button(&id_prefix, day, i, name)?;
                 parts.push(render(periods::PeriodGridRow {
                     fields: vec![open, close],
-                    columns: 3,
                     controls: vec![remove],
                 })?);
             }

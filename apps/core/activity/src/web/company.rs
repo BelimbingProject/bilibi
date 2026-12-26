@@ -16,7 +16,7 @@ pub(crate) async fn writable_companies(db: &Db, scope: &Scope) -> Result<Vec<(i6
         .collect())
 }
 
-/// Whether `scope` has either a current desk/actor company or at least one
+/// Whether `scope` has either a current desk or at least one
 /// writable operating company to file activities under.
 pub(crate) fn can_file(scope: &Scope, companies: &[(i64, String)]) -> bool {
     super::has_filing_company(scope) || !companies.is_empty()

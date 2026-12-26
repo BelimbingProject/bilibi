@@ -372,7 +372,7 @@ impl State {
                         )
                     }))
                     .collect();
-                let mut fields = vec![
+                let fields = vec![
                     render(
                         &Field::named("label")
                             .label("Label")
@@ -795,7 +795,6 @@ impl State {
                 if !self.errors.is_empty() {
                     return Err(Error::Invalid);
                 }
-                self.raw_mapping = None;
                 let mut input = json!({"company_id":company,"configuration":serde_json::to_string(&c).map_err(|_|Error::Invalid)?});
                 if let Some(id) = self.id {
                     input["id"] = json!(id);

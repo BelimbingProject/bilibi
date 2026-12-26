@@ -215,8 +215,7 @@ pub(crate) fn render(template: impl Template) -> Result<Html> {
     Html::render(&template).map_err(|_| Error::Internal)
 }
 
-/// Whether a new activity has a company to be filed under: the reader's desk,
-/// or a customer's own company.
+/// Whether a new activity has a company to be filed under: the reader's desk.
 pub(crate) fn has_filing_company(scope: &Scope) -> bool {
     crate::store::filing_company(scope).is_some()
 }

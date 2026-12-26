@@ -150,12 +150,11 @@ pub(super) fn collect(
 
 #[derive(Template)]
 #[template(
-    source = r#"{% import "forms.html" as forms %}{% call forms::field_row(fields=fields, columns=columns) %}{% if !controls.is_empty() %}{% call forms::control_group(controls=controls) %}{% endcall %}{% endif %}{% endcall %}"#,
+    source = r#"{% import "forms.html" as forms %}{% call forms::field_row(fields=fields, columns=3) %}{% if !controls.is_empty() %}{% call forms::control_group(controls=controls) %}{% endcall %}{% endif %}{% endcall %}"#,
     ext = "html"
 )]
 pub(super) struct PeriodGridRow {
     pub fields: Vec<Html>,
-    pub columns: usize,
     pub controls: Vec<Html>,
 }
 
@@ -292,7 +291,6 @@ pub(super) fn exception_rows(draft: &Draft) -> Result<Vec<Vec<Html>>> {
                 let remove = remove_button(id_prefix, "periods", i, "exception")?;
                 rows.push(vec![render(PeriodGridRow {
                     fields: vec![open, close],
-                    columns: 3,
                     controls: vec![remove],
                 })?]);
             }

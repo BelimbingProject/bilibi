@@ -69,7 +69,6 @@ impl SitePage {
         let mut title_field =
             InlineField::new("public-site-title", "title", "Edit site title", &site.title)
                 .version(site.version)
-                .maxlength(120)
                 .status(self.statuses.get("title"));
         title_field.save_event = "save_site_field".into();
         title_field.editable = can_manage;
@@ -81,7 +80,6 @@ impl SitePage {
             &site.address,
         )
         .version(site.version)
-        .maxlength(63)
         .status(self.statuses.get("address"));
         address_field.save_event = "save_site_field".into();
         address_field.editable = can_manage;
@@ -359,7 +357,7 @@ impl SitePage {
                     "address": site.address,
                     "title": site.title,
                     "enabled": site.enabled,
-                    "version": site.version,
+                    "version": logo.version,
                 });
                 if logo.remove_logo {
                     input["remove_logo"] = json!(true);

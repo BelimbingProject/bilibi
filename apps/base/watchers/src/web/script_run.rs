@@ -154,12 +154,11 @@ impl ScriptRunner {
         let script = get("script")
             .and_then(|v| v.parse::<i64>().ok())
             .ok_or(Error::Invalid)?;
-        let posted = params::form_values_checked(value, "run", params::FIELD_LIMIT)
-            .map_err(Error::refused)?;
-        let subject = get("subject")
-            .or_else(|| posted.get("subject").map(String::as_str))
-            .or_else(|| self.chosen(number, script as usize))
-            .unwrap_or_default();
+        let subject = self
+            .states
+            .get(&(number, usize::try_from(script).map_err(|_| Error::Invalid)?))
+            .and_then(|state| state.selected.as_ref())
+            .map_or("", |(id, _)| id.as_str());
         let call = Call {
             scope,
             credential,
@@ -234,7 +233,7 @@ impl ScriptRunner {
                     .iter()
                     .find(|hit| hit.value == record)
                     .map(|hit| hit.label.clone())
-                    .unwrap_or_else(|| format!("#{record}"));
+                    .ok_or(Error::Invalid)?;
                 let state = self.states.entry((version, script)).or_default();
                 state.selected = Some((record.to_owned(), label));
                 state.query.clear();

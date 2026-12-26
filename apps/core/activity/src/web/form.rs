@@ -805,16 +805,6 @@ impl Dialog {
     /// The contract input, or the fields the dialog refuses before asking.
     fn input(&mut self) -> Option<Value> {
         let mut errors: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        let mut time = |key: &str| match self.clock.parse(self.value(key)) {
-            Ok(time) => time.map(|t| t.to_string()),
-            Err(()) => {
-                errors
-                    .entry(key.into())
-                    .or_default()
-                    .push("is not a date and time".into());
-                None
-            }
-        };
         let mut input = json!({"title": self.value("title")});
         if self.picker_shown {
             match self.value("company_id").trim().parse::<i64>() {
@@ -825,6 +815,16 @@ impl Dialog {
                     .push("choose an operating company".into()),
             }
         }
+        let mut time = |key: &str| match self.clock.parse(self.value(key)) {
+            Ok(time) => time.map(|t| t.to_string()),
+            Err(()) => {
+                errors
+                    .entry(key.into())
+                    .or_default()
+                    .push("is not a date and time".into());
+                None
+            }
+        };
         match self.kind {
             Shape::Task => {
                 for key in ["due_at", "start_at"] {

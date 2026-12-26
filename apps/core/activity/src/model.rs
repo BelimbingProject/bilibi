@@ -301,7 +301,7 @@ pub struct Draft {
     pub reminder_email: Option<bool>,
     /// The tag codes it carries (`core.activity.tags`).
     pub tags: Vec<String>,
-    /// Explicit filing company; `None` uses the current desk or actor company.
+    /// Explicit filing company; `None` uses the current desk.
     pub(crate) company: Option<i64>,
 }
 impl Draft {

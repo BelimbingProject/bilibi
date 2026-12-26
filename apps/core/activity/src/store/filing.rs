@@ -3,28 +3,19 @@ use crate::{FieldError, WriteError, WriteResult, MANAGE};
 use bilibi_database::Error;
 use bilibi_tenancy::{ReadClient, Scope};
 
-/// The company an activity is filed under by default: the desk the creator
-/// works at, else their own company. It grants no access. A company withheld
-/// from an AI connection is not replaced by either.
+/// A desk is a default, never a grant. A withheld desk has no fallback.
 pub(crate) fn filing_company(scope: &Scope) -> Option<i64> {
-    scope
-        .default_company()
-        .ok()?
-        .or(scope.actor().organisation())
-        .map(|company| company.get())
+    scope.default_company().ok()?.map(|company| company.get())
 }
 
-/// Resolves the filing company for a create: an explicit `company` choice is
-/// checked as a writable operating company where `scope` holds `MANAGE`.
-/// Otherwise the current desk (or actor company) is used, refusing when none
-/// is selected or when an AI connection's company is withheld.
+/// Check both explicit and default companies in preview and at commit.
 pub(crate) async fn resolve_filing_company(
     client: &dyn ReadClient,
     scope: &Scope,
     explicit: Option<i64>,
     lock: bool,
 ) -> WriteResult<i64> {
-    if let Some(company_id) = explicit {
+    if let Some(company_id) = explicit.or_else(|| filing_company(scope)) {
         if company_id <= 0 {
             return Err(invalid_company("choose an operating company"));
         }
@@ -46,9 +37,6 @@ pub(crate) async fn resolve_filing_company(
                 other => invalid_company(other.to_string()),
             });
         }
-        return Ok(company_id);
-    }
-    if let Some(company_id) = filing_company(scope) {
         return Ok(company_id);
     }
     Err(invalid_company(scope.withheld_company().map_or_else(

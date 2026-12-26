@@ -15,7 +15,7 @@ use bilibi_ui::{
     BuiltinColumn, Button, ButtonVariant, Card, FilterToolbar, FlexRow, FlexTable, Html, Icon,
     IconButton, ListColumns, NoticeKind, PanelNotice, SectionHeading, TableEmpty, ToolbarControl,
 };
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::HashMap;
 
 bilibi_table_columns::table_columns! { "core/activity",

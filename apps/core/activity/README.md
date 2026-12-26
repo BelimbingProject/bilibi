@@ -40,7 +40,7 @@ Not here: pulling in outside calendars (Google, Outlook, iCalendar subscriptions
 
 | Field | Notes |
 | --- | --- |
-| `company_id` | Filing company: defaults to the creator's current desk (or actor company), or an explicit writable operating company chosen on the create form / passed as `company_id` on `core.activity.create`. It grants no access |
+| `company_id` | Filing company: defaults to the creator's current desk, or an explicit writable operating company chosen on the create form / passed as `company_id` on `core.activity.create`. It grants no access |
 | tags (`core_activity_tags`) | Base Picklists codes (`core.activity.tags`). The four shape codes `call`, `meeting`, `task`, `note` are locked and name the shape, so the tag picker never offers them; every other tag is the tenant's own. A note carries no status |
 | `subject` | 1–160 characters (`title` in the operations) |
 | `status` | One vocabulary: `scheduled`, `held`, `not_held`, `canceled`, `not_started`, `in_progress`, `pending_input`, `completed`, `deferred`, or none. Which ones a shape offers is the model's rule: calls and meetings `scheduled`/`held`/`not_held`/`canceled`, tasks the five task statuses, notes none |

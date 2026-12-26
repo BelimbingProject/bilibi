@@ -83,12 +83,12 @@ async fn sessions(db: &mut Db) -> Result<(String, String)> {
     Ok((staff_token, customer_token))
 }
 
-async fn check_staff_form(
+async fn check_staff_form<const N: usize>(
     port: u16,
     host: &str,
     token: &str,
     path: &str,
-    steps: [(&str, Value, &str); 4],
+    steps: [(&str, Value, &str); N],
 ) -> Result<()> {
     assert_eq!(
         status(port, host, "GET", path, Some((STAFF_COOKIE, token))).await?,
