@@ -17,7 +17,7 @@ use serde_json::json;
 use tokio_postgres::Transaction;
 mod catalogue;
 mod followup;
-pub mod proofs;
+pub(super) mod proofs;
 pub const SYSTEM_PRINCIPAL: &str = "reference-workflow";
 use bilibi_workflow::ReferencePage;
 inventory::submit! {
@@ -656,6 +656,10 @@ struct ApprovalOwner {
     parties: std::sync::Arc<bilibi_tenancy::PartyProofs>,
 }
 impl bilibi_workflow::ApprovalAdapter for ApprovalOwner {
+    fn optional_approval(&self, case: &str) -> bool {
+        case == APPROVAL_CASE.key
+    }
+
     fn todo_amount(
         &self,
         subject: &bilibi_workflow::ApprovalSubject,

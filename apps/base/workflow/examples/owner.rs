@@ -231,6 +231,9 @@ async fn main() -> Result<()> {
             reference::proofs::viewing_as(db, &engine, &scope, &own, id).await?
         }
         "proof-maintenance" => reference::proofs::maintenance(db, &engine, &scope).await?,
+        "proof-optional" => {
+            reference::proofs::optional::run(db, &services, &engine, &scope).await?
+        }
         "proof-bell" => reference::proofs::bell(db, &services, &engine, &scope).await?,
         "proof-email" => reference::proofs::email(&pool, db, &services, &engine, &scope).await?,
         "maintenance" => {
