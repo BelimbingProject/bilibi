@@ -640,7 +640,6 @@ impl Record {
         table.event = "holidays_grid";
         self.columns.apply_to(&mut table);
         table.caption = "Holidays";
-        table.framed = false;
         table.actions = manage;
         if set.holidays.total == 0 {
             table.empty = Some(TableEmpty::Content(Html::text(&format!(

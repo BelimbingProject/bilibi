@@ -393,6 +393,37 @@ pub(crate) const STALE: &str = bilibi_ui::stale_record();
 const DONE_FORBIDDEN: &str = "mark this activity done";
 const DONE_FAILED: &str = "The activity was not marked done. Try again.";
 
+/// The row may disappear from an open-only list as soon as it is closed.
+fn activity_notice(
+    prefix: &str,
+    notice: &Option<(bilibi_ui::NoticeKind, String, Option<i64>)>,
+) -> Result<Html> {
+    use bilibi_ui::{Button, PanelNotice};
+    let Some((kind, message, closed_id)) = notice else {
+        return Ok(Html::EMPTY);
+    };
+    let mut body = Html::text(message);
+    if let Some(id) = closed_id {
+        body.push(&Html::text(" "));
+        body.push(&render(Button {
+            id: &format!("{prefix}-reopen"),
+            button_type: "button",
+            event: "reopen",
+            name: "id",
+            value: &id.to_string(),
+            body: Html::text("Reopen"),
+            ..Button::default()
+        })?);
+    }
+    render(PanelNotice {
+        id: &format!("{prefix}-notice"),
+        kind: *kind,
+        dismiss_event: "clear_notice",
+        class: "mb-2",
+        body,
+    })
+}
+
 /// Immediately closes `id` through `core.activity.close`, returning `Ok(message)` or `Err(message)`.
 pub(crate) async fn close_activity(
     db: &mut Db,

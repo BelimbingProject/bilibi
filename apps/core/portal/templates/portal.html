@@ -10,7 +10,7 @@
 {%- import "dialog.html" as dialog -%}
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="customer-portal-page", variant=bilibi_ui::PageVariant::List) %}
-{% call ui::header(subtitle=crate::web::DESCRIPTION, actions=actions) %}Customer portal{% endcall %}
+{% call ui::header(actions=actions) %}Customer portal{% endcall %}
 {% call ui::card(id="customer-portal-site", title="Portal") %}
 {{ site_facts }}
 {% endcall %}

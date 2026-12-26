@@ -994,7 +994,7 @@ impl Detail {
             class: "size-4",
         })?;
         kind.push(&Html::text(&format!(" {}", a.shape().label())));
-        items.push(("Shape", "kind".into(), kind));
+        items.push(("Kind", "kind".into(), kind));
         if let Some(status) = a.status {
             let options: Vec<(&str, &str)> = a
                 .shape()

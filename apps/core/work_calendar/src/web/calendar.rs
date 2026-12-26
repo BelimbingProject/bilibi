@@ -846,7 +846,6 @@ impl Record {
         table.event = "rules_grid";
         self.rules.apply_to(&mut table);
         table.caption = "Weekly hours";
-        table.framed = false;
         let actions = if manage {
             render(Button {
                 id: "work-calendar-new-rule",
@@ -858,17 +857,13 @@ impl Record {
         } else {
             Html::EMPTY
         };
-        let description = format!(
-            "Each week applies from its date until the next one. {}",
-            week::TYPES_EXPLAINED
-        );
         Self::table_section(
             "work-calendar-rules-card",
             SectionHeading {
                 id: "work-calendar-rules-heading",
                 title: "Weekly hours",
                 count: Some(calendar.rules.total as usize),
-                description: &description,
+                description: "Each week applies from its start date until the next one.",
                 actions,
                 ..SectionHeading::default()
             },
@@ -916,7 +911,6 @@ impl Record {
         table.event = "sets_grid";
         self.included.apply_to(&mut table);
         table.caption = "Holiday sets";
-        table.framed = false;
         table.actions = manage;
         if calendar.holiday_sets.total == 0 {
             table.empty = Some(TableEmpty::Content(Html::text("No holiday sets yet.")));
@@ -1004,7 +998,6 @@ impl Record {
         table.event = "exceptions_grid";
         self.exceptions.apply_to(&mut table);
         table.caption = "Exceptions";
-        table.framed = false;
         table.actions = manage;
         if calendar.exceptions.total == 0 {
             table.empty = Some(TableEmpty::Content(Html::text("No exceptions.")));

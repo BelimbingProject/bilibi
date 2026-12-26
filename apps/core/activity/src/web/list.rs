@@ -207,6 +207,7 @@ pub(crate) struct Index {
     zone: BrowserZone,
     dialog: Option<Dialog>,
     flash: Option<(StatusKind, String)>,
+    completion: Option<(bilibi_ui::NoticeKind, String, Option<i64>)>,
 }
 impl Index {
     pub fn new(pages: Pages, query: &HashMap<String, String>, framed: bool) -> Result<Self> {
@@ -231,6 +232,7 @@ impl Index {
             zone: BrowserZone::new(),
             dialog: None,
             flash: None,
+            completion: None,
         })
     }
     fn filter(&self) -> Filter {
@@ -583,21 +585,22 @@ impl Index {
                 }
             }
             "close" => {
-                self.flash = Some(
+                self.completion = Some(
                     match close_activity(db, &self.pages, scope, credential, value).await? {
-                        Ok((_, msg)) => (StatusKind::Success, msg),
-                        Err(msg) => (StatusKind::Error, msg),
+                        Ok((id, msg)) => (bilibi_ui::NoticeKind::Success, msg, Some(id)),
+                        Err(msg) => (bilibi_ui::NoticeKind::Error, msg, None),
                     },
                 );
             }
             "reopen" => {
-                self.flash = Some(
+                self.completion = Some(
                     match reopen_activity(db, &self.pages, scope, credential, value).await? {
-                        Ok(msg) => (StatusKind::Success, msg),
-                        Err(msg) => (StatusKind::Error, msg),
+                        Ok(msg) => (bilibi_ui::NoticeKind::Success, msg, None),
+                        Err(msg) => (bilibi_ui::NoticeKind::Error, msg, None),
                     },
                 );
             }
+            "clear_notice" => self.completion = None,
             "clear-flash" => self.flash = None,
             _ => return Err(Error::Invalid),
         }
@@ -981,6 +984,7 @@ impl Index {
         if may_create && !can_file {
             body.push(&super::no_desk_alert(db, scope, "activities-no-desk").await?);
         }
+        body.push(&super::activity_notice("activities", &self.completion)?);
         let (cal_href, list_href, board_href) = (
             self.display_href("calendar"),
             self.display_href("list"),

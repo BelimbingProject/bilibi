@@ -13,7 +13,7 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     choices, list_state::FILTERS_FORM, lists::RecordLink, page::*, params, ActionLink,
     BuiltinColumn, Button, ButtonVariant, Card, FilterToolbar, FlexRow, FlexTable, Html, Icon,
-    IconButton, ListColumns, NoticeKind, PanelNotice, SectionHeading, TableEmpty, ToolbarControl,
+    IconButton, ListColumns, NoticeKind, SectionHeading, TableEmpty, ToolbarControl,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -353,28 +353,10 @@ impl Panel {
             let notice = format!("{anchor}-no-desk");
             content.push(&super::no_desk_alert(db, scope, &notice).await?);
         }
-        if let Some((kind, message, closed_id)) = &self.notice {
-            let mut notice_body = Html::text(message);
-            if let Some(id) = closed_id {
-                notice_body.push(&Html::text(" "));
-                notice_body.push(&render(Button {
-                    id: &format!("{anchor}-notice-reopen"),
-                    button_type: "button",
-                    event: "reopen",
-                    name: "id",
-                    value: &id.to_string(),
-                    body: Html::text("Reopen"),
-                    ..Button::default()
-                })?);
-            }
-            content.push(&render(PanelNotice {
-                id: &format!("{anchor}-notice"),
-                kind: *kind,
-                dismiss_event: "clear_notice",
-                class: "mb-2",
-                body: notice_body,
-            })?);
-        }
+        content.push(&super::activity_notice(
+            &format!("{anchor}-notice"),
+            &self.notice,
+        )?);
         content.push(&render(FilterToolbar::new(
             &format!("{anchor}-filters"),
             vec![ToolbarControl::select(

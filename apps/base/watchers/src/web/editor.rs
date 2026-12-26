@@ -1232,7 +1232,7 @@ impl Editor {
             width: ModalWidth::Compact,
             body: render(EmptyState::missing(
                 "Nothing can be watched yet",
-                "A watcher starts from an event that an installed module offers. None offers one you can read.",
+                "Ask an administrator for access to a module with events you can watch.",
             ))?,
             ..Modal::default()
         })

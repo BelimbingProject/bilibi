@@ -19,9 +19,9 @@ pub(super) const DAYS: [(&str, &str); 7] = [
 /// What each day type means, wherever a person picks or reads one.
 pub(super) const TYPES_EXPLAINED: &str =
     "Off is a non-working day, Rest is the weekly rest day, and Holiday closes the day.";
-/// The week editor's line: what each type means and how overnight hours work.
+/// Explain overnight hours before a person enters the week.
 pub(super) fn description() -> String {
-    format!("{TYPES_EXPLAINED} Closing at or before opening runs past midnight.")
+    "Closing at or before opening runs past midnight.".into()
 }
 /// The type choices, in the order a person meets them.
 pub(super) fn types() -> Vec<Choice> {

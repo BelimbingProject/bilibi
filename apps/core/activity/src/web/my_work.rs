@@ -8,8 +8,8 @@ use bilibi_dashboard::{PanelArgs, PanelCache};
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    lists::RecordLink, page::*, params, ActionLink, BuiltinColumn, Button, FlexRow, FlexTable,
-    Html, IconButton, ListColumns, NoticeKind, PanelNotice, SectionHeading, TableEmpty,
+    lists::RecordLink, page::*, params, ActionLink, BuiltinColumn, FlexRow, FlexTable, Html,
+    IconButton, ListColumns, NoticeKind, SectionHeading, TableEmpty,
 };
 use jiff::{tz::TimeZone, Timestamp, ToSpan};
 use serde_json::Value;
@@ -125,28 +125,7 @@ impl MyWork {
             description: "Overdue first, then today and the next 7 days.",
             ..SectionHeading::default()
         })?;
-        if let Some((kind, message, closed_id)) = &self.notice {
-            let mut notice_body = Html::text(message);
-            if let Some(id) = closed_id {
-                notice_body.push(&Html::text(" "));
-                notice_body.push(&render(Button {
-                    id: "my-work-reopen",
-                    button_type: "button",
-                    event: "reopen",
-                    name: "id",
-                    value: &id.to_string(),
-                    body: Html::text("Reopen"),
-                    ..Button::default()
-                })?);
-            }
-            body.push(&render(PanelNotice {
-                id: "my-work-notice",
-                kind: *kind,
-                dismiss_event: "clear_notice",
-                class: "mb-2",
-                body: notice_body,
-            })?);
-        }
+        body.push(&super::activity_notice("my-work", &self.notice)?);
         WORK.load(
             db,
             scope,
