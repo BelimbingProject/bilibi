@@ -382,6 +382,7 @@ impl Activities {
         store::Store {
             records: &self.records,
             directory: &self.directory,
+            authentication: &self.authentication,
             events: &self.events,
             notifications: &self.notifications,
             queue: &self.queue,

@@ -419,8 +419,7 @@ async fn seen(
         })
 }
 
-/// Directory reads on a borrowed client, so a preview checks an assignee on
-/// the plan's own transaction.
+/// Resolve the invitation sender's name on the worker's transaction.
 pub(crate) struct Directory<'c>(pub &'c dyn ReadClient);
 impl DirectoryClient for Directory<'_> {
     fn query<'a>(
@@ -437,6 +436,7 @@ impl DirectoryClient for Directory<'_> {
 pub(crate) struct Store<'s> {
     pub records: &'s Records,
     pub directory: &'s PrincipalDirectory,
+    pub authentication: &'s bilibi_tenancy::Authentication,
     pub events: &'s Events,
     pub notifications: &'s bilibi_notifications::NotificationBoundary,
     pub queue: &'s bilibi_queue::Queue,
@@ -502,6 +502,26 @@ impl Store<'_> {
             .map_err(|_| Error::Internal)?;
         Ok(!ranked.named.is_empty())
     }
+    async fn hold_assignee(
+        &self,
+        tx: &Transaction<'_>,
+        scope: &Scope,
+        assignee: Option<i64>,
+    ) -> WriteResult<()> {
+        let assignee = assignee.ok_or(Error::Internal)?;
+        if !self
+            .authentication
+            .hold_staff_assignment(tx, scope, assignee)
+            .await?
+        {
+            return Err(invalid(FieldError::new(
+                "assignee",
+                "Choose an active staff account.",
+            )));
+        }
+        Ok(())
+    }
+
     /// The draft's field rules, then each touched reference for this actor.
     /// Returns the draft as it will be stored: checked references in their
     /// one spelling (and a merged record as its survivor).
@@ -527,8 +547,17 @@ impl Store<'_> {
             }
         }
         if let (true, Some(assignee)) = (touched.assignee, draft.assignee) {
-            if assignee > 0 && !self.active_account(client, scope, assignee).await? {
-                errors.push(FieldError::new("assignee", "is not an active account"));
+            if assignee > 0
+                && self
+                    .authentication
+                    .live_staff(client, scope, &[assignee])
+                    .await?
+                    != [assignee]
+            {
+                errors.push(FieldError::new(
+                    "assignee",
+                    "Choose an active staff account.",
+                ));
             }
         }
         if touched.guests && draft.guests.len() <= model::MAX_GUESTS {
@@ -680,6 +709,7 @@ impl Store<'_> {
             .await?;
         let (tenant, user) = (scope.tenant(), scope.user());
         let company = resolve_filing_company(tx.sql(), scope, draft.company, true).await?;
+        self.hold_assignee(tx.sql(), scope, draft.assignee).await?;
         let filing = Filing {
             tenant,
             company,
@@ -828,6 +858,7 @@ impl Store<'_> {
             .await?;
         self.lock_related(tx.sql(), scope, "related", draft.related.as_ref())
             .await?;
+        self.hold_assignee(tx.sql(), scope, draft.assignee).await?;
         let filing = Filing {
             tenant: scope.tenant(),
             company: company.get(),
@@ -983,7 +1014,7 @@ impl Store<'_> {
         let after = model::patched(&before.draft(), patch);
         let touched = Touched {
             related: after.related != before.related,
-            assignee: after.assignee != Some(before.assignee_user_id),
+            assignee: !lock && after.assignee != Some(before.assignee_user_id),
             guests: false,
         };
         self.check_tags(client, scope, &before.tags, &after.tags)
@@ -1001,21 +1032,47 @@ impl Store<'_> {
         patch: &Patch,
     ) -> WriteResult<Activity> {
         let (before, after) = self
-            .updated(tx.sql(), scope, id, version, patch, true)
+            .prepare_update_write(tx.sql(), scope, id, version, patch)
             .await?;
+        if after.assignee != Some(before.assignee_user_id) {
+            self.hold_assignee(tx.sql(), scope, after.assignee).await?;
+        }
+        self.write_update(tx, scope, before, after, patch.tags.clone())
+            .await
+    }
+
+    async fn prepare_update_write(
+        &self,
+        tx: &Transaction<'_>,
+        scope: &Scope,
+        id: i64,
+        version: i64,
+        patch: &Patch,
+    ) -> WriteResult<(Activity, Draft)> {
+        let (before, after) = self.updated(tx, scope, id, version, patch, true).await?;
+        if after.related != before.related {
+            self.lock_related(tx, scope, "related", after.related.as_ref())
+                .await?;
+        }
+        Ok((before, after))
+    }
+
+    async fn write_update(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        before: Activity,
+        after: Draft,
+        tags: Option<Vec<String>>,
+    ) -> WriteResult<Activity> {
         let tenant = scope.tenant();
         let assignee = after.assignee.ok_or(Error::Internal)?;
         let related_changed = after.related != before.related;
-        if related_changed {
-            self.lock_related(tx.sql(), scope, "related", after.related.as_ref())
-                .await?;
-        }
         let related_person = related_changed
             .then(|| after.related.as_ref().filter(|r| r.kind == "person"))
             .flatten()
             .and_then(|r| r.id.parse::<i64>().ok());
         let closed_now = after.status.is_some_and(Status::closed);
-        let tags = patch.tags.clone();
         // A new time it is due asks for a new reminder.
         let due_moved = after.starts_at != before.starts_at || after.due_at != before.due_at;
         let earlier = before.clone();
@@ -2414,6 +2471,8 @@ impl Store<'_> {
             .await?;
         let (tenant, user) = (scope.tenant(), scope.user());
         let company = resolve_filing_company(tx.sql(), scope, plan.draft.company, true).await?;
+        self.hold_assignee(tx.sql(), scope, plan.draft.assignee)
+            .await?;
         let rule = repeat.clone();
         let (weekdays, month_day, work_calendar) = (
             plan.weekdays.clone(),
@@ -2532,16 +2591,22 @@ impl Store<'_> {
         let plans = self
             .prepare_update_series(tx.sql(), scope, id, version, apply, patch)
             .await?;
-        for (member, patch) in &plans {
-            self.prepare_update(tx.sql(), scope, member.id, member.version, patch)
-                .await?;
-        }
-        let mut updated = Vec::with_capacity(plans.len());
+        let mut prepared = Vec::with_capacity(plans.len());
         for (member, patch) in plans {
-            updated.push(
-                self.update(tx, scope, member.id, member.version, &patch)
-                    .await?,
-            );
+            let (before, after) = self
+                .prepare_update_write(tx.sql(), scope, member.id, member.version, &patch)
+                .await?;
+            prepared.push((before, after, patch.tags));
+        }
+        if let Some((_, after, _)) = prepared
+            .iter()
+            .find(|(before, after, _)| after.assignee != Some(before.assignee_user_id))
+        {
+            self.hold_assignee(tx.sql(), scope, after.assignee).await?;
+        }
+        let mut updated = Vec::with_capacity(prepared.len());
+        for (before, after, tags) in prepared {
+            updated.push(self.write_update(tx, scope, before, after, tags).await?);
         }
         Ok(updated)
     }

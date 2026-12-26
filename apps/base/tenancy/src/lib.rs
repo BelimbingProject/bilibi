@@ -151,6 +151,14 @@ pub trait ActorVerifier: Send + Sync {
     ) -> ProofFuture<'a, Option<OrganisationId>> {
         Box::pin(async { Ok(None) })
     }
+    fn hold_staff_assignment<'a>(
+        &'a self,
+        _tx: &'a tokio_postgres::Transaction<'_>,
+        _tenant: i64,
+        _account: i64,
+    ) -> ProofFuture<'a, bool> {
+        Box::pin(async { Ok(false) })
+    }
     /// Which of `accounts` of `tenant` are live staff now, by the standing
     /// [`ActorVerifier::verify`] applies, in id order. The default asks
     /// `verify` once per account; Core User answers in one read.
@@ -1048,6 +1056,18 @@ impl Authentication {
             .get()
             .ok_or(Error::Unauthorized)?
             .verify(client, scope.tenant(), account)
+            .await
+    }
+    pub async fn hold_staff_assignment(
+        &self,
+        tx: &tokio_postgres::Transaction<'_>,
+        scope: &Scope,
+        account: i64,
+    ) -> Result<bool> {
+        self.verifier
+            .get()
+            .ok_or(Error::Unauthorized)?
+            .hold_staff_assignment(tx, scope.tenant(), account)
             .await
     }
     /// Which of `accounts` are live staff of the scope's tenant, in id order:
