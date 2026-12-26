@@ -6,7 +6,9 @@ use bilibi_authz::grants::Grants;
 use bilibi_base::session::session_id;
 use bilibi_grid::{PageColumns, PageViews, View, ViewCaller, PAGE_VIEWS, SHARE_VIEWS};
 use bilibi_tenancy::{Authentication, ProofFuture, Scope};
-use bilibi_ui::{BuiltinColumn, Choice, FilterToolbar, ListSpec, ListState, SortDir, ToolbarControl};
+use bilibi_ui::{
+    BuiltinColumn, Choice, FilterToolbar, ListSpec, ListState, SortDir, ToolbarControl,
+};
 use serde_json::json;
 use std::collections::HashMap;
 use tokio_postgres::Transaction;
