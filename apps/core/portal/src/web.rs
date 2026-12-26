@@ -30,15 +30,15 @@ use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, Format, Precision};
 use bilibi_party_ids::{AffiliationId, PersonId};
 use bilibi_records as records;
-use bilibi_tenancy::Scope;
+use bilibi_tenancy::{PartyProofs, Scope};
 use bilibi_ui::page::{
     LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
     PageFuture, PageRequest,
 };
 use bilibi_ui::{
     flex_table::{Cell, Instant, InstantView},
-    params, Badge, BadgeKind, Choice, CreateButton, ErrorSummary, Fact, Facts, Field, FlashMap,
-    FlexRow, FlexTable, Html, IconButton, InputKind, ListColumns, ListSpec, ListState, PageCounts,
+    params, Badge, BadgeKind, CreateButton, ErrorSummary, Fact, Facts, Field, FlashMap, FlexRow,
+    FlexTable, Html, IconButton, InputKind, ListColumns, ListSpec, ListState, PageCounts,
     Pagination, StatusKind, TableEmpty, NO_FLASH,
 };
 use serde_json::{json, Value};
@@ -148,6 +148,7 @@ pub struct Pages {
     pub persons: Arc<bilibi_person::PersonService>,
     pub records: Arc<bilibi_records::Records>,
     pub affiliations: Arc<bilibi_affiliation::AffiliationService>,
+    pub proofs: Arc<PartyProofs>,
     pub contracts: Arc<PageContracts>,
     pub display: Arc<bilibi_datetime::DisplayPolicy>,
     pub locales: Arc<bilibi_locale::Locales>,
@@ -313,27 +314,13 @@ impl PortalPage {
             .await?;
         Ok((rows, total as u64))
     }
-    async fn companies(
-        &self,
-        db: &Db,
-        scope: &Scope,
-        rows: &[Invitation],
-    ) -> Result<HashMap<i64, String>> {
-        let client = db.get().await?;
-        let mut names = HashMap::new();
-        for id in rows.iter().filter_map(|row| row.organisation) {
-            if let std::collections::hash_map::Entry::Vacant(entry) = names.entry(id) {
-                if let Some(identity) = bilibi_company::identity(&**client, scope, id).await? {
-                    entry.insert(identity.display_name);
-                }
-            }
-        }
-        Ok(names)
-    }
 
     async fn table(&mut self, db: &mut Db, scope: &Scope, can_manage: bool) -> Result<Html> {
         let (rows, total) = self.invitations(db, scope).await?;
-        let companies = self.companies(db, scope, &rows).await?;
+        let companies = self
+            .pages
+            .company_names(db, scope, rows.iter().filter_map(|row| row.organisation))
+            .await?;
         let display = self.display(db, scope).await?;
         self.columns.load(&rows, |row| row.id.to_string());
         let mut flex_rows = Vec::with_capacity(rows.len());
@@ -491,20 +478,12 @@ impl PortalPage {
                 .account_roles(&**client, scope, &ids)
                 .await?
         };
-        let companies = {
-            let client = db.get().await?;
-            let mut names = HashMap::new();
-            for id in rows
-                .iter()
-                .filter_map(|row| (!cross_tenant).then_some(row.organisation).flatten())
-            {
-                if let std::collections::hash_map::Entry::Vacant(entry) = names.entry(id) {
-                    if let Some(identity) = bilibi_company::identity(&**client, scope, id).await? {
-                        entry.insert(identity.display_name);
-                    }
-                }
-            }
-            names
+        let companies = if cross_tenant {
+            HashMap::new()
+        } else {
+            self.pages
+                .company_names(db, scope, rows.iter().filter_map(|row| row.organisation))
+                .await?
         };
         self.account_columns.load(&rows, |row| row.id.to_string());
         let mut flex_rows = Vec::with_capacity(rows.len());
@@ -878,32 +857,11 @@ impl PortalPage {
                     .cloned()
                     .unwrap_or_default(),
             );
-        let query = bilibi_affiliation::Search {
-            person_id: Some(person),
-            page_size: 100,
-            ..bilibi_affiliation::Search::default()
+        let Some(options) = self.pages.affiliation_choices(db, scope, person).await? else {
+            return Ok(field
+                .disabled()
+                .hint("You cannot see this person's companies, so the customer is invited as a private customer."));
         };
-        let page = match self.pages.affiliations.search(db, scope, &query).await {
-            Ok(page) => page,
-            Err(Error::Forbidden) => {
-                return Ok(field
-                    .disabled()
-                    .hint("You cannot see this person's companies, so the customer is invited as a private customer."))
-            }
-            Err(error) => return Err(error),
-        };
-        let client = db.get().await?;
-        let mut options = Vec::with_capacity(page.entries.len());
-        for affiliation in page.entries {
-            let organisation = affiliation.affiliation.organisation_id.get();
-            let company = bilibi_company::identity(&**client, scope, organisation)
-                .await?
-                .map_or_else(
-                    || format!("Company {organisation}"),
-                    |identity| identity.display_name,
-                );
-            options.push(Choice::new(company, affiliation.id.get().to_string()));
-        }
         Ok(field
             .options(options)
             .value(

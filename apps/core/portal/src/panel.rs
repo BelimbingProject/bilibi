@@ -22,12 +22,12 @@ use bilibi_party_ids::{AffiliationId, PersonId};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PageRequest},
-    params, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Choice, ConfirmDialog,
+    params, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, ConfirmDialog,
     ErrorSummary, Field, FlexRow, FlexTable, Html, IconButton, InputKind, ListColumns, NoticeKind,
     PanelNotice, SectionHeading, TableEmpty,
 };
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 pub(crate) fn denied() -> String {
     bilibi_ui::forbidden("manage the customer portal")
@@ -136,54 +136,12 @@ impl PersonPortalAccess {
             Err(error) => Err(error),
         }
     }
-    /// The Person's current affiliations: `(id, company name, work email)`.
-    async fn affiliations(
-        &self,
-        db: &Db,
-        scope: &Scope,
-    ) -> Result<Option<Vec<(AffiliationId, String, Option<String>)>>> {
-        let query = bilibi_affiliation::Search {
-            person_id: Some(self.person),
-            page_size: 100,
-            ..bilibi_affiliation::Search::default()
-        };
-        let page = match self.pages.affiliations.search(db, scope, &query).await {
-            Ok(page) => page,
-            Err(Error::Forbidden) => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        let client = db.get().await?;
-        let mut found = Vec::with_capacity(page.entries.len());
-        for entry in page.entries {
-            let organisation = entry.affiliation.organisation_id.get();
-            let company = bilibi_company::identity(&**client, scope, organisation)
-                .await?
-                .map_or_else(
-                    || format!("Company {organisation}"),
-                    |identity| identity.display_name,
-                );
-            found.push((entry.id, company, entry.affiliation.work_email.clone()));
-        }
-        Ok(Some(found))
-    }
-    /// The address an invitation defaults to: the chosen affiliation's work
-    /// email, else the Person's own.
-    fn default_email(
-        &self,
-        person_email: Option<&str>,
-        affiliations: &[(AffiliationId, String, Option<String>)],
-        chosen: Option<AffiliationId>,
-    ) -> String {
-        chosen
-            .and_then(|id| affiliations.iter().find(|(a, _, _)| *a == id))
-            .and_then(|(_, _, work)| work.clone())
-            .filter(|email| !email.is_empty())
-            .or_else(|| person_email.map(str::to_owned))
-            .unwrap_or_default()
-    }
     async fn invite_form(&self, db: &Db, scope: &Scope, draft: &Draft) -> Result<InviteForm> {
         let errors = |key: &str| draft.errors.get(key).cloned().unwrap_or_default();
-        let affiliations = self.affiliations(db, scope).await?;
+        let affiliations = self
+            .pages
+            .affiliation_choices(db, scope, self.person)
+            .await?;
         let affiliation = Field::in_form("invite", "affiliation_id")
             .id("portal-access-invite-affiliation")
             .label("Signs in under")
@@ -194,13 +152,8 @@ impl PersonPortalAccess {
             None => affiliation.disabled().hint(
                 "You cannot see this person's companies, so the customer is invited as an individual.",
             ),
-            Some(found) => affiliation
-                .options(
-                    found
-                        .iter()
-                        .map(|(id, company, _)| Choice::new(company.clone(), id.get().to_string()))
-                        .collect(),
-                )
+            Some(choices) => affiliation
+                .options(choices)
                 .value(
                     draft
                         .affiliation
@@ -297,18 +250,10 @@ impl PersonPortalAccess {
             self.revoke_access = None;
         }
         let rows = self.rows(db, scope).await?;
-        let companies = {
-            let client = db.get().await?;
-            let mut names = HashMap::new();
-            for id in rows.iter().filter_map(|row| row.organisation) {
-                if let std::collections::hash_map::Entry::Vacant(entry) = names.entry(id) {
-                    if let Some(identity) = bilibi_company::identity(&**client, scope, id).await? {
-                        entry.insert(identity.display_name);
-                    }
-                }
-            }
-            names
-        };
+        let companies = self
+            .pages
+            .company_names(db, scope, rows.iter().filter_map(|row| row.organisation))
+            .await?;
         self.columns.load(&rows, |row| row.key.clone());
         let mut flex_rows = Vec::with_capacity(rows.len());
         for row in &rows {
@@ -538,11 +483,10 @@ impl PersonPortalAccess {
                     return Ok(());
                 }
                 let person = self.pages.persons.read(db, scope, self.person).await?;
-                let affiliations = self.affiliations(db, scope).await?.unwrap_or_default();
                 self.invite = Some(Draft {
                     affiliation: None,
                     name: person.name.clone(),
-                    email: self.default_email(person.email.as_deref(), &affiliations, None),
+                    email: person.email.unwrap_or_default(),
                     errors: BTreeMap::new(),
                 });
             }
@@ -595,8 +539,21 @@ impl PersonPortalAccess {
                 // company's work email, as the issue's default says.
                 if affiliation != draft.affiliation {
                     let person = self.pages.persons.read(db, scope, self.person).await?;
-                    let found = self.affiliations(db, scope).await?.unwrap_or_default();
-                    draft.email = self.default_email(person.email.as_deref(), &found, affiliation);
+                    let work = if let Some(id) = affiliation {
+                        self.pages
+                            .invite_affiliations(db, scope, self.person)
+                            .await?
+                            .unwrap_or_default()
+                            .into_iter()
+                            .find(|entry| entry.id == id)
+                            .and_then(|entry| entry.affiliation.work_email)
+                    } else {
+                        None
+                    };
+                    draft.email = work
+                        .filter(|email| !email.is_empty())
+                        .or(person.email)
+                        .unwrap_or_default();
                 }
                 draft.affiliation = affiliation;
                 draft.errors.clear();

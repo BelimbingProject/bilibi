@@ -429,7 +429,7 @@ impl Panel {
         let mut days = HashMap::new();
         for affiliation in &found {
             let company = affiliation.affiliation.organisation_id;
-            if let hash_map::Entry::Vacant(day) = days.entry(company.get()) {
+            if let hash_map::Entry::Vacant(day) = days.entry(company) {
                 day.insert(self.today(db, scope, Some(company)).await?);
             }
         }
@@ -437,17 +437,17 @@ impl Panel {
         let mut labels: HashMap<i64, String> = HashMap::new();
         match self.host {
             Host::Person(_) => {
-                for affiliation in &found {
-                    let id = affiliation.affiliation.organisation_id.get();
-                    if labels.contains_key(&id) {
-                        continue;
-                    }
-                    let label = bilibi_company::identity(&**client, scope, id)
-                        .await?
-                        .map(|identity| identity.display_name)
-                        .unwrap_or_else(|| format!("Company #{id}"));
-                    labels.insert(id, label);
-                }
+                let ids: Vec<_> = days.keys().copied().collect();
+                let companies = self
+                    .pages
+                    .proofs
+                    .organisations_named(&**client, scope, &ids)
+                    .await?;
+                labels.extend(
+                    companies
+                        .into_iter()
+                        .map(|company| (company.id.get(), company.name)),
+                );
             }
             Host::Organisation(_) => {
                 let persons: Vec<PrincipalRef> = found
@@ -478,7 +478,7 @@ impl Panel {
                     Host::Organisation(_) => affiliation.affiliation.person_id.get(),
                 };
                 let dates = &affiliation.affiliation.dates;
-                let today = days[&affiliation.affiliation.organisation_id.get()].as_str();
+                let today = days[&affiliation.affiliation.organisation_id].as_str();
                 let status = if affiliation.unlinked_at.is_some() {
                     "unlinked"
                 } else if dates.to().is_some_and(|to| to.as_str() < today) {
@@ -489,7 +489,12 @@ impl Panel {
                     "current"
                 };
                 Entry {
-                    party_label: labels.get(&party_id).cloned().unwrap_or_default(),
+                    party_label: labels.get(&party_id).cloned().unwrap_or_else(|| {
+                        match self.host {
+                            Host::Person(_) => format!("Company #{party_id}"),
+                            Host::Organisation(_) => String::new(),
+                        }
+                    }),
                     party_id,
                     affiliation,
                     status,
