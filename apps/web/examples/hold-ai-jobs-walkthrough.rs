@@ -827,6 +827,7 @@ async fn main() -> Result<()> {
             && planned.get("emailed").is_none()
             && queued["email_queued"] == 1
             && queued.get("emailed").is_none()
+            && queued["guests"][0]["invited_at"].is_string()
             && queued["guests"][0]["invite_sent_at"].is_null(),
         format!("plan={} commit={}", p_invites.status, c_invites.status),
     );
@@ -1484,8 +1485,8 @@ async fn main() -> Result<()> {
         invited.as_ref() == Some(&first_sent)
             && sent.as_ref() == Some(&first_sent)
             && activity_page.status == 200
-            && activity_page.body.contains("email sent")
-            && !activity_page.body.contains("Email queued"),
+            && activity_page.body.contains("Invitation email sent")
+            && !activity_page.body.contains("Invitation email unconfirmed"),
         format!(
             "invited_at={invited:?} invite_sent_at={sent:?} first_sent={first_sent} page={}",
             activity_page.status

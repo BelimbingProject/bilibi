@@ -355,14 +355,7 @@ impl Notifications {
         let notice = notice.clone();
         let ids: Vec<i64> = tx.mutate(move |sql| {
         Box::pin(async move {
-            let active: i64 = sql
-                .query_one(
-                    "SELECT count(*) FROM users WHERE tenant_id=$1 AND id=ANY($2) AND deleted_at IS NULL AND status='active'",
-                    &[&tenant, &recipients],
-                )
-                .await?
-                .get(0);
-            if usize::try_from(active).ok() != Some(recipients.len()) {
+            if eligible_accounts(sql, tenant, &recipients).await?.len() != recipients.len() {
                 return Err(Error::NotFound);
             }
             let rows = sql
@@ -496,6 +489,21 @@ pub(crate) async fn mark_all_read_in(
     Ok(changed)
 }
 
+async fn eligible_accounts(
+    client: &dyn bilibi_security::ProofClient,
+    tenant: i64,
+    recipients: &[i64],
+) -> DbResult<Vec<i64>> {
+    Ok(client
+        .query_opt(
+            "SELECT ARRAY(SELECT id FROM users WHERE tenant_id=$1 AND id=ANY($2) AND deleted_at IS NULL AND status='active' ORDER BY id)",
+            &[&tenant, &recipients],
+        )
+        .await?
+        .ok_or(Error::Internal)?
+        .get(0))
+}
+
 impl bilibi_notifications::NotificationSink for Notifications {
     fn record<'a>(
         &'a self,
@@ -549,17 +557,14 @@ impl bilibi_notifications::NotificationSink for Notifications {
         tx: &'a MutationTransaction<'_>,
         recipients: &'a [i64],
     ) -> bilibi_notifications::EligibleFuture<'a> {
-        Box::pin(async move {
-            Ok(tx
-                .sql()
-                .query(
-                    "SELECT id FROM users WHERE tenant_id=$1 AND id=ANY($2) AND deleted_at IS NULL AND status='active' ORDER BY id",
-                    &[&tx.context().tenant, &recipients],
-                )
-                .await?
-                .iter()
-                .map(|row| row.get(0))
-                .collect())
-        })
+        Box::pin(eligible_accounts(tx.sql(), tx.context().tenant, recipients))
+    }
+    fn eligible_on<'a>(
+        &'a self,
+        client: &'a dyn bilibi_security::ProofClient,
+        scope: &'a Scope,
+        recipients: &'a [i64],
+    ) -> bilibi_notifications::EligibleFuture<'a> {
+        Box::pin(eligible_accounts(client, scope.tenant(), recipients))
     }
 }

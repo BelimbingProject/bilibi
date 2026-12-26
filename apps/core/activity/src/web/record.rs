@@ -1510,16 +1510,25 @@ impl Detail {
                     "No email address",
                 ))?);
             }
-            if let Some(at) = guest.invited_at {
-                let (label, time) = if guest.user_id.is_some() {
-                    ("Bell notification", at)
-                } else if let Some(sent) = guest.invite_sent_at.filter(|sent| *sent >= at) {
-                    ("Invitation email sent", sent)
-                } else {
-                    ("Email queued", at)
-                };
-                who.push(&Html::text(&format!(" · {label} ")));
-                who.push(&clock.time(&format!("activity-guest-{}-invited", guest.id), time)?);
+            let (invited, sent) = if guest.user_id.is_some() {
+                (("Bell notification", guest.invited_at), None)
+            } else {
+                let unconfirmed = guest
+                    .invited_at
+                    .filter(|at| guest.invite_sent_at.is_none_or(|sent| sent < *at));
+                (
+                    ("Invitation email unconfirmed", unconfirmed),
+                    guest.invite_sent_at,
+                )
+            };
+            for (key, (label, time)) in [
+                ("sent", ("Invitation email sent", sent)),
+                ("invited", invited),
+            ] {
+                if let Some(time) = time {
+                    who.push(&Html::text(&format!(" · {label} ")));
+                    who.push(&clock.time(&format!("activity-guest-{}-{key}", guest.id), time)?);
+                }
             }
             if editable && guest.role != "assignee" {
                 who.push(&Html::text(" "));

@@ -223,11 +223,11 @@ There is no second reminder system for meetings. Each occurrence of a series is 
 
 **Send invites notifies eligible colleagues in the bell and queues email for guests with a usable address.** Preview reports `bell_planned` and `email_planned`. Commit reports `notified_in_bell` and `email_queued`. Both return `skipped_guest_ids`. The sender is excluded. The transaction stamps `invited_at` only for the guests included, sends the bell notification (`core.activity.invitation`) and queues `core/activity-invites` (`{activity_id, invited_at}`) as the sender under `core.activity.manage`.
 
-Only the worker records `invite_sent_at` after the mail transport accepts the message. Compare it with `invited_at` on `core.activity.get` to distinguish a previous send from the current request. Acceptance does not prove receipt.
+Only the worker records `invite_sent_at` after the mail transport accepts the message. Keep the queued guest’s `id` and `invited_at` from the commit result. On `core.activity.get`, the same guest’s `invite_sent_at` at or after that saved time shows mail was accepted since the request. Acceptance does not prove receipt.
 
 For each guest without an account invited at that moment and not yet sent, the worker:
 
-1. Takes the address, or the person's email as Core Person lets the sender read it. None when restricted, masked or retired: skipped, and flagged "No email address" on the page.
+1. Checks the address again, using Core Person to read a person’s current email. The worker skips guests whose address is missing, restricted, masked or unusable. A retired person also has no usable address.
 2. Asks every contributed invitation gate, each in its own transaction, whether that person or address may be emailed now. One refusal skips the guest.
 3. Sends one `base/mail` message: who invites them, what, when (in the filing company's zone, named, and in UTC), where, the join link and the description, with `Reply-To` the sender's account address so the guest answers by replying. Never the internal notes, and no link into Bilibi.
 4. Stamps `invite_sent_at`.

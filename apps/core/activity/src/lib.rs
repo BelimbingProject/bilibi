@@ -729,10 +729,9 @@ impl Activities {
     ) -> WriteResult<Invites> {
         self.store().prepare_send_invites(client, scope, id).await
     }
-    /// Invites every guest but the sender to an open call or meeting still
-    /// ahead, in the caller's transaction: account guests are told in the
-    /// bell, and the invitation worker emails the others after commit, each
-    /// once every invitation gate allows it.
+    /// Notifies eligible account guests in the bell and queues email for
+    /// other guests with a usable address, excluding the sender. The worker
+    /// asks every invitation gate before sending mail.
     pub async fn send_invites(
         &self,
         tx: &mut MutationTransaction<'_>,

@@ -2023,17 +2023,20 @@ impl Store<'_> {
                 "has nobody to invite but you; add a guest first",
             )]));
         }
-        // Emailing someone without an account asks every invitation gate as
-        // the sender (a consent check); the sender must be allowed to ask.
-        if guests.iter().any(|g| g.user_id.is_none())
-            && !crate::invitations::may_ask(client, scope).await?
-        {
+        let emails = crate::invitations::guest_emails(client, scope, &guests).await;
+        if !emails.is_empty() && !crate::invitations::may_ask(client, scope).await? {
             return Err(WriteError::Forbidden);
         }
-        let emails = crate::invitations::guest_emails(client, scope, &guests).await;
-        let (guests, skipped): (Vec<_>, Vec<_>) = guests
-            .into_iter()
-            .partition(|g| g.user_id.is_some() || emails.contains_key(&g.id));
+        let accounts: Vec<i64> = guests.iter().filter_map(|g| g.user_id).collect();
+        let accounts = self
+            .notifications
+            .eligible_on(client, scope, &accounts)
+            .await?;
+        let (guests, skipped): (Vec<_>, Vec<_>) =
+            guests.into_iter().partition(|g| match g.user_id {
+                Some(user) => accounts.binary_search(&user).is_ok(),
+                None => emails.contains_key(&g.id),
+            });
         Ok(Invites {
             activity,
             guests,
@@ -2050,16 +2053,7 @@ impl Store<'_> {
         id: i64,
     ) -> WriteResult<Invites> {
         let activity = editable_now(tx.sql(), scope, id, true).await?;
-        let mut invites = self.invitable(tx.sql(), scope, activity).await?;
-        let accounts: Vec<i64> = invites.guests.iter().filter_map(|g| g.user_id).collect();
-        let accounts = self.notifications.eligible(tx, &accounts).await?;
-        invites.guests.retain(|g| {
-            if g.user_id.is_some_and(|id| !accounts.contains(&id)) {
-                invites.skipped.push(g.id);
-                return false;
-            }
-            true
-        });
+        let invites = self.invitable(tx.sql(), scope, activity).await?;
         if invites.guests.is_empty() {
             return Ok(invites);
         }
@@ -2092,6 +2086,7 @@ impl Store<'_> {
                 })
             })
             .await?;
+        let accounts: Vec<i64> = invited.iter().filter_map(|g| g.user_id).collect();
         if !accounts.is_empty() {
             let kind = invites.activity.shape().label().to_lowercase();
             let title: String = invites.activity.title.chars().take(140).collect();

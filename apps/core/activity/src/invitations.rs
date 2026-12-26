@@ -227,8 +227,8 @@ pub(crate) async fn guest_emails(
             (None, None, Some(email)) => Some(email.clone()),
             _ => None,
         };
-        if let Some(email) = email {
-            emails.insert(guest.id, email);
+        if let Some(address) = email.and_then(|email| Address::new(None, &email).ok()) {
+            emails.insert(guest.id, address.email);
         }
     }
     emails
@@ -332,7 +332,7 @@ impl InviteJob {
         let client = db.get_mut().await?;
         // Read as the sender: an activity they can no longer see is not sent.
         let activity = store::get(&**client, &scope, id).await?;
-        if activity.is_closed() || activity.starts_at.is_none_or(|at| at <= Timestamp::now()) {
+        if activity.is_closed() {
             return Err(Error::Forbidden);
         }
         let targets = client
@@ -383,13 +383,13 @@ impl InviteJob {
                 (Some(person), _) => person_email(&**client, &scope, person).await,
                 (None, address) => address,
             };
-            let Some(email) = email else {
+            let Some(to) = email.and_then(|email| Address::new(None, &email).ok()) else {
                 skipped = true;
                 continue;
             };
             let invitee = Invitee {
                 person,
-                email: email.clone(),
+                email: to.email.clone(),
             };
             // Each gate answers in its own transaction under a key a retry of
             // this invitation reuses.
@@ -401,10 +401,6 @@ impl InviteJob {
                 skipped = true;
                 continue;
             }
-            let Ok(to) = Address::new(None, &email) else {
-                skipped = true;
-                continue;
-            };
             let mut message = Message::text(to, subject.clone(), body.clone());
             message.reply_to = reply_to.clone();
             if self
