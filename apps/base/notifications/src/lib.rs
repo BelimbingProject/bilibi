@@ -133,6 +133,8 @@ pub trait NotificationSink: Send + Sync {
     ) -> EligibleFuture<'a> {
         Box::pin(async move { Ok(recipients.to_vec()) })
     }
+    /// Read-side eligibility for previews. A sink that cannot check it
+    /// returns an error so previews do not promise an ineligible notice.
     fn eligible_on<'a>(
         &'a self,
         _client: &'a dyn ProofClient,

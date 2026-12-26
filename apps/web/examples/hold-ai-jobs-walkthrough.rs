@@ -1426,31 +1426,39 @@ async fn main() -> Result<()> {
     // A second invitation that ends unsent must not erase the first, which the
     // guest was emailed: invite, move the meeting, invite again and cancel.
     let activities = app.services.get::<Activities>(bilibi_activity::SERVICE)?;
-    let mut resend_db = pool.open();
-    let resend_client = resend_db.get_mut().await?;
     let mut resend_tx = mutations
         .begin(
-            resend_client,
+            db.get_mut().await?,
             browser_t1.mutation_context("walkthrough.reinvite"),
         )
         .await?;
-    {
-        let client = db.get_mut().await?;
-        let mut tx = mutations
-            .begin(client, browser_t1.mutation_context("walkthrough.invite"))
+    // Give the first send its own task and unit while the resend transaction
+    // is open, just as two independent requests would have.
+    let send_pool = pool.clone();
+    let send_mutations = mutations.clone();
+    let send_activities = activities.clone();
+    let send_scope = browser_t1.clone();
+    tokio::spawn(async move {
+        let mut send_db = send_pool.open();
+        let mut tx = send_mutations
+            .begin(
+                send_db.get_mut().await?,
+                send_scope.mutation_context("walkthrough.invite"),
+            )
             .await?;
-        activities
-            .send_invites(&mut tx, &browser_t1, meeting_id)
+        send_activities
+            .send_invites(&mut tx, &send_scope, meeting_id)
             .await
             .map_err(internal)?;
-        tx.commit().await?;
-    }
+        tx.commit().await
+    })
+    .await
+    .map_err(internal)??;
     let guest_state = "SELECT invited_at::text, invite_sent_at::text, COALESCE(invite_sent_for_at = invited_at, false) FROM core_activity_guests WHERE tenant_id=1 AND activity_id=$1 AND guest_email='guest@example.test'";
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     let (first_request, first_sent): (String, String) = loop {
-        let row = db
-            .get()
-            .await?
+        let row = resend_tx
+            .sql()
             .query_one(guest_state, &[&meeting_id])
             .await?;
         if row.get(2) {
@@ -1462,9 +1470,8 @@ async fn main() -> Result<()> {
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
     {
-        let version: i64 = db
-            .get()
-            .await?
+        let version: i64 = resend_tx
+            .sql()
             .query_one(
                 "SELECT version FROM core_activities WHERE tenant_id=1 AND id=$1",
                 &[&meeting_id],
@@ -1511,7 +1518,6 @@ async fn main() -> Result<()> {
         bilibi_queue::cancel_for(&mut resend_tx, &browser_t1, job).await?;
         resend_tx.commit().await?;
     }
-    resend_db.release();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     let (invited, sent) = loop {
         let row = db
@@ -1546,7 +1552,9 @@ async fn main() -> Result<()> {
         ),
     );
 
-    let mailer = app.services.get::<bilibi_base::mail::Mailer>(bilibi_base::mail::SERVICE)?;
+    let mailer = app
+        .services
+        .get::<bilibi_base::mail::Mailer>(bilibi_base::mail::SERVICE)?;
     let mailbox = mailer.dev_mailbox();
     let existing_mail: std::collections::HashSet<_> = mailbox
         .map(|mailbox| mailbox.entries())
@@ -1560,13 +1568,18 @@ async fn main() -> Result<()> {
     let mut requests = Vec::new();
     for delay in [false, true] {
         let mut tx = mutations
-            .begin(db.get_mut().await?, browser_t1.mutation_context("walkthrough.invite"))
+            .begin(
+                db.get_mut().await?,
+                browser_t1.mutation_context("walkthrough.invite"),
+            )
             .await?;
         let invitation = activities
             .send_invites(&mut tx, &browser_t1, meeting_id)
             .await
             .map_err(internal)?;
-        let request = invitation.guests.iter()
+        let request = invitation
+            .guests
+            .iter()
             .find(|guest| guest.email.as_deref() == Some("guest@example.test"))
             .and_then(|guest| guest.invited_at)
             .ok_or(Error::Internal)?;
@@ -1593,15 +1606,22 @@ async fn main() -> Result<()> {
     let (later, later_job) = requests[1];
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
-        let state: String = db.get().await?.query_one(
-            "SELECT state FROM base_queue_jobs WHERE tenant_id=1 AND id=$1",
-            &[&earlier_job],
-        ).await?.get(0);
+        let state: String = db
+            .get()
+            .await?
+            .query_one(
+                "SELECT state FROM base_queue_jobs WHERE tenant_id=1 AND id=$1",
+                &[&earlier_job],
+            )
+            .await?
+            .get(0);
         if state == "completed" {
             break;
         }
         if tokio::time::Instant::now() >= deadline {
-            return Err(internal(format!("the overlapping first invitation ended in {state}")));
+            return Err(internal(format!(
+                "the overlapping first invitation ended in {state}"
+            )));
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -1609,39 +1629,56 @@ async fn main() -> Result<()> {
         let mut accepted = false;
         for entry in mailbox.entries().map_err(internal)? {
             if !existing_mail.contains(&entry.id)
-                && mailbox.read(&entry.id).map_err(internal)?.contains("To: guest@example.test")
+                && mailbox
+                    .read(&entry.id)
+                    .map_err(internal)?
+                    .contains("To: guest@example.test")
             {
                 accepted = true;
                 break;
             }
         }
-        checks.check("The transport accepted the earlier invitation", accepted, earlier);
+        checks.check(
+            "The transport accepted the earlier invitation",
+            accepted,
+            earlier,
+        );
     }
     let guests = activities.guests(db, &browser_t1, meeting_id).await?;
-    let guest = guests.iter().find(|guest| guest.email.as_deref() == Some("guest@example.test"))
+    let guest = guests
+        .iter()
+        .find(|guest| guest.email.as_deref() == Some("guest@example.test"))
         .ok_or(Error::Internal)?;
     let acceptance = guest.invite_sent_at;
     checks.check(
         "An accepted earlier invitation leaves the newer request pending",
-        guest.invited_at == Some(later) && guest.invite_sent_for_at == Some(earlier)
+        guest.invited_at == Some(later)
+            && guest.invite_sent_for_at == Some(earlier)
             && acceptance.is_some_and(|sent| sent >= later),
         format!("guest={guest:?}"),
     );
     let mut tx = mutations
-        .begin(db.get_mut().await?, browser_t1.mutation_context("walkthrough.cancel_invite"))
+        .begin(
+            db.get_mut().await?,
+            browser_t1.mutation_context("walkthrough.cancel_invite"),
+        )
         .await?;
     bilibi_queue::cancel_for(&mut tx, &browser_t1, later_job).await?;
     tx.commit().await?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
         let guests = activities.guests(db, &browser_t1, meeting_id).await?;
-        let guest = guests.iter().find(|guest| guest.email.as_deref() == Some("guest@example.test"))
+        let guest = guests
+            .iter()
+            .find(|guest| guest.email.as_deref() == Some("guest@example.test"))
             .ok_or(Error::Internal)?;
         if guest.invited_at == Some(earlier) || tokio::time::Instant::now() >= deadline {
             checks.check(
                 "Cancelling the newer request preserves the earlier acceptance",
-                guest.invited_at == Some(earlier) && guest.invite_sent_for_at == Some(earlier)
-                    && acceptance.is_some() && guest.invite_sent_at == acceptance,
+                guest.invited_at == Some(earlier)
+                    && guest.invite_sent_for_at == Some(earlier)
+                    && acceptance.is_some()
+                    && guest.invite_sent_at == acceptance,
                 format!("guest={guest:?}"),
             );
             break;

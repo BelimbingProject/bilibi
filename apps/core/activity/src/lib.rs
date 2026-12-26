@@ -311,16 +311,17 @@ pub struct GuestRow {
     pub role: String,
     /// `none`, `accepted`, `declined` or `tentative`.
     pub response: String,
-    /// When Send invites last included them.
+    /// The current invitation request time, which can return to an earlier
+    /// accepted request when a resend ends unsent.
     pub invited_at: Option<jiff::Timestamp>,
-    /// When that invitation's email went out; account guests are told in the
-    /// bell and have none.
+    /// When the mail transport accepted the recorded invitation email.
     pub invite_sent_at: Option<jiff::Timestamp>,
+    /// The request time of the recorded acceptance, when known.
     pub invite_sent_for_at: Option<jiff::Timestamp>,
 }
 
 /// Planned guests on preview, guests queued for email or notified in the
-/// bell on commit. Only a guest's invite_sent_at proves an email went out.
+/// bell on commit.
 #[derive(Clone, Debug)]
 pub struct Invites {
     pub activity: Activity,

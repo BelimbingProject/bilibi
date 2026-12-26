@@ -723,7 +723,8 @@ impl Detail {
                         self.flash = Some(if queued + told == 0 {
                             (
                                 StatusKind::Error,
-                                "Add a guest with an active account or usable email address.".into(),
+                                "Add a guest with an active account or usable email address."
+                                    .into(),
                             )
                         } else {
                             (StatusKind::Success, format!("{}.", parts.join(", ")))
