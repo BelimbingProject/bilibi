@@ -443,22 +443,33 @@ impl Dialog {
         name: &str,
         value: &Value,
     ) -> Result<bool> {
+        enum DraftEvent {
+            Change,
+            SearchTags,
+            PickTag,
+            RemoveTag,
+            CreateTag,
+            PickRelated,
+            ClearRelated,
+        }
+
+        let event = match name {
+            "activity_change" => DraftEvent::Change,
+            "tag_search" => DraftEvent::SearchTags,
+            "tag_pick" => DraftEvent::PickTag,
+            "tag_remove" => DraftEvent::RemoveTag,
+            "tag_create" => DraftEvent::CreateTag,
+            PICK_RELATED => DraftEvent::PickRelated,
+            CLEAR_RELATED => DraftEvent::ClearRelated,
+            _ => return Ok(false),
+        };
         let Some(dialog) = dialog else {
-            return Ok(matches!(
-                name,
-                "activity_change"
-                    | "tag_search"
-                    | "tag_pick"
-                    | "tag_remove"
-                    | "tag_create"
-                    | PICK_RELATED
-                    | CLEAR_RELATED
-            ));
+            return Ok(true);
         };
         dialog.tag_vocabulary(db, pages, scope).await?;
-        match name {
-            "activity_change" => dialog.read(db, pages, scope, value).await?,
-            "tag_search" => {
+        match event {
+            DraftEvent::Change => dialog.read(db, pages, scope, value).await?,
+            DraftEvent::SearchTags => {
                 let query: String = value["query"]
                     .as_str()
                     .unwrap_or_default()
@@ -483,7 +494,7 @@ impl Dialog {
                     .collect();
                 dialog.tag_query = query;
             }
-            "tag_pick" | "tag_remove" => {
+            DraftEvent::PickTag | DraftEvent::RemoveTag => {
                 let code: String = value["value"]
                     .as_str()
                     .unwrap_or_default()
@@ -492,14 +503,14 @@ impl Dialog {
                     .collect();
                 if let Some(at) = dialog.tags.iter().position(|tag| *tag == code) {
                     dialog.tags.remove(at);
-                } else if name == "tag_pick"
+                } else if matches!(event, DraftEvent::PickTag)
                     && dialog.tags.len() < crate::model::MAX_TAGS
                     && crate::Shape::parse(&code).is_none()
                 {
                     dialog.tags.push(code);
                 }
             }
-            "tag_create" => {
+            DraftEvent::CreateTag => {
                 // One value in the tenant's list, through the Picklists
                 // contract: the code is the lower-cased label, made safe.
                 // The multi-select sends what was typed as `query`.
@@ -578,7 +589,7 @@ impl Dialog {
                     }
                 }
             }
-            PICK_RELATED => {
+            DraftEvent::PickRelated => {
                 let (kind, id) = value["record"]
                     .as_str()
                     .and_then(|v| v.split_once(':'))
@@ -593,13 +604,12 @@ impl Dialog {
                 dialog.hits.clear();
                 dialog.query.clear();
             }
-            CLEAR_RELATED => {
+            DraftEvent::ClearRelated => {
                 dialog.related = None;
                 dialog.shared = false;
                 dialog.hits.clear();
                 dialog.query.clear();
             }
-            _ => return Ok(false),
         }
         Ok(true)
     }
