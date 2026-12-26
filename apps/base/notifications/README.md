@@ -60,11 +60,11 @@ In the service factory call `NotificationBoundary::register_todos` with a `TodoS
 - For `counts_only` return just the count and `more` as cheaply as eligibility allows. Count up to 99 and set `more` whenever the scan stops early. Zero with `more` means the result is unknown.
 - For the full read, give each item a title, a local record link, the record kind and ID, company if applicable, a short reason, when it began, any deadline and amount, and the proposed operation and input. Never put secrets or unmasked policy facts in the result. The operation still enforces all decisions, permissions and 2FA.
 - Return the counted rows for automatic totals by currency and the earliest deadline. A list shows totals only when every item was counted and has an amount. For a larger list, return the first five in due order and set `oldest_due` yourself. With `more`, the earliest deadline describes only the rows counted.
-- The boundary ranks groups by late decisions, late personal work, upcoming deadlines and undated work. Within a group, earliest deadlines come first and undated items keep the source's order (AI reviews give the newest first). The preview links to `see_all`, where the source has one, when there is more work.
+- The boundary ranks groups by late decisions, late personal work, upcoming deadlines and undated work. Within a group, earliest deadlines come first and undated items keep the source's order (AI reviews give the newest first). The preview links to `see_all`, where the source has one, when there is more work. A source may supply `next_operation` to open its full list for an AI caller.
 
 ### Refresh after a change
 
-Call `todos_changed` for the actor or `todos_changed_for(tx, recipients)` for other affected accounts in the owner's transaction. The bell refreshes after commit without a new notification. Opening the bell and switching tabs also refresh the list.
+Call `todos_changed` for the actor or `todos_changed_for(tx, recipients)` for other affected accounts in the owner's transaction. The bell refreshes after commit without a new notification. For a source change already committed outside that mutation boundary, call `todos_changed_now(tenant, recipients)` after commit. Opening the bell and switching tabs also refresh the list.
 
 ### Upgrade an existing source
 

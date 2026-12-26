@@ -732,9 +732,7 @@ fn step(index: usize, value: Value) -> Result<crate::plans::PlannedOperation> {
         )),
     }
 }
-/// Either `key` with `entries`, or ordered `operations`; never a mixture, and
-/// no argument the schema does not declare except the host-consumed
-/// `agent_self_report`, which the dispatcher removes first.
+/// MCP consumes `agent_self_report` before draft validation. HTTP takes it from a header.
 fn draft(input: Value) -> Result<(Vec<crate::plans::PlannedOperation>, bool)> {
     const USAGE: &str = "Call review_entries with either `key` and `entries` (one write key, several records) or `operations` (ordered steps, each {\"key\", \"input\"}).";
     let Value::Object(mut object) = input else {
