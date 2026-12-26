@@ -1,20 +1,26 @@
 //! Proves that two browsers signing one person in at the same moment both get
-//! in (#1895), without 2FA and with it. A lock held on the table each sign-in
-//! writes last stops both inside their transactions, so every round meets the
-//! moment they could deadlock instead of hoping for it. Run it against a
+//! in (#1895), and that editing or removing an account while its holder signs
+//! in completes both (#1951), without 2FA and with it. A lock held on a table
+//! one side writes stops both inside their transactions, so every round meets
+//! the moment they could deadlock instead of hoping for it. Run it against a
 //! migrated disposable database with `BILIBI_SIGN_IN_RACE_DEMO=disposable`.
-use bilibi_database::Error;
-use bilibi_user::UserService;
+use bilibi_database::{Db, Error};
+use bilibi_database_pool::Pool;
+use bilibi_tenancy::Scope;
+use bilibi_user::{AccountField, CredentialError, UserService};
 use bilibi_walkthrough_fixture::{race, Held, PASSWORD};
 use hmac::{Hmac, KeyInit, Mac};
 use serde_json::json;
-use std::time::Duration;
+use std::{future::Future, sync::Arc, time::Duration};
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
 
 const ROUNDS: usize = 25;
+const ACCOUNT_ROUNDS: usize = 10;
 const STAFF: &str = "staff@example.test";
+const STAFF_ID: i64 = 3;
+const ADMIN: &str = "admin@example.test";
 const AUTHENTICATOR: &str = "core.user.authenticator";
 
 /// The authenticator code of the database's current 30-second step.
@@ -69,6 +75,118 @@ async fn waiting(client: &tokio_postgres::Client, count: i64) -> Result<(), Erro
     Err(Error::Internal)
 }
 
+/// Runs `first` until it waits for `table`, then `second` until it waits as
+/// well, lets the table go and returns what each answered.
+async fn meet<A, B>(
+    pool: &Pool,
+    client: &tokio_postgres::Client,
+    table: &str,
+    first: impl FnOnce(Db) -> A,
+    second: impl FnOnce(Db) -> B,
+) -> Result<(A::Output, B::Output), Error>
+where
+    A: Future<Output: Send> + Send + 'static,
+    B: Future<Output: Send> + Send + 'static,
+{
+    let held = Held::open(pool, &format!("LOCK TABLE {table} IN SHARE MODE")).await?;
+    let first = tokio::spawn(first(pool.open()));
+    let first_met = waiting(client, 1).await;
+    let second = tokio::spawn(second(pool.open()));
+    let both_met = waiting(client, 2).await;
+    held.release().await?;
+    first_met.and(both_met)?;
+    Ok((
+        first.await.map_err(|_| Error::Internal)?,
+        second.await.map_err(|_| Error::Internal)?,
+    ))
+}
+
+/// An administrator edits, then removes, the account while its holder gives
+/// the password. `entry` is the table that sign-in writes: `sessions`, or
+/// `user_sign_ins` when it stops at 2FA.
+async fn account_writes_beside_sign_in(
+    pool: &Pool,
+    client: &tokio_postgres::Client,
+    users: &Arc<UserService>,
+    admin: &Scope,
+    entry: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let pending = entry == "user_sign_ins";
+    let sign_in = || {
+        let users = users.clone();
+        move |mut db: Db| async move { users.login(&mut db, STAFF, PASSWORD).await }
+    };
+    let remove = || {
+        let (users, admin) = (users.clone(), admin.clone());
+        move |mut db: Db| async move { users.remove_membership(&mut db, &admin, STAFF_ID).await }
+    };
+    for round in 1..=ACCOUNT_ROUNDS {
+        let version: i64 = client
+            .query_one("SELECT version FROM users WHERE id=$1", &[&STAFF_ID])
+            .await?
+            .get(0);
+        let (service, scope) = (users.clone(), admin.clone());
+        let name = format!("Sam Staff {round}");
+        let (login, edited) = meet(pool, client, entry, sign_in(), move |mut db| async move {
+            service
+                .update_account(
+                    &mut db,
+                    &scope,
+                    STAFF_ID,
+                    version,
+                    AccountField::Name,
+                    &name,
+                )
+                .await
+        })
+        .await?;
+        let login = login.map_err(|error| format!("round {round}, beside an edit: {error:?}"))?;
+        assert_eq!(login.pending, pending);
+        edited.map_err(|error| format!("round {round}, editing: {error:?}"))?;
+
+        // The sign-in is first: it completes, and the removal ends it.
+        let (login, removed) = meet(pool, client, entry, sign_in(), remove()).await?;
+        login.map_err(|error| format!("round {round}, before a removal: {error:?}"))?;
+        removed.map_err(|error| format!("round {round}, removing: {error:?}"))?;
+        assert_eq!(live_entries(client).await?, 0);
+        restore(client).await?;
+
+        // The removal is first: the sign-in waits and is refused.
+        let requests = "user_two_factor_reset_requests";
+        let (removed, login) = meet(pool, client, requests, remove(), sign_in()).await?;
+        removed.map_err(|error| format!("round {round}, removing first: {error:?}"))?;
+        assert!(
+            matches!(login, Err(CredentialError::Rejected)),
+            "round {round}: a removed account's sign-in was not refused: {:?}",
+            login.err()
+        );
+        assert_eq!(live_entries(client).await?, 0);
+        restore(client).await?;
+    }
+    Ok(())
+}
+
+/// The account's sessions and pending sign-ins.
+async fn live_entries(client: &tokio_postgres::Client) -> Result<i64, Error> {
+    Ok(client
+        .query_one(
+            "SELECT (SELECT count(*) FROM sessions WHERE user_id=$1)+(SELECT count(*) FROM user_sign_ins WHERE user_id=$1 AND state='pending')",
+            &[&STAFF_ID],
+        )
+        .await?
+        .get(0))
+}
+
+/// Brings the removed account back for the next round.
+async fn restore(client: &tokio_postgres::Client) -> Result<(), Error> {
+    client
+        .batch_execute(&format!(
+            "UPDATE users SET status='active',deleted_at=NULL WHERE id={STAFF_ID}; UPDATE user_identities SET orphaned_at=NULL WHERE id={STAFF_ID}"
+        ))
+        .await?;
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::var("BILIBI_SIGN_IN_RACE_DEMO").as_deref() != Ok("disposable") {
@@ -111,6 +229,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     println!("PASS: {ROUNDS} times, two browsers signed one person in at the same moment and both got a session");
 
+    let login = users.login(db, ADMIN, PASSWORD).await?;
+    let admin = app.security.guard(db, &login.token).await?;
+    db.release();
+    account_writes_beside_sign_in(&pool, &client, &users, &admin, "sessions").await?;
+    println!("PASS: {ACCOUNT_ROUNDS} times each, an account was edited and removed while its holder signed in; neither failed and a removed account kept no session");
+
     let login = users.login(db, STAFF, PASSWORD).await?;
     let staff = app.security.guard(db, &login.token).await?;
     let key = users
@@ -135,34 +259,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         forget_code(&client).await?;
         let now = code(&client, &key).await?;
 
-        let held = Held::open(&pool, "LOCK TABLE user_sign_ins IN SHARE MODE").await?;
-        let (mut unit, service) = (pool.open(), users.clone());
-        let starting = tokio::spawn(async move { service.login(&mut unit, STAFF, PASSWORD).await });
-        let first_met = waiting(&client, 1).await;
-        let (mut unit, service) = (pool.open(), users.clone());
-        let finishing = tokio::spawn(async move {
-            service
-                .complete_sign_in(
-                    &mut unit,
-                    &earlier.token,
-                    &earlier.csrf,
-                    AUTHENTICATOR,
-                    &now,
-                )
-                .await
-        });
-        let both_met = waiting(&client, 2).await;
-        held.release().await?;
-        first_met.and(both_met)?;
-
-        let finished = finishing
-            .await?
+        let (one, two) = (users.clone(), users.clone());
+        let (later, finished) = meet(
+            &pool,
+            &client,
+            "user_sign_ins",
+            move |mut db| async move { one.login(&mut db, STAFF, PASSWORD).await },
+            move |mut db| async move {
+                two.complete_sign_in(&mut db, &earlier.token, &earlier.csrf, AUTHENTICATOR, &now)
+                    .await
+            },
+        )
+        .await?;
+        let finished = finished
             .map_err(|error| format!("round {round}, finishing 2FA: {error:?}"))?
             .ok_or("the first browser's code was refused")?;
         app.security.guard(db, &finished.token).await?;
-        let later = starting
-            .await?
-            .map_err(|error| format!("round {round}, starting beside 2FA: {error:?}"))?;
+        let later =
+            later.map_err(|error| format!("round {round}, starting beside 2FA: {error:?}"))?;
         assert!(later.pending);
         forget_code(&client).await?;
         let later = users
@@ -179,5 +293,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         db.release();
     }
     println!("PASS: {ROUNDS} times, one browser finished 2FA while another gave the password, and both got a session");
+
+    account_writes_beside_sign_in(&pool, &client, &users, &admin, "user_sign_ins").await?;
+    println!("PASS: {ACCOUNT_ROUNDS} times each, an account was edited and removed while its holder gave the password before 2FA; neither failed and a removed account kept no pending sign-in");
     Ok(())
 }

@@ -401,7 +401,7 @@ impl UserService {
             let account = tx
                 .sql()
                 .query_one(
-                    "SELECT COALESCE(u.work_email,i.email) FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.id=$2 FOR SHARE OF i",
+                    "SELECT COALESCE(u.work_email,i.email) FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.id=$2 FOR KEY SHARE OF u FOR SHARE OF i",
                     &[&tenant, &s.user()],
                 )
                 .await?

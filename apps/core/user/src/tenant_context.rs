@@ -203,7 +203,7 @@ impl UserService {
             let row = tx
                 .sql()
                 .query_one(
-                    "SELECT i.password_hash,i.id FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.deleted_at IS NULL AND i.status='active' WHERE u.tenant_id=$1 AND u.id=$2 AND u.deleted_at IS NULL AND u.status='active' FOR SHARE OF i",
+                    "SELECT i.password_hash,i.id FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.deleted_at IS NULL AND i.status='active' WHERE u.tenant_id=$1 AND u.id=$2 AND u.deleted_at IS NULL AND u.status='active' FOR KEY SHARE OF u FOR SHARE OF i",
                     &[&target, &target_user],
                 )
                 .await

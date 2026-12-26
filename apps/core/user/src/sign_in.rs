@@ -170,10 +170,12 @@ impl UserService {
         }
         let mut tx = self.mutations.begin(&mut *client, context).await?;
         // Serialize against password replacement between verification and admission.
-        // `admit` updates this row. Two sign-ins that shared it first would each
+        // `admit` updates the identity. Two sign-ins that shared it first would each
         // wait there for the other, so one that will admit takes it whole now.
+        // The account comes first, as in every account write: the insert below
+        // shares it anyway, and asking only then deadlocks with an account edit.
         let hold = if pending { "SHARE" } else { "UPDATE" };
-        let row = tx.sql().query_opt(&format!("SELECT i.password_hash,i.id FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.deleted_at IS NULL AND i.status='active' WHERE u.tenant_id=$1 AND u.id=$2 AND u.deleted_at IS NULL AND u.status='active' FOR {hold} OF i"), &[&tenant,&user]).await?;
+        let row = tx.sql().query_opt(&format!("SELECT i.password_hash,i.id FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.deleted_at IS NULL AND i.status='active' WHERE u.tenant_id=$1 AND u.id=$2 AND u.deleted_at IS NULL AND u.status='active' FOR KEY SHARE OF u FOR {hold} OF i"), &[&tenant,&user]).await?;
         let Some(row) = row.filter(|row| row.get::<_, String>(0) == stored) else {
             let _ = tx.rollback().await;
             crate::door_audit::sign_in_refused(
@@ -238,7 +240,7 @@ impl UserService {
             let stored: String = tx
                 .sql()
                 .query_one(
-                    "SELECT i.password_hash,i.id FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.id=$2 FOR SHARE OF i",
+                    "SELECT i.password_hash,i.id FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.id=$2 FOR KEY SHARE OF u FOR SHARE OF i",
                     &[&tenant, &user],
                 )
                 .await?
