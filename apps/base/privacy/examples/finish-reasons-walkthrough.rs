@@ -108,14 +108,23 @@ async fn wait(
     Ok(privacy.request(client, scope, id).await?)
 }
 /// The finish job's failure code and the request's audit rows recording `code`.
+/// The queue records the job's code after the attempt has already named it on
+/// the request, so this waits for the job, within 90 seconds.
 async fn recorded(client: &Client, id: i64, code: &str) -> Result<(Option<String>, i64)> {
-    let job: Option<String> = client
-        .query_one(
-            "SELECT failure_code FROM base_queue_jobs WHERE worker_id=$1 AND (args->>'request_id')::bigint=$2 ORDER BY id DESC LIMIT 1",
-            &[&FINISH_WORKER, &id],
-        )
-        .await?
-        .get(0);
+    let mut job: Option<String> = None;
+    for _ in 0..180 {
+        job = client
+            .query_one(
+                "SELECT failure_code FROM base_queue_jobs WHERE worker_id=$1 AND (args->>'request_id')::bigint=$2 ORDER BY id DESC LIMIT 1",
+                &[&FINISH_WORKER, &id],
+            )
+            .await?
+            .get(0);
+        if job.as_deref() == Some(code) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
     let audit: i64 = client
         .query_one(
             "SELECT count(*) FROM base_audit_mutations WHERE tenant_id=1 AND auditable_type='base/privacy.request' \
