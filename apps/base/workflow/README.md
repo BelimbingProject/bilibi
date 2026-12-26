@@ -695,7 +695,7 @@ Approval stays mandatory unless the adapter returns `true` from `ApprovalAdapter
 3. On `Some((id, policy))`, submit through `submit_approval_in`. On `None`, finish through the owner's normal mutation, recording who finished from the sealed scope. Return an audited owner change. No approval or vote took place.
 4. Propagate every error, including `NotFound`. Only an absent setting returns `None`. A broken or misdirected reference fails closed. The mandatory lookup still requires a published rule.
 
-In **Approval rules**, switch off **Require approval for new requests** to withdraw the current version. The same case policy operation accepts `company`, the published ID in `expected`, `withdraw: true` and a reason. Omit `policy` for withdrawal. The operation rechecks the management permission, company and version under the publication lock. Audit records the person and reason. Pending requests keep their saved rules, votes and owner controls, including for cover, reminders and later steps. Publishing again creates a new version.
+In **Approval rules**, switch off **Require approval for new requests** to withdraw the current version. The same case policy operation accepts `company`, the published ID in `expected`, `withdraw: true` and a reason. Omit `policy` for withdrawal. The operation rechecks the management permission, company and version under the publication lock. Audit records the person and reason. Pending requests keep their routing and votes. Their safety controls include any tighter requirements published since submission, even after withdrawal or republication. Publishing again creates a new version.
 
 ### Upgrading an existing approval
 
@@ -708,7 +708,7 @@ SELECT base_workflow_install_approval_policy(
 ) FROM companies_with_prior_approval;
 ```
 
-Supply the case key, its required decision permission and the upgrade reason. The final argument requires a decision reason and defaults to false. Use this only for an equivalent one-step rule with an independent permission holder and no cover. The first version has a null publisher. A retry preserves later publications and withdrawals. The owner retains its earlier evidence and must account for pending work in its migration.
+Supply the case key, its required decision permission and the upgrade reason. Pass `true` to require a decision reason or `false` to make it optional. Use this only for an equivalent one-step rule with an independent permission holder and no cover. The first version has a null publisher. A retry preserves later publications and withdrawals. The owner retains its earlier evidence and must account for pending work in its migration.
 
 ### Submission and decisions
 

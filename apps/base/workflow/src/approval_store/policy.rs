@@ -84,6 +84,7 @@ impl Engine {
         saved: &ApprovalRequest,
         case: &ApprovalCase,
     ) -> Result<(i64, ApprovalPolicy)> {
+        let optional = self.approval_is_optional(case.key)?;
         let live = match self
             .current_policy(sql, scope, saved.company, case.key)
             .await?
@@ -92,22 +93,47 @@ impl Engine {
                 policy.validate(case)?;
                 return Ok((id, policy));
             }
-            None if !self.approval_is_optional(case.key)? => return Err(Error::NotFound),
+            None if !optional => return Err(Error::NotFound),
             other => other,
         };
         let mut policy =
             Self::policy_version(sql, scope, saved.company, case.key, saved.policy_id).await?;
         policy.validate(case)?;
-        // Withdrawal affects only new submissions. A published replacement can
-        // still tighten safety controls, but never reroutes an existing round.
-        let Some((id, live)) = live else {
-            return Ok((saved.policy_id, policy));
+        if let Some((_, current)) = &live {
+            current.validate(case)?;
+        }
+        let replacements = if optional {
+            sql.query(
+                "SELECT replacement.id, replacement.policy
+                 FROM base_workflow_approval_policies original
+                 JOIN base_workflow_approval_policies replacement
+                   ON replacement.tenant_id = original.tenant_id
+                  AND replacement.company_id = original.company_id
+                  AND replacement.case_key = original.case_key
+                  AND replacement.version > original.version
+                 WHERE original.tenant_id=$1 AND original.company_id=$2
+                   AND original.case_key=$3 AND original.id=$4
+                 ORDER BY replacement.version",
+                &[&scope.tenant(), &saved.company, &case.key, &saved.policy_id],
+            )
+            .await?
+            .into_iter()
+            .map(|row| {
+                let replacement = serde_json::from_value(row.get(1)).map_err(|_| Error::Invalid)?;
+                Ok((row.get(0), replacement))
+            })
+            .collect::<Result<Vec<_>>>()?
+        } else {
+            live.into_iter().collect()
         };
-        live.validate(case)?;
-        policy.allow_preparer &= live.allow_preparer;
-        policy.distinct_stages |= live.distinct_stages;
-        policy.approval_reason |= live.approval_reason;
-        Ok((id, policy))
+        let mut control_id = saved.policy_id;
+        for (id, replacement) in replacements {
+            policy.allow_preparer &= replacement.allow_preparer;
+            policy.distinct_stages |= replacement.distinct_stages;
+            policy.approval_reason |= replacement.approval_reason;
+            control_id = id;
+        }
+        Ok((control_id, policy))
     }
 
     pub async fn approval_policy(

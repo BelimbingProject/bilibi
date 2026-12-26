@@ -7,7 +7,7 @@ ALTER TABLE base_workflow_approval_policies ADD CONSTRAINT approval_upgrade_acto
 -- selected from its legacy records. No runtime grant or SECURITY DEFINER.
 CREATE FUNCTION base_workflow_install_approval_policy(
     tenant bigint, company bigint, approval_case text, permission text,
-    reason text, require_reason boolean DEFAULT false
+    reason text, require_reason boolean
 ) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE
     setting_key text := 'workflow.approval.policy.' || approval_case;
