@@ -16,6 +16,7 @@ bilibi-consent = { path = "consent" }
 bilibi-currency = { path = "currency" }
 bilibi-document = { path = "document" }
 bilibi-geonames = { path = "geonames" }
+bilibi-knowledge = { path = "knowledge" }
 bilibi-party = { path = "party" }
 bilibi-person = { path = "person" }
 bilibi-portal = { path = "portal" }

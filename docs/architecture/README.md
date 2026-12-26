@@ -135,7 +135,7 @@ Each Domain and each Extension lives in its own repository, with one or more mod
 | Layer | Modules |
 | --- | --- |
 | Base | See the generated [Base capability map](../../apps/base/CAPABILITIES.md) for modules and their contracts |
-| Core | `activity`, `address`, `affiliation`, `agent`, `company`, `consent`, `currency`, `document`, `geonames`, `party`, `person`, `portal`, `product`, `team`, `tenant`, `user`, `work_calendar` |
+| Core | `activity`, `address`, `affiliation`, `agent`, `company`, `consent`, `currency`, `document`, `geonames`, `knowledge`, `party`, `person`, `portal`, `product`, `team`, `tenant`, `user`, `work_calendar` |
 
 - `base/security` is a compatibility facade over Session, Tenancy and Authz.
 - Not ported: a plugin system, a Laravel compatibility layer, adoption of a Belimbing database.
