@@ -123,3 +123,19 @@ pub fn country_override(country: &str) -> Option<&'static str> {
         .find(|(code, _)| *code == country)
         .map(|(_, locale)| *locale)
 }
+
+/// Search by region, language or locale code. Only supported codes are offered.
+pub struct LocaleField;
+
+impl LocaleField {
+    pub fn choices() -> bilibi_ui::CodedField {
+        bilibi_ui::CodedField::new(
+            SUPPORTED
+                .iter()
+                .map(|entry| {
+                    bilibi_ui::Choice::new(format!("{} · {}", entry.code, entry.label), entry.code)
+                })
+                .collect(),
+        )
+    }
+}

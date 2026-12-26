@@ -4,6 +4,8 @@ Global geographic reference data: countries, first-level divisions (Admin1),
 postcodes and cities. No tenant column, no owner. Callers use `Geonames`
 (registry service `core/geonames.lookup`); table layout and SQL stay private.
 
+For country inputs use [`CountryField::load(geo, db)`](../../base/ui/README.md#coded-fields). It uses `country_options` for the same names and ISO codes as address forms. Check the submitted country with `country_known`.
+
 ## Initial reference data
 
 `bilibi-web migrate` installs countries and Admin1 divisions in the same transaction as the schema, ready for address forms before the app starts. `migrations/003-countries-admin1.sql` embeds a GeoNames snapshot of 251 countries and 3,865 divisions. Cities and postcodes stay empty until an operator imports them. `Geonames::presence()` reports the current counts; lookups with no matching data still return `None`, `[]` or a zero-total `Page`.

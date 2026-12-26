@@ -26,6 +26,8 @@ Attach a paginated list's `Pagination` directly to its `FlexTable` with `.pagina
 
 ## History
 
+For secondary history, call `history.expandable_card("status-changes", "status change", change_count)?`. Use a card ID distinct from the timeline ID. The closed card shows the owner's change count and opens to the full chronology. A zero count returns empty HTML.
+
 Render `history::History::new(id, label, events, &display.timezone, display.mode.as_str())` with `Html::render`. Pass events in display order with stable page-unique IDs and UTC `jiff::Timestamp` instants. The component groups adjacent events by the date in the top-bar zone and follows changes to the display mode.
 
 Set the event circle, person and tags from the facts the reader may see. Use `Person::ai` with the recorded handle for AI changes. Use `Details` with an entry ID and approved display facts; it opens under the entry. For an AI change, name the account it acted for as a fact. Supply display strings and mask sensitive values before passing anything to the component. A failure takes a plain reason and an optional shared `Button` wired to the owner action.
@@ -346,6 +348,14 @@ Below `md` the board shows one column at a time with a column switcher whose lin
 `RelatedRecord` (a named pill through `RecordLink`, or unavailable) and `RecordPicker` (a server-driven combobox inside the owner's live `Form`) show and choose a reference to another module's record. Base Records resolves names and hits with the reader's permissions; this crate only draws them: [`../records/README.md`](../records/README.md). The picker shares the `Combobox` dropdown and keyboard controls, while typing still posts the search field after a 300 ms debounce. Hits show the record name. `PickerHit::kind_label` is empty when returned matches have one kind, or a singular noun when matches span several kinds. A picker that is a record page's fact (saving a pick or clear at once) uses `in_fact()`: its label is for screen readers and its clear button says Remove. Several pickers on one page share fixed pick and clear events and tell them apart with `key(field)`, sent as `key`. For a picker inside a `data-change` form, pass a field to `form_choice(field)` with the current `kind:id` or an empty value. Picking or clearing updates the hidden input and sends a form change. A picker with its own pick event raises that event alone for a pick: the form's change is not also sent for the query typed to find the record, and typing in the box again sends the search as before. Use `hint(text)` to show guidance before and after selection. A field the form needs uses `required()`: its label shows the required star both while searching and once a record is chosen, and the search box is `required`.
 
 Set `PickerHit::instant` from the reader’s `DisplayContext::render` when a hit needs a timestamp. It appears on its own line below the name, so a truncated name leaves the timestamp visible. The timestamp follows the reader’s time display, including device-local time. Use `detail_below()` to place `PickerHit::kind_label` on a second muted line instead of inline, and `open_on_focus()` to open the dropdown with initial hits as soon as the search box takes focus.
+
+For server-searched inline facts, Escape cancels the `InlinePicker` even while results are open and returns focus to its pencil.
+
+## Coded fields
+
+Use `CountryField::load(geo, db).await?`, `CurrencyField::choices(&current)` or `LocaleField::choices()` from the catalogue owner. Each returns a `CodedField`. Use `.in_form(id, name, label).value(code)` for a searchable `Combobox` or `.inline(field)?` with an `InlineField` holding the saved code for an `InlineChoice`. Both show the catalogue label and post the code. If a saved inline code is absent from the catalogue, the fact uses the field's display value. The record owner validates the code on save.
+
+For staff assignments use [StaffInlinePicker](../../core/user/README.md#staff-choice).
 
 ## Time zone field
 

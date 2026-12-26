@@ -468,16 +468,20 @@ impl State {
                 fact.reference_event(actor, operator(fact).map(|user| names.label(user)))
             })
             .collect::<Result<Vec<_>>>()?;
-        render(
-            History::new(
-                "workflow-status-history",
-                "Status history",
-                events,
-                &display.timezone,
-                display.mode.as_str(),
-            )
-            .empty(EmptyState::missing("No history yet", "")),
+        let changes = self
+            .history
+            .iter()
+            .filter(|fact| fact.kind == "transition" && fact.from_status != fact.status)
+            .count();
+        History::new(
+            "workflow-status-history",
+            "Status history",
+            events,
+            &display.timezone,
+            display.mode.as_str(),
         )
+        .expandable_card("workflow-reference-history", "status change", changes)
+        .map_err(|_| Error::Internal)
     }
 }
 

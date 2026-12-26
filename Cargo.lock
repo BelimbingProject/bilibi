@@ -1371,6 +1371,7 @@ dependencies = [
  "bilibi-module-registry",
  "bilibi-settings",
  "bilibi-tenancy",
+ "bilibi-ui",
  "icu_decimal",
  "icu_locale",
  "inventory",

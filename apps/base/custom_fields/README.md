@@ -54,6 +54,10 @@ Four steps in the owning module.
 
    A `.normalized()` search kind passes `bilibi_searchable_json(custom_fields)` instead of `custom_fields`.
 
+## Inline facts
+
+Use `CustomFields::inline_facts` to add the reader’s visible definitions to a record’s `Facts`. Pass the saved values, version, edit permission and commit states in `InlineFacts`. Each edit sends one `cf_<key>` to the owner’s save event. Pass a callback for record references that uses the reader’s resolved pills and the page’s picker events. [Company](../../core/company/src/web/detail_facts.rs) shows both the editor and the read-only view.
+
 ## Behaviour
 
 | Rule | Detail |

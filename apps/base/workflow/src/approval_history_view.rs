@@ -5,7 +5,7 @@ use bilibi_principal_directory::{PrincipalKind, PrincipalRef, Query};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     history::{Circle, Details, Event, History, Person},
-    EmptyState, Html,
+    Html,
 };
 use serde_json::Value;
 
@@ -39,19 +39,19 @@ pub(crate) async fn render_history(
         .iter()
         .map(|fact| approval_event(fact, history, label))
         .collect::<Result<Vec<_>>>()?;
-    Html::render(
-        &History::new(
-            "approval-history",
-            "Approval history",
-            events,
-            &display.timezone,
-            display.mode.as_str(),
-        )
-        .empty(EmptyState::missing(
-            "No history yet",
-            "History appears after a request is submitted.",
-        )),
+    let changes = history
+        .events
+        .iter()
+        .filter(|fact| !matches!(fact["event"].as_str(), Some("submitted" | "routed")))
+        .count();
+    History::new(
+        "approval-history",
+        "Approval history",
+        events,
+        &display.timezone,
+        display.mode.as_str(),
     )
+    .expandable_card("approval-history-card", "change", changes)
     .map_err(|_| Error::Internal)
 }
 

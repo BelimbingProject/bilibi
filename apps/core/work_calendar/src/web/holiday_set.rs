@@ -3,7 +3,7 @@
 //! may manage calendars renames it and changes its country and division in
 //! place, adds a holiday, renames one in its row and removes one (confirmed).
 //! The default year is this year in the company's zone.
-use super::holiday_sets::{countries, divisions, shown};
+use super::holiday_sets::{divisions, shown};
 use super::*;
 use crate::{
     contributions::{CALENDARS_PATH, SETS_PATH},
@@ -79,7 +79,7 @@ pub(super) struct Record {
     framed: bool,
     /// The place choices of the in-place editors, read on the first load
     /// and the divisions again when the set's country changes.
-    countries: Vec<Choice>,
+    countries: Option<bilibi_ui::CodedField>,
     divisions: (Option<String>, Vec<Choice>),
 }
 impl Record {
@@ -101,7 +101,7 @@ impl Record {
                 .map_err(|_| Error::Internal)?,
             rows_changed: true,
             framed: request.framed,
-            countries: Vec::new(),
+            countries: None,
             divisions: (None, Vec::new()),
         })
     }
@@ -143,8 +143,9 @@ impl Record {
             self.columns
                 .load(&set.holidays.rows, |h| h.date.to_string());
         }
-        if self.countries.is_empty() {
-            self.countries = countries(db, &self.pages.geonames).await?;
+        if self.countries.is_none() {
+            self.countries =
+                Some(bilibi_geonames::CountryField::load(&self.pages.geonames, db).await?);
         }
         if self.divisions.0 != set.country_iso {
             let country = set.country_iso.clone().unwrap_or_default();
@@ -552,17 +553,21 @@ impl Record {
                 Fact {
                     title: "Country",
                     id: "holiday-set-country-fact",
-                    value: render(InlineChoice {
-                        field: inline(
-                            "holiday-set-country",
-                            "country_iso",
-                            "Edit country",
-                            &country,
-                        )
-                        .allow_empty(),
-                        display: Html::text(&shown(&self.countries, &country)),
-                        editor: editor("country_iso", "Country", &country, &self.countries)?,
-                    })?,
+                    value: render(
+                        self.countries
+                            .clone()
+                            .ok_or(Error::Internal)?
+                            .inline(
+                                inline(
+                                    "holiday-set-country",
+                                    "country_iso",
+                                    "Edit country",
+                                    &country,
+                                )
+                                .allow_empty(),
+                            )
+                            .map_err(|_| Error::Internal)?,
+                    )?,
                 },
                 Fact {
                     title: "Division",

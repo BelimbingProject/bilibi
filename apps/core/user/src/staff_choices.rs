@@ -113,6 +113,12 @@ pub struct StaffChoice {
     pub name: String,
 }
 
+impl StaffChoice {
+    fn picker_label(&self) -> String {
+        format!("{} (account #{})", self.name, self.id)
+    }
+}
+
 /// Live staff only, as `standing` proves them on every sign-in: an active
 /// identity, an active and not SCIM-deactivated account, and a linked Person
 /// that has not been retired. Shared by the staff search and
@@ -223,5 +229,67 @@ impl UserService {
         let scope = self.fresh(&**client, scope).await?;
         self.search_staff_on(&**client, &scope, capability, text)
             .await
+    }
+}
+
+/// Read-first owner or assignee. Supply the current staff member separately
+/// from the authorized search results: typing must never change the read value.
+pub struct StaffInlinePicker<'a> {
+    pub id: &'a str,
+    pub label: &'a str,
+    pub selected: Option<&'a StaffChoice>,
+    pub editable: bool,
+    pub editing: bool,
+    pub query: &'a str,
+    pub hits: &'a [StaffChoice],
+    pub open_event: &'a str,
+    pub search_event: &'a str,
+    pub pick_event: &'a str,
+    pub clear_event: &'a str,
+    pub cancel_event: &'a str,
+    pub status: bilibi_ui::CommitStatus,
+}
+
+impl StaffInlinePicker<'_> {
+    /// Search posts `staff[search]`; a pick raises `record=<account id>`.
+    pub fn inline(self) -> bilibi_ui::InlinePicker {
+        let selected_label = self.selected.map(StaffChoice::picker_label);
+        bilibi_ui::InlinePicker {
+            id: self.id.into(),
+            label: self.label.into(),
+            form_id: format!("{}-form", self.id),
+            search_name: "staff[search]".into(),
+            selected: self
+                .selected
+                .map(|staff| staff.id.to_string())
+                .unwrap_or_default(),
+            display: bilibi_ui::Html::text(selected_label.as_deref().unwrap_or("Unassigned")),
+            editable: self.editable,
+            editing: self.editing,
+            query: self.query.into(),
+            placeholder: selected_label.unwrap_or_default(),
+            hits: self
+                .hits
+                .iter()
+                .map(|staff| bilibi_ui::PickerHit {
+                    value: staff.id.to_string(),
+                    label: staff.picker_label(),
+                    kind_label: String::new(),
+                    instant: None,
+                })
+                .collect(),
+            open_event: self.open_event.into(),
+            search_event: self.search_event.into(),
+            pick_event: self.pick_event.into(),
+            clear_event: if self.selected.is_some() {
+                self.clear_event.into()
+            } else {
+                String::new()
+            },
+            clear_label: format!("Clear {}", self.label),
+            cancel_event: self.cancel_event.into(),
+            key: String::new(),
+            status: self.status,
+        }
     }
 }

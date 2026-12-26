@@ -273,6 +273,26 @@ impl<'a> History<'a> {
         self
     }
 
+    /// A secondary timeline with the owner's change count and the full chronology.
+    pub fn expandable_card(
+        &self,
+        id: &str,
+        change: &str,
+        count: usize,
+    ) -> askama::Result<crate::Html> {
+        if count == 0 {
+            return Ok(crate::Html::EMPTY);
+        }
+        let suffix = if count == 1 { "" } else { "s" };
+        crate::Html::render(&crate::ExpandableCard {
+            id,
+            title: self.label,
+            summary: &format!("{count} {change}{suffix}"),
+            body: crate::Html::render(self)?,
+            ..Default::default()
+        })
+    }
+
     fn starts_day(&self, &index: &usize) -> bool {
         index == 0
             || self.entries[index - 1].moment(self.mode).date

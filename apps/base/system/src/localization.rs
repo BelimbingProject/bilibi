@@ -2,12 +2,12 @@ use super::{render, SystemPages, LOCALE_SET, LOCALIZATION_MANAGE};
 use askama::Template;
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
-use bilibi_locale::{Resolved, Source, SUPPORTED};
+use bilibi_locale::{LocaleField, Resolved, Source};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    forms::{Choice, Field, InputKind},
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    Button, ButtonVariant, Card, Fact, Facts, FlashMap, Header, Html, PageVariant, StatusKind,
+    Attrs, Button, ButtonVariant, Card, Combobox, Fact, Facts, FlashMap, Header, Html, PageVariant,
+    StatusKind,
 };
 use serde_json::{json, Value};
 
@@ -29,18 +29,18 @@ impl Editor {
             .locales
             .resolve_global(&**client, scope, None)
             .await?;
-        let mut options: Vec<_> = SUPPORTED
-            .iter()
-            .map(|entry| Choice::new(format!("{} ({})", entry.label, entry.code), entry.code))
-            .collect();
-        options.sort_by(|a, b| a.label.cmp(&b.label));
         let form = render(LocaleForm {
-            field: Field::in_form("localization", "locale")
-                .id("localization-locale-select")
-                .kind(InputKind::Select)
-                .label("Locale")
+            field: LocaleField::choices()
+                .in_form(
+                    "localization-locale-select",
+                    "localization[locale]",
+                    "Locale",
+                )
                 .value(resolved.locale)
-                .options(options)
+                .attrs(Attrs {
+                    required: true,
+                    ..Attrs::default()
+                })
                 .wrapper_class("mb-0")
                 .hint("Sets how dates and numbers look, and the default language."),
             save: render(Button {
@@ -144,13 +144,13 @@ impl LiveState<Scope, Error> for Editor {
 }
 #[derive(Template)]
 #[template(
-    source = r#"{% import "forms.html" as form %}<form id="localization-form" data-event="save_locale" class="ui-form ui-inset">{% call form::input(field=field) %}{% endcall %}<div class="flex justify-end">{{ save|safe }}</div></form>"#,
+    source = r#"{% import "forms.html" as form %}<form id="localization-form" data-event="save_locale" class="ui-form ui-inset">{% call form::combobox(combo=field) %}{% endcall %}<div class="flex justify-end">{{ save }}</div></form>"#,
     ext = "html"
 )]
 // `save` is the legacy Company edit envelope in live.js; locale uses the
 // generic event path so form values keep their names at the payload root.
 struct LocaleForm {
-    field: Field,
+    field: Combobox,
     save: Html,
 }
 #[derive(Template)]

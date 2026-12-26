@@ -515,8 +515,8 @@ struct MutedHtml {
 /// current currency, the used ones first. Its `name` is the inline field's,
 /// which is how the hook finds the control to commit.
 fn currency_editor(id: &str, name: &str, choices: &[Currency], value: &str) -> bilibi_ui::Combobox {
-    bilibi_ui::Combobox::new(id, name)
-        .options(choices.iter().map(|currency| currency.choice()).collect())
+    crate::CurrencyField::choices(choices)
+        .in_form(id, name, "")
         .value(value)
         .placeholder("Choose a currency")
         .aria_label("Currency")

@@ -159,7 +159,7 @@
           this.cancel(false)
         }
       }
-      this.el.addEventListener("keydown", this.onKeyDown)
+      this.el.addEventListener("keydown", this.onKeyDown, true)
       this.el.addEventListener("bilibi:event", this.onEvent)
       this.el.addEventListener("focusout", this.onFocusOut)
       document.addEventListener("pointerdown", this.onPointerDown)
@@ -194,7 +194,7 @@
       }
     },
     destroyed() {
-      this.el.removeEventListener("keydown", this.onKeyDown)
+      this.el.removeEventListener("keydown", this.onKeyDown, true)
       this.el.removeEventListener("bilibi:event", this.onEvent)
       this.el.removeEventListener("focusout", this.onFocusOut)
       document.removeEventListener("pointerdown", this.onPointerDown)

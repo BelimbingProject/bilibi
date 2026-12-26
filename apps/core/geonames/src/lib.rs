@@ -17,7 +17,7 @@ mod web;
 pub use contributions::{LIST, UPDATE, VIEW};
 pub use lookup::{
     country_known, country_summary, format_ambiguous_admin1, normalize_iso, Admin1Resolution,
-    Geonames,
+    CountryField, Geonames,
 };
 pub use model::*;
 pub use query::*;

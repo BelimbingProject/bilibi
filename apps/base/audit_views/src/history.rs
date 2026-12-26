@@ -62,6 +62,7 @@ struct Panel {
     pages: Panels,
     id: String,
     kinds: Vec<String>,
+    own_kind_count: usize,
     /// `None` reads every record under `kinds`.
     record: Option<String>,
     /// What the page's kinds hold; empty for one record.
@@ -158,6 +159,7 @@ fn records(text: &str, kinds: &[String]) -> Result<Vec<RecordSet>> {
 struct HistoryPanel<'a> {
     id: &'a str,
     title: &'a str,
+    count: String,
     limit_note: String,
     field: Field,
     person: Field,
@@ -217,6 +219,7 @@ impl Page<Scope, Error> for Panels {
                 .get("kinds")
                 .map(|kinds| kinds.split(',').map(str::trim).map(str::to_owned).collect())
                 .unwrap_or_default();
+            let own_kind_count = kinds.len();
             // The kinds other modules write beside these records, under the
             // same id, join the trail.
             let extra: Vec<String> = kinds
@@ -276,6 +279,7 @@ impl Page<Scope, Error> for Panels {
                 },
                 id,
                 kinds,
+                own_kind_count,
                 record,
                 records,
                 title,
@@ -315,6 +319,20 @@ fn filter_field(
 impl Panel {
     async fn read(&self, db: &mut Db, scope: &Scope) -> Result<String> {
         let trail = self.trail(db, scope).await?;
+        let own_kinds = &self.kinds[..self.own_kind_count];
+        let changes = trail
+            .entries
+            .iter()
+            .filter(|entry| {
+                entry.event != "created"
+                    || (self.record.is_some() && !own_kinds.contains(&entry.auditable_type))
+            })
+            .count();
+        let count = if trail.more && changes > 0 {
+            format!("{changes}+")
+        } else {
+            changes.to_string()
+        };
         let records = &self.pages.records;
         let mut fields = BTreeSet::new();
         let mut people = BTreeMap::new();
@@ -365,6 +383,7 @@ impl Panel {
         HistoryPanel {
             id: &self.id,
             title: &self.title,
+            count,
             limit_note: if trail.more {
                 format!("Latest {TRAIL} changes")
             } else {

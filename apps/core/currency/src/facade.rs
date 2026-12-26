@@ -1172,3 +1172,12 @@ impl Currencies {
         Ok(Ok(rate))
     }
 }
+
+/// Use the tenant's ordered catalogue for both form and record choices.
+pub struct CurrencyField;
+
+impl CurrencyField {
+    pub fn choices(current: &[Currency]) -> bilibi_ui::CodedField {
+        bilibi_ui::CodedField::new(current.iter().map(Currency::choice).collect())
+    }
+}

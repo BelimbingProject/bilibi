@@ -279,7 +279,7 @@ Width is a shared decision. Every page uses `PageVariant`. `List` and `Detail` t
 - **Urgent state and its action lead the record.** Put current status, owner, any overdue or blocked reason (naming what is due and when), and the primary action that clears or advances it in the header or first card, never below capture metadata.
 - **Group facts by subject and fold blank enrichment.** Keep each `Facts` group to one subject (6 to 8 fields). Put street, postcode, locality and country in `core/address` or their own `Facts` row so an address never splits across unrelated columns. Fold mostly-empty enrichment fields into `Fold` or `ExpandableCard`.
 - **One control per job.** Every editable fact on a record page opens from its value and pencil (`InlineEdit`, `InlineChoice`, `InlinePicker`), including when unassigned, never an `Edit` mode button or a `Change` button beside pencils. On/off is always `Toggle`. The `"close"` (`×`) icon only dismisses overlays and never deletes or cancels a row.
-- **Earn every panel, heading and number.** Never repeat the page title, status or active tab in a subtitle or child heading. Render `History` inside a closed `ExpandableCard` and omit it before the first change. Show every score, priority or rank with its scale or reason, and hide `0` when no scoring rule applies.
+- **Earn every panel, heading and number.** Never repeat the page title, status or active tab in a subtitle or child heading. Keep [secondary history](apps/base/ui/README.md#history) closed by default. Show every score, priority or rank with its scale or reason, and hide `0` when no scoring rule applies.
 - A section is a card with a heading, optional count, description and actions, then its facts or table. When the actions do not fit beside the heading (four buttons on a phone), they move to their own row under it; they never cover the heading.
 - Facts wrap long identifiers without changing the copied text. They read like the filled-in form without its boxes: a small muted label (the floated label's size and ink) over the value, no dividers. They flow on a grid that follows the card's width: one column on a phone, two on a normal screen, three on a wide one. A long text or `pre` value takes the whole row. Split a card's facts into several `Facts` to start a new row, as Address Details does for its street lines.
 - An inline editor opens as the floating field in the fact's place and size, so nothing moves between reading and editing (`[data-fact]` in `assets/css/app.css`).
@@ -288,7 +288,7 @@ Width is a shared decision. Every page uses `PageVariant`. `List` and `Detail` t
 - **Choices:** `InlineChoice`. The read state is the trigger.
 - The field shows "Saving…" where the person typed. A refusal is never a silent revert.
 - Outcomes use `CommitStates`. A saved write shows the standard success flash and nothing beside the fact (no "Saved" badge); a refusal or failure stays beside its fact until it is fixed. A refused write must not return a fatal error. Contract: `docs/inline-editing.md`.
-- Back is a plain link (`BackLink`). History is a quiet disclosure, not a button.
+- Back is a plain link (`BackLink`). [Record audit history](apps/base/audit_views/README.md#record-history-recordhistory-embed) opens from a quiet disclosure.
 - A quiet action that submits uses `ActionLink` with `href` and `method`.
 
 ## History

@@ -9,7 +9,7 @@ use bilibi_ui::{
     page::{
         Change, LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PageRequest, Subscription,
     },
-    Card, Combobox, Form, Html, NoticeKind, PanelNotice,
+    Card, Form, Html, NoticeKind, PanelNotice,
 };
 use serde_json::{json, Value};
 
@@ -113,9 +113,12 @@ impl DisplayCurrencyPanel {
             })?);
         }
         let combobox = render(
-            Combobox::new("appearance-display-currency", "display_currency")
-                .label("Display currency")
-                .options(self.currencies.iter().map(Currency::choice).collect())
+            crate::CurrencyField::choices(&self.currencies)
+                .in_form(
+                    "appearance-display-currency",
+                    "display_currency",
+                    "Display currency",
+                )
                 .value(&self.stored_code)
                 .placeholder("Choose a currency")
                 .hint("Show converted amounts beside each record currency, or leave empty.")

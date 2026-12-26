@@ -138,6 +138,9 @@ pub(crate) struct Detail {
     framed: bool,
     zone: BrowserZone,
     statuses: CommitStates,
+    // Freeze the version shown when the picker opens, even across live refreshes.
+    assignee_version: i64,
+    assignee_search: Option<String>,
     confirm: Option<Confirm>,
     dialog: Option<Dialog>,
     query: String,
@@ -167,6 +170,8 @@ impl Detail {
             framed,
             zone: BrowserZone::new(),
             statuses: CommitStates::default(),
+            assignee_version: 0,
+            assignee_search: None,
             confirm: None,
             dialog: None,
             query: String::new(),
@@ -501,6 +506,23 @@ impl Detail {
         }
         match name {
             "browser_timezone" => self.zone.accept(value),
+            "open_assignee" => self.assignee_search = Some(String::new()),
+            "search_assignee" => {
+                if let Some(query) = &mut self.assignee_search {
+                    let form =
+                        params::form_values_checked(value, "staff", bilibi_user::STAFF_SEARCH_MAX)
+                            .map_err(Error::refused)?;
+                    *query = form.get("search").cloned().unwrap_or_default();
+                }
+            }
+            "cancel_assignee" => self.assignee_search = None,
+            "save_field" if value.get("record").is_some() => {
+                if self.assignee_search.take().is_some() {
+                    let pick = json!({"id": self.id.to_string(), "field": "assignee",
+                        "version": self.assignee_version.to_string(), "value": value["record"]});
+                    self.save_field(db, scope, credential, &pick).await?;
+                }
+            }
             "save_field" => self.save_field(db, scope, credential, value).await?,
             "respond" => {
                 let form = params::form_values_checked(value, "answer", params::FIELD_LIMIT)
@@ -1102,22 +1124,38 @@ impl Detail {
                 })?,
             ));
         }
-        let assignee = a.assignee_user_id.to_string();
-        let assignee_name = name(a.assignee_user_id);
-        let mut options = vec![(assignee_name.as_str(), assignee.as_str())];
-        if a.assignee_user_id != scope.user() {
-            options.push((scope.user_name.as_str(), "me"));
-        }
+        let hits = match &self.assignee_search {
+            Some(query) if editable => {
+                self.pages
+                    .users
+                    .search_staff(db, scope, crate::MANAGE, query)
+                    .await?
+            }
+            _ => Vec::new(),
+        };
         items.push((
             "Assigned to",
             "assignee".into(),
-            self.choice(
-                words,
-                a,
-                "assignee",
-                (&assignee, &assignee_name),
-                &options,
-                editable,
+            render(
+                bilibi_user::StaffInlinePicker {
+                    id: "activity-assignee",
+                    label: words.field("assignee_user_id", "Assigned to"),
+                    selected: Some(&bilibi_user::StaffChoice {
+                        id: a.assignee_user_id,
+                        name: name(a.assignee_user_id),
+                    }),
+                    editable,
+                    editing: self.assignee_search.is_some(),
+                    query: self.assignee_search.as_deref().unwrap_or_default(),
+                    hits: &hits,
+                    open_event: "open_assignee",
+                    search_event: "search_assignee",
+                    pick_event: "save_field",
+                    clear_event: "",
+                    cancel_event: "cancel_assignee",
+                    status: self.statuses.get("assignee"),
+                }
+                .inline(),
             )?,
         ));
         // Sharing needs a related record whose readers it is shared with.
@@ -1696,6 +1734,12 @@ impl Detail {
                 .unwrap_or_default();
         }
         let editable = self.pages.activities.may_edit(db, scope, &a).await?;
+        if !editable {
+            self.assignee_search = None;
+        }
+        if self.assignee_search.is_none() {
+            self.assignee_version = a.version;
+        }
         let series = self.pages.activities.series(db, scope, &a).await?;
         let mut actions = Html::EMPTY;
         if editable && !a.is_closed() && a.shape().closing().is_some() {

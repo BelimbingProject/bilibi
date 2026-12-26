@@ -140,6 +140,7 @@ UI = ("apps/base/ui/",)
 RULES = [
     ("crates or exceptions outside the Platform's lints", lints),
     ("forbidden code", per_file(lambda *file: script("forbidden-code").problems(*file))),
+    ("record controls and headings", per_file(lambda *file: script("ui-controls").problems(*file))),
     ("lists that do not name their table", list_columns),
     ("hand-written gaps", per_file(lambda *file: script("page-spacing").problems(*file))),
     ("money rounded outside the shared rule", per_file(lambda *file: script("money-rounding").problems(*file))),
