@@ -131,10 +131,6 @@ struct Delivery {
     link: String,
 }
 
-pub(crate) fn wait_to_resend() -> Error {
-    Error::Refused("Wait a minute before requesting another link.".into())
-}
-
 impl UserService {
     pub(crate) fn verification_configured(&self) -> bool {
         self.signer.key.is_some()
@@ -144,11 +140,10 @@ impl UserService {
         &self,
         sql: &tokio_postgres::Transaction<'_>,
         scope: &Scope,
-        lock: bool,
     ) -> Result<Option<Delivery>, CredentialError> {
         self.sessions.require_portable_authority(sql, scope).await?;
         let (tenant, user) = (scope.tenant(), scope.user());
-        let to = recipient(sql, tenant, user, lock)
+        let to = recipient(sql, tenant, user, true)
             .await?
             .ok_or(Error::Forbidden)?;
         if to.verified {
@@ -177,25 +172,14 @@ impl UserService {
         }))
     }
 
-    pub(crate) async fn preview_verification(
-        &self,
-        sql: &tokio_postgres::Transaction<'_>,
-        scope: &Scope,
-    ) -> Result<(), CredentialError> {
-        self.prepare_verification(sql, scope, false)
-            .await?
-            .ok_or_else(wait_to_resend)?;
-        Ok(())
-    }
-
     // Reserve the minute on the locked identity, in the caller's transaction.
-    // A preview or rolled-back profile change never spends the mail budget.
+    // A rolled-back profile change never spends the mail budget.
     async fn reserve_verification(
         &self,
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
     ) -> Result<Option<Delivery>, CredentialError> {
-        let Some(mail) = self.prepare_verification(tx.sql(), scope, true).await? else {
+        let Some(mail) = self.prepare_verification(tx.sql(), scope).await? else {
             return Ok(None);
         };
         let identity = mail.identity;
@@ -243,7 +227,7 @@ impl UserService {
         let mail = self
             .reserve_verification(&mut tx, &scope)
             .await?
-            .ok_or_else(wait_to_resend)?;
+            .ok_or_else(|| Error::Refused("Wait a minute before requesting another link.".into()))?;
         tx.commit().await?;
         db.release();
         self.mailer

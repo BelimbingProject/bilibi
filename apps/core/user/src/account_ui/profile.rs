@@ -6,8 +6,8 @@ use super::*;
 use crate::{
     accounts::{profile_fields, FieldError},
     preference_operations::{LANDING_READ, LANDING_RESTORE, LANDING_SET},
-    profile_agent::{READ, REMOVE_IMAGE, SEND_VERIFICATION, UPDATE},
-    LandingPage,
+    profile_agent::{READ, REMOVE_IMAGE, UPDATE},
+    CredentialError, LandingPage,
 };
 use bilibi_agent_api::{page::Call, Error as OperationError};
 use bilibi_database::Db;
@@ -25,10 +25,17 @@ inventory::submit! { bilibi_module_registry::Contribution::new(
     bilibi_module_registry::Provenance { module: "core/user", source: file!(), line: line!() },
     &bilibi_module_registry::contributions::PageWrites {
         service: SERVICE,
-        contracts: &[("save_profile", UPDATE), ("remove_profile_image", REMOVE_IMAGE), ("send_verification", SEND_VERIFICATION), ("save_profile", LANDING_SET), ("save_profile", LANDING_RESTORE)],
-        pending: bilibi_module_registry::contributions::Pending::HumanOnly {
-            events: &["save_profile_image"],
-            reason: "Uploading a profile picture requires the image bytes and Media upload proof from the browser." },
+        contracts: &[("save_profile", UPDATE), ("remove_profile_image", REMOVE_IMAGE), ("save_profile", LANDING_SET), ("save_profile", LANDING_RESTORE)],
+        pending: bilibi_module_registry::contributions::Pending::Multiple(&[
+            bilibi_module_registry::contributions::Pending::HumanOnly {
+                events: &["save_profile_image"],
+                reason: "Uploading a profile picture requires the image bytes and Media upload proof from the browser.",
+            },
+            bilibi_module_registry::contributions::Pending::HumanOnly {
+                events: &["send_verification"],
+                reason: "Sending a sign-in email confirmation requires the account holder's portable browser session.",
+            },
+        ]),
     },
 ) }
 
@@ -523,35 +530,44 @@ impl Profile {
     }
 
     async fn send_verification(&mut self, request: &mut LiveRequest<'_, Scope>) -> Result<()> {
-        match self
+        let message = match self
             .pages
-            .contracts
-            .submit(
+            .users
+            .send_email_verification(
                 request.db,
-                &Call {
-                    scope: request.scope,
-                    credential: request.credential,
-                    service: SERVICE,
-                    event: "send_verification",
-                    contract: SEND_VERIFICATION,
-                },
-                json!({}),
+                request.credential,
+                &request.scope.csrf,
             )
             .await
         {
-            Ok(_) => self
-                .flash
-                .success("Check your inbox for the confirmation link."),
-            Err(OperationError::Backend(Error::Refused(message))) => {
-                let profile = self.read(request.db, request.scope, READ).await?;
-                if profile["can_confirm"] == false {
-                    self.confirmation_address = None;
-                }
-                self.flash.error(&message);
+            Ok(()) => {
+                self.flash
+                    .success("Check your inbox for the confirmation link.");
+                return Ok(());
             }
-            Err(OperationError::Backend(Error::Unauthorized)) => return Err(Error::Unauthorized),
-            Err(_) => self.flash.error("The confirmation link could not be sent."),
+            Err(CredentialError::Other(Error::Unauthorized)) => return Err(Error::Unauthorized),
+            Err(CredentialError::Other(Error::Refused(message))) => message,
+            Err(CredentialError::AlreadyVerified) => {
+                "This email address is already confirmed.".into()
+            }
+            Err(CredentialError::VerificationUnavailable) => {
+                "Ask your administrator to set up email confirmation.".into()
+            }
+            Err(CredentialError::Delivery) => {
+                self.flash
+                    .error("The confirmation link could not be sent. Try again in a minute.");
+                return Ok(());
+            }
+            Err(_) => {
+                self.flash.error("The confirmation link could not be sent.");
+                return Ok(());
+            }
+        };
+        let profile = self.read(request.db, request.scope, READ).await?;
+        if profile["can_confirm"] == false {
+            self.confirmation_address = None;
         }
+        self.flash.error(&message);
         Ok(())
     }
 

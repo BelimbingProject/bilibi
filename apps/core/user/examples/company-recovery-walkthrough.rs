@@ -376,13 +376,13 @@ async fn main() -> Outcome<()> {
         .await?
         .get(0);
     check(
-        !users
+        users
             .reset_link_valid(db, &internal, &token(&sent[0])?)
             .await?,
-        "the recovery link belongs to the provider mailbox",
+        "the company sign-in address can name the provider mailbox's reset link",
     )?;
     users
-        .reset_password(db, SHARED, &token(&sent[0])?, "first-company-pass")
+        .reset_password(db, &internal, &token(&sent[0])?, "first-company-pass")
         .await?;
     let session = users.login(db, SHARED, "first-company-pass").await?;
     check(

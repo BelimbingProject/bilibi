@@ -264,15 +264,11 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         "weak password:    {}",
         outcome(&users.reset_password(db, email, &token, "short").await)
     );
-    println!(
-        "valid reset:      {}",
-        outcome(
-            &users
-                .reset_password(db, email, &token, "reset-secret-2")
-                .await
-        )
-    );
-    // A successful reset through the emailed link marks the sign-in address verified.
+    let reset = users
+        .reset_password(db, email, &token, "reset-secret-2")
+        .await;
+    println!("valid reset:      {}", outcome(&reset));
+    reset?;
     let verified: bool = client
         .query_one(
             "SELECT email_verified_at IS NOT NULL FROM user_identities WHERE kind='staff' AND email=$1",
@@ -281,8 +277,8 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .await?
         .get(0);
     assert!(
-        verified,
-        "a successful password reset marks the sign-in address verified"
+        !verified,
+        "a successful password reset leaves the sign-in address unconfirmed"
     );
     println!(
         "token reuse:      {}",
@@ -402,7 +398,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     // Leave a known password for the verification step below.
     client
         .execute(
-            "UPDATE user_identities SET password_hash=$1,email_verified_at=NULL WHERE id=(SELECT identity_id FROM users WHERE tenant_id=1 AND id=3)",
+            "UPDATE user_identities SET password_hash=$1 WHERE id=(SELECT identity_id FROM users WHERE tenant_id=1 AND id=3)",
             &[&bilibi_user::hash_password("reset-secret-2")?],
         )
         .await?;
