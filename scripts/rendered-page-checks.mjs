@@ -292,16 +292,23 @@ function measurePage() {
       add('facts', `${grid.querySelector('dl')?.id || 'Facts'}: ${facts.length} fields, ${blanks.length} visible dashes above the fold`);
     }
   }
-  const values = new Set(visible('[data-badge], [data-fact] > dd').map(readText));
+  const badges = new Set(visible('[data-page-header] [data-badge]').map(readText));
+  const statuses = new Set(visible('[data-fact] > dd')
+    .filter(dd => dd.previousElementSibling?.matches('dt') && /^status$/i.test(readText(dd.previousElementSibling)))
+    .map(readText));
+  for (const status of statuses) {
+    if (status && status !== '—' && badges.has(status)) add('echo', 'Header badge repeats the status fact');
+  }
   for (const subtitle of visible('[data-page-header] > div:first-child > p')) {
-    if (readText(subtitle) && values.has(readText(subtitle))) {
-      add('echo', 'Page subtitle repeats a badge or fact');
-    }
+    const text = readText(subtitle);
+    if (text && (badges.has(text) || statuses.has(text))) add('echo', 'Page subtitle repeats the status');
   }
   const headings = visible('h2, h3, [role="heading"]');
   for (const tab of visible('[data-tab][aria-current="page"]')) {
     const heading = headings.find(h => tab.compareDocumentPosition(h) & Node.DOCUMENT_POSITION_FOLLOWING);
-    if (heading && readText(tab).replace(/\s+\d+$/, '') === readText(heading)) {
+    const count = tab.querySelector(':scope > span.tabular-nums');
+    const label = count ? readText(tab).slice(0, -readText(count).length).trim() : readText(tab);
+    if (heading && label === readText(heading)) {
       add('echo', `Active tab${tab.id ? ' ' + tab.id : ''} repeats the next heading`);
     }
   }

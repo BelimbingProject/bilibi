@@ -44,9 +44,9 @@ SKIPPED_READ_MESSAGE = (
     "Return a refused form with `.map_err(Error::refused)?`. Skipping it saves the values the form was opened with, "
     "not what the person typed (apps/base/ui/README.md, Form size)."
 )
-REFUSAL = re.compile(r"\byou do not have permission\b", re.I)
+REFUSAL = re.compile(r"\byou (?:do not|no longer) have permission\b", re.I)
 DESK = re.compile(
-    r'\b(?:(?:select|choose) a company (?:first|to work in|in the desk switcher)\b|no (?:active )?company is available\b'
+    r'\b(?:you have no desk\b|(?:select|choose) a company (?:first|to work in|in the desk switcher)\b|no (?:active )?company is available\b'
     r'|select a company[.!]|EmptyState::missing\(\s*"(?:Select|Choose) a company")', re.I
 )
 COMMENT = ("//", "/*", "*")

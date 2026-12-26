@@ -2,7 +2,7 @@
 import re
 
 VAGUE = r'Everything else|Shape|Extra fields|Other figures|Additional details|Metadata'
-CODE = re.compile(r'(?:\w+_id|country(?:_code|_iso)?|currency(?:_code)?|time_?zone|locale(?:_code)?)$', re.I)
+CODE = re.compile(r'(?:country(?:_code|_iso)?|currency(?:_code)?|time_?zone|locale(?:_code)?)$', re.I)
 FIELD = re.compile(r'\b(Field::(?:in_form|named)|InlineField::new)\s*\(')
 CONTROL = re.compile(r'\b(Card|ExpandableCard|SectionHeading|Fold|Tab|IconButton|Button)\s*\{')
 SETTER = re.compile(r'\s*\.\w+\s*\(')
@@ -47,13 +47,17 @@ def fields(text):
         if re.search(r'\.form_choice\(\s*$', prefix):
             continue
         inline = match[1] == 'InlineField::new'
+        hint = ''
         if inline:
             if re.search(r'(?:\.inline|InlineChoice\s*\{\s*field:)\s*\(?\s*$', prefix):
                 continue
             binding = re.search(r'let (?:mut )?(\w+)\s*=\s*$', prefix)
             if binding:
                 var = binding[1]
-                following = text[stop:].split('let ' + var + ' =', 1)[0][:1200]
+                following = text[stop:stop+1200].split('let ' + var + ' =', 1)[0]
+                assigned = re.search(rf'\b{var}\.hint\s*=\s*"([^"]+)"', following)
+                if assigned:
+                    hint = assigned[1]
                 if re.search(rf'InlineChoice\s*\{{[^}}]*\b{var}\b|\.inline\(\s*{var}\b', following):
                     continue
         offset = 0 if match[1] == 'Field::named' else 1
@@ -64,16 +68,24 @@ def fields(text):
             continue  # The catalogue editor changes the name itself.
         if inline and len(parts) > 2:
             words = parts[2].strip().strip('"').removeprefix('Edit ')
-        if '(JSON)' in words.upper():
+        key = key.rstrip(']').split('[')[-1]
+        label_key = words.lower().replace(' ', '_')
+        typed_id = (key.endswith('_id') or label_key.endswith('_id')) and 'InputKind::Select' not in control
+        if re.search(r'\bJSON\b', f'{words} {hint}', re.I) or re.search(r'\.hint\(\s*"[^"]*\bJSON\b', control, re.I):
             yield match.start(), "Offer typed fields instead of asking someone to edit JSON."
-        elif CODE.fullmatch(key) or CODE.fullmatch(words.replace(' ', '_')) or words.lower().endswith(' id'):
+        elif CODE.fullmatch(key) or CODE.fullmatch(label_key) or typed_id:
             yield match.start(), PICK
-        elif (inline and key.endswith(('_date', '_on')) and 'input_type("date")' not in control
-              and re.search(r'(?i)date|YYYY-MM-DD', words)):
-            yield match.start(), 'Use input_type("date") with the reader’s formatted date.'
+        elif ((key == 'date' or key.endswith('_date') or re.search(r'\bdate\b|YYYY-MM-DD', words, re.I))
+              and not re.search(r'input_type\("date|InputKind::(?:Date|Select)', control)):
+            yield match.start(), 'Use InputKind::Date or inline input_type("date") with a formatted date.'
 
 
 def controls(text):
+    for match in re.finditer(r'\bHistory::new\s*\(', text):
+        statement = text[text.rfind(';', 0, match.start())+1:match.start()]
+        after = text[end(text, match.end()):].split(';', 1)[0]
+        if 'ExpandableCard' not in statement and '.expandable_card(' not in after:
+            yield match.start(), "Use History::expandable_card for a secondary timeline."
     for pattern, message in [(HEADING, NAME), (CLOSE, ICON), (RAW_ICON, ICON)]:
         for match in pattern.finditer(text):
             yield match.start(), message
@@ -95,8 +107,6 @@ def controls(text):
         else:
             if re.search(rf'\b(?:title|label):\s*(?:Html::text\()?\s*"(?:{VAGUE})"', body):
                 yield match.start(), NAME
-            if kind == 'Card' and 'History::new(' in body and 'expandable_card(' not in body and 'ExpandableCard' not in body:
-                yield match.start(), "Use History::expandable_card for a secondary timeline."
 
 
 def problems(path, text):

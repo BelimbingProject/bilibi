@@ -33,6 +33,8 @@ use std::sync::{Arc, OnceLock};
 
 pub use bilibi_records::Reference;
 pub use contributions::{MANAGE, MANAGE_ALL, VIEW, VIEW_ALL};
+
+bilibi_user::declare_staff_assignment!("core/activity", bilibi_user::StaffAssignment::new(MANAGE));
 pub use feed::{
     FeedKey, FeedKeyPage, FeedKeyQuery, FeedKeySort, FEED_PATH, FEED_RECORD, STEP_UP_FEED_KEY,
 };
@@ -1092,6 +1094,7 @@ inventory::submit! { Module {
     }}, Service { id: web::SERVICE, factory: |s| {
         Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
             activities: s.get(SERVICE)?,
+            users: s.get("core/user.accounts")?,
             records: s.get(bilibi_records::SERVICE)?,
             contracts: s.get(bilibi_agent_api::page::SERVICE)?,
             directory: s.get("base/principal_directory.directory")?,

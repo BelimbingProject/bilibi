@@ -32,6 +32,7 @@ pub const SERVICE: &str = "core/activity.pages";
 
 pub struct Pages {
     pub activities: Arc<Activities>,
+    pub users: Arc<bilibi_user::UserService>,
     pub records: Arc<Records>,
     pub contracts: Arc<PageContracts>,
     pub directory: Arc<PrincipalDirectory>,
@@ -44,6 +45,7 @@ impl Pages {
     fn shared(&self) -> Self {
         Self {
             activities: self.activities.clone(),
+            users: self.users.clone(),
             records: self.records.clone(),
             contracts: self.contracts.clone(),
             directory: self.directory.clone(),

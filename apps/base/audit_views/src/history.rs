@@ -158,6 +158,7 @@ fn records(text: &str, kinds: &[String]) -> Result<Vec<RecordSet>> {
 struct HistoryPanel<'a> {
     id: &'a str,
     title: &'a str,
+    count: String,
     limit_note: String,
     field: Field,
     person: Field,
@@ -315,6 +316,18 @@ fn filter_field(
 impl Panel {
     async fn read(&self, db: &mut Db, scope: &Scope) -> Result<String> {
         let trail = self.trail(db, scope).await?;
+        // Count authorized saves before filtering. In a collection, adding
+        // a record is itself a change. Keep a truncated trail reachable.
+        let changes = trail
+            .entries
+            .iter()
+            .filter(|entry| self.record.is_none() || entry.event != "created")
+            .count();
+        let count = if trail.more {
+            format!("{changes}+")
+        } else {
+            changes.to_string()
+        };
         let records = &self.pages.records;
         let mut fields = BTreeSet::new();
         let mut people = BTreeMap::new();
@@ -365,6 +378,7 @@ impl Panel {
         HistoryPanel {
             id: &self.id,
             title: &self.title,
+            count,
             limit_note: if trail.more {
                 format!("Latest {TRAIL} changes")
             } else {

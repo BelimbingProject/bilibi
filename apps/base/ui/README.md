@@ -351,9 +351,9 @@ Set `PickerHit::instant` from the reader’s `DisplayContext::render` when a hit
 
 ## Coded fields
 
-Use `CountryField::load(geo, db).await?`, `CurrencyField::load(currencies, client, scope).await?` or `LocaleField::choices()` from the catalogue owner. Each returns a `CodedField`. Use `.in_form(id, name, label).value(code)` for a searchable `Combobox` or `.inline(field)?` with an `InlineField` holding the saved code for an `InlineChoice`. Both show the catalogue label and post the code. The record owner validates it on save.
+Use `CountryField::load(geo, db).await?`, `CurrencyField::choices(&current)` or `LocaleField::choices()` from the catalogue owner. Each returns a `CodedField`. Use `.in_form(id, name, label).value(code)` for a searchable `Combobox` or `.inline(field)?` with an `InlineField` holding the saved code for an `InlineChoice`. Both show the catalogue label and post the code. The record owner validates it on save.
 
-For staff assignments use [StaffInlinePicker](../../core/user/README.md#staff-choice). An empty assignment keeps the same pencil and keyboard controls through `InlinePicker::unassigned`.
+For staff assignments use [StaffInlinePicker](../../core/user/README.md#staff-choice). An empty assignment keeps the same pencil and keyboard controls.
 
 ## Time zone field
 
@@ -361,7 +361,7 @@ For staff assignments use [StaffInlinePicker](../../core/user/README.md#staff-ch
 
 - **Search on the server.** Typing posts `{form}[{key}_search]`; answer with `bilibi_datetime::timezone_hits(query, current)` (at most 20 zones, each with its UTC offset now), so the page never carries the ~600 zones.
 - **In a form** (a create dialog): `in_form(errors)` draws a `RecordPicker` with `form_choice`. A pick fills the hidden `{form}[{key}]` and sends the form's change; the zone then shows with its offset beside Change. Add `hint` and `required` on the returned picker.
-- **As a record fact** that saves at once: `inline(TimeZoneFact { .. })` draws an `InlinePicker`; a pick raises its pick event with `record=<zone>`. Core Company's Time zone fact is the running owner.
+- **As a record fact** that saves at once: `fact(TimeZoneFact { .. })` draws an `InlinePicker`; a pick raises its pick event with `record=<zone>`. Core Company's Time zone fact is the running owner.
 - **Check on save.** A hit raises the bare zone name; the owner still validates it with `bilibi_datetime::valid_timezone`.
 - Pass the held zone with `chosen(zone, offset)`, the offset from `bilibi_datetime::utc_offset_label`.
 

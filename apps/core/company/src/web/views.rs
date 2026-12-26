@@ -893,7 +893,7 @@ pub(super) fn time_zone_fact(
             picker.hits.to_vec(),
         )
         .chosen(&picker.zone.effective, "")
-        .inline(TimeZoneFact {
+        .fact(TimeZoneFact {
             display: &text,
             editable,
             editing: picker.changing,

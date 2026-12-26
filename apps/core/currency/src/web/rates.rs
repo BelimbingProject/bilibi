@@ -17,10 +17,10 @@ use bilibi_database::{Error, Result};
 use bilibi_settings::Target;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    error_sentence, params, Attrs, BuiltinColumn, Button, ButtonVariant, Card, Choice,
-    ColumnsOutcome, Combobox, CommitStates, ConfirmDialog, CreateButton, ErrorSummary, Field,
-    FlexRow, FlexTable, Form, Html, IconButton, InlineEdit, InlineField, InputKind, ListColumns,
-    ListSpec, ListState, Modal, PageCounts, Pagination, SectionHeading, StatusKind, TableEmpty,
+    error_sentence, params, Attrs, BuiltinColumn, Button, ButtonVariant, Card, ColumnsOutcome,
+    CommitStates, ConfirmDialog, CreateButton, ErrorSummary, Field, FlexRow, FlexTable, Form, Html,
+    IconButton, InlineEdit, InlineField, InputKind, ListColumns, ListSpec, ListState, Modal,
+    PageCounts, Pagination, SectionHeading, StatusKind, TableEmpty,
 };
 use jiff::civil::Date;
 use rust_decimal::Decimal;
@@ -748,7 +748,7 @@ impl Rates {
     /// amount and its currency. Typing in either row answers in the other.
     fn check_card(&self, current: &[Currency], edits: bool) -> Result<Html> {
         let check = &self.check;
-        let options: Vec<Choice> = current.iter().map(|currency| currency.choice()).collect();
+        let options = crate::CurrencyField::choices(current);
         let row = |amount: &str, code: &str, side: &str, label: &str| -> Result<Html> {
             render(FieldRow {
                 fields: vec![
@@ -764,9 +764,13 @@ impl Rates {
                             .wrapper_class("mb-3 sm:mb-0"),
                     )?,
                     render(
-                        Combobox::new(format!("convert_{side}"), format!("convert[{side}]"))
-                            .label(format!("{label} currency"))
-                            .options(options.clone())
+                        options
+                            .clone()
+                            .in_form(
+                                &format!("convert_{side}"),
+                                &format!("convert[{side}]"),
+                                &format!("{label} currency"),
+                            )
                             .value(code)
                             .placeholder("Choose a currency")
                             .wrapper_class("mb-0"),
@@ -837,11 +841,11 @@ impl Rates {
                 .map(|messages| rate_errors(key, messages))
                 .unwrap_or_default()
         };
-        let options: Vec<Choice> = current.iter().map(|currency| currency.choice()).collect();
+        let options = crate::CurrencyField::choices(current);
         let combo = |key: &str, label: &str, hint: &str| {
-            Combobox::new(format!("rate_{key}"), format!("rate[{key}]"))
-                .label(label)
-                .options(options.clone())
+            options
+                .clone()
+                .in_form(&format!("rate_{key}"), &format!("rate[{key}]"), label)
                 .value(value(key))
                 .placeholder("Choose a currency")
                 .hint(hint)

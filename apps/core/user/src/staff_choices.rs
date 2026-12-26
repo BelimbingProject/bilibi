@@ -256,10 +256,10 @@ impl StaffInlinePicker<'_> {
                 .selected
                 .map(|staff| staff.id.to_string())
                 .unwrap_or_default(),
-            display: self
-                .selected
-                .map(|staff| bilibi_ui::Html::text(&staff.name))
-                .unwrap_or_default(),
+            display: self.selected.map_or_else(
+                || bilibi_ui::Html::text("Unassigned"),
+                |staff| bilibi_ui::Html::text(&staff.name),
+            ),
             editable: self.editable,
             editing: self.editing,
             query: self.query.into(),
@@ -277,12 +277,15 @@ impl StaffInlinePicker<'_> {
             open_event: self.open_event.into(),
             search_event: self.search_event.into(),
             pick_event: self.pick_event.into(),
-            clear_event: self.clear_event.into(),
+            clear_event: if self.selected.is_some() {
+                self.clear_event.into()
+            } else {
+                String::new()
+            },
             clear_label: format!("Clear {}", self.label),
             cancel_event: self.cancel_event.into(),
             key: String::new(),
             status: self.status,
         }
-        .unassigned()
     }
 }

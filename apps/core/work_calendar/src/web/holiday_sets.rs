@@ -60,16 +60,6 @@ fn columns() -> Vec<BuiltinColumn> {
         BuiltinColumn::new("scope", "Applies to"),
     ]
 }
-/// The imported countries (`"Name (ISO)"`, ISO). An empty choice is a set
-/// kept for no one place.
-pub(super) async fn countries(db: &Db, geonames: &Geonames) -> Result<Vec<Choice>> {
-    Ok(geonames
-        .country_options(db)
-        .await?
-        .into_iter()
-        .map(|(label, iso)| Choice::new(label, iso))
-        .collect())
-}
 /// The divisions of `country`, name first and code after; none without one.
 pub(super) async fn divisions(db: &Db, geonames: &Geonames, country: &str) -> Result<Vec<Choice>> {
     if country.is_empty() {
@@ -103,7 +93,7 @@ pub(super) struct Sets {
     draft: Option<Draft>,
     /// The dialog's place choices, read once a dialog opens and again only
     /// when its country changes.
-    countries: Vec<Choice>,
+    countries: Option<bilibi_ui::CodedField>,
     divisions: (String, Vec<Choice>),
     flash: Flash,
     redirect: Option<String>,
@@ -119,15 +109,16 @@ impl Sets {
             entries: Vec::new(),
             total: 0,
             draft: None,
-            countries: Vec::new(),
+            countries: None,
             divisions: (String::new(), Vec::new()),
             flash: Flash::default(),
             redirect: None,
         })
     }
     async fn place_choices(&mut self, db: &Db, country: &str) -> Result<()> {
-        if self.countries.is_empty() {
-            self.countries = countries(db, &self.pages.geonames).await?;
+        if self.countries.is_none() {
+            self.countries =
+                Some(bilibi_geonames::CountryField::load(&self.pages.geonames, db).await?);
         }
         if self.divisions.0 != country {
             self.divisions = (
@@ -304,36 +295,24 @@ impl Sets {
                 .value(value(key))
                 .errors(errors(key))
         };
-        let combo = |key: &str, label: &str, options: Vec<Choice>, placeholder: &str| {
-            Combobox::new(
-                format!("holiday-set-new-{}", key.replace('_', "-")),
-                format!("set[{key}]"),
-            )
-            .label(label)
-            .options(options)
-            .value(value(key))
-            .placeholder(placeholder)
-            .errors(errors(key))
-        };
         let country = value("country_iso");
         let mut place = vec![render(
-            combo(
-                "country_iso",
-                "Country",
-                self.countries.clone(),
-                "Choose a country",
-            )
-            .hint("Optional country from imported place names."),
+            self.countries
+                .clone()
+                .ok_or(Error::Internal)?
+                .in_form("holiday-set-new-country-iso", "set[country_iso]", "Country")
+                .value(&country)
+                .placeholder("Choose a country")
+                .errors(errors("country_iso")),
         )?];
         if !country.is_empty() {
             place.push(render(
-                combo(
-                    "admin1_code",
-                    "Division",
-                    self.divisions.1.clone(),
-                    "Choose a division",
-                )
-                .hint("Optional: a state's own holidays."),
+                Combobox::new("holiday-set-new-admin1-code", "set[admin1_code]")
+                    .label("Division")
+                    .options(self.divisions.1.clone())
+                    .value(value("admin1_code"))
+                    .placeholder("Choose a division")
+                    .errors(errors("admin1_code")),
             )?);
         }
         let mut code = field("code", "Code")

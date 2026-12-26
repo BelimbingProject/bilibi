@@ -23,9 +23,6 @@
 {% call ui::section_heading(id="workflow-reference-work-heading", title="Pending work", count=Some(work_count)) %}{% endcall %}
 {{ work_table }}
 </section>
-<section id="workflow-reference-history" class="ui-before">
-{% call ui::section_heading(id="workflow-reference-history-heading", title="History") %}{% endcall %}
-{{ history }}
-</section>
+{% if !history.is_empty() %}<section class="ui-before">{{ history }}</section>{% endif %}
 {% endcall %}
 </div>

@@ -969,11 +969,6 @@ impl State {
                     parts.push(render(Cluster {
                         parts: vec![Html::text(&detail_rule_summary(&history.request.stages))],
                     })?);
-                    parts.push(render(SectionHeading {
-                        id: "approval-history-heading",
-                        title: "History",
-                        ..SectionHeading::default()
-                    })?);
                     parts.push(
                         crate::approval_history_view::render_history(
                             &self.pages,

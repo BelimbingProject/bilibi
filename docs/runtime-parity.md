@@ -34,7 +34,7 @@ Leave out `--email` for a page that needs no sign-in, such as `/login`. The pass
 | Warning | Meaning |
 | --- | --- |
 | facts | A group shows more than ten facts or at least six dashes above the fold. |
-| echo | The subtitle repeats a badge or fact, or the first heading repeats the active tab. |
+| echo | The header, subtitle or status fact repeats a status, or the first heading repeats the active tab. |
 | empty-card | An open secondary card shows an empty state without an action. |
 | sideways | The page, main panel or open dialog scrolls sideways. A wide table may still scroll inside the table frame. |
 | covered | The middle of a control is covered, so a click or a tap lands on something else. A sticky or fixed bar that clears when the control scrolls into view is left alone. |
