@@ -1665,6 +1665,23 @@ async fn main() -> Outcome {
                 && http_rev["review_url"].as_str() == Some(expected_rev_url.as_str()),
             &http_rev,
         );
+        checks.expect(
+            "HTTP review creation returns link identifiers and standard API metadata only",
+            http_rev.as_object().is_some_and(|fields| {
+                fields.keys().all(|field| {
+                    matches!(
+                        field.as_str(),
+                        "review_id"
+                            | "review_url"
+                            | "tenant_id"
+                            | "tenant_name"
+                            | "chat_waiting"
+                            | "company_left_out"
+                    )
+                })
+            }),
+            &http_rev,
+        );
         let (cli_rev_status, status_exit) = cli.json(&["review-status", &http_rev_id]).await?;
         checks.expect(
             "HTTP-only client reads review status via GET /api/v1/reviews/{id}",

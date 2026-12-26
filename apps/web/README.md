@@ -231,7 +231,7 @@ The agent's self-report (ADR 01, "Agent identity at runtime") is `X-Bilibi-Agent
 
 ## Versioned review endpoints
 
-- `POST /api/v1/reviews` accepts `{"key":"…","entries":[…]}` for one write operation or `{"operations":[…]}` for ordered `{"key":"…","input":{…}}` steps. Either form accepts optional `replaces`. The response includes `review_id` and the same-origin `review_url` for the person to open.
+- `POST /api/v1/reviews` accepts `{"key":"…","entries":[…]}` for one write operation or `{"operations":[…]}` for ordered `{"key":"…","input":{…}}` steps. Either form accepts optional `replaces`. The response contains `review_id`, the same-origin `review_url` for the person to open, and `replaces` when a replacement was requested, alongside the standard HTTP API metadata.
 - `GET /api/v1/reviews/{id}` accepts an optional whole-number `wait_seconds` from 0 to 25 (default 0). Use the 32-character lowercase hexadecimal `review_id`. See the [shared review contract](../base/agent_api/README.md#editable-write-reviews) for standing and outcomes.
 
 # MCP (`src/mcp.rs`)

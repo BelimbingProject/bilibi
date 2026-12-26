@@ -49,6 +49,7 @@ pub(super) async fn create(State(app): State<App>, request: Request) -> Response
         let (keys, single) = extract_attempt(&fields);
         named = keys;
         let authority = Grant {
+            records: &app.api.records,
             access: &app.api.access,
             claims: &agent.claims,
             trace: &agent.trace,
@@ -69,7 +70,16 @@ pub(super) async fn create(State(app): State<App>, request: Request) -> Response
         )
         .await
         {
-            Ok(card) => Ok(card),
+            Ok(card) => {
+                let mut answer = json!({
+                    "review_id": card["review_id"],
+                    "review_url": card["review_url"],
+                });
+                if let Some(replaces) = card.get("replaces") {
+                    answer["replaces"] = replaces.clone();
+                }
+                Ok(answer)
+            }
             Err(err) => {
                 let refused = door_error(err);
                 match single {
@@ -138,6 +148,7 @@ pub(super) async fn status(
             )));
         }
         let authority = Grant {
+            records: &app.api.records,
             access: &app.api.access,
             claims: &agent.claims,
             trace: &agent.trace,

@@ -45,6 +45,8 @@ Share the `review_url` from `review` so the person can edit and save in Bilibi. 
 
 ### Reviewed writes and the ref
 
+**Upgrade note.** Upgrade the Bilibi server to version 0.3.0 or later before using this CLI to plan and commit reviewed writes. The CLI needs the server's review digest to check that the plan still matches.
+
 `plan` prints the server's review and a `ref`: the whole SHA-256 (64 hex characters) of what was reviewed and where.
 
 | The ref binds | So that |

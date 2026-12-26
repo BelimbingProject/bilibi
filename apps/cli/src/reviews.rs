@@ -44,10 +44,16 @@ pub(crate) fn plan_ref(
     sign_in: &str,
     operations: &Value,
     review: &Value,
-) -> Option<String> {
-    let request_key = review.get("request_key")?.as_str()?;
-    let review_digest = review.get("review_digest")?.as_str()?;
-    Some(digest(&json!({
+) -> Result<String, Problem> {
+    let request_key = review["request_key"].as_str();
+    let review_digest = review["review_digest"].as_str();
+    let (Some(request_key), Some(review_digest)) = (request_key, review_digest) else {
+        return Err(Problem::new(
+            "SERVER_UPGRADE_REQUIRED",
+            "Upgrade the server to Bilibi 0.3.0 or later to use reviewed writes with this CLI",
+        ));
+    };
+    Ok(digest(&json!({
         "version": 2,
         "address": address,
         "sign_in": sign_in,
@@ -130,7 +136,6 @@ impl Cli {
         let doc = Doc::default()
             .put("review_id", review_id)
             .put("review_url", review_url)
-            .put_some("key", card.get("key").cloned())
             .put_some("replaces", card.get("replaces").cloned())
             .help(&[
                 format!("Share {review_url} with the person so they can edit and save in Bilibi"),
