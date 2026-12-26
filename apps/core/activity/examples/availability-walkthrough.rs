@@ -179,9 +179,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }]}]),
         ),
         (
-            "UPDATE core_activities SET subject='Planning — meet.google.com/abc-defg-hij',join_url=NULL
+            "UPDATE core_activities SET subject='Planning — https://meet.google.com/abc-defg-hij',join_url=NULL
              WHERE tenant_id=1 AND id=508",
             &masked,
+        ),
+        (
+            "UPDATE core_activities SET subject='Reconcile Jan.xlsx/Feb.xlsx' WHERE tenant_id=1 AND id=508",
+            &json!([{"user_id":101,"busy":true,"entries":[{
+                "title":"Reconcile Jan.xlsx/Feb.xlsx","starts_at":"2030-01-01T10:00:00Z","ends_at":"2030-01-01T10:30:00Z"
+            }]}]),
         ),
         (
             "UPDATE core_activities SET subject='Acme.com renewal' WHERE tenant_id=1 AND id=508",

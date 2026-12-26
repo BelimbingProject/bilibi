@@ -34,7 +34,7 @@ The module's [visibility contract](../../../apps/core/activity/README.md#who-see
 
 ### Diary sharing
 
-Knowing when a conflicting meeting ends and what it is about helps colleagues coordinate without a second conversation. Under the [diary availability contract](../../../apps/core/activity/README.md#diary-availability), colleagues in the same company see the title and time by default. Each person can switch to busy or free in Calendar settings without needing Activity View. The narrowest choice among participants wins. A private call or meeting contributes only to busy time. Sharing stops at the title and times because descriptions can contain meeting credentials and repeat across many diaries. Activity record access follows its own permissions.
+Knowing when a conflicting meeting ends and what it is about helps colleagues coordinate without a second conversation. Under the [diary availability contract](../../../apps/core/activity/README.md#diary-availability), colleagues in the same company see the title and time by default. Each person can switch to busy or free in Calendar settings without needing Activity View. The narrowest choice among participants wins. A private call or meeting contributes only to busy time. Sharing stops at the title and times because descriptions can contain meeting credentials and repeat across many diaries. Title masking covers links with an explicit scheme and recognised meeting credentials. Activity record access follows its own permissions.
 
 ### Reminders in the same module
 

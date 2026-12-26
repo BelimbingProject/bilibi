@@ -261,18 +261,6 @@ impl Activities {
 // or meeting credential, even if a numeric ID was grouped for readability.
 fn diary_title(title: String, link: Option<&str>) -> String {
     let lower = title.to_lowercase();
-    let schemeless_link = lower
-        .split(|c: char| {
-            c.is_whitespace()
-                || matches!(c, '(' | ')' | '[' | ']' | '<' | '>' | '"' | '\'' | '—' | '–')
-        })
-        .filter(|part| part.contains('.') && part.contains(['/', '?']))
-        .any(|part| {
-            url::Url::parse(&format!("https://{part}")).is_ok_and(|url| {
-                url.domain().is_some_and(|host| host.contains('.'))
-                    && (url.path() != "/" || url.query().is_some())
-            })
-        });
     let words: Vec<_> = lower
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -304,7 +292,7 @@ fn diary_title(title: String, link: Option<&str>) -> String {
                 || url.password().is_some_and(matches)
                 || url.fragment().is_some_and(matches)
         });
-    if lower.contains("://") || schemeless_link || labelled || copied {
+    if lower.contains("://") || labelled || copied {
         "Scheduled activity".to_owned()
     } else {
         title
