@@ -94,9 +94,9 @@ pub async fn seed(pool: &bilibi_database_pool::Pool, at_startup: bool) -> Result
         BootstrapAffiliation::AlreadyLinked if !at_startup => println!(
             "Administrator {ADMIN_EMAIL} already names a Person; its existing links are kept."
         ),
-        BootstrapAffiliation::Deferred(reason) if !at_startup => println!(
-            "Administrator {ADMIN_EMAIL} did not receive a desk: {reason}."
-        ),
+        BootstrapAffiliation::Deferred(reason) if !at_startup => {
+            println!("Administrator {ADMIN_EMAIL} did not receive a desk: {reason}.")
+        }
         _ => {}
     }
     Ok(())

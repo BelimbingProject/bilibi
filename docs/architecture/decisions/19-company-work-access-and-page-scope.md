@@ -9,7 +9,7 @@
 The owner agreed this design on 2026-10-31 and directed its revision on 2026-12-05: let the user do things; company is just a data point about the user. On 2026-12-08 the owner decided the one-company default, shared data across a tenant's companies, and a separate tenant for true separation. Amended 2026-11-08: an archived company stays readable to the people with desks there (see [Archived workplaces stay readable](#archived-workplaces-stay-readable)).
 Amended 2026-12-11: the owner asked that staff always get a desk, so no staff member is left without one.
 Amended 2026-12-26: the owner decided that an active staff account without a desk is a misconfiguration. Administrators see it as an error, with a button that adds the desk.
-Amended 2026-12-27: desks belong to users (`user_desks` is keyed by `user_id`), not contacts. Contacts play no part in desk logic, and no contact is created to hold a desk.
+Amended 2026-12-27: desks belong to users (`user_desks` is keyed by `user_id`), not contacts. Assigning a desk does not create a contact. SSO and SCIM still provision a Person with a new account; that Person is not the desk key.
 
 ## Company is a field, not a session gate
 
@@ -23,7 +23,7 @@ Company is a field on a record. A missing desk or current company never blocks a
 - A write whose record belongs to one company takes the company from the record. When the record names none, it defaults to the session's desk, or to the sole operating company the role reaches. With neither, that owner refuses in its own preview, in words.
 - A list shows every operating company the actor can reach. Company is a column and a filter on that list. The filter's empty choice is all of those companies.
 - A create form carries an explicit company field. When the session has a current desk and that company is reachable, the field defaults to it.
-- The current desk remains a default and a convenience only. The top bar may still show it and switch it. The switcher is still the person's desks, not a grant.
+- The current desk remains a default and a convenience only. The top bar may still show it and switch it. The switcher is still the user's desks, not a grant.
 - A tenant with one company uses that company automatically. Nobody sees or chooses a desk there, invited members included.
 - A tenant with several companies shares its data among them. Each record is labelled by company (a field, defaulting to the desk) and lists filter by it.
 - "This person works only for company X" is the role-assignment company limit ([ADR 20](./20-company-role-assignments.md)), not a desk.
@@ -80,7 +80,7 @@ Work assignment does not create company-specific roles or decide whether a membe
 
 ### Offer only assigned companies
 
-The switcher offers the person's explicit desks. `admin.company.tenant-wide.manage` no longer expands that list.
+The switcher offers the user's explicit desks. `admin.company.tenant-wide.manage` no longer expands that list.
 
 Tenancy accepts a chosen company only while the user has a desk there and the company remains live. The proof runs on every authenticated request. Removing a desk assignment revokes that company's provider-sourced roles and ends the user's sessions in the same transaction. The next sign-in selects another valid desk. A staff member's last desk cannot be removed, and every path that makes a staff account active leaves it with a desk. A staff member without a desk lands on the home page (`/dashboard`) with an error saying so (and an **Add a desk** link when they may manage desks). Existing protection against live events acting under a different company remains in force.
 
