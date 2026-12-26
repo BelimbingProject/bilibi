@@ -37,6 +37,8 @@ pub const INVITATION_GATES: &str = "core/activity.invitation_gates";
 pub(crate) const WORKER: &str = "core/activity-invites";
 pub(crate) const HANDLER: &str = "core/activity.invites";
 pub(crate) const ENDED: &str = "core/activity.invites_ended";
+const UNSENT_GUEST: &str =
+    "COALESCE(COALESCE(g.invite_sent_for_at, g.invite_sent_at) < g.invited_at, true)";
 
 /// Who an invitation email would go to: the guest's person, when it is one,
 /// and the address it would be sent to.
@@ -157,11 +159,13 @@ async fn clear_unsent(
     let waiting: Vec<i64> = tx
         .sql()
         .query(
-            "SELECT g.id FROM core_activity_guests g
-             JOIN core_activities a ON a.tenant_id=g.tenant_id AND a.id=g.activity_id AND a.deleted_at IS NULL
-             WHERE g.tenant_id=$1 AND g.activity_id=$2 AND g.invited_at=$3 AND g.guest_user_id IS NULL
-               AND (g.invite_sent_for_at IS NULL OR g.invite_sent_for_at < g.invited_at)
-             ORDER BY g.id FOR UPDATE OF g",
+            &format!(
+                "SELECT g.id FROM core_activity_guests g
+                 JOIN core_activities a ON a.tenant_id=g.tenant_id AND a.id=g.activity_id AND a.deleted_at IS NULL
+                 WHERE g.tenant_id=$1 AND g.activity_id=$2 AND g.invited_at=$3 AND g.guest_user_id IS NULL
+                   AND {UNSENT_GUEST}
+                 ORDER BY g.id FOR UPDATE OF g"
+            ),
             &[&tenant, &id, &system(Some(invited_at))],
         )
         .await?
@@ -339,11 +343,12 @@ impl InviteJob {
         }
         let targets = client
             .query(
-                "SELECT id,guest_person_id,guest_email FROM core_activity_guests
-                 WHERE tenant_id=$1 AND activity_id=$2 AND invited_at=$3 AND guest_user_id IS NULL
-                   AND (COALESCE(invite_sent_for_at, invite_sent_at) IS NULL
-                        OR COALESCE(invite_sent_for_at, invite_sent_at) < invited_at)
-                 ORDER BY id",
+                &format!(
+                    "SELECT g.id,g.guest_person_id,g.guest_email FROM core_activity_guests g
+                     WHERE g.tenant_id=$1 AND g.activity_id=$2 AND g.invited_at=$3 AND g.guest_user_id IS NULL
+                       AND {UNSENT_GUEST}
+                     ORDER BY g.id"
+                ),
                 &[&scope.tenant(), &id, &system(Some(invited_at))],
             )
             .await?;
