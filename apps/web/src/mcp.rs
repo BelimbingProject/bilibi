@@ -231,10 +231,15 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
     } else if operation == "mcp.commit" {
         outcome = step_up_confirm_link(db, &app, &scope, &message, outcome).await;
     }
+    let receipt = operation == "mcp.commit"
+        && matches!(
+            &outcome,
+            Outcome::Reply(reply) if reply.pointer("/result/structuredContent").is_some_and(api::is_receipt)
+        );
     // A busy bot learns of waiting chat from any other call (ADR 40): a count
     // only, and never on the chat tools themselves, which carry the tenant
     // in their own answers. Every other answer names the tenant it ran in.
-    if operation != "mcp.chat_next" && operation != "mcp.chat_reply" {
+    if !receipt && operation != "mcp.chat_next" && operation != "mcp.chat_reply" {
         if let Outcome::Reply(reply) = &mut outcome {
             if reply.pointer("/result/structuredContent").is_some() {
                 let waiting = edge.access.chat_waiting(db, &scope).await;
@@ -248,7 +253,11 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
             }
         }
     }
-    let targets = targets(&app, &message, &outcome);
+    let (operation, targets) = if receipt {
+        ("mcp.receipt".to_owned(), Vec::new())
+    } else {
+        (operation, targets(&app, &message, &outcome))
+    };
     answer(
         &app,
         outcome,

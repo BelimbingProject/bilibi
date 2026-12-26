@@ -469,15 +469,15 @@ pub(crate) fn record_urls(origin: &str, value: &mut Value) {
 
 /// What a plan or commit operated on: each operation with its input and, for
 /// a commit, its committed entry (`results[i]`).
+pub(crate) fn is_receipt(answer: &Value) -> bool {
+    answer["replayed"] == true || answer["committed"]["replayed"] == true
+}
+
 pub(crate) fn planned_targets(
     app: &App,
     operations: &[PlannedOperation],
     committed: Option<&Value>,
 ) -> Vec<Target> {
-    // The exchange belongs to this call. A receipt did no work here.
-    if committed.is_some_and(|answer| answer["replayed"] == true) {
-        return Vec::new();
-    }
     operations
         .iter()
         .take(Target::MAX)
@@ -1183,7 +1183,7 @@ impl Agent {
         // A busy bot learns of waiting chat from any other call (ADR 40): a
         // count only, never message text. The answer also names the tenant it
         // ran in, unless it already does.
-        if note_chat {
+        if note_chat && !result.as_ref().is_ok_and(is_receipt) {
             if let Ok(Value::Object(body)) = &mut result {
                 let waiting = self.access.chat_waiting(db, &self.scope).await;
                 if waiting > 0 {
@@ -1898,23 +1898,24 @@ async fn plan(State(app): State<App>, request: Request) -> Response {
             other => api_error(other),
         });
         match planned {
-            Ok(answer) => {
-                if answer["committed"]["replayed"] == true {
-                    targets.clear();
-                    setup = None;
-                }
-                Ok(answer)
-            }
+            Ok(answer) => Ok(answer),
             Err(refused) => {
                 Err(guided_single(db, &app, &agent.scope, tenant, &operations, refused).await)
             }
         }
     }
     .await;
+    let operation = if result.as_ref().is_ok_and(is_receipt) {
+        targets.clear();
+        setup = None;
+        "agent_api.receipt"
+    } else {
+        "agent_api.plan"
+    };
     let result = with_record_urls(&app, named_setup_tenant(result, setup));
     let named: Vec<&str> = named.iter().map(String::as_str).collect();
     agent
-        .answer(db, &named, Some("agent_api.plan".into()), targets, result)
+        .answer(db, &named, Some(operation.into()), targets, result)
         .await
 }
 
@@ -2006,10 +2007,9 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
             }
         };
         if let Ok(answer) = &committed {
-            if answer["replayed"] == true {
-                setup = None;
+            if !is_receipt(answer) {
+                targets = planned_targets(&app, &operations, Some(answer));
             }
-            targets = planned_targets(&app, &operations, Some(answer));
         }
         match committed {
             Ok(answer) => Ok(answer),
@@ -2045,10 +2045,16 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
         }
     }
     .await;
+    let operation = if result.as_ref().is_ok_and(is_receipt) {
+        setup = None;
+        "agent_api.receipt"
+    } else {
+        "agent_api.commit"
+    };
     let result = with_record_urls(&app, named_setup_tenant(result, setup));
     let named: Vec<&str> = named.iter().map(String::as_str).collect();
     agent
-        .answer(db, &named, Some("agent_api.commit".into()), targets, result)
+        .answer(db, &named, Some(operation.into()), targets, result)
         .await
 }
 

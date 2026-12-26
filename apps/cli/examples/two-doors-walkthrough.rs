@@ -667,9 +667,6 @@ async fn main() -> Outcome {
     );
     let receipt = |answer: &Value| {
         answer["replayed"] == true
-            && answer["already_saved"] == true
-            && answer["tenant_id"] == admin.tenant()
-            && answer["work_company_id"] == 1
             && answer.get("results").is_none()
             && answer.get("links").is_none()
             && !answer.to_string().contains("Two Doors Trading")
@@ -677,7 +674,10 @@ async fn main() -> Outcome {
     let (again, exit) = cli.json(&["commit", &reference]).await?;
     checks.expect(
         "the same ref confirms the save",
-        exit == 0 && receipt(&again),
+        exit == 0
+            && receipt(&again)
+            && again["tenant_id"] == admin.tenant()
+            && again["work_company_id"] == 1,
         exit,
     );
     let role: i64 = db

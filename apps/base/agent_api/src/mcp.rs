@@ -818,7 +818,7 @@ async fn run_tool(
             })?;
             Ok(session
                 .reviews
-                .status(db, session.scope, &review_id, wait_seconds)
+                .status(db, plans, session.scope, &review_id, wait_seconds)
                 .await?)
         }
         "review_outcome" if args.len() == 3 => {
@@ -832,6 +832,12 @@ async fn run_tool(
                 .reviews
                 .finish_agent(db, session.scope, &review_id, &status, outcome)
                 .await?;
+            if matches!(status.as_str(), "saved" | "edited_and_saved") {
+                return Ok(session
+                    .reviews
+                    .status(db, plans, session.scope, &review_id, 0)
+                    .await?);
+            }
             Ok(json!({"review_id":review_id,"status":status}))
         }
         "chat_next" => {

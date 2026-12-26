@@ -11,6 +11,7 @@ use crate::{
 };
 use bilibi_database::{Db, Error as Database};
 use bilibi_module_registry::{Contribution, Provenance};
+use bilibi_party_ids::OrganisationId;
 use bilibi_queue::{
     Execution, Handler, HandlerBinding, HandlerFuture, Outcome, Worker, HANDLERS, WORKERS,
 };
@@ -32,24 +33,7 @@ pub(crate) struct Receipt {
 }
 
 pub(crate) struct Saved {
-    tenant: i64,
-    company: Option<i64>,
-}
-
-impl Saved {
-    pub(crate) fn answer(self, scope: &Scope) -> Value {
-        let connection = scope.setup_operator().unwrap_or(scope);
-        json!({
-            "replayed": true,
-            "already_saved": true,
-            "tenant_id": self.tenant,
-            "work_company_id": self.company,
-            "connection": {
-                "tenant_id": connection.tenant(),
-                "work_company_id": connection.current_company(),
-            },
-        })
-    }
+    pub(crate) workplace: Option<Workplace>,
 }
 
 fn mismatch() -> Error {
@@ -100,7 +84,7 @@ impl Receipt {
     }
 
     pub(crate) async fn save(&self, tx: &Transaction<'_>, scope: &Scope) -> Result<()> {
-        let saved = json!({"already_saved":true,"work_company_id":scope.current_company()});
+        let saved = json!({"work_company_id": scope.current_company()});
         let sealed = self.cipher.encrypt(&saved, &self.binding)?;
         let rows = tx.execute("UPDATE base_agent_api_commits SET answer=$4,answered_at=clock_timestamp() WHERE tenant_id=$1 AND request_hash=$2 AND binding=$3 AND answer IS NULL",
             &[&scope.tenant(), &self.hash, &self.binding, &sealed]).await.map_err(Database::from)?;
@@ -204,20 +188,27 @@ impl Plans {
                 return Err(Error::Forbidden);
             }
         }
-        // A write result is not a read contract. Only a fresh read can
-        // decide which records, fields and links the caller may see now.
         let saved = receipt.cipher.decrypt(&sealed, &receipt.binding)?;
-        // Older answers may have a workplace on the plan only, or none.
-        let company = saved["work_company_id"]
-            .as_i64()
-            .or_else(|| row.get::<_, Option<Value>>(3)?["company"].as_i64());
-        Ok((
-            None,
-            Some(Saved {
-                tenant: row.get(0),
-                company,
-            }),
-        ))
+        let tenant = row.get(0);
+        let workplace = if let Some(company) = saved.get("work_company_id") {
+            if company.is_null() {
+                Some(Workplace {
+                    tenant,
+                    company: None,
+                })
+            } else {
+                company
+                    .as_i64()
+                    .and_then(|id| OrganisationId::new(id).ok())
+                    .map(|company| Workplace {
+                        tenant,
+                        company: Some(company),
+                    })
+            }
+        } else {
+            Workplace::load(row.get(3)).ok()
+        };
+        Ok((None, Some(Saved { workplace })))
     }
 }
 

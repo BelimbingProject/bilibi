@@ -934,17 +934,26 @@ async fn main() {
     .await;
     let saved_in = |answer: &Value, tenant: i64, company: i64| {
         answer["replayed"] == true
-            && answer["already_saved"] == true
             && answer["tenant_id"] == tenant
             && answer["work_company_id"] == company
-            && answer["connection"]["tenant_id"] == tenant_b
             && answer.get("tenant_name").is_none()
             && answer.get("results").is_none()
             && answer.get("links").is_none()
     };
     ensure(
-        st == 200 && saved_in(&again_b, tenant_a, company_a),
-        "HTTP confirms the original workplace after a switch",
+        st == 200 && again_b == json!({"replayed": true}),
+        "HTTP confirms the save after the connection switches tenants",
+    );
+    let (st, recheck_b) = post_json(
+        &format!("{origin}/api/v1/plans"),
+        &token1,
+        &json!({"operations":switch_to_b["operations"],"request_key":plan_b["request_key"]}),
+        &[],
+    )
+    .await;
+    ensure(
+        st == 200 && recheck_b == json!({"committed":{"replayed":true}}),
+        "HTTP recheck confirms the save without naming a workplace",
     );
     let company =
         json!([{"key":"core.company.create","input":{"name":"Second Company","code":"Second"}}]);
@@ -993,7 +1002,7 @@ async fn main() {
         st == 200 && saved_in(&again_company, tenant_b, 100) && count == 1,
         "a repeat after the company count changed confirms one company",
     );
-    println!("OK: receipts name the workplace of each save");
+    println!("OK: receipts name the workplace of saves in the working tenant");
     let (_, thread_moved, _) = access
         .get_conversation(&mut db, &scope_a, &conv_id, None)
         .await

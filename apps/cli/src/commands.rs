@@ -596,7 +596,7 @@ impl Cli {
             .put("committed", true)
             .put_some("instance", committed.pointer("/instance/notice").cloned());
         let help = if committed["replayed"] == true {
-            "Report the earlier save. Read the record in the original workplace for current details."
+            "Tell the person the change was already saved. Use a read for any current record details."
         } else {
             "Tell the person what was saved, naming the instance, and include the returned Bilibi links in your reply without waiting to be asked; never invent a URL"
         };

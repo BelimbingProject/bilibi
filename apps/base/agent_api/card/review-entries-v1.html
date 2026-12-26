@@ -279,7 +279,15 @@ function outcome(kind, detail={}, savedMessage) {
   }
   return tool('review_outcome',{review_id:state.data.review_id,status:kind,outcome:{...detail,summary:reviewSummary()}}).then(answer=>{
     if(answer.failed||(savedMessage&&!['saved','edited_and_saved'].includes(answer.body?.status)))throw new Error('refused');
-    if(savedMessage)status(savedMessage,'success');
+    if(savedMessage){
+      const results=answer.body?.outcome?.results||[];
+      const rows=new Map(state.rows.map(row=>[row.index,row]));
+      (answer.body?.outcome?.final_rows||[]).forEach((index,i)=>{
+        const row=rows.get(index);
+        if(row?.state==='done'&&!row.result)row.result=results[i];
+      });
+      status(savedMessage,'success');renderReviews();
+    }
     if(kind!=='refused'){state.finished=true;renderEditor();$('status').append(el('p',{class:'muted',text:'This review is finished. Editing and approval are off. Ask your assistant to open a new review for further changes.'}));}
     return true;
   }).catch(()=>{
@@ -493,7 +501,7 @@ async function opened(answer) {
   // A replayed card may belong to a review that was replaced or ended since it opened.
   if(!await stillCurrent())return;
   if(!state.rows.some(row=>row.state==='draft')) {
-    status('The entries were saved, but the review is still open. The receipt below links to each saved record.','warning');return;
+    status('The entries were saved. This review is still open.','warning');return;
   }
   await check();
 }
@@ -1331,7 +1339,7 @@ async function approve(stepUpCode) {
     discardPlans();const saved=state.rows.filter(row=>row.state==='done').length;
     status('Waiting for Bilibi to confirm the review outcome…');
     const confirmed=await outcome('saved',{final_operations:finalOperations,final_rows:finalRows,results:doneResults()},
-      saved+' '+(saved===1?'entry':'entries')+' saved on '+'Bilibi'+'. The receipt below links to each saved record.');
+      saved+' '+(saved===1?'entry':'entries')+' saved on '+'Bilibi'+'.');
     if(confirmed)context('Review complete on '+'Bilibi'+'.',{summary:reviewSummary()});
   }finally{state.saving=false;busy(false);renderEditor();renderReviews();}
 }

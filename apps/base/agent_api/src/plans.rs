@@ -833,7 +833,11 @@ impl Plans {
             .previous(db, scope, authority, operations, Some(key), None)
             .await?;
         if let Some(answer) = answer {
-            return Ok(json!({"tenant_id":answer["tenant_id"],"committed":answer}));
+            let mut reply = json!({"committed":answer});
+            if let Some(tenant) = reply["committed"]["tenant_id"].as_i64() {
+                reply["tenant_id"] = json!(tenant);
+            }
+            return Ok(reply);
         }
         let source = WorkplaceSource::Plan(workplace.ok_or(Error::Forbidden)?);
         let mut plan = self
@@ -869,11 +873,57 @@ impl Plans {
         let (receipt, answer) = self
             .receipt(&tx, &identity, scope, &encoded, key, review_commit, false)
             .await?;
+        let answer = match answer {
+            Some(saved) => Some(self.replay_answer(&tx, &identity.scope, saved).await?),
+            None => None,
+        };
         tx.rollback().await.map_err(bilibi_database::Error::from)?;
-        Ok((
-            receipt.and_then(|r| r.workplace),
-            answer.map(|saved| saved.answer(&identity.scope)),
-        ))
+        Ok((receipt.and_then(|r| r.workplace), answer))
+    }
+
+    async fn replay_answer(
+        &self,
+        tx: &Transaction<'_>,
+        scope: &Scope,
+        saved: crate::receipt::Saved,
+    ) -> Result<Value> {
+        let mut answer = json!({"replayed": true});
+        if let Some(workplace) = saved.workplace {
+            if self.receipt_scope(tx, scope, workplace).await?.is_some() {
+                answer["tenant_id"] = json!(workplace.tenant);
+                answer["work_company_id"] = json!(workplace.company);
+            }
+        }
+        Ok(answer)
+    }
+
+    pub(crate) async fn receipt_scope(
+        &self,
+        tx: &Transaction<'_>,
+        scope: &Scope,
+        workplace: Workplace,
+    ) -> Result<Option<Scope>> {
+        if workplace.tenant != scope.tenant() {
+            return Ok(None);
+        }
+        self.workplace_proof(tx, async {
+            let proved = match workplace.company {
+                Some(company) => {
+                    self.authentication
+                        .reprove_work_company(tx, scope, company)
+                        .await
+                }
+                None => self.authentication.reprove(tx, scope).await,
+            };
+            match proved {
+                Ok(proved) => Ok(Some(proved)),
+                Err(bilibi_database::Error::Forbidden | bilibi_database::Error::Unauthorized) => {
+                    Ok(None)
+                }
+                Err(error) => Err(error.into()),
+            }
+        })
+        .await
     }
 
     async fn commit_inner(
@@ -1006,8 +1056,9 @@ impl Plans {
                     request.authority.verify(&tx).await.map_err(Error::from)
                 })
                 .await?;
+            let answer = self.replay_answer(&tx, &live.scope, saved).await?;
             tx.rollback().await.map_err(bilibi_database::Error::from)?;
-            return Ok(Open::Replay(saved.answer(&live.scope)));
+            return Ok(Open::Replay(answer));
         }
         let binding = matching_binding(request.scope, &identity)?;
         let source = match (
@@ -1420,6 +1471,7 @@ impl Plans {
                     tx.sql(),
                     &self.registry,
                     claim.id,
+                    &work_scope,
                     operations,
                     &committed,
                     &claimed.row_indices,

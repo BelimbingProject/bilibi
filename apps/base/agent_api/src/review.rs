@@ -7,7 +7,7 @@ use crate::{
 use bilibi_database::Db;
 use bilibi_module_registry::{Contribution, Provenance};
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 use tokio::sync::broadcast;
 
 const MAX_REVIEW_ENTRIES: usize = 1_000;
@@ -121,7 +121,8 @@ pub struct BrowserReview {
     pub connection: i64,
     pub tenant: i64,
     pub user: i64,
-    pub card: Value,
+    card: Value,
+    record_refs: Value,
     pub status: String,
     /// True only when Bilibi cancelled this review because the tenant AI Connect switch turned off.
     pub cancelled_by_tenant_switch: bool,
@@ -132,6 +133,34 @@ pub struct BrowserReview {
 }
 
 impl BrowserReview {
+    pub async fn card(
+        &self,
+        db: &mut Db,
+        plans: &Plans,
+        scope: &bilibi_tenancy::Scope,
+    ) -> Result<Value> {
+        if (self.tenant, self.user, Some(self.connection))
+            != (
+                scope.tenant(),
+                scope.user(),
+                scope.agent().map(|agent| agent.connection()),
+            )
+        {
+            return Err(Error::Forbidden);
+        }
+        let mut card = self.card.clone();
+        if let Some(batches) = card
+            .get_mut("committed_batches")
+            .and_then(Value::as_array_mut)
+        {
+            let results = visible_results(db, plans, scope, &self.record_refs).await?;
+            for batch in batches {
+                batch["results"] = json!(ordered_results(&batch["rows"], &results));
+            }
+        }
+        Ok(card)
+    }
+
     pub fn pending(&self) -> bool {
         matches!(self.status.as_str(), "open" | "refused")
     }
@@ -270,7 +299,7 @@ impl Reviews {
             .ok_or(Error::Forbidden)?;
         let client = db.get().await.map_err(bilibi_database::Error::from)?;
         let row = client.query_opt(
-            "SELECT connection_id,tenant_id,user_id,card,status,agent_self_report,client_identity,committed_batches,COALESCE(outcome->>'cancelled_by' = 'tenant_ai_switch', false),COALESCE(outcome->>'cancelled_by' = 'upgrade', false) FROM base_agent_api_reviews WHERE id=$1 AND ((tenant_id=$2 AND user_id=$3) OR browser_session_hash=sha256(convert_to(encode($4,'hex'),'UTF8')))",
+            "SELECT connection_id,tenant_id,user_id,card,status,agent_self_report,client_identity,committed_batches,COALESCE(outcome->>'cancelled_by' = 'tenant_ai_switch', false),COALESCE(outcome->>'cancelled_by' = 'upgrade', false),record_refs FROM base_agent_api_reviews WHERE id=$1 AND ((tenant_id=$2 AND user_id=$3) OR browser_session_hash=sha256(convert_to(encode($4,'hex'),'UTF8')))",
             &[&id, &scope.tenant(), &scope.user(), &session],
         ).await.map_err(bilibi_database::Error::from)?.ok_or(Error::Forbidden)?;
         let mut card: Value = row.get(3);
@@ -287,6 +316,7 @@ impl Reviews {
             tenant: row.get(1),
             user: row.get(2),
             card,
+            record_refs: row.get(9),
             status: row.get(4),
             cancelled_by_tenant_switch: row.get(8),
             cancelled_by_upgrade: row.get(9),
@@ -336,6 +366,7 @@ impl Reviews {
             map.remove("cancelled_by");
         }
         let terminal = status != "refused";
+        let saved = matches!(status, "saved" | "edited_and_saved");
         let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
         let tx = client
             .transaction()
@@ -343,14 +374,28 @@ impl Reviews {
             .map_err(bilibi_database::Error::from)?;
         let existing = tx
             .query_opt(
-                "SELECT committed_batches FROM base_agent_api_reviews WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND browser_session_hash=$5 AND status IN ('open','refused') FOR UPDATE",
-                &[&id, &scope.tenant(), &scope.user(), &connection, &session],
+                "SELECT status,committed_batches FROM base_agent_api_reviews WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND browser_session_hash=$5 AND (status IN ('open','refused') OR ($6 AND status IN ('saved','edited_and_saved'))) FOR UPDATE",
+                &[&id, &scope.tenant(), &scope.user(), &connection, &session, &saved],
             )
             .await
             .map_err(bilibi_database::Error::from)?
             .ok_or(Error::Forbidden)?;
-        let committed_batches: Value = existing.get(0);
-        crate::review_batches::normalize_outcome_rows(&mut outcome, &committed_batches);
+        let existing_status: String = existing.get(0);
+        if matches!(existing_status.as_str(), "saved" | "edited_and_saved") {
+            tx.rollback().await.map_err(bilibi_database::Error::from)?;
+            return Ok(existing_status);
+        }
+        let committed_batches: Value = existing.get(1);
+        if saved
+            || (status == "cancelled"
+                && committed_batches
+                    .as_array()
+                    .is_some_and(|batches| !batches.is_empty()))
+        {
+            crate::review_batches::save_outcome_rows(&mut outcome, committed_batches)?;
+        } else {
+            crate::review_batches::normalize_outcome_rows(&mut outcome, &committed_batches);
+        }
         let row = tx
             .query_one(
                 "UPDATE base_agent_api_reviews SET status=CASE WHEN $6 IN ('saved','edited_and_saved') THEN CASE WHEN original_operations=($7::jsonb)->'final_operations' THEN 'saved' ELSE 'edited_and_saved' END ELSE $6 END,outcome=$7,ended_at=CASE WHEN $8 THEN clock_timestamp() END,card=CASE WHEN $8 THEN '{}'::jsonb ELSE card END,original_operations=CASE WHEN $8 THEN '[]'::jsonb ELSE original_operations END,committed_batches=CASE WHEN $8 THEN '[]'::jsonb ELSE committed_batches END WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND browser_session_hash=$5 AND status IN ('open','refused') RETURNING status",
@@ -417,6 +462,7 @@ impl Reviews {
     pub async fn status(
         &self,
         db: &mut Db,
+        plans: &Plans,
         scope: &bilibi_tenancy::Scope,
         id: &str,
         wait_seconds: u64,
@@ -426,7 +472,8 @@ impl Reviews {
             .browser_session_fingerprint()
             .ok_or(Error::Forbidden)?;
         async fn read(
-            db: &Db,
+            db: &mut Db,
+            plans: &Plans,
             scope: &bilibi_tenancy::Scope,
             id: &str,
             connection: i64,
@@ -434,30 +481,40 @@ impl Reviews {
         ) -> Result<Value> {
             let client = db.get().await.map_err(bilibi_database::Error::from)?;
             let row = client.query_opt(
-                "SELECT status,outcome,browser_session_hash=$5 FROM base_agent_api_reviews WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4",
+                "SELECT status,outcome,browser_session_hash=$5,record_refs,erased_at IS NULL FROM base_agent_api_reviews WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4",
                 &[&id, &scope.tenant(), &scope.user(), &connection, &session],
             ).await.map_err(bilibi_database::Error::from)?.ok_or(Error::NotFound)?;
             if !row.get::<_, bool>(2) {
                 return Err(Error::Forbidden);
             }
             let status: String = row.get(0);
-            let outcome: Option<Value> = row.get(1);
+            let mut outcome: Value = row.get::<_, Option<Value>>(1).unwrap_or(Value::Null);
+            let mut links = Vec::new();
+            let saved = matches!(status.as_str(), "saved" | "edited_and_saved");
+            if let Some(obj) = outcome.as_object_mut() {
+                obj.remove("links");
+                obj.remove("results");
+            }
+            if outcome["final_rows"].is_array() && row.get::<_, bool>(4) {
+                let refs: Value = row.get(3);
+                let results = visible_results(db, plans, scope, &refs).await?;
+                outcome["results"] = json!(ordered_results(&outcome["final_rows"], &results));
+                links = outcome_links(&outcome);
+            }
+            if let Some(obj) = outcome.as_object_mut() {
+                obj.remove("final_operations");
+            }
             let mut answer = json!({"review_id": id, "status": status, "outcome": outcome});
-            if matches!(status.as_str(), "saved" | "edited_and_saved") {
-                let origin = std::env::var("APP_ORIGIN")
-                    .unwrap_or_default()
-                    .trim_end_matches('/')
-                    .to_owned();
-                let links = outcome_links(answer.get("outcome"), &origin);
+            if saved {
                 answer["next"] = json!(crate::result_page::next_instruction(&links));
-                if !links.is_empty() {
-                    answer["links"] = json!(links);
-                }
+            }
+            if !links.is_empty() {
+                answer["links"] = json!(links);
             }
             Ok::<Value, Error>(answer)
         }
         let mut receiver = self.changed.subscribe();
-        let first = read(db, scope, id, agent.connection(), session).await?;
+        let first = read(db, plans, scope, id, agent.connection(), session).await?;
         if !matches!(first["status"].as_str(), Some("open" | "refused")) || wait_seconds == 0 {
             return Ok(first);
         }
@@ -471,7 +528,7 @@ impl Reviews {
             }
         })
         .await;
-        read(db, scope, id, agent.connection(), session).await
+        read(db, plans, scope, id, agent.connection(), session).await
     }
 }
 
@@ -481,74 +538,105 @@ impl Default for Reviews {
     }
 }
 
-fn outcome_links(outcome: Option<&Value>, origin: &str) -> Vec<Value> {
-    fn one(
-        item: &Value,
-        operation: Option<&str>,
-        origin: &str,
-        seen: &mut std::collections::BTreeSet<String>,
-        links: &mut Vec<Value>,
-    ) {
-        let path = item
-            .get("path")
-            .and_then(Value::as_str)
-            .filter(|path| !path.trim().is_empty());
-        let url = item
-            .get("url")
-            .and_then(Value::as_str)
-            .filter(|url| !url.trim().is_empty())
-            .map(str::to_owned)
-            // The operation returned where the record is; make the link.
-            .or_else(|| {
-                path.filter(|path| {
-                    !origin.is_empty() && path.starts_with('/') && !path.starts_with("//")
-                })
-                .map(|path| format!("{origin}{path}"))
-            });
-        let Some(url) = url else {
-            return;
+fn ordered_results(rows: &Value, results: &BTreeMap<u64, Value>) -> Vec<Value> {
+    rows.as_array()
+        .into_iter()
+        .flatten()
+        .map(|row| {
+            row.as_u64()
+                .and_then(|step| results.get(&step))
+                .cloned()
+                .unwrap_or(Value::Null)
+        })
+        .collect()
+}
+
+async fn visible_results(
+    db: &mut Db,
+    plans: &Plans,
+    scope: &bilibi_tenancy::Scope,
+    refs: &Value,
+) -> Result<BTreeMap<u64, Value>> {
+    use crate::plan_work_company::Workplace;
+    let mut grouped = BTreeMap::<Workplace, Vec<(u64, Value)>>::new();
+    for reference in refs.as_array().into_iter().flatten() {
+        let (Some(step), Some(kind), Some(id), Ok(workplace)) = (
+            reference["step"].as_u64(),
+            reference["kind"].as_str(),
+            reference["id"].as_i64(),
+            Workplace::load(reference.get("workplace").cloned()),
+        ) else {
+            continue;
         };
-        if !seen.insert(url.clone()) {
-            return;
-        }
-        let mut entry = json!({"url": url});
-        if let Some(path) = path {
-            entry["path"] = json!(path);
-        }
-        if let Some(key) = operation.or_else(|| {
-            item.get("operation")
-                .and_then(Value::as_str)
-                .filter(|key| !key.is_empty())
-        }) {
-            entry["operation"] = json!(key);
-        }
-        links.push(entry);
+        grouped
+            .entry(workplace)
+            .or_default()
+            .push((step, json!({"kind": kind, "id": id.to_string()})));
     }
-    let Some(outcome) = outcome else {
+    let mut results = BTreeMap::new();
+    if grouped.is_empty() {
+        return Ok(results);
+    }
+    let origin = plans.instance(db).await?.origin;
+    let client = db
+        .get_mut_to_read()
+        .await
+        .map_err(bilibi_database::Error::from)?;
+    let tx = client
+        .build_transaction()
+        .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+        .start()
+        .await
+        .map_err(bilibi_database::Error::from)?;
+    for (workplace, refs) in grouped {
+        let Some(proved) = plans.receipt_scope(&tx, scope, workplace).await? else {
+            continue;
+        };
+        for chunk in refs.chunks(100) {
+            let input = json!({"references": chunk.iter().map(|(_, reference)| reference).collect::<Vec<_>>()});
+            let resolved = match plans
+                .registry
+                .call_in(&tx, &proved, "base.records.resolve", &input)
+                .await
+            {
+                Ok(resolved) => resolved,
+                Err(
+                    Error::Forbidden
+                    | Error::UnknownOperation
+                    | Error::Backend(bilibi_database::Error::Forbidden),
+                ) => continue,
+                Err(error) => return Err(error),
+            };
+            let Some(visible) = resolved["result"]["references"].as_array() else {
+                continue;
+            };
+            for ((step, _), record) in chunk.iter().zip(visible) {
+                if !record["label"].is_string() {
+                    continue;
+                }
+                let mut result = json!({"kind": record["kind"], "id": record["id"]});
+                if let Some(path) = record["path"].as_str() {
+                    result["path"] = json!(path);
+                    result["url"] = json!(format!("{}{path}", origin.trim_end_matches('/')));
+                }
+                results.insert(*step, result);
+            }
+        }
+    }
+    tx.commit().await.map_err(bilibi_database::Error::from)?;
+    Ok(results)
+}
+
+fn outcome_links(outcome: &Value) -> Vec<Value> {
+    let Some(results) = outcome["results"].as_array() else {
         return Vec::new();
     };
     let mut seen = std::collections::BTreeSet::new();
-    let mut links = Vec::new();
-    if let Some(items) = outcome.get("links").and_then(Value::as_array) {
-        for item in items {
-            one(item, None, origin, &mut seen, &mut links);
-        }
-        if !links.is_empty() {
-            return links;
-        }
-    }
-    let ops = outcome.get("final_operations").and_then(Value::as_array);
-    let Some(results) = outcome.get("results").and_then(Value::as_array) else {
-        return links;
-    };
-    for (index, item) in results.iter().enumerate() {
-        let operation = ops
-            .and_then(|list| list.get(index))
-            .and_then(|op| op.get("key"))
-            .and_then(Value::as_str);
-        one(item, operation, origin, &mut seen, &mut links);
-    }
-    links
+    results
+        .iter()
+        .filter(|result| result["url"].as_str().is_some_and(|url| seen.insert(url)))
+        .map(|result| json!({"path": result["path"], "url": result["url"]}))
+        .collect()
 }
 
 pub(crate) fn valid_review_id(id: &str) -> bool {

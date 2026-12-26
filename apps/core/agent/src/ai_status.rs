@@ -461,6 +461,9 @@ impl AiStatus {
     /// kinds were recorded, or an operation no record kind owns) keeps the
     /// operation's registered title, or the generic line for its tool.
     fn what(&self, row: &Summary, names: &HashMap<(String, String), String>) -> String {
+        if matches!(row.operation.as_str(), "agent_api.receipt" | "mcp.receipt") {
+            return "Checked an earlier save".to_owned();
+        }
         let step = self.step(&row.operation);
         let described = self.described(&row.targets, names);
         // HTTP 200 with an error class is an MCP `isError` tool result. Saying

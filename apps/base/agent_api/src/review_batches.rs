@@ -106,6 +106,17 @@ pub(crate) async fn verify_and_claim(
     if !valid_review_id(commit.id) || operations.is_empty() {
         return Err(Error::Forbidden);
     }
+    if operations.iter().any(|op| {
+        registry
+            .operations
+            .get(op.key.as_str())
+            .is_some_and(|registered| {
+                registered.output["x-one-time-secret"] == true
+                    || registered.output["x-plan-only"] == true
+            })
+    }) {
+        return Err(Error::Forbidden);
+    }
     let agent = scope.agent().ok_or(Error::Forbidden)?;
     let session = agent
         .browser_session_fingerprint()
@@ -273,6 +284,7 @@ pub(crate) async fn record_batch(
     tx: &Transaction<'_>,
     registry: &Registry,
     review_id: &str,
+    scope: &bilibi_tenancy::Scope,
     operations: &[PlannedOperation],
     committed: &[Value],
     row_indices: &[usize],
@@ -280,6 +292,7 @@ pub(crate) async fn record_batch(
     let mut scrubbed = operations.to_vec();
     let mut results = Vec::with_capacity(committed.len());
     let mut refs = Vec::new();
+    let workplace = crate::plan_work_company::Workplace::capture(scope);
     for (index, (op, entry)) in scrubbed.iter_mut().zip(committed).enumerate() {
         let step = row_indices.get(index).copied().unwrap_or(index);
         if let Some(registered) = registry.operations.get(op.key.as_str()) {
@@ -296,7 +309,7 @@ pub(crate) async fn record_batch(
                         .and_then(Value::as_i64)
                         .filter(|id| *id > 0)
                     {
-                        refs.push(json!({"step": step, "kind": created.kind, "id": id}));
+                        refs.push(json!({"step": step, "kind": created.kind, "id": id, "workplace": workplace}));
                     }
                 } else if company {
                     if let Some(id) = op
@@ -307,13 +320,11 @@ pub(crate) async fn record_batch(
                         .and_then(Value::as_i64)
                         .filter(|id| *id > 0)
                     {
-                        refs.push(json!({"step": step, "kind": "company", "id": id}));
+                        refs.push(json!({"step": step, "kind": "company", "id": id, "workplace": workplace}));
                     }
                 }
             }
         }
-        // Keep where each saved record can be seen beside its result, so a
-        // review reopened from this receipt still has the page link.
         let mut stored = json!({"result": entry["result"]["result"]});
         for field in ["path", "url"] {
             if let Some(value) = entry.get(field).filter(|value| value.is_string()) {
@@ -329,11 +340,38 @@ pub(crate) async fn record_batch(
     }]);
     let refs = Value::Array(refs);
     tx.execute(
-        "UPDATE base_agent_api_reviews SET committed_batches = committed_batches || $2::jsonb, record_refs = record_refs || $3::jsonb WHERE id=$1",
-        &[&review_id, &batch, &refs],
+        "UPDATE base_agent_api_reviews SET committed_batches = committed_batches || $2::jsonb, record_refs = record_refs || $3::jsonb WHERE id=$1 AND tenant_id=$4",
+        &[&review_id, &batch, &refs, &scope.tenant()],
     )
     .await
     .map_err(bilibi_database::Error::from)?;
+    Ok(())
+}
+
+pub(crate) fn save_outcome_rows(outcome: &mut Value, batches: Value) -> Result<()> {
+    let batches: Vec<CommittedBatch> =
+        serde_json::from_value(batches).map_err(|_| Error::Forbidden)?;
+    let mut saved = std::collections::BTreeMap::new();
+    for batch in batches {
+        let mut results = batch.results.into_iter();
+        for (row, operation) in batch.rows.into_iter().zip(batch.operations) {
+            saved.insert(row, (operation, results.next().unwrap_or(Value::Null)));
+        }
+    }
+    if saved.is_empty() {
+        return Err(Error::Forbidden);
+    }
+    let mut rows = Vec::with_capacity(saved.len());
+    let mut operations = Vec::with_capacity(saved.len());
+    let mut results = Vec::with_capacity(saved.len());
+    for (row, (operation, result)) in saved {
+        rows.push(row);
+        operations.push(operation);
+        results.push(result);
+    }
+    outcome["final_rows"] = json!(rows);
+    outcome["final_operations"] = json!(operations);
+    outcome["results"] = json!(results);
     Ok(())
 }
 
