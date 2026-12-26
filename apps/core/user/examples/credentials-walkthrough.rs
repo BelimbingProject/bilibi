@@ -272,18 +272,6 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 .await
         )
     );
-    // A successful reset through the emailed link marks the sign-in address verified.
-    let verified: bool = client
-        .query_one(
-            "SELECT email_verified_at IS NOT NULL FROM user_identities WHERE kind='staff' AND email=$1",
-            &[&email],
-        )
-        .await?
-        .get(0);
-    assert!(
-        verified,
-        "a successful password reset marks the sign-in address verified"
-    );
     println!(
         "token reuse:      {}",
         outcome(

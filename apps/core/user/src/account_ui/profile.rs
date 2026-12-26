@@ -6,7 +6,7 @@ use super::*;
 use crate::{
     accounts::{profile_fields, FieldError},
     preference_operations::{LANDING_READ, LANDING_RESTORE, LANDING_SET},
-    profile_agent::{READ, REMOVE_IMAGE, SEND_VERIFICATION, UPDATE},
+    profile_agent::{READ, REMOVE_IMAGE, UPDATE},
     LandingPage,
 };
 use bilibi_agent_api::{page::Call, Error as OperationError};
@@ -25,7 +25,7 @@ inventory::submit! { bilibi_module_registry::Contribution::new(
     bilibi_module_registry::Provenance { module: "core/user", source: file!(), line: line!() },
     &bilibi_module_registry::contributions::PageWrites {
         service: SERVICE,
-        contracts: &[("save_profile", UPDATE), ("remove_profile_image", REMOVE_IMAGE), ("send_verification", SEND_VERIFICATION), ("save_profile", LANDING_SET), ("save_profile", LANDING_RESTORE)],
+        contracts: &[("save_profile", UPDATE), ("remove_profile_image", REMOVE_IMAGE), ("save_profile", LANDING_SET), ("save_profile", LANDING_RESTORE)],
         pending: bilibi_module_registry::contributions::Pending::HumanOnly {
             events: &["save_profile_image"],
             reason: "Uploading a profile picture requires the image bytes and Media upload proof from the browser." },
@@ -60,7 +60,6 @@ pub(crate) struct Profile {
     pages: Pages,
     name: String,
     email: String,
-    email_verified: bool,
     profile_version: String,
     landing: String,
     saved_landing: String,
@@ -76,7 +75,6 @@ impl Profile {
             pages,
             name: String::new(),
             email: String::new(),
-            email_verified: true,
             profile_version: String::new(),
             landing: String::new(),
             saved_landing: String::new(),
@@ -97,7 +95,6 @@ impl Profile {
         let profile = self.read(db, scope, READ).await?;
         self.name = profile["name"].as_str().ok_or(Error::Internal)?.to_owned();
         self.email = profile["email"].as_str().ok_or(Error::Internal)?.to_owned();
-        self.email_verified = profile["email_verified"].as_bool().ok_or(Error::Internal)?;
         self.profile_version = profile["version"]
             .as_str()
             .ok_or(Error::Internal)?
@@ -284,26 +281,6 @@ impl Profile {
         }
         .submit_event("save_profile")
         .map_err(|_| Error::Internal)?;
-        let mut profile_card_body = if self.email_verified {
-            Html::EMPTY
-        } else {
-            let mut notice = Html::text("This email address is unverified.");
-            notice.push(&render(&Button {
-                id: "profile-send-verification",
-                button_type: "button",
-                event: "send_verification",
-                working: "Sending…",
-                body: Html::text("Send confirmation link"),
-                ..Button::default()
-            })?);
-            render(&Alert {
-                id: "profile-unverified",
-                kind: StatusKind::Warning,
-                class: "ui-after",
-                body: notice,
-            })?
-        };
-        profile_card_body.push(&profile_form);
         let desk_notice = if scope.actor().kind() == bilibi_tenancy::AccountKind::Staff
             && scope.current_company().is_none()
         {
@@ -354,7 +331,7 @@ impl Profile {
                 id: crate::contributions::PROFILE_DETAILS.anchor,
                 title: crate::contributions::PROFILE_DETAILS.title,
                 in_section: true,
-                body: profile_card_body,
+                body: profile_form,
                 ..Card::default()
             })?,
         };
@@ -375,6 +352,7 @@ impl Profile {
         profile_version: &str,
         landing_version: &str,
     ) -> Result<()> {
+        let previous = self.email.clone();
         let outcome = self
             .pages
             .contracts
@@ -422,11 +400,12 @@ impl Profile {
                 self.load(request.db, request.scope).await?;
                 match landing {
                     Ok(()) => {
-                        self.flash.success(if email_changed {
-                            "Profile saved. Your new email address is unverified."
-                        } else {
-                            "Profile saved."
-                        })
+                        self.flash
+                            .success(if email_changed && self.email != previous {
+                                "Profile saved. Your new email address is unverified."
+                            } else {
+                                "Profile saved."
+                            })
                     }
                     Err(OperationError::InvalidInput(fields)) => {
                         self.errors = fields.into_values().flatten().map(|message| FieldError {
@@ -514,31 +493,6 @@ impl Profile {
         Ok(())
     }
 
-    async fn send_verification(&mut self, request: &mut LiveRequest<'_, Scope>) -> Result<()> {
-        match self
-            .pages
-            .contracts
-            .submit(
-                request.db,
-                &Call {
-                    scope: request.scope,
-                    credential: request.credential,
-                    service: SERVICE,
-                    event: "send_verification",
-                    contract: SEND_VERIFICATION,
-                },
-                json!({}),
-            )
-            .await
-        {
-            Ok(_) => self.flash.success("Confirmation link sent."),
-            Err(OperationError::Backend(Error::Refused(message))) => self.flash.error(&message),
-            Err(OperationError::Backend(Error::Unauthorized)) => return Err(Error::Unauthorized),
-            Err(_) => self.flash.error("The confirmation link could not be sent."),
-        }
-        Ok(())
-    }
-
     async fn remove_image(&mut self, request: &mut LiveRequest<'_, Scope>) -> Result<()> {
         match self
             .pages
@@ -578,7 +532,6 @@ impl LiveState<Scope, Error> for Profile {
                     "clear-flash" => self.flash.dismiss(value.get("key").and_then(Value::as_str)),
                     "save_profile_image" => self.save_image(request.db, request.scope).await?,
                     "remove_profile_image" => self.remove_image(&mut request).await?,
-                    "send_verification" => self.send_verification(&mut request).await?,
                     action @ ("validate" | "save_profile") => {
                         if !self.loaded {
                             self.load(request.db, request.scope).await?;

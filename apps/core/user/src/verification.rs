@@ -4,7 +4,7 @@
 //! the Settings and Media keys; without it verification is unavailable.
 use crate::{CredentialError, UserService};
 use bilibi_database::Db;
-use bilibi_database::{Change, Context, Error, MutationTransaction};
+use bilibi_database::{Change, Context, Error};
 use bilibi_mail::{Address, Message};
 use hmac::{Hmac, KeyInit, Mac};
 use serde_json::json;
@@ -103,8 +103,19 @@ impl UserService {
             return Err(CredentialError::AlreadyVerified);
         }
         let issued = time_now(client).await?;
-        let link = self.verification_link(tenant, user, &email, issued)?;
-        let message = verification_message(self, &name, &email, &link)?;
+        let link = format!(
+            "{}/verify-email/{}",
+            self.origin,
+            self.signer.sign(tenant, user, &email, issued)?
+        );
+        let wording = self
+            .templates
+            .platform_wording(crate::wording::EMAIL_VERIFICATION, &[])?;
+        let message = Message::text(
+            Address::new(Some(&name), &email).map_err(|_| Error::Invalid)?,
+            wording["subject"].clone(),
+            crate::wording::around_link(&wording, &link),
+        );
         db.release();
         self.mailer
             .deliver_linked_for(db, tenant, &message, Some(&link))
@@ -117,61 +128,6 @@ impl UserService {
                 );
                 CredentialError::Delivery
             })
-    }
-
-    /// Queues a confirmation link for the account's current sign-in address.
-    /// The mail leaves after this transaction commits, on its own unit.
-    pub(crate) async fn queue_email_verification(
-        &self,
-        tx: &mut MutationTransaction<'_>,
-        tenant: i64,
-        user: i64,
-    ) -> Result<(), CredentialError> {
-        let row = tx
-            .sql()
-            .query_opt(
-                "SELECT u.name,i.email,i.email_verified_at IS NOT NULL,extract(epoch from now())::bigint FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.status='active' AND i.deleted_at IS NULL WHERE u.tenant_id=$1 AND u.id=$2 AND u.status='active' AND u.deleted_at IS NULL",
-                &[&tenant, &user],
-            )
-            .await
-            .map_err(Error::from)?
-            .ok_or(Error::Unauthorized)?;
-        let (name, email, verified, issued): (String, String, bool, i64) =
-            (row.get(0), row.get(1), row.get(2), row.get(3));
-        if verified {
-            return Err(CredentialError::AlreadyVerified);
-        }
-        let link = self.verification_link(tenant, user, &email, issued)?;
-        let message = verification_message(self, &name, &email, &link)?;
-        let (mailer, background) = (self.mailer.clone(), self.background.clone());
-        tx.after_commit(move || {
-            background.spawn("an email verification", move |mut db| async move {
-                if let Err(error) = mailer
-                    .deliver_linked_for(&mut db, tenant, &message, Some(&link))
-                    .await
-                {
-                    bilibi_module_registry::server_log!(
-                        Warning,
-                        "mail: verification for user {user} was not delivered: {error}"
-                    );
-                }
-            });
-        });
-        Ok(())
-    }
-
-    fn verification_link(
-        &self,
-        tenant: i64,
-        user: i64,
-        email: &str,
-        issued: i64,
-    ) -> Result<String, CredentialError> {
-        Ok(format!(
-            "{}/verify-email/{}",
-            self.origin,
-            self.signer.sign(tenant, user, email, issued)?
-        ))
     }
 
     /// The link proves control of the mailbox, so no sign-in is required.
@@ -257,22 +213,6 @@ impl UserService {
             Err(error) => Err(error.into()),
         }
     }
-}
-
-fn verification_message(
-    service: &UserService,
-    name: &str,
-    email: &str,
-    link: &str,
-) -> Result<Message, CredentialError> {
-    let wording = service
-        .templates
-        .platform_wording(crate::wording::EMAIL_VERIFICATION, &[])?;
-    Ok(Message::text(
-        Address::new(Some(name), email).map_err(|_| Error::Invalid)?,
-        wording["subject"].clone(),
-        crate::wording::around_link(&wording, link),
-    ))
 }
 
 async fn time_now(client: &tokio_postgres::Client) -> Result<i64, CredentialError> {
