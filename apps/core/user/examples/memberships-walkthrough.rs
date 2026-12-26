@@ -15,7 +15,7 @@ use bilibi_user::{
     CredentialError, InvitationError, InvitationInput, Login, TenantEntry, TwoFactorError,
     UserService,
 };
-use std::{path::PathBuf, time::Duration};
+use std::{collections::HashSet, path::PathBuf, time::Duration};
 
 const EMAIL: &str = "manager@example.test";
 
@@ -77,30 +77,37 @@ fn mailbox_dir() -> PathBuf {
         .into()
 }
 
-fn count(mailbox: &Mailbox) -> usize {
-    mailbox.entries().map(|entries| entries.len()).unwrap_or(0)
+fn delivered_ids(mailbox: &Mailbox) -> HashSet<String> {
+    mailbox
+        .entries()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|entry| entry.id)
+        .collect()
 }
 
-/// The link in the newest message after `before` arrived.
-async fn newest_link(mailbox: &Mailbox, before: usize) -> Result<String> {
+/// Wait for a fresh message to this recipient, even if other mail arrives first.
+async fn mailed_link(
+    mailbox: &Mailbox,
+    before: &HashSet<String>,
+    recipient: &str,
+) -> Result<String> {
     for _ in 0..50 {
-        if count(mailbox) > before {
-            let newest = mailbox
-                .entries()
-                .map_err(|_| Error::Internal)?
-                .into_iter()
-                .next()
-                .ok_or(Error::Internal)?;
-            let wire = mailbox.read(&newest.id).map_err(|_| Error::Internal)?;
+        for entry in mailbox.entries().unwrap_or_default() {
+            if before.contains(&entry.id) {
+                continue;
+            }
+            let wire = mailbox.read(&entry.id).map_err(|_| Error::Internal)?;
             let message = bilibi_mail::parse(wire.as_bytes(), &bilibi_mail::ParseLimits::default())
-                .map_err(|_| Error::Internal)?
-                .text
-                .ok_or(Error::Internal)?;
-            return message
-                .lines()
-                .find(|line| line.starts_with("http"))
-                .map(str::to_owned)
-                .ok_or(Error::Internal);
+                .map_err(|_| Error::Internal)?;
+            if message.to.iter().any(|to| to.email == recipient) {
+                let text = message.text.ok_or(Error::Internal)?;
+                return text
+                    .lines()
+                    .find(|line| line.starts_with("http"))
+                    .map(str::to_owned)
+                    .ok_or(Error::Internal);
+            }
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -173,8 +180,12 @@ async fn standing(db: &Db, app: &bilibi_web::App, sessions: &[&Login]) -> Vec<bo
     stands
 }
 
-async fn invitation_token(mailbox: &Mailbox, before: usize) -> Result<String> {
-    newest_link(mailbox, before)
+async fn invitation_token(
+    mailbox: &Mailbox,
+    before: &HashSet<String>,
+    recipient: &str,
+) -> Result<String> {
+    mailed_link(mailbox, before, recipient)
         .await?
         .rsplit('/')
         .next()
@@ -183,9 +194,13 @@ async fn invitation_token(mailbox: &Mailbox, before: usize) -> Result<String> {
         .ok_or(Error::Internal)
 }
 
-/// The reset token in the newest mail after `before`.
-async fn reset_token(mailbox: &Mailbox, before: usize) -> Result<String> {
-    newest_link(mailbox, before)
+/// The reset token in a fresh message to the requested address.
+async fn reset_token(
+    mailbox: &Mailbox,
+    before: &HashSet<String>,
+    recipient: &str,
+) -> Result<String> {
+    mailed_link(mailbox, before, recipient)
         .await?
         .split_once("/reset-password/")
         .and_then(|(_, rest)| rest.split('?').next())
@@ -282,21 +297,21 @@ async fn main() -> Result<()> {
         .map_err(|_| Error::Unauthorized)?;
     let existing = app.security.guard(db, &existing_login.token).await?;
 
-    let before = count(&mailbox);
+    let before = delivered_ids(&mailbox);
     let invitation = users
         .invite_member(
             db,
             &inviter,
             &InvitationInput {
                 name: "Ada in the other workspace".into(),
-                email: "manager@example.test".into(),
+                email: EMAIL.into(),
                 roles: Vec::new(),
                 companies: Vec::new(),
             },
         )
         .await
         .map_err(|_| Error::Invalid)?;
-    let existing_token = invitation_token(&mailbox, before).await?;
+    let existing_token = invitation_token(&mailbox, &before, EMAIL).await?;
     let auth = app
         .services
         .get::<bilibi_tenancy::Authentication>("base/tenancy.authentication")?;
@@ -631,18 +646,12 @@ async fn main() -> Result<()> {
     let first = session_in(db, &users, &app, &password, 1).await?;
     let second = session_in(db, &users, &app, &password, 2).await?;
     let agent = connection(&client, 1, source_user).await?;
-    let before = count(&mailbox);
+    let before = delivered_ids(&mailbox);
     users
         .request_password_reset(db, EMAIL)
         .await
         .map_err(|_| Error::Internal)?;
-    let link = newest_link(&mailbox, before).await?;
-    let token = link
-        .split("/reset-password/")
-        .nth(1)
-        .and_then(|rest| rest.split('?').next())
-        .ok_or(Error::Internal)?
-        .to_owned();
+    let token = reset_token(&mailbox, &before, EMAIL).await?;
     if !matches!(
         users.reset_password(db, EMAIL, &token, "short").await,
         Err(CredentialError::Policy(_))
@@ -680,12 +689,12 @@ async fn main() -> Result<()> {
 
     // #535: the last-used membership is gone; reset still reaches the
     // portable identity and its link works once.
-    let before = count(&mailbox);
+    let before = delivered_ids(&mailbox);
     users
         .request_password_reset(db, "manager@example.test")
         .await
         .map_err(|_| Error::Invalid)?;
-    let token = reset_token(&mailbox, before).await?;
+    let token = reset_token(&mailbox, &before, EMAIL).await?;
     let wrong_token = users
         .reset_password(
             db,
@@ -737,7 +746,7 @@ async fn main() -> Result<()> {
         .map_err(|_| Error::Unauthorized)?;
     println!("Customer administrators cannot reset credentials; membership removal keeps the portable sign-in active");
 
-    let before = count(&mailbox);
+    let before = delivered_ids(&mailbox);
     let new_invitation = users
         .invite_member(
             db,
@@ -751,7 +760,7 @@ async fn main() -> Result<()> {
         )
         .await
         .map_err(|_| Error::Invalid)?;
-    let new_token = invitation_token(&mailbox, before).await?;
+    let new_token = invitation_token(&mailbox, &before, "new-member@example.test").await?;
     let new_user = users
         .accept_new_member_invitation(db, &new_token, "new-member-password")
         .await
@@ -919,7 +928,7 @@ async fn main() -> Result<()> {
         )
         .await?
         .get(0);
-    let before = count(&mailbox);
+    let before = delivered_ids(&mailbox);
     let seated_invitation = users
         .invite_member(
             db,
@@ -943,7 +952,7 @@ async fn main() -> Result<()> {
         )
         .await?
         .get(0);
-    let seated_token = invitation_token(&mailbox, before).await?;
+    let seated_token = invitation_token(&mailbox, &before, "seated-member@example.test").await?;
     let seated_user = users
         .accept_new_member_invitation(db, &seated_token, "seated-member-password")
         .await
@@ -974,7 +983,7 @@ async fn main() -> Result<()> {
 
     // No role, so the invitee does not hold admin.person.create. The company
     // still seats them: the invitation authorised the Person and the desk.
-    let before = count(&mailbox);
+    let before = delivered_ids(&mailbox);
     let unroled = users
         .invite_member(
             db,
@@ -991,7 +1000,7 @@ async fn main() -> Result<()> {
             println!("no-role invitation refused: {error}");
             Error::Invalid
         })?;
-    let unroled_token = invitation_token(&mailbox, before).await?;
+    let unroled_token = invitation_token(&mailbox, &before, "no-role-member@example.test").await?;
     let unroled_user = users
         .accept_new_member_invitation(db, &unroled_token, "no-role-member-password")
         .await
@@ -1060,7 +1069,7 @@ async fn main() -> Result<()> {
     // A display name past the contact limit still seats. The account keeps it;
     // the Person name is the 160-character prefix.
     let long_name = "L".repeat(200);
-    let before = count(&mailbox);
+    let before = delivered_ids(&mailbox);
     users
         .invite_member(
             db,
@@ -1077,7 +1086,7 @@ async fn main() -> Result<()> {
             println!("long-name invitation refused: {error}");
             Error::Invalid
         })?;
-    let long_token = invitation_token(&mailbox, before).await?;
+    let long_token = invitation_token(&mailbox, &before, "long-name-member@example.test").await?;
     let long_user = users
         .accept_new_member_invitation(db, &long_token, "long-name-member-password")
         .await
@@ -1150,7 +1159,7 @@ async fn main() -> Result<()> {
             &[&admin.tenant(), &stale_person_id, &other],
         )
         .await?;
-    let before = count(&mailbox);
+    let before = delivered_ids(&mailbox);
     users
         .invite_member(
             db,
@@ -1167,7 +1176,8 @@ async fn main() -> Result<()> {
             println!("fresh-person invite refused: {error}");
             Error::Invalid
         })?;
-    let fresh_token = invitation_token(&mailbox, before).await?;
+    let fresh_token =
+        invitation_token(&mailbox, &before, "fresh-person-member@example.test").await?;
     let fresh_user = users
         .accept_new_member_invitation(db, &fresh_token, "fresh-person-password")
         .await
@@ -1212,7 +1222,7 @@ async fn main() -> Result<()> {
             )
             .await?;
     }
-    let before = count(&mailbox);
+    let before = delivered_ids(&mailbox);
     users
         .invite_member(
             db,
@@ -1226,7 +1236,7 @@ async fn main() -> Result<()> {
         )
         .await
         .map_err(|_| Error::Invalid)?;
-    let dup_token = invitation_token(&mailbox, before).await?;
+    let dup_token = invitation_token(&mailbox, &before, "dup-contact@example.test").await?;
     let dup_user = users
         .accept_new_member_invitation(db, &dup_token, "dup-contact-password")
         .await
@@ -1295,7 +1305,7 @@ async fn main() -> Result<()> {
     if !preview_refused || !commit_refused {
         return Err(Error::Internal);
     }
-    let before = count(&mailbox);
+    let before = delivered_ids(&mailbox);
     users
         .invite_member(
             db,
@@ -1312,7 +1322,8 @@ async fn main() -> Result<()> {
             println!("invite-only deskless invite refused: {error}");
             Error::Invalid
         })?;
-    let deskless_token = invitation_token(&mailbox, before).await?;
+    let deskless_token =
+        invitation_token(&mailbox, &before, "deskless-invitee@example.test").await?;
     let deskless_user = users
         .accept_new_member_invitation(db, &deskless_token, "deskless-invitee-password")
         .await
@@ -1431,7 +1442,7 @@ async fn main() -> Result<()> {
         return Err(Error::Internal);
     }
 
-    let before = count(&mailbox);
+    let before = delivered_ids(&mailbox);
     users
         .invite_member(
             db,
@@ -1448,7 +1459,7 @@ async fn main() -> Result<()> {
             println!("multi-desk invite refused: {error}");
             Error::Invalid
         })?;
-    let multi_token = invitation_token(&mailbox, before).await?;
+    let multi_token = invitation_token(&mailbox, &before, "multi-desk-member@example.test").await?;
     let multi_user = users
         .accept_new_member_invitation(db, &multi_token, "multi-desk-password")
         .await

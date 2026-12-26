@@ -83,7 +83,7 @@ A customer reads what the tenant told them on **Notifications** (`/portal/notifi
 ## Portal access panel
 
 - A contact's record page (`core/person`) shows this panel (embed `person.portal-access`, `src/panel.rs`, `VIEW`): the Person's customer accounts and the invitations sent to them, with Invite, Resend, Revoke invitation, Revoke access and Restore.
-- Invite asks which of the Person's current affiliations the customer signs in under, or "as an individual", and an address (default: the chosen affiliation's work email, else the Person's email).
+- Invite starts with the Person's email and **Signs in under** set to **As an individual (no company)**. The picker lists up to 100 linked affiliations when the staff member can list them. Choosing an affiliation fills in its work email when available, falling back to the Person's email. Sending a company invitation requires a current affiliation.
 - It writes through the same contracts as the staff page and agents (`core.portal.invitation.create`, `.invitation.revoke`, `.account.revoke`, `.account.restore`); there is no second code path.
 
 ## Second sign-in step

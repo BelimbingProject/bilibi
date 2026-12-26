@@ -4,6 +4,7 @@
 //! The host owns the portal's credential pages and asks this facade which
 //! tenant an address names. Contract:
 //! `README.md`.
+mod company_names;
 mod delivery;
 mod facade;
 mod gates;
@@ -187,6 +188,7 @@ inventory::submit! {
                 persons: services.get(bilibi_person::SERVICE)?,
                 records: services.get(bilibi_records::SERVICE)?,
                 affiliations: services.get(bilibi_affiliation::SERVICE)?,
+                proofs: services.get("base/tenancy.parties")?,
                 contracts: services.get(bilibi_agent_api::page::SERVICE)?,
                 display: services.get("base/datetime.display")?,
                 locales: services.get("base/locale.locales")?,
