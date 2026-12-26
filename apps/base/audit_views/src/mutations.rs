@@ -443,7 +443,7 @@ impl Mutations {
             .pagination(Pagination::new("mutations-pagination", counts, &PAGE_SIZES));
         self.columns.apply_to(&mut table);
         table.framed = false;
-        table.caption = "Data changes";
+        table.caption = "Data mutations";
         if shown.page.total_entries == 0 {
             let narrowed = self.list.has_filters();
             table.empty = Some(TableEmpty::Content(Html::text(if shown.page.timed_out {
@@ -691,7 +691,7 @@ impl Page<Scope, Error> for Pages {
         }
     }
     fn title(&self, operation: &str) -> Option<&'static str> {
-        (operation == "mutations").then_some("Data changes")
+        (operation == "mutations").then_some("Data Mutations")
     }
     fn render<'a>(&'a self, request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {

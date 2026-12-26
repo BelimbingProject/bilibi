@@ -701,7 +701,7 @@ impl State {
             id: "approval-tabs",
             label: "Approval pages",
             tabs: [
-                ("Waiting for my approval", "/workflow/approvals", "inbox"),
+                ("Waiting for me", "/workflow/approvals", "inbox"),
                 ("Approval rules", "/workflow/approval-rules", "rules"),
                 ("Approval cover", "/workflow/approval-cover", "cover"),
                 (
@@ -724,7 +724,7 @@ impl State {
                 ..Alert::default()
             })?);
             if self.mode == "detail" && self.history.is_none() {
-                parts.push(link("Open Waiting for my approval", "/workflow/approvals")?);
+                parts.push(link("Open Waiting for me", "/workflow/approvals")?);
             }
         }
         match self.mode {
@@ -1252,7 +1252,7 @@ impl State {
                     }
                     rows.push(row);
                 }
-                parts.push(self.table(rows, "Waiting for my approval")?);
+                parts.push(self.table(rows, "Waiting for me")?);
                 if self.next.is_some() {
                     parts.push(button("More requests", "more", "", "")?);
                 }
@@ -2061,7 +2061,7 @@ impl bilibi_ui::page::Page<Scope, Error> for Pages {
             "cover" => "Approval cover",
             "exceptions" => "Approval exceptions",
             "detail" => "Approval request",
-            _ => "Waiting for my approval",
+            _ => "Waiting for me",
         })
     }
     fn render<'a>(&'a self, req: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {

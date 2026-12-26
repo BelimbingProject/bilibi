@@ -46,7 +46,7 @@ fn builtins() -> Vec<BuiltinColumn> {
         sortable("country_name", "Country", "admin1-sort-country"),
         sortable("code", "Code", "admin1-sort-code"),
         sortable("name", "Name", "admin1-sort-name"),
-        sortable("alt_name", "Alternate name", "admin1-sort-alt-name"),
+        sortable("alt_name", "Alt Name", "admin1-sort-alt-name"),
         sortable("updated_at", "Updated", "admin1-sort-updated"),
     ]
 }

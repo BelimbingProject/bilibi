@@ -1253,7 +1253,7 @@ impl RequestPage {
                 match self.pages.contracts.submit(db, &call(scope, credential, "submit", "base.privacy.erasure.submit"), input).await {
                     Ok(_) => {
                         self.located = None;
-                        self.flash = Some((StatusKind::Success, "Sent for approval. Someone independent of this request decides on Waiting for my approval.".into()));
+                        self.flash = Some((StatusKind::Success, "Sent for approval. Someone independent of this request decides on Waiting for me.".into()));
                     }
                     Err(error) => {
                         self.flash = Some(refusal(

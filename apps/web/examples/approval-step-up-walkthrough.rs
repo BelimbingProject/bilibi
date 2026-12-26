@@ -1,4 +1,4 @@
-//! A decision on Waiting for my approval takes the reason, the choice and the
+//! A decision on Waiting for me takes the reason, the choice and the
 //! 2FA code in one submit, and never decides without a check of its own.
 //!
 //! Against a disposable database, on erasure requests (their approval asks

@@ -529,7 +529,7 @@ impl Feed {
         }
         let mut body = render(SectionHeading {
             id: "feed-own-heading",
-            title: "Feed",
+            title: "Calendar Feed",
             description: "Subscribe in another calendar app with a read-only link to the activities you can see.",
             ..SectionHeading::default()
         })?;

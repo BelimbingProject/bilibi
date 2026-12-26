@@ -400,7 +400,7 @@ static OPERATIONS: &[bilibi_agent_api::Operation] = &[
     },
     bilibi_agent_api::Operation {
         key: "base.workflow.approvals.list",
-        title: "Waiting for my approval",
+        title: "Waiting for me",
         summary: "Read requests you can see and decide, with live permissions.",
         keywords: &[
             "approval",

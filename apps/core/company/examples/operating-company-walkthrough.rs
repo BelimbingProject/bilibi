@@ -1285,7 +1285,7 @@ async fn main() -> Result<()> {
         refused["valid"] == false
             && refused
                 .to_string()
-                .contains("You cannot archive or suspend your current company"),
+                .contains("Switch desk to suspend or archive this company."),
         format!("the connection may not suspend its own company: {refused}"),
     )?;
     require(

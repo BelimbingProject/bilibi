@@ -104,7 +104,7 @@ impl LiveState<Scope, Error> for Stats {
             let id = self.args.id();
             let html = render(&StatStrip {
                 id: &id,
-                title: "Users with desks",
+                title: "Users",
                 href: if accounts.is_some() && !self.args.editing {
                     "/users"
                 } else {
