@@ -904,7 +904,8 @@ fi
 python3 scripts/discover-modules.py --pin ||
   echo '::warning::The composition is not pinned, so records-equivalence will fail'
 prepare_stylesheet
-"${cargo_build[@]}" --locked -p bilibi-web -p bilibi-walkthrough-fixture --bins
+binary_packages=(bilibi-web bilibi-walkthrough-fixture)
+"${cargo_build[@]}" --locked "${binary_packages[@]/#/--package=}" --bins
 
 # Cargo builds each package's library and dev dependencies with any one
 # of its examples. Skip the disposable link when the app, fixture or a
@@ -916,12 +917,14 @@ if [[ $build_only == 1 ]]; then
     IFS='|' read -r group _ folder example _ <<<"$entry"
     [[ $group == mounted ]] || candidates+=("$folder|$example")
   done
-  python3 - "$work/metadata" "${candidates[@]}" >"$work/warm" <<'PY'
+  python3 - "$work/metadata" "${binary_packages[@]}" -- "${candidates[@]}" >"$work/warm" <<'PY'
 import json, sys
 from pathlib import Path
 
 graph = json.loads(Path(sys.argv[1]).read_text())
 packages = {Path(p["manifest_path"]).parent: p["id"] for p in graph["packages"]}
+workspace_members = set(graph["workspace_members"])
+workspace_packages = {p["name"]: p["id"] for p in graph["packages"] if p["id"] in workspace_members}
 nodes = {node["id"]: node["deps"] for node in graph["resolve"]["nodes"]}
 covered = set()
 
@@ -933,9 +936,10 @@ def cover(package):
         if any(kind["kind"] != "dev" for kind in dep["dep_kinds"]):
             cover(dep["pkg"])
 
-for folder in ("apps/web", "fixtures/walkthrough"):
-    cover(packages[Path(folder).resolve()])
-for pair in sys.argv[2:]:
+separator = sys.argv.index("--", 2)
+for name in sys.argv[2:separator]:
+    cover(workspace_packages[name])
+for pair in sys.argv[separator + 1:]:
     package = packages[Path(pair.split("|")[0]).resolve()]
     deps = {dep["pkg"] for dep in nodes[package]}
     if package not in covered or deps - covered:
