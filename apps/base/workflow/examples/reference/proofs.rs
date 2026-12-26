@@ -386,6 +386,24 @@ pub async fn bell(db: &mut Db, services: &Services, engine: &Engine, scope: &Sco
     )?;
     let notifications =
         services.get::<bilibi_notifications::NotificationBoundary>("base/notifications.sink")?;
+    let mut query = bilibi_workflow::ApprovalQuery {
+        limit: 5,
+        ..Default::default()
+    };
+    let mut seen = std::collections::HashSet::new();
+    for expected in [5, 5, 2] {
+        let page = engine.my_approvals(db, scope, &query).await?;
+        check(
+            page.entries.len() == expected
+                && page.entries.iter().all(|item| seen.insert(item.request.id)),
+            "approval pages advance without repeating a request",
+        )?;
+        query.after = page.next_cursor;
+    }
+    check(
+        query.after.is_none(),
+        "the last approval page finishes the scan",
+    )?;
     let lists = notifications
         .todos(db, scope, Default::default())
         .await?
