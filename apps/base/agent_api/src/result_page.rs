@@ -239,6 +239,48 @@ pub(crate) async fn resolve_committed(
     Ok(resolved)
 }
 
+/// Only link a currently readable record when its staff page still admits this viewer.
+pub(crate) async fn receipt_links(
+    tx: &Transaction<'_>,
+    plans: &crate::plans::Plans,
+    scope: &Scope,
+    origin: &str,
+    results: &mut [Value],
+    links: &mut Vec<Value>,
+) -> Result<()> {
+    let mut candidates = Vec::new();
+    for (index, result) in results.iter_mut().enumerate() {
+        let page = returned_page(&plans.registry.routes, origin, result);
+        if let Some(fields) = result.as_object_mut() {
+            fields.remove("path");
+        }
+        if let Some((route, path)) = page {
+            candidates.push((index, route, path));
+        }
+    }
+    if candidates.is_empty()
+        || scope.setup_operator().is_some()
+        || scope.user() <= 0
+        || scope.principal().is_some()
+    {
+        return Ok(());
+    }
+    let access =
+        ViewerAccess::load(tx, &plans.settings, &plans.parties, scope, &candidates).await?;
+    let mut seen = BTreeSet::new();
+    for (index, route, path) in candidates {
+        if access.admits(route.access) {
+            let url = format!("{}{path}", origin.trim_end_matches('/'));
+            results[index]["path"] = json!(path);
+            results[index]["url"] = json!(url);
+            if seen.insert(path.clone()) {
+                links.push(json!({"path":path, "url":url}));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The page the write handler declared, when the route is mounted and every
 /// parameter can be read from the committed step.
 fn declared_page(

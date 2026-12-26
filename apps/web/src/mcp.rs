@@ -213,6 +213,7 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
     } = agent;
     let scope = scope.over_mcp();
     let authority = Grant {
+        records: &edge.records,
         access: &edge.access,
         claims: &claims,
         trace: &trace,

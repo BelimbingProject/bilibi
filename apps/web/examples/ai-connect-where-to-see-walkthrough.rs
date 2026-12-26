@@ -314,7 +314,7 @@ async fn main() -> Result<()> {
             .await?;
         client
             .execute(
-                "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,1,'admin.person.create',true),(1,1,'admin.person.view',true) ON CONFLICT(tenant_id,user_id,capability) DO UPDATE SET is_allowed=true",
+                "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,1,'admin.person.create',true),(1,1,'admin.person.view',true),(1,1,'admin.person.list',true),(1,1,'base.records.view',true) ON CONFLICT(tenant_id,user_id,capability) DO UPDATE SET is_allowed=true",
                 &[],
             )
             .await?;
@@ -517,7 +517,7 @@ async fn main() -> Result<()> {
             "arguments": {
                 "review_id": review_id,
                 "status": "saved",
-                "outcome": {"final_operations": review_ops, "final_rows": [0], "results": [null]},
+                "outcome": {"results": [{"ok": true, "result": rc_sc["results"][0]["result"], "path": company_path, "url": company_url}]},
             }
         }),
     )
@@ -552,8 +552,6 @@ async fn main() -> Result<()> {
         "review_status returns saved links, unprompted next, and content text",
         company_path.starts_with("/companies/")
             && status_sc["links"][0]["url"].as_str() == Some(company_url.as_str())
-            && status_sc["outcome"]["final_rows"] == json!([0])
-            && status_sc["outcome"]["results"][0]["id"] == company_id.to_string()
             && status_sc["next"]
                 .as_str()
                 .is_some_and(|n| n.contains("without waiting to be asked"))
@@ -623,10 +621,12 @@ async fn main() -> Result<()> {
     )
     .await?;
     let api_json = api_commit.json();
+    let saved_id = company_id.to_string();
     run.check(
         "The same update acknowledges the earlier save",
         retry.status == 200
             && retry.json()["replayed"] == true
+            && retry.json()["results"][0]["id"].as_str() == Some(saved_id.as_str())
             && retry.json()["links"][0]["path"].as_str() == Some(company_path.as_str()),
         "update acknowledgement",
     );

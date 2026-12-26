@@ -600,7 +600,18 @@ impl Cli {
             "Tell the person what was saved, naming the instance, and include the returned Bilibi links in your reply without waiting to be asked; never invent a URL"
         };
         Ok(Reply {
-            doc: fields(doc, &committed, &["links", "results"]).help(&[help.to_owned()]),
+            doc: fields(
+                doc,
+                &committed,
+                &[
+                    "replayed",
+                    "tenant_id",
+                    "work_company_id",
+                    "links",
+                    "results",
+                ],
+            )
+            .help(&[help.to_owned()]),
             raw: committed,
         })
     }

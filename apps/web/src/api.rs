@@ -473,12 +473,12 @@ pub(crate) fn record_urls(origin: &str, value: &mut Value) {
     }
 }
 
-/// What a plan or commit operated on: each operation with its input and, for
-/// a commit, its committed entry (`results[i]`).
 pub(crate) fn is_receipt(answer: &Value) -> bool {
     answer["replayed"] == true || answer["committed"]["replayed"] == true
 }
 
+/// What a plan or commit operated on: each operation with its input and, for
+/// a commit, its committed entry (`results[i]`).
 pub(crate) fn planned_targets(
     app: &App,
     operations: &[PlannedOperation],
@@ -1248,6 +1248,7 @@ impl Agent {
 /// plan's own transaction. The binding names the connection, not the rotating
 /// access token, so a refreshed token can still commit its connection's plan.
 pub(crate) struct Grant<'a> {
+    pub(crate) records: &'a bilibi_base::records::Records,
     pub(crate) access: &'a AgentAccess,
     pub(crate) claims: &'a AgentClaims,
     pub(crate) trace: &'a Trace,
@@ -1282,6 +1283,9 @@ impl Grant<'_> {
     }
 }
 impl PlanAuthority for Grant<'_> {
+    fn record_on_path(&self, path: &str) -> Option<(&'static str, String)> {
+        self.records.record_on_path(path)
+    }
     fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
         self.verify_with(tx, true)
     }
@@ -1855,6 +1859,7 @@ async fn plan(State(app): State<App>, request: Request) -> Response {
         targets = planned_targets(&app, &operations, None);
         named = keys(&operations);
         let authority = Grant {
+            records: &app.api.records,
             access: &app.api.access,
             claims: &agent.claims,
             trace: &agent.trace,
@@ -1978,6 +1983,7 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
             return Err(invalid_request());
         }
         let authority = Grant {
+            records: &app.api.records,
             access: &app.api.access,
             claims: &agent.claims,
             trace: &agent.trace,
@@ -2161,6 +2167,7 @@ async fn bulk_upload(State(app): State<App>, request: Request) -> Response {
                 )
             })?;
         let authority = Grant {
+            records: &app.api.records,
             access: &app.api.access,
             claims: &agent.claims,
             trace: &agent.trace,

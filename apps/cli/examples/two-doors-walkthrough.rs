@@ -668,6 +668,7 @@ async fn main() -> Outcome {
     let receipt = |answer: &Value| {
         answer["replayed"] == true && !answer.to_string().contains("Two Doors Trading")
     };
+    let saved_id = id.unwrap_or_default().to_string();
     let (again, exit) = cli.json(&["commit", &reference]).await?;
     checks.expect(
         "the same ref confirms the save",
@@ -675,8 +676,8 @@ async fn main() -> Outcome {
             && receipt(&again)
             && again["tenant_id"] == admin.tenant()
             && again["work_company_id"] == 1
-            && again["results"][0]["id"] == id.unwrap_or_default().to_string()
-            && again["links"][0]["path"] == format!("/companies/{}", id.unwrap_or_default()),
+            && again["results"][0]["id"].as_str() == Some(saved_id.as_str())
+            && again["links"][0]["path"] == format!("/companies/{saved_id}"),
         exit,
     );
     let role: i64 = db
@@ -718,6 +719,7 @@ async fn main() -> Outcome {
             && exit == 0
             && receipt(&reduced)
             && reduced.get("results").is_none()
+            && reduced.get("links").is_none()
             && companies == 1,
         format!("denied={denied} exit={exit} companies={companies}"),
     );

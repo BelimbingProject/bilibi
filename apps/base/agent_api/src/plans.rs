@@ -67,6 +67,10 @@ pub struct PlanIdentity {
 /// company and person eligibility on this transaction, holding the relevant
 /// credential/eligibility locks until commit. No cached request Scope suffices.
 pub trait PlanAuthority: Send + Sync {
+    /// Map a saved destination to a record for a fresh read. This grants no access.
+    fn record_on_path(&self, _path: &str) -> Option<(&'static str, String)> {
+        None
+    }
     fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity>;
     /// Reproves the caller's identity without taking the credential or session
     /// row hold yet, so `Plans` can acquire caller holds and target account locks
@@ -116,6 +120,9 @@ impl TenantSetup<'_> {
     }
 }
 impl PlanAuthority for TenantSetup<'_> {
+    fn record_on_path(&self, path: &str) -> Option<(&'static str, String)> {
+        self.inner.record_on_path(path)
+    }
     fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
         Box::pin(self.verify_with(tx, true))
     }
@@ -154,12 +161,12 @@ struct CommitRequest<'a> {
 
 enum Open<'a> {
     Write(Box<CommitSession<'a>>),
-    Replay(Scope, crate::receipt::Saved),
+    Replay(crate::receipt::Saved),
 }
 
 enum CompletedCommit {
     Write(Value),
-    Replay(Scope, crate::receipt::Saved),
+    Replay(crate::receipt::Saved),
 }
 
 struct CommitSession<'a> {
@@ -838,7 +845,7 @@ impl Plans {
             .previous(db, scope, authority, operations, Some(key), None)
             .await?;
         if let Some(answer) = answer {
-            return Ok(json!({"committed": answer}));
+            return Ok(json!({"committed":answer}));
         }
         let source = WorkplaceSource::Plan(workplace.ok_or(Error::Forbidden)?);
         let mut plan = self
@@ -876,76 +883,13 @@ impl Plans {
             .await?;
         tx.rollback().await.map_err(bilibi_database::Error::from)?;
         let answer = match answer {
-            Some(saved) => Some(self.replay_answer(client, &identity.scope, saved).await?),
+            Some(saved) => Some(
+                self.replay_answer(client, authority, operations, saved)
+                    .await?,
+            ),
             None => None,
         };
         Ok((receipt.and_then(|r| r.workplace), answer))
-    }
-
-    async fn replay_answer(
-        &self,
-        client: &mut tokio_postgres::Client,
-        scope: &Scope,
-        saved: crate::receipt::Saved,
-    ) -> Result<Value> {
-        let mut answer = json!({"replayed": true});
-        let Some(workplace) = saved.workplace else {
-            return Ok(answer);
-        };
-        let tx = client
-            .build_transaction()
-            .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
-            .start()
-            .await
-            .map_err(bilibi_database::Error::from)?;
-        if let Some(proved) = self.receipt_scope(&tx, scope, workplace).await? {
-            answer["tenant_id"] = json!(workplace.tenant);
-            answer["work_company_id"] = json!(workplace.company);
-            if let Some(refs) = saved.refs.as_array().filter(|refs| !refs.is_empty()) {
-                let origin = Instance::resolve(&self.settings, &tx).await?.origin;
-                let results =
-                    crate::review::resolve_receipt_results(&tx, self, &proved, &origin, refs)
-                        .await?;
-                if !results.is_empty() {
-                    answer["results"] = json!(results.into_values().collect::<Vec<_>>());
-                    let links = crate::review::outcome_links(&answer);
-                    if !links.is_empty() {
-                        answer["links"] = json!(links);
-                    }
-                }
-            }
-        }
-        tx.commit().await.map_err(bilibi_database::Error::from)?;
-        Ok(answer)
-    }
-
-    pub(crate) async fn receipt_scope(
-        &self,
-        tx: &Transaction<'_>,
-        scope: &Scope,
-        workplace: Workplace,
-    ) -> Result<Option<Scope>> {
-        if workplace.tenant != scope.tenant() {
-            return Ok(None);
-        }
-        self.workplace_proof(tx, async {
-            let proved = match workplace.company {
-                Some(company) => {
-                    self.authentication
-                        .reprove_work_company(tx, scope, company)
-                        .await
-                }
-                None => self.authentication.reprove(tx, scope).await,
-            };
-            match proved {
-                Ok(proved) => Ok(Some(proved)),
-                Err(bilibi_database::Error::Forbidden | bilibi_database::Error::Unauthorized) => {
-                    Ok(None)
-                }
-                Err(error) => Err(error.into()),
-            }
-        })
-        .await
     }
 
     async fn commit_inner(
@@ -1041,9 +985,9 @@ impl Plans {
                 .await?
             {
                 CompletedCommit::Write(answer) => Ok(answer),
-                CompletedCommit::Replay(scope, saved) => {
-                    Ok(self.replay_answer(client, &scope, saved).await?)
-                }
+                CompletedCommit::Replay(saved) => Ok(self
+                    .replay_answer(client, authority, operations, saved)
+                    .await?),
             }
         })
         .await
@@ -1080,13 +1024,8 @@ impl Plans {
             )
             .await?;
         if let Some(saved) = answer {
-            let live = self
-                .workplace_proof(&tx, async {
-                    request.authority.verify(&tx).await.map_err(Error::from)
-                })
-                .await?;
             tx.rollback().await.map_err(bilibi_database::Error::from)?;
-            return Ok(Open::Replay(live.scope, saved));
+            return Ok(Open::Replay(saved));
         }
         let binding = matching_binding(request.scope, &identity)?;
         let source = match (
@@ -1171,7 +1110,7 @@ impl Plans {
         let operations = request.operations;
         {
             let mut session = match self.open_commit_session(client, request, true).await? {
-                Open::Replay(scope, saved) => return Ok(CompletedCommit::Replay(scope, saved)),
+                Open::Replay(saved) => return Ok(CompletedCommit::Replay(saved)),
                 Open::Write(session) => *session,
             };
             let preview_result = self
@@ -1209,7 +1148,7 @@ impl Plans {
         }
         let sim_reservations = {
             let mut sim_session = match self.open_commit_session(client, request, false).await? {
-                Open::Replay(scope, saved) => return Ok(CompletedCommit::Replay(scope, saved)),
+                Open::Replay(saved) => return Ok(CompletedCommit::Replay(saved)),
                 Open::Write(session) => *session,
             };
             let sim_result = self
@@ -1229,7 +1168,7 @@ impl Plans {
             sim_reservations
         };
         let session = match self.open_commit_session(client, request, true).await? {
-            Open::Replay(scope, saved) => return Ok(CompletedCommit::Replay(scope, saved)),
+            Open::Replay(saved) => return Ok(CompletedCommit::Replay(saved)),
             Open::Write(session) => *session,
         };
         if let Err(error) = self
@@ -1501,7 +1440,6 @@ impl Plans {
                     tx.sql(),
                     &self.registry,
                     claim.id,
-                    &work_scope,
                     operations,
                     &committed,
                     &claimed.row_indices,
@@ -1533,16 +1471,14 @@ impl Plans {
             }
         }
         if let Some(receipt) = receipt {
-            let refs: Vec<_> = operations
-                .iter()
-                .zip(answer["results"].as_array().into_iter().flatten())
-                .enumerate()
-                .filter(|(_, (op, _))| {
-                    self.registry.operations[op.key.as_str()].output["x-one-time-secret"] != true
-                })
-                .filter_map(|(step, (_, entry))| crate::receipt::record_reference(step, entry))
-                .collect();
-            if let Err(error) = receipt.save(tx.sql(), &work_scope, &refs).await {
+            if let Err(error) = receipt
+                .save(
+                    tx.sql(),
+                    &work_scope,
+                    &self.stored_answer(operations, &answer),
+                )
+                .await
+            {
                 tx.rollback().await?;
                 return Err(error.into());
             }

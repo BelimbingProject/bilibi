@@ -580,10 +580,6 @@ impl BrowserReviewPage {
             return Err(Error::Forbidden);
         }
         if message.get("method").and_then(Value::as_str) == Some("open") {
-            let card = review
-                .card(db, &self.pages.plans, &agent_scope)
-                .await
-                .map_err(review_error)?;
             return self
                 .event(
                     db,
@@ -592,7 +588,7 @@ impl BrowserReviewPage {
                     json!({
                         "jsonrpc":"2.0",
                         "method":"ui/notifications/tool-result",
-                        "params":mcp::tool_result(card, false)
+                        "params":mcp::tool_result(review.card.clone(), false)
                     }),
                 )
                 .await;

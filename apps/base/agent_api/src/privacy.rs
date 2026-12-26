@@ -126,12 +126,7 @@ impl Reviews {
             let mut batches: Value = row.get(5);
             let mut outcome: Option<Value> = row.get(6);
             let refs_val: Value = row.get(7);
-            let refs: Vec<RecordRef> = refs_val
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|reference| serde_json::from_value(reference.clone()).ok())
-                .collect();
+            let refs: Vec<RecordRef> = serde_json::from_value(refs_val).unwrap_or_default();
             let pending = matches!(status.as_str(), "open" | "refused");
 
             let matched = matched_companies(&refs, &original, &batches, outcome.as_ref(), &by_id);

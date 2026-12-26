@@ -9,7 +9,7 @@ use tokio_postgres::Transaction;
 
 /// The workplace used by owners, never the display-only inference below.
 /// Keep a deskless review distinct from one that has yet to choose a desk.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Workplace {
     pub(crate) tenant: i64,
     pub(crate) company: Option<OrganisationId>,
