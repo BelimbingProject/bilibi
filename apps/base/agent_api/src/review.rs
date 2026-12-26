@@ -138,6 +138,40 @@ impl BrowserReview {
     }
 }
 
+// A session may open a pending review across tenants. That exception never
+// grants access to labels from a completed review. Recheck the saved workplace
+// for both the browser and the originating agent, including after a long poll.
+async fn visible_targets(
+    client: &dyn bilibi_tenancy::ProofClient,
+    scope: &bilibi_tenancy::Scope,
+    stored: Option<Value>,
+) -> Vec<String> {
+    #[derive(serde::Deserialize)]
+    struct Targets {
+        workplace: crate::plan_work_company::Workplace,
+        labels: Vec<String>,
+    }
+    let Some(targets) = stored.and_then(|value| serde_json::from_value::<Targets>(value).ok())
+    else {
+        return Vec::new();
+    };
+    if targets.workplace.tenant != scope.tenant()
+        || scope.impersonator().is_some()
+        || scope.withheld_company().is_some()
+    {
+        return Vec::new();
+    }
+    if let Some(company) = targets.workplace.company {
+        if !matches!(
+            bilibi_tenancy::reaches_work_company(client, scope, company).await,
+            Ok(true)
+        ) {
+            return Vec::new();
+        }
+    }
+    targets.labels
+}
+
 impl Reviews {
     pub fn new() -> Self {
         Self {
@@ -270,7 +304,7 @@ impl Reviews {
             .ok_or(Error::Forbidden)?;
         let client = db.get().await.map_err(bilibi_database::Error::from)?;
         let row = client.query_opt(
-            "SELECT connection_id,tenant_id,user_id,card,status,agent_self_report,client_identity,committed_batches,COALESCE(outcome->>'cancelled_by' = 'tenant_ai_switch', false),COALESCE(outcome->>'cancelled_by' = 'upgrade', false),CASE WHEN status='uncertain' AND erased_at IS NULL THEN outcome->'verification_targets' END FROM base_agent_api_reviews WHERE id=$1 AND ((tenant_id=$2 AND user_id=$3) OR browser_session_hash=sha256(convert_to(encode($4,'hex'),'UTF8')))",
+            "SELECT connection_id,tenant_id,user_id,card,status,agent_self_report,client_identity,committed_batches,COALESCE(outcome->>'cancelled_by' = 'tenant_ai_switch', false),COALESCE(outcome->>'cancelled_by' = 'upgrade', false),CASE WHEN status='uncertain' AND erased_at IS NULL AND tenant_id=$2 AND user_id=$3 THEN outcome->'verification_targets' END FROM base_agent_api_reviews WHERE id=$1 AND ((tenant_id=$2 AND user_id=$3) OR browser_session_hash=sha256(convert_to(encode($4,'hex'),'UTF8')))",
             &[&id, &scope.tenant(), &scope.user(), &session],
         ).await.map_err(bilibi_database::Error::from)?.ok_or(Error::Forbidden)?;
         let mut card: Value = row.get(3);
@@ -281,10 +315,7 @@ impl Reviews {
         {
             card["committed_batches"] = committed_batches;
         }
-        let verification_targets = row
-            .get::<_, Option<Value>>(10)
-            .and_then(|targets| serde_json::from_value(targets).ok())
-            .unwrap_or_default();
+        let verification_targets = visible_targets(&**client, scope, row.get(10)).await;
         Ok(BrowserReview {
             id: id.to_owned(),
             connection: row.get(0),
@@ -337,9 +368,11 @@ impl Reviews {
             )])));
         }
         // System cancellation markers are written only by Bilibi, never accepted from callers.
-        if let Some(map) = outcome.as_object_mut() {
-            map.remove("cancelled_by");
-        }
+        let fields = outcome.as_object_mut().ok_or(Error::Forbidden)?;
+        fields.remove("cancelled_by");
+        let targets = fields
+            .remove("verification_targets")
+            .filter(|labels| status == "uncertain" && labels.is_array());
         let terminal = status != "refused";
         let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
         let tx = client
@@ -348,12 +381,17 @@ impl Reviews {
             .map_err(bilibi_database::Error::from)?;
         let existing = tx
             .query_opt(
-                "SELECT committed_batches FROM base_agent_api_reviews WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND browser_session_hash=$5 AND status IN ('open','refused') FOR UPDATE",
+                "SELECT committed_batches,card->'workplace' FROM base_agent_api_reviews WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND browser_session_hash=$5 AND status IN ('open','refused') FOR UPDATE",
                 &[&id, &scope.tenant(), &scope.user(), &connection, &session],
             )
             .await
             .map_err(bilibi_database::Error::from)?
             .ok_or(Error::Forbidden)?;
+        // Bind only to the server's original card, never a caller-supplied company.
+        if let Some(labels) = targets {
+            let workplace: Option<Value> = existing.get(1);
+            outcome["verification_targets"] = json!({"workplace": workplace, "labels": labels});
+        }
         let committed_batches: Value = existing.get(0);
         crate::review_batches::normalize_outcome_rows(&mut outcome, &committed_batches);
         let row = tx
@@ -439,14 +477,23 @@ impl Reviews {
         ) -> Result<Value> {
             let client = db.get().await.map_err(bilibi_database::Error::from)?;
             let row = client.query_opt(
-                "SELECT status,outcome,browser_session_hash=$5 FROM base_agent_api_reviews WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4",
+                "SELECT status,outcome,browser_session_hash=$5,erased_at IS NULL FROM base_agent_api_reviews WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4",
                 &[&id, &scope.tenant(), &scope.user(), &connection, &session],
             ).await.map_err(bilibi_database::Error::from)?.ok_or(Error::NotFound)?;
             if !row.get::<_, bool>(2) {
                 return Err(Error::Forbidden);
             }
             let status: String = row.get(0);
-            let outcome: Option<Value> = row.get(1);
+            let mut outcome: Option<Value> = row.get(1);
+            if let Some(fields) = outcome.as_mut().and_then(Value::as_object_mut) {
+                let stored = fields.remove("verification_targets");
+                if status == "uncertain" && row.get::<_, bool>(3) {
+                    let labels = visible_targets(&**client, scope, stored).await;
+                    if !labels.is_empty() {
+                        fields.insert("verification_targets".into(), json!(labels));
+                    }
+                }
+            }
             let mut answer = json!({"review_id": id, "status": status, "outcome": outcome});
             if matches!(status.as_str(), "saved" | "edited_and_saved") {
                 let origin = std::env::var("APP_ORIGIN")
