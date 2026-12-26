@@ -10,7 +10,8 @@ use crate::{
 };
 use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
 use bilibi_session::{
-    AuthenticationAuthority, CredentialRevoker, RevocationAccount, RevocationFuture,
+    AuthenticationAuthority, CredentialRevoker, RevocationAccount, RevocationCallbacks,
+    RevocationFuture,
 };
 use bilibi_tenancy::Scope;
 use bilibi_user::{RotatedTenantSession, TenantSessionSwitch, TenantSwitchFuture};
@@ -914,6 +915,7 @@ impl CredentialRevoker for AgentAccess {
         &'a self,
         sql: &'a Transaction<'_>,
         account: RevocationAccount,
+        callbacks: &'a mut RevocationCallbacks,
     ) -> RevocationFuture<'a> {
         Box::pin(async move {
             let reason = match account.reason() {
@@ -941,7 +943,16 @@ impl CredentialRevoker for AgentAccess {
                     )
                 })
                 .collect::<Vec<_>>();
-            let (revoked, _) = revoke_rows(sql, tenant, user, Revoked::All, reason).await?;
+            let (revoked, cancelled, reviews) =
+                revoke_rows(sql, tenant, user, Revoked::All, reason).await?;
+            let service = self.reviews.clone();
+            let confirmations = self.confirmations.clone();
+            callbacks.push(Box::new(move || {
+                service.notify(reviews);
+                for id in cancelled {
+                    let _ = confirmations.send(id);
+                }
+            }));
             changes.extend(revoked);
             Ok(changes)
         })

@@ -219,8 +219,7 @@ impl Reviews {
 
     /// Store a new review and, in the same transaction, end the pending
     /// review it `replaces` (same account and AI connection), so only the
-    /// newer one stays actionable. A replaced review that already ended, or
-    /// belongs to someone else, is left alone.
+    /// newer one stays actionable.
     async fn create(
         &self,
         db: &mut Db,
@@ -263,45 +262,21 @@ impl Reviews {
             "INSERT INTO base_agent_api_reviews(id,tenant_id,user_id,connection_id,browser_session_hash,card,original_operations,agent_self_report,client_identity) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
             &[&id, &scope.tenant(), &scope.user(), &agent.connection(), &session, card, operations, &report, &client_identity],
         ).await.map_err(bilibi_database::Error::from)?;
-        let replaced = match replaces {
-            Some(old) => {
-                let existing = tx.query_opt(
-                    "SELECT status,jsonb_array_length(committed_batches),jsonb_array_length(record_refs) FROM base_agent_api_reviews WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND id<>$5 FOR UPDATE",
-                    &[&old, &scope.tenant(), &scope.user(), &agent.connection(), &id],
-                ).await.map_err(bilibi_database::Error::from)?;
-                if let Some(row) = existing {
-                    let old_status: String = row.get(0);
-                    let batches: i32 = row.get(1);
-                    let refs: i32 = row.get(2);
-                    if batches > 0
-                        || refs > 0
-                        || matches!(
-                            old_status.as_str(),
-                            "saved" | "edited_and_saved" | "uncertain"
-                        )
-                    {
-                        return Err(crate::invalid(
-                            "replaces",
-                            "The earlier review already saved entries and cannot be replaced. Check review_status.",
-                        ));
-                    }
-                    if matches!(old_status.as_str(), "open" | "refused") {
-                        tx.execute(
-                            "UPDATE base_agent_api_reviews SET status='replaced',outcome=jsonb_build_object('reason','A newer review replaced this one.','replaced_by',$5::text),ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb,committed_batches='[]'::jsonb WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND id<>$5 AND status IN ('open','refused')",
-                            &[&old, &scope.tenant(), &scope.user(), &agent.connection(), &id],
-                        ).await.map_err(bilibi_database::Error::from)? == 1
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                }
+        if let Some(old) = replaces {
+            let changed = tx.execute(
+                "UPDATE base_agent_api_reviews SET status='replaced',outcome=jsonb_build_object('reason','A newer review replaced this one.','replaced_by',$5::text),ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND id<>$5 AND status IN ('open','refused') AND committed_batches='[]'::jsonb AND record_refs='[]'::jsonb",
+                &[&old, &scope.tenant(), &scope.user(), &agent.connection(), &id],
+            ).await.map_err(bilibi_database::Error::from)?;
+            if changed != 1 {
+                return Err(crate::invalid(
+                    "replaces",
+                    "Only a pending review with no saved entries can be replaced. Check review_status.",
+                ));
             }
-            None => false,
-        };
+        }
         tx.commit().await.map_err(bilibi_database::Error::from)?;
         self.wake_page(scope.tenant(), scope.user());
-        if let (true, Some(old)) = (replaced, replaces) {
+        if let Some(old) = replaces {
             let _ = self.changed.send(old.to_owned());
         }
         Ok(())
@@ -324,7 +299,7 @@ impl Reviews {
             .ok_or(Error::Forbidden)?;
         let client = db.get().await.map_err(bilibi_database::Error::from)?;
         let row = client.query_opt(
-            "SELECT connection_id,tenant_id,user_id,card,status,agent_self_report,client_identity,committed_batches,COALESCE(outcome->>'cancelled_by' = 'tenant_ai_switch', false),COALESCE(outcome->>'cancelled_by' = 'upgrade', false) FROM base_agent_api_reviews WHERE id=$1 AND ((tenant_id=$2 AND user_id=$3) OR browser_session_hash=sha256(convert_to(encode($4,'hex'),'UTF8')))",
+            "SELECT connection_id,tenant_id,user_id,card,CASE WHEN status IN ('saved','edited_and_saved') AND NOT verified_saved_receipt THEN 'uncertain' ELSE status END,agent_self_report,client_identity,committed_batches,COALESCE(outcome->>'cancelled_by' = 'tenant_ai_switch', false),COALESCE(outcome->>'cancelled_by' = 'upgrade', false) FROM base_agent_api_reviews WHERE id=$1 AND ((tenant_id=$2 AND user_id=$3) OR browser_session_hash=sha256(convert_to(encode($4,'hex'),'UTF8')))",
             &[&id, &scope.tenant(), &scope.user(), &session],
         ).await.map_err(bilibi_database::Error::from)?.ok_or(Error::Forbidden)?;
         let mut card: Value = row.get(3);
@@ -404,10 +379,23 @@ impl Reviews {
             .map_err(bilibi_database::Error::from)?
             .ok_or(Error::Forbidden)?;
         let committed_batches: Value = existing.get(0);
-        crate::review_batches::normalize_outcome_rows(&mut outcome, &committed_batches);
+        if matches!(status, "saved" | "edited_and_saved") {
+            outcome = crate::review_batches::saved_outcome(&committed_batches)?;
+            if outcome["final_operations"]
+                .as_array()
+                .is_none_or(Vec::is_empty)
+            {
+                return Err(crate::invalid(
+                    "status",
+                    "No entries were saved for this review.",
+                ));
+            }
+        } else {
+            crate::review_batches::normalize_outcome_rows(&mut outcome, &committed_batches);
+        }
         let row = tx
             .query_one(
-                "UPDATE base_agent_api_reviews SET status=CASE WHEN $6 IN ('saved','edited_and_saved') THEN CASE WHEN original_operations=($7::jsonb)->'final_operations' THEN 'saved' ELSE 'edited_and_saved' END ELSE $6 END,outcome=$7,ended_at=CASE WHEN $8 THEN clock_timestamp() END,card=CASE WHEN $8 THEN '{}'::jsonb ELSE card END,original_operations=CASE WHEN $8 THEN '[]'::jsonb ELSE original_operations END,committed_batches=CASE WHEN $8 THEN '[]'::jsonb ELSE committed_batches END WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND browser_session_hash=$5 AND status IN ('open','refused') RETURNING status",
+                "UPDATE base_agent_api_reviews SET status=CASE WHEN $6 IN ('saved','edited_and_saved') THEN CASE WHEN original_operations=($7::jsonb)->'final_operations' THEN 'saved' ELSE 'edited_and_saved' END ELSE $6 END,verified_saved_receipt=$6 IN ('saved','edited_and_saved'),outcome=$7,ended_at=CASE WHEN $8 THEN clock_timestamp() END,card=CASE WHEN $8 THEN '{}'::jsonb ELSE card END,original_operations=CASE WHEN $8 THEN '[]'::jsonb ELSE original_operations END,committed_batches=CASE WHEN $8 THEN '[]'::jsonb ELSE committed_batches END WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND browser_session_hash=$5 AND status IN ('open','refused') RETURNING status",
                 &[&id, &scope.tenant(), &scope.user(), &connection, &session, &status, &outcome, &terminal],
             )
             .await
@@ -465,6 +453,29 @@ impl Reviews {
             .collect())
     }
 
+    pub async fn cancel_revoked_in(
+        sql: &tokio_postgres::Transaction<'_>,
+        connections: &[i64],
+    ) -> bilibi_database::Result<Vec<(String, i64, i64)>> {
+        let rows = sql.query(
+            "SELECT id,tenant_id,user_id,committed_batches FROM base_agent_api_reviews WHERE connection_id=ANY($1) AND status IN ('open','refused') FOR UPDATE",
+            &[&connections],
+        ).await?;
+        let mut cancelled = Vec::with_capacity(rows.len());
+        for row in rows {
+            let (id, tenant, user): (String, i64, i64) = (row.get(0), row.get(1), row.get(2));
+            let batches: Value = row.get(3);
+            let mut outcome = crate::review_batches::saved_outcome(&batches)?;
+            outcome["reason"] = json!("The AI connection was revoked.");
+            sql.execute(
+                "UPDATE base_agent_api_reviews SET status='cancelled',outcome=$4,ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb,committed_batches='[]'::jsonb WHERE id=$1 AND tenant_id=$2 AND user_id=$3",
+                &[&id, &tenant, &user, &outcome],
+            ).await?;
+            cancelled.push((id, tenant, user));
+        }
+        Ok(cancelled)
+    }
+
     pub fn notify(&self, reviews: impl IntoIterator<Item = (String, i64, i64)>) {
         let mut accounts = std::collections::BTreeSet::new();
         for (id, tenant, user) in reviews {
@@ -503,17 +514,23 @@ impl Reviews {
                 .map_err(bilibi_database::Error::from)?;
             let (connection, session, _) = prove_standing(&tx, scope, authority).await?;
             let row = tx.query_opt(
-                "SELECT status,outcome,browser_session_hash=$5 FROM base_agent_api_reviews WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4",
+                "SELECT status,outcome,browser_session_hash=$5,verified_saved_receipt FROM base_agent_api_reviews WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4",
                 &[&id, &scope.tenant(), &scope.user(), &connection, &session],
             ).await.map_err(bilibi_database::Error::from)?.ok_or(Error::NotFound)?;
             if !row.get::<_, bool>(2) {
                 return Err(Error::Forbidden);
             }
             let status: String = row.get(0);
-            let outcome: Option<Value> = row.get(1);
-            let mut answer = json!({"review_id": id, "status": status, "outcome": outcome});
-            if matches!(status.as_str(), "saved" | "edited_and_saved") {
-                let links = outcome_links(answer.get("outcome"), origin);
+            let saved = matches!(status.as_str(), "saved" | "edited_and_saved");
+            let mut answer = if saved && !row.get::<_, bool>(3) {
+                json!({"review_id": id, "status": "uncertain", "outcome": {
+                    "reason": "This review predates verified receipts. Check the records to confirm what was saved."
+                }})
+            } else {
+                json!({"review_id": id, "status": status, "outcome": row.get::<_, Option<Value>>(1)})
+            };
+            if saved && row.get::<_, bool>(3) {
+                let links = outcome_links(&answer["outcome"], origin);
                 answer["next"] = json!(crate::result_page::next_instruction(&links));
                 if !links.is_empty() {
                     answer["links"] = json!(links);
@@ -526,7 +543,8 @@ impl Reviews {
         let first = read(db, scope, authority, id, &origin).await?;
         let pending = matches!(first["status"].as_str(), Some("open" | "refused"));
         if !pending || wait_seconds == 0 {
-            return Ok((first, pending));
+            let idle = pending && first["outcome"].is_null();
+            return Ok((first, idle));
         }
         db.release();
         let wait = Duration::from_secs(wait_seconds.min(25));
@@ -539,7 +557,7 @@ impl Reviews {
         })
         .await;
         let answer = read(db, scope, authority, id, &origin).await?;
-        let idle = answer == first;
+        let idle = answer["outcome"].is_null() && answer == first;
         Ok((answer, idle))
     }
 }
@@ -557,73 +575,21 @@ pub fn valid_review_id(id: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn outcome_links(outcome: Option<&Value>, origin: &str) -> Vec<Value> {
-    fn one(
-        item: &Value,
-        operation: Option<&str>,
-        origin: &str,
-        seen: &mut std::collections::BTreeSet<String>,
-        links: &mut Vec<Value>,
-    ) {
-        let path = item
-            .get("path")
-            .and_then(Value::as_str)
-            .filter(|path| !path.trim().is_empty());
-        let url = item
-            .get("url")
-            .and_then(Value::as_str)
-            .filter(|url| !url.trim().is_empty())
-            .map(str::to_owned)
-            .or_else(|| {
-                path.filter(|path| {
-                    !origin.is_empty() && path.starts_with('/') && !path.starts_with("//")
-                })
-                .map(|path| format!("{origin}{path}"))
-            });
-        let Some(url) = url else {
-            return;
-        };
-        if !seen.insert(url.clone()) {
-            return;
-        }
-        let mut entry = json!({"url": url});
-        if let Some(path) = path {
-            entry["path"] = json!(path);
-        }
-        if let Some(key) = operation.or_else(|| {
-            item.get("operation")
-                .and_then(Value::as_str)
-                .filter(|key| !key.is_empty())
-        }) {
-            entry["operation"] = json!(key);
-        }
-        links.push(entry);
-    }
-    let Some(outcome) = outcome else {
-        return Vec::new();
-    };
+fn outcome_links(outcome: &Value, origin: &str) -> Vec<Value> {
     let mut seen = std::collections::BTreeSet::new();
-    let mut links = Vec::new();
-    if let Some(items) = outcome.get("links").and_then(Value::as_array) {
-        for item in items {
-            one(item, None, origin, &mut seen, &mut links);
-        }
-        if !links.is_empty() {
-            return links;
-        }
-    }
-    let ops = outcome.get("final_operations").and_then(Value::as_array);
-    let Some(results) = outcome.get("results").and_then(Value::as_array) else {
-        return links;
-    };
-    for (index, item) in results.iter().enumerate() {
-        let operation = ops
-            .and_then(|list| list.get(index))
-            .and_then(|op| op.get("key"))
-            .and_then(Value::as_str);
-        one(item, operation, origin, &mut seen, &mut links);
-    }
-    links
+    outcome["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .zip(outcome["final_operations"].as_array().into_iter().flatten())
+        .filter_map(|(result, operation)| {
+            let path = result["path"].as_str()?;
+            if !path.starts_with('/') || path.starts_with("//") || !seen.insert(path) {
+                return None;
+            }
+            Some(json!({"operation": operation["key"], "path": path, "url": format!("{origin}{path}")}))
+        })
+        .collect()
 }
 
 fn redact_review(registry: &Registry, card: &mut Value, operations: &mut Value) {

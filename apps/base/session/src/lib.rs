@@ -326,6 +326,7 @@ impl RevocationAccount {
     }
 }
 
+pub type RevocationCallbacks = Vec<Box<dyn FnOnce() + Send>>;
 pub type RevocationFuture<'a> = Pin<Box<dyn Future<Output = Result<Vec<Change>>> + Send + 'a>>;
 pub type LockFuture<'a> = Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>;
 
@@ -357,6 +358,7 @@ pub trait CredentialRevoker: Send + Sync {
         &'a self,
         sql: &'a tokio_postgres::Transaction<'_>,
         account: RevocationAccount,
+        callbacks: &'a mut RevocationCallbacks,
     ) -> RevocationFuture<'a>;
     /// The account's holder just gave it its first Person
     /// ([`Sessions::revoke_other_sessions`]). Every delegated credential stays
@@ -596,29 +598,34 @@ impl Sessions {
             reason: ended::revocation_reason(tx),
         };
         let revokers = self.credential_revokers()?;
-        tx.mutate(move |sql| {
-            Box::pin(async move {
-                let mut changes = Vec::new();
-                for revoker in revokers {
-                    changes.extend(match delegated {
-                        Delegated::End => revoker.revoke(sql, account).await?,
-                        Delegated::Follow => {
-                            revoker
-                                .follow_account(sql, account.tenant, account.user)
-                                .await?
-                        }
+        let callbacks = tx
+            .mutate(move |sql| {
+                Box::pin(async move {
+                    let mut callbacks = Vec::new();
+                    let mut changes = Vec::new();
+                    for revoker in revokers {
+                        changes.extend(match delegated {
+                            Delegated::End => revoker.revoke(sql, account, &mut callbacks).await?,
+                            Delegated::Follow => {
+                                revoker
+                                    .follow_account(sql, account.tenant, account.user)
+                                    .await?
+                            }
+                        });
+                    }
+                    changes.push(Change {
+                        kind: "credential_revocation".into(),
+                        id: user,
+                        old: json!({}),
+                        new: json!({"event": "account_reset"}),
                     });
-                }
-                changes.push(Change {
-                    kind: "credential_revocation".into(),
-                    id: user,
-                    old: json!({}),
-                    new: json!({"event": "account_reset"}),
-                });
-                Ok(((), changes))
+                    Ok((callbacks, changes))
+                })
             })
-        })
-        .await?;
+            .await?;
+        for callback in callbacks {
+            tx.after_commit(callback);
+        }
         let ending = match account.reason {
             CredentialRevocationReason::SignedOut => Ending::SignedOut,
             _ => Ending::Terminated,

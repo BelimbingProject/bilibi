@@ -470,34 +470,13 @@ async fn replace_connections(
     identity: Option<i64>,
     name: &str,
     ids: &[i64],
-) -> Result<(Vec<Change>, Vec<String>)> {
+) -> Result<(Vec<Change>, Vec<String>, Vec<(String, i64, i64)>)> {
     let rows = sql.query(
         "UPDATE core_agent_connections SET revoked_at=now(),end_reason='replaced',enabled_session_id=NULL,permission_level='review',chat_push_url=NULL,chat_push_secret=NULL,updated_at=now() WHERE (($5::bigint IS NOT NULL AND identity_id=$5) OR (identity_id IS NULL AND tenant_id=$1 AND user_id=$2)) AND agent_id=$3 AND id=ANY($4) AND revoked_at IS NULL RETURNING id",
         &[&tenant, &user, &name, &ids, &identity],
     ).await?;
-    let revoked_ids: Vec<i64> = rows.iter().map(|row| row.get(0)).collect();
-    if revoked_ids.is_empty() {
-        return Ok((Vec::new(), Vec::new()));
-    }
-    let cancelled = confirmations::cancel_pending_in(sql, &revoked_ids).await?;
-    let (_, chat_changes) = crate::chat_shutoff::fail_queued_for_connections_in(
-        sql,
-        &revoked_ids,
-        None,
-        crate::chat::REASON_REVOKED,
-    )
-    .await?;
-    let mut changes = delete_connection_tokens(sql, &revoked_ids).await?;
-    changes.extend(chat_changes);
-    changes.extend(revoked_ids.into_iter().map(|id| {
-        change(
-            "agent_connection",
-            id,
-            json!({"revoked":false}),
-            json!({"revoked":true,"reason":"replaced"}),
-        )
-    }));
-    Ok((changes, cancelled))
+    let ids = rows.iter().map(|row| row.get(0)).collect();
+    finish_revocation(sql, ids, "replaced").await
 }
 enum GrantLock {
     None,
@@ -1051,8 +1030,9 @@ impl AgentAccess {
                     return Err(trail.refuse(OAuthError::InvalidGrant, why));
                 }
                 if auth.get::<_, bool>("used") && connection.live {
-                    let cancelled =
-                        Self::revoke_connection(&mut tx, &connection, "security_event").await?;
+                    let cancelled = self
+                        .revoke_connection(&mut tx, &connection, "security_event")
+                        .await?;
                     tx.commit().await?;
                     self.notify_confirmations(cancelled);
                     return Err(trail.refuse(
@@ -1113,9 +1093,9 @@ impl AgentAccess {
             let person = pending.person;
             let sign_in_link = pending.sign_in_link;
             let replace = pending.replace.clone();
-            let (connection_id, cancelled) = tx.mutate(move |sql| {
+            let (connection_id, cancelled, reviews) = tx.mutate(move |sql| {
                 Box::pin(async move {
-                    let (mut changes, cancelled) =
+                    let (mut changes, cancelled, reviews) =
                         replace_connections(sql, tenant, user, identity, &agent_id, &replace).await?;
                     let handle = crate::chat::allocate_handle_in(sql, tenant, user, identity, &agent_id).await?;
                     let row = sql.query_one(
@@ -1131,7 +1111,7 @@ impl AgentAccess {
                         change("agent_connection", connection_id, json!({}), json!({"agent_id":agent_id,"client_id":client_id,"resource":resource,"oauth_scope":oauth_scope,"approved_client":approved_client,"enabled":true,"session_bound":true})),
                         change("agent_authorization_code", code_id, json!({"used":false}), json!({"used":true,"connection_id":connection_id})),
                     ]);
-                    Ok(((connection_id, cancelled), changes))
+                    Ok(((connection_id, cancelled, reviews), changes))
                 })
             }).await?;
             let connection = self.connection(tx.sql(), connection_id, true).await?;
@@ -1144,6 +1124,7 @@ impl AgentAccess {
                 .await?;
             tx.commit().await?;
             self.notify_confirmations(cancelled);
+            self.reviews.notify(reviews);
             self.notify_recipients(recipients);
             return Ok(tokens);
         }
@@ -1378,7 +1359,7 @@ impl AgentAccess {
         let replace = replace.to_vec();
         let enabled_session = browser.id.clone();
         let denied = (decision == Decision::Deny).then(|| (client_id.clone(), agent_id.clone()));
-        let cancelled = tx.mutate(move |sql| {
+        let (cancelled, reviews) = tx.mutate(move |sql| {
             Box::pin(async move {
                 if decision == Decision::Deny {
                     sql.execute(
@@ -1387,7 +1368,7 @@ impl AgentAccess {
                     )
                     .await?;
                     return Ok((
-                        Vec::new(),
+                        (Vec::new(), Vec::new()),
                         vec![change(
                             "agent_device",
                             device_id,
@@ -1396,7 +1377,7 @@ impl AgentAccess {
                         )],
                     ));
                 }
-                let (mut changes, cancelled) =
+                let (mut changes, cancelled, reviews) =
                     replace_connections(sql, tenant, user, identity, &agent_id, &replace).await?;
                 let handle = crate::chat::allocate_handle_in(sql, tenant, user, identity, &agent_id).await?;
                 let row = sql.query_one(
@@ -1413,7 +1394,7 @@ impl AgentAccess {
                         change("agent_connection", connection, json!({}), json!({"agent_id":agent_id,"client_id":client_id,"resource":resource,"oauth_scope":oauth_scope,"approved_client":browser.name,"enabled":true,"session_bound":true})),
                         change("agent_device", device_id, json!({"status":"pending"}), json!({"status":"approved","connection_id":connection})),
                     ]);
-                Ok((cancelled, changes))
+                Ok(((cancelled, reviews), changes))
             })
         })
         .await?;
@@ -1425,6 +1406,7 @@ impl AgentAccess {
         };
         tx.commit().await?;
         self.notify_confirmations(cancelled);
+        self.reviews.notify(reviews);
         self.notify_recipients(recipients);
         if let Some((client_id, agent_id)) = denied {
             let who = Who::Person(scope);
@@ -1661,7 +1643,9 @@ impl AgentAccess {
                 .get::<_, Option<bool>>("within_grace")
                 .unwrap_or(false)
         {
-            let cancelled = Self::revoke_connection(&mut tx, &connection, "security_event").await?;
+            let cancelled = self
+                .revoke_connection(&mut tx, &connection, "security_event")
+                .await?;
             tx.commit().await?;
             self.notify_confirmations(cancelled);
             return Err(trail.refuse(
@@ -2669,20 +2653,23 @@ impl AgentAccess {
         Ok(scope)
     }
     async fn revoke_connection(
+        &self,
         tx: &mut MutationTransaction<'_>,
         connection: &Connection,
         reason: &'static str,
     ) -> std::result::Result<Vec<String>, OAuthError> {
         let (id, tenant, user) = (connection.id, connection.tenant, connection.user);
-        let cancelled = tx
+        let (cancelled, reviews) = tx
             .mutate(move |sql| {
                 Box::pin(async move {
-                    let (changes, cancelled) =
+                    let (changes, cancelled, reviews) =
                         revoke_rows(sql, tenant, user, Revoked::One(id), reason).await?;
-                    Ok((cancelled, changes))
+                    Ok(((cancelled, reviews), changes))
                 })
             })
             .await?;
+        let service = self.reviews.clone();
+        tx.after_commit(move || service.notify(reviews));
         Ok(cancelled)
     }
     /// One access token bounded by `ACCESS_TOKEN_SECONDS` and the grant, one
@@ -2743,7 +2730,7 @@ pub(crate) async fn revoke_rows(
     user: i64,
     which: Revoked,
     reason: &'static str,
-) -> Result<(Vec<Change>, Vec<String>)> {
+) -> Result<(Vec<Change>, Vec<String>, Vec<(String, i64, i64)>)> {
     let id = match which {
         Revoked::One(id) => Some(id),
         Revoked::All => None,
@@ -2754,10 +2741,19 @@ pub(crate) async fn revoke_rows(
             &[&tenant, &user, &id, &reason],
         )
         .await?;
-    if rows.is_empty() {
-        return Ok((Vec::new(), Vec::new()));
+    let ids = rows.iter().map(|row| row.get(0)).collect();
+    finish_revocation(sql, ids, reason).await
+}
+
+async fn finish_revocation(
+    sql: &Transaction<'_>,
+    ids: Vec<i64>,
+    reason: &'static str,
+) -> Result<(Vec<Change>, Vec<String>, Vec<(String, i64, i64)>)> {
+    if ids.is_empty() {
+        return Ok((Vec::new(), Vec::new(), Vec::new()));
     }
-    let ids: Vec<i64> = rows.iter().map(|row| row.get(0)).collect();
+    let reviews = bilibi_agent_api::Reviews::cancel_revoked_in(sql, &ids).await?;
     let cancelled = confirmations::cancel_pending_in(sql, &ids).await?;
     let mut changes = delete_connection_tokens(sql, &ids).await?;
     let (_, chat_changes) = crate::chat_shutoff::fail_queued_for_connections_in(
@@ -2776,7 +2772,7 @@ pub(crate) async fn revoke_rows(
             json!({"revoked": true, "reason": reason}),
         )
     }));
-    Ok((changes, cancelled))
+    Ok((changes, cancelled, reviews))
 }
 
 /// Records the account's first Person on its live connections and on approvals

@@ -343,13 +343,18 @@ async fn record(State(app): State<App>, mut request: Request, next: Next) -> Res
         // A successful idle poll proves the app works again: drop the
         // connection's refusal, whichever tenant stored it, so the views stop
         // showing a recovered one.
-        if let Some(scope) = exchange.scope.as_ref() {
-            let db = app.pool.open();
-            if let Err(error) = app.api.access.clear_refusal(&db, scope).await {
-                bilibi_module_registry::server_log!(
-                    Warning,
-                    "warning: recovered agent refusal was not cleared: {error}"
-                );
+        if matches!(
+            exchange.operation.as_deref(),
+            Some("agent_api.chat_next" | "mcp.chat_next")
+        ) {
+            if let Some(scope) = exchange.scope.as_ref() {
+                let db = app.pool.open();
+                if let Err(error) = app.api.access.clear_refusal(&db, scope).await {
+                    bilibi_module_registry::server_log!(
+                        Warning,
+                        "warning: recovered agent refusal was not cleared: {error}"
+                    );
+                }
             }
         }
         if let Ok(value) = HeaderValue::from_str(&trace) {

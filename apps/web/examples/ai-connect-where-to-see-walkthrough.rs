@@ -466,6 +466,21 @@ async fn main() -> Result<()> {
     .await?;
     let open_sc = &review_open.json()["result"]["structuredContent"];
     let review_id = open_sc["review_id"].as_str().unwrap_or_default().to_owned();
+    let uncommitted = mcp_call(
+        &addr,
+        &auth,
+        "tools/call",
+        json!({
+            "name": "review_outcome",
+            "arguments": {"review_id": review_id, "status": "saved", "outcome": {}}
+        }),
+    )
+    .await?;
+    run.check(
+        "A review with no committed rows cannot be marked saved",
+        uncommitted.json()["result"]["isError"] == true,
+        "the same review can still be committed",
+    );
     let review_ops = json!([{"key": "core.company.create", "input": open_sc["entries"][0]}]);
     let reviewed_args = json!({
         "name": "commit",
@@ -517,7 +532,7 @@ async fn main() -> Result<()> {
             "arguments": {
                 "review_id": review_id,
                 "status": "saved",
-                "outcome": {"results": [{"ok": true, "result": rc_sc["results"][0]["result"], "path": company_path, "url": company_url}]},
+                "outcome": {"results": [{"path": "/contacts"}]},
             }
         }),
     )
@@ -552,6 +567,7 @@ async fn main() -> Result<()> {
         "review_status returns saved links, unprompted next, and content text",
         company_path.starts_with("/companies/")
             && status_sc["links"][0]["url"].as_str() == Some(company_url.as_str())
+            && status_sc["outcome"]["results"][0]["path"] == company_path
             && status_sc["next"]
                 .as_str()
                 .is_some_and(|n| n.contains("without waiting to be asked"))
