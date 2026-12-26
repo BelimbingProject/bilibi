@@ -326,6 +326,8 @@ Each request resolves current restrictions on both Company and Extension field i
 
 API upgrade: `list` takes `&mut tokio_postgres::Client` to own its read-only transaction and applies its query bounds to all callers. `Params` adds `field_filters` (empty by default); `Page` adds filter feedback, effective sort and the limit-refusal flag. Callers constructing `Params` explicitly must supply the new field or use its default. Contributor storage and field declaration interfaces are unchanged.
 
+Use `list_by_name` for a company list whose search targets the readable display name only. It takes the same parameters and applies the same access checks and query bounds as `list`.
+
 ## Provisioning
 
 These commands provision tenant and company data. For the combined customer tenant and owner command, see [Server installation](../../../docs/server-install.md#the-first-owner-of-a-customer-tenant).
