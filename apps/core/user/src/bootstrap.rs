@@ -6,9 +6,10 @@
 //!
 //! This happens once per receipt: `affiliation_settled_at` records it, and a
 //! settled receipt is never revisited, so an operator who later unlinks,
-//! re-links or retires that identity keeps the change. A receipt whose
-//! account already names a Person is settled once that account holds a desk.
-//! A refused desk leaves the receipt unsettled. The writes
+//! re-links or retires that identity keeps the change. A receipt is settled
+//! once that account holds a desk in the receipt's company. A desk at another
+//! company does not settle it. A refused desk leaves the receipt unsettled.
+//! The writes
 //! are the administrator's own (the receipt names the account, and nobody
 //! else exists yet), on one audited mutation transaction.
 //!
@@ -127,15 +128,16 @@ impl UserService {
     }
 }
 
-/// `Ok(false)` when the account has no desk and no writable operating company
-/// can take one. The caller leaves the receipt unsettled.
+/// `Ok(false)` when the account has no desk at `company` and that company
+/// cannot take one. A desk elsewhere does not count. The caller leaves the
+/// receipt unsettled.
 async fn seat_bootstrap_desk(
     tx: &mut bilibi_database::MutationTransaction<'_>,
     tenant: i64,
     user: i64,
     company: i64,
 ) -> Result<bool> {
-    match crate::desks::ensure_desk_in(tx, tenant, user, Some(company)).await {
+    match crate::desks::ensure_desk_at(tx, tenant, user, company).await {
         Ok(_) => Ok(true),
         Err(Error::Refused(_)) => Ok(false),
         Err(error) => Err(error),
@@ -425,10 +427,9 @@ impl UserService {
                     .email;
                 let (old_user, old_email) = previous.ok_or(Error::Internal)?;
                 let receipt_replaced = old_user != user;
-                let seated =
-                    crate::desks::ensure_desk_in(&mut tx, tenant, user, Some(operator.company))
-                        .await?
-                        .is_some();
+                let seated = crate::desks::ensure_desk_at(&mut tx, tenant, user, operator.company)
+                    .await?
+                    .is_some();
                 if receipt_replaced {
                     tx.sql().execute(
                         "UPDATE user_bootstrap SET user_id=$2,admin_email=$3,affiliation_settled_at=now()
@@ -506,7 +507,7 @@ impl UserService {
                     .await?,
             )
         };
-        crate::desks::ensure_desk_in(&mut tx, tenant, user, Some(operator.company)).await?;
+        crate::desks::ensure_desk_at(&mut tx, tenant, user, operator.company).await?;
         let (tenant_name, company_name, company_code): (String, String, String) =
             (names.get(0), names.get(1), names.get(2));
         let receipt_replaced = previous.is_some();

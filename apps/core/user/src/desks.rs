@@ -1,6 +1,7 @@
 //! Staff desks: owned by staff accounts (`user_id`), independent of contacts.
 //! One desk check (`holds_desk`), one activation guarantee (`ensure_desk_in`),
-//! and one operation (`core.user.desk.set`) serve company, user and agents.
+//! one named-company seat (`ensure_desk_at`), and one operation
+//! (`core.user.desk.set`) serve company, user and agents.
 use crate::identity::{read_account, Account};
 use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
@@ -296,6 +297,40 @@ pub(crate) async fn ensure_desk_in(
     };
     write_record(tx, tenant, company, user_id).await?;
     Ok(Some(company))
+}
+
+/// Seats `user_id` at `company`. A desk at another company does not count.
+/// `Ok(None)` when that desk already exists. Refuses when `company` cannot
+/// take a new desk.
+pub(crate) async fn ensure_desk_at(
+    tx: &mut MutationTransaction<'_>,
+    tenant: i64,
+    user_id: i64,
+    company: i64,
+) -> Result<Option<i64>> {
+    let present: bool = tx
+        .sql()
+        .query_one(
+            "SELECT EXISTS(SELECT 1 FROM user_desks d JOIN companies c ON c.tenant_id=d.tenant_id AND c.id=d.company_id AND c.deleted_at IS NULL WHERE d.tenant_id=$1 AND d.user_id=$2 AND d.company_id=$3)",
+            &[&tenant, &user_id, &company],
+        )
+        .await?
+        .get(0);
+    if present {
+        return Ok(None);
+    }
+    if !bilibi_company::is_operating_in(tx.sql(), tenant, company).await? {
+        return Err(Error::Refused(
+            "No operating company can take a desk.".into(),
+        ));
+    }
+    match write_record(tx, tenant, company, user_id).await {
+        Ok(_) => Ok(Some(company)),
+        Err(Error::Forbidden) => Err(Error::Refused(
+            "No operating company can take a desk.".into(),
+        )),
+        Err(error) => Err(error),
+    }
 }
 
 /// Whether the staff account has a desk at a company that still exists.
