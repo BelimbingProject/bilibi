@@ -125,7 +125,7 @@ In **My settings › Calendar › Diary sharing**, choose what colleagues in the
 | Busy or free (`busy`) | One busy flag for the interval |
 | Title and time (`title`, default) | Also the subject, start and end of each visible overlap |
 
-A scheduled call or meeting makes the assignee and each account guest who has not declined busy for any positive overlap. Private activities (`shared = false`) and activities outside the planning company contribute only to the busy flag, even for people who can open the record.
+A scheduled call or meeting makes the assignee and each account guest who has not declined busy for any positive overlap. Private activities (`shared = false`) and activities outside the planning company contribute only to the busy flag, even for people who can open the record. The busy flag also remains when a field restriction withholds the subject, start or end.
 
 The reader, creator, assignee and every account guest must be active staff with desks in the filing company for an entry to appear. The narrowest choice among the creator, assignee and all account guests applies, even when checking just one colleague. The check returns no location, description, join link, internal notes, related records or guest identities. A title containing a link or a recognized meeting credential appears as **Scheduled activity**. Keep confidential information out of shared titles. Activity record access follows its own permissions.
 

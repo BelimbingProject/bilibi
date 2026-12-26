@@ -104,7 +104,7 @@ fn input() -> Value {
     }})
 }
 fn output() -> Value {
-    json!({"type":"object","description":"Each account has user_id and busy. Include the title, starts_at and ends_at of each visible entry in your answer. Busy time can be private."})
+    json!({"type":"object","description":"Each account has user_id and busy. The optional entries array lists visible overlaps with title, starts_at and ends_at. Busy time can be private."})
 }
 
 inventory::submit! { Contribution::new(DEFINITIONS, "core/activity.availability", Provenance { module: crate::MODULE, source: file!(), line: line!() }, &Definitions {

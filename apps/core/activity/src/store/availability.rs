@@ -1,7 +1,7 @@
 //! A diary check grants no access to the activity record.
 use super::{get, guests, resolve_filing_company};
 use crate::{Activities, Activity, GuestRow, Response, WriteError, VIEW};
-use bilibi_authz::authorize_proof;
+use bilibi_authz::{authorize_proof, fields};
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::{ReadClient, Scope};
 use jiff::Timestamp;
@@ -158,6 +158,19 @@ impl Activities {
         if users.is_empty() {
             return Ok(Availability::new());
         }
+        let restricted = fields::restricted_read(client, scope).await?;
+        let restricted = fields::for_table("activities", &restricted)?;
+        let can_read_entries = ["subject", "starts_at", "ends_at"]
+            .iter()
+            .all(|field| !restricted.contains(*field));
+        let default = self
+            .settings
+            .definitions()
+            .lookup(crate::diary::KEY)?
+            .setting
+            .definition()
+            .ok_or(Error::Internal)?
+            .default;
         // Keep the tenant-wide busy check. Only disclose entries filed at a
         // common workplace. Reduce over *all* participants before projecting to
         // the requested accounts, even if a guest declined or the creator left.
@@ -190,11 +203,11 @@ impl Activities {
                LEFT JOIN colleagues c ON c.id=p.account
                LEFT JOIN base_settings s ON s.tenant_id=$1 AND s.scope_type='user'
                     AND s.scope_id=p.account AND s.key=$8
-              WHERE EXISTS (SELECT 1 FROM colleagues WHERE id=$7)
+              WHERE $10 AND EXISTS (SELECT 1 FROM colleagues WHERE id=$7)
                 AND EXISTS (SELECT 1 FROM busy WHERE id=p.id)
               GROUP BY p.id
-             HAVING bool_and(c.id IS NOT NULL AND (s.id IS NULL OR
-                       (s.is_encrypted IS FALSE AND s.value IS NOT DISTINCT FROM to_jsonb('title'::text))))
+             HAVING bool_and(c.id IS NOT NULL AND COALESCE(s.is_encrypted, false) IS FALSE
+                       AND COALESCE(s.value, $9::jsonb) = to_jsonb('title'::text))
          ), disclosed AS (
              SELECT DISTINCT b.account, s.id FROM busy b LEFT JOIN sharing s ON s.id=b.id
          )
@@ -203,7 +216,8 @@ impl Activities {
            LEFT JOIN sharing s ON s.id=d.id
            LEFT JOIN core_activities a ON a.tenant_id=$1 AND a.id=d.id
           ORDER BY d.account, a.starts_at, a.id",
-        &[&scope.tenant(), &users, &start, &end, &except, &company, &scope.user(), &crate::diary::KEY],
+        &[&scope.tenant(), &users, &start, &end, &except, &company, &scope.user(),
+          &crate::diary::KEY, &default(), &can_read_entries],
     ).await?;
         let mut participants: Vec<_> = rows
             .iter()
@@ -247,6 +261,18 @@ impl Activities {
 // or meeting credential, even if a numeric ID was grouped for readability.
 fn diary_title(title: String, link: Option<&str>) -> String {
     let lower = title.to_lowercase();
+    let schemeless_link = lower
+        .split(|c: char| {
+            c.is_whitespace()
+                || matches!(c, '(' | ')' | '[' | ']' | '<' | '>' | '"' | '\'' | '—' | '–')
+        })
+        .filter(|part| part.contains('.') && part.contains(['/', '?']))
+        .any(|part| {
+            url::Url::parse(&format!("https://{part}")).is_ok_and(|url| {
+                url.domain().is_some_and(|host| host.contains('.'))
+                    && (url.path() != "/" || url.query().is_some())
+            })
+        });
     let words: Vec<_> = lower
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -278,7 +304,7 @@ fn diary_title(title: String, link: Option<&str>) -> String {
                 || url.password().is_some_and(matches)
                 || url.fragment().is_some_and(matches)
         });
-    if lower.contains("://") || labelled || copied {
+    if lower.contains("://") || schemeless_link || labelled || copied {
         "Scheduled activity".to_owned()
     } else {
         title
