@@ -339,7 +339,11 @@ impl InviteJob {
         }
         let targets = client
             .query(
-                "SELECT id,guest_person_id,guest_email FROM core_activity_guests WHERE tenant_id=$1 AND activity_id=$2 AND invited_at=$3 AND guest_user_id IS NULL AND (invite_sent_for_at IS NULL OR invite_sent_for_at < invited_at) ORDER BY id",
+                "SELECT id,guest_person_id,guest_email FROM core_activity_guests
+                 WHERE tenant_id=$1 AND activity_id=$2 AND invited_at=$3 AND guest_user_id IS NULL
+                   AND (COALESCE(invite_sent_for_at, invite_sent_at) IS NULL
+                        OR COALESCE(invite_sent_for_at, invite_sent_at) < invited_at)
+                 ORDER BY id",
                 &[&scope.tenant(), &id, &system(Some(invited_at))],
             )
             .await?;
@@ -421,6 +425,7 @@ impl InviteJob {
                 delivered = false;
                 continue;
             }
+            let accepted_at = Timestamp::now();
             let client = db.get_mut().await?;
             let mut tx = execution
                 .begin(&mut *client, "core.activity.invite")
@@ -431,12 +436,12 @@ impl InviteJob {
                     let rows = sql
                         .query(
                             "UPDATE core_activity_guests
-                             SET invite_sent_at=clock_timestamp(), invite_sent_for_at=$4,
+                             SET invite_sent_at=$5, invite_sent_for_at=$4,
                                  invited_at=greatest(invited_at, $4)
                              WHERE tenant_id=$1 AND activity_id=$2 AND id=$3 AND guest_user_id IS NULL
                                AND (invite_sent_for_at IS NULL OR invite_sent_for_at < $4)
                              RETURNING id",
-                            &[&tenant, &id, &guest, &system(Some(invited_at))],
+                            &[&tenant, &id, &guest, &system(Some(invited_at)), &system(Some(accepted_at))],
                         )
                         .await?;
                     let changes = rows
