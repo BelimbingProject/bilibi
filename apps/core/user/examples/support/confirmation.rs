@@ -81,7 +81,7 @@ pub(super) async fn run(
             && first
                 .to
                 .first()
-                .is_some_and(|to| to.email == "staff@example.test"),
+                .is_some_and(|to| to.name.is_none() && to.email == "staff@example.test"),
         "the first link is a confirmation link for the current address",
     )?;
     ensure(
@@ -150,7 +150,7 @@ pub(super) async fn run(
             && second
                 .to
                 .first()
-                .is_some_and(|to| to.email == "sam.staff@example.test"),
+                .is_some_and(|to| to.name.is_none() && to.email == "sam.staff@example.test"),
         "changing the email sends a confirmation link to the new address",
     )?;
     ensure(

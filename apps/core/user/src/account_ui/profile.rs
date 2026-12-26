@@ -533,11 +533,7 @@ impl Profile {
         let message = match self
             .pages
             .users
-            .send_email_verification(
-                request.db,
-                request.credential,
-                &request.scope.csrf,
-            )
+            .send_email_verification(request.db, request.credential, &request.scope.csrf)
             .await
         {
             Ok(()) => {

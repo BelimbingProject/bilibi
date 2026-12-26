@@ -81,7 +81,7 @@ fn decode_hex(text: &str) -> Option<Vec<u8>> {
 
 const RECIPIENT: &str = "SELECT i.id,i.email,i.email_verified_at IS NOT NULL,
     extract(epoch FROM clock_timestamp())::bigint,
-    i.verification_sent_at > clock_timestamp() - interval '1 minute',u.name,i.email_assignment_version
+    i.verification_sent_at > clock_timestamp() - interval '1 minute',i.email_assignment_version
     FROM users u JOIN user_identities i ON i.id=u.identity_id
     JOIN tenants t ON t.id=u.tenant_id
     WHERE u.tenant_id=$1 AND u.id=$2 AND u.kind='staff' AND u.work_email IS NULL
@@ -96,7 +96,6 @@ struct Recipient {
     verified: bool,
     now: i64,
     recent: bool,
-    name: String,
     email_assignment_version: i64,
 }
 
@@ -120,8 +119,7 @@ async fn recipient(
         verified: row.get(2),
         now: row.get(3),
         recent: row.get::<_, Option<bool>>(4).unwrap_or(false),
-        name: row.get(5),
-        email_assignment_version: row.get(6),
+        email_assignment_version: row.get(5),
     }))
 }
 
@@ -157,9 +155,7 @@ impl UserService {
         let wording = self
             .templates
             .platform_wording(crate::wording::EMAIL_VERIFICATION, &[])?;
-        let address = Address::new(Some(&to.name), &to.email)
-            .or_else(|_| Address::new(None, &to.email))
-            .map_err(|_| Error::Invalid)?;
+        let address = Address::new(None, &to.email).map_err(|_| Error::Invalid)?;
         let message = Message::text(
             address,
             wording["subject"].clone(),
@@ -227,7 +223,9 @@ impl UserService {
         let mail = self
             .reserve_verification(&mut tx, &scope)
             .await?
-            .ok_or_else(|| Error::Refused("Wait a minute before requesting another link.".into()))?;
+            .ok_or_else(|| {
+                Error::Refused("Wait a minute before requesting another link.".into())
+            })?;
         tx.commit().await?;
         db.release();
         self.mailer
