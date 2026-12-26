@@ -475,7 +475,13 @@ impl<'a> FilterToolbar<'a> {
                 if control.is_search() {
                     (!search.is_empty()).then(|| format!("“{search}”"))
                 } else {
-                    control.chip().map(|chip| chip.value)
+                    let chip = control.chip()?;
+                    Some(match control.kind {
+                        ControlKind::Text | ControlKind::Date => {
+                            format!("{} {}", chip.label, chip.value)
+                        }
+                        _ => chip.value,
+                    })
                 }
             })
             .collect()
