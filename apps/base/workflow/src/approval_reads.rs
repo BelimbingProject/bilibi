@@ -8,7 +8,6 @@ use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, SystemTime};
 /// Approvals one bell render reads. The bell lists five and counts up to
 /// this many, then shows `N+`.
 const BELL_APPROVALS: usize = 99;
@@ -39,10 +38,6 @@ impl Engine {
         if !(1..=100).contains(&query.limit) {
             return Err(Error::Invalid);
         }
-        let policy_since = since.map(|since| {
-            let cutoff = SystemTime::from(since);
-            cutoff + Duration::from_nanos((-since.as_nanosecond()).rem_euclid(1_000) as u64)
-        });
         let mut next = query.after;
         let mut entries = Vec::new();
         // At most 500 candidates per call; empty filtered pages still advance.
@@ -74,35 +69,17 @@ impl Engine {
                     id: candidate.item.id,
                 };
                 next = Some(cursor);
-                let Some(row) = sql
-                    .query_opt(
-                        "SELECT r.*,p.policy AS saved_policy, \
-                         to_char(r.submitted_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS submitted, \
-                         to_char(r.activated_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS stage_started \
-                         FROM base_workflow_approval_requests r LEFT JOIN base_workflow_approval_policies p \
-                         ON p.tenant_id=r.tenant_id AND p.id=r.policy_id \
-                         AND ($3::bigint IS NULL OR r.company_id=$3) \
-                         AND ($4::timestamptz IS NULL OR r.activated_at >= $4) \
-                         WHERE r.tenant_id=$1 AND r.run_id=$2 AND r.state='awaiting'",
-                        &[&scope.tenant(), &candidate.item.run_id, &query.company, &policy_since],
-                    )
-                    .await?
-                else {
-                    continue;
-                };
+                let Some(row)=sql.query_opt("SELECT *,to_char(submitted_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS submitted,to_char(activated_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS stage_started FROM base_workflow_approval_requests WHERE tenant_id=$1 AND run_id=$2 AND state='awaiting'",&[&scope.tenant(),&candidate.item.run_id]).await? else {continue};
                 let saved = request(&row)?;
-                if since
-                    .is_some_and(|since| row.get::<_, SystemTime>("activated_at") < since.into())
-                {
+                if since.is_some_and(|since| {
+                    row.get::<_, std::time::SystemTime>("activated_at") < since.into()
+                }) {
                     continue;
                 }
                 if query.company.is_some_and(|c| c != saved.company) {
                     continue;
                 }
-                match self
-                    .approval_item(sql, &scope, saved, &ids, row.get("saved_policy"))
-                    .await
-                {
+                match self.approval_item(sql, &scope, saved, &ids).await {
                     Ok(mut item) => {
                         item.submitted_at = row.get("submitted");
                         item.stage_started_at = row.get("stage_started");
