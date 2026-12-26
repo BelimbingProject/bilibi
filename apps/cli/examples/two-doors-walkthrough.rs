@@ -666,10 +666,7 @@ async fn main() -> Outcome {
         &committed,
     );
     let receipt = |answer: &Value| {
-        answer["replayed"] == true
-            && answer.get("results").is_none()
-            && answer.get("links").is_none()
-            && !answer.to_string().contains("Two Doors Trading")
+        answer["replayed"] == true && !answer.to_string().contains("Two Doors Trading")
     };
     let (again, exit) = cli.json(&["commit", &reference]).await?;
     checks.expect(
@@ -677,7 +674,9 @@ async fn main() -> Outcome {
         exit == 0
             && receipt(&again)
             && again["tenant_id"] == admin.tenant()
-            && again["work_company_id"] == 1,
+            && again["work_company_id"] == 1
+            && again["results"][0]["id"] == id.unwrap_or_default().to_string()
+            && again["links"][0]["path"] == format!("/companies/{}", id.unwrap_or_default()),
         exit,
     );
     let role: i64 = db
@@ -715,7 +714,11 @@ async fn main() -> Outcome {
         .get(0);
     checks.expect(
         "one company and a receipt after the role changes",
-        denied && exit == 0 && receipt(&reduced) && companies == 1,
+        denied
+            && exit == 0
+            && receipt(&reduced)
+            && reduced.get("results").is_none()
+            && companies == 1,
         format!("denied={denied} exit={exit} companies={companies}"),
     );
     let (after, _) = mcp(

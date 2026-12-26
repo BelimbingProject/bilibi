@@ -550,12 +550,11 @@ impl Cli {
         }
         let mut body = json!({"operations": operations,"request_key":key});
         let mut review = self.api("/plans", Some(&body)).await?;
-        // The API adds tenant and instance information to the outer reply.
-        if let Some(body) = review.as_object_mut() {
-            if let Some(Value::Object(saved)) = body.remove("committed") {
-                body.extend(saved);
-                return Self::committed(review);
-            }
+        if let Some(saved @ Value::Object(_)) = review
+            .as_object_mut()
+            .and_then(|body| body.remove("committed"))
+        {
+            return Self::committed(saved);
         }
         if review.get("valid").and_then(Value::as_bool) != Some(true) {
             self.store.forget_plan(&name, &reference);
@@ -596,7 +595,7 @@ impl Cli {
             .put("committed", true)
             .put_some("instance", committed.pointer("/instance/notice").cloned());
         let help = if committed["replayed"] == true {
-            "Tell the person the change was already saved. Use a read for any current record details."
+            "Tell the person the change was already saved and include any returned Bilibi links."
         } else {
             "Tell the person what was saved, naming the instance, and include the returned Bilibi links in your reply without waiting to be asked; never invent a URL"
         };

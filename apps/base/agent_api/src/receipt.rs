@@ -34,6 +34,27 @@ pub(crate) struct Receipt {
 
 pub(crate) struct Saved {
     pub(crate) workplace: Option<Workplace>,
+    pub(crate) refs: Value,
+}
+
+pub(crate) fn record_reference(step: usize, entry: &Value) -> Option<Value> {
+    if let (Some(kind), Some(pointer)) = (
+        entry["created"]["kind"].as_str(),
+        entry["created"]["id_pointer"].as_str(),
+    ) {
+        let id = entry["result"]["result"].pointer(pointer)?;
+        let id = match id {
+            Value::Number(number) => number.to_string(),
+            Value::String(id) => id.clone(),
+            _ => return None,
+        };
+        Some(json!({"step":step,"kind":kind,"id":id}))
+    } else {
+        let path = entry["path"]
+            .as_str()
+            .filter(|path| path.len() <= 512 && !path.contains(['?', '#']))?;
+        Some(json!({"step":step,"path":path}))
+    }
 }
 
 fn mismatch() -> Error {
@@ -83,8 +104,13 @@ impl Receipt {
         Ok(key)
     }
 
-    pub(crate) async fn save(&self, tx: &Transaction<'_>, scope: &Scope) -> Result<()> {
-        let saved = json!({"work_company_id": scope.current_company()});
+    pub(crate) async fn save(
+        &self,
+        tx: &Transaction<'_>,
+        scope: &Scope,
+        refs: &[Value],
+    ) -> Result<()> {
+        let saved = json!({"work_company_id": scope.current_company(), "refs": refs});
         let sealed = self.cipher.encrypt(&saved, &self.binding)?;
         let rows = tx.execute("UPDATE base_agent_api_commits SET answer=$4,answered_at=clock_timestamp() WHERE tenant_id=$1 AND request_hash=$2 AND binding=$3 AND answer IS NULL",
             &[&scope.tenant(), &self.hash, &self.binding, &sealed]).await.map_err(Database::from)?;
@@ -208,7 +234,13 @@ impl Plans {
         } else {
             Workplace::load(row.get(3)).ok()
         };
-        Ok((None, Some(Saved { workplace })))
+        Ok((
+            None,
+            Some(Saved {
+                workplace,
+                refs: saved["refs"].clone(),
+            }),
+        ))
     }
 }
 

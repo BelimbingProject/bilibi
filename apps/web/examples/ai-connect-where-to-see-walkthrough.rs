@@ -396,15 +396,24 @@ async fn main() -> Result<()> {
     } else {
         (first, second)
     };
+    let contacts = db
+        .get()
+        .await?
+        .query(
+            "SELECT id FROM persons WHERE tenant_id=$1 AND email=$2",
+            &[&1_i64, &"ada.wt@example.test"],
+        )
+        .await?;
+    let contact_id = contacts.first().map(|row| row.get::<_, i64>(0).to_string());
     run.check(
         "Concurrent commits save once and acknowledge the earlier save",
-        mcp_json["result"]["isError"] == false
+        contacts.len() == 1
+            && mcp_json["result"]["isError"] == false
             && mcp_json["result"]["structuredContent"]["results"].is_array()
             && repeated["result"]["isError"] == false
             && repeated["result"]["structuredContent"]["replayed"] == true
-            && repeated["result"]["structuredContent"]
-                .get("results")
-                .is_none(),
+            && repeated["result"]["structuredContent"]["results"][0]["id"].as_str()
+                == contact_id.as_deref(),
         "one write result and one acknowledgement",
     );
     let mut changed = args;
@@ -473,9 +482,8 @@ async fn main() -> Result<()> {
         "The review acknowledges a saved batch",
         acknowledgement["result"]["isError"] == false
             && acknowledgement["result"]["structuredContent"]["replayed"] == true
-            && acknowledgement["result"]["structuredContent"]
-                .get("results")
-                .is_none(),
+            && acknowledgement["result"]["structuredContent"]["links"][0]["path"]
+                == reviewed_commit.json()["result"]["structuredContent"]["links"][0]["path"],
         "one review acknowledgement",
     );
     let reviewed_json = reviewed_commit.json();
@@ -619,7 +627,7 @@ async fn main() -> Result<()> {
         "The same update acknowledges the earlier save",
         retry.status == 200
             && retry.json()["replayed"] == true
-            && retry.json().get("results").is_none(),
+            && retry.json()["links"][0]["path"].as_str() == Some(company_path.as_str()),
         "update acknowledgement",
     );
     run.check(

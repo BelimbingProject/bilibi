@@ -465,6 +465,12 @@ pub(crate) fn record_urls(origin: &str, value: &mut Value) {
     }
     visit(origin, value);
     bilibi_base::agent_api::retarget_origin(origin, value);
+    if let Some(receipt) = value
+        .get_mut("committed")
+        .filter(|receipt| receipt["replayed"] == true)
+    {
+        bilibi_base::agent_api::retarget_origin(origin, receipt);
+    }
 }
 
 /// What a plan or commit operated on: each operation with its input and, for

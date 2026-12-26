@@ -149,11 +149,35 @@ impl BrowserReview {
             return Err(Error::Forbidden);
         }
         let mut card = self.card.clone();
+        let workplace = card.get("workplace").cloned();
         if let Some(batches) = card
             .get_mut("committed_batches")
             .and_then(Value::as_array_mut)
         {
-            let results = visible_results(db, plans, scope, &self.record_refs).await?;
+            let mut refs = self.record_refs.as_array().cloned().unwrap_or_default();
+            let known: std::collections::BTreeSet<_> = refs
+                .iter()
+                .filter_map(|reference| reference["step"].as_u64())
+                .collect();
+            for batch in batches.iter() {
+                if let (Some(rows), Some(results)) =
+                    (batch["rows"].as_array(), batch["results"].as_array())
+                {
+                    for (row, result) in rows.iter().zip(results) {
+                        if row.as_u64().is_some_and(|step| !known.contains(&step)) {
+                            if let (Some(workplace), Some(path)) = (
+                                &workplace,
+                                result["path"]
+                                    .as_str()
+                                    .filter(|path| path.len() <= 512 && !path.contains(['?', '#'])),
+                            ) {
+                                refs.push(json!({"step":row,"path":path,"workplace":workplace}));
+                            }
+                        }
+                    }
+                }
+            }
+            let results = visible_results(db, plans, scope, &Value::Array(refs)).await?;
             for batch in batches {
                 batch["results"] = json!(ordered_results(&batch["rows"], &results));
             }
@@ -316,7 +340,7 @@ impl Reviews {
             tenant: row.get(1),
             user: row.get(2),
             card,
-            record_refs: row.get(9),
+            record_refs: row.get(10),
             status: row.get(4),
             cancelled_by_tenant_switch: row.get(8),
             cancelled_by_upgrade: row.get(9),
@@ -364,6 +388,10 @@ impl Reviews {
         // System cancellation markers are written only by Bilibi, never accepted from callers.
         if let Some(map) = outcome.as_object_mut() {
             map.remove("cancelled_by");
+            if status == "cancelled" {
+                map.remove("results");
+                map.remove("links");
+            }
         }
         let terminal = status != "refused";
         let saved = matches!(status, "saved" | "edited_and_saved");
@@ -392,7 +420,7 @@ impl Reviews {
                     .as_array()
                     .is_some_and(|batches| !batches.is_empty()))
         {
-            crate::review_batches::save_outcome_rows(&mut outcome, committed_batches)?;
+            crate::review_batches::save_outcome_rows(&mut outcome, committed_batches, saved)?;
         } else {
             crate::review_batches::normalize_outcome_rows(&mut outcome, &committed_batches);
         }
@@ -558,20 +586,22 @@ async fn visible_results(
     refs: &Value,
 ) -> Result<BTreeMap<u64, Value>> {
     use crate::plan_work_company::Workplace;
-    let mut grouped = BTreeMap::<Workplace, Vec<(u64, Value)>>::new();
+    let mut grouped = BTreeMap::<Workplace, Vec<Value>>::new();
     for reference in refs.as_array().into_iter().flatten() {
-        let (Some(step), Some(kind), Some(id), Ok(workplace)) = (
-            reference["step"].as_u64(),
-            reference["kind"].as_str(),
-            reference["id"].as_i64(),
-            Workplace::load(reference.get("workplace").cloned()),
-        ) else {
-            continue;
+        let workplace = match reference.get("workplace") {
+            Some(value) => match Workplace::load(Some(value.clone())) {
+                Ok(workplace) => workplace,
+                Err(_) => continue,
+            },
+            None => Workplace {
+                tenant: scope.tenant(),
+                company: None,
+            },
         };
         grouped
             .entry(workplace)
             .or_default()
-            .push((step, json!({"kind": kind, "id": id.to_string()})));
+            .push(reference.clone());
     }
     let mut results = BTreeMap::new();
     if grouped.is_empty() {
@@ -592,42 +622,76 @@ async fn visible_results(
         let Some(proved) = plans.receipt_scope(&tx, scope, workplace).await? else {
             continue;
         };
-        for chunk in refs.chunks(100) {
-            let input = json!({"references": chunk.iter().map(|(_, reference)| reference).collect::<Vec<_>>()});
-            let resolved = match plans
-                .registry
-                .call_in(&tx, &proved, "base.records.resolve", &input)
-                .await
-            {
-                Ok(resolved) => resolved,
-                Err(
-                    Error::Forbidden
-                    | Error::UnknownOperation
-                    | Error::Backend(bilibi_database::Error::Forbidden),
-                ) => continue,
-                Err(error) => return Err(error),
-            };
-            let Some(visible) = resolved["result"]["references"].as_array() else {
-                continue;
-            };
-            for ((step, _), record) in chunk.iter().zip(visible) {
-                if !record["label"].is_string() {
-                    continue;
-                }
-                let mut result = json!({"kind": record["kind"], "id": record["id"]});
-                if let Some(path) = record["path"].as_str() {
-                    result["path"] = json!(path);
-                    result["url"] = json!(format!("{}{path}", origin.trim_end_matches('/')));
-                }
-                results.insert(*step, result);
-            }
-        }
+        results.extend(resolve_receipt_results(&tx, plans, &proved, &origin, &refs).await?);
     }
     tx.commit().await.map_err(bilibi_database::Error::from)?;
     Ok(results)
 }
 
-fn outcome_links(outcome: &Value) -> Vec<Value> {
+pub(crate) async fn resolve_receipt_results(
+    tx: &tokio_postgres::Transaction<'_>,
+    plans: &Plans,
+    scope: &bilibi_tenancy::Scope,
+    origin: &str,
+    refs: &[Value],
+) -> Result<BTreeMap<u64, Value>> {
+    let mut results = BTreeMap::new();
+    for chunk in refs.chunks(100) {
+        let requests: Vec<_> = chunk
+            .iter()
+            .filter_map(|reference| {
+                let step = reference["step"].as_u64()?;
+                let target = if let Some(path) = reference["path"].as_str() {
+                    json!({"path": path})
+                } else {
+                    let kind = reference["kind"].as_str()?;
+                    let id = match &reference["id"] {
+                        Value::Number(id) => id.to_string(),
+                        Value::String(id) => id.clone(),
+                        _ => return None,
+                    };
+                    json!({"kind":kind,"id":id})
+                };
+                Some((step, target))
+            })
+            .collect();
+        if requests.is_empty() {
+            continue;
+        }
+        let input =
+            json!({"references": requests.iter().map(|(_, target)| target).collect::<Vec<_>>()});
+        let resolved = match plans
+            .registry
+            .call_in(tx, scope, "base.records.resolve", &input)
+            .await
+        {
+            Ok(resolved) => resolved,
+            Err(
+                Error::Forbidden
+                | Error::UnknownOperation
+                | Error::Backend(bilibi_database::Error::Forbidden),
+            ) => continue,
+            Err(error) => return Err(error),
+        };
+        let Some(visible) = resolved["result"]["references"].as_array() else {
+            continue;
+        };
+        for ((step, _), record) in requests.iter().zip(visible) {
+            if !record["label"].is_string() {
+                continue;
+            }
+            let mut result = json!({"index":step,"kind":record["kind"],"id":record["id"]});
+            if let Some(path) = record["path"].as_str() {
+                result["path"] = json!(path);
+                result["url"] = json!(format!("{}{path}", origin.trim_end_matches('/')));
+            }
+            results.insert(*step, result);
+        }
+    }
+    Ok(results)
+}
+
+pub(crate) fn outcome_links(outcome: &Value) -> Vec<Value> {
     let Some(results) = outcome["results"].as_array() else {
         return Vec::new();
     };

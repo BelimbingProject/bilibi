@@ -937,8 +937,6 @@ async fn main() {
             && answer["tenant_id"] == tenant
             && answer["work_company_id"] == company
             && answer.get("tenant_name").is_none()
-            && answer.get("results").is_none()
-            && answer.get("links").is_none()
     };
     ensure(
         st == 200 && again_b == json!({"replayed": true}),
@@ -1072,12 +1070,8 @@ async fn main() {
         &[&tenant_b],
     ).await.expect("count switches").get(0);
     ensure(
-        saved_in(
-            &repeated["result"]["structuredContent"],
-            tenant_a,
-            company_a,
-        ) && switches == 2,
-        "MCP confirms the original workplace with one switch per connection",
+        repeated["result"]["structuredContent"] == json!({"replayed":true}) && switches == 2,
+        "MCP confirms the earlier save with one switch per connection",
     );
     let (_, moved_write) = mcp_call(
         &origin,

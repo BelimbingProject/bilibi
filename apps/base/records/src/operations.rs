@@ -53,11 +53,38 @@ impl ReadHandler for Read {
             let tx = client.transaction().ok_or(Error::Internal)?;
             let value = match self {
                 Self::Resolve => {
+                    if input["references"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|reference| {
+                            reference["path"].is_null()
+                                && (!reference["kind"].is_string() || !reference["id"].is_string())
+                        })
+                    {
+                        return Err(bilibi_agent_api::invalid(
+                            "references",
+                            "Each reference needs a path or both kind and id.",
+                        ));
+                    }
                     let references: Vec<Reference> = input["references"]
                         .as_array()
                         .into_iter()
                         .flatten()
                         .map(|reference| {
+                            if let Some(path) = reference["path"].as_str() {
+                                let mut matches = records.kinds().filter_map(|kind| {
+                                    let (prefix, suffix) = kind.path?.split_once("{id}")?;
+                                    let id = path.strip_prefix(prefix)?.strip_suffix(suffix)?;
+                                    let canonical = Records::canonical(kind, id)?;
+                                    (kind.path_of(&canonical).as_deref() == Some(path))
+                                        .then(|| Reference::new(kind.key, canonical))
+                                });
+                                let first = matches.next();
+                                return first
+                                    .filter(|_| matches.next().is_none())
+                                    .unwrap_or_else(|| Reference::new("", ""));
+                            }
                             Reference::new(
                                 reference["kind"].as_str().unwrap_or_default(),
                                 reference["id"].as_str().unwrap_or_default(),
@@ -106,7 +133,8 @@ impl ReadHandler for Read {
 }
 
 fn reference() -> Value {
-    json!({"type":"object","required":["kind","id"],"properties":{
+    json!({"type":"object","properties":{
+        "path":{"type":"string","maxLength":512,"description":"An exact Bilibi record page path, as an alternative to kind and id."},
         "kind":{"type":"string","maxLength":100,"description":"The record's kind, its owner's audit kind such as person or company."},
         "id":{"type":"string","maxLength":64,"description":"The record's id, as text."}
     }})

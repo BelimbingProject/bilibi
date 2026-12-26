@@ -745,7 +745,11 @@ const EXCLUDED_ACTIVITY_OPERATIONS: &[&str] = &[
 /// person, so they stay on the full activity page.
 fn listed(row: &Summary) -> bool {
     let operation = row.operation.as_str();
-    !(operation.starts_with("mcp.") && !matches!(operation, "mcp.read" | "mcp.plan" | "mcp.commit")
+    !(operation.starts_with("mcp.")
+        && !matches!(
+            operation,
+            "mcp.read" | "mcp.plan" | "mcp.commit" | "mcp.receipt"
+        )
         || operation == "agent_api.hello"
         || operation == "agent_api.chat_next"
         || operation == "agent_api.chat_reply"

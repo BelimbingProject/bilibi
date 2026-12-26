@@ -295,6 +295,7 @@ pub(crate) async fn record_batch(
     let workplace = crate::plan_work_company::Workplace::capture(scope);
     for (index, (op, entry)) in scrubbed.iter_mut().zip(committed).enumerate() {
         let step = row_indices.get(index).copied().unwrap_or(index);
+        let prior_refs = refs.len();
         if let Some(registered) = registry.operations.get(op.key.as_str()) {
             crate::schema::scrub_write_only(&registered.input, &mut op.input);
             if let Handler::SafeWrite(owner) = registered.definition.handler {
@@ -325,6 +326,12 @@ pub(crate) async fn record_batch(
                 }
             }
         }
+        if refs.len() == prior_refs {
+            if let Some(mut reference) = crate::receipt::record_reference(step, entry) {
+                reference["workplace"] = json!(workplace);
+                refs.push(reference);
+            }
+        }
         let mut stored = json!({"result": entry["result"]["result"]});
         for field in ["path", "url"] {
             if let Some(value) = entry.get(field).filter(|value| value.is_string()) {
@@ -348,7 +355,11 @@ pub(crate) async fn record_batch(
     Ok(())
 }
 
-pub(crate) fn save_outcome_rows(outcome: &mut Value, batches: Value) -> Result<()> {
+pub(crate) fn save_outcome_rows(
+    outcome: &mut Value,
+    batches: Value,
+    include_results: bool,
+) -> Result<()> {
     let batches: Vec<CommittedBatch> =
         serde_json::from_value(batches).map_err(|_| Error::Forbidden)?;
     let mut saved = std::collections::BTreeMap::new();
@@ -367,11 +378,15 @@ pub(crate) fn save_outcome_rows(outcome: &mut Value, batches: Value) -> Result<(
     for (row, (operation, result)) in saved {
         rows.push(row);
         operations.push(operation);
-        results.push(result);
+        if include_results {
+            results.push(result);
+        }
     }
     outcome["final_rows"] = json!(rows);
     outcome["final_operations"] = json!(operations);
-    outcome["results"] = json!(results);
+    if include_results {
+        outcome["results"] = json!(results);
+    }
     Ok(())
 }
 
