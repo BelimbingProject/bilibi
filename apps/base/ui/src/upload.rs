@@ -498,6 +498,7 @@ impl Uploads {
             disabled: false,
             required: false,
             immediate: false,
+            change_event: String::new(),
             spec,
             entries: self
                 .entries

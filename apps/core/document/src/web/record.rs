@@ -719,6 +719,7 @@ impl Detail {
                     .await?
                 {
                     let revisions = self.pages.documents.revisions(db, scope, self.id).await?;
+                    self.uploads.clear(dialog::UPLOAD);
                     self.dialog = Some(NewRevision::new(
                         document.source,
                         document.revision,

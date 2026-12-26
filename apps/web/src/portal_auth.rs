@@ -1205,7 +1205,7 @@ pub async fn accept(
 // ---- requests for an account (issue 137, behaviour 7) ---------------------------
 
 /// The one answer a request gets, whether or not the address is known.
-const REQUESTED: &str = "Thank you. If this address can be used, we sent it a link to confirm your request. After you confirm it, we review your request and email you.";
+const REQUESTED: &str = "Check your inbox for a confirmation link or contact the company for help.";
 
 struct RegisterCard<'a> {
     name: &'a str,

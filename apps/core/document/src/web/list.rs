@@ -326,6 +326,7 @@ impl Index {
                     self.flash = Some((StatusKind::Error, crate::model::NO_DESK.into()));
                 } else {
                     let fixed = self.related_record(db, scope).await?;
+                    self.uploads.clear(dialog::UPLOAD);
                     self.quick = Some(QuickDocument::new(db, &self.pages, scope, fixed).await?);
                 }
             }

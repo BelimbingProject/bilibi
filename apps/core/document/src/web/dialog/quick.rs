@@ -1,15 +1,13 @@
 //! The Add document dialog: a child of the dialogs, which it shares `State`,
 //! the pick-list options and the details form with.
 use super::{details_form, select, NewDocument, Options, State, UPLOAD};
-use crate::web::{render, size, Pages};
+use crate::web::{render, Pages};
 use crate::{Source, LIST_CATEGORY, LIST_TYPE};
 use bilibi_database::Db;
 use bilibi_database::Result;
 use bilibi_records::Resolved;
 use bilibi_tenancy::Scope;
-use bilibi_ui::{
-    choices, error_sentence, page::Uploads, Button, Html, InputKind, Modal, ModalWidth,
-};
+use bilibi_ui::{choices, page::Uploads, Button, Html, InputKind, Modal, ModalWidth};
 use serde_json::{json, Value};
 
 /// The document a quick add filed.
@@ -144,6 +142,10 @@ impl QuickDocument {
         uploads: &mut Uploads,
         value: &Value,
     ) -> Result<Option<Added>> {
+        if value["key"] == "change_file" {
+            self.state.change_file(db, pages, scope, uploads).await;
+            return Ok(None);
+        }
         self.event("document_change", value)?;
         self.state.submitted = true;
         self.state.errors.clear();
@@ -194,30 +196,7 @@ impl QuickDocument {
             "",
         ))?;
         match self.source() {
-            Source::Internal => {
-                details.push(&render(
-                    uploads
-                        .input(UPLOAD, format!("{prefix}-file"))
-                        .label("File")
-                        .hint("PDF, Office, OpenDocument, image, text or CSV."),
-                )?);
-                if let Some(errors) = state.errors.get("file") {
-                    details.push(&Html::text(
-                        &errors
-                            .iter()
-                            .map(|m| error_sentence("File", m))
-                            .collect::<Vec<_>>()
-                            .join(" "),
-                    ));
-                }
-                if let Some(stored) = &state.stored {
-                    details.push(&Html::text(&format!(
-                        "Uploaded: {} ({}). Choose another file to replace it.",
-                        stored.file_name,
-                        size(stored.byte_size)
-                    )));
-                }
-            }
+            Source::Internal => details.push(&state.file_control(prefix, uploads, true)?),
             Source::External => details.push(&render(
                 state
                     .field(words, "documents", prefix, "external_url", "Link")

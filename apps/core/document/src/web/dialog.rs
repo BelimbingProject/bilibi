@@ -116,6 +116,21 @@ impl State {
         }
         Ok(())
     }
+    /// Retire the stored file before showing a picker, even if the next
+    /// choice never reaches the server.
+    async fn change_file(
+        &mut self,
+        db: &mut Db,
+        pages: &Pages,
+        scope: &Scope,
+        uploads: &mut Uploads,
+    ) {
+        uploads.clear(UPLOAD);
+        self.discard(db, pages, scope).await;
+        self.duplicates.clear();
+        self.errors.remove("file");
+        self.notice.clear();
+    }
     /// Consumes the chosen file and keeps it with `store_file`.
     async fn receive(
         &mut self,
@@ -124,9 +139,13 @@ impl State {
         scope: &Scope,
         uploads: &mut Uploads,
     ) -> Result<()> {
+        let file = uploads.consume(UPLOAD).into_iter().next();
+        if file.is_none() && self.stored.is_some() {
+            return Ok(());
+        }
         self.errors.remove("file");
         self.notice.clear();
-        let Some(file) = uploads.consume(UPLOAD).into_iter().next() else {
+        let Some(file) = file else {
             self.errors
                 .insert("file".into(), vec!["needs a file chosen first".into()]);
             return Ok(());
@@ -314,22 +333,34 @@ impl State {
         }
         Ok(body)
     }
-    /// The Upload step: the file input, or the file kept, with its own form.
-    fn upload(&self, prefix: &str, uploads: &Uploads) -> Result<Html> {
-        let mut body = Html::EMPTY;
-        if let Some(stored) = &self.stored {
-            body.push(&Html::text(&format!(
-                "Uploaded: {} ({}). Choose another file to replace it.",
+    fn file_control(&self, prefix: &str, uploads: &Uploads, quick: bool) -> Result<Html> {
+        let event = if quick { "quick_create" } else { "upload" };
+        let mut body = if let Some(stored) = &self.stored {
+            let mut file = Html::text(&format!(
+                "Uploaded: {} ({}) ",
                 stored.file_name,
                 size(stored.byte_size)
-            )));
-        }
-        body.push(&render(
-            uploads
+            ));
+            file.push(&render(Button {
+                id: &format!("{prefix}-change-file"),
+                button_type: "button",
+                event,
+                data_key: "change_file",
+                body: Html::text("Change file"),
+                ..Button::default()
+            })?);
+            file
+        } else {
+            let input = uploads
                 .input(UPLOAD, format!("{prefix}-file"))
-                .label("File")
-                .hint("PDF, Office, OpenDocument, image, text or CSV."),
-        )?);
+                .change_event(event)
+                .hint("PDF, Office, OpenDocument, image, text or CSV.");
+            render(if quick {
+                input
+            } else {
+                input.label("Upload file").immediate()
+            })?
+        };
         if let Some(errors) = self.errors.get("file") {
             body.push(&Html::text(
                 &errors
@@ -339,20 +370,31 @@ impl State {
                     .join(" "),
             ));
         }
-        render(Form {
+        Ok(body)
+    }
+    fn upload(&self, prefix: &str, uploads: &Uploads) -> Result<Html> {
+        let mut upload = render(Form {
             id: &format!("{prefix}-upload"),
             event: "upload",
             change: false,
             class: "ui-after",
-            body,
-            actions: render(Button {
+            body: self.file_control(prefix, uploads, false)?,
+            actions: Html::EMPTY,
+        })?;
+        // The automatic submit keeps the form's contents while it is pending.
+        // Render its retry outside that form so the final chunk can reveal it.
+        if self.stored.is_none() && uploads.entries(UPLOAD).any(|entry| entry.done()) {
+            upload.push(&render(Button {
                 id: &format!("{prefix}-upload-button"),
-                button_type: "submit",
+                class: "ui-after",
+                button_type: "button",
+                event: "upload",
                 working: "Uploading…",
                 body: Html::text("Upload"),
                 ..Button::default()
-            })?,
-        })
+            })?);
+        }
+        Ok(upload)
     }
 }
 
@@ -466,6 +508,9 @@ impl NewDocument {
     ) -> Result<bool> {
         match name {
             "document_change" => self.read(db, pages, scope, value).await?,
+            "upload" if value["key"] == "change_file" => {
+                self.state.change_file(db, pages, scope, uploads).await;
+            }
             "upload" => self.state.receive(db, pages, scope, uploads).await?,
             "pick_related" => {
                 let (kind, id) = value["record"]
@@ -938,6 +983,9 @@ impl NewRevision {
                     "replaces_revision_id",
                 ],
             )?,
+            "upload" if value["key"] == "change_file" => {
+                self.state.change_file(db, pages, scope, uploads).await;
+            }
             "upload" => self.state.receive(db, pages, scope, uploads).await?,
             _ => return Ok(false),
         }

@@ -21,6 +21,7 @@ pub struct FileInput<'a> {
     pub required: bool,
     /// Choose one file with a button and submit its enclosing form on arrival.
     pub immediate: bool,
+    pub change_event: String,
     pub spec: &'a UploadSpec,
     pub entries: Vec<&'a UploadEntry>,
     pub errors: Vec<UploadError>,
@@ -32,6 +33,16 @@ impl FileInput<'_> {
         assert_eq!(self.spec.max_entries, 1, "immediate upload needs one file");
         self.immediate = true;
         self
+    }
+
+    pub fn change_event(mut self, event: impl Into<String>) -> Self {
+        assert_eq!(self.spec.max_entries, 1, "changing a file needs one entry");
+        self.change_event = event.into();
+        self
+    }
+
+    pub fn can_choose(&self) -> bool {
+        self.change_event.is_empty() || !self.entries.iter().any(|entry| entry.valid())
     }
 
     pub fn label(mut self, label: impl Into<String>) -> Self {

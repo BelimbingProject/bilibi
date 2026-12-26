@@ -74,7 +74,7 @@ without a valid session redirect to login. Authenticated refusals return 403.
 | `/portal/reset/{token}` | `portal_reset_password`, then back to sign-in |
 | `/portal/accept/{token}` | Core Portal redeems the invitation, then the customer is signed in through `portal_login` (or sent to sign-in when a second step is required) |
 | `/portal/sign-in/challenge` | The second sign-in step for a tenant that turned on `core.user.portal_sign_in`: the pending sign-in's `__Host-` cookie, start or resend a challenge, verify the code, cancel |
-| `/portal/register` | Core Portal takes a request for an account (404 unless the site takes them); one answer for known and unknown addresses; bounded by Core Portal's own shared registration limits, not the recovery budget |
+| `/portal/register` | Core Portal takes a request for an account (404 unless the site takes them). The same answer for known and unknown addresses tells the requester to check their inbox for a confirmation link or contact the company. Core Portal's shared registration limits apply independently of the recovery budget. |
 | `/portal/verify/{token}` | A button that confirms the request's address (the GET alone confirms nothing) |
 
 - Sign-in (the form, or accepting an invitation) alone sets `__Host-bilibi_customer`: `HttpOnly`, `SameSite=Lax`, `Secure`, `Path=/`, no `Domain`, `Max-Age` one day, holding the fresh token each sign-in issues.
