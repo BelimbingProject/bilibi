@@ -1,8 +1,8 @@
 //! The bootstrap administrator's first workplace (the seed
 //! creates `ai@agent.my` under the operator's primary company). The platform's
-//! first administrator gets a human Person, a business affiliation for that
-//! Person and an explicit desk in the company named by the bootstrap receipt.
-//! The staff account stores only the Person.
+//! first administrator gets an explicit desk in the company named by the
+//! bootstrap receipt. The desk belongs to the staff account. Settling the
+//! receipt does not create a contact.
 //!
 //! This happens once per receipt: `affiliation_settled_at` records it, and a
 //! settled receipt is never revisited, so an operator who later unlinks,
@@ -24,12 +24,10 @@ use crate::{
     reset::{random_token, ClaimMail},
     UserService,
 };
-use bilibi_affiliation::{AffiliationInput, EffectiveDates, OrganisationId};
 use bilibi_audit::{record_action, Attribution};
 use bilibi_authz::grants::Grants;
 use bilibi_database::Db;
 use bilibi_database::{Change, Context, Error, Result};
-use bilibi_person::{PersonInput, PersonKind};
 use bilibi_tenancy::AccountKind;
 use serde_json::json;
 use tokio_postgres::GenericClient;
@@ -50,14 +48,15 @@ pub enum BootstrapAffiliation {
     NoReceipt,
     /// The receipt was settled before; nothing was read further.
     Settled,
-    /// The account already named a Person; the receipt is now settled.
+    /// The account already named a Person. The desk is in place and the
+    /// receipt is settled. No contact was created.
     AlreadyLinked,
-    /// The account named nothing and still cannot be bound; left unsettled
-    /// so a later run tries again. The reason is for the operator.
+    /// The account named no contact. A desk was assigned and the receipt
+    /// settled. No contact was created.
+    Seated,
+    /// The account still cannot take a desk; left unsettled so a later run
+    /// tries again. The reason is for the operator.
     Deferred(&'static str),
-    /// A Person, business affiliation and first desk were created for the
-    /// receipt's company.
-    Linked { person: i64, affiliation: i64 },
 }
 
 async fn settled(client: &(impl GenericClient + Sync)) -> Result<Option<(i64, i64, i64, bool)>> {
@@ -71,9 +70,9 @@ async fn settled(client: &(impl GenericClient + Sync)) -> Result<Option<(i64, i6
 }
 
 impl UserService {
-    /// Gives the bootstrap administrator its initial Person, affiliation and
-    /// desk once; see the module documentation. Concurrent runs serialize on
-    /// the receipt.
+    /// Gives the bootstrap administrator its desk once; see the module
+    /// documentation. Concurrent runs serialize on the receipt. An account
+    /// that already names a Person keeps it. Neither path creates a contact.
     pub async fn settle_bootstrap_affiliation(&self, db: &mut Db) -> Result<BootstrapAffiliation> {
         let client = db.get_mut().await?;
         let Some((tenant, user, company, done)) = settled(&**client).await? else {
@@ -113,73 +112,7 @@ impl UserService {
             tx.rollback().await?;
             return Ok(BootstrapAffiliation::Settled);
         }
-        if scope.actor().person().is_some() {
-            if !seat_bootstrap_desk(&mut tx, tenant, user, company).await? {
-                return Ok(BootstrapAffiliation::Deferred(
-                    "the bootstrap company cannot take a desk",
-                ));
-            }
-            mark_settled(tx.sql()).await?;
-            tx.commit().await?;
-            return Ok(BootstrapAffiliation::AlreadyLinked);
-        }
-        let person = match bilibi_person::create_person(
-            &mut tx,
-            &scope,
-            &PersonInput {
-                name: scope.user_name.clone(),
-                kind: PersonKind::Human,
-                email: None,
-                phone: None,
-            },
-        )
-        .await
-        {
-            Ok(person) => person.id,
-            Err(bilibi_person::WriteError::Backend(Error::Forbidden)) => {
-                return Ok(BootstrapAffiliation::Deferred(
-                    "the bootstrap administrator may no longer create contacts",
-                ))
-            }
-            Err(bilibi_person::WriteError::Backend(error)) => return Err(error),
-            Err(_) => return Err(Error::Invalid),
-        };
-        let organisation = OrganisationId::new(company).map_err(|_| Error::Internal)?;
-        let affiliation = match bilibi_affiliation::identity::create(
-            &mut tx,
-            &scope,
-            &AffiliationInput {
-                person_id: person,
-                organisation_id: organisation,
-                title: None,
-                work_email: None,
-                work_phone: None,
-                dates: EffectiveDates::new(None, None).map_err(|_| Error::Internal)?,
-            },
-        )
-        .await
-        {
-            Ok(affiliation) => affiliation.id,
-            Err(Error::Forbidden | Error::NotFound) => {
-                return Ok(BootstrapAffiliation::Deferred(
-                    "the bootstrap company is gone or read-only, or the administrator may no longer affiliate contacts",
-                ))
-            }
-            Err(error) => return Err(error),
-        };
-        match self
-            .link_initial_person_in(&mut tx, &scope, user, person)
-            .await
-        {
-            Ok(_) => {}
-            Err(Error::Unauthorized) => return Err(Error::Unauthorized),
-            Err(error @ (Error::Database(_) | Error::Pool(_))) => return Err(error),
-            Err(_) => {
-                return Ok(BootstrapAffiliation::Deferred(
-                    "the bootstrap administrator's account cannot be linked",
-                ))
-            }
-        }
+        let had_person = scope.actor().person().is_some();
         if !seat_bootstrap_desk(&mut tx, tenant, user, company).await? {
             return Ok(BootstrapAffiliation::Deferred(
                 "the bootstrap company cannot take a desk",
@@ -187,10 +120,10 @@ impl UserService {
         }
         mark_settled(tx.sql()).await?;
         tx.commit().await?;
-        Ok(BootstrapAffiliation::Linked {
-            person: person.get(),
-            affiliation: affiliation.get(),
-        })
+        if had_person {
+            return Ok(BootstrapAffiliation::AlreadyLinked);
+        }
+        Ok(BootstrapAffiliation::Seated)
     }
 }
 
@@ -393,8 +326,8 @@ impl UserService {
     /// seam, and the one-time bootstrap receipt that makes it the
     /// installation owner, on one audited transaction as the `create-owner`
     /// system principal. With recovery it assigns the receipt to active operator staff or creates a claim.
-    /// After initial setup, `settle_bootstrap_affiliation` creates the
-    /// Person, business affiliation and first desk.
+    /// After initial setup, `settle_bootstrap_affiliation` assigns the first
+    /// desk and does not create a contact.
     pub async fn create_first_administrator(
         &self,
         db: &mut Db,

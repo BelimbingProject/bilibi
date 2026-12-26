@@ -322,7 +322,7 @@ sudo scripts/install-server.sh create-owner production --email owner@example.com
 ```
 Platform operator ready: tenant 1 “Example Operations”, company 1 “Example Operations”.
 Recorded installation owner: owner@example.com (account 1).
-The owner now has a Person, business affiliation and desk in the platform operator's company.
+The owner now has a desk in the platform operator's company.
 A claim link was emailed to owner@example.com. The owner opens it, chooses a password, signs in at https://erp.example.com/login and sets up 2FA.
 Next: when the owner has chosen a password and set up 2FA, rerun the same command to confirm.
 Owner claim: sent
@@ -330,7 +330,7 @@ Owner claim: sent
 
 - `--company-name` (and optional `--company-code`, `--tenant-name`) is needed only while no operator company exists; `bilibi-web platform-provision` may have made one.
 - `--name` defaults to the part of the email before `@`.
-- **Run it again at any time.** It never creates a second owner. It finishes an unfinished Person, affiliation and desk, resends the link while the owner has not chosen a password, and reports the claim. The last line is always `Owner claim: <state>`:
+- **Run it again at any time.** It never creates a second owner. It finishes an unfinished desk, resends the link while the owner has not chosen a password, and reports the claim. It does not create a contact. The last line is always `Owner claim: <state>`:
 
 | State | Meaning |
 | --- | --- |

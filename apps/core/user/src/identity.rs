@@ -567,16 +567,6 @@ pub(crate) async fn save_links_keeping(
     Ok(links)
 }
 
-async fn save_links(
-    service: &UserService,
-    tx: &mut MutationTransaction<'_>,
-    id: i64,
-    before: AccountLinks,
-    links: AccountLinks,
-) -> Result<AccountLinks> {
-    save_links_keeping(service, tx, id, before, links, None).await
-}
-
 /// Authorizes linking a Person to an account: AI Connect and non-Web callers
 /// require `admin.person.list`, while a browser caller on an already-viewable
 /// Contact (`admin.person.view`) or the Users picker (`admin.person.list`)
@@ -634,31 +624,6 @@ impl UserService {
         person: PersonId,
     ) -> std::result::Result<AccountLinks, LinkError> {
         self.set_person_link(db, scope, user, Some(person)).await
-    }
-    /// Links a newly bootstrapped staff account to its initial Person in the
-    /// creator's transaction. Desks are assigned separately via `desks.rs`.
-    pub(crate) async fn link_initial_person_in(
-        &self,
-        tx: &mut MutationTransaction<'_>,
-        scope: &Scope,
-        user: i64,
-        person: PersonId,
-    ) -> Result<AccountLinks> {
-        let row = tx
-            .sql()
-            .query_opt(
-                "SELECT person_id FROM users WHERE tenant_id=$1 AND id=$2 AND kind='staff'
-                 AND deleted_at IS NULL AND identity_id IS NOT NULL FOR UPDATE",
-                &[&scope.tenant(), &user],
-            )
-            .await?
-            .ok_or(Error::NotFound)?;
-        let before = AccountLinks::from_row(&row, 0)?;
-        let links = AccountLinks {
-            person: Some(person),
-        };
-        save_links(self, tx, user, before, links).await?;
-        Ok(links)
     }
     /// Removes the staff account's Person link. Its sessions end because its
     /// identity facet has changed; desks belong to the account and stay.

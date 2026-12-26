@@ -342,11 +342,11 @@ Core User mounts embeds by id on other owners' pages (`user.company-desks`, `use
 
 ## Bootstrap administrator (`src/bootstrap.rs`)
 
-The development seed's one-time `user_bootstrap` receipt names the administrator and the operator company. `settle_bootstrap_affiliation` composes the initial human Person, its business contact affiliation and an explicit desk in one audited transaction. The staff account stores only its Person. The settled receipt is never replayed after a later unlink or retirement. A refused first desk leaves the receipt unsettled.
+The development seed's one-time `user_bootstrap` receipt names the administrator and the operator company. `settle_bootstrap_affiliation` assigns an explicit desk in one audited transaction and does not create a contact. The settled receipt is never replayed after a later unlink or retirement. A refused first desk leaves the receipt unsettled.
 
 `create_first_administrator(grants, operator, input, recover)` backs [server owner setup](../../../docs/server-install.md#the-first-account) and [recovery](../../../docs/server-install.md#transfer-or-recover-installation-ownership). Both paths run as the `create-owner` system principal in a `MutationBoundary` transaction, lock `users` and prove the tenant and company are the marked platform operator and its primary company.
 
-Initial setup refuses while the operator tenant has any undeleted account. It inserts the account with a random password, assigns Core Administrator through Authz and writes the receipt. The transaction records `user`, `authz.principal_role` and `user.bootstrap` changes and the retained `user.bootstrap.completed` action. The host then calls `settle_bootstrap_affiliation` for the Person, business affiliation and first desk. On an existing installation, a normal `create-owner` invocation reports the recorded owner's claim state.
+Initial setup refuses while the operator tenant has any undeleted account. It inserts the account with a random password, assigns Core Administrator through Authz and writes the receipt. The transaction records `user`, `authz.principal_role` and `user.bootstrap` changes and the retained `user.bootstrap.completed` action. The host then calls `settle_bootstrap_affiliation` for the first desk. It does not create a contact. On an existing installation, a normal `create-owner` invocation reports the recorded owner's claim state.
 
 Recovery requires an existing receipt. It updates that receipt, gives the recovered owner account a desk in the operator's primary company if it does not already have one, expires pending offers from any other sender and records the changes in the same transaction. It grants no role and leaves first-account affiliation setup marked settled.
 
