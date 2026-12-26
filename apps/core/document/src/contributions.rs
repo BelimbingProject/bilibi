@@ -575,6 +575,8 @@ bilibi_menu::contribute!(
         .order(50)
 );
 
+bilibi_user::declare_staff_assignment!("core/document", bilibi_user::StaffAssignment::new(VIEW));
+
 // Every write on the pages and panels calls the contract agents use (ADR 01).
 // Files are the one gap: receiving one stores the bytes with `store_file`,
 // and closing a dialog discards the file it stored with `discard_files`.

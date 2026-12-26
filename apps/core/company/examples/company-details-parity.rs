@@ -257,15 +257,6 @@ async fn main() -> Result<(), Error> {
         &mut page,
         &manager,
         &manager_login.token,
-        json!({"type":"save_structured_field","id":browser_id.to_string(),"field":"metadata","value":"{\"tier\":\"gold\"}","version":browser_version.to_string()}),
-    )
-    .await?;
-    browser_version += 1;
-    send(
-        db,
-        &mut page,
-        &manager,
-        &manager_login.token,
         json!({"type":"add_activity","value":"Consulting","version":browser_version.to_string()}),
     )
     .await?;
@@ -282,18 +273,6 @@ async fn main() -> Result<(), Error> {
         ai_version,
         "legal_entity_type_id",
         json!(legal_type),
-    )
-    .await?;
-    ai_version += 1;
-    agent_update(
-        db,
-        &plans,
-        &agent,
-        &agent_scope,
-        agent_id,
-        ai_version,
-        "metadata",
-        json!({"tier":"gold"}),
     )
     .await?;
     ai_version += 1;
@@ -334,7 +313,7 @@ async fn main() -> Result<(), Error> {
     let ai_history = history(&client, tenant, agent_id).await?;
     checks.check(
         "browser and AI retain the same detail history",
-        browser_history == ai_history && browser_history.len() == 3,
+        browser_history == ai_history && browser_history.len() == 2,
         (&browser_history, &ai_history),
     );
 
@@ -404,7 +383,7 @@ async fn main() -> Result<(), Error> {
     let ai_history = history(&client, tenant, agent_id).await?;
     checks.check(
         "browser and AI retain the same activity removal",
-        browser_history == ai_history && browser_history.len() == 4,
+        browser_history == ai_history && browser_history.len() == 3,
         (&browser_history, &ai_history),
     );
 
@@ -454,15 +433,13 @@ async fn main() -> Result<(), Error> {
     let ai_history = history(&client, tenant, agent_id).await?;
     checks.check(
         "browser and AI retain the same history for normalised activities",
-        browser_history == ai_history && browser_history.len() == 5,
+        browser_history == ai_history && browser_history.len() == 4,
         (&browser_history, &ai_history),
     );
 
     let before = version(&client, tenant, browser_id).await?;
     for event in [
-        json!({"type":"save_structured_field","id":browser_id.to_string(),"field":"metadata","value":"{not json","version":before.to_string()}),
         json!({"type":"save_legal_entity_type","id":browser_id.to_string(),"value":"abc","version":before.to_string()}),
-        json!({"type":"save_structured_field","id":browser_id.to_string(),"field":"metadata","value":"{}","version":"abc"}),
         json!({"type":"add_activity","value":"Retail","version":"abc"}),
         json!({"type":"add_activity","value":"   ","version":before.to_string()}),
     ] {
@@ -567,7 +544,7 @@ async fn main() -> Result<(), Error> {
     let ai_history = history(&client, tenant, agent_id).await?;
     checks.check(
         "browser and AI retain the same history after the refusals",
-        browser_history == ai_history && browser_history.len() == 7,
+        browser_history == ai_history && browser_history.len() == 6,
         (&browser_history, &ai_history),
     );
 

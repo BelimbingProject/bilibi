@@ -1,13 +1,11 @@
 //! Structure and Administration tab cards and confirmation dialogs for `/companies/{id}`.
 use super::detail_facts::Cluster;
-use super::fields;
 use super::views::{badge, render};
 use super::{Pending, RecordPanel};
 use crate::Company;
 use bilibi_database::{Db, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{page::PanelSpec, *};
-use serde_json::Value;
 use std::collections::HashMap;
 use tokio_postgres::GenericClient;
 
@@ -275,11 +273,9 @@ pub(super) struct AdminContext<'a> {
     pub editable: bool,
     pub settings_allowed: bool,
     pub sso_panel: Option<PanelSpec>,
-    pub statuses: &'a CommitStates,
 }
 
-pub(super) async fn administration_tab(
-    client: &(impl GenericClient + Sync),
+pub(super) fn administration_tab(
     scope: &Scope,
     ctx: AdminContext<'_>,
     sections: &mut Vec<Html>,
@@ -291,7 +287,6 @@ pub(super) async fn administration_tab(
         editable,
         settings_allowed,
         sso_panel,
-        statuses,
     } = ctx;
     let id = company.id;
     if settings_allowed {
@@ -319,53 +314,6 @@ pub(super) async fn administration_tab(
         sections.push(render(&LivePanelAnchor { id: &panel.id })?);
         mounted_panels.push(panel);
     }
-    let words = bilibi_grid::RecordWords::load(client, scope, "companies").await?;
-    let row = client
-        .query_one(
-            "SELECT metadata FROM companies WHERE tenant_id=$1 AND id=$2",
-            &[&scope.tenant(), &id],
-        )
-        .await?;
-    let metadata: Option<Value> = row.get(0);
-    let mut field = InlineField::new(
-        "company-metadata",
-        "metadata",
-        format!("Edit {}", words.get(&fields::METADATA)),
-        metadata
-            .map(|v| serde_json::to_string_pretty(&v).unwrap_or_default())
-            .unwrap_or_default(),
-    )
-    .version(company.version)
-    .allow_empty()
-    .status(statuses.get("metadata"));
-    field.id_value = id.to_string();
-    field.save_event = "save_structured_field".into();
-    field.editable = editable;
-    if editable {
-        field.hint = "JSON object (leave the field to save, Escape to cancel).".into();
-    }
-    field.class = "font-mono text-xs".into();
-    field.input_class = "font-mono text-xs".into();
-    let mut meta_body = render(&SectionHeading {
-        id: "company-metadata-heading",
-        title: "Metadata",
-        ..SectionHeading::default()
-    })?;
-    meta_body.push(&render(&Facts {
-        id: "company-metadata-facts",
-        items: vec![Fact {
-            title: words.get(&fields::METADATA),
-            id: "detail-metadata",
-            value: render(&InlineLongText { field, rows: 5 })?,
-        }],
-    })?);
-    sections.push(render(&Card {
-        id: "company-metadata-card",
-        role: "region",
-        labelledby: "company-metadata-heading",
-        body: meta_body,
-        ..Card::default()
-    })?);
 
     if editable {
         let ops = crate::lifecycle::operations_from(&company.status);

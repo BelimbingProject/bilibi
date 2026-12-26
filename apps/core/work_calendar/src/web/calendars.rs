@@ -191,11 +191,18 @@ impl Calendars {
             // The open dialog follows its values: typing in the zone box
             // searches the zones. A change arriving after Cancel opens nothing.
             "calendar_draft" => {
-                if self.draft.is_some() {
+                if let Some(draft) = &self.draft {
+                    let mut values = form(value, "calendar")?;
+                    periods::sync_week(&mut values, &draft.values);
                     self.draft = Some(Draft {
-                        values: form(value, "calendar")?,
+                        values,
                         errors: BTreeMap::new(),
                     });
+                }
+            }
+            name @ ("add_period" | "remove_period") => {
+                if let Some(draft) = &mut self.draft {
+                    periods::mutate(&mut draft.values, name, value)?;
                 }
             }
             "create_calendar" => self.create(db, scope, credential, value).await?,
@@ -210,7 +217,10 @@ impl Calendars {
         credential: &str,
         value: &Value,
     ) -> Result<()> {
-        let posted = form(value, "calendar")?;
+        let mut posted = form(value, "calendar")?;
+        if let Some(draft) = &self.draft {
+            periods::sync_week(&mut posted, &draft.values);
+        }
         let field = |key: &str| posted.get(key).map_or("", String::as_str).trim().to_owned();
         let code = field("code");
         let mut input = json!({

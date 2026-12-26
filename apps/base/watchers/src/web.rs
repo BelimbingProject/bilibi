@@ -339,9 +339,9 @@ impl Index {
                 if !self.state.search.is_empty() {
                     "No watchers match this search."
                 } else if can_draft {
-                    "No watchers yet. Choose New watcher to draft one, or ask your AI bot to draft one from plain words (\u{201c}send new urgent cases to the priority queue\u{201d}); a draft waits here for approval."
+                    "Choose New watcher to set up the first one."
                 } else {
-                    "No watchers yet. An administrator who may draft watchers can draft one, or ask an AI bot to."
+                    "Ask an administrator to create a watcher."
                 },
             )));
         }

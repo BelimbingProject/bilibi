@@ -1,21 +1,21 @@
 //! The Activities panel on a record page: the Core company and person
 //! pages, and any record page that renders the generic `record.activities`
-//! embed for its own kind. New activities start with that record filled in,
-//! and Mark done asks for confirmation. See the module README for the tabs.
+//! embed for its own kind. One unified Activities table with a Kind filter,
+//! Log call, New meeting, New task and New note with the record filled in,
+//! and immediate Mark done with Reopen.
 use super::{
-    event, form::Dialog, icon, refusal, render, sentences, status_badge, BrowserZone, Clock, Pages,
-    Refusal, Region, DONE_FAILED, DONE_FORBIDDEN,
+    close_activity, company, event, form::Dialog, icon, render, reopen_activity, status_badge,
+    BrowserZone, Clock, Pages, Region,
 };
 use crate::{Activity, Filter, Reference, Shape, State};
-use bilibi_database::Db;
-use bilibi_database::{Error, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    lists::RecordLink, page::*, params, ActionLink, BuiltinColumn, Button, ButtonVariant, Card,
-    ConfirmDialog, FlexRow, FlexTable, Html, Icon, IconButton, ListColumns, NoticeKind,
-    PanelNotice, SectionHeading, Tab, TableEmpty, Tabs,
+    choices, list_state::FILTERS_FORM, lists::RecordLink, page::*, params, ActionLink,
+    BuiltinColumn, Card, FilterToolbar, FlexRow, FlexTable, Html, Icon, IconButton, ListColumns,
+    NoticeKind, SectionHeading, TableEmpty, ToolbarControl,
 };
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::HashMap;
 
 bilibi_table_columns::table_columns! { "core/activity",
@@ -30,31 +30,20 @@ bilibi_table_columns::table_columns! { "core/activity",
         ]);
 }
 
-/// Rows per tab; View all opens the list filtered to the record.
+/// Rows shown in the panel; View all opens the list filtered to the record.
 const ROWS: i64 = 10;
-
-/// Which slice of a record's activities the panel shows.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-enum PanelTab {
-    /// Events carrying the locked `task` tag.
-    #[default]
-    Tasks,
-    /// Every other event on the record (calls, meetings, notes, ...).
-    Other,
-}
 
 pub(crate) struct Panel {
     pages: Pages,
     record: Reference,
     anchor: String,
     framed: bool,
-    tab: PanelTab,
+    kind: Option<Shape>,
+    just_created: Option<i64>,
     columns: ListColumns,
     zone: BrowserZone,
     dialog: Option<Dialog>,
-    /// The activity Close asks about: its id, title and version.
-    confirm: Option<(i64, String, i64)>,
-    notice: Option<(NoticeKind, String)>,
+    notice: Option<(NoticeKind, String, Option<i64>)>,
 }
 
 /// The record the panel is about, from the path its host page passes.
@@ -95,13 +84,14 @@ impl Panel {
             record: record(request.operation, request.path)?,
             anchor: anchor.clone(),
             framed: request.framed,
-            tab: PanelTab::Tasks,
+            kind: None,
+            just_created: None,
             // columns: ACTIVITIES
             columns: ListColumns::mount(
                 &format!("{anchor}-activities"),
                 vec![
                     BuiltinColumn::new("title", "Subject").grid_field("activities.subject"),
-                    BuiltinColumn::new("kind", "Shape").grid_field("activities.kind"),
+                    BuiltinColumn::new("kind", "Kind").grid_field("activities.kind"),
                     BuiltinColumn::new("status", "Status").grid_field("activities.status"),
                     BuiltinColumn::new("when", "When"),
                     BuiltinColumn::new("assignee", "Assigned to")
@@ -111,7 +101,6 @@ impl Panel {
             .map_err(|_| Error::Internal)?,
             zone: BrowserZone::new(),
             dialog: None,
-            confirm: None,
             notice: None,
         })
     }
@@ -139,11 +128,11 @@ impl Panel {
         }
         match name {
             "browser_timezone" => self.zone.accept(value),
-            "tab" => {
-                self.tab = match value["tab"].as_str() {
-                    Some("other") => PanelTab::Other,
-                    _ => PanelTab::Tasks,
-                };
+            "filters" => {
+                let filters = params::form_values_checked(value, FILTERS_FORM, params::FIELD_LIMIT)
+                    .map_err(Error::refused)?;
+                self.just_created = None;
+                self.kind = filters.get("kind").and_then(|kind| Shape::parse(kind));
             }
             "grid" => {
                 let values = params::string_values_checked(value, params::FIELD_LIMIT)
@@ -152,12 +141,16 @@ impl Panel {
             }
             "new" => {
                 if !self.pages.activities.may_create(db, scope).await? {
-                    self.notice =
-                        Some((NoticeKind::Error, bilibi_ui::forbidden("create activities")));
+                    self.notice = Some((
+                        NoticeKind::Error,
+                        bilibi_ui::forbidden("create activities"),
+                        None,
+                    ));
                     return Ok(());
                 }
-                if !super::has_filing_company(scope) {
-                    self.notice = Some((NoticeKind::Error, super::NO_DESK.into()));
+                let companies = company::writable_companies(db, scope).await?;
+                if companies.is_empty() {
+                    self.notice = Some((NoticeKind::Error, super::NO_DESK.into(), None));
                     return Ok(());
                 }
                 let kind = match value["kind"].as_str() {
@@ -174,7 +167,11 @@ impl Panel {
                     .into_iter()
                     .next();
                 let clock = Clock::new(db, &self.pages, scope, self.zone.zone.as_deref()).await?;
-                self.dialog = Some(Dialog::new(kind, related, &clock).on_record());
+                self.dialog = Some(
+                    Dialog::new(kind, related, &clock)
+                        .on_record()
+                        .with_companies(scope, companies),
+                );
             }
             "close_modal" => self.dialog = None,
             "save_event" => {
@@ -185,48 +182,28 @@ impl Panel {
                 if dialog.submit_event() != name {
                     return Err(Error::Invalid);
                 }
-                if dialog
-                    .submit(db, &pages, scope, credential, value)
-                    .await?
-                    .is_some()
-                {
-                    self.notice = Some((NoticeKind::Success, dialog.created_message()));
-                    self.tab = if dialog.shape() == Shape::Task {
-                        PanelTab::Tasks
-                    } else {
-                        PanelTab::Other
-                    };
+                if let Some(id) = dialog.submit(db, &pages, scope, credential, value).await? {
+                    self.just_created = Some(id);
+                    self.notice = Some((NoticeKind::Success, dialog.created_message(), None));
+                    if self.kind.is_some_and(|kind| kind != dialog.shape()) {
+                        self.kind = None;
+                    }
                     self.dialog = None;
                 }
             }
-            "request_close" => {
-                let id = value["id"]
-                    .as_str()
-                    .and_then(|v| v.parse::<i64>().ok())
-                    .ok_or(Error::Invalid)?;
-                let activity = self.pages.activities.get(db, scope, id).await?;
-                self.confirm = Some((activity.id, activity.title, activity.version));
-            }
-            "cancel_close" => self.confirm = None,
             "close" => {
-                let Some((id, title, version)) = self.confirm.take() else {
-                    return Ok(());
-                };
-                let call = self
-                    .pages
-                    .call(scope, credential, "close", "core.activity.close");
                 self.notice = Some(
-                    match self
-                        .pages
-                        .contracts
-                        .submit(db, &call, json!({"id": id, "version": version}))
-                        .await
-                    {
-                        Ok(_) => (NoticeKind::Success, format!("“{title}” marked done.")),
-                        Err(error) => match refusal(error, DONE_FORBIDDEN, DONE_FAILED)? {
-                            Refusal::Message(message) => (NoticeKind::Error, message),
-                            Refusal::Fields(fields) => (NoticeKind::Error, sentences(&fields)),
-                        },
+                    match close_activity(db, &self.pages, scope, credential, value).await? {
+                        Ok((id, msg)) => (NoticeKind::Success, msg, Some(id)),
+                        Err(msg) => (NoticeKind::Error, msg, None),
+                    },
+                );
+            }
+            "reopen" => {
+                self.notice = Some(
+                    match reopen_activity(db, &self.pages, scope, credential, value).await? {
+                        Ok(msg) => (NoticeKind::Success, msg, None),
+                        Err(msg) => (NoticeKind::Error, msg, None),
                     },
                 );
             }
@@ -273,8 +250,6 @@ impl Panel {
                         .map_or("—", String::as_str),
                 ),
             );
-        // A task without a due date has no time: the day it was created is
-        // not when it happens.
         row.cells.insert(
             "when".into(),
             if activity.shape() == Shape::Task && activity.due_at.is_none() {
@@ -283,18 +258,31 @@ impl Panel {
                 bilibi_ui::flex_table::Cell::instant(clock.instant(activity.when()))
             },
         );
-        if !activity.is_closed()
-            && activity.shape().closing().is_some()
-            && self.pages.activities.may_edit(db, scope, activity).await?
-        {
+        let editable = activity.shape() != Shape::Note
+            && self.pages.activities.may_edit(db, scope, activity).await?;
+        if editable && !activity.is_closed() && activity.shape().closing().is_some() {
             row.actions.push(&render(IconButton {
                 id: &format!("{}-close-{id}", self.anchor),
                 aria_label: &format!("Mark done for {}", activity.title),
-                event: "request_close",
+                event: "close",
                 name: "id",
                 value: &id,
                 class: "ui-named-action",
                 ..IconButton::new("check-circle", "Mark done")
+            })?);
+        } else if editable
+            && activity.is_closed()
+            && activity.shape().opening().is_some()
+            && self.notice.as_ref().and_then(|n| n.2) != Some(activity.id)
+        {
+            row.actions.push(&render(IconButton {
+                id: &format!("{}-reopen-{id}", self.anchor),
+                aria_label: &format!("Reopen {}", activity.title),
+                event: "reopen",
+                name: "id",
+                value: &id,
+                class: "ui-named-action",
+                ..IconButton::new("arrow-uturn-left", "Reopen")
             })?);
         }
         row.dom_id = Some(format!("{}-activity-{id}", self.anchor));
@@ -304,29 +292,37 @@ impl Panel {
     async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
         let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "activities").await?;
+        db.release();
 
         let clock = Clock::new(db, &self.pages, scope, self.zone.zone.as_deref()).await?;
-        let filter = match self.tab {
-            PanelTab::Tasks => Filter {
-                state: State::All,
-                tag: Some(Shape::Task.tag()),
-                descending: true,
-                page_size: ROWS,
-                ..Filter::default()
-            },
-            PanelTab::Other => Filter {
-                state: State::All,
-                exclude_tag: Some(Shape::Task.tag()),
-                descending: true,
-                page_size: ROWS,
-                ..Filter::default()
-            },
+        let filter = Filter {
+            state: State::All,
+            kind: self.kind,
+            descending: true,
+            page_size: ROWS,
+            ..Filter::default()
         };
-        let page = self
+        let mut page = self
             .pages
             .activities
             .for_record_filtered(db, scope, &self.record, filter)
             .await?;
+        if let Some(id) = self
+            .just_created
+            .filter(|id| !page.entries.iter().any(|a| a.id == *id))
+        {
+            match self.pages.activities.get(db, scope, id).await {
+                Ok(activity)
+                    if activity.related.as_ref() == Some(&self.record)
+                        && self.kind.is_none_or(|kind| kind == activity.shape()) =>
+                {
+                    page.entries.insert(0, activity);
+                    page.entries.truncate(ROWS as usize);
+                }
+                Ok(_) | Err(Error::Forbidden | Error::NotFound) => self.just_created = None,
+                Err(error) => return Err(error),
+            }
+        }
         let users: Vec<i64> = page.entries.iter().map(|a| a.assignee_user_id).collect();
         let names = self.pages.names(db, scope, &users).await?;
         let soon = self.pages.activities.imminent_window(db, scope).await?;
@@ -336,31 +332,12 @@ impl Panel {
         }
         let anchor = self.anchor.clone();
         let may_create = self.pages.activities.may_create(db, scope).await?;
-        let can_file = may_create && super::has_filing_company(scope);
-        let mut actions = Html::EMPTY;
-        if can_file {
-            for (kind, label) in [
-                ("call", "Log call"),
-                ("meeting", "New meeting"),
-                ("task", "New task"),
-                ("note", "New note"),
-            ] {
-                actions.push(&render(Button {
-                    id: &format!("{anchor}-new-{kind}"),
-                    button_type: "button",
-                    event: "new",
-                    name: "kind",
-                    value: kind,
-                    variant: if kind == "task" {
-                        ButtonVariant::Primary
-                    } else {
-                        ButtonVariant::default()
-                    },
-                    body: Html::text(label),
-                    ..Button::default()
-                })?);
-            }
-        }
+        let can_file = company::may_file(db, scope, may_create).await?;
+        let actions = if can_file {
+            company::create_buttons(&anchor)?
+        } else {
+            Html::EMPTY
+        };
         let heading_id = format!("{anchor}-heading");
         let mut content = render(SectionHeading {
             id: &heading_id,
@@ -372,36 +349,27 @@ impl Panel {
             let notice = format!("{anchor}-no-desk");
             content.push(&super::no_desk_alert(db, scope, &notice).await?);
         }
-        if let Some((kind, message)) = &self.notice {
-            content.push(&render(PanelNotice {
-                id: &format!("{anchor}-notice"),
-                kind: *kind,
-                dismiss_event: "clear_notice",
-                class: "mb-2",
-                body: Html::text(message),
-            })?);
-        }
-        let (tasks_tab, other_tab) = (format!("{anchor}-tab-tasks"), format!("{anchor}-tab-other"));
-        content.push(&render(Tabs {
-            id: &format!("{anchor}-tabs"),
-            label: "Activities",
-            tabs: vec![
-                Tab {
-                    id: &tasks_tab,
-                    ..Tab::button("tab", "tasks", "Tasks", self.tab == PanelTab::Tasks)
-                },
-                Tab {
-                    id: &other_tab,
-                    ..Tab::button(
-                        "tab",
-                        "other",
-                        "Calls, meetings and notes",
-                        self.tab == PanelTab::Other,
-                    )
-                },
-            ],
-            ..Tabs::default()
-        })?);
+        content.push(&super::activity_notice(
+            &format!("{anchor}-notice"),
+            &self.notice,
+        )?);
+        content.push(&render(FilterToolbar::new(
+            &format!("{anchor}-filters"),
+            vec![ToolbarControl::select(
+                &format!("{anchor}-kind"),
+                "kind",
+                "Kind",
+                self.kind.map_or("all", Shape::code),
+                choices(&[
+                    ("All kinds", "all"),
+                    ("Calls", "call"),
+                    ("Meetings", "meeting"),
+                    ("Tasks", "task"),
+                    ("Notes", "note"),
+                ]),
+            )
+            .grid_field("activities.kind")],
+        ))?);
         ACTIVITIES
             .load(
                 db,
@@ -413,44 +381,30 @@ impl Panel {
         let mut table = FlexTable::new(&anchor, self.columns.flex_columns(), rows);
         table.event = "grid";
         self.columns.apply_to(&mut table);
-        table.caption = match self.tab {
-            PanelTab::Tasks => "Tasks",
-            PanelTab::Other => "Calls, meetings and notes",
-        };
+        table.caption = "Activities";
         table.framed = false;
         table.actions = true;
-        table.empty = Some(TableEmpty::Content(Html::text(match self.tab {
-            PanelTab::Tasks => "No tasks yet.",
-            PanelTab::Other => "No calls, meetings or notes yet.",
+        table.empty = Some(TableEmpty::Content(Html::text(match self.kind {
+            Some(Shape::Call) => "No calls yet.",
+            Some(Shape::Meeting) => "No meetings yet.",
+            Some(Shape::Task) => "No tasks yet.",
+            Some(Shape::Note) => "No notes yet.",
+            None => "No activities yet.",
         })));
         content.push(&render(table)?);
         if page.total > ROWS {
-            let href = match self.tab {
-                PanelTab::Tasks => format!(
-                    "/activities?display=list&related={}:{}&state=all&kind=task",
-                    self.record.kind, self.record.id
-                ),
-                PanelTab::Other => format!(
-                    "/activities?display=list&related={}:{}&state=all&exclude_tag=task",
-                    self.record.kind, self.record.id
-                ),
-            };
+            let mut href = format!(
+                "/activities?display=list&related={}:{}&state=all",
+                self.record.kind, self.record.id
+            );
+            if let Some(kind) = self.kind {
+                href.push_str(&format!("&kind={}", kind.code()));
+            }
             content.push(&render(ActionLink {
                 id: &format!("{anchor}-all"),
                 href: &href,
                 body: Html::text(&format!("View all {}", page.total)),
                 ..ActionLink::default()
-            })?);
-        }
-        if let Some((_, title, _)) = &self.confirm {
-            content.push(&render(ConfirmDialog {
-                id: &format!("{anchor}-confirm"),
-                consequence: &format!("“{title}” will be marked done."),
-                detail: "A call or meeting is marked held, a task completed.",
-                confirm: "Mark done",
-                working: "Marking done…",
-                confirm_event: "close",
-                cancel_event: "cancel_close",
             })?);
         }
         if let Some(dialog) = &self.dialog {

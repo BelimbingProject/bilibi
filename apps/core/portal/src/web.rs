@@ -37,9 +37,9 @@ use bilibi_ui::page::{
 };
 use bilibi_ui::{
     flex_table::{Cell, Instant, InstantView},
-    params, Badge, BadgeKind, Button, Choice, CreateButton, ErrorSummary, Fact, Facts, Field,
-    FlashMap, FlexRow, FlexTable, Html, IconButton, InputKind, ListColumns, ListSpec, ListState,
-    PageCounts, Pagination, StatusKind, TableEmpty, NO_FLASH,
+    params, Badge, BadgeKind, Choice, CreateButton, ErrorSummary, Fact, Facts, Field, FlashMap,
+    FlexRow, FlexTable, Html, IconButton, InputKind, ListColumns, ListSpec, ListState, PageCounts,
+    Pagination, StatusKind, TableEmpty, NO_FLASH,
 };
 use serde_json::{json, Value};
 use std::{
@@ -80,8 +80,6 @@ bilibi_table_columns::table_columns! { "core/portal",
         .shown(&[("decision", "status"), ("created_at", "requested")]);
 }
 
-/// The line under the page title, shared with `Page::description` so page search matches it.
-const DESCRIPTION: &str = "Where your customers sign in, and who has been invited.";
 /// The record kind the invite dialog's picker searches (`core/person`).
 const PERSON_KIND: &str = "person";
 /// The drop target of the invite review (`lib.rs`, `bilibi_records::drop_target!`).
@@ -160,12 +158,6 @@ fn render(fragment: impl Template) -> Result<Html> {
 }
 
 #[derive(Clone, Debug, Default)]
-struct OptionsDraft {
-    registration: bool,
-    version: Option<i64>,
-    errors: BTreeMap<String, Vec<String>>,
-}
-#[derive(Clone, Debug, Default)]
 struct InviteDraft {
     /// Approving this confirmed request: the name and address are its own.
     registration: Option<i64>,
@@ -181,10 +173,6 @@ struct InviteDraft {
     errors: BTreeMap<String, Vec<String>>,
 }
 
-struct OptionsForm {
-    summary: ErrorSummary,
-    registration: Field,
-}
 struct InviteForm {
     summary: ErrorSummary,
     person: Html,
@@ -198,7 +186,6 @@ struct InviteForm {
 struct View<'a> {
     flash: FlashMap<'a>,
     actions: Html,
-    options_form: Option<OptionsForm>,
     site_facts: Html,
     table: Html,
     accounts: Html,
@@ -226,7 +213,6 @@ struct PortalPage {
     request_columns: ListColumns,
     /// The request a rejection waits to confirm.
     reject: Option<i64>,
-    options: Option<OptionsDraft>,
     invite: Option<InviteDraft>,
     revoke: Option<i64>,
     /// The customer account a revoke of access waits to confirm.
@@ -275,7 +261,6 @@ impl PortalPage {
             request_columns: ListColumns::mount("customer-requests", request_builtins())
                 .map_err(|_| Error::Internal)?,
             reject: None,
-            options: None,
             invite: None,
             revoke: None,
             revoke_access: None,
@@ -736,30 +721,6 @@ impl PortalPage {
         render(table)
     }
 
-    fn options_form(&self) -> Option<OptionsForm> {
-        let draft = self.options.as_ref()?;
-        Some(OptionsForm {
-            summary: summary(
-                "customer-options-errors",
-                &draft.errors,
-                &[
-                    (
-                        "registration",
-                        "customer-options-registration",
-                        fields::REGISTRATION.label,
-                    ),
-                    ("site", "customer-options-registration", "Public site"),
-                    ("version", "customer-options-registration", "Portal"),
-                ],
-            ),
-            registration: Field::in_form("options", "registration")
-                .id("customer-options-registration")
-                .kind(InputKind::Switch)
-                .label(fields::REGISTRATION.label)
-                .value(if draft.registration { "true" } else { "false" })
-                .hint("Visitors confirm by email, then wait for your approval."),
-        })
-    }
     async fn site_facts(
         &self,
         db: &Db,
@@ -768,9 +729,7 @@ impl PortalPage {
         can_manage: bool,
     ) -> Result<Html> {
         let Some(site) = site else {
-            return Ok(Html::text(
-                "No public site yet. The portal lives on the workspace's public site: set it up under Administration, Public site, before inviting customers.",
-            ));
+            return Ok(Html::text("The portal needs a public site."));
         };
         let origin = {
             let client = db.get().await?;
@@ -780,13 +739,10 @@ impl PortalPage {
                 .await?
         };
         let address = origin.map_or_else(
-            || {
-                "Turn the public site on and give it a hostname (Administration, Public site) to get a sign-in address."
-                    .to_owned()
-            },
+            || "Turn the public site on and give it a hostname to get a sign-in address.".into(),
             |origin| format!("{origin}/portal/sign-in"),
         );
-        let mut html = render(Facts {
+        render(Facts {
             id: "customer-site-facts",
             items: vec![
                 Fact {
@@ -811,25 +767,18 @@ impl PortalPage {
                 Fact {
                     title: "Account requests",
                     id: "customer-site-registration-value",
-                    value: Html::text(if site.registration {
-                        "Taken; each waits for approval"
-                    } else {
-                        "Not taken"
-                    }),
+                    value: render(bilibi_ui::Toggle {
+                        on: site.registration,
+                        label: "Account requests",
+                        id: "customer-options-registration",
+                        event: "save_options",
+                        name: "registration",
+                        value: if site.registration { "false" } else { "true" },
+                        disabled: !can_manage,
+                    })?,
                 },
             ],
-        })?;
-        if can_manage {
-            html.push(&render(Button {
-                id: "customer-options-edit",
-                event: "edit_options",
-                button_type: "button",
-                class: "mt-2",
-                body: Html::text("Change"),
-                ..Button::default()
-            })?);
-        }
-        Ok(html)
+        })
     }
     async fn invite_form(&self, db: &Db, scope: &Scope) -> Result<Option<InviteForm>> {
         let Some(draft) = self.invite.as_ref() else {
@@ -1031,7 +980,6 @@ impl PortalPage {
         let html = render(View {
             flash,
             actions,
-            options_form: self.options_form(),
             site_facts: self
                 .site_facts(db, scope, site.as_ref(), can_manage)
                 .await?,
@@ -1351,36 +1299,12 @@ impl PortalPage {
                 };
                 columns.handle(&params);
             }
-            "edit_options" => {
-                if !self.require_manage(db, scope).await? {
-                    return Ok(());
-                }
-                let site = self.site(db, scope).await?;
-                self.options = Some(OptionsDraft {
-                    registration: site.as_ref().is_some_and(|site| site.registration),
-                    version: site.map(|site| site.version),
-                    errors: BTreeMap::new(),
-                });
-            }
-            "cancel_options" => self.options = None,
-            // The form keeps what was chosen until it is saved.
-            "refresh_options" => {
-                let posted = params::form_values_checked(value, "options", params::FIELD_LIMIT)
-                    .map_err(Error::refused)?;
-                if let Some(draft) = self.options.as_mut() {
-                    draft.registration = posted.get("registration").is_some_and(|v| v == "true");
-                }
-            }
             "save_options" => {
-                let posted = params::form_values_checked(value, "options", params::FIELD_LIMIT)
-                    .map_err(Error::refused)?;
-                let version = self.options.as_ref().and_then(|draft| draft.version);
-                let mut draft = OptionsDraft {
-                    registration: posted.get("registration").is_some_and(|v| v == "true"),
-                    version,
-                    errors: BTreeMap::new(),
-                };
-                let mut input = json!({"registration": draft.registration});
+                let registration = get("registration")
+                    .and_then(|value| value.parse::<bool>().ok())
+                    .ok_or(Error::Invalid)?;
+                let version = self.site(db, scope).await?.map(|site| site.version);
+                let mut input = json!({"registration": registration});
                 if let Some(version) = version {
                     input["version"] = json!(version);
                 }
@@ -1388,13 +1312,14 @@ impl PortalPage {
                     .submit(db, scope, credential, "save_options", OPTIONS_SET, input)
                     .await?
                 {
-                    Some(Ok(())) => {
-                        self.options = None;
-                        self.flash(StatusKind::Success, "Portal saved.");
-                    }
+                    Some(Ok(())) => self.flash(StatusKind::Success, "Portal saved."),
                     Some(Err(errors)) => {
-                        draft.errors = errors;
-                        self.options = Some(draft);
+                        let msg = errors
+                            .values()
+                            .flatten()
+                            .next()
+                            .map_or_else(|| bilibi_ui::stale_record().to_owned(), Clone::clone);
+                        self.flash(StatusKind::Error, msg);
                     }
                     None => {}
                 }
@@ -1681,9 +1606,6 @@ impl PortalPage {
 }
 
 impl Page<Scope, Error> for Pages {
-    fn description(&self, operation: &str) -> Option<&'static str> {
-        (operation == "portal").then_some(DESCRIPTION)
-    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         (operation == "portal").then_some("Customer portal")
     }

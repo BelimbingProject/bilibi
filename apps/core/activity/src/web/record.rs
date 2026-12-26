@@ -1,7 +1,7 @@
 //! `/activities/{id}`: one activity, read first and edited in place, with
 //! its guests (add, remove, answers, Send invites) and a warning when its
-//! time overlaps another call or meeting of the same people. Mark done, Mark
-//! done and create new, Delete and Send invites ask first; every write calls its
+//! time overlaps another call or meeting of the same people. Delete and Send
+//! invites ask first; Mark done closes immediately; every write calls its
 //! contract through `PageContracts`. An occurrence of a repeating series is
 //! edited in place on its own (an exception); Change series reaches it and
 //! the later ones, or all of them, and Delete asks which.
@@ -128,8 +128,6 @@ struct View<'a> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Confirm {
-    Close,
-    CloseAndNew,
     Delete,
     SendInvites,
 }
@@ -728,44 +726,21 @@ impl Detail {
                     .await?;
             }
             "clear_related" => self.save_related(db, scope, credential, name, None).await?,
-            "request_close" => self.confirm = Some(Confirm::Close),
             "reopen" => {
-                let activity = self.pages.activities.get(db, scope, self.id).await?;
-                let Some(status) = activity.shape().opening() else {
-                    return Err(Error::Invalid);
-                };
-                match self
-                    .submit(
+                self.flash = Some(
+                    match super::reopen_activity(
                         db,
+                        &self.pages,
                         scope,
                         credential,
-                        "reopen",
-                        "core.activity.update",
-                        json!({"id": self.id, "version": activity.version,
-                               "patch": {"status": status.code()}}),
+                        &json!({"id": self.id.to_string()}),
                     )
                     .await?
-                {
-                    Ok(_) => {
-                        self.flash = Some((
-                            StatusKind::Success,
-                            format!("{} reopened.", activity.shape().label()),
-                        ))
-                    }
-                    Err(Refusal::Fields(fields)) => {
-                        self.flash = Some((StatusKind::Error, sentences(&fields)))
-                    }
-                    Err(Refusal::Message(message)) => {
-                        self.flash = Some((StatusKind::Error, message))
-                    }
-                }
-            }
-            "request_close_and_new" => {
-                if super::has_filing_company(scope) {
-                    self.confirm = Some(Confirm::CloseAndNew);
-                } else {
-                    self.flash = Some((StatusKind::Error, super::NO_DESK.into()));
-                }
+                    {
+                        Ok(message) => (StatusKind::Success, message),
+                        Err(message) => (StatusKind::Error, message),
+                    },
+                );
             }
             "request_delete" => {
                 let a = self.pages.activities.get(db, scope, self.id).await?;
@@ -791,39 +766,27 @@ impl Detail {
             "cancel_series" => self.series_form = None,
             "update_series" => self.update_series(db, scope, credential, value).await?,
             "cancel_confirm" => self.confirm = None,
-            "close" | "close_and_new" | "delete" => {
-                let wanted = match name {
-                    "close" => Confirm::Close,
-                    "close_and_new" => Confirm::CloseAndNew,
-                    _ => Confirm::Delete,
-                };
-                if self.confirm.take() != Some(wanted) {
-                    return Ok(None);
+            "close" | "close_and_new" => {
+                let and_new = name == "close_and_new";
+                if and_new {
+                    let companies = super::company::writable_companies(db, scope).await?;
+                    if companies.is_empty() {
+                        self.flash = Some((StatusKind::Error, super::NO_DESK.into()));
+                        return Ok(None);
+                    }
                 }
                 let activity = self.pages.activities.get(db, scope, self.id).await?;
-                let contract = if wanted == Confirm::Delete {
-                    "core.activity.delete"
-                } else {
-                    "core.activity.close"
-                };
                 let input = json!({"id": self.id, "version": activity.version});
                 match self
-                    .submit(db, scope, credential, name, contract, input)
+                    .submit(db, scope, credential, name, "core.activity.close", input)
                     .await?
                 {
-                    Ok(_) if wanted == Confirm::Delete => {
-                        return Ok(Some(LiveBody {
-                            redirect: Some("/activities".into()),
-                            flash: Some((StatusKind::Success, "Activity deleted.".into())),
-                            ..LiveBody::default()
-                        }));
-                    }
                     Ok(_) => {
                         self.flash = Some((
                             StatusKind::Success,
                             format!("“{}” marked done.", activity.title),
                         ));
-                        if wanted == Confirm::CloseAndNew && super::has_filing_company(scope) {
+                        if and_new {
                             let clock =
                                 Clock::new(db, &self.pages, scope, self.zone.zone.as_deref())
                                     .await?;
@@ -831,12 +794,32 @@ impl Detail {
                             self.dialog = Some(
                                 Dialog::from_draft(db, &self.pages, scope, &clock, &copy).await?,
                             );
-                        } else if wanted == Confirm::CloseAndNew {
-                            self.flash = Some((
-                                StatusKind::Success,
-                                format!("“{}” marked done. {}", activity.title, super::NO_DESK),
-                            ));
                         }
+                    }
+                    Err(Refusal::Fields(fields)) => {
+                        self.flash = Some((StatusKind::Error, sentences(&fields)))
+                    }
+                    Err(Refusal::Message(message)) => {
+                        self.flash = Some((StatusKind::Error, message))
+                    }
+                }
+            }
+            "delete" => {
+                if self.confirm.take() != Some(Confirm::Delete) {
+                    return Ok(None);
+                }
+                let activity = self.pages.activities.get(db, scope, self.id).await?;
+                let input = json!({"id": self.id, "version": activity.version});
+                match self
+                    .submit(db, scope, credential, name, "core.activity.delete", input)
+                    .await?
+                {
+                    Ok(_) => {
+                        return Ok(Some(LiveBody {
+                            redirect: Some("/activities".into()),
+                            flash: Some((StatusKind::Success, "Activity deleted.".into())),
+                            ..LiveBody::default()
+                        }));
                     }
                     Err(Refusal::Fields(fields)) => {
                         self.flash = Some((StatusKind::Error, sentences(&fields)))
@@ -996,7 +979,7 @@ impl Detail {
             class: "size-4",
         })?;
         kind.push(&Html::text(&format!(" {}", a.shape().label())));
-        items.push(("Shape", "kind".into(), kind));
+        items.push(("Kind", "kind".into(), kind));
         if let Some(status) = a.status {
             let options: Vec<(&str, &str)> = a
                 .shape()
@@ -1719,18 +1702,18 @@ impl Detail {
             actions.push(&render(Button {
                 id: "activity-close",
                 button_type: "button",
-                event: "request_close",
+                event: "close",
                 variant: ButtonVariant::Primary,
                 body: Html::text("Mark done"),
                 ..Button::default()
             })?);
-            if self.pages.activities.may_create(db, scope).await?
-                && super::has_filing_company(scope)
-            {
+            let may_create = self.pages.activities.may_create(db, scope).await?;
+            let can_file = super::company::may_file(db, scope, may_create).await?;
+            if can_file {
                 actions.push(&render(Button {
                     id: "activity-close-and-new",
                     button_type: "button",
-                    event: "request_close_and_new",
+                    event: "close_and_new",
                     body: Html::text("Mark done and create new"),
                     ..Button::default()
                 })?);
@@ -1924,26 +1907,7 @@ impl Detail {
                 .await?,
         );
         if let Some(confirm) = self.confirm {
-            let closing = a
-                .shape()
-                .closing()
-                .map_or("closed", |s| s.label())
-                .to_lowercase();
             let (consequence, detail, verb, working, event) = match confirm {
-                Confirm::Close => (
-                    format!("“{}” will be marked {closing}.", a.title),
-                    "It moves to the history of the records it is about.",
-                    "Mark done",
-                    "Marking done…",
-                    "close",
-                ),
-                Confirm::CloseAndNew => (
-                    format!("“{}” will be marked {closing}.", a.title),
-                    "A new one with the same details opens for you to save.",
-                    "Mark done",
-                    "Marking done…",
-                    "close_and_new",
-                ),
                 Confirm::Delete => (
                     format!("“{}” will be deleted.", a.title),
                     "It disappears from every list and record page.",

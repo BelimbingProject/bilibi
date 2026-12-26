@@ -9,6 +9,8 @@ use bilibi_module_registry::{
 use bilibi_ui::{
     page::*, BackLink, Button, ButtonVariant, Choice, Field, Header, Html, InputKind, SecretInput,
 };
+mod role_mapping;
+
 const SERVICE: &str = "core/user.sso-pages";
 const PRESETS: &str = include_str!("../../presets/oidc.json");
 const UNREADABLE: &str = "The saved settings of this connection cannot be read, for example because the installation encryption key changed. Enter its settings and client secret again and save, or turn it off. Until then it cannot sign anyone in, and people linked to it still follow its password rule.";
@@ -62,7 +64,8 @@ struct State {
     refused: Option<String>,
     error: bool,
     errors: std::collections::BTreeMap<String, String>,
-    raw_mapping: Option<String>,
+    mapping_rows: Vec<role_mapping::RoleMappingRow>,
+    raw_protocol: Option<String>,
     confirm: bool,
     unlink: Option<i64>,
     scim_token: Option<String>,
@@ -100,6 +103,7 @@ impl Pages {
         } else {
             (IdentityConfiguration::default(), String::new())
         };
+        let mapping_rows = role_mapping::from_map(&config.role_mapping);
         Ok(State {
             users: self.users.clone(),
             contracts: self.contracts.clone(),
@@ -116,7 +120,8 @@ impl Pages {
             refused: None,
             error: unreadable,
             errors: Default::default(),
-            raw_mapping: None,
+            mapping_rows,
+            raw_protocol: None,
             confirm: r.operation == "confirm",
             unlink: None,
             scim_token: None,
@@ -352,13 +357,29 @@ impl State {
                     },
                 )
                 .await?;
+                let mut role_options: Vec<Choice> = roles
+                    .entries
+                    .iter()
+                    .map(|role| Choice::new(&role.name, role.id.to_string()))
+                    .collect();
+                let selected_roles: std::collections::BTreeSet<i64> = self
+                    .mapping_rows
+                    .iter()
+                    .flat_map(|row| row.roles.iter().copied())
+                    .chain(c.default_role)
+                    .collect();
+                for id in selected_roles {
+                    let value = id.to_string();
+                    if roles.entries.iter().any(|role| role.id == id) {
+                        continue;
+                    }
+                    let name = bilibi_authz::roles::get(&**client, scope, &[company], id)
+                        .await?
+                        .map_or_else(|| "Unavailable role".into(), |role| role.role.name);
+                    role_options.push(Choice::new(name, value));
+                }
                 let role_choices = std::iter::once(Choice::new("No default role", ""))
-                    .chain(
-                        roles
-                            .entries
-                            .iter()
-                            .map(|role| Choice::new(&role.name, role.id.to_string())),
-                    )
+                    .chain(role_options.iter().cloned())
                     .collect();
                 let accounts = self.users.list_company_accounts(db, scope, company).await?;
                 let account_choices = std::iter::once(Choice::new("Choose an administrator", ""))
@@ -379,46 +400,69 @@ impl State {
                     )?,
                     switch("enabled", "Enable company sign-in", c.enabled)?,
                     self.field("method", "Sign-in method", &c.method)?,
-                    self.field(
-                        "issuer",
-                        "Issuer address",
-                        c.protocol["issuer"].as_str().unwrap_or(""),
-                    )?,
-                    self.field(
-                        "client_id",
-                        "Client ID",
-                        c.protocol["client_id"].as_str().unwrap_or(""),
-                    )?,
-                    self.field(
-                        "scopes",
-                        "Requested scopes (space separated)",
-                        &c.protocol["scopes"]
-                            .as_array()
-                            .map(|values| {
-                                values
-                                    .iter()
-                                    .filter_map(Value::as_str)
-                                    .collect::<Vec<_>>()
-                                    .join(" ")
-                            })
-                            .unwrap_or_else(|| "openid email profile".into()),
-                    )?,
-                    render(
-                        &Field::named("token_auth")
-                            .kind(InputKind::Select)
-                            .label("Client authentication")
-                            .options(vec![
-                                Choice::new("Automatic", "auto"),
-                                Choice::new(
-                                    "Client secret in authorization header",
-                                    "client_secret_basic",
+                ];
+                if c.method == "oidc" {
+                    fields.extend([
+                        self.field(
+                            "issuer",
+                            "Issuer address",
+                            c.protocol["issuer"].as_str().unwrap_or(""),
+                        )?,
+                        self.field(
+                            "client_id",
+                            "Client ID",
+                            c.protocol["client_id"].as_str().unwrap_or(""),
+                        )?,
+                        self.field(
+                            "scopes",
+                            "Requested scopes (space separated)",
+                            &c.protocol["scopes"]
+                                .as_array()
+                                .map(|values| {
+                                    values
+                                        .iter()
+                                        .filter_map(Value::as_str)
+                                        .collect::<Vec<_>>()
+                                        .join(" ")
+                                })
+                                .unwrap_or_else(|| "openid email profile".into()),
+                        )?,
+                        render(
+                            &Field::named("token_auth")
+                                .kind(InputKind::Select)
+                                .label("Client authentication")
+                                .options(vec![
+                                    Choice::new("Automatic", "auto"),
+                                    Choice::new(
+                                        "Client secret in authorization header",
+                                        "client_secret_basic",
+                                    ),
+                                    Choice::new(
+                                        "Client secret in request body",
+                                        "client_secret_post",
+                                    ),
+                                    Choice::new("Public client (no secret)", "none"),
+                                ])
+                                .value(c.protocol["token_auth"].as_str().unwrap_or("auto"))
+                                .errors(
+                                    self.errors.get("token_auth").cloned().into_iter().collect(),
                                 ),
-                                Choice::new("Client secret in request body", "client_secret_post"),
-                                Choice::new("Public client (no secret)", "none"),
-                            ])
-                            .value(c.protocol["token_auth"].as_str().unwrap_or("auto"))
-                            .errors(self.errors.get("token_auth").cloned().into_iter().collect()),
-                    )?,
+                        )?,
+                    ]);
+                } else {
+                    let protocol = self
+                        .raw_protocol
+                        .clone()
+                        .unwrap_or_else(|| c.protocol.to_string());
+                    fields.push(render(
+                        &Field::named("protocol")
+                            .label("Method configuration (JSON)")
+                            .kind(InputKind::Textarea)
+                            .value(protocol)
+                            .errors(self.errors.get("protocol").cloned().into_iter().collect()),
+                    )?);
+                }
+                fields.extend([
                     render(
                         &SecretInput::new("client_secret", "client_secret", "Client secret")
                             .label("Client secret")
@@ -449,23 +493,10 @@ impl State {
                             .options(role_choices)
                             .value(c.default_role.map(|v| v.to_string()).unwrap_or_default()),
                     )?,
-                    render(
-                        &Field::named("role_mapping")
-                            .label("Group to role IDs (JSON)")
-                            .errors(
-                                self.errors
-                                    .get("role_mapping")
-                                    .cloned()
-                                    .into_iter()
-                                    .collect(),
-                            )
-                            .kind(InputKind::Textarea)
-                            .value(
-                                self.raw_mapping.clone().unwrap_or(
-                                    serde_json::to_string_pretty(&c.role_mapping)
-                                        .map_err(|_| Error::Internal)?,
-                                ),
-                            ),
+                    role_mapping::render_editor(
+                        &self.mapping_rows,
+                        &role_options,
+                        self.errors.get("role_mapping"),
                     )?,
                     switch(
                         "enforce_sso",
@@ -518,19 +549,12 @@ impl State {
                         "Required access-token scopes (space separated)",
                         &c.access_token_scopes.join(" "),
                     )?,
-                ];
-                if c.method != "oidc" {
-                    fields.push(render(
-                        &Field::named("protocol")
-                            .label("Method configuration (JSON)")
-                            .kind(InputKind::Textarea)
-                            .value(c.protocol.to_string()),
-                    )?);
-                }
+                ]);
                 parts.push(
                     bilibi_ui::Form {
                         id: "sso-configuration",
-                        event: "configure",
+                        event: "draft_configure",
+                        change: true,
                         body: render(&Fragments { fields })?,
                         actions: render(&Button {
                             button_type: "submit",
@@ -540,7 +564,7 @@ impl State {
                         })?,
                         ..Default::default()
                     }
-                    .submit_event_keeping_draft("")
+                    .submit_event_keeping_draft("configure")
                     .map_err(|_| Error::Internal)?,
                 );
             }
@@ -713,15 +737,35 @@ impl State {
                 self.config.label = preset["name"].as_str().unwrap_or("").into();
                 self.config.protocol = json!({"issuer":preset["issuer"],"client_id":""});
                 self.config.groups_claim = preset["groups_claim"].as_str().unwrap_or("").into();
+                self.mapping_rows.clear();
+                self.raw_protocol = None;
             }
-            "configure" => {
+            "add_role_mapping" => {
+                if self.mapping_rows.len() < 200 {
+                    self.mapping_rows
+                        .push(role_mapping::RoleMappingRow::default());
+                }
+            }
+            "remove_role_mapping" => {
+                if let Ok(index) = get("index").parse::<usize>() {
+                    if index < self.mapping_rows.len() {
+                        self.mapping_rows.remove(index);
+                    }
+                }
+            }
+            kind @ ("draft_configure" | "configure") => {
                 self.errors.clear();
-                self.raw_mapping = Some(get("role_mapping").into());
+                self.mapping_rows = role_mapping::read_rows(event, &self.mapping_rows);
                 let mut c = self.config.clone();
                 c.label = get("label").into();
-                c.method = get("method").into();
+                c.method = if get("method").is_empty() {
+                    "oidc".into()
+                } else {
+                    get("method").into()
+                };
                 c.enabled = get("enabled") == "true";
-                c.protocol = if c.method == "oidc" {
+                self.raw_protocol = None;
+                if c.method == "oidc" {
                     let mut protocol = json!({"issuer":get("issuer"),"client_id":get("client_id")});
                     let scopes = get("scopes").split_whitespace().collect::<Vec<_>>();
                     if scopes != ["openid", "email", "profile"] {
@@ -730,10 +774,22 @@ impl State {
                     if !get("token_auth").is_empty() && get("token_auth") != "auto" {
                         protocol["token_auth"] = json!(get("token_auth"));
                     }
-                    protocol
+                    c.protocol = protocol;
+                } else if let Some(protocol) = event.get("protocol").and_then(Value::as_str) {
+                    match serde_json::from_str(protocol) {
+                        Ok(protocol) => c.protocol = protocol,
+                        Err(_) => {
+                            self.raw_protocol = Some(protocol.into());
+                            self.errors
+                                .insert("protocol".into(), "Enter valid JSON.".into());
+                        }
+                    }
+                } else if kind == "draft_configure" {
+                    c.protocol = json!({});
                 } else {
-                    serde_json::from_str(get("protocol")).map_err(|_| Error::Invalid)?
-                };
+                    self.errors
+                        .insert("protocol".into(), "Enter the method configuration.".into());
+                }
                 c.email_claim = get("email_claim").into();
                 c.name_claim = get("name_claim").into();
                 c.email_verified_claim = get("email_verified_claim").into();
@@ -747,16 +803,14 @@ impl State {
                 c.default_role = if get("default_role").is_empty() {
                     None
                 } else {
-                    Some(get("default_role").parse().map_err(|_| Error::Invalid)?)
+                    get("default_role").parse().ok()
                 };
-                c.role_mapping = match serde_json::from_str(get("role_mapping")) {
-                    Ok(value) => value,
-                    Err(_) => {
-                        self.errors.insert(
-                            "role_mapping".into(),
-                            "Role mapping must be a JSON object of group names and role ID arrays."
-                                .into(),
-                        );
+                c.role_mapping = match role_mapping::to_map(&self.mapping_rows) {
+                    Ok(map) => map,
+                    Err(msg) => {
+                        if kind == "configure" {
+                            self.errors.insert("role_mapping".into(), msg);
+                        }
                         Default::default()
                     }
                 };
@@ -764,11 +818,7 @@ impl State {
                 c.break_glass_user = if get("break_glass_user").is_empty() {
                     None
                 } else {
-                    Some(
-                        get("break_glass_user")
-                            .parse()
-                            .map_err(|_| Error::Invalid)?,
-                    )
+                    get("break_glass_user").parse().ok()
                 };
                 c.mfa_amr = get("mfa_amr")
                     .split(',')
@@ -791,6 +841,9 @@ impl State {
                     .map(str::to_owned)
                     .collect();
                 self.config = c.clone();
+                if kind == "draft_configure" {
+                    return Ok(None);
+                }
                 self.errors.extend(
                     c.problems()
                         .into_iter()
@@ -799,7 +852,6 @@ impl State {
                 if !self.errors.is_empty() {
                     return Err(Error::Invalid);
                 }
-                self.raw_mapping = None;
                 let mut input = json!({"company_id":company,"configuration":serde_json::to_string(&c).map_err(|_|Error::Invalid)?});
                 if let Some(id) = self.id {
                     input["id"] = json!(id);

@@ -12,6 +12,7 @@ mod list;
 mod panel;
 mod portal;
 mod record;
+mod sharing;
 
 pub use export::Files;
 pub use portal::{PortalFiles, PortalPages, PORTAL, PORTAL_FILES};
@@ -53,6 +54,7 @@ pub fn preview_path(id: i64, revision: i32) -> String {
 }
 pub struct Pages {
     pub documents: Arc<Documents>,
+    pub users: Arc<bilibi_user::UserService>,
     pub records: Arc<Records>,
     pub picklists: Arc<PickLists>,
     pub contracts: Arc<PageContracts>,
@@ -64,6 +66,7 @@ impl Pages {
     pub fn new(s: &Services) -> bilibi_module_registry::Result<Self> {
         Ok(Self {
             documents: s.get(crate::SERVICE)?,
+            users: s.get("core/user.accounts")?,
             records: s.get(bilibi_records::SERVICE)?,
             picklists: s.get(bilibi_picklists::SERVICE)?,
             contracts: s.get(bilibi_agent_api::page::SERVICE)?,
@@ -75,6 +78,7 @@ impl Pages {
     fn shared(&self) -> Self {
         Self {
             documents: self.documents.clone(),
+            users: self.users.clone(),
             records: self.records.clone(),
             picklists: self.picklists.clone(),
             contracts: self.contracts.clone(),

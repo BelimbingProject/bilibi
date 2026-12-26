@@ -23,9 +23,12 @@ use serde_json::{json, Value};
 use std::time::SystemTime;
 use tokio_postgres::{types::ToSql, Row, Transaction};
 
+mod filing;
 mod listing;
 mod system_close;
 mod visibility;
+
+pub(crate) use filing::{filing_company, resolve_filing_company};
 
 /// Where a new activity is filed and who for: the account it is created as
 /// and, when a system principal files it, that principal.
@@ -40,7 +43,7 @@ pub(crate) use listing::{day_counts, list, my_work};
 use visibility::shared_readable;
 pub(crate) use visibility::{readable_proof, readable_proof_many};
 
-const COLUMNS: &str = "a.id,a.company_id,a.subject,a.status,a.priority,a.direction,a.starts_at,a.ends_at,a.due_at,a.start_at,a.location,a.join_url,a.meeting_type,a.call_outcome,a.description,a.internal_notes,a.related_kind,a.related_id,a.shared,a.assignee_user_id,a.created_by,a.created_at,a.updated_at,a.closed_at,a.reminded_at,a.series_id,a.series_index,a.reminder_minutes,a.reminder_email,a.version,(SELECT array_agg(t.code ORDER BY t.created_at,t.code) FROM core_activity_tags t WHERE t.tenant_id=a.tenant_id AND t.activity_id=a.id) AS tags";
+const COLUMNS: &str = "a.id,a.company_id,a.subject,a.status,a.previous_open_status,a.priority,a.direction,a.starts_at,a.ends_at,a.due_at,a.start_at,a.location,a.join_url,a.meeting_type,a.call_outcome,a.description,a.internal_notes,a.related_kind,a.related_id,a.shared,a.assignee_user_id,a.created_by,a.created_at,a.updated_at,a.closed_at,a.reminded_at,a.series_id,a.series_index,a.reminder_minutes,a.reminder_email,a.version,(SELECT array_agg(t.code ORDER BY t.created_at,t.code) FROM core_activity_tags t WHERE t.tenant_id=a.tenant_id AND t.activity_id=a.id) AS tags";
 /// The activities the reader takes part in, with `$2` the reader's account:
 /// they created it, are assigned it or are an account guest. Nothing else
 /// (filing company, a related record) reaches a private activity.
@@ -77,6 +80,7 @@ fn from_row(row: &Row) -> Result<Activity> {
         company_id: row.get("company_id"),
         title: row.get("subject"),
         status: code(row, "status", Status::parse)?,
+        previous_open_status: code(row, "previous_open_status", Status::parse)?,
         priority: code(row, "priority", Priority::parse)?,
         direction: code(row, "direction", Direction::parse)?,
         starts_at: time(row.get("starts_at"))?,
@@ -137,17 +141,6 @@ fn audit_values(a: &Activity) -> Value {
         "reminder_email": a.reminder_email,
         "version": a.version,
     })
-}
-
-/// The company an activity is filed under: the desk the creator works at,
-/// else their own company. It grants no access. A company withheld from an AI
-/// connection is not replaced by either.
-pub(crate) fn filing_company(scope: &Scope) -> Option<i64> {
-    scope
-        .default_company()
-        .ok()?
-        .or(scope.actor().organisation())
-        .map(|company| company.get())
 }
 
 /// Who is reading, and how far their oversight read (`core.activity.all.view`)
@@ -709,15 +702,7 @@ impl Store<'_> {
             draft.reminder_minutes = draft.reminder_minutes.or(defaults.minutes);
             draft.reminder_email = draft.reminder_email.or(defaults.email);
         }
-        if filing_company(scope).is_none() {
-            return Err(WriteError::Invalid(vec![FieldError::new(
-                "company",
-                scope.withheld_company().map_or_else(
-                    || "Your account has no company to file activities under.".to_owned(),
-                    |withheld| withheld.refusal(),
-                ),
-            )]));
-        }
+        draft.company = Some(resolve_filing_company(client, scope, draft.company, false).await?);
         let mut errors = Vec::new();
         let tag_check = self.check_tags(client, scope, &[], &draft.tags).await;
         let touched = Touched {
@@ -749,7 +734,7 @@ impl Store<'_> {
         self.lock_related(tx.sql(), scope, "related", draft.related.as_ref())
             .await?;
         let (tenant, user) = (scope.tenant(), scope.user());
-        let company = filing_company(scope).ok_or(Error::Internal)?;
+        let company = resolve_filing_company(tx.sql(), scope, draft.company, true).await?;
         let filing = Filing {
             tenant,
             company,
@@ -1098,6 +1083,7 @@ impl Store<'_> {
                         .query_opt(
                             &format!(
                                 "UPDATE core_activities a SET subject=$4,status=$5,priority=$6,direction=$7,starts_at=$8,ends_at=$9,due_at=$10,start_at=$11,call_outcome=$12,description=$13,internal_notes=$14,related_kind=$15,related_id=$16,shared=$17,assignee_user_id=$18,location=$21,join_url=$22,meeting_type=$23,
+                                   previous_open_status=CASE WHEN NOT $19 THEN NULL WHEN a.closed_at IS NULL THEN a.status ELSE a.previous_open_status END,
                                    closed_at=CASE WHEN NOT $19 THEN NULL WHEN a.closed_at IS NULL THEN now() ELSE a.closed_at END,
                                    reminded_at=CASE WHEN $20 OR a.assignee_user_id<>$18 THEN NULL ELSE a.reminded_at END,
                                    reminders_sent=CASE WHEN $20 OR a.assignee_user_id<>$18 THEN '{{}}' ELSE a.reminders_sent END,
@@ -1615,7 +1601,7 @@ impl Store<'_> {
                 Box::pin(async move {
                     let row = sql
                         .query_opt(
-                            &format!("UPDATE core_activities a SET status=$4,closed_at=now(),version=a.version+1,updated_at=now() WHERE a.tenant_id=$1 AND a.id=$2 AND a.version=$3 AND a.deleted_at IS NULL AND a.closed_at IS NULL RETURNING {COLUMNS}"),
+                            &format!("UPDATE core_activities a SET status=$4,previous_open_status=a.status,closed_at=now(),version=a.version+1,updated_at=now() WHERE a.tenant_id=$1 AND a.id=$2 AND a.version=$3 AND a.deleted_at IS NULL AND a.closed_at IS NULL RETURNING {COLUMNS}"),
                             &[&tenant, &before.id, &before.version, &status.code()],
                         )
                         .await?
@@ -2412,10 +2398,9 @@ impl Store<'_> {
             ))
         })?;
         let work_calendar = if repeat.working_days_only {
-            let company = scope
-                .current_company()
-                .or(scope.actor().organisation())
-                .ok_or(Error::Internal)?;
+            let company =
+                bilibi_party_ids::OrganisationId::new(draft.company.ok_or(Error::Internal)?)
+                    .map_err(|_| Error::Internal)?;
             match self
                 .calendars
                 .default_for_on(client, scope, company)
@@ -2483,7 +2468,7 @@ impl Store<'_> {
         self.lock_related(tx.sql(), scope, "related", plan.draft.related.as_ref())
             .await?;
         let (tenant, user) = (scope.tenant(), scope.user());
-        let company = filing_company(scope).ok_or(Error::Internal)?;
+        let company = resolve_filing_company(tx.sql(), scope, plan.draft.company, true).await?;
         let rule = repeat.clone();
         let (weekdays, month_day, work_calendar) = (
             plan.weekdays.clone(),

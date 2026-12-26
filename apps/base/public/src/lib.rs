@@ -337,7 +337,7 @@ inventory::submit! { Contribution::new(ROUTES, "base/public.site", provenance!()
 // Every staff write goes through the contracts agents call.
 inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, provenance!(), &PageWrites {
     service: PAGES,
-    contracts: &[("save_site", SITE_SET), ("add", HOSTNAME_ADD), ("make_primary", HOSTNAME_ADD), ("confirm_remove", HOSTNAME_REMOVE)],
+    contracts: &[("save_site", SITE_SET), ("save_site_field", SITE_SET), ("toggle_site", SITE_SET), ("save_logo", SITE_SET), ("add", HOSTNAME_ADD), ("make_primary", HOSTNAME_ADD), ("confirm_remove", HOSTNAME_REMOVE)],
     pending: Pending::Temporary { events: &["store_logo"], reason: "Storing a logo image puts its bytes into Media outside a contract; the site save that uses it is the site.set contract.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
 }) }
 bilibi_menu::contribute!(

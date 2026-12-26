@@ -82,7 +82,7 @@ An explicit `StepUp::start` for this method records a short-lived purpose, with 
 
 ## Claims and role grants
 
-Read nested objects with dotted paths, exact claim keys, or JSON Pointers.
+Read nested objects with dotted paths, exact claim keys, or JSON Pointers. In **Group role mappings**, add one row per provider group and select its **Roles** by name.
 
 For example, `realm_access.roles` reads Keycloak realm roles, and `resource_access.bilibi.roles` reads roles for the `bilibi` client. An exact namespaced claim such as `https://example.com/groups` is read as one key. JSON Pointer `/resource_access/client.with.dots/roles` handles a dotted client ID. A mapping claim may be one string or an array of strings; malformed data refuses sign-in. An absent claim contributes no mapped roles, removing prior grants from that source on the next sign-in.
 
@@ -126,7 +126,11 @@ Start the app with `./bilibi start` and use the printed sign-in address in a bro
 
 Existing password adapters and factor implementations keep their current APIs. The operator-only environment variable `BILIBI_SSO_ALLOW_PRIVATE_ENDPOINTS=1` is new; leave it unset in service, and set it only where an identity provider is on a private network or loopback HTTP. `CredentialError` gains `CompanySignInRequired` for a correct password refused by enforcement; handle it where you match sign-in errors. Migration `core-user-017-sso-runtime` adds the sealed connection record; connections saved by earlier development builds must be saved once more, and a connection with account creation on must list `allowed_email_domains`. Person and Affiliation gain `provision_in` for a system principal (`Context::system`) that has authorized the creation itself; user contexts are refused, and `bilibi_company::lock_account_company_in` locks the company without an account scope. An optional factor may implement the new defaulted `Provider::available` read to hide itself until configured. Read effective role memberships through Authz's owner APIs or `effective_principal_roles`; `principal_roles` contains administrator assignments only. Other protocols depend on `core/user` and register through the identity seam above. Provider access-token audiences default to disabled; protocols may implement the default-denying `IdentityProvider::access_token` hook. Core Agent Access migration `core-agent-access-005-provider-access` records provider grant bindings; no account conversion or data backfill is required.
 
-## OIDC client options
+## Method configuration
+
+For an installed identity provider Extension, choose its method and enter the Extension’s settings in **Method configuration (JSON)**.
+
+### OIDC client options
 
 **Use the requested scopes and client authentication fields when your provider requires them.** Scopes default to `openid email profile`; include `openid` and add a group scope when the provider needs one. Automatic authentication uses a public client when no secret is supplied, otherwise discovery chooses `client_secret_basic` when supported and `client_secret_post` as the fallback. You can select either confidential-client method explicitly. Extensions receive these as `protocol.scopes` and `protocol.token_auth`. Changing the method, issuer, client ID or client authentication method while accounts are linked requires explicit unlinking first, because it creates a new trust relationship. Scopes and other options can change at any time.
 

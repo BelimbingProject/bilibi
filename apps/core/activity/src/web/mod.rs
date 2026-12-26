@@ -3,6 +3,7 @@
 //! every write calls an operation contract through `PageContracts`
 //! (declared in `PageWrites`). The shapes follow
 //! Core Person's list and record pages and Core Company's record panels.
+mod company;
 mod feed;
 mod form;
 mod guest_person;
@@ -214,47 +215,30 @@ pub(crate) fn render(template: impl Template) -> Result<Html> {
     Html::render(&template).map_err(|_| Error::Internal)
 }
 
-/// Whether a new activity has a company to be filed under: the reader's desk,
-/// or a customer's own company.
-pub(crate) fn has_filing_company(scope: &Scope) -> bool {
-    crate::store::filing_company(scope).is_some()
-}
+/// Backstop when a create control is posted with no operating company available.
+pub(crate) const NO_DESK: &str = "No operating company is available to file activities under.";
 
-/// Backstop when a create control is posted with nothing to file under.
-pub(crate) const NO_DESK: &str = "You have no desk yet, so activities cannot be filed.";
-
-/// The notice a reader sees before they start, when they may create activities
-/// but have no company to file one under. A reader who may manage desks gets
-/// the link to add one; anyone else is told who can give them one.
+/// The notice a reader sees when they may create activities but have no writable company.
 pub(crate) async fn no_desk_alert(db: &Db, scope: &Scope, id: &str) -> Result<Html> {
-    if has_filing_company(scope) {
-        return Ok(Html::EMPTY);
-    }
     let client = db.get().await?;
-    let setup_href =
-        if bilibi_authz::holds_proof(&**client, scope, bilibi_user::DESK_MANAGE).await? {
-            if bilibi_authz::holds_proof(&**client, scope, bilibi_user::VIEW).await? {
-                Some(format!("/users/{}", scope.user()))
-            } else if bilibi_authz::holds_proof(&**client, scope, bilibi_user::LIST).await? {
-                Some("/users".to_owned())
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-    let mut body =
-        Html::text("Activities are filed under the company on your desk. You have no desk yet. ");
-    if let Some(href) = setup_href.as_deref() {
+    let setup_href = if bilibi_authz::holds_proof(&**client, scope, bilibi_company::CREATE).await? {
+        Some("/companies")
+    } else {
+        None
+    };
+    let mut body = Html::text("No operating company is available yet. ");
+    if let Some(href) = setup_href {
         let setup = format!("{id}-setup");
         body.push(&render(ActionLink {
             id: &setup,
             href,
-            body: Html::text("Set up a desk"),
+            body: Html::text("Go to Companies"),
             ..ActionLink::default()
         })?);
     } else {
-        body.push(&Html::text("Ask your administrator to give you a desk."));
+        body.push(&Html::text(
+            "Ask your administrator to set up an operating company.",
+        ));
     }
     render(Alert {
         kind: StatusKind::Info,
@@ -337,6 +321,7 @@ pub(crate) fn status_badge(activity: &Activity, window: jiff::SignedDuration) ->
 
 /// The fields a page edit may change, and their labels.
 pub(crate) const FIELDS: &[(&str, &str)] = &[
+    ("company", "Company"),
     ("title", "Subject"),
     ("status", "Status"),
     ("priority", "Priority"),
@@ -399,6 +384,109 @@ pub(crate) const STALE: &str = bilibi_ui::stale_record();
 const DONE_FORBIDDEN: &str = "mark this activity done";
 const DONE_FAILED: &str = "The activity was not marked done. Try again.";
 
+/// The row may disappear from an open-only list as soon as it is closed.
+fn activity_notice(
+    prefix: &str,
+    notice: &Option<(bilibi_ui::NoticeKind, String, Option<i64>)>,
+) -> Result<Html> {
+    use bilibi_ui::{Button, PanelNotice};
+    let Some((kind, message, closed_id)) = notice else {
+        return Ok(Html::EMPTY);
+    };
+    let mut body = Html::text(message);
+    if let Some(id) = closed_id {
+        body.push(&Html::text(" "));
+        body.push(&render(Button {
+            id: &format!("{prefix}-reopen"),
+            button_type: "button",
+            event: "reopen",
+            name: "id",
+            value: &id.to_string(),
+            body: Html::text("Reopen"),
+            ..Button::default()
+        })?);
+    }
+    render(PanelNotice {
+        id: &format!("{prefix}-notice"),
+        kind: *kind,
+        dismiss_event: "clear_notice",
+        class: "mb-2",
+        body,
+    })
+}
+
+/// Immediately closes `id` through `core.activity.close`, returning `Ok(message)` or `Err(message)`.
+pub(crate) async fn close_activity(
+    db: &mut Db,
+    pages: &Pages,
+    scope: &Scope,
+    credential: &str,
+    value: &Value,
+) -> Result<std::result::Result<(i64, String), String>> {
+    let id = value["id"]
+        .as_str()
+        .and_then(|v| v.parse::<i64>().ok())
+        .ok_or(Error::Invalid)?;
+    let activity = pages.activities.get(db, scope, id).await?;
+    let call = pages.call(scope, credential, "close", "core.activity.close");
+    match pages
+        .contracts
+        .submit(
+            db,
+            &call,
+            serde_json::json!({"id": id, "version": activity.version}),
+        )
+        .await
+    {
+        Ok(_) => Ok(Ok((id, format!("“{}” marked done.", activity.title)))),
+        Err(error) => Ok(Err(match refusal(error, DONE_FORBIDDEN, DONE_FAILED)? {
+            Refusal::Message(message) => message,
+            Refusal::Fields(fields) => sentences(&fields),
+        })),
+    }
+}
+
+/// Reopens an activity through `core.activity.update`.
+pub(crate) async fn reopen_activity(
+    db: &mut Db,
+    pages: &Pages,
+    scope: &Scope,
+    credential: &str,
+    value: &Value,
+) -> Result<std::result::Result<String, String>> {
+    let id = value["id"]
+        .as_str()
+        .and_then(|v| v.parse::<i64>().ok())
+        .ok_or(Error::Invalid)?;
+    let activity = pages.activities.get(db, scope, id).await?;
+    if !activity.is_closed() {
+        return Ok(Err("This activity is already open.".into()));
+    }
+    let Some(status) = activity.reopen_status() else {
+        return Err(Error::Invalid);
+    };
+    let call = pages.call(scope, credential, "reopen", "core.activity.update");
+    match pages
+        .contracts
+        .submit(
+            db,
+            &call,
+            serde_json::json!({"id": id, "version": activity.version, "patch": {"status": status.code()}}),
+        )
+        .await
+    {
+        Ok(_) => Ok(Ok(format!("“{}” reopened.", activity.title))),
+        Err(error) => Ok(Err(match refusal(
+            error,
+            "reopen this activity",
+            "The activity was not reopened. Try again.",
+        )? {
+            Refusal::Message(message) => message,
+            Refusal::Fields(fields) => sentences(&fields),
+        })),
+    }
+}
+
 pub(crate) enum Refusal {
     Fields(std::collections::BTreeMap<String, Vec<String>>),
     Message(String),
@@ -411,7 +499,7 @@ pub(crate) fn refusal(
     use bilibi_agent_api::Error as E;
     Ok(match error {
         E::Backend(error @ (Error::Unauthorized | Error::StepUpRequired { .. })) => {
-            return Err(error)
+            return Err(error);
         }
         E::Forbidden | E::Backend(Error::Forbidden) => {
             Refusal::Message(bilibi_ui::forbidden(forbidden))

@@ -1534,14 +1534,10 @@ impl CompanyPage {
                 if self.id != Some(id) {
                     return Err(Error::Invalid);
                 }
-                let field = if get("type") == "save_legal_entity_type" {
-                    "legal_entity_type_id"
-                } else {
-                    let field = get("field");
-                    if !["metadata", "scope_activities"].contains(&field) {
-                        return Err(Error::Invalid);
-                    }
-                    field
+                let field = match get("type") {
+                    "save_legal_entity_type" => "legal_entity_type_id",
+                    _ if get("field") == "scope_activities" => "scope_activities",
+                    _ => return Err(Error::Invalid),
                 };
                 let label = Self::fact_label(field);
                 let raw = get("value");
@@ -1551,11 +1547,6 @@ impl CompanyPage {
                     raw.parse::<i64>()
                         .map(Value::from)
                         .map_err(|_| "is not valid")
-                } else if field == "metadata" {
-                    serde_json::from_str::<Value>(raw)
-                        .ok()
-                        .filter(Value::is_object)
-                        .ok_or("must be a valid JSON object")
                 } else {
                     serde_json::from_str::<Value>(raw)
                         .ok()

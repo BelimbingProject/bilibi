@@ -53,6 +53,9 @@ pub(super) struct Slot {
     pub title: String,
     /// The kind the draft was last saved or expanded as.
     pub kind: Shape,
+    pub companies: Vec<(i64, String)>,
+    pub company_id: String,
+    pub picker_shown: bool,
     /// The field errors of a refused save, by field key.
     pub errors: std::collections::BTreeMap<String, Vec<String>>,
     /// The owner's message for a refusal that names no field.
@@ -75,15 +78,29 @@ impl Slot {
             assignee,
             title: String::new(),
             kind: Shape::Meeting,
+            companies: Vec::new(),
+            company_id: String::new(),
+            picker_shown: false,
             errors: Default::default(),
             notice: String::new(),
         }
+    }
+    pub(super) fn with_companies(mut self, scope: &Scope, companies: Vec<(i64, String)>) -> Self {
+        self.picker_shown = crate::web::company::show_picker(scope, &companies);
+        if let Some(id) = crate::web::company::default_company(scope, &companies) {
+            self.company_id = id.to_string();
+        }
+        self.companies = companies;
+        self
     }
     /// Reads the compact draft's fields: its title, kind, all-day box and its
     /// start and end (a date in a zone, or the date the all-day box keeps).
     pub(super) fn read(&mut self, form: &std::collections::HashMap<String, String>) -> Result<()> {
         self.errors.clear();
         self.notice.clear();
+        if let Some(company_id) = form.get("company_id") {
+            self.company_id = company_id.trim().to_owned();
+        }
         if let Some(title) = form.get("title") {
             self.title = title.chars().take(160).collect();
         }
@@ -357,6 +374,25 @@ impl Index {
                 .errors(slot.errors.get("title").cloned().unwrap_or_default())
                 .attr("autofocus", "autofocus"),
         )?);
+        if slot.picker_shown {
+            let errors = slot
+                .errors
+                .get("company_id")
+                .or_else(|| slot.errors.get("company"))
+                .map(|msgs| {
+                    msgs.iter()
+                        .map(|m| bilibi_ui::error_sentence("Company", m))
+                        .collect()
+                })
+                .unwrap_or_default();
+            body.push(&render(crate::web::company::picker(
+                "activities-slot",
+                "slot",
+                &slot.company_id,
+                &slot.companies,
+                errors,
+            ))?);
+        }
         body.push(&render(
             Field::in_form("slot", "kind")
                 .id("activities-slot-kind")

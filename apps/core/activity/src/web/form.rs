@@ -15,6 +15,8 @@ use bilibi_ui::{
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
+mod repeat;
+
 const FORM: &str = "activity";
 const PICK_RELATED: &str = "draft_pick_related";
 const CLEAR_RELATED: &str = "draft_clear_related";
@@ -75,6 +77,8 @@ pub(crate) struct Dialog {
     /// How far after Starts a pre-filled Ends stays; `None` once the person
     /// edits Ends.
     follows: Option<jiff::SignedDuration>,
+    companies: Vec<(i64, String)>,
+    picker_shown: bool,
 }
 
 /// The posted field each contract input path refuses.
@@ -83,12 +87,14 @@ fn field_of(path: &str) -> &str {
     match key {
         "assignee_user_id" => "assignee",
         "reminder_minutes" => "reminders",
-        "guests" | "company" | "kind" => "notice",
+        "company" | "company_id" => "company_id",
+        "guests" | "kind" => "notice",
         other => other,
     }
 }
 fn label_of(field: &str) -> &'static str {
     match field {
+        "company_id" => "Company",
         "title" => "Subject",
         "related" => "Related to",
         "due_at" => "Due",
@@ -149,9 +155,28 @@ impl Dialog {
             placed: None,
             placed_span: None,
             follows: None,
+            companies: Vec::new(),
+            picker_shown: false,
         };
         dialog.default_times();
         dialog
+    }
+    pub fn with_companies(mut self, scope: &Scope, companies: Vec<(i64, String)>) -> Self {
+        self.picker_shown = super::company::show_picker(scope, &companies);
+        if self.value("company_id").is_empty() {
+            if let Some(id) = super::company::default_company(scope, &companies) {
+                self.values.insert("company_id".into(), id.to_string());
+            }
+        }
+        self.companies = companies;
+        self
+    }
+    pub fn company(mut self, company_id: &str) -> Self {
+        if !company_id.is_empty() {
+            self.values
+                .insert("company_id".into(), company_id.to_owned());
+        }
+        self
     }
     /// Fills Starts and Ends, so a call or meeting saves without typing
     /// two times: a held call is logged as the last 15 minutes (it has
@@ -379,6 +404,8 @@ impl Dialog {
         dialog.shared = draft.shared;
         dialog.guests = draft.guests.clone();
         dialog.tags = draft.tags.clone();
+        let companies = super::company::writable_companies(db, scope).await?;
+        let mut dialog = dialog.with_companies(scope, companies);
         dialog.tag_vocabulary(db, pages, scope).await?;
         Ok(dialog)
     }
@@ -646,6 +673,7 @@ impl Dialog {
         let ends_untouched =
             ends.zip(ends_filled).is_some_and(|(a, b)| a == b) && value.get("ends_typed").is_none();
         for key in [
+            "company_id",
             "title",
             "due_at",
             "start_at",
@@ -768,6 +796,16 @@ impl Dialog {
     /// The contract input, or the fields the dialog refuses before asking.
     fn input(&mut self) -> Option<Value> {
         let mut errors: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut input = json!({"title": self.value("title")});
+        if self.picker_shown {
+            match self.value("company_id").trim().parse::<i64>() {
+                Ok(id) if id > 0 => input["company_id"] = json!(id),
+                _ => errors
+                    .entry("company_id".into())
+                    .or_default()
+                    .push("choose an operating company".into()),
+            }
+        }
         let mut time = |key: &str| match self.clock.parse(self.value(key)) {
             Ok(time) => time.map(|t| t.to_string()),
             Err(()) => {
@@ -778,7 +816,6 @@ impl Dialog {
                 None
             }
         };
-        let mut input = json!({"title": self.value("title")});
         match self.kind {
             Shape::Task => {
                 for key in ["due_at", "start_at"] {
@@ -1002,86 +1039,7 @@ impl Dialog {
             .attr("data-debounce", "300")
     }
 
-    /// How it repeats: the frequency, how far apart, the weekly days, when
-    /// it ends and whether only working days count.
-    fn repeat_fields(&self, words: &bilibi_grid::RecordWords, prefix: &str) -> Result<Html> {
-        let mut out = render(
-            self.field(words, prefix, "repeat", "Repeats")
-                .kind(InputKind::Select)
-                .options(choices(&[
-                    ("Does not repeat", "none"),
-                    ("Daily", "daily"),
-                    ("Weekly", "weekly"),
-                    ("Monthly", "monthly"),
-                ])),
-        )?;
-        if !self.repeats() {
-            return Ok(out);
-        }
-        let unit = match self.value("repeat") {
-            "daily" => "days",
-            "weekly" => "weeks",
-            _ => "months",
-        };
-        out.push(&render(
-            self.field(words, prefix, "repeat_every", "Every")
-                .kind(InputKind::Number)
-                .attr("min", "1")
-                .attr("max", "99")
-                .hint(format!("How many {unit} apart.")),
-        )?);
-        if self.value("repeat") == "weekly" {
-            out.push(&render(
-                MultiSelect::new(format!("{prefix}-repeat-days"), DAYS)
-                    .label("On")
-                    .values(self.days.clone())
-                    .options(choices(
-                        &crate::WEEKDAYS
-                            .iter()
-                            .map(|(_, code, label)| (*label, *code))
-                            .collect::<Vec<_>>(),
-                    ))
-                    .wrap_chips()
-                    .hint("None chosen: the day it starts on."),
-            )?);
-        }
-        out.push(&render(
-            self.field(words, prefix, "repeat_end", "Ends")
-                .kind(InputKind::Select)
-                .options(choices(&[
-                    ("After a number of times", "count"),
-                    ("On a date", "until"),
-                ])),
-        )?);
-        if self.value("repeat_end") == "until" {
-            out.push(&render(
-                self.field(words, prefix, "repeat_until", "Last date")
-                    .kind(InputKind::Date)
-                    .required(),
-            )?);
-        } else {
-            out.push(&render(
-                self.field(words, prefix, "repeat_count", "Times")
-                    .kind(InputKind::Number)
-                    .attr("min", "1")
-                    .attr("max", &crate::MAX_OCCURRENCES.to_string())
-                    .required(),
-            )?);
-        }
-        out.push(&render(
-            Field::in_form(FORM, "repeat_working")
-                .id(format!("{prefix}-repeat-working"))
-                .label("Working days only")
-                .kind(InputKind::Switch)
-                .value(if self.value("repeat_working") == "true" {
-                    "true"
-                } else {
-                    "false"
-                })
-                .hint("Skips rest days, days off and holidays in the company work calendar."),
-        )?);
-        Ok(out)
-    }
+    // Recurrence fields live in `form/repeat.rs`.
 
     /// The dialog: its fields for the kind, the related-record picker, and
     /// Cancel and Save.
@@ -1294,7 +1252,19 @@ impl Dialog {
                 ..Alert::default()
             })?);
         }
-        for field in fields {
+        if let Some(first) = fields.first() {
+            body.push(&render(first)?);
+        }
+        if self.picker_shown {
+            body.push(&render(super::company::picker(
+                prefix,
+                FORM,
+                self.value("company_id"),
+                &self.companies,
+                self.sentences(words, "company_id"),
+            ))?);
+        }
+        for field in fields.iter().skip(1) {
             body.push(&render(field)?);
         }
         if !folded.is_empty() {

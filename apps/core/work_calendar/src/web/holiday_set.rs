@@ -640,7 +640,6 @@ impl Record {
         table.event = "holidays_grid";
         self.columns.apply_to(&mut table);
         table.caption = "Holidays";
-        table.framed = false;
         table.actions = manage;
         if set.holidays.total == 0 {
             table.empty = Some(TableEmpty::Content(Html::text(&format!(
@@ -727,9 +726,9 @@ impl Record {
         let header = render(Header {
             title: Html::text(&set.name),
             subtitle: if set.installation {
-                "Installation-wide holiday set · Available to every company"
+                "Installation-wide · Available to every company"
             } else {
-                "Holiday set"
+                ""
             },
             actions,
             ..Header::default()

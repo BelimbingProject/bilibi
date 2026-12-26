@@ -164,6 +164,7 @@ pub(super) struct Show {
     request: Option<Request>,
     flash: Option<(StatusKind, String)>,
     editor: Option<super::editor::Editor>,
+    script_run: super::script_run::ScriptRunner,
 }
 impl Show {
     pub(super) fn new(pages: Pages, id: i64) -> Result<Self> {
@@ -176,6 +177,7 @@ impl Show {
             request: None,
             flash: None,
             editor: None,
+            script_run: super::script_run::ScriptRunner::default(),
         })
     }
 
@@ -187,7 +189,11 @@ impl Show {
         value: &Value,
     ) -> Result<()> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
-        match get("type").ok_or(Error::Invalid)? {
+        let kind = get("type").ok_or(Error::Invalid)?;
+        if self.script_run.handle(kind, value)? {
+            return Ok(());
+        }
+        match kind {
             "clear-flash" => self.flash = None,
             "draft_next" => {
                 let client = db.get().await?;
@@ -292,33 +298,10 @@ impl Show {
                 )?;
             }
             "run_script" => {
-                let number = get("version")
-                    .and_then(|value| value.parse::<i32>().ok())
-                    .ok_or(Error::Invalid)?;
-                let script = get("script")
-                    .and_then(|value| value.parse::<i64>().ok())
-                    .ok_or(Error::Invalid)?;
-                let call = Call {
-                    scope,
-                    credential,
-                    service: crate::PAGES,
-                    event: "run_script",
-                    contract: "base.watchers.script.run",
-                };
-                let outcome = self
-                    .pages
-                    .contracts
-                    .submit(
-                        db,
-                        &call,
-                        json!({
-                            "watcher_id": self.id,
-                            "version": number,
-                            "script": script,
-                            "subject": get("subject").unwrap_or_default(),
-                        }),
-                    )
-                    .await;
+                let (script, outcome) = self
+                    .script_run
+                    .submit(db, &self.pages, scope, credential, self.id, value)
+                    .await?;
                 self.answer(outcome, format!("Script {script} ran as you."))?;
             }
             _ => return Err(Error::Invalid),
@@ -383,7 +366,10 @@ impl Show {
         review: Option<&crate::Review>,
         running: bool,
         can_approve: bool,
-        can_run: bool,
+        script: Option<(
+            &crate::definition::Definition,
+            &super::script_run::PickerResults,
+        )>,
     ) -> Result<Html> {
         let (display, labels) = context;
         let watchers = &self.pages.watchers;
@@ -522,18 +508,14 @@ impl Show {
             id: &format!("{dom}-facts"),
             items,
         })?);
-        // Only the running version of a switched-on watcher can be run by hand.
-        if can_run && running && view.summary.state != WatcherState::Off {
-            let mut problems = Vec::new();
-            if let Some(definition) =
-                crate::definition::Definition::parse(&version.definition, &mut problems)
-            {
-                body.push(&super::script_run::cards(
-                    &definition,
-                    &dom,
-                    version.number,
-                )?);
-            }
+        if let Some((definition, results)) = script {
+            body.push(&super::script_run::cards(
+                &self.script_run,
+                results,
+                definition,
+                &dom,
+                version.number,
+            )?);
         }
         if let Some(review) = review.filter(|_| version.approved_at.is_none()) {
             if !review.problems.is_empty() {
@@ -621,18 +603,33 @@ impl Show {
             None
         };
         let labels = labels.as_ref();
+        let runnable = view.summary.running.filter(|_| can_run).and_then(|number| {
+            super::script_run::runnable(&view, number).map(|definition| (number, definition))
+        });
+        let picker_results = self
+            .script_run
+            .results(
+                &**client,
+                &pages.watchers,
+                scope,
+                &view.summary.trigger,
+                runnable
+                    .as_ref()
+                    .map(|(number, definition)| (*number, definition)),
+            )
+            .await;
+        let script_for = |number| {
+            runnable
+                .as_ref()
+                .filter(|(running, _)| *running == number)
+                .map(|(_, definition)| (definition, &picker_results))
+        };
         db.release();
         let header = render(Header {
             title: Html::text(&view.summary.name),
             subtitle: &format!("When {}", view.summary.trigger_title.to_lowercase()),
             actions: {
-                let mut actions = render(Button {
-                    variant: ButtonVariant::Secondary,
-                    id: "watcher-all",
-                    href: INDEX,
-                    body: Html::text("All watchers"),
-                    ..Button::default()
-                })?;
+                let mut actions = Html::EMPTY;
                 if can_draft {
                     actions.push(&render(Button {
                         variant: ButtonVariant::Primary,
@@ -643,6 +640,12 @@ impl Show {
                         ..Button::default()
                     })?);
                 }
+                actions.push(&render(bilibi_ui::BackLink {
+                    id: "watcher-all",
+                    href: INDEX,
+                    title: "Back to watchers",
+                    ..bilibi_ui::BackLink::default()
+                })?);
                 actions
             },
             ..Header::default()
@@ -727,7 +730,7 @@ impl Show {
                 review.as_ref(),
                 running,
                 can_approve,
-                can_run,
+                script_for(version.number),
             )?);
         }
         if let Some(running) = running {
@@ -738,7 +741,7 @@ impl Show {
                 None,
                 true,
                 can_approve,
-                can_run,
+                script_for(running.number),
             )?);
         }
         let mut rows = Vec::new();

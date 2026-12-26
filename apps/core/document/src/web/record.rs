@@ -8,8 +8,8 @@ use super::{
     event, file_path, path, render, size, Clock, Pages, Refusal, Region, INDEX,
 };
 use crate::{
-    store, AccessGrant, Document, Duplicate, Link, Marks, Reference, Revision, Source,
-    LIST_CATEGORY, LIST_STATUS, LIST_SUB_CATEGORY, LIST_TYPE, RECORD,
+    store, Document, Duplicate, Link, Marks, Reference, Revision, Source, LIST_CATEGORY,
+    LIST_STATUS, LIST_SUB_CATEGORY, LIST_TYPE, RECORD,
 };
 use askama::Template;
 use bilibi_database::Db;
@@ -23,7 +23,6 @@ use bilibi_ui::{
     InputKind, ListColumns, PageVariant, RecordPicker, SectionHeading, StatusKind, TableEmpty,
     NO_FLASH,
 };
-use jiff::tz::TimeZone;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
@@ -102,6 +101,7 @@ pub(crate) struct Detail {
     query: String,
     hits: Vec<Hit>,
     flash: Option<(StatusKind, String)>,
+    staff_sharing: super::sharing::StaffSharing,
     customers: Sharing,
     references: HashMap<String, String>,
 }
@@ -148,6 +148,7 @@ impl Detail {
             query: String::new(),
             hits: Vec::new(),
             flash: None,
+            staff_sharing: super::sharing::StaffSharing::default(),
             customers: Sharing::default(),
             references: HashMap::new(),
         })
@@ -444,6 +445,16 @@ impl Detail {
             }
         }
         if let customers::Outcome::Handled(flash) = self
+            .staff_sharing
+            .handle(db, &self.pages, scope, credential, self.id, name, value)
+            .await?
+        {
+            if flash.is_some() {
+                self.flash = flash;
+            }
+            return Ok(None);
+        }
+        if let customers::Outcome::Handled(flash) = self
             .customers
             .handle(db, &self.pages, scope, credential, self.id, name, value)
             .await?
@@ -596,7 +607,8 @@ impl Detail {
                 self.flash = Some(
                     match self
                         .pages
-                        .submit(db,
+                        .submit(
+                            db,
                             scope,
                             credential,
                             "merge",
@@ -672,57 +684,6 @@ impl Detail {
                     }
                     Err(refusal) => self.flash = Some((StatusKind::Error, refusal.text())),
                 }
-            }
-            "share" => {
-                let form = params::form_values_checked(value, "share", params::FIELD_LIMIT)
-                    .map_err(Error::refused)?;
-                let checked = |name: &str| form.get(name).is_some_and(|value| value == "true");
-                let user_id = form
-                    .get("account_id")
-                    .and_then(|id| id.parse::<i64>().ok())
-                    .ok_or(Error::Invalid)?;
-                let mut input = json!({
-                    "id": self.id,
-                    "user_id": user_id,
-                    "download": checked("download"),
-                    "manage": checked("manage"),
-                    "share": checked("allow_share"),
-                    "email": checked("email"),
-                });
-                if let Some(until) = form
-                    .get("until")
-                    .map(|u| u.trim())
-                    .filter(|u| !u.is_empty())
-                {
-                    input["until"] = json!(until);
-                }
-                self.flash = Some(
-                    match self
-                        .pages
-                        .submit(db,
-                            scope,
-                            credential,
-                            "share",
-                            "core.document.share",
-                            input,
-                            "Access was not changed. Try again.",
-                        )
-                        .await?
-                    {
-                        Ok(saved) => match saved["result"]["email"].as_str() {
-                            Some("rate_limited") => (
-                                StatusKind::Warning,
-                                "Access saved. The email was not sent: a limit on emailed links was reached. Try again later.".into(),
-                            ),
-                            Some(_) => (
-                                StatusKind::Success,
-                                "Access saved. The email is on its way.".into(),
-                            ),
-                            None => (StatusKind::Success, "Access saved.".into()),
-                        },
-                        Err(refusal) => (StatusKind::Error, refusal.text()),
-                    },
-                );
             }
             "unshare" => {
                 let Some(Confirm::Unshare(grant)) = self.confirm.take() else {
@@ -1705,123 +1666,6 @@ impl Detail {
         })
     }
 
-    async fn sharing(
-        &self,
-        db: &Db,
-        scope: &Scope,
-        clock: &Clock,
-        zone: &TimeZone,
-        grants: &[AccessGrant],
-    ) -> Result<Html> {
-        let users: Vec<i64> = grants.iter().map(|grant| grant.user_id).collect();
-        let names = self.pages.names(db, scope, &users).await?;
-        let mut body = render(SectionHeading {
-            id: "document-sharing-heading",
-            title: "Access",
-            description: "Only the people listed here can find this document.",
-            ..SectionHeading::default()
-        })?;
-        let mut ids = Vec::with_capacity(grants.len());
-        let mut items = Vec::with_capacity(grants.len());
-        for grant in grants {
-            let title = names
-                .get(&grant.user_id)
-                .cloned()
-                .unwrap_or_else(|| format!("Account {}", grant.user_id));
-            let mut permissions = vec!["View"];
-            if grant.can_download {
-                permissions.push("Download");
-            }
-            if grant.can_manage {
-                permissions.push("Manage");
-            }
-            if grant.can_share {
-                permissions.push("Share");
-            }
-            let mut value = Html::text(&permissions.join(" · "));
-            if let Some(end) = grant.expires_at {
-                value.push(&customers::ends(clock, end, zone));
-            }
-            if grant.user_id != scope.user() {
-                value.push(&render(Button {
-                    id: &format!("document-access-{}-remove", grant.id),
-                    button_type: "button",
-                    event: "request_unshare",
-                    name: "grant",
-                    value: &grant.id.to_string(),
-                    variant: ButtonVariant::Danger,
-                    body: Html::text("Remove"),
-                    ..Button::default()
-                })?);
-            }
-            ids.push(format!("document-access-{}", grant.id));
-            items.push((title, value));
-        }
-        body.push(&render(Facts {
-            id: "document-access-list",
-            items: items
-                .iter()
-                .zip(&ids)
-                .map(|((title, value), id)| Fact {
-                    title,
-                    id,
-                    value: value.clone(),
-                })
-                .collect(),
-        })?);
-
-        let mut fields = render(
-            Field::in_form("share", "account_id")
-                .id("document-share-account")
-                .label("Account ID")
-                .kind(InputKind::Number)
-                .hint("Use an active account ID."),
-        )?;
-        fields.push(&render(
-            Field::in_form("share", "until")
-                .id("document-share-until")
-                .label("Access until")
-                .kind(InputKind::Date)
-                .hint("Optional last day of access, by the filing company's date."),
-        )?);
-        for (key, label, checked) in [
-            ("download", "Allow downloads", true),
-            ("manage", "Allow changes", false),
-            ("allow_share", "Allow sharing", false),
-            ("email", "Email them a link", false),
-        ] {
-            fields.push(&render(
-                Field::in_form("share", key)
-                    .id(format!("document-share-{key}"))
-                    .label(label)
-                    .kind(InputKind::Checkbox)
-                    .checked(checked),
-            )?);
-        }
-        body.push(&render(Form {
-            id: "document-share-form",
-            event: "share",
-            body: fields,
-            actions: render(Button {
-                id: "document-share-save",
-                button_type: "submit",
-                variant: ButtonVariant::Primary,
-                working: "Saving…",
-                body: Html::text("Save access"),
-                ..Button::default()
-            })?,
-            ..Form::default()
-        })?);
-        render(Card {
-            id: "document-sharing",
-            class: "ui-before",
-            role: "region",
-            labelledby: "document-sharing-heading",
-            body,
-            ..Card::default()
-        })
-    }
-
     async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
         let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "documents").await?;
@@ -1886,6 +1730,7 @@ impl Detail {
         if let Some((kind, message)) = &self.flash {
             match kind {
                 StatusKind::Success => flash.success = message,
+                StatusKind::Warning => flash.warning = message,
                 _ => flash.error = message,
             }
         }
@@ -1934,7 +1779,12 @@ impl Detail {
         }
         let zone = store::filing_zone(&**db.get().await?, scope, d.company_id).await?;
         if let Ok(grants) = self.pages.documents.access(db, scope, self.id).await {
-            body.push(&self.sharing(db, scope, &clock, &zone, &grants).await?);
+            body.push(
+                &self
+                    .staff_sharing
+                    .render(db, &self.pages, scope, &clock, &zone, &grants)
+                    .await?,
+            );
         }
         if let Some(card) = self
             .customers

@@ -401,11 +401,10 @@ pub(super) fn activities_fact<'a>(
             let button = if editable {
                 render(&IconButton {
                     context: IconContext::Inline,
-                    kind: IconKind::Danger,
                     event: "request_remove_activity",
                     name: "index",
                     value: &index_str,
-                    ..IconButton::new("close", &remove_label)
+                    ..IconButton::delete(&remove_label)
                 })?
             } else {
                 Html::EMPTY

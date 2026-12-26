@@ -425,10 +425,7 @@ pub(super) async fn detail(
             }
         }
         "administration" => {
-            let connection = db.get().await?;
-            let client = &**connection;
             administration_tab(
-                client,
                 scope,
                 AdminContext {
                     company: &company,
@@ -436,12 +433,10 @@ pub(super) async fn detail(
                     editable,
                     settings_allowed,
                     sso_panel,
-                    statuses,
                 },
                 &mut sections,
                 &mut mounted_panels,
-            )
-            .await?;
+            )?;
         }
         _ => {}
     }

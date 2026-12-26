@@ -5,7 +5,7 @@
 //! today's month in the company's zone.
 use super::*;
 use crate::{contributions::CALENDARS_PATH, Day, Reason};
-use bilibi_ui::{ActionLink, BackLink, Card, DayMonth, DayTile, Header};
+use bilibi_ui::{BackLink, Button, Card, DayMonth, DayTile, Header};
 use jiff::ToSpan;
 
 pub(super) struct Month {
@@ -131,11 +131,11 @@ impl Month {
         })?;
         let base = format!("{CALENDARS_PATH}/{}", self.code);
         let link = |id: &'static str, month: Date, text: &str| {
-            render(ActionLink {
+            render(Button {
                 id,
                 href: &format!("{base}/month?month={}", address(month)),
                 body: Html::text(text),
-                ..ActionLink::default()
+                ..Button::default()
             })
         };
         let offered = |month: &Date| YEARS.contains(&month.year());
