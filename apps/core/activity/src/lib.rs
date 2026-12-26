@@ -53,7 +53,7 @@ pub use series::{
     weekday, weekday_code, Apply, Frequency, Repeat, Series, MAX_OCCURRENCES, WEEKDAYS,
 };
 
-pub use store::{Availability, Overlap};
+pub use store::Availability;
 
 pub const MODULE: &str = "core/activity";
 pub const SERVICE: &str = "core/activity.activities";

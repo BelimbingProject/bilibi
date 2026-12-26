@@ -18,7 +18,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let client = bilibi_walkthrough_fixture::checking().await?;
     client.batch_execute(
         "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed)
-         VALUES (1,2,'core.activity.view',true);
+         VALUES (1,2,'core.activity.view',true),(1,2,'core.activity.manage',true);
          INSERT INTO user_identities(id,kind,email,password_hash,last_tenant_id) OVERRIDING SYSTEM VALUE
          SELECT n,'staff','staff'||n||'@example.test',password_hash,1
            FROM user_identities CROSS JOIN generate_series(101,152) n WHERE id=1;
@@ -60,25 +60,42 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(rows.len(), 30);
     assert_eq!(rows.iter().filter(|r| r["busy"] == true).count(), 26);
     assert_eq!(rows[0], json!({"user_id":2,"busy":false}));
-    assert_eq!(rows[1]["title"], "First");
-    assert_eq!(rows[1]["more"], true);
-    assert_eq!(
-        rows[26],
-        json!({"user_id":126,"busy":true,"more":false,
-        "starts_at":"2030-01-01T10:15:00Z","ends_at":"2030-01-01T11:00:00Z"})
-    );
-    assert_eq!(reply["result"]["next_start"], "2030-01-01T12:00:00Z");
+    assert_eq!(rows[1], json!({"user_id":101,"busy":true}));
+    assert_eq!(rows[26], json!({"user_id":126,"busy":true}));
+    for (row, user) in rows[27..].iter().zip(127..=129) {
+        assert_eq!(*row, json!({"user_id":user,"busy":false}));
+    }
+    assert_eq!(reply["result"], json!({"accounts":rows}));
+
+    let mut too_precise = input.clone();
+    too_precise["starts_at"] = json!("2030-01-01T10:00:00.000000001Z");
+    assert!(registry
+        .read(&mut db, &scope, key, &too_precise)
+        .await
+        .is_err());
+    too_precise["starts_at"] = input["starts_at"].clone();
+    too_precise["ends_at"] = json!("2030-01-01T11:00:00.000000001Z");
+    assert!(registry
+        .read(&mut db, &scope, key, &too_precise)
+        .await
+        .is_err());
 
     // More activities than a calendar page and more people than a guest list.
     client.batch_execute(
         "INSERT INTO core_activities(id,tenant_id,company_id,subject,status,starts_at,ends_at,assignee_user_id,created_by) OVERRIDING SYSTEM VALUE
-         SELECT n+6,1,1,'Busy','scheduled','2030-01-01 10:00Z','2030-01-01 11:00Z',152,152
-         FROM generate_series(1,501) n;"
+         SELECT n+6,1,1,'Busy','scheduled',
+                CASE WHEN n=501 THEN '2030-01-01 10:30Z'::timestamptz ELSE '2030-01-01 10:00Z'::timestamptz END,
+                '2030-01-01 11:00Z',CASE WHEN n=501 THEN 152 ELSE 151 END,151
+           FROM generate_series(1,501) n;
+         INSERT INTO core_activity_tags(tenant_id,activity_id,code)
+         SELECT 1,n,'meeting' FROM generate_series(7,507) n;"
     ).await?;
     input["user_ids"] = json!((101..=152).collect::<Vec<_>>());
     let reply = registry.read(&mut db, &scope, key, &input).await?;
-    assert_eq!(reply["result"]["accounts"][51]["busy"], true);
-    assert_eq!(reply["result"]["accounts"][51]["more"], true);
+    assert_eq!(
+        reply["result"]["accounts"][51],
+        json!({"user_id":152,"busy":true})
+    );
 
     input["except_id"] = json!(3);
     assert!(registry.read(&mut db, &scope, key, &input).await.is_err());
@@ -86,7 +103,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     input["user_ids"] = json!([101, 5]); // Another tenant.
     assert!(registry.read(&mut db, &scope, key, &input).await.is_err());
     input["user_ids"] = json!([101]);
-    client.execute("UPDATE principal_capabilities SET is_allowed=false WHERE tenant_id=1 AND user_id=2 AND capability='core.activity.view'", &[]).await?;
+    client.execute("UPDATE principal_capabilities SET is_allowed=false WHERE tenant_id=1 AND user_id=2 AND capability='core.activity.manage'", &[]).await?;
     assert!(registry.read(&mut db, &scope, key, &input).await.is_err());
     println!("PASS: availability, privacy, adjacency, exclusions, scale and revoked access");
     Ok(())

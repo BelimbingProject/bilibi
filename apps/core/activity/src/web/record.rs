@@ -1412,31 +1412,6 @@ impl Detail {
             .iter()
             .map(|r| (r.label(), r.code()))
             .collect();
-        // On a single-day meeting the date is already in Details. Keep
-        // dates when crossing midnight or waiting for the browser's zone.
-        let same_day = clock.ready
-            && a.starts_at.zip(a.ends_at).is_some_and(|(start, end)| {
-                start.to_zoned(clock.tz()).date() == end.to_zoned(clock.tz()).date()
-            });
-        let overlap_time = |at| {
-            if !same_day {
-                return clock.time("", at);
-            }
-            let r = clock.display.render(
-                at,
-                bilibi_datetime::Format::Time,
-                bilibi_datetime::Precision::Minute,
-            );
-            let mut i = bilibi_ui::flex_table::Instant::new(
-                &r.iso,
-                &r.text,
-                &r.company,
-                &r.utc,
-                r.mode.as_str(),
-            );
-            i.format = "time";
-            render(super::Time { id: "", i })
-        };
         let mut items: Vec<(String, &str, Html)> = Vec::new();
         for guest in guests {
             let mut who = match (guest.user_id, guest.person, &guest.email) {
@@ -1499,35 +1474,14 @@ impl Detail {
             } else {
                 Html::EMPTY
             };
-            if let Some(answer) = guest
-                .user_id
-                .and_then(|user| availability?.accounts.get(&user))
-            {
+            if let Some(&busy) = guest.user_id.and_then(|user| availability?.get(&user)) {
+                let (kind, label) = if busy {
+                    (BadgeKind::Warning, "Busy")
+                } else {
+                    (BadgeKind::Success, "Free")
+                };
                 who.push(&Html::text(" "));
-                match answer {
-                    None => who.push(&render(Badge::status(BadgeKind::Success, "Free"))?),
-                    Some(slot) => {
-                        who.push(&render(Badge::status(BadgeKind::Warning, "Busy"))?);
-                        if let Some(title) = &slot.title {
-                            who.push(&Html::text(&format!(" {title}")));
-                        }
-                        // The record already shows the whole interval. Only
-                        // repeat the boundaries that differ from it.
-                        let later = Some(slot.starts_at) != a.starts_at;
-                        let earlier = Some(slot.ends_at) != a.ends_at;
-                        if later {
-                            who.push(&Html::text(" from "));
-                            who.push(&overlap_time(slot.starts_at)?);
-                        }
-                        if earlier {
-                            who.push(&Html::text(if later { " to " } else { " until " }));
-                            who.push(&overlap_time(slot.ends_at)?);
-                        }
-                        if slot.more {
-                            who.push(&Html::text(" · More overlaps"));
-                        }
-                    }
-                }
+                who.push(&render(Badge::status(kind, label))?);
             }
             if a.shape().timed() && guest.user_id.is_none() && !emails.contains_key(&guest.id) {
                 who.push(&Html::text(" "));
@@ -1582,8 +1536,7 @@ impl Detail {
                 "creator" => "Creator",
                 "assignee" => "Assignee",
                 "related" => "Related",
-                _ if guest.invited_at.is_some() => "Invited",
-                _ => "Guest",
+                _ => "Invited",
             };
             items.push((format!("activity-guest-{}", guest.id), role, who));
         }
@@ -1655,33 +1608,12 @@ impl Detail {
         })
     }
 
-    /// One answer for the summary and every guest. A declined guest is
-    /// out of the group unless they still own the activity.
-    async fn availability(
-        &self,
-        db: &Db,
-        scope: &Scope,
-        a: &Activity,
-        guests: &[GuestRow],
-    ) -> Result<Option<crate::Availability>> {
-        if !a.shape().timed() || a.is_closed() {
-            return Ok(None);
-        }
-        let (Some(start), Some(end)) = (a.starts_at, a.ends_at) else {
-            return Err(Error::Invalid);
-        };
-        let mut users: Vec<_> = guests
-            .iter()
-            .filter(|g| g.response != Response::Declined.code())
-            .filter_map(|g| g.user_id)
-            .collect();
-        users.push(a.assignee_user_id);
+    async fn availability(&self, db: &Db, scope: &Scope) -> Result<crate::Availability> {
         let client = db.get().await?;
         self.pages
             .activities
-            .availability_on(&**client, scope, start, end, &users, Some(a.id))
+            .record_availability_on(&**client, scope, self.id)
             .await
-            .map(Some)
     }
 
     async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
@@ -1792,11 +1724,11 @@ impl Detail {
             ..Header::default()
         })?);
         let guests = self.pages.activities.guests(db, scope, self.id).await?;
-        let check = self.availability(db, scope, &a, &guests).await;
+        let check = self.availability(db, scope).await;
         let mut notice = Html::EMPTY;
         match &check {
-            Ok(Some(availability)) => {
-                let busy = availability.accounts.values().flatten().count();
+            Ok(availability) => {
+                let busy = availability.values().filter(|&&busy| busy).count();
                 if busy > 0 {
                     let label = if busy == 1 {
                         "1 guest busy".to_owned()
@@ -1810,12 +1742,9 @@ impl Detail {
                         body: Html::text(&label),
                         ..ActionLink::default()
                     })?;
-                    if let Some(at) = availability.next_start {
-                        notice.push(&Html::text(" · Next opening "));
-                        notice.push(&clock.time("activity-next-opening", at)?);
-                    }
                 }
             }
+            Err(Error::Forbidden) => {}
             Err(_) => {
                 notice = Html::text("We couldn’t check this time. ");
                 notice.push(&render(Button {
@@ -1827,7 +1756,6 @@ impl Detail {
                     ..Button::default()
                 })?);
             }
-            Ok(None) => {}
         }
         if !notice.is_empty() {
             body.push(&render(Alert {
@@ -1954,7 +1882,7 @@ impl Detail {
                     db,
                     scope,
                     &a,
-                    (&guests, check.as_ref().ok().and_then(Option::as_ref)),
+                    (&guests, check.as_ref().ok()),
                     (&emails, &creatable),
                     &clock,
                     editable,

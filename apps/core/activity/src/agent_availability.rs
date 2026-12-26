@@ -39,9 +39,6 @@ impl ReadHandler for Check {
             };
             let start = time("starts_at")?;
             let end = time("ends_at")?;
-            if start >= end {
-                return Err(invalid("ends_at", "must be after the start"));
-            }
             let users = input["user_ids"]
                 .as_array()
                 .and_then(|items| items.iter().map(Value::as_i64).collect::<Option<Vec<_>>>())
@@ -65,51 +62,35 @@ impl ReadHandler for Check {
                 .await
                 .map_err(|error| match error {
                     Error::Invalid => invalid("user_ids", "choose active staff accounts"),
-                    Error::NotFound | Error::Forbidden if except.is_some() => {
-                        bilibi_agent_api::Error::Forbidden
-                    }
+                    Error::Forbidden => bilibi_agent_api::Error::Forbidden,
+                    Error::NotFound if except.is_some() => bilibi_agent_api::Error::Forbidden,
                     other => other.into(),
                 })?;
             let accounts: Vec<_> = check
-                .accounts
                 .into_iter()
-                .map(|(user, overlap)| {
-                    let mut result = json!({"user_id":user, "busy":overlap.is_some()});
-                    if let Some(slot) = overlap {
-                        result["starts_at"] = json!(slot.starts_at.to_string());
-                        result["ends_at"] = json!(slot.ends_at.to_string());
-                        result["more"] = json!(slot.more);
-                        if let Some(title) = slot.title {
-                            result["title"] = json!(title);
-                        }
-                    }
-                    result
-                })
+                .map(|(user, busy)| json!({"user_id":user, "busy":busy}))
                 .collect();
-            Ok(
-                json!({"accounts":accounts,"next_start":check.next_start.map(|t| t.to_string())})
-                    .into(),
-            )
+            Ok(json!({"accounts":accounts}).into())
         })
     }
 }
 
 fn input() -> Value {
     json!({"type":"object","required":["starts_at","ends_at","user_ids"],"properties":{
-        "starts_at":{"type":"string","maxLength":40,"description":"Start with UTC offset."},
-        "ends_at":{"type":"string","maxLength":40,"description":"Exclusive end with UTC offset."},
+        "starts_at":{"type":"string","maxLength":40,"description":"Start with UTC offset and at most microsecond precision."},
+        "ends_at":{"type":"string","maxLength":40,"description":"Exclusive end with UTC offset and at most microsecond precision."},
         "user_ids":{"type":"array","items":{"type":"integer","minimum":1},"description":format!("Choose 1 to {MAX_ACCOUNTS} active staff accounts.")},
         "except_id":{"type":"integer","minimum":1,"description":"Omit the activity you are moving."}
     }})
 }
 fn output() -> Value {
-    json!({"type":"object","description":"accounts has one user_id and busy flag per colleague. Busy includes one overlap (starts_at, ends_at, more, and title only for participants or oversight). When busy, next_start is the next common opening of the same length within 24 hours, or null. Times are UTC. Checks scheduled calls and meetings only."})
+    json!({"type":"object","description":"accounts has one user_id and busy flag per colleague. Checks scheduled calls and meetings only."})
 }
 
 inventory::submit! { Contribution::new(DEFINITIONS, "core/activity.availability", Provenance { module: crate::MODULE, source: file!(), line: line!() }, &Definitions {
     operations: &[Operation {
         key: "core.activity.availability", title: "Check availability",
-        summary: "Check who is busy with a call or meeting and find the next time everyone is free.",
+        summary: "Check who is busy with a call or meeting during the requested time.",
         keywords: &["calendar", "free", "busy", "availability", "overlap", "schedule a meeting"],
         capability: VIEW, input, output, handler: Handler::Read(&Check), channels: Channels::Every, step_up: &[],
     }],
