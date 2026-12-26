@@ -461,7 +461,7 @@ async fn main() -> Result<()> {
         &addr,
         &auth,
         "tools/call",
-        json!({"name": "review_entries", "arguments": {"key": "core.company.create", "entries": [{"name": "Walkthrough Widgets Sdn Bhd", "code": "WalkWidgets", "tax_id": "REVIEW-TAX-001"}]}}),
+        json!({"name": "review_entries", "arguments": {"key": "core.company.create", "entries": [{"name": "Walkthrough Widgets Sdn Bhd", "code": "WalkWidgets", "tax_id": "REVIEW-TAX-001"}, {"name": "Walkthrough Review Supplies", "code": "WalkSupply"}]}}),
     )
     .await?;
     let open_sc = &review_open.json()["result"]["structuredContent"];
@@ -571,6 +571,44 @@ async fn main() -> Result<()> {
         "A batch saved before the refusal",
     );
 
+    let premature = mcp_call(
+        &addr,
+        &auth,
+        "tools/call",
+        json!({"name":"review_outcome","arguments":{
+            "review_id":review_id,"status":"saved","outcome":{"final_rows":[0]}
+        }}),
+    )
+    .await?;
+    let still_pending =
+        send_http(&addr, "GET", &status_path, &[("Authorization", &auth)], &[]).await?;
+    run.check(
+        "Saving the first batch cannot finish a two-row review",
+        premature.json()["result"]["isError"] == true
+            && still_pending.status == 200
+            && review_fields(still_pending.json()) == refused,
+        "The refused review remains available for the second batch",
+    );
+
+    let second_batch = mcp_call(
+        &addr,
+        &auth,
+        "tools/call",
+        json!({"name":"commit","arguments":{
+            "operations":[{"key":"core.company.create","input":open_sc["entries"][1]}],
+            "review_id":review_id,
+            "review_rows":[1]
+        }}),
+    )
+    .await?;
+    let second_json = second_batch.json();
+    let second = &second_json["result"]["structuredContent"]["results"][0];
+    run.check(
+        "The second batch can still save on the same review",
+        second_json["result"]["isError"] == false && second["path"].is_string(),
+        "The unfinished draft survives the premature completion request",
+    );
+
     let outcome_reply = mcp_call(
         &addr,
         &auth,
@@ -611,7 +649,7 @@ async fn main() -> Result<()> {
     let status_text = status_json["result"]["content"][1]["text"]
         .as_str()
         .unwrap_or_default();
-    let saved = json!({"review_id":review_id,"status":"saved","links":[{"path":company_path,"url":company_url}]});
+    let saved = json!({"review_id":review_id,"status":"saved","links":[{"path":company_path,"url":company_url},{"path":second["path"],"url":second["url"]}]});
     let saved_http =
         send_http(&addr, "GET", &status_path, &[("Authorization", &auth)], &[]).await?;
     run.check(

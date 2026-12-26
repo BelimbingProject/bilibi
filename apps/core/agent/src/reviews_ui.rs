@@ -51,6 +51,7 @@ bilibi_table_columns::table_columns! { "core/agent",
             ("ended_at", "Pending reviews have not ended"),
             ("seq", "An internal key of the program"),
             ("erased_at", "An internal privacy marker"),
+            ("verified_saved_receipt", "An internal receipt marker"),
         ]);
 }
 

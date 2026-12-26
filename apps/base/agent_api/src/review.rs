@@ -371,7 +371,7 @@ impl Reviews {
             .map_err(bilibi_database::Error::from)?;
         let existing = tx
             .query_opt(
-                "SELECT committed_batches FROM base_agent_api_reviews WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND browser_session_hash=$5 AND status IN ('open','refused') FOR UPDATE",
+                "SELECT committed_batches,jsonb_array_length(original_operations) FROM base_agent_api_reviews WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND browser_session_hash=$5 AND status IN ('open','refused') FOR UPDATE",
                 &[&id, &scope.tenant(), &scope.user(), &connection, &session],
             )
             .await
@@ -380,13 +380,19 @@ impl Reviews {
         let committed_batches: Value = existing.get(0);
         if matches!(status, "saved" | "edited_and_saved") {
             outcome = crate::review_batches::saved_outcome(&committed_batches)?;
-            if outcome["final_operations"]
+            let original_count = existing.get::<_, i32>(1) as usize;
+            let all_original_rows_saved = outcome["final_rows"]
                 .as_array()
-                .is_none_or(Vec::is_empty)
-            {
+                .and_then(|rows| rows.get(..original_count))
+                .is_some_and(|rows| {
+                    rows.iter()
+                        .enumerate()
+                        .all(|(index, row)| row.as_u64() == Some(index as u64))
+                });
+            if original_count == 0 || !all_original_rows_saved {
                 return Err(crate::invalid(
                     "status",
-                    "No entries were saved for this review.",
+                    "Some entries are still unsaved. Open the review to finish saving them.",
                 ));
             }
         } else {
