@@ -6,26 +6,21 @@ use bilibi_ui::*;
 use std::collections::HashMap;
 
 fn render_fields(items: Vec<Field>) -> Result<Vec<Html>> {
-    items
-        .into_iter()
-        .map(|item| {
-            if item.kind.is_select() && !item.attrs.disabled {
-                let mut attrs = item.attrs;
-                attrs.required = !item.options.iter().any(|option| option.value.is_empty());
-                render(Combobox {
-                    id: item.id,
-                    name: item.name,
-                    label: item.label,
-                    value: item.value,
-                    options: item.options,
-                    attrs,
-                    ..Combobox::default()
-                })
-            } else {
-                render(item)
-            }
-        })
-        .collect()
+    items.into_iter().map(render).collect()
+}
+
+fn render_picker(item: Field) -> Result<Html> {
+    let mut attrs = item.attrs;
+    attrs.required = !item.options.iter().any(|option| option.value.is_empty());
+    render(Combobox {
+        id: item.id,
+        name: item.name,
+        label: item.label,
+        value: item.value,
+        options: item.options,
+        attrs,
+        ..Combobox::default()
+    })
 }
 
 fn join_html(parts: Vec<Html>) -> Html {
@@ -80,7 +75,7 @@ impl State {
                 id: "policy-case",
                 event: "choose_case",
                 change: true,
-                body: join_html(render_fields(vec![company, approval])?),
+                body: join_html(vec![render_picker(company)?, render(approval)?]),
                 ..Form::default()
             })?,
             ..Card::default()
@@ -136,14 +131,14 @@ impl State {
                 ),
             ])?;
             for (j, seat) in stage.seats.iter().enumerate() {
-                body.extend(render_fields(seat_fields(
+                body.extend(seat_fields(
                     &format!("s{i}"),
                     j,
                     seat,
                     &self.routes,
                     &capabilities,
                     case,
-                ))?);
+                )?);
                 if stage.seats.len() > 1 {
                     body.push(render(Cluster {
                         parts: vec![button(
@@ -216,14 +211,14 @@ impl State {
                     ),
                 ])?);
                 for (a, seat) in stage.seats.iter().enumerate() {
-                    body.extend(render_fields(seat_fields(
+                    body.extend(seat_fields(
                         &prefix,
                         a,
                         seat,
                         &self.routes,
                         &capabilities,
                         case,
-                    ))?);
+                    )?);
                 }
             }
             body.push(render(Cluster {
@@ -301,36 +296,11 @@ impl State {
         if !case.facts.is_empty() {
             actions.push(button("Add an amount or type rule", "add_rule", "", "")?);
         }
-        let actions = render(Cluster { parts: actions })?;
-        if self.optional && !published {
-            let summary = match policy.stages.len() {
-                1 => "1 step".to_owned(),
-                count => format!("{count} steps"),
-            };
-            parts.push(render(Fold {
-                id: "policy-draft",
-                title: "Draft rules",
-                summary: &summary,
-                open: !self.error.is_empty(),
-                body: join_html(vec![fields, actions]),
-            })?);
-        } else {
-            parts.extend([fields, actions]);
-        }
+        parts.extend([fields, render(Cluster { parts: actions })?]);
         Ok(parts)
     }
 
     pub(super) fn policy_explanation(&self, policy: &ApprovalPolicy) -> String {
-        if let [stage] = policy.stages.as_slice() {
-            if let [seat] = stage.seats.as_slice() {
-                let value = selector_value(&seat.selector);
-                if policy.rules.is_empty() {
-                    if let Some(choice) = self.routes.iter().find(|r| r.value == value) {
-                        return format!("{} · {}", seat.label, choice.label);
-                    }
-                }
-            }
-        }
         let mut text = policy.explanation();
         for stage in policy
             .stages
@@ -550,48 +520,48 @@ fn seat_fields(
     routes: &[Choice],
     capabilities: &[Choice],
     case: ApprovalCase,
-) -> Vec<Field> {
+) -> Result<Vec<Html>> {
     let prefix = format!("{prefix}_a{j}");
     let value = selector_value(&seat.selector);
-    vec![
-        field(&format!("{prefix}_label"), "Approver label", &seat.label),
-        select(
+    Ok(vec![
+        render(field(&format!("{prefix}_label"), "Approver label", &seat.label))?,
+        render(select(
             &format!("{prefix}_capability"),
             "Approval permission",
             &seat.capability,
             capabilities.to_vec(),
-        ),
-        select(
+        ))?,
+        render_picker(select(
             &format!("{prefix}_route"),
             "Approver",
             &value,
             routes.to_vec(),
-        ),
-        field(
+        ))?,
+        render(field(
             &format!("{prefix}_reminder"),
             "Reminder after hours",
             &seat
                 .reminder_hours
                 .map(|v| v.to_string())
                 .unwrap_or_default(),
-        ),
-        locked_select(
+        ))?,
+        render(locked_select(
             &format!("{prefix}_delegation"),
             "Cover",
             !case.delegation,
             ("Forbidden", "false"),
             seat.delegation,
             &[("Allowed", "true"), ("Forbidden", "false")],
-        ),
-        field(
+        ))?,
+        render(field(
             &format!("{prefix}_escalation_hours"),
             "Reassign after hours",
             &seat
                 .escalation_hours
                 .map(|v| v.to_string())
                 .unwrap_or_default(),
-        ),
-        select(
+        ))?,
+        render_picker(select(
             &format!("{prefix}_escalation"),
             "Later approver",
             &seat
@@ -602,8 +572,8 @@ fn seat_fields(
             std::iter::once(Choice::from(("No reassignment", "")))
                 .chain(routes.iter().cloned())
                 .collect(),
-        ),
-    ]
+        ))?,
+    ])
 }
 
 fn selector_value(selector: &ApprovalSelector) -> String {

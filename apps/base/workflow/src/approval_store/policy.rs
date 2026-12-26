@@ -124,8 +124,6 @@ impl Engine {
         result.ok_or(Error::NotFound)
     }
 
-    /// The last withdrawn rule is an editable starting point only. Its ID
-    /// must never become the expected publication or authorise submission.
     pub(crate) async fn editor_policy(
         &self,
         db: &mut Db,
@@ -135,23 +133,10 @@ impl Engine {
     ) -> Result<(i64, ApprovalPolicy)> {
         let client = db.get_mut_to_read().await?;
         let sql = client.transaction().await?;
-        let current = self
+        let result = self
             .approval_policy_on(&sql, scope, case.key, company)
-            .await?;
-        let result = if let Some(published) = current {
-            published
-        } else {
-            let draft = sql.query_opt(
-                "SELECT policy FROM base_workflow_approval_policies
-                 WHERE tenant_id=$1 AND company_id=$2 AND case_key=$3 ORDER BY version DESC LIMIT 1",
-                &[&scope.tenant(), &company, &case.key],
-            ).await?;
-            let policy = match draft {
-                Some(row) => serde_json::from_value(row.get(0)).map_err(|_| Error::Invalid)?,
-                None => (case.default_policy)(case),
-            };
-            (0, policy)
-        };
+            .await?
+            .unwrap_or_else(|| (0, (case.default_policy)(case)));
         sql.commit().await?;
         Ok(result)
     }

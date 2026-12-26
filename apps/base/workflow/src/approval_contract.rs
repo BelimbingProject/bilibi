@@ -90,11 +90,9 @@ fn text<'a>(input: &'a Value, key: &str) -> bilibi_database::Result<&'a str> {
 fn proposed_policy(input: &Value) -> bilibi_database::Result<Option<ApprovalPolicy>> {
     match (input.get("withdraw"), input.get("policy")) {
         (Some(Value::Bool(true)), None) if number(input, "expected")? > 0 => Ok(None),
-        (None | Some(Value::Bool(false)), Some(Value::String(policy))) => {
-            serde_json::from_str(policy)
-                .map(Some)
-                .map_err(|_| Error::Invalid)
-        }
+        (None, Some(Value::String(policy))) => serde_json::from_str(policy)
+            .map(Some)
+            .map_err(|_| Error::Invalid),
         _ => Err(Error::Invalid),
     }
 }
@@ -314,7 +312,7 @@ pub fn approval_decision_schema(owner_input: Value) -> Value {
         "reason":{"type":"string","maxLength":4000},"key":{"type":"string","maxLength":255},"input":owner_input}})
 }
 pub fn approval_policy_schema() -> Value {
-    json!({"type":"object","required":["company","expected","reason"],"properties":{"company":{"type":"integer","minimum":1},"expected":{"type":"integer","minimum":0},"policy":{"type":"string","maxLength":65536},"withdraw":{"type":"boolean","description":"For optional approvals only. Set true instead of supplying a policy to turn approval off for new requests."},"reason":{"type":"string","maxLength":4000}}})
+    json!({"type":"object","required":["company","expected","reason"],"properties":{"company":{"type":"integer","minimum":1},"expected":{"type":"integer","minimum":0},"policy":{"type":"string","maxLength":65536},"withdraw":{"type":"boolean","enum":[true],"description":"For optional approvals only. Set true instead of supplying a policy to turn approval off for new requests."},"reason":{"type":"string","maxLength":4000}}})
 }
 pub fn approval_recall_schema() -> Value {
     json!({"type":"object","required":["request","version","reason"],"properties":{"request":{"type":"integer","minimum":1},"version":{"type":"integer","minimum":1},"reason":{"type":"string","maxLength":4000}}})
