@@ -7,10 +7,47 @@ use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
+use tokio_postgres::{Row, Transaction};
+
 /// Approvals one bell render reads. The bell lists five and counts up to
 /// this many, then shows `N+`.
 const BELL_APPROVALS: usize = 99;
+
+// Only fetch requests for the runs the owner admitted on this page. Keep
+// decoding and eligibility in candidate order, up to the caller's limit.
+async fn awaiting_by_run(
+    sql: &Transaction<'_>,
+    scope: &Scope,
+    candidates: &[PendingEntry],
+) -> Result<BTreeMap<i64, Option<Row>>> {
+    let mut requests = BTreeMap::new();
+    if candidates.is_empty() {
+        return Ok(requests);
+    }
+    let runs: Vec<_> = candidates.iter().map(|c| c.item.run_id).collect();
+    let rows = sql
+        .query(
+            r#"SELECT id, company_id, case_key, subject_type, subject_id, revision,
+                      policy_id, stages, stage_index, state, version, routing_version,
+                      initiator, prior_request, run_id, controls, activated_at,
+                      to_char(submitted_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS submitted,
+                      to_char(activated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS stage_started
+               FROM base_workflow_approval_requests
+               WHERE tenant_id=$1 AND run_id=ANY($2) AND state='awaiting'"#,
+            &[&scope.tenant(), &runs],
+        )
+        .await?;
+    for row in rows {
+        // As with query_opt, refuse an ambiguous run if the scan reaches it.
+        requests
+            .entry(row.get("run_id"))
+            .and_modify(|found| *found = None)
+            .or_insert(Some(row));
+    }
+    Ok(requests)
+}
 
 impl Engine {
     /// Scan bounded aggregate candidates, then apply the same live eligibility
@@ -30,7 +67,7 @@ impl Engine {
     /// [`Self::my_approvals`] in the caller's transaction (ADR 38).
     pub(crate) async fn my_approvals_on(
         &self,
-        sql: &tokio_postgres::Transaction<'_>,
+        sql: &Transaction<'_>,
         scope: &Scope,
         query: &ApprovalQuery,
         since: Option<jiff::Timestamp>,
@@ -57,6 +94,7 @@ impl Engine {
                 .await?;
             let scope = self.live(sql, scope).await?;
             let ids = self.approval_identities(sql, &scope).await?;
+            let requests = awaiting_by_run(sql, &scope, &page.entries).await?;
             for candidate in &page.entries {
                 let cursor = crate::PendingCursor {
                     priority: candidate.item.priority,
@@ -69,8 +107,11 @@ impl Engine {
                     id: candidate.item.id,
                 };
                 next = Some(cursor);
-                let Some(row)=sql.query_opt("SELECT *,to_char(submitted_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS submitted,to_char(activated_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS stage_started FROM base_workflow_approval_requests WHERE tenant_id=$1 AND run_id=$2 AND state='awaiting'",&[&scope.tenant(),&candidate.item.run_id]).await? else {continue};
-                let saved = request(&row)?;
+                let Some(found) = requests.get(&candidate.item.run_id) else {
+                    continue;
+                };
+                let row = found.as_ref().ok_or(Error::Internal)?;
+                let saved = request(row)?;
                 if since.is_some_and(|since| {
                     row.get::<_, std::time::SystemTime>("activated_at") < since.into()
                 }) {
