@@ -164,6 +164,7 @@ impl NewArticleModal {
             "for_support": self.audience != "external" && self.for_support,
             "language": self.language,
             "publish": publish,
+            "submit_for_review": form.get("mode").is_some_and(|m|m=="in_review"),
         });
         if !self.questions.is_empty() {
             payload["questions"] = json!(self.questions);
@@ -370,7 +371,7 @@ impl NewArticleModal {
                 button_type: "submit",
                 variant: ButtonVariant::Primary,
                 name: "article[mode]",
-                value: "publish",
+                value: if governed { "in_review" } else { "publish" },
                 working,
                 body: Html::text(label),
                 ..Button::default()

@@ -36,6 +36,7 @@ use bilibi_workflow::{
     ApprovalSelector, ApprovalStage, Engine as WorkflowEngine,
 };
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -778,7 +779,12 @@ async fn main() -> Result<(), BoxError> {
     )
     .await?;
     ensure(
-        bot_ext["answer"] == "grounded",
+        bot_ext["answer"] == "grounded"
+            && bot_ext["passages"][0]["url"]
+                == format!(
+                    "/portal/help/articles/{}",
+                    bot_ext["passages"][0]["article_id"]
+                ),
         "bot principal reads external help",
     )?;
 
@@ -892,6 +898,7 @@ async fn main() -> Result<(), BoxError> {
         "core.knowledge.article.save",
         json!({
             "article_id": playbook_id,
+            "revision_id":playbook_rev1_id,
             "version": current_ver,
             "replace_section": {
                 "slug": "reset-two-factor-code",
@@ -907,6 +914,17 @@ async fn main() -> Result<(), BoxError> {
         "save with replace_section + publish:true auto-forks and publishes revision 2",
     )?;
 
+    let stale_save=write(db,&plans,&app,&mgr_tok,&manager,"core.knowledge.article.save",
+        json!({"article_id":playbook_id,"revision_id":playbook_rev1_id,"version":current_ver,"body_markdown":"Old edit","publish":true})).await;
+    ensure(
+        stale_save.is_err()
+            && knowledge
+                .revision(db, &manager, playbook_id, None)
+                .await?
+                .id
+                == playbook_rev2_id,
+        "the first publication wins even when the next revision has the same version",
+    )?;
     let rev2_slug_cite =
         format!("knowledge:{playbook_id}@{playbook_rev2_id}#reset-two-factor-code");
     let rev2_legacy_span = Citation {
@@ -944,6 +962,78 @@ async fn main() -> Result<(), BoxError> {
     ensure(
         cites[2]["status"] == "current",
         "legacy #start-end citation reports current",
+    )?;
+
+    let long_body = format!(
+        "{}\n\nStore the opaline compass in the east cabinet.",
+        "Storage details. ".repeat(155)
+    );
+    let guide = write(
+        db,
+        &plans,
+        &app,
+        &mgr_tok,
+        &manager,
+        "core.knowledge.article.create",
+        json!({"title":"Inventory reference","body_markdown":long_body,"publish":true}),
+    )
+    .await?;
+    let answer = read(
+        db,
+        &registry,
+        &manager,
+        "core.knowledge.ask",
+        json!({"text":"opaline compass","audience":"internal","floor":20}),
+    )
+    .await?;
+    let hit = answer["passages"]
+        .as_array()
+        .and_then(|xs| {
+            xs.iter().find(|p| {
+                p["article_id"] == guide["article_id"]
+                    && p["body"]
+                        .as_str()
+                        .is_some_and(|s| s.contains("opaline compass"))
+            })
+        })
+        .ok_or("late introduction hit")?;
+    let cited = json!({"citations":[hit["citation_key"]]});
+    let check = read(
+        db,
+        &registry,
+        &manager,
+        "core.knowledge.citations.check",
+        cited.clone(),
+    )
+    .await?;
+    ensure(
+        check["citations"][0]["text"]
+            .as_str()
+            .is_some_and(|s| s.contains("opaline compass")),
+        "a long introduction retains the cited passage",
+    )?;
+    let expired = write(db,&plans,&app,&mgr_tok,&manager,"core.knowledge.article.transition",
+        json!({"article_id":guide["article_id"],"revision_id":guide["revision_id"],"version":guide["version"],"to":"unpublish"})).await?;
+    let reopened = write(db,&plans,&app,&mgr_tok,&manager,"core.knowledge.article.transition",
+        json!({"article_id":guide["article_id"],"revision_id":expired["revision_id"],"version":expired["version"],"to":"draft"})).await?;
+    ensure(
+        reopened["revision_id"] != guide["revision_id"] && reopened["status"] == "draft",
+        "reopening preserves the original revision",
+    )?;
+    write(db,&plans,&app,&mgr_tok,&manager,"core.knowledge.article.save",
+        json!({"article_id":guide["article_id"],"revision_id":reopened["revision_id"],"version":reopened["version"],"body_markdown":"Use the west cabinet.","publish":true})).await?;
+    let old = read(
+        db,
+        &registry,
+        &manager,
+        "core.knowledge.citations.check",
+        cited,
+    )
+    .await?;
+    ensure(
+        old["citations"][0]["status"] == "superseded"
+            && old["citations"][0]["text"] == check["citations"][0]["text"],
+        "publication leaves old cited words intact",
     )?;
 
     // Prove duplicate-heading slug disambiguation, digit/Unicode slugs, unmatched slug withdrawal,
@@ -1053,13 +1143,13 @@ async fn main() -> Result<(), BoxError> {
         "core.knowledge.article.save",
         json!({
             "article_id": edge_art_id,
+            "revision_id":edge_rev1_id,
             "version": edge_ver1,
             "summary": "Work-in-progress next year draft.",
             "publish": false
         }),
     )
     .await?;
-    let edge_draft_ver = edge_draft["version"].as_i64().ok_or("edge draft ver")?;
     let unpub = write(
         db,
         &plans,
@@ -1069,7 +1159,7 @@ async fn main() -> Result<(), BoxError> {
         "core.knowledge.article.transition",
         json!({
             "article_id": edge_art_id,
-            "version": edge_draft_ver,
+            "version": edge_ver1, "revision_id": edge_rev1_id,
             "to": "unpublish"
         }),
     )
@@ -1172,6 +1262,33 @@ async fn main() -> Result<(), BoxError> {
         (r.get(0), r.get(1))
     };
     let detail = workflow.approval_detail(db, &manager, request_id).await?;
+    let approval = workflow
+        .approval_history(db, &manager, request_id, 0, 1)
+        .await?;
+    ensure(
+        approval.owner_url
+            == format!("/knowledge/articles/{governed_article_id}?revision={governed_rev_id}"),
+        "the approval points at the submitted revision",
+    )?;
+    let review_pages = app
+        .services
+        .get::<PageService<Scope, bilibi_database::Error>>("core/knowledge.pages")?;
+    let review_page = review_pages
+        .0
+        .render(PageRequest {
+            db,
+            scope: Some(&manager),
+            operation: "article",
+            path: &HashMap::from([("id".into(), governed_article_id.to_string())]),
+            query: &HashMap::from([("revision".into(), governed_rev_id.to_string())]),
+            body: &[],
+            framed: false,
+        })
+        .await?;
+    ensure(
+        review_page.html.contains("Daily meal receipts"),
+        "reviewers can open the text from Approvals",
+    )?;
     let mut vote = ActionRequest::new(
         "core.knowledge.review.decide",
         "knowledge-walkthrough:decide:1",
@@ -1231,6 +1348,60 @@ async fn main() -> Result<(), BoxError> {
         }),
     )
     .await?;
+
+    // An author chose review before the rule was withdrawn. None of the
+    // three entry points may silently turn that choice into publication.
+    let pending = json!({"article_id":edge_art_id, "revision_id":edge_draft["revision_id"],"version":edge_draft["version"]});
+    for (operation, mut input) in [
+        (
+            "core.knowledge.article.create",
+            json!({"title":"Pending changes","audience":"external","submit_for_review":true}),
+        ),
+        ("core.knowledge.article.save", pending.clone()),
+        ("core.knowledge.article.transition", pending.clone()),
+    ] {
+        if operation.ends_with(".transition") {
+            input["to"] = json!("in_review");
+        }
+        if operation.ends_with(".save") {
+            input["submit_for_review"] = json!(true);
+            input["summary"] = json!("Needs review");
+        }
+        ensure(
+            write(db, &plans, &app, &mgr_tok, &manager, operation, input)
+                .await
+                .is_err(),
+            "review must require a current rule",
+        )?;
+    }
+    let mut scheduled_input = pending;
+    scheduled_input["publish"] = json!(true);
+    scheduled_input["publish_at"] = json!(future_iso);
+    let scheduled = write(
+        db,
+        &plans,
+        &app,
+        &mgr_tok,
+        &manager,
+        "core.knowledge.article.save",
+        scheduled_input,
+    )
+    .await?;
+    ensure(
+        scheduled["status"] == "approved",
+        "a future revision stays scheduled",
+    )?;
+    let duplicate = write(db,&plans,&app,&mgr_tok,&manager,"core.knowledge.article.transition",
+        json!({"article_id":edge_art_id,"to":"unpublish","revision_id":scheduled["revision_id"],"version":scheduled["version"]})).await;
+    ensure(
+        duplicate.is_err()
+            && knowledge
+                .revision(db, &manager, edge_art_id, None)
+                .await?
+                .status
+                == "approved",
+        "unpublish never cancels the scheduled replacement",
+    )?;
 
     // 5. Related-record links, stranded-draft manager recovery & PortalScope isolation.
     println!("== 5. record links, stranded draft & portal external isolation");
@@ -1424,7 +1595,7 @@ async fn main() -> Result<(), BoxError> {
         &author_b_tok,
         &author_b,
         "core.knowledge.article.delete",
-        json!({"article_id": stranded_id, "version": stranded_ver}),
+        json!({"article_id": stranded_id,"revision_id":stranded["revision_id"], "version": stranded_ver}),
     )
     .await;
     ensure(
@@ -1438,7 +1609,7 @@ async fn main() -> Result<(), BoxError> {
         &mgr_tok,
         &manager,
         "core.knowledge.article.delete",
-        json!({"article_id": stranded_id, "version": stranded_ver}),
+        json!({"article_id": stranded_id,"revision_id":stranded["revision_id"], "version": stranded_ver}),
     )
     .await?;
 
@@ -1536,7 +1707,7 @@ async fn main() -> Result<(), BoxError> {
         )
         .await?;
     knowledge
-        .portal_record_view(db, &portal_customer, external_id)
+        .portal_record_view(db, &portal_customer, external_id, ext_article.revision_id)
         .await?;
 
     // Turn `knowledge.portal_enabled` off and verify portal reads answer NotFound, then restore it.
@@ -1599,7 +1770,6 @@ async fn main() -> Result<(), BoxError> {
             download::DownloadService,
             page::{LiveInput, LiveRequest, PageRequest, PageService},
         };
-        use std::collections::HashMap;
 
         let global_search = app
             .services
@@ -2182,6 +2352,30 @@ async fn main() -> Result<(), BoxError> {
                 == Some(true),
             "a signed-in customer can rate a help article through its live page",
         )?;
+        let old_vote = json!({"type":"portal_rate","key":"9223372036854775807","vote":"no"});
+        let response = bilibi_database::page_write::during(
+            bilibi_database::page_write::Event {
+                service,
+                name: "portal_rate".into(),
+                permit: page_contracts.permit(service, "portal_rate"),
+            },
+            help.update(LiveRequest {
+                db,
+                scope: &portal_customer,
+                credential: "",
+                input: LiveInput::Event(&old_vote),
+            }),
+        )
+        .await?;
+        ensure(
+            response.notice.is_some()
+                && response.html.contains("portal-help-rate-yes")
+                && knowledge
+                    .portal_rating(db, &portal_customer, page_art_id)
+                    .await?
+                    == Some(true),
+            "a stale vote refreshes Help without clearing the saved vote",
+        )?;
         let p_files = knowledge
             .portal_article(db, &portal_customer, page_art_id)
             .await?
@@ -2223,6 +2417,28 @@ async fn main() -> Result<(), BoxError> {
         )?;
 
         drop(reader);
+        // A rescan can start after the customer loaded the page.
+        let changed = db.get().await?.execute(
+            "UPDATE base_media_assets s SET scan_state='pending',scanner=NULL,scanner_version=NULL,scan_signature=NULL,scan_reason=NULL,scanned_at=NULL \
+             FROM base_media_attachments f WHERE f.tenant_id=$1 AND s.tenant_id=f.tenant_id AND s.id=f.media_asset_id AND f.public_id=$2",
+            &[&manager.tenant(), &p_files[0].public_id]).await?;
+        ensure(
+            changed == 1
+                && matches!(
+                    portal_downloads
+                        .0
+                        .serve(bilibi_ui::download::DownloadRequest {
+                            db,
+                            scope: &portal_customer,
+                            operation: "file",
+                            path: &dl_path,
+                            query: &empty,
+                        })
+                        .await,
+                    Err(bilibi_database::Error::NotFound)
+                ),
+            "a pending rescan hides the attachment from a saved link",
+        )?;
 
         // A draft with different text must not replace the live search hit.
         let live = knowledge.revision(db, &manager, page_art_id, None).await?;
@@ -2237,6 +2453,21 @@ async fn main() -> Result<(), BoxError> {
             json!({"article_id": page_art_id, "version": live.version, "revision_id": live.id,
                 "title":"Billing draft", "summary":"Review payment dates", "body_markdown":"Check the due date."}),
         ).await?;
+        let mutable = json!({"article_id":translation_id, "revision_id":draft["revision_id"], "version":draft["version"], "translation_revision_id":translation["revision_id"], "translation_version":translation["version"]});
+        ensure(
+            write(
+                db,
+                &plans,
+                &app,
+                &mgr_tok,
+                &manager,
+                "core.knowledge.localization.mark_current",
+                mutable,
+            )
+            .await
+            .is_err(),
+            "a draft source cannot be certified",
+        )?;
         let matches = global_search.suggest(db, &manager, "invoice").await?;
         ensure(
             matches.hits.iter().any(|hit| {
@@ -2264,7 +2495,7 @@ async fn main() -> Result<(), BoxError> {
 
         let updated = write(db, &plans, &app, &mgr_tok, &manager, "core.knowledge.article.transition",
             json!({"article_id":page_art_id, "version":draft["version"], "revision_id":draft["revision_id"], "to":"published"})).await?;
-        let mark = json!({"article_id": translation_id, "revision_id": updated["revision_id"], "version":updated["version"]});
+        let mark = json!({"article_id": translation_id, "revision_id": updated["revision_id"], "version":updated["version"], "translation_revision_id":translation["revision_id"],"translation_version":translation["version"]});
         let operation = "core.knowledge.localization.mark_current";
         ensure(
             write(
@@ -2287,6 +2518,19 @@ async fn main() -> Result<(), BoxError> {
                 .await
                 .is_err(),
             "an approver must have reviewed the same source version",
+        )?;
+        let mut changed = mark.clone();
+        changed["translation_version"] = json!(
+            translation["version"]
+                .as_i64()
+                .ok_or("translation version")?
+                + 1
+        );
+        ensure(
+            write(db, &plans, &app, &mgr_tok, &manager, operation, changed)
+                .await
+                .is_err(),
+            "a changed translation requires a new review",
         )?;
         let certified = write(db, &plans, &app, &mgr_tok, &manager, operation, mark).await?;
         ensure(

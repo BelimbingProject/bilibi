@@ -12,6 +12,8 @@ When `answer` is `no_answer` (`no_match` or `below_floor`), call `core.knowledge
 
 {{contract:core.knowledge.gap.record}}
 
+Keep citation keys intact. Introductions use character offsets in place of a heading slug.
+
 ## 2. Read one section, check citations or read an attachment
 
 Pass `outline_only: true` or `sections: ["<slug>"]` to `core.knowledge.article.get` to read specific headings of a long guide without loading the whole Markdown body. Use `core.knowledge.citations.check` to verify stored citations and `core.knowledge.file.read` to read a clean attachment up to 4 MiB.
@@ -23,8 +25,10 @@ Pass `outline_only: true` or `sections: ["<slug>"]` to `core.knowledge.article.g
 ## 3. Create or patch and publish in 1 write
 
 - **New guide:** call `core.knowledge.article.create` with `title`, `summary`, `questions`, `body_markdown` and `publish: true` (set `for_support: true` on `internal` support playbooks; add optional inline base64 `files`, `links` and `closes_gap_id`). When no company approval rule is active, `publish: true` publishes and indexes passages immediately when due, or holds the revision as `approved` until `publish_at` when a future `publish_at` is set. When an approval rule is active, `publish: true` submits it to the company's reviewers.
-- **Patch a live guide:** call `core.knowledge.article.save` with `article_id`, the active revision's `version`, `replace_section: {"slug": "<slug>", "markdown": "## Heading\n..."}` (or updated fields) and `publish: true`. If the active revision is already published, `save` forks a new revision automatically in the same write. The same due-or-`approved` rule applies.
+- **Patch a live guide:** call `core.knowledge.article.save` with `article_id`, the active revision's `revision_id` and `version`, `replace_section: {"slug": "<slug>", "markdown": "## Heading\n..."}` (or updated fields) and `publish: true`. If the active revision is already published, `save` forks a new revision automatically in the same write. The same due-or-`approved` rule applies.
 
 {{contract:core.knowledge.article.create}}
+
+Save, transition and delete require the revision ID and version from the same read. For unpublish, use the live revision. Returning an expired article to draft starts a new revision.
 
 {{contract:core.knowledge.article.save}}

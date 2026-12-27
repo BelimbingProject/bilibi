@@ -240,8 +240,8 @@ pub(crate) async fn query_revisions(
 
 pub(crate) const MAX_SAMPLE_QUESTION_CHARS: usize = 200;
 
-pub(crate) fn check_revision(revision: &Revision, id: Option<i64>, version: i64) -> Result<()> {
-    if revision.version != version || id.is_some_and(|id| id != revision.id) {
+pub(crate) fn check_revision(revision: &Revision, id: i64, version: i64) -> Result<()> {
+    if revision.version != version || id != revision.id {
         return Err(Error::stale(revision.version));
     }
     Ok(())

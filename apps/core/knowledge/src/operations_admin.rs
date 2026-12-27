@@ -183,6 +183,10 @@ impl WriteHandler for AdminWrite {
                             article_id,
                             req_pos_int(input, "revision_id")?,
                             req_pos_int(input, "version")?,
+                            (
+                                req_pos_int(input, "translation_revision_id")?,
+                                req_pos_int(input, "translation_version")?,
+                            ),
                         )
                         .await
                         .map_err(|e| map_err(e, "article_id"))?;
@@ -289,6 +293,10 @@ impl AdminWrite {
                         article_id,
                         req_pos_int(input, "revision_id")?,
                         req_pos_int(input, "version")?,
+                        (
+                            req_pos_int(input, "translation_revision_id")?,
+                            req_pos_int(input, "translation_version")?,
+                        ),
                     )
                     .await
                     .map_err(|e| map_err(e, "article_id"))?;
@@ -406,7 +414,7 @@ fn article_id_in() -> Value {
     json!({"type": "object", "required": ["article_id"], "properties": {"article_id": {"type": "integer"}}})
 }
 fn mark_current_in() -> Value {
-    json!({"type": "object", "required": ["article_id", "revision_id", "version"], "properties": {"article_id": {"type": "integer"}, "revision_id": {"type": "integer", "description": "Source revision reviewed by the approver"}, "version": {"type": "integer", "description": "Version of that source revision"}}})
+    json!({"type": "object", "required": ["article_id", "revision_id", "version","translation_revision_id","translation_version"], "properties": {"article_id": {"type": "integer"}, "translation_revision_id":{"type":"integer"}, "translation_version":{"type":"integer"}, "revision_id": {"type": "integer", "description": "Published source revision reviewed by the approver"}, "version": {"type": "integer", "description": "Version of that source revision"}}})
 }
 fn rate_in() -> Value {
     json!({"type": "object", "required": ["article_id"], "properties": {"article_id": {"type": "integer"}, "revision_id": {"type": "integer"}, "useful": {"type": "boolean", "nullable": true}}})

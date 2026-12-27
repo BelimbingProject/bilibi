@@ -25,6 +25,8 @@ pub struct Localization {
     pub title: String,
     pub status: String,
     pub revision_number: i32,
+    pub revision_id: i64,
+    pub version: i64,
     pub parent_number: i32,
     pub outdated: bool,
 }
@@ -33,6 +35,7 @@ pub struct Localization {
 pub struct Localizations {
     pub source_article_id: i64,
     pub source_language: Option<String>,
+    pub source_published: bool,
     pub source_number: Option<i32>,
     pub source_revision_id: Option<i64>,
     pub source_version: Option<i64>,
@@ -41,6 +44,7 @@ pub struct Localizations {
 
 #[derive(Clone, Debug)]
 pub(crate) struct OutdatedTranslation {
+    pub version: i64,
     pub revision_id: i64,
     pub article_id: i64,
     pub language: String,
@@ -371,7 +375,7 @@ impl Knowledge {
             .ok_or(Error::NotFound)?;
         let root_row = client
             .query_opt(
-                "SELECT a.language, r.number, r.id, r.version \
+                "SELECT a.language, r.number, r.id, r.version, r.status = 'published' AND a.published_revision_id = r.id \
                  FROM core_knowledge_articles a \
                  JOIN core_knowledge_revisions r \
                    ON r.tenant_id=a.tenant_id \
@@ -385,11 +389,11 @@ impl Knowledge {
         let source_number = root_row.as_ref().map(|row| row.get(1));
         let rows = client
             .query(
-                "SELECT a.id, a.language, COALESCE(a.parent_number, 1), r.title, r.status, r.number \
+                "SELECT a.id, a.language, COALESCE(a.parent_number, 1), r.title, r.status, r.number, r.id, r.version \
                  FROM core_knowledge_articles a \
                  JOIN core_knowledge_revisions r \
                    ON r.tenant_id=a.tenant_id \
-                  AND r.id=COALESCE(a.published_revision_id, a.active_revision_id) \
+                  AND r.id=COALESCE(a.active_revision_id, a.published_revision_id) \
                  WHERE a.tenant_id=$1 AND a.parent_article_id=$2 AND a.deleted_at IS NULL \
                  ORDER BY a.language ASC",
                 &[&scope.tenant(), &root_id],
@@ -406,6 +410,8 @@ impl Knowledge {
                     title: r.get(3),
                     status: r.get(4),
                     revision_number: r.get(5),
+                    revision_id: r.get(6),
+                    version: r.get(7),
                     outdated: source_number.is_some_and(|number| parent_number < number),
                 }
             })
@@ -413,6 +419,7 @@ impl Knowledge {
         Ok(Localizations {
             source_article_id: root_id,
             source_language,
+            source_published: root_row.as_ref().is_some_and(|row| row.get(4)),
             source_number,
             source_revision_id: root_row.as_ref().map(|row| row.get(2)),
             source_version: root_row.as_ref().map(|row| row.get(3)),
@@ -594,25 +601,33 @@ impl Knowledge {
         article_id: i64,
         source_revision_id: i64,
         source_version: i64,
+        translation: (i64, i64),
     ) -> Result<(i64, i32, i32)> {
         let scope = self.fresh(client, scope, APPROVE).await?;
         let row = client
             .query_opt(
-                "SELECT a.parent_article_id, a.parent_number, pr.number, pr.id, pr.version \
+                "SELECT a.parent_article_id, a.parent_number, pr.number, pr.id, pr.version, tr.id, tr.version \
                  FROM core_knowledge_articles a \
                  JOIN core_knowledge_articles p \
                    ON p.tenant_id=a.tenant_id AND p.id=a.parent_article_id AND p.deleted_at IS NULL \
                  JOIN core_knowledge_revisions pr \
                    ON pr.tenant_id=p.tenant_id \
-                  AND pr.id=COALESCE(p.published_revision_id, p.active_revision_id) \
+                  AND pr.id=p.published_revision_id AND pr.status='published' AND pr.deleted_at IS NULL \
+                 JOIN core_knowledge_revisions tr ON tr.tenant_id=a.tenant_id \
+                  AND tr.id=COALESCE(a.active_revision_id, a.published_revision_id) AND tr.deleted_at IS NULL \
                  WHERE a.tenant_id=$1 AND a.id=$2 AND a.deleted_at IS NULL",
                 &[&scope.tenant(), &article_id],
             )
             .await?
-            .ok_or_else(|| Error::refused("This article is not a translation of another article."))?;
+            .ok_or_else(|| Error::refused("Publish the source article before reviewing this translation."))?;
         if source_revision_id != row.get::<_, i64>(3) || source_version != row.get::<_, i64>(4) {
             return Err(Error::refused(
                 "The source changed. Review the latest revision.",
+            ));
+        }
+        if translation != (row.get(5), row.get(6)) {
+            return Err(Error::refused(
+                "The translation changed. Review the latest revision.",
             ));
         }
         let parent_id: i64 = row.get(0);
@@ -628,6 +643,7 @@ impl Knowledge {
         article_id: i64,
         source_revision_id: i64,
         source_version: i64,
+        translation: (i64, i64),
     ) -> Result<Revision> {
         if tx.context().tenant != scope.tenant() {
             return Err(Error::Forbidden);
@@ -640,6 +656,7 @@ impl Knowledge {
                 article_id,
                 source_revision_id,
                 source_version,
+                translation,
             )
             .await?;
         if old_num != latest_num {
@@ -680,7 +697,7 @@ impl Knowledge {
         let rows = client
             .query(
                 "SELECT a.id, a.language, r.title, r.status, \
-                        p.id, pr.title, COALESCE(a.parent_number, 1), pr.number, pr.id, pr.version, r.id \
+                        p.id, pr.title, COALESCE(a.parent_number, 1), pr.number, pr.id, pr.version, r.id, r.version \
                  FROM core_knowledge_articles a \
                  JOIN core_knowledge_revisions r \
                    ON r.tenant_id=a.tenant_id \
@@ -690,7 +707,7 @@ impl Knowledge {
                    ON p.tenant_id=a.tenant_id AND p.id=a.parent_article_id AND p.deleted_at IS NULL \
                  JOIN core_knowledge_revisions pr \
                    ON pr.tenant_id=p.tenant_id \
-                  AND pr.id=COALESCE(p.published_revision_id, p.active_revision_id) \
+                  AND pr.id=p.published_revision_id AND pr.status='published' \
                   AND pr.deleted_at IS NULL \
                  WHERE a.tenant_id=$1 AND a.deleted_at IS NULL \
                    AND COALESCE(a.parent_number, 1) < pr.number \
@@ -712,6 +729,7 @@ impl Knowledge {
                 source_revision_id: r.get(8),
                 source_version: r.get(9),
                 revision_id: r.get(10),
+                version: r.get(11),
             })
             .collect())
     }

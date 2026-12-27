@@ -87,6 +87,20 @@ impl Page<PortalScope, Error> for PortalPages {
     fn render<'a>(&'a self, request: PageRequest<'a, PortalScope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
             let portal = request.scope.ok_or(Error::Unauthorized)?;
+            if request.operation == "article" {
+                let page = PortalHelpArticle::new(self.0.clone(), request.path)?;
+                let (article, vote) = page.load(request.db, portal).await?;
+                // Count the navigation, never a socket mount or a later revision.
+                let _ = self
+                    .0
+                    .portal_record_view(request.db, portal, page.article_id, article.revision_id)
+                    .await;
+                return Ok(PageBody {
+                    html: page.render_article(&article, vote)?.to_string(),
+                    live: true,
+                    title: Some(article.title),
+                });
+            }
             let mut state = self
                 .state(
                     request.db,
@@ -96,20 +110,6 @@ impl Page<PortalScope, Error> for PortalPages {
                     request.query,
                 )
                 .await?;
-            // Count a navigation once. Mounting the live socket also builds state.
-            let title = if request.operation == "article" {
-                let id = request
-                    .path
-                    .get("id")
-                    .and_then(|s| s.parse::<i64>().ok())
-                    .filter(|n| *n > 0)
-                    .ok_or(Error::NotFound)?;
-                let article = self.0.portal_article(request.db, portal, id).await?;
-                let _ = self.0.portal_record_view(request.db, portal, id).await;
-                Some(article.title)
-            } else {
-                None
-            };
             let body = state
                 .update(LiveRequest {
                     db: request.db,
@@ -121,7 +121,7 @@ impl Page<PortalScope, Error> for PortalPages {
             Ok(PageBody {
                 html: body.html,
                 live: true,
-                title,
+                title: None,
             })
         })
     }
@@ -158,12 +158,12 @@ impl PortalPages {
         Ok(match operation {
             "list" => Box::new(PortalHelpList::new(self.0.clone(), query)?),
             "article" => {
-                let id = path
-                    .get("id")
-                    .and_then(|s| s.parse::<i64>().ok())
-                    .filter(|n| *n > 0)
-                    .ok_or(Error::NotFound)?;
-                Box::new(PortalHelpArticle::new(db, self.0.clone(), portal, id).await?)
+                let page = PortalHelpArticle::new(self.0.clone(), path)?;
+                let client = db.get().await?;
+                self.0
+                    .portal_revision_id(&**client, portal, page.article_id)
+                    .await?;
+                Box::new(page)
             }
             "home_panel" => Box::new(PortalHomeSearch::new(self.0.clone(), path)?),
             _ => return Err(Error::NotFound),
@@ -504,17 +504,27 @@ struct PortalHelpArticle {
 }
 
 impl PortalHelpArticle {
-    async fn new(
-        db: &mut Db,
-        knowledge: Arc<Knowledge>,
-        portal: &PortalScope,
-        article_id: i64,
-    ) -> Result<Self> {
-        let _ = knowledge.portal_article(db, portal, article_id).await?;
+    fn new(knowledge: Arc<Knowledge>, path: &HashMap<String, String>) -> Result<Self> {
+        let article_id =
+            params::positive_id(path.get("id").map(String::as_str)).ok_or(Error::NotFound)?;
         Ok(Self {
             knowledge,
             article_id,
         })
+    }
+
+    async fn load(
+        &self,
+        db: &mut Db,
+        portal: &PortalScope,
+    ) -> Result<(CustomerArticle, Option<bool>)> {
+        let client = db.get().await?;
+        let article = self
+            .knowledge
+            .portal_article_on(&**client, portal, self.article_id)
+            .await?;
+        let vote = crate::ratings::customer_vote(&**client, portal, article.revision_id).await?;
+        Ok((article, vote))
     }
 
     fn render_article(&self, article: &CustomerArticle, vote: Option<bool>) -> Result<Html> {
@@ -530,7 +540,11 @@ impl PortalHelpArticle {
             ..Header::default()
         })?;
 
-        let content = render(Markdown::new(&article.body_markdown))?;
+        let content = if article.body_markdown.trim().is_empty() {
+            Html::text(&article.summary)
+        } else {
+            render(Markdown::new(&article.body_markdown))?
+        };
 
         let yes_variant = if vote == Some(true) {
             ButtonVariant::Primary
@@ -627,6 +641,7 @@ impl PortalHelpArticle {
 impl LiveState<PortalScope, Error> for PortalHelpArticle {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, PortalScope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
+            let mut notice = None;
             if let LiveInput::Event(value) = request.input {
                 if value.get("type").and_then(Value::as_str) != Some("portal_rate") {
                     return Err(Error::Invalid);
@@ -642,7 +657,7 @@ impl LiveState<PortalScope, Error> for PortalHelpArticle {
                     "clear" => None,
                     _ => return Err(Error::Invalid),
                 };
-                let _ = self
+                match self
                     .knowledge
                     .portal_rate(
                         request.db,
@@ -651,17 +666,21 @@ impl LiveState<PortalScope, Error> for PortalHelpArticle {
                         Some(revision_id),
                         vote,
                     )
-                    .await?;
+                    .await
+                {
+                    Ok(_) => {}
+                    Err(Error::Refused(_)) => {
+                        notice = Some((
+                            bilibi_ui::StatusKind::Error,
+                            "The article changed. Read it again before voting.".into(),
+                        ))
+                    }
+                    Err(error) => return Err(error),
+                }
             }
-            let article = self
-                .knowledge
-                .portal_article(request.db, request.scope, self.article_id)
-                .await?;
-            let vote = self
-                .knowledge
-                .portal_rating(request.db, request.scope, self.article_id)
-                .await?;
+            let (article, vote) = self.load(request.db, request.scope).await?;
             Ok(LiveBody {
+                notice,
                 html: self.render_article(&article, vote)?.to_string(),
                 rows: 1,
                 ..LiveBody::default()

@@ -597,7 +597,7 @@ inventory::submit! {
             path: "/portal/help/articles/{id}/files/{public_id}",
             service: portal_web::FILES_SERVICE,
             operation: "file",
-            access: Access::Portal(bilibi_portal::PORTAL_ACCOUNT),
+            access: Access::Portal(PORTAL_VIEW),
         },
     )
 }

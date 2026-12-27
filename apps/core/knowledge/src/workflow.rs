@@ -299,7 +299,12 @@ impl SubjectAdapter for RevisionOwner {
                         bilibi_authz::authorize_key(tx, scope, PUBLISH).await?;
                         check_schedule_window(tx, tenant, subject.id, to).await?;
                     }
-                    ("approved", "draft") | ("expired", "draft") => {
+                    ("expired", "draft") => {
+                        return Err(Error::refused(
+                            "Reopen the article through Knowledge to start a new draft.",
+                        ))
+                    }
+                    ("approved", "draft") => {
                         if before.author_id == scope.user()
                             || bilibi_authz::holds_proof(tx, scope, MANAGE).await?
                         {
@@ -548,7 +553,6 @@ inventory::submit! {
                 edge("approved", "published", "Publish", None),
                 edge("published", "expired", "Unpublish or expire", None),
                 edge("approved", "expired", "Expire elapsed schedule", None),
-                edge("expired", "draft", "Reopen as draft", Some(AUTHOR)),
             ],
         }),
     )

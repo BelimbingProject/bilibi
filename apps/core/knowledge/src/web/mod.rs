@@ -342,6 +342,18 @@ pub(crate) fn render(template: impl Template) -> Result<Html> {
     Html::render(&template).map_err(|_| Error::Internal)
 }
 
+fn translation_review(value: &Value, article_id: i64) -> Result<Value> {
+    let (source, translation) = value["key"]
+        .as_str()
+        .and_then(|key| key.split_once('/'))
+        .ok_or(Error::Invalid)?;
+    let (id, version) = parse_revision_key(source)?;
+    let (translation_id, translation_version) = parse_revision_key(translation)?;
+    Ok(
+        serde_json::json!({"article_id": article_id, "revision_id": id, "version": version, "translation_revision_id":translation_id,"translation_version":translation_version}),
+    )
+}
+
 fn event_revision(value: &Value) -> Result<(i64, i64)> {
     parse_revision_key(value["key"].as_str().ok_or(Error::Invalid)?)
 }

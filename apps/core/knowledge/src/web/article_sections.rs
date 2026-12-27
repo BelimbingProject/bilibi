@@ -261,6 +261,8 @@ impl ArticlePage {
                 ..ActionLink::default()
             })?);
             if can_approve
+                && locs.source_published
+                && rev.active_revision_id == Some(rev.id)
                 && locs
                     .source_number
                     .is_some_and(|number| rev.parent_number.unwrap_or(1) < number)
@@ -269,7 +271,7 @@ impl ArticlePage {
                     id: "knowledge-mark-current-btn",
                     button_type: "button",
                     event: "mark_current",
-                    data_key: &format!("{source_id}:{version}"),
+                    data_key: &format!("{source_id}:{version}/{}:{}", rev.id, rev.version),
                     working: "Saving…",
                     body: Html::text("Mark up to date"),
                     ..Button::default()

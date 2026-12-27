@@ -356,7 +356,13 @@ impl TabsState {
                         id: &format!("knowledge-outdated-mark-{}", item.article_id),
                         button_type: "button",
                         event: "mark_current",
-                        data_key: &format!("{}:{}", item.source_revision_id, item.source_version),
+                        data_key: &format!(
+                            "{}:{}/{}:{}",
+                            item.source_revision_id,
+                            item.source_version,
+                            item.revision_id,
+                            item.version
+                        ),
                         name: "article_id",
                         value: &item.article_id.to_string(),
                         working: "Saving…",

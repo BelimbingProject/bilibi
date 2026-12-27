@@ -108,6 +108,7 @@ impl ArticlePage {
                     "article_id": self.article_id,
                     "revision_id": self.edit_base.0,
                     "version": self.edit_base.1,
+                    "submit_for_review": form.get("mode").is_some_and(|mode| mode == "in_review"),
                     "publish": form.get("mode").is_some_and(|mode| mode == "publish"),
                     "body_markdown": body_md,
                 });
@@ -465,7 +466,6 @@ impl ArticlePage {
                 }
             }
             "mark_current" => {
-                let (source_id, version) = event_revision(value)?;
                 match self
                     .pages
                     .submit(
@@ -474,7 +474,7 @@ impl ArticlePage {
                         credential,
                         "mark_current",
                         "core.knowledge.localization.mark_current",
-                        json!({"article_id": self.article_id, "revision_id": source_id, "version": version}),
+                        super::translation_review(value, self.article_id)?,
                         "The translation could not be marked up to date.",
                     )
                     .await?

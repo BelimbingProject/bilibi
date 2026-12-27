@@ -482,7 +482,21 @@ impl Knowledge {
         self.media
             .open_attachment(db, fresh_portal.scope(), public_id)
             .await
-            .map_err(map_media_db_error)
+            .map_err(|err| {
+                use bilibi_media::Error as MediaError;
+                match err {
+                    MediaError::Busy => Error::Busy,
+                    MediaError::Database(error) => error,
+                    MediaError::NotFound
+                    | MediaError::AttachmentUnavailable
+                    | MediaError::ScanPending
+                    | MediaError::Quarantined
+                    | MediaError::ScanFailed
+                    | MediaError::NotScanned
+                    | MediaError::Purged => Error::NotFound,
+                    _ => Error::Internal,
+                }
+            })
     }
 }
 

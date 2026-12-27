@@ -24,7 +24,9 @@ pub struct Citation {
 impl Citation {
     /// Stable AI citation key (`knowledge:<article>@<revision>#<slug>`).
     pub fn key(&self) -> String {
-        let fragment = if !self.slug.is_empty() {
+        let fragment = if !self.slug.is_empty()
+            && !(self.slug == passages::INTRO_SLUG && self.start < self.end)
+        {
             self.slug.clone()
         } else {
             format!("{}-{}", self.start, self.end)

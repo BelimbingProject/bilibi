@@ -60,6 +60,18 @@ fn check_vote_revision(expected: Option<i64>, current: i64) -> Result<()> {
     Ok(())
 }
 
+// Call only with a revision from the same authorized portal read.
+pub(crate) async fn customer_vote(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    portal: &PortalScope,
+    revision_id: i64,
+) -> Result<Option<bool>> {
+    Ok(client.query_opt(
+        "SELECT useful FROM core_knowledge_votes WHERE tenant_id=$1 AND revision_id=$2 AND voter_kind='customer' AND voter_id=$3",
+        &[&portal.scope().tenant(), &revision_id, &portal.person().get()],
+    ).await?.map(|r| r.get(0)))
+}
+
 impl Knowledge {
     pub async fn rating(
         &self,
@@ -277,15 +289,7 @@ impl Knowledge {
         let rev_id = self
             .portal_revision_id(&**client, &fresh, article_id)
             .await?;
-        let voter = fresh.person().get();
-        Ok(client
-            .query_opt(
-                "SELECT useful FROM core_knowledge_votes \
-                 WHERE tenant_id=$1 AND revision_id=$2 AND voter_kind='customer' AND voter_id=$3",
-                &[&fresh.scope().tenant(), &rev_id, &voter],
-            )
-            .await?
-            .map(|r| r.get(0)))
+        customer_vote(&**client, &fresh, rev_id).await
     }
 
     pub async fn portal_rate(
@@ -372,6 +376,7 @@ impl Knowledge {
         db: &mut Db,
         portal: &PortalScope,
         article_id: i64,
+        revision_id: i64,
     ) -> Result<()> {
         let client = db.get_mut().await?;
         let fresh = PortalScope::seal(
@@ -383,6 +388,9 @@ impl Knowledge {
         let rev_id = self
             .portal_revision_id(&**client, &fresh, article_id)
             .await?;
+        if rev_id != revision_id {
+            return Ok(());
+        }
         let mut tx = self
             .boundary
             .begin(client, fresh.mutation_context("portal.knowledge.viewed"))

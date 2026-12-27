@@ -279,7 +279,7 @@ impl ArticlePage {
                     variant: ButtonVariant::Primary,
                     event: "transition_article",
                     name: "key",
-                    value: &format!("publish:{key}"),
+                    value: &format!("{}:{key}", if governed { "in_review" } else { "publish" }),
                     working,
                     body: Html::text(label),
                     ..Button::default()
@@ -308,13 +308,22 @@ impl ArticlePage {
                     ..Button::default()
                 })?);
             }
-            if rev.published_revision_id.is_some() && (can_publish || can_approve) {
+            if let Some(id) = rev
+                .published_revision_id
+                .filter(|_| can_publish || can_approve)
+            {
+                let version = if id == rev.id {
+                    rev.version
+                } else {
+                    let client = db.get().await?;
+                    crate::store::revision(&**client, scope, id).await?.version
+                };
                 header_actions.push(&render(Button {
                     id: "knowledge-article-unpublish",
                     button_type: "button",
                     event: "transition_article",
                     name: "key",
-                    value: &format!("unpublish:{key}"),
+                    value: &format!("unpublish:{id}:{version}"),
                     working: "Unpublishing…",
                     body: Html::text("Unpublish"),
                     ..Button::default()
@@ -735,7 +744,7 @@ impl ArticlePage {
                     button_type: "submit",
                     variant: ButtonVariant::Primary,
                     name: "content[mode]",
-                    value: "publish",
+                    value: if governed { "in_review" } else { "publish" },
                     working: "Saving…",
                     body: Html::text(if governed {
                         "Submit for review"

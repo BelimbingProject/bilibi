@@ -46,7 +46,7 @@ Audiences form a three-rung visibility ladder (`internal`, `partner`, `external`
 | `core.knowledge.gap.record` | `core.knowledge.view` | Record an unanswered question (`without_approval`, PII-scrubbed, deduplicated) |
 | `core.knowledge.gap.list` | `core.knowledge.view` | List unanswered questions ordered by `ask_count` |
 
-Passage answers include a `url` for the exact staff citation trace. Opening it requires staff Knowledge access, even for a passage retrieved by a Domain bot.
+Staff answers link to the exact citation trace. Customer answers link to the signed-in Help article.
 
 ## Pages, record panels, dashboard and portal Help
 
@@ -60,9 +60,11 @@ Every application using the standard web host includes Knowledge through its dec
 
 The Articles tab’s Audience filter shows only the selected audience. The staff list and record panels open the working revision. Global search opens the published article when a newer draft exists.
 
-To certify a translation, an approver calls `core.knowledge.localization.mark_current` with the translation’s `article_id` and the reviewed source’s `revision_id` and `version` from `source_revision_id` and `source_version` in the localization list.
+For a review-only submission, send `submit_for_review: true` on create or save, or transition to `in_review`. Without a company rule the operation refuses. Use `publish: true` to follow the current company rule or publish directly when none exists. For `unpublish`, pass the published revision’s `revision_id` and `version`, even when a newer revision is scheduled.
 
-Portal downloads also require `portal.account.view` and stream through Media after the article and attachment checks. Customer votes use the portal account directly (`Pending::HumanOnly`, [ADR 16](../../../docs/architecture/decisions/16-customer-accounts-and-portal.md)). For a portal visibility hook, use `PortalVisibilityHook::new(check)`. Each published revision counts at most one view per reader per day.
+To certify a translation, an approver calls `core.knowledge.localization.mark_current` with the translation’s `article_id`. From the localization list, pass the published source’s `source_revision_id` and `source_version` as `revision_id` and `version`, and the translation item’s `revision_id` and `version` as `translation_revision_id` and `translation_version`.
+
+Portal downloads use the same Help permission as the article and stream through Media after the article and attachment checks. Customer votes use the portal account directly (`Pending::HumanOnly`, [ADR 16](../../../docs/architecture/decisions/16-customer-accounts-and-portal.md)). For a portal visibility hook, use `PortalVisibilityHook::new(check)`. Each published revision counts at most one view per reader per day.
 
 ## Privacy and scheduled work
 

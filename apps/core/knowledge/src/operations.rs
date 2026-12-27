@@ -9,8 +9,8 @@ use crate::{
         answer_json, article_id_schema, ask_schema, citations_schema, create_schema,
         customer_ask_schema, delete_schema, file_read_output, file_read_schema, gap_dismiss_schema,
         gap_list_schema, gap_record_schema, get_schema, link_schema, list_output, obj_output,
-        optional_revision_id, parse_gap_input, parse_id_version, parse_link_input, parse_search,
-        parse_string_list, parse_transition, parse_unlink_input, revision_json, save_schema,
+        parse_gap_input, parse_id_version, parse_link_input, parse_search, parse_string_list,
+        parse_transition, parse_unlink_input, required_revision_id, revision_json, save_schema,
         search_schema, transition_schema, unlink_schema,
     },
     operations_write::{CREATE_ARTICLE, SAVE_ARTICLE},
@@ -167,7 +167,7 @@ impl ReadHandler for ReadOp {
                             .ask_on(sql, scope, &q)
                             .await
                             .map_err(|e| map_err(e, "text"))?;
-                        Ok(answer_json(ans))
+                        Ok(answer_json(ans, false))
                     })
                     .await
                 }
@@ -197,7 +197,7 @@ impl ReadHandler for ReadOp {
                             .ask_customer_on(sql, scope, &q)
                             .await
                             .map_err(|e| map_err(e, "text"))?;
-                        Ok(answer_json(ans))
+                        Ok(answer_json(ans, true))
                     })
                     .await
                 }
@@ -457,7 +457,7 @@ impl WriteHandler for SimpleWrite {
                             tx,
                             scope,
                             article_id,
-                            optional_revision_id(input)?,
+                            required_revision_id(input)?,
                             version,
                         )
                         .await
@@ -523,7 +523,7 @@ impl SimpleWrite {
                         sql,
                         scope,
                         article_id,
-                        optional_revision_id(input)?,
+                        required_revision_id(input)?,
                         version,
                     )
                     .await
