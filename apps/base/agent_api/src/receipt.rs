@@ -224,6 +224,20 @@ impl Receipt {
     }
 }
 
+// A denied read omits a link. A failed query must abort the entire lookup
+// so the caller can retry it with a fresh transaction.
+fn receipt_access<T>(result: Result<T>) -> Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(
+            Error::Forbidden
+            | Error::InvalidInput(_)
+            | Error::Backend(Database::Forbidden | Database::Unauthorized),
+        ) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 impl Plans {
     pub(crate) async fn receipt(
         &self,
@@ -374,8 +388,8 @@ impl Plans {
         };
         let (results, links) = if saved.review.is_some() {
             if self
-                .receipt_scope(tx, &live.scope, workplace)
-                .await
+                .receipt_scope(tx, &live.scope, workplace, &[])
+                .await?
                 .is_some()
             {
                 answer["tenant_id"] = json!(workplace.tenant);
@@ -391,29 +405,13 @@ impl Plans {
                 let (workplace, reference) = records.remove(&row)?;
                 Some((index, workplace, reference))
             });
-            self.resolve_review_receipt(tx, &live.scope, refs).await
+            self.resolve_review_receipt(tx, &live.scope, refs).await?
         } else {
-            let scope = match self
-                .workplace_proof(
-                    tx,
-                    self.plan_scope(
-                        tx,
-                        &live.scope,
-                        &live.scope,
-                        operations,
-                        WorkplaceSource::Plan(workplace),
-                    ),
-                )
-                .await
-            {
-                Ok(scope) if scope.current_company() == workplace.company => scope,
-                Ok(_)
-                | Err(
-                    Error::Forbidden
-                    | Error::InvalidInput(_)
-                    | Error::Backend(Database::Forbidden | Database::Unauthorized),
-                ) => return Ok(answer),
-                Err(error) => return Err(error),
+            let Some(scope) = self
+                .receipt_scope(tx, &live.scope, workplace, operations)
+                .await?
+            else {
+                return Ok(answer);
             };
             answer["tenant_id"] = json!(workplace.tenant);
             answer["work_company_id"] = json!(workplace.company);
@@ -437,6 +435,7 @@ impl Plans {
             answer["results"] = json!(results);
         }
         if !links.is_empty() {
+            answer["next"] = json!(crate::result_page::next_instruction(&links));
             answer["links"] = json!(links);
         }
         Ok(answer)
@@ -447,16 +446,16 @@ impl Plans {
         tx: &Transaction<'_>,
         live: &Scope,
         workplace: Workplace,
-    ) -> Option<Scope> {
+        operations: &[PlannedOperation],
+    ) -> Result<Option<Scope>> {
         if workplace.tenant != live.tenant() {
-            return None;
+            return Ok(None);
         }
         let source = WorkplaceSource::Plan(workplace);
         let scope = self
-            .workplace_proof(tx, self.plan_scope(tx, live, live, &[], source))
-            .await
-            .ok()?;
-        (scope.current_company() == workplace.company).then_some(scope)
+            .workplace_proof(tx, self.plan_scope(tx, live, live, operations, source))
+            .await;
+        Ok(receipt_access(scope)?.filter(|scope| scope.current_company() == workplace.company))
     }
 
     pub(crate) async fn resolve_review_receipt(
@@ -464,7 +463,7 @@ impl Plans {
         tx: &Transaction<'_>,
         live: &Scope,
         refs: impl Iterator<Item = (usize, Workplace, Value)>,
-    ) -> (Vec<Value>, Vec<Value>) {
+    ) -> Result<(Vec<Value>, Vec<Value>)> {
         let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
         for (index, workplace, reference) in refs {
             if workplace.tenant == live.tenant() {
@@ -481,21 +480,23 @@ impl Plans {
                 tenant: live.tenant(),
                 company,
             };
-            if let Some(scope) = self.receipt_scope(tx, live, workplace).await {
-                if let Ok((group_results, group_links)) =
-                    self.resolve_receipt(tx, &scope, &group, None).await
-                {
-                    results.extend(group_results);
-                    for link in group_links {
-                        if !links.contains(&link) {
-                            links.push(link);
-                        }
-                    }
+            let Some(scope) = self.receipt_scope(tx, live, workplace, &[]).await? else {
+                continue;
+            };
+            let Some((group_results, group_links)) =
+                receipt_access(self.resolve_receipt(tx, &scope, &group, None).await)?
+            else {
+                continue;
+            };
+            results.extend(group_results);
+            for link in group_links {
+                if !links.contains(&link) {
+                    links.push(link);
                 }
             }
         }
         results.sort_by_key(|record| record["index"].as_u64());
-        (results, links)
+        Ok((results, links))
     }
 
     /// Resolve only the exact saved record. A merge can redirect a reference

@@ -595,9 +595,11 @@ pub(crate) fn collect_links(resolved: &[Option<ResolvedLink>]) -> Vec<Value> {
 
 /// Build the `next` instruction for a completed write or saved review.
 pub fn next_instruction(links: &[Value]) -> String {
+    let mut seen = BTreeSet::new();
     let urls: Vec<&str> = links
         .iter()
         .filter_map(|link| link.get("url").and_then(Value::as_str))
+        .filter(|url| seen.insert(*url))
         .collect();
     if urls.is_empty() {
         return "Tell the person what was saved. No Bilibi view link was returned for these changes; never invent a URL.".to_owned();
@@ -622,13 +624,14 @@ pub fn next_instruction(links: &[Value]) -> String {
 /// and saved reviews so text-only clients see both the links and the rule.
 pub fn links_text(body: &Value) -> Option<String> {
     let links = body.get("links").and_then(Value::as_array);
+    let mut seen = BTreeSet::new();
     let urls: Vec<(Option<&str>, &str)> = links
         .into_iter()
         .flatten()
         .filter_map(|item| {
             let url = item.get("url").and_then(Value::as_str)?;
             let title = item.get("title").and_then(Value::as_str);
-            Some((title, url))
+            seen.insert(url).then_some((title, url))
         })
         .collect();
     if urls.is_empty() {
@@ -688,7 +691,7 @@ pub fn retarget_origin(origin: &str, body: &mut Value) {
         }
     }
     if let Some(links) = body.get("links").and_then(Value::as_array) {
-        if !links.is_empty() {
+        if !links.is_empty() && body.get("next").is_some() {
             body["next"] = json!(next_instruction(links));
         }
     }

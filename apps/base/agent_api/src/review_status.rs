@@ -113,7 +113,7 @@ async fn read_in(
         .into_iter()
         .flatten()
         .filter_map(crate::receipt::review_record);
-    let (records, links) = plans.resolve_review_receipt(tx, live, records).await;
+    let (records, links) = plans.resolve_review_receipt(tx, live, records).await?;
     if matches!(status.as_str(), "saved" | "edited_and_saved") {
         answer["next"] = json!(crate::result_page::next_instruction(&links));
     }

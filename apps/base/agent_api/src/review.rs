@@ -396,7 +396,14 @@ impl Reviews {
         tx.batch_execute(crate::plans::WORKPLACE_PROOF_BOUNDS)
             .await
             .map_err(bilibi_database::Error::from)?;
-        let live = authority.verify(&tx).await?.scope;
+        let lock_error = |error: bilibi_database::Error| {
+            if error.is_retryable_lock_contention() {
+                bilibi_database::Error::Conflict
+            } else {
+                error
+            }
+        };
+        let live = authority.verify(&tx).await.map_err(lock_error)?.scope;
         let holder = live.agent().ok_or(Error::Forbidden)?;
         if (live.tenant(), live.user(), holder.connection())
             != (scope.tenant(), scope.user(), connection)
@@ -412,7 +419,7 @@ impl Reviews {
                 &[&id, &scope.tenant(), &scope.user(), &connection, &session],
             )
             .await
-            .map_err(bilibi_database::Error::from)?
+            .map_err(|error| lock_error(error.into()))?
             .ok_or(Error::Forbidden)?;
         let current: String = existing.get(0);
         let saved = saved_positions(existing.get(3), &existing.get(4))?;

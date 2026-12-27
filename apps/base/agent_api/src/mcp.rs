@@ -227,9 +227,14 @@ pub async fn dispatch(
                     Ok(value) => {
                         let text =
                             (name == "review_entries").then(|| crate::review::text_summary(&value));
-                        let note = matches!(name, "commit" | "review_status")
-                            .then(|| crate::result_page::links_text(&value))
-                            .flatten();
+                        let note = (name == "commit"
+                            || (name == "review_status"
+                                && matches!(
+                                    value["status"].as_str(),
+                                    Some("saved" | "edited_and_saved")
+                                )))
+                        .then(|| crate::result_page::links_text(&value))
+                        .flatten();
                         result(id, tool_result_with_note(value, false, text, note))
                     }
                     Err(Invoke::Protocol(code, message)) => error(id, code, &message),
@@ -968,8 +973,8 @@ async fn run_tool(
 }
 
 /// The browser frame adapter calls the exact tool dispatcher an MCP App host
-/// calls. Protocol and business refusals remain tool results; storage faults
-/// stay errors for the live page boundary.
+/// calls. Return receipt read failures to the card for a read-only retry.
+/// Other storage faults stay errors for the live page boundary.
 pub async fn card_call(
     db: &mut Db,
     registry: &Registry,
@@ -988,7 +993,11 @@ pub async fn card_call(
             attach_commit_outcome(name, &mut body, false);
             Ok(tool_result(body, true))
         }
-        Err(Invoke::Failed(Error::Backend(backend))) if storage(&backend) => Err(backend),
+        Err(Invoke::Failed(Error::Backend(backend)))
+            if name != "review_status" && storage(&backend) =>
+        {
+            Err(backend)
+        }
         Err(Invoke::Failed(reason)) => {
             let unknown_outcome = matches!(
                 reason,

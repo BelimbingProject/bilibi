@@ -543,11 +543,14 @@ async fn main() -> Result<()> {
     let progress = mcp_call(&addr, &auth, "tools/call", status_args.clone())
         .await?
         .json();
+    let progress_text = progress["result"]["content"].to_string();
     let progress = &progress["result"]["structuredContent"];
     run.check(
         "An interrupted review reports exactly the saved row and keeps the remainder open",
         partial["result"]["isError"] == true
             && progress["status"] == "open"
+            && progress.get("next").is_none()
+            && !progress_text.contains("Where to see the completed work")
             && progress["saved_rows"] == json!([0])
             && progress["links"][0]["url"] == expected_url
             && !progress.to_string().contains("WalkWidgets"),
