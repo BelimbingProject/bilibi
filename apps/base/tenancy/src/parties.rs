@@ -164,6 +164,17 @@ pub trait OrganisationDirectory: Send + Sync {
     ) -> ProofFuture<'a, Vec<NamedOrganisation>> {
         Box::pin(async { Ok(Vec::new()) })
     }
+    /// The companies whose records this actor may see at all, before any
+    /// capability: where it works and meets the company's sign-in policy, or
+    /// every operating company for a system principal. The default is none,
+    /// until Core Company binds the directory.
+    fn workplaces<'a>(
+        &'a self,
+        _client: &'a dyn ProofClient,
+        _scope: &'a Scope,
+    ) -> ProofFuture<'a, Vec<NamedOrganisation>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
     /// The companies this staff actor may work in: its explicit desks, an
     /// archived one flagged (`NamedOrganisation::archived`) because it stays
     /// readable while every write into it is refused. No capability is asked,
@@ -312,6 +323,19 @@ impl PartyProofs {
     ) -> Result<Vec<NamedOrganisation>> {
         match self.directory.get() {
             Some(directory) => directory.work_organisations(client, scope, keys).await,
+            None => Ok(Vec::new()),
+        }
+    }
+    /// The companies whose records the actor may see
+    /// (`OrganisationDirectory::workplaces`); none when no Company owner is
+    /// installed.
+    pub async fn workplaces(
+        &self,
+        client: &dyn ProofClient,
+        scope: &Scope,
+    ) -> Result<Vec<NamedOrganisation>> {
+        match self.directory.get() {
+            Some(directory) => directory.workplaces(client, scope).await,
             None => Ok(Vec::new()),
         }
     }

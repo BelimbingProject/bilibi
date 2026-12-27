@@ -41,14 +41,10 @@ pub(crate) async fn reach(
     if scope.principal().is_some() {
         return Ok(None);
     }
-    let reachable = bilibi_company::Directory.reachable(client, scope).await?;
-    let mut companies = Vec::with_capacity(reachable.len());
-    for company in reachable {
-        if bilibi_tenancy::satisfies_sign_in(client, scope, company.id).await? {
-            companies.push(company.id.get());
-        }
-    }
-    Ok(Some(companies))
+    let companies = bilibi_company::Directory.workplaces(client, scope).await?;
+    Ok(Some(
+        companies.iter().map(|company| company.id.get()).collect(),
+    ))
 }
 /// The SQL test that team alias `t` is visible to a reader whose reach is
 /// the bigint[] parameter `reach`: a team without a company, or one of a

@@ -26,17 +26,13 @@ pub async fn bind_workplaces<'a>(
     if !sql.contains(INPUT) {
         return Ok(Cow::Borrowed(sql));
     }
-    let reachable = PARTIES
+    let companies = PARTIES
         .get()
         .ok_or(Error::Internal)?
-        .reachable_organisations(client, scope)
+        .workplaces(client, scope)
         .await?;
     workplaces.clear();
-    for company in reachable {
-        if bilibi_tenancy::satisfies_sign_in(client, scope, company.id).await? {
-            workplaces.push(company.id.get());
-        }
-    }
+    workplaces.extend(companies.iter().map(|company| company.id.get()));
     params.push(workplaces);
     let parameter = format!("${}::bigint[]", params.len());
     Ok(Cow::Owned(sql.replace(INPUT, &parameter)))

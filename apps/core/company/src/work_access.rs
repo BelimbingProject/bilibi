@@ -254,7 +254,9 @@ pub async fn work_keys(
     bilibi_authz::keys_reaching(client, scope, &ids, keys).await
 }
 
-async fn signed_in_desk_companies(
+/// Where `scope` works and meets the sign-in policy; every operating company
+/// for a system principal or a tenant-setup operator.
+pub(crate) async fn signed_in_desk_companies(
     client: &dyn ProofClient,
     scope: &Scope,
 ) -> Result<Vec<bilibi_tenancy::NamedOrganisation>> {

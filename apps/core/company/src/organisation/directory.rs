@@ -258,6 +258,13 @@ impl OrganisationDirectory for Directory {
     ) -> ProofFuture<'a, Vec<NamedOrganisation>> {
         Box::pin(crate::work_companies(client, scope, keys))
     }
+    fn workplaces<'a>(
+        &'a self,
+        client: &'a dyn ProofClient,
+        scope: &'a Scope,
+    ) -> ProofFuture<'a, Vec<NamedOrganisation>> {
+        Box::pin(crate::work_access::signed_in_desk_companies(client, scope))
+    }
     fn reachable<'a>(
         &'a self,
         client: &'a dyn ProofClient,

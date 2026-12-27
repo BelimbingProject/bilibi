@@ -449,11 +449,12 @@ impl BulkData {
         };
         let fields = match &definition.bulk_update {
             Some(bulk) => {
-                let allowed = if registered.company_scoped && scope.current_company().is_none() {
-                    update_companies(client, scope, bulk.capability)
-                        .await?
-                        .len()
-                        == 1
+                let allowed = if registered.company_scoped {
+                    let companies = update_companies(client, scope, bulk.capability).await?;
+                    match scope.current_company() {
+                        Some(current) => companies.iter().any(|company| company.id == current),
+                        None => companies.len() == 1,
+                    }
                 } else {
                     held.contains(UPDATE_VIEW) && held.contains(bulk.capability)
                 };

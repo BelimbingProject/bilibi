@@ -28,16 +28,25 @@ pub(super) async fn check(
         .await?;
     let before = free().await?.is_some();
     bilibi_tenancy::resume_row_locks(&tx).await?;
-    grants
+    let scope = grants
         .prove(&tx, claims, true, "provider-lock", None)
         .await?;
     let after = free().await?.is_some();
+    // Company 1 asks for no sign-in of its own, so a connection held to
+    // another company is not told to sign in there.
+    let other_company = bilibi_party_ids::OrganisationId::new(1)?;
+    let refusal = bilibi_tenancy::connection_sign_in_refusal(&*tx, &scope, other_company).await?;
+    let reached = bilibi_tenancy::reaches_work_company(&*tx, &scope, other_company).await?;
     tx.rollback().await?;
     println!(
         "provider free before the connection is locked: {before}; held after: {}",
         !after
     );
-    if !before || after {
+    println!(
+        "other company reached: {reached}; sign-in asked for it: {}",
+        refusal.is_some()
+    );
+    if !before || after || reached || refusal.is_some() {
         return Err(Error::Conflict.into());
     }
     Ok(())

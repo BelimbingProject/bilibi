@@ -1576,9 +1576,6 @@ pub async fn satisfies_sign_in(
     scope: &Scope,
     company: OrganisationId,
 ) -> Result<bool> {
-    if scope.pinned_company.is_some_and(|bound| bound != company) {
-        return Ok(false);
-    }
     let Some(evidence) = scope.sign_in_evidence() else {
         return Ok(true);
     };
@@ -1598,12 +1595,16 @@ pub async fn satisfies_sign_in(
 }
 
 /// Whether the account works in `company` now, by desk, and signed in the way
-/// that company requires ([`satisfies_sign_in`]).
+/// that company requires ([`satisfies_sign_in`]). A provider-pinned AI
+/// connection works only in its pinned company.
 pub async fn reaches_work_company(
     client: &dyn ProofClient,
     scope: &Scope,
     company: OrganisationId,
 ) -> Result<bool> {
+    if scope.pinned_company.is_some_and(|bound| bound != company) {
+        return Ok(false);
+    }
     let verifier = scope
         .authentication
         .verifier
