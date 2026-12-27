@@ -1,9 +1,11 @@
-//! A missing desk is not a grant and not a refusal.
+//! A desk (or explicit All desks grant) is the access gate for company-scoped
+//! work (ADR 19).
 //!
-//! A role reaches the tenant's operating companies. A trading partner, another
-//! tenant's company, a soft-deleted company and company 0 do not. A browser
-//! session, and an AI connection through the sign-in it was approved with,
-//! still has to satisfy a company that enforces SSO.
+//! A staff account reaches only the operating companies where it holds a desk
+//! (or All desks) and the required role capability. A trading partner, another
+//! tenant's company, a soft-deleted company and company 0 are always refused.
+//! A browser session, and an AI connection through the sign-in it was approved
+//! with, still has to satisfy a company that enforces SSO.
 use bilibi_activity::{Activities, Common, Draft, EventInput};
 use bilibi_agent_api::{
     plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},

@@ -1,6 +1,6 @@
 //! Import, export and bulk-update contracts (ADR 01): the pages and agents
 //! call the same ones. Reads cover the record types a person may import,
-//! the tenant's runs and row results, their own exports, their company's bulk
+//! visible runs and row results, their own exports, visible bulk
 //! updates, the fields they may set in bulk, and the saved mappings; reviewed writes map a run and start
 //! its dry run or real run, cancel it, save or delete mappings, start an
 //! export of a list, and start or stop a bulk update.

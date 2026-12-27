@@ -13,7 +13,7 @@ Core stores only these facts. Nothing else is in Core.
 | Name | 1 to 200 characters; sibling teams have different names |
 | Kind | A code of the tenant's `core.team.kind` pick-list. Core starts with "Team" (locked); a tenant adds its own words, such as crew, pod or squad |
 | Parent team | Optional. No loops; teams nest at most 5 levels deep (`MAX_DEPTH`) |
-| Company | Optional. One the manager works in (a desk there) |
+| Company | Optional. One the manager works in (a desk there, or All desks) |
 | Leads | One or more members marked lead. A team always keeps at least one |
 | Members | Active staff accounts, at most 5000 per team. A person may belong to several teams |
 | Roles | Optional. Authorization roles the team gives its members (below) |

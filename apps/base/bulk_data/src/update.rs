@@ -357,9 +357,9 @@ pub(crate) enum Chosen<'a> {
     },
 }
 
-/// The live workplaces where the person holds both the Imports pages and the
-/// type's bulk-update capability. A list of keys means any of them, so each is
-/// asked on its own.
+/// The live workplaces where the person holds both Bulk updates
+/// (`admin.bulk-update.view`) and the type's bulk-update capability. A list of
+/// keys means any of them, so each is asked on its own.
 async fn update_companies(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
@@ -980,7 +980,7 @@ impl BulkData {
         Ok(run)
     }
 
-    /// An update of the person's company, with its counts.
+    /// A visible bulk update, with its counts.
     pub async fn update(
         &self,
         client: &(impl GenericClient + Sync),
@@ -1000,7 +1000,7 @@ impl BulkData {
         Ok(run)
     }
 
-    /// The newest updates of the tenant, with their counts, marked
+    /// The newest visible bulk updates, with their counts, marked
     /// as their pages show them.
     pub async fn updates(
         &self,

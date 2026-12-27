@@ -1,7 +1,7 @@
 //! Staff errors `dispatch` draws inside the workspace shell.
 //!
-//! A missing desk does not stop a page: company is a field on the record, and
-//! the host does not create a Person or a desk (ADR 19).
+//! The host does not replace a page when the session has no desk and does not
+//! create a Person or a desk (ADR 19).
 //! A signed-in staff error renders the shared error card in the shell, and so
 //! does an address no route matches ([`unrouted`]). A signed-out visitor, a
 //! request that is not a page, and a debug server error stay with the
