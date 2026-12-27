@@ -168,38 +168,6 @@ fn csv(header: &str, rows: impl IntoIterator<Item = String>) -> Vec<u8> {
     text.into_bytes()
 }
 
-async fn detail(
-    pages: &PageService<Scope, bilibi_database::Error>,
-    db: &mut Db,
-    scope: &Scope,
-    id: i64,
-    (name, value): (&str, &str),
-) -> Result<String, Failure> {
-    Ok(pages
-        .0
-        .render(PageRequest {
-            db,
-            operation: "detail",
-            scope: Some(scope),
-            path: &HashMap::from([("id".to_owned(), id.to_string())]),
-            query: &HashMap::from([(name.to_owned(), value.to_owned())]),
-            body: &[],
-            framed: false,
-        })
-        .await?
-        .html)
-}
-/// Each row once, by its own id; its cells carry longer ids.
-fn rows_shown(html: &str) -> i64 {
-    html.split("id=\"import-row-")
-        .skip(1)
-        .filter(|rest| {
-            let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-            digits > 0 && rest[digits..].starts_with('"')
-        })
-        .count() as i64
-}
-
 fn start(
     pool: &bilibi_database_pool::Pool,
     app: &bilibi_web::App,
@@ -1214,8 +1182,28 @@ async fn main() -> Result<(), Failure> {
     let pages = app
         .services
         .get::<PageService<Scope, bilibi_database::Error>>("base/bulk_data.pages")?;
-    let html = detail(&pages, db, &admin.scope, again, ("page", "99")).await?;
-    let shown = rows_shown(&html);
+    let html = pages
+        .0
+        .render(PageRequest {
+            db,
+            operation: "detail",
+            scope: Some(&admin.scope),
+            path: &HashMap::from([("id".to_owned(), again.to_string())]),
+            query: &HashMap::from([("page".to_owned(), "99".to_owned())]),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .html;
+    // Each row once, by its own id; its cells carry longer ids.
+    let shown = html
+        .split("id=\"import-row-")
+        .skip(1)
+        .filter(|rest| {
+            let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+            digits > 0 && rest[digits..].starts_with('"')
+        })
+        .count() as i64;
     let checked = run.preview.error;
     let expected = (checked - 1) % 25 + 1;
     // A full last page has as many rows as any other, so the last row proves
@@ -1226,18 +1214,6 @@ async fn main() -> Result<(), Failure> {
     );
     if checked == 0 || shown != expected || !last {
         return Err("the import's rows did not move to the last page".into());
-    }
-
-    // Choosing the import step before any import used to hide the results with
-    // the filter that switches back to the check.
-    let html = detail(&pages, db, &admin.scope, again, ("pass", "run")).await?;
-    let shown = rows_shown(&html);
-    let filter = html.contains("id=\"import-results-pass\"");
-    println!(
-        "/imports/{{id}}?pass=run before any import shows {shown} rows, filter shown: {filter}"
-    );
-    if run.run.done() != 0 || shown != 0 || !filter {
-        return Err("choosing the import step before any import lost the filter".into());
     }
 
     let _ = stop.send(true);

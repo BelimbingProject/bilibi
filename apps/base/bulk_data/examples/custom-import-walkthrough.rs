@@ -543,6 +543,26 @@ async fn main() -> Result<(), Failure> {
             .await?
             == json!([]),
     )?;
+    // Choosing the import step after a check used to remove the results with
+    // their filter, which left no way back to the checked rows.
+    let mut page = manager.page(db, id).await?;
+    for (step, rows) in [("run", 0), ("preview", 2)] {
+        let html = manager
+            .event(
+                db,
+                &mut *page,
+                json!({"type":"filters","filters[pass]":step}),
+            )
+            .await?
+            .html;
+        let shown = (1..=2)
+            .filter(|row| html.contains(&format!("id=\"import-row-{row}\"")))
+            .count();
+        check(
+            &format!("before any import, the {step} step shows {rows} rows and the results filter"),
+            shown == rows && html.contains("id=\"import-results-pass\""),
+        )?;
+    }
     let real = manager.pass(db, id, &mapping, false).await?;
     check(
         "one valid row committed and one refused",
