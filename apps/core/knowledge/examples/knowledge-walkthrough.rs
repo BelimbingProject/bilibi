@@ -16,7 +16,7 @@ use bilibi_authz::{
     SystemPrincipalDefinition, SystemScope, VocabularyContribution, VOCABULARY,
 };
 use bilibi_bulk_data::BulkData;
-use bilibi_database::{Change, Db, Error, MutationBoundary};
+use bilibi_database::{Change, Db, MutationBoundary};
 use bilibi_knowledge::{
     Citation, CustomerQuery, GapInput, Knowledge, PortalHelpHook, PortalVisibilityHook, Reference,
     APPROVE, AUTHOR, CUSTOMER_ASK, GAP_RECORD, MANAGE, PORTAL_ENABLED, PORTAL_HELP_HOOKS,
@@ -41,19 +41,12 @@ use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::sync::{
-    atomic::{AtomicUsize, Ordering},
-    Arc, OnceLock,
-};
 use std::time::Duration;
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
 
 const BOT_PRINCIPAL: &str = "walkthrough-help-bot";
-
-static SEARCH_BOUNDARY: OnceLock<Arc<MutationBoundary>> = OnceLock::new();
-static VIEWS: AtomicUsize = AtomicUsize::new(0);
 
 inventory::submit! {
     Contribution::new(
@@ -71,7 +64,7 @@ inventory::submit! {
     Contribution::new(
         PORTAL_HELP_HOOKS, "core/knowledge.walkthrough.language",
         Provenance { module: "core/knowledge", source: file!(), line: line!() },
-        &PortalHelpHook::PreferredLanguage(|_, _| Box::pin(async { Ok(Some("de".into())) })),
+        &PortalHelpHook::PreferredLanguage(|_, _, _| Box::pin(async { Ok(Some("de".into())) })),
     )
 }
 
@@ -79,35 +72,18 @@ inventory::submit! {
     Contribution::new(
         PORTAL_HELP_HOOKS, "core/knowledge.walkthrough.search",
         Provenance { module: "core/knowledge", source: file!(), line: line!() },
-        &PortalHelpHook::Search(|db, reader, _| Box::pin(async move {
-            let boundary = SEARCH_BOUNDARY.get().ok_or(Error::Internal)?;
-            let (tenant, person) = (reader.tenant(), reader.person());
-            let mut tx = reader.begin(db, boundary, "walkthrough.help_search").await?;
-            tx.mutate(move |sql| Box::pin(async move {
-                let row = sql.query_one(
-                    "INSERT INTO walkthrough_help_searches (tenant_id, person_id)
-                     VALUES ($1, $2) RETURNING id",
-                    &[&tenant, &person],
-                ).await?;
-                Ok(((), vec![Change {
-                    kind: "walkthrough.help_search".into(),
-                    id: row.get(0),
-                    old: Value::Null,
-                    new: json!({}),
-                }]))
-            })).await?;
-            tx.commit().await
-        })),
-    )
-}
-
-inventory::submit! {
-    Contribution::new(
-        PORTAL_HELP_HOOKS, "core/knowledge.walkthrough.view",
-        Provenance { module: "core/knowledge", source: file!(), line: line!() },
-        &PortalHelpHook::ArticleView(|_, _, _, _| Box::pin(async {
-            VIEWS.fetch_add(1, Ordering::Relaxed);
-            Ok(())
+        &PortalHelpHook::Search(|sql, tenant, person, _| Box::pin(async move {
+            let row = sql.query_one(
+                "INSERT INTO walkthrough_help_searches (tenant_id, person_id)
+                 VALUES ($1, $2) RETURNING id",
+                &[&tenant, &person],
+            ).await?;
+            Ok(vec![Change {
+                kind: "walkthrough.help_search".into(),
+                id: row.get(0),
+                old: Value::Null,
+                new: json!({}),
+            }])
         })),
     )
 }
@@ -359,7 +335,6 @@ async fn main() -> Result<(), BoxError> {
     let boundary = app
         .services
         .get::<MutationBoundary>("base/database.mutations")?;
-    SEARCH_BOUNDARY.get_or_init(|| boundary.clone());
     let auth = app
         .services
         .get::<Authentication>("base/tenancy.authentication")?;
@@ -1796,10 +1771,8 @@ async fn main() -> Result<(), BoxError> {
         )
         .await?;
     ensure(
-        !english.articles.is_empty()
-            && english.articles.iter().all(|a| a.language == "en")
-            && search_count(db, &portal_customer).await? == 0,
-        "an explicit language wins and browsing does not count as a search",
+        !english.articles.is_empty() && english.articles.iter().all(|a| a.language == "en"),
+        "an explicit language wins",
     )?;
     for (term, visible) in [
         ("passphrase", false),
@@ -1849,8 +1822,13 @@ async fn main() -> Result<(), BoxError> {
         .portal_record_view(db, &portal_customer, external_id, -1)
         .await?;
     ensure(
-        search_count(db, &portal_customer).await? == 5 && VIEWS.load(Ordering::Relaxed) == 2,
-        "hooks receive searches including misses and repeat views but skip stale revisions",
+        search_count(db, &portal_customer).await? == 0
+            && knowledge
+                .rating(db, &manager, external_id)
+                .await?
+                .view_count
+                == 1,
+        "direct searches record no activity and repeat or stale visits add no daily views",
     )?;
 
     // Turn `knowledge.portal_enabled` off and verify portal reads answer NotFound, then restore it.
@@ -2416,8 +2394,8 @@ async fn main() -> Result<(), BoxError> {
             })
             .await?;
         ensure(
-            search_count(db, &portal_customer).await? == 6,
-            "a searched Help URL records one search",
+            search_count(db, &portal_customer).await? == 0,
+            "a searched Help URL records no activity",
         )?;
         let mut list = portal_pages
             .0
@@ -2449,11 +2427,16 @@ async fn main() -> Result<(), BoxError> {
         .await?;
         ensure(
             response.html.contains("Invoice payment options")
-                && search_count(db, &portal_customer).await? == 7,
+                && search_count(db, &portal_customer).await? == 1,
             "the toolbar search returns results and commits one contributed write",
         )?;
+        let language = json!({
+            "type": "filters", "filters[search]": "invoice", "filters[language]": "en"
+        });
+        let page = json!({"type": "page", "page": "2"});
         for input in [
-            LiveInput::Params(&search_query),
+            LiveInput::Event(&language),
+            LiveInput::Event(&page),
             LiveInput::Params(&search_query),
             LiveInput::Refresh,
         ] {
@@ -2466,8 +2449,8 @@ async fn main() -> Result<(), BoxError> {
             .await?;
         }
         ensure(
-            search_count(db, &portal_customer).await? == 8,
-            "a changed live address records once and refreshes leave the count alone",
+            search_count(db, &portal_customer).await? == 1,
+            "language changes, pagination, address updates and refreshes record no activity",
         )?;
         let portal_art = portal_pages
             .0
@@ -2482,8 +2465,7 @@ async fn main() -> Result<(), BoxError> {
             })
             .await?;
         ensure(
-            portal_art.html.contains("Did this answer your question?")
-                && VIEWS.load(Ordering::Relaxed) == 3,
+            portal_art.html.contains("Did this answer your question?"),
             "/portal/help/articles/{id} renders usefulness prompt",
         )?;
         // Exercise the same event permit as the live host. Calling the

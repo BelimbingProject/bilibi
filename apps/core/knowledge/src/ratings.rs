@@ -382,17 +382,6 @@ impl Knowledge {
         if rev_id != revision_id {
             return Ok(());
         }
-        // A repeat visit can matter to a contributor even when today's view was counted.
-        for (id, hook) in &self.portal_help_hooks {
-            if let crate::PortalHelpHook::ArticleView(view) = hook {
-                if view(db, crate::PortalHelpReader(&fresh), article_id, rev_id)
-                    .await
-                    .is_err()
-                {
-                    crate::portal::portal_help_hook_failed(id);
-                }
-            }
-        }
         let mut tx = self
             .boundary
             .begin(

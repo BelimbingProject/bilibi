@@ -77,15 +77,14 @@ Portal downloads use the same Help permission as the article and stream through 
 
 ### Portal Help contributions
 
-Register each `PortalHelpHook` with its own `Contribution::new` ID under `bilibi_knowledge::PORTAL_HELP_HOOKS`. The [walkthrough](examples/knowledge-walkthrough.rs) registers all three. Keep access checks on `PORTAL_HOOKS`. A `PortalVisibilityHook::check` future can borrow both the proof client and portal scope for the duration of the check. These optional callbacks run after access checks. Help logs failed contributions by ID and continues serving the reader.
+Register each `PortalHelpHook` with its own `Contribution::new` ID under `bilibi_knowledge::PORTAL_HELP_HOOKS`. The [walkthrough](examples/knowledge-walkthrough.rs) registers both hooks. Keep access checks on `PORTAL_HOOKS`. A `PortalVisibilityHook::check` future can borrow both the proof client and portal scope for the duration of the check. Help runs the callbacks after access checks and logs failures by contribution ID.
 
-All three callbacks receive a `PortalHelpReader`. It exposes the tenant ID, person ID and, for company customers, organisation ID. Use those IDs for tenant and customer scoping. Use `PortalHelpReader::begin` with the supplied unit of work and your module’s mutation boundary to attribute writes to the customer.
+Both callbacks receive the signed-in reader’s tenant and person IDs for scoping.
 
 - `PreferredLanguage` receives a proof client. The first valid code in module and contribution ID order ranks matching articles first before pagination. Other languages remain available. An explicit language filter takes precedence.
-- `Search` receives the caller’s mutable `Db` and trimmed search text, including searches with no matches. A nonblank `portal_search`, a Help URL with a search or a changed live search counts once. Redraws and page corrections do not count.
-- `ArticleView` receives the caller’s mutable `Db`, article ID and revision ID on each current `portal_record_view`, including repeat visits. Socket refreshes, ratings and downloads do not count.
+- `Search` runs when a live Help toolbar event changes the search text to a nonblank value. It receives the trimmed text and a borrowed SQL transaction. Use that transaction for the contribution’s writes and return the corresponding `Change` records. Core owns attribution, audit capture and commit.
 
-Register a contribution only in an installed module that owns the corresponding portal feature. Use reader IDs, searches and view history only for that feature. Keep search text out of logs and audit payloads. Declare any retained personal data through [Base Personal Data](../../base/personal_data/README.md) so access, erasure and retention apply.
+Register a contribution only in an installed module that owns the corresponding portal feature. Use reader IDs and searches only for that feature. Keep search text out of logs and audit payloads. Declare any retained personal data through [Base Personal Data](../../base/personal_data/README.md) so access, erasure and retention apply.
 
 ## Privacy and scheduled work
 

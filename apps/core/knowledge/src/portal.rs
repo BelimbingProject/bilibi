@@ -9,13 +9,13 @@ use crate::{
     Knowledge, PORTAL_ENABLED, PORTAL_HOOKS, PORTAL_VIEW,
 };
 use bilibi_authz::authorize_portal;
-use bilibi_database::{Db, Error, MutationBoundary, MutationTransaction, Result};
+use bilibi_database::{Change, Db, Error, Result};
 use bilibi_module_registry::Catalog;
 use bilibi_settings::{Settings, Target as SettingTarget};
 use bilibi_tenancy::{PortalScope, ProofClient, ProofFuture};
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
-use tokio_postgres::{GenericClient, Row};
+use tokio_postgres::{GenericClient, Row, Transaction};
 
 static INSTALLED_PORTAL_HOOKS: OnceLock<Vec<&'static PortalVisibilityHook>> = OnceLock::new();
 
@@ -24,34 +24,7 @@ pub struct PortalVisibilityHook {
     pub check: for<'a> fn(&'a dyn ProofClient, &'a PortalScope) -> ProofFuture<'a, bool>,
 }
 
-pub struct PortalHelpReader<'a>(pub(crate) &'a PortalScope);
-
-impl PortalHelpReader<'_> {
-    pub fn tenant(&self) -> i64 {
-        self.0.scope().tenant()
-    }
-
-    pub fn person(&self) -> i64 {
-        self.0.person().get()
-    }
-
-    pub fn organisation(&self) -> Option<i64> {
-        self.0.organisation().map(|id| id.get())
-    }
-
-    pub async fn begin<'a>(
-        &self,
-        db: &'a mut Db,
-        boundary: &MutationBoundary,
-        action: &'static str,
-    ) -> Result<MutationTransaction<'a>> {
-        boundary
-            .begin(db.get_mut().await?, self.0.mutation_context(action))
-            .await
-    }
-}
-
-pub(crate) fn portal_help_hook_failed(id: &str) {
+fn portal_help_hook_failed(id: &str) {
     bilibi_module_registry::server_log!(
         Warning,
         "Knowledge portal Help contribution failed"
@@ -64,19 +37,15 @@ pub(crate) fn portal_help_hook_failed(id: &str) {
 /// Visibility remains exclusively with [`PortalVisibilityHook`] and Core.
 pub enum PortalHelpHook {
     /// Rank this language first when the reader hasn't filtered by language.
-    PreferredLanguage(
-        for<'a> fn(&'a dyn ProofClient, PortalHelpReader<'a>) -> ProofFuture<'a, Option<String>>,
-    ),
+    PreferredLanguage(for<'a> fn(&'a dyn ProofClient, i64, i64) -> ProofFuture<'a, Option<String>>),
     /// A submitted, nonblank search, including a miss. Treat the text as private.
-    Search(for<'a> fn(&'a mut Db, PortalHelpReader<'a>, &'a str) -> ProofFuture<'a, ()>),
-    /// A navigation to the current article and revision, including repeat visits.
-    ArticleView(for<'a> fn(&'a mut Db, PortalHelpReader<'a>, i64, i64) -> ProofFuture<'a, ()>),
+    Search(for<'a> fn(&'a Transaction<'_>, i64, i64, &'a str) -> ProofFuture<'a, Vec<Change>>),
 }
 
 pub(crate) enum SearchMode {
     Detailed,
     Submitted,
-    Refresh,
+    List,
 }
 
 #[derive(Clone, Debug)]
@@ -332,6 +301,7 @@ impl Knowledge {
         let client = db.get().await?;
         let fresh = self.check_portal_access(&**client, portal).await?;
         let tenant = fresh.scope().tenant();
+        let person = fresh.person().get();
         let cats = categories::categories_on(&**client, fresh.scope(), "external").await?;
         let text = query.text.trim();
         let page = query.page.max(1);
@@ -352,7 +322,7 @@ impl Knowledge {
         if lang.is_none() {
             for (id, hook) in &self.portal_help_hooks {
                 if let PortalHelpHook::PreferredLanguage(read) = hook {
-                    match read(&**client, PortalHelpReader(&fresh)).await {
+                    match read(&**client, tenant, person).await {
                         Ok(Some(code)) if crate::valid_code(&code) => {
                             preferred = Some(code);
                             break;
@@ -402,10 +372,24 @@ impl Knowledge {
             };
             articles.push(decode_customer_article(row, attached));
         }
-        if !text.is_empty() && !matches!(mode, SearchMode::Refresh) {
+        if !text.is_empty() && matches!(mode, SearchMode::Submitted) {
             for (id, hook) in &self.portal_help_hooks {
                 if let PortalHelpHook::Search(search) = hook {
-                    if search(db, PortalHelpReader(&fresh), text).await.is_err() {
+                    let result = async {
+                        let mut tx = self
+                            .boundary
+                            .begin(db.get_mut().await?, fresh.mutation_context(*id))
+                            .await?;
+                        tx.mutate(|sql| {
+                            Box::pin(
+                                async move { Ok(((), search(sql, tenant, person, text).await?)) },
+                            )
+                        })
+                        .await?;
+                        tx.commit().await
+                    }
+                    .await;
+                    if result.is_err() {
                         portal_help_hook_failed(id);
                     }
                 }

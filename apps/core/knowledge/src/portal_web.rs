@@ -104,7 +104,7 @@ impl Page<PortalScope, Error> for PortalPages {
                 return Err(Error::NotFound);
             }
             let body = PortalHelpList::new(self.0.clone(), request.query)?
-                .view(request.db, portal, SearchMode::Submitted)
+                .view(request.db, portal, SearchMode::List)
                 .await?;
             Ok(PageBody {
                 html: body.html,
@@ -237,14 +237,14 @@ impl PortalHelpList {
         if found.articles.is_empty() && self.list.page > 1 {
             let requested = self.list.page;
             self.list.page = 1;
-            found = self.discover(db, portal, SearchMode::Refresh).await?;
+            found = self.discover(db, portal, SearchMode::List).await?;
             self.list.page = requested;
             self.list.clamp_to_last_page(
                 found.total.unsigned_abs().div_ceil(self.list.page_size),
                 true,
             );
             if self.list.page > 1 {
-                found = self.discover(db, portal, SearchMode::Refresh).await?;
+                found = self.discover(db, portal, SearchMode::List).await?;
             }
         }
         let langs = self.knowledge.portal_languages(db, portal).await?;
@@ -372,7 +372,7 @@ impl PortalHelpList {
 impl LiveState<PortalScope, Error> for PortalHelpList {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, PortalScope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
-            let previous = self.search_text().to_owned();
+            let mut mode = SearchMode::List;
             match request.input {
                 LiveInput::Params(query) => {
                     self.list =
@@ -380,10 +380,14 @@ impl LiveState<PortalScope, Error> for PortalHelpList {
                 }
                 LiveInput::Event(value) => match value.get("type").and_then(Value::as_str) {
                     Some("filters") => {
+                        let previous = self.search_text().to_owned();
                         self.list.apply_filters(
                             &params::form_values_checked(value, FILTERS_FORM, params::FIELD_LIMIT)
                                 .map_err(Error::refused)?,
                         );
+                        if previous != self.search_text() {
+                            mode = SearchMode::Submitted;
+                        }
                     }
                     Some("page") => self
                         .list
@@ -397,11 +401,6 @@ impl LiveState<PortalScope, Error> for PortalHelpList {
                 },
                 LiveInput::Refresh => {}
             }
-            let mode = if previous == self.search_text() {
-                SearchMode::Refresh
-            } else {
-                SearchMode::Submitted
-            };
             self.view(request.db, request.scope, mode).await
         })
     }
