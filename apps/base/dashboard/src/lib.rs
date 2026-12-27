@@ -511,7 +511,7 @@ inventory::submit! { Consumer::new::<Provider>(PROVIDERS, "base/dashboard", |ent
 inventory::submit! {
     bilibi_module_registry::Module {
         id: "base/dashboard", layer: bilibi_module_registry::Layer::Base,
-        dependencies: &["base/ports", "base/module_registry", "base/ui", "base/settings", "base/database", "base/tenancy", "base/authz", "base/menu"],
+        dependencies: &["base/module_registry", "base/ui", "base/settings", "base/database", "base/tenancy", "base/authz", "base/menu"],
         migrations: &[("base-dashboard-001-home-panels", include_str!("../migrations/001-home-panels.sql"))], services: &[
             bilibi_module_registry::Service { id: "base/dashboard.catalog", factory: |_| {
                 let catalog = Catalog::discover(&bilibi_module_registry::discover()?)?;
@@ -530,7 +530,7 @@ inventory::submit! {
                 Ok(Arc::new(dashboard))
             }},
             bilibi_module_registry::Service { id: ARRANGEMENTS, factory: |services| {
-                Ok(Arc::new(Arrangements::new(services.get("base/dashboard.catalog")?, services.get("base/settings.store")?, services.get(bilibi_ports::SERVICE)?)))
+                Ok(Arc::new(Arrangements::new(services.get("base/dashboard.catalog")?, services.get("base/settings.store")?)))
             }},
         ],
     }

@@ -8,10 +8,6 @@ The workspace landing page at `/dashboard`. Installed modules contribute its
 widgets and sections; this module owns the catalogue, the page and each
 account's arrangement, and reads no contributor's tables.
 
-## Missing desks
-
-Home shows an error to staff without a desk and an **Open Users** link with the affected count for desk managers who can list users. [Core User](../../core/user/README.md#desks) answers the count through the optional `core/user.missing_desks` port. Home omits the count when it is zero, unavailable or outside the reader’s permissions.
-
 ## Contributing an entry
 
 Two declarations in the module that owns the data (list `base/dashboard` in its

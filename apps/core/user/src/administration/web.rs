@@ -546,14 +546,7 @@ impl Index {
         let desk_access = bulk_desks::load_access(&*tx, scope, can_repair).await?;
         let repairs = if can_repair {
             let ids: Vec<_> = page.entries.iter().map(|entry| entry.id).collect();
-            crate::missing_desks::Repairs::load(
-                &*tx,
-                scope,
-                &self.pages.users,
-                &desk_access.manageable,
-                &ids,
-            )
-            .await?
+            crate::missing_desks::Repairs::load(&*tx, scope, &self.pages.users, &ids).await?
         } else {
             Default::default()
         };

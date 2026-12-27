@@ -620,9 +620,9 @@ Saved notification, pin and database-query icons use the bare names in the [UI i
 **Missing desks.** A user who can open Users (`admin.user.list`) and manage desks (`admin.user.desk.manage`) sees the number of active staff without a desk on Home and Users. **Show these users** opens the **Without a desk** filter. The count follows the same sign-in rules as the staff picker and excludes invitations, disabled accounts, retired identities and customers. A desk in an archived company still counts while that company exists.
 
 - **Add desk** on the row or user record assigns a desk in the current writable operating company or, if none, the primary company. The button appears only when the reader can assign there. The picker still offers other companies within reach.
-- The alert offers one plan at a time, up to `agent_api.plan_max_operations`. If the reader needs a first desk, the first click assigns only that desk. The count refreshes after each plan.
+- The alert counts all missing desks. Its button assigns only the affected users on the current page, in the order shown, up to `agent_api.plan_max_operations`. When the reader is among them, their own first desk is a separate step. The count refreshes after each plan.
 - `core.user.desk.set` accepts `if_missing: true` with `assigned: true`. The repair checks again under the account lock that the staff member is active and has no desk. A concurrent change stops the whole plan.
-- The `core/user.missing_desks` read port takes JSON `null` and returns the count as an integer. It requires both permissions.
+- The **Missing desks** section on the default Home dashboard requires both permissions. It disappears when the count reaches zero.
 
 `core.user.desk.list` lists the tenant's staff and their desks, one row per desk and one row without a company for staff who have none, filtered by company or search text. It needs `admin.user.view` and is a tenant-setup read, so an operator can call it with `tenant_id`.
 

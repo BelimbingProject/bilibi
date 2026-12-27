@@ -9,7 +9,7 @@ mod desks_dialog;
 mod person;
 mod sso;
 
-pub(crate) use dashboard::{People, Stats};
+pub(crate) use dashboard::{MissingDesks, People, Stats};
 pub(crate) use desks::{escape_like, Desks, COMPANY_DESKS_TARGET};
 pub(crate) use person::PersonAccounts;
 pub(crate) use sso::CompanySso;

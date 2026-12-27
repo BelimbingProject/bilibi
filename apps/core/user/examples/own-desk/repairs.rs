@@ -70,6 +70,22 @@ pub(super) async fn verify(
     .await?;
     assert!(refreshed.contains("2 active users have no desk"));
     let remaining_key = repair_key(&refreshed)?;
+    assert!(refreshed.contains("Add 2 desks in"));
+    // A click from the previous view cannot assign Alpha after filtering to Beta.
+    let filtered = users_page(
+        db,
+        pages,
+        contracts,
+        scope,
+        token,
+        &[
+            json!({"type":"filters","filters[search]":"Repair Beta"}),
+            json!({"type":"repair_desk","key":remaining_key}),
+        ],
+    )
+    .await?;
+    assert!(filtered.contains("Add 1 desk in") && !filtered.contains("Repair Alpha"));
+    assert_eq!(repair_key(&filtered)?, "100:batch:931");
     let html = users_page(
         db,
         pages,

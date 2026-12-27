@@ -2,13 +2,11 @@
 //! conditional write. The sign-in standing check belongs to live_staff_from.
 use crate::staff_choices::live_staff_from;
 use bilibi_agent_api::page::{Call, PageContracts};
-use bilibi_company::OperatingCompany;
 use bilibi_database::{Db, Error, Result};
-use bilibi_module_registry::{Contribution, Provenance};
-use bilibi_ports::{Port, PortClient, PortFuture, PortProvider, PORTS};
-use bilibi_tenancy::Scope;
+use bilibi_party_ids::OrganisationId;
+use bilibi_tenancy::{NamedOrganisation, OrganisationDirectory, OrganisationSearch, Scope};
 use bilibi_ui::{Alert, Button, ButtonVariant, Cluster, Html, StatusKind};
-use serde_json::{json, Value};
+use serde_json::json;
 use tokio_postgres::GenericClient;
 
 pub(crate) const MISSING: &str = concat!(
@@ -48,35 +46,19 @@ pub(crate) async fn require_missing(
     Ok(())
 }
 
-struct MissingCount;
-impl PortProvider for MissingCount {
-    fn call<'a>(&'a self, client: PortClient<'a>, scope: &'a Scope, body: Value) -> PortFuture<'a> {
-        Box::pin(async move {
-            let () = bilibi_ports::request(body)?;
-            bilibi_ports::on_client!(client, |c| {
-                if !bilibi_authz::holds(c, scope, crate::LIST).await?
-                    || !bilibi_authz::holds(c, scope, crate::DESK_MANAGE).await?
-                {
-                    return Err(Error::Forbidden);
-                }
-                let count: i64 = c
-                    .query_one(&format!("SELECT count(*) {MISSING}"), &[&scope.tenant()])
-                    .await?
-                    .get(0);
-                bilibi_ports::answer(&count)
-            })
-        })
+pub(crate) fn count_label(total: i64) -> String {
+    if total == 1 {
+        "1 active user has no desk".to_string()
+    } else {
+        format!("{total} active users have no desk")
     }
 }
-inventory::submit! { Contribution::new(PORTS, "core/user.missing_desks", Provenance {
-    module: "core/user", source: file!(), line: line!()
-}, &Port { provider: &MissingCount }) }
 
 /// Keep the company and the bounded set of accounts the administrator saw.
 /// A stale click must never give a newly affected account access instead.
 #[derive(Default)]
 pub(crate) struct Repairs {
-    company: Option<OperatingCompany>,
+    company: Option<NamedOrganisation>,
     total: i64,
     batch: Vec<i64>,
     visible: Vec<i64>,
@@ -87,7 +69,6 @@ impl Repairs {
         client: &(impl GenericClient + Sync),
         scope: &Scope,
         users: &crate::UserService,
-        companies: &[OperatingCompany],
         page: &[i64],
     ) -> Result<Self> {
         let limit = users
@@ -100,28 +81,30 @@ impl Repairs {
             .query_one(
                 &format!(
                     "WITH missing AS (SELECT u.id {MISSING})
-             SELECT count(*), ARRAY(SELECT id FROM missing ORDER BY (id=$2) DESC, id LIMIT $3),
-                ARRAY(SELECT id FROM missing WHERE id=ANY($4)) FROM missing"
+                     SELECT count(*), ARRAY(SELECT id FROM missing WHERE id=ANY($2::bigint[])
+                         ORDER BY array_position($2,id)) FROM missing"
                 ),
-                &[&scope.tenant(), &scope.user(), &limit, &page],
+                &[&scope.tenant(), &page],
             )
             .await?;
-        let mut batch: Vec<i64> = row.get(1);
-        let total = row.get(0);
-        if batch.first() == Some(&scope.user()) {
-            // A first workplace changes the authority for the following writes.
-            batch.truncate(1);
-        }
-        let company = if total > 0 {
-            target(client, scope, companies).await?
+        let visible: Vec<i64> = row.get(1);
+        // Keep the displayed order, including after sorting or changing pages.
+        // Taking one's own first desk changes the authority for later writes.
+        let batch = if visible.contains(&scope.user()) {
+            vec![scope.user()]
         } else {
+            visible.iter().copied().take(limit as usize).collect()
+        };
+        let company = if batch.is_empty() {
             None
+        } else {
+            target(client, scope).await?
         };
         Ok(Self {
             company,
-            total,
+            total: row.get(0),
             batch,
-            visible: row.get(2),
+            visible,
         })
     }
 
@@ -148,24 +131,15 @@ impl Repairs {
         if self.total == 0 {
             return Ok(Html::EMPTY);
         }
-        let mut parts = vec![Html::text(&if self.total == 1 {
-            "1 active user has no desk".to_string()
-        } else {
-            format!("{} active users have no desk", self.total)
-        })];
+        let mut parts = vec![Html::text(&count_label(self.total))];
         if let Some(company) = &self.company {
-            let action = if self.batch.first() == Some(&scope.user()) && self.total > 1 {
+            let count = self.batch.len();
+            let action = if self.batch.first() == Some(&scope.user()) {
                 "Add my desk".to_string()
-            } else if (self.batch.len() as i64) < self.total {
-                if self.batch.len() == 1 {
-                    "Add 1 desk".to_string()
-                } else {
-                    format!("Add {} desks", self.batch.len())
-                }
-            } else if self.total == 1 {
-                "Add desk".to_string()
+            } else if count == 1 {
+                "Add 1 desk".to_string()
             } else {
-                "Add desks".to_string()
+                format!("Add {count} desks")
             };
             parts.push(button(
                 company,
@@ -195,7 +169,7 @@ impl Repairs {
         let Some(company) = &self.company else {
             return Err(Error::Refused(STALE_REPAIR.into()).into());
         };
-        let Some(key) = key.strip_prefix(&format!("{}:", company.id)) else {
+        let Some(key) = key.strip_prefix(&format!("{}:", company.id.get())) else {
             return Err(Error::Refused(STALE_REPAIR.into()).into());
         };
         let ids = if key.starts_with("batch:") {
@@ -217,18 +191,26 @@ impl Repairs {
 async fn target(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
-    companies: &[OperatingCompany],
-) -> Result<Option<OperatingCompany>> {
-    let id = crate::desks::resolve_fallback_company(
+) -> Result<Option<NamedOrganisation>> {
+    let Some(id) = crate::desks::resolve_fallback_company(
         client,
         scope.tenant(),
         scope.current_company().map(|id| id.get()),
     )
-    .await?;
-    Ok(companies
-        .iter()
-        .find(|company| Some(company.id) == id)
-        .cloned())
+    .await?
+    else {
+        return Ok(None);
+    };
+    let company = OrganisationId::new(id).map_err(|_| Error::Internal)?;
+    Ok(bilibi_company::Directory
+        .selectable(
+            client,
+            scope,
+            crate::DESK_MANAGE,
+            OrganisationSearch::among(&[company]),
+        )
+        .await?
+        .pop())
 }
 
 pub(crate) async fn for_user(
@@ -241,9 +223,8 @@ pub(crate) async fn for_user(
     {
         return Ok(None);
     }
-    let companies = crate::desks::manageable_operating_companies(client, scope).await?;
     Ok(Some(Repairs {
-        company: target(client, scope, &companies).await?,
+        company: target(client, scope).await?,
         visible: vec![user],
         ..Default::default()
     }))
@@ -272,10 +253,10 @@ fn alert(id: &str, parts: Vec<Html>) -> Result<Html> {
     })
 }
 
-fn button(company: &OperatingCompany, key: &str, label: &str) -> Result<Html> {
+fn button(company: &NamedOrganisation, key: &str, label: &str) -> Result<Html> {
     crate::panels::render(&Button {
         event: "repair_desk",
-        data_key: &format!("{}:{key}", company.id),
+        data_key: &format!("{}:{key}", company.id.get()),
         variant: ButtonVariant::Secondary,
         button_type: "button",
         working: "Adding…",
@@ -288,7 +269,7 @@ async fn assign(
     db: &mut Db,
     contracts: &PageContracts,
     call: &Call<'_>,
-    company: &OperatingCompany,
+    company: &NamedOrganisation,
     ids: &[i64],
 ) -> bilibi_agent_api::Result<String> {
     if ids.is_empty() {
@@ -296,7 +277,7 @@ async fn assign(
     }
     let inputs = ids
         .iter()
-        .map(|id| json!({"user_id":id,"company_id":company.id,"assigned":true,"if_missing":true}))
+        .map(|id| json!({"user_id":id,"company_id":company.id.get(),"assigned":true,"if_missing":true}))
         .collect();
     // A failed preview wraps the refusal in the plan's per-operation results.
     // The page refreshes the affected users when it displays this message.

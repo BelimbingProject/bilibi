@@ -18,8 +18,7 @@ use bilibi_ui::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest, PanelSpec,
     },
-    ActionLink, Alert, Button, ButtonVariant, Cluster, FlashMap, Html, IconButton, StatusKind,
-    NO_FLASH,
+    ActionLink, Alert, Button, ButtonVariant, FlashMap, Html, IconButton, StatusKind, NO_FLASH,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -424,55 +423,12 @@ async fn desk_setup_href(db: &Db, scope: &Scope) -> Result<Option<String>> {
     Ok(None)
 }
 
-impl Core {
-    async fn missing_desks(&self, db: &Db, scope: &Scope) -> Result<Html> {
-        use bilibi_ports::PortError;
-        let client = db.get().await?;
-        let count = match self
-            .arrangements
-            .ports
-            .call::<_, i64>(&**client, scope, "core/user.missing_desks", &())
-            .await
-        {
-            Ok(0) | Err(PortError::Unavailable(_) | PortError::Refused(Error::Forbidden)) => {
-                return Ok(Html::EMPTY)
-            }
-            Ok(count) => count,
-            Err(PortError::Refused(error)) => return Err(error),
-            Err(PortError::Shape { .. }) => return Err(Error::Internal),
-        };
-        let label = if count == 1 {
-            "1 active user has no desk".to_string()
-        } else {
-            format!("{count} active users have no desk")
-        };
-        let action = Html::render(&Button {
-            href: "/users?resetRequested=without_desk",
-            body: Html::text("Open Users"),
-            ..Button::default()
-        })
-        .map_err(|_| Error::Internal)?;
-        let body = Html::render(&Cluster {
-            parts: vec![Html::text(&label), action],
-        })
-        .map_err(|_| Error::Internal)?;
-        Html::render(&Alert {
-            id: "dashboard-missing-desks",
-            kind: StatusKind::Error,
-            body,
-            ..Alert::default()
-        })
-        .map_err(|_| Error::Internal)
-    }
-}
-
 #[derive(Template)]
 #[template(path = "dashboard.html")]
 struct View<'a> {
     subtitle: String,
     customize: Html,
     no_desk: Html,
-    missing_desks: Html,
     editing: bool,
     flash: FlashMap<'a>,
     widgets: Vec<Placed<'a>>,
@@ -491,7 +447,6 @@ fn render(
     flash: Option<&(StatusKind, String)>,
     arrangement: &Arrangement,
     no_desk_href: Option<&str>,
-    missing_desks: Html,
 ) -> Result<String> {
     let mut messages = NO_FLASH;
     if let Some((kind, message)) = flash {
@@ -574,7 +529,6 @@ fn render(
             button("customize-layout", "Customise").map_err(render_error)?
         },
         no_desk,
-        missing_desks,
         editing,
         flash: messages,
         widgets: placed(&arrangement.grid),
@@ -606,14 +560,7 @@ impl Page<Scope, Error> for DashboardPage {
             let arrangement = self.0.arrangement(db, scope, false).await?;
             let no_desk_href = desk_setup_href(db, scope).await?;
             Ok(PageBody {
-                html: render(
-                    scope,
-                    false,
-                    None,
-                    &arrangement,
-                    no_desk_href.as_deref(),
-                    self.0.missing_desks(db, scope).await?,
-                )?,
+                html: render(scope, false, None, &arrangement, no_desk_href.as_deref())?,
                 live: true,
                 title: None,
             })
@@ -689,7 +636,6 @@ impl LiveState<Scope, Error> for Dash {
                     self.flash.as_ref(),
                     &arrangement,
                     no_desk_href.as_deref(),
-                    self.core.missing_desks(request.db, scope).await?,
                 )?,
                 notice,
                 rows: arrangement.grid.len() + arrangement.sections.len(),
