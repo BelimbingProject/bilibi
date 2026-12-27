@@ -524,14 +524,13 @@ impl UserService {
                     format!("Sign-in is locked. Try again in {duration}."),
                 )]));
             }
-            let limits = self.sign_in_limits(tx.sql()).await?;
-            let mut attempts = self
-                .independent
-                .open("count a wrong password even when the profile save is refused");
-            attempts.try_get().await.map_err(Error::from)?;
             if current_password.len() > crate::password::MAX_LENGTH
                 || !crate::password::verify(current_password, Some(row.get(1))).await?
             {
+                let limits = self.sign_in_limits(tx.sql()).await?;
+                let mut attempts = self
+                    .independent
+                    .open("count a wrong password even when the profile save is refused");
                 self.reset_mail()
                     .sign_in_failed(&mut attempts, tenant, user, limits, true)
                     .await?;

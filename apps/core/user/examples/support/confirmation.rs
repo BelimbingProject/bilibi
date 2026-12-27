@@ -121,7 +121,7 @@ pub(super) async fn run(
     let mut edit = json!({
         "type":"save_profile",
         "profile[name]":"Sam Staff",
-        "profile[email]":"sam.staff@example.test",
+        "profile[email]":"viewer@example.test",
         "profile[landing_menu_id]":"",
         "profile[version]":hidden(&sent.html, "version")?,
         "profile[landing_version]":hidden(&sent.html, "landing_version")?,
@@ -182,6 +182,21 @@ pub(super) async fn run(
         "an active sign-in lock refuses an email change with the correct password",
     )?;
     set_lock(db, false).await?;
+    let unavailable = live
+        .update(LiveRequest {
+            db,
+            scope: &scope,
+            credential: &login.token,
+            input: LiveInput::Event(&edit),
+        })
+        .await?;
+    ensure(
+        unavailable
+            .html
+            .contains("This email address is already in use."),
+        "the confirmed edit asks for another address",
+    )?;
+    edit["profile[email]"] = json!("sam.staff@example.test");
     let saved = live
         .update(LiveRequest {
             db,

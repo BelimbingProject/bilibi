@@ -1,6 +1,6 @@
 //! Reviewed self-profile operation shared by My settings and AI Connect.
 use crate::{
-    accounts::{email_taken, profile_fields, profile_version},
+    accounts::{profile_fields, profile_version},
     identity::read_account,
     AccountError, UserService,
 };
@@ -156,11 +156,12 @@ async fn preview_update_on(
             .sessions
             .require_portable_authority(sql, scope)
             .await?;
-        if email_taken(sql, &email, Some(scope.user())).await? {
-            return Err(bilibi_agent_api::invalid("email", "has already been taken"));
+        // Availability is checked by the owner after confirming the password.
+        if account.company_sign_in.is_some() || CURRENT_PASSWORD.try_with(|_| ()).is_err() {
+            return Err(Error::Forbidden.into());
         }
     }
-    Ok(json!({"summary":"Update my profile details","name":name,"email":email,"email_changed":email_changed,"version":current_version,"image_asset_id":image,"credential_ownership_proof":if email_changed {"portable browser session"} else {"not required"}}).into())
+    Ok(json!({"summary":"Update my profile details","name":name,"email":email,"email_changed":email_changed,"version":current_version,"image_asset_id":image,"credential_ownership_proof":if email_changed {"portable browser session and current password"} else {"not required"}}).into())
 }
 
 impl WriteHandler for Update {
