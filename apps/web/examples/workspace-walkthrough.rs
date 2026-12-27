@@ -338,8 +338,12 @@ async fn main() -> Result<()> {
             "opt-in widget {opt_in} should be offered in Customize"
         );
     }
-    assert_eq!(dashboard["sections"]["default"], json!([]));
-    assert_eq!(dashboard["sections"]["placed"], json!([]));
+    let default_sections = ["missing-desks"];
+    assert_eq!(ids(&dashboard["sections"]["default"]), default_sections);
+    assert_eq!(
+        dashboard["sections"]["placed"],
+        dashboard["sections"]["default"]
+    );
     let spare_sections = ids(&dashboard["sections"]["available"]);
     for opt_in in ["current-company", "recent-users"] {
         assert!(
@@ -383,6 +387,7 @@ async fn main() -> Result<()> {
     );
     assert_eq!(dashboard["grid"]["placed"], json!([]));
     assert_eq!(dashboard["grid"]["customised"], true);
+    assert_eq!(dashboard["sections"]["placed"], json!([]));
     assert_eq!(dashboard["sections"]["customised"], true);
     assert_eq!(
         pages
@@ -425,9 +430,14 @@ async fn main() -> Result<()> {
         connector.read(db, "core.user.landing.read").await?["menu_id"],
         ""
     );
+    let restored_dashboard = connector.read(db, "base.dashboard_agent.read").await?;
     assert_eq!(
-        connector.read(db, "base.dashboard_agent.read").await?["grid"]["placed"],
+        restored_dashboard["grid"]["placed"],
         dashboard["grid"]["default"]
+    );
+    assert_eq!(
+        ids(&restored_dashboard["sections"]["placed"]),
+        default_sections
     );
     let client = db.get().await?;
     let audit = client.query_one(
@@ -435,6 +445,8 @@ async fn main() -> Result<()> {
         &[&scope.tenant(), &authority.claims.connection.to_string()],
     ).await?;
     assert!(audit.get::<_, i64>(0) >= 12, "missing agent audit evidence");
-    println!("PASS workspace publishing, role visibility, forbidden tile refusal and stale review refusal; account pins, landing and dashboard set/restore; isolated reads and audited connector writes.");
+    println!(
+        "PASS workspace publishing, role visibility, forbidden tile refusal and stale review refusal; account pins, landing and dashboard set/restore; isolated reads and audited connector writes."
+    );
     Ok(())
 }
