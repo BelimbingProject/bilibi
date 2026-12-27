@@ -1,6 +1,6 @@
 //! `Templates` and `Languages` tabs of `/knowledge`, including their modals
 //! and the behind-source translation queue.
-use super::{article_link, render, status_badge_for, tabs::TabsState, Clock, Pages};
+use super::{render, revision_link, status_badge_for, tabs::TabsState, Clock, Pages};
 use crate::{Language, Template};
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
@@ -261,7 +261,7 @@ impl TabsState {
         pages: &Pages,
         scope: &Scope,
         languages: &[Language],
-        can_author: bool,
+        can_approve: bool,
         can_manage: bool,
         framed: bool,
     ) -> Result<Html> {
@@ -351,12 +351,12 @@ impl TabsState {
             let mut t_rows = Vec::with_capacity(outdated.len());
             for item in &outdated {
                 let mut acts = Vec::new();
-                if can_author {
+                if can_approve {
                     acts.push(render(Button {
                         id: &format!("knowledge-outdated-mark-{}", item.article_id),
                         button_type: "button",
                         event: "mark_current",
-                        data_key: &item.source_revision_id.to_string(),
+                        data_key: &format!("{}:{}", item.source_revision_id, item.source_version),
                         name: "article_id",
                         value: &item.article_id.to_string(),
                         working: "Saving…",
@@ -366,11 +366,14 @@ impl TabsState {
                 }
                 t_rows.push(
                     FlexRow::new(item.article_id.to_string())
-                        .slot("title", article_link(item.article_id, &item.title, framed)?)
+                        .slot(
+                            "title",
+                            revision_link(item.article_id, item.revision_id, &item.title, framed)?,
+                        )
                         .cell("language", Cell::text(&item.language))
                         .slot(
                             "source",
-                            super::revision_link(
+                            revision_link(
                                 item.parent_article_id,
                                 item.source_revision_id,
                                 &format!(

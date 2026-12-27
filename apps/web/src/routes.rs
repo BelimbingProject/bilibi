@@ -28,7 +28,13 @@ use std::{collections::HashMap, sync::Arc};
 type PageService = bilibi_ui::page::PageService<bilibi_security::Scope, Error>;
 type DownloadService = bilibi_ui::download::DownloadService<bilibi_security::Scope, Error>;
 type PortalPageService = bilibi_ui::page::PageService<PortalScope, Error>;
-type PortalDownloadService = bilibi_ui::download::DownloadService<PortalScope, Error>;
+type PortalDownloadService<T> = bilibi_ui::download::DownloadService<PortalScope, Error, T>;
+
+#[derive(Clone)]
+pub enum PortalFile {
+    Generated(Arc<PortalDownloadService<bilibi_ui::download::FileBody>>),
+    Stored(Arc<PortalDownloadService<bilibi_base::media::FileStream>>),
+}
 
 #[derive(Clone)]
 pub struct BoundRoute {
@@ -55,7 +61,7 @@ pub struct BoundPortalRoute {
 #[derive(Clone)]
 pub struct BoundPortalDownload {
     pub download: &'static Download,
-    pub service: Arc<PortalDownloadService>,
+    pub service: PortalFile,
 }
 /// Every discovered page, staff and portal, which share one pattern space.
 /// Anonymous pages are `base/public`'s (`crate::public`), never a route.
@@ -235,10 +241,11 @@ pub fn bind_downloads(services: &Services, pages: &Pages) -> Result<Downloads> {
             validate_pair(previous, (Method::Get, download.path))?;
         }
         if download.access.portal() {
-            bound.portal.push(BoundPortalDownload {
-                download,
-                service: services.get(download.service)?,
-            });
+            let service = match services.get(download.service) {
+                Ok(stream) => PortalFile::Stored(stream),
+                Err(_) => PortalFile::Generated(services.get(download.service)?),
+            };
+            bound.portal.push(BoundPortalDownload { download, service });
         } else {
             bound.staff.push(BoundDownload {
                 download,

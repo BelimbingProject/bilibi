@@ -209,6 +209,29 @@ impl Knowledge {
         portal: &PortalScope,
         article_id: i64,
     ) -> Result<CustomerArticle> {
+        let (fresh, row) = self.portal_row(client, portal, article_id).await?;
+        let attached = self
+            .readable_files(client, fresh.scope(), row.get(1))
+            .await?;
+        Ok(decode_customer_article(&row, attached))
+    }
+
+    pub(crate) async fn portal_revision_id(
+        &self,
+        client: &(impl GenericClient + Sync),
+        portal: &PortalScope,
+        article_id: i64,
+    ) -> Result<i64> {
+        let (_, row) = self.portal_row(client, portal, article_id).await?;
+        Ok(row.get(1))
+    }
+
+    async fn portal_row(
+        &self,
+        client: &(impl GenericClient + Sync),
+        portal: &PortalScope,
+        article_id: i64,
+    ) -> Result<(PortalScope, Row)> {
         let fresh = self.check_portal_access(client, portal).await?;
         if article_id <= 0 {
             return Err(Error::NotFound);
@@ -229,9 +252,7 @@ impl Knowledge {
             )
             .await?
             .ok_or(Error::NotFound)?;
-        let rev_id: i64 = row.get(1);
-        let attached = self.readable_files(client, fresh.scope(), rev_id).await?;
-        Ok(decode_customer_article(&row, attached))
+        Ok((fresh, row))
     }
 
     pub async fn portal_categories(
@@ -249,6 +270,16 @@ impl Knowledge {
         db: &mut Db,
         portal: &PortalScope,
         query: &CustomerQuery,
+    ) -> Result<CustomerDiscovery> {
+        self.search_portal(db, portal, query, true).await
+    }
+
+    pub(crate) async fn search_portal(
+        &self,
+        db: &mut Db,
+        portal: &PortalScope,
+        query: &CustomerQuery,
+        details: bool,
     ) -> Result<CustomerDiscovery> {
         let client = db.get().await?;
         let fresh = self.check_portal_access(&**client, portal).await?;
@@ -270,7 +301,7 @@ impl Knowledge {
 
         let rows = client
             .query(
-                "SELECT a.id, r.id, a.language, r.title, r.summary, r.body_markdown, \
+                "SELECT a.id, r.id, a.language, r.title, r.summary, CASE WHEN $7 THEN r.body_markdown ELSE '' END, \
                     r.category_id, r.tags, \
                     COALESCE(to_json(r.published_at)#>>'{}', ''), \
                     COALESCE(to_json(r.verified_at)#>>'{}', COALESCE(to_json(r.published_at)#>>'{}', '')), \
@@ -287,7 +318,7 @@ impl Knowledge {
                         OR r.simple_search_vector @@ websearch_to_tsquery('simple', bilibi_searchable($4))) \
                  ORDER BY r.useful_count DESC, r.published_at DESC, a.id DESC \
                  LIMIT $5 OFFSET $6",
-                &[&tenant, &query.category_id, &lang, &text, &size, &offset],
+                &[&tenant, &query.category_id, &lang, &text, &size, &offset, &details],
             )
             .await?;
 
@@ -295,9 +326,12 @@ impl Knowledge {
         let mut articles = Vec::with_capacity(rows.len());
         for row in &rows {
             let rev_id: i64 = row.get(1);
-            let attached = self
-                .readable_files(&**client, fresh.scope(), rev_id)
-                .await?;
+            let attached = if details {
+                self.readable_files(&**client, fresh.scope(), rev_id)
+                    .await?
+            } else {
+                Vec::new()
+            };
             articles.push(decode_customer_article(row, attached));
         }
         Ok(CustomerDiscovery {

@@ -274,15 +274,15 @@ impl Knowledge {
                 .await?,
         )?;
         authorize_portal(&**client, &fresh, PORTAL_VIEW).await?;
-        let article = self
-            .portal_article_on(&**client, &fresh, article_id)
+        let rev_id = self
+            .portal_revision_id(&**client, &fresh, article_id)
             .await?;
         let voter = fresh.person().get();
         Ok(client
             .query_opt(
                 "SELECT useful FROM core_knowledge_votes \
                  WHERE tenant_id=$1 AND revision_id=$2 AND voter_kind='customer' AND voter_id=$3",
-                &[&fresh.scope().tenant(), &article.revision_id, &voter],
+                &[&fresh.scope().tenant(), &rev_id, &voter],
             )
             .await?
             .map(|r| r.get(0)))
@@ -308,11 +308,12 @@ impl Knowledge {
             .begin(client, fresh.mutation_context("portal.knowledge.rated"))
             .await?;
         store::lock(tx.sql(), fresh.scope()).await?;
-        let article = self.portal_article_on(tx.sql(), &fresh, article_id).await?;
-        check_vote_revision(revision_id, article.revision_id)?;
+        let rev_id = self
+            .portal_revision_id(tx.sql(), &fresh, article_id)
+            .await?;
+        check_vote_revision(revision_id, rev_id)?;
         let tenant = fresh.scope().tenant();
         let voter = fresh.person().get();
-        let rev_id = article.revision_id;
         let prev = tx
             .sql()
             .query_opt(
@@ -379,8 +380,8 @@ impl Knowledge {
                 .await?,
         )?;
         authorize_portal(&**client, &fresh, PORTAL_VIEW).await?;
-        let article = self
-            .portal_article_on(&**client, &fresh, article_id)
+        let rev_id = self
+            .portal_revision_id(&**client, &fresh, article_id)
             .await?;
         let mut tx = self
             .boundary
@@ -388,7 +389,6 @@ impl Knowledge {
             .await?;
         let tenant = fresh.scope().tenant();
         let viewer = fresh.person().get();
-        let rev_id = article.revision_id;
         let today = bilibi_datetime::company_today(tx.sql(), fresh.scope(), None)
             .await?
             .to_string();

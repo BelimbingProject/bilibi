@@ -4,7 +4,7 @@
 //! usefulness votes, private attachments, related records, translations,
 //! revisions, and `audit.record-history`.
 use super::{
-    article_path, audience_badge_for, audience_label, render, status_badge_for, uploads, Clock,
+    audience_badge_for, audience_label, render, revision_path, status_badge_for, uploads, Clock,
     DetailShell, Pages, Region, INDEX,
 };
 use crate::{Category, RatingSummary, Revision};
@@ -87,7 +87,7 @@ impl ArticlePage {
         query: &HashMap<String, String>,
         framed: bool,
     ) -> Result<Self> {
-        let selected_revision = selected_revision(query)?;
+        let mut selected_revision = selected_revision(query)?;
         {
             let client = db.get().await?;
             let fresh = pages.knowledge.fresh(&**client, scope, crate::VIEW).await?;
@@ -97,10 +97,12 @@ impl ArticlePage {
                     return Err(Error::NotFound);
                 }
             } else {
-                pages
+                let active = pages
                     .knowledge
                     .revision_on(&**client, &fresh, article_id, None)
                     .await?;
+                // The canonical address follows the same live-first choice as global search.
+                selected_revision = active.published_revision_id.filter(|id| *id != active.id);
             }
         }
         if selected_revision.is_none() {
@@ -310,7 +312,7 @@ impl ArticlePage {
             let mut alert_body = Html::text(&format!("Revision #{}. ", rev.number));
             alert_body.push(&render(ActionLink {
                 id: "knowledge-open-current-revision",
-                href: &article_path(self.article_id),
+                href: &revision_path(self.article_id, active_rev.id),
                 body: Html::text(if active_rev.status == "draft" {
                     "Open draft"
                 } else {
@@ -337,7 +339,13 @@ impl ArticlePage {
         )?);
         parts.push(self.render_files_card(db, scope, &view, editable).await?);
         parts.push(self.render_links_card(db, scope, &view, can_author).await?);
-        parts.push(self.render_translations_card(rev, &localizations, &languages, can_author)?);
+        parts.push(self.render_translations_card(
+            rev,
+            &localizations,
+            &languages,
+            can_author,
+            can_approve,
+        )?);
         parts.push(self.render_revisions_card(&revisions, rev.number, &clock)?);
 
         page_body.push(&render(LivePanelStack {
@@ -398,7 +406,9 @@ impl ArticlePage {
         })?
         .to_string();
 
-        let query = match self.selected_revision {
+        let split = rev.published_revision_id.is_some()
+            && rev.published_revision_id != rev.active_revision_id;
+        let query = match self.selected_revision.or(split.then_some(rev.id)) {
             Some(num) => HashMap::from([("revision".into(), num.to_string())]),
             None => HashMap::new(),
         };

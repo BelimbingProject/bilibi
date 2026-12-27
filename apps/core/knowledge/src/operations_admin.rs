@@ -5,7 +5,7 @@ use crate::{
     operations::{map_err, owner, run_read},
     operations_schemas::{optional_revision_id, parse_id_version, revision_json},
     templates::TemplateInput,
-    AUTHOR, MANAGE, MODULE, VIEW,
+    APPROVE, AUTHOR, MANAGE, MODULE, VIEW,
 };
 use bilibi_agent_api::{
     invalid, Channels, Definitions, Handler, Operation, OperationClient, OperationFuture,
@@ -177,7 +177,13 @@ impl WriteHandler for AdminWrite {
                 Self::MarkCurrent => {
                     let article_id = req_pos_int(input, "article_id")?;
                     let rev = owner()?
-                        .mark_current(tx, scope, article_id, optional_revision_id(input)?)
+                        .mark_current(
+                            tx,
+                            scope,
+                            article_id,
+                            req_pos_int(input, "revision_id")?,
+                            req_pos_int(input, "version")?,
+                        )
                         .await
                         .map_err(|e| map_err(e, "article_id"))?;
                     Ok(revision_json(&rev).into())
@@ -274,7 +280,13 @@ impl AdminWrite {
             Self::MarkCurrent => {
                 let article_id = req_pos_int(input, "article_id")?;
                 let (parent_id, old_num, latest_num) = owner()?
-                    .preview_mark_current(sql, scope, article_id, optional_revision_id(input)?)
+                    .preview_mark_current(
+                        sql,
+                        scope,
+                        article_id,
+                        req_pos_int(input, "revision_id")?,
+                        req_pos_int(input, "version")?,
+                    )
                     .await
                     .map_err(|e| map_err(e, "article_id"))?;
                 json!({
@@ -388,7 +400,7 @@ fn article_id_in() -> Value {
     json!({"type": "object", "required": ["article_id"], "properties": {"article_id": {"type": "integer"}}})
 }
 fn mark_current_in() -> Value {
-    json!({"type": "object", "required": ["article_id"], "properties": {"article_id": {"type": "integer"}, "revision_id": {"type": "integer", "description": "Source revision reviewed by the translator"}}})
+    json!({"type": "object", "required": ["article_id", "revision_id", "version"], "properties": {"article_id": {"type": "integer"}, "revision_id": {"type": "integer", "description": "Source revision reviewed by the approver"}, "version": {"type": "integer", "description": "Version of that source revision"}}})
 }
 fn rate_in() -> Value {
     json!({"type": "object", "required": ["article_id"], "properties": {"article_id": {"type": "integer"}, "revision_id": {"type": "integer"}, "useful": {"type": "boolean", "nullable": true}}})
@@ -510,7 +522,7 @@ inventory::submit! {
                 Operation { key: "core.knowledge.article.rate", title: "Vote on article usefulness", summary: "Record or clear whether a published knowledge article answered your question.", keywords: KW, capability: VIEW, input: rate_in, output: obj_out, handler: Handler::SafeWrite(&AW_RATE), channels: Channels::Every, step_up: &[] },
                 Operation { key: "core.knowledge.article.localize", title: "Translate a knowledge article", summary: "Create a draft translation of an article in another language.", keywords: KW, capability: AUTHOR, input: localize_in, output: obj_out, handler: Handler::SafeWrite(&AW_LOCALIZE), channels: Channels::Every, step_up: &[] },
                 Operation { key: "core.knowledge.localization.list", title: "List article translations", summary: "List every translation of a knowledge article and whether each matches the latest source revision.", keywords: KW, capability: VIEW, input: article_id_in, output: obj_out, handler: Handler::Read(&AR_LOC_LIST), channels: Channels::Every, step_up: &[] },
-                Operation { key: "core.knowledge.localization.mark_current", title: "Mark a translation up to date", summary: "Confirm that an article translation matches the latest revision of its source article.", keywords: KW, capability: AUTHOR, input: mark_current_in, output: obj_out, handler: Handler::SafeWrite(&AW_MARK_CUR), channels: Channels::Every, step_up: &[] },
+                Operation { key: "core.knowledge.localization.mark_current", title: "Mark a translation up to date", summary: "Confirm that an article translation matches the latest revision of its source article.", keywords: KW, capability: APPROVE, input: mark_current_in, output: obj_out, handler: Handler::SafeWrite(&AW_MARK_CUR), channels: Channels::Every, step_up: &[] },
                 Operation { key: "core.knowledge.category.list", title: "List knowledge categories", summary: "List article categories in tree order with their published article counts.", keywords: KW, capability: VIEW, input: category_list_in, output: obj_out, handler: Handler::Read(&AR_CAT_LIST), channels: Channels::Every, step_up: &[] },
                 Operation { key: "core.knowledge.category.save", title: "Save a knowledge category", summary: "Create or rename a knowledge article category.", keywords: KW, capability: MANAGE, input: category_save_in, output: obj_out, handler: Handler::SafeWrite(&AW_CAT_SAVE), channels: Channels::Every, step_up: &[] },
                 Operation { key: "core.knowledge.category.move", title: "Move a knowledge category", summary: "Change the parent category or display order of a knowledge category.", keywords: KW, capability: MANAGE, input: category_move_in, output: obj_out, handler: Handler::SafeWrite(&AW_CAT_MOVE), channels: Channels::Every, step_up: &[] },

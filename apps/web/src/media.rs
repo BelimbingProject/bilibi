@@ -120,6 +120,11 @@ fn from_player(headers: &HeaderMap) -> bool {
         .is_some_and(|dest| matches!(dest, "audio" | "video"))
 }
 
+/// A portal owner has proved access and opened the complete attachment.
+pub(crate) fn portal_attachment(file: FileStream) -> Response {
+    delivered(file, true, false, false)
+}
+
 /// Stream bytes under Media's delivery rules; the file alone picks the headers.
 /// The body is read from disk as it is sent; its stream slot is freed when
 /// the body ends or the client goes away. `ranges` says the route serves byte

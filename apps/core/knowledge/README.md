@@ -56,7 +56,9 @@ The Platform web app composes `core/knowledge` (`apps/web/Cargo.toml`), and ever
 - **Dashboard panels** (`bilibi-dashboard`): `knowledge-search` and `knowledge-unanswered`.
 - **Signed-in portal Help** (`/portal/help`, `/portal/help/articles/{id}`, `/portal/help/articles/{id}/files/{public_id}`, `portal.home` search card and `PortalMenuVisibility` on `portal.help`): serves current published `external` articles and clean attachments to signed-in customers while `knowledge.portal_enabled` and installed `PortalVisibilityHook` entries (`core/knowledge.portal_hooks`: `check`) allow access.
 
-Customer votes use the portal account directly (`Pending::HumanOnly`, [ADR 16](../../../docs/architecture/decisions/16-customer-accounts-and-portal.md)). For a portal visibility hook, use `PortalVisibilityHook::new(check)`. A page open counts once, even when the live socket reconnects.
+Global search opens the published article when a newer draft exists. The staff list and record panels open the working revision. To certify a translation, an approver calls `core.knowledge.localization.mark_current` with the translation’s `article_id` and the reviewed source’s `revision_id` and `version` from `source_revision_id` and `source_version` in the localization list.
+
+Portal downloads stream through Media after the article and attachment checks. Customer votes use the portal account directly (`Pending::HumanOnly`, [ADR 16](../../../docs/architecture/decisions/16-customer-accounts-and-portal.md)). For a portal visibility hook, use `PortalVisibilityHook::new(check)`. A page open counts once, even when the live socket reconnects.
 
 ## Privacy and scheduled work
 

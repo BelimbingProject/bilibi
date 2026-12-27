@@ -204,10 +204,7 @@ impl RecordKnowledgePanel {
             }
             rows.push(
                 FlexRow::new(rev.id.to_string())
-                    .slot(
-                        "title",
-                        super::article_link(rev.article_id, &rev.title, self.framed)?,
-                    )
+                    .slot("title", super::active_link(rev, self.framed)?)
                     .slot(
                         "audience",
                         audience_badge_for(&rev.audience, rev.for_support),

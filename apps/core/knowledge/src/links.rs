@@ -220,7 +220,7 @@ impl Knowledge {
                 "SELECT id, article_id, record_kind, record_id, linked_by, to_json(linked_at)#>>'{}' \
                  FROM core_knowledge_links \
                  WHERE tenant_id=$1 AND article_id=$2 AND record_kind=$3 AND (record_id=$4 OR record_id=$5) \
-                 ORDER BY id DESC LIMIT 1",
+                 ORDER BY (record_id=$4) DESC, id DESC LIMIT 1",
                 &[
                     &scope.tenant(),
                     &article_id,

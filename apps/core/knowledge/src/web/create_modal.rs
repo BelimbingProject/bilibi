@@ -63,7 +63,6 @@ impl NewArticleModal {
         let mut modal = Self::new(gap.language.clone());
         modal.title = gap.sample_question.clone();
         modal.audience = gap.audience.clone();
-        modal.for_support = gap.audience != "external";
         if gap.sample_question.chars().count() <= crate::store::MAX_SAMPLE_QUESTION_CHARS {
             modal.questions = vec![gap.sample_question.clone()];
         }
@@ -73,7 +72,6 @@ impl NewArticleModal {
 
     pub fn for_record(record: Reference, base_language: String) -> Self {
         let mut modal = Self::new(base_language);
-        modal.for_support = true;
         modal.source = Some(record);
         modal
     }

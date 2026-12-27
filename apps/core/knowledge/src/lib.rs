@@ -239,6 +239,7 @@ inventory::submit! {
                     Ok(Arc::new(bilibi_ui::download::DownloadService::<
                         bilibi_tenancy::PortalScope,
                         bilibi_database::Error,
+                        bilibi_media::FileStream,
                     >(Arc::new(portal_web::PortalFiles(
                         services.get(SERVICE)?,
                     )))))

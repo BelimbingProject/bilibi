@@ -11,11 +11,12 @@ use crate::{
 };
 
 use bilibi_database::{Db, Error, Result};
+use bilibi_media::FileStream;
 use bilibi_module_registry::Services;
 use bilibi_portal::{GateFuture, PortalMenuCheck};
 use bilibi_tenancy::PortalScope;
 use bilibi_ui::{
-    download::{Download, DownloadFuture, DownloadRequest, FileBody},
+    download::{Download, DownloadFuture, DownloadRequest},
     flex_table::Cell,
     list_state::{Filter as ListFilter, InvalidPageSize, ListSpec, ListState, FILTERS_FORM},
     page::*,
@@ -28,14 +29,11 @@ use std::{
     collections::{BTreeMap, HashMap},
     sync::{Arc, LazyLock},
 };
-use tokio::io::AsyncReadExt;
 
 pub const SERVICE: &str = "core/knowledge.portal";
 pub const FILES_SERVICE: &str = "core/knowledge.portal_files";
 pub const HELP_PATH: &str = "/portal/help";
 pub const MENU_ITEM: &str = "portal.help";
-
-const MAX_PORTAL_DOWNLOAD_BYTES: u64 = 64 * 1024 * 1024;
 
 pub fn portal_article_path(id: i64) -> String {
     format!("{HELP_PATH}/articles/{id}")
@@ -332,11 +330,26 @@ impl PortalHelpList {
             page_size: i64::try_from(self.list.page_size).unwrap_or(25),
         };
 
-        self.knowledge.portal_search(db, portal, &base_query).await
+        self.knowledge
+            .search_portal(db, portal, &base_query, false)
+            .await
     }
 
     async fn view(&mut self, db: &mut Db, portal: &PortalScope) -> Result<LiveBody> {
-        let found = self.discover(db, portal).await?;
+        let mut found = self.discover(db, portal).await?;
+        if found.articles.is_empty() && self.list.page > 1 {
+            let requested = self.list.page;
+            self.list.page = 1;
+            found = self.discover(db, portal).await?;
+            self.list.page = requested;
+            self.list.clamp_to_last_page(
+                found.total.unsigned_abs().div_ceil(self.list.page_size),
+                true,
+            );
+            if self.list.page > 1 {
+                found = self.discover(db, portal).await?;
+            }
+        }
         let langs = self.knowledge.portal_languages(db, portal).await?;
         let active_cats: Vec<_> = found
             .categories
@@ -351,7 +364,7 @@ impl PortalHelpList {
             &self.list.search,
             "Search help articles",
         )];
-        if !active_cats.is_empty() {
+        if !active_cats.is_empty() || !self.list.filters["category"].is_empty() {
             let mut opts = vec![Choice::new("All topics", "")];
             for c in &active_cats {
                 opts.push(Choice::new(&c.name, c.id.to_string()));
@@ -364,7 +377,7 @@ impl PortalHelpList {
                 opts,
             ));
         }
-        if langs.len() > 1 {
+        if langs.len() > 1 || !self.list.filters["language"].is_empty() {
             let mut opts = vec![Choice::new("All languages", "")];
             for (code, name) in &langs {
                 opts.push(Choice::new(format!("{name} ({code})"), code));
@@ -668,8 +681,11 @@ impl LiveState<PortalScope, Error> for PortalHelpArticle {
 /// signed-in portal customer.
 pub struct PortalFiles(pub Arc<Knowledge>);
 
-impl Download<PortalScope, Error> for PortalFiles {
-    fn serve<'a>(&'a self, request: DownloadRequest<'a, PortalScope>) -> DownloadFuture<'a, Error> {
+impl Download<PortalScope, Error, FileStream> for PortalFiles {
+    fn serve<'a>(
+        &'a self,
+        request: DownloadRequest<'a, PortalScope>,
+    ) -> DownloadFuture<'a, Error, FileStream> {
         Box::pin(async move {
             let article_id = request
                 .path
@@ -684,28 +700,9 @@ impl Download<PortalScope, Error> for PortalFiles {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .ok_or(Error::NotFound)?;
-            let stream = self
-                .0
+            self.0
                 .open_portal_file(request.db, request.scope, article_id, public_id)
-                .await?;
-            if stream.len > MAX_PORTAL_DOWNLOAD_BYTES {
-                return Err(Error::refused("File exceeds download size limit."));
-            }
-            let content_type = stream
-                .mime_type
-                .clone()
-                .unwrap_or_else(|| "application/octet-stream".into());
-            let file_name = stream.filename.clone();
-            let mut reader = stream.into_reader().take(MAX_PORTAL_DOWNLOAD_BYTES + 1);
-            let mut bytes = Vec::new();
-            reader
-                .read_to_end(&mut bytes)
                 .await
-                .map_err(|_| Error::Internal)?;
-            if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_PORTAL_DOWNLOAD_BYTES {
-                return Err(Error::refused("File exceeds download size limit."));
-            }
-            Ok(FileBody::attachment(bytes, &content_type, &file_name))
         })
     }
 }

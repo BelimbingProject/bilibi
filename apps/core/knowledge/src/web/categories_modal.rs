@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 pub(crate) struct CategoryModal {
     pub editing_id: Option<(i64, i64)>,
     pub name: String,
+    pub position: i32,
     pub parent_id: String,
     pub error: Option<String>,
 }
@@ -221,6 +222,7 @@ impl KnowledgeIndex {
                 if let Some(cat) = cats.into_iter().find(|c| c.id == id) {
                     self.category_modal = Some(CategoryModal {
                         editing_id: Some((cat.id, cat.version)),
+                        position: cat.position,
                         name: cat.name,
                         parent_id: cat.parent_id.map_or_else(String::new, |p| p.to_string()),
                         error: None,
@@ -239,9 +241,15 @@ impl KnowledgeIndex {
                     "name": name.trim(),
                     "parent_id": parent_id,
                 });
-                if let Some((id, ver)) = self.category_modal.as_ref().and_then(|m| m.editing_id) {
+                if let Some(CategoryModal {
+                    editing_id: Some((id, ver)),
+                    position,
+                    ..
+                }) = &self.category_modal
+                {
                     payload["category_id"] = json!(id);
                     payload["version"] = json!(ver);
+                    payload["position"] = json!(position);
                 }
                 match self
                     .pages

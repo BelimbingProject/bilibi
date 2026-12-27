@@ -20,7 +20,7 @@ impl ArticlePage {
     ) -> Result<Option<LiveBody>> {
         let kind = event(value)?;
         match kind {
-            "clear_flash" | "clear-flash" | "dismiss_flash" => {
+            "clear-flash" => {
                 self.notice = None;
             }
             "save_field" => {
@@ -460,8 +460,7 @@ impl ArticlePage {
                 }
             }
             "mark_current" => {
-                let source_id =
-                    bilibi_ui::params::positive_id(value["key"].as_str()).ok_or(Error::Invalid)?;
+                let (source_id, version) = super::reviewed_source(value)?;
                 match self
                     .pages
                     .submit(
@@ -470,7 +469,7 @@ impl ArticlePage {
                         credential,
                         "mark_current",
                         "core.knowledge.localization.mark_current",
-                        json!({"article_id": self.article_id, "revision_id": source_id}),
+                        json!({"article_id": self.article_id, "revision_id": source_id, "version": version}),
                         "The translation could not be marked up to date.",
                     )
                     .await?

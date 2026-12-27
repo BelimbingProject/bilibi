@@ -222,6 +222,7 @@ impl ArticlePage {
         locs: &Localizations,
         languages: &[Language],
         can_author: bool,
+        can_approve: bool,
     ) -> Result<Html> {
         let taken: Vec<&str> = locs
             .source_language
@@ -234,10 +235,11 @@ impl ArticlePage {
             && languages.iter().any(|l| !taken.contains(&l.code.as_str()));
 
         let mut actions = Html::EMPTY;
-        if let (Some(parent_id), Some(language), Some(source_id)) = (
+        if let (Some(parent_id), Some(language), Some(source_id), Some(version)) = (
             rev.parent_article_id,
             locs.source_language.as_deref(),
             locs.source_revision_id,
+            locs.source_version,
         ) {
             actions.push(&render(ActionLink {
                 id: "knowledge-source-article-link",
@@ -245,7 +247,7 @@ impl ArticlePage {
                 body: Html::text(&format!("Source article ({language})")),
                 ..ActionLink::default()
             })?);
-            if can_author
+            if can_approve
                 && locs
                     .source_number
                     .is_some_and(|number| rev.parent_number.unwrap_or(1) < number)
@@ -254,7 +256,7 @@ impl ArticlePage {
                     id: "knowledge-mark-current-btn",
                     button_type: "button",
                     event: "mark_current",
-                    data_key: &source_id.to_string(),
+                    data_key: &format!("{source_id}:{version}"),
                     working: "Saving…",
                     body: Html::text("Mark up to date"),
                     ..Button::default()

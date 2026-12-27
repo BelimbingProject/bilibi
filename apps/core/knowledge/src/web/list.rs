@@ -186,7 +186,7 @@ impl KnowledgeIndex {
     }
 
     async fn render_page(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
-        let (can_author, can_publish, _can_approve, can_manage) =
+        let (can_author, can_publish, can_approve, can_manage) =
             self.pages.capabilities(db, scope).await?;
         let governed = self
             .pages
@@ -324,7 +324,7 @@ impl KnowledgeIndex {
                         &self.pages,
                         scope,
                         &languages,
-                        can_author,
+                        can_approve,
                         can_manage,
                         self.framed,
                     )
@@ -384,11 +384,25 @@ impl KnowledgeIndex {
         clock: &super::Clock,
         can_author: bool,
     ) -> Result<(Html, usize)> {
-        let found = self
+        let mut found = self
             .pages
             .knowledge
             .discover(db, scope, &self.search_query())
             .await?;
+        if found.rows.is_empty() && self.list.page > 1 {
+            let mut first = self.search_query();
+            first.page = 1;
+            found = self.pages.knowledge.discover(db, scope, &first).await?;
+            let pages = found.total.unsigned_abs().div_ceil(self.list.page_size);
+            self.list.clamp_to_last_page(pages, true);
+            if self.list.page > 1 {
+                found = self
+                    .pages
+                    .knowledge
+                    .discover(db, scope, &self.search_query())
+                    .await?;
+            }
+        }
         let cat_names: HashMap<i64, &str> =
             categories.iter().map(|c| (c.id, c.name.as_str())).collect();
 
@@ -450,7 +464,7 @@ impl KnowledgeIndex {
                 opts,
             ));
         }
-        if languages.len() > 1 {
+        if languages.len() > 1 || !self.list.filters["language"].is_empty() {
             let mut opts = vec![Choice::new("All languages", "")];
             for l in languages {
                 opts.push(Choice::new(format!("{} ({})", l.name, l.code), &l.code));
@@ -494,10 +508,7 @@ impl KnowledgeIndex {
             };
             rows.push(
                 FlexRow::new(rev.id.to_string())
-                    .slot(
-                        "title",
-                        super::article_link(rev.article_id, &rev.title, self.framed)?,
-                    )
+                    .slot("title", super::active_link(rev, self.framed)?)
                     .slot(
                         "audience",
                         audience_badge_for(&rev.audience, rev.for_support),
@@ -583,7 +594,7 @@ impl KnowledgeIndex {
     ) -> Result<Option<LiveBody>> {
         let kind = event(value)?;
         match kind {
-            "clear_flash" | "clear-flash" | "dismiss_flash" => {
+            "clear-flash" => {
                 self.notice = None;
             }
             "filters" => {

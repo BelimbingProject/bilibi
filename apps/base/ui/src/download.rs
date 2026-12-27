@@ -6,8 +6,8 @@
 //! never cached, never sniffed, never scripted and never framed by another origin.
 use std::{collections::HashMap, future::Future, pin::Pin, sync::Arc};
 
-pub type DownloadFuture<'a, Error> =
-    Pin<Box<dyn Future<Output = Result<FileBody, Error>> + Send + 'a>>;
+pub type DownloadFuture<'a, Error, Output = FileBody> =
+    Pin<Box<dyn Future<Output = Result<Output, Error>> + Send + 'a>>;
 
 pub struct DownloadRequest<'a, Context> {
     pub operation: &'static str,
@@ -188,8 +188,11 @@ fn percent_encode(value: &str) -> String {
 
 /// The owner's download adapter. `serve` is called only after Web proved the
 /// route's access for this request; the owner still reads through its facade.
-pub trait Download<Context, Error>: Send + Sync {
-    fn serve<'a>(&'a self, request: DownloadRequest<'a, Context>) -> DownloadFuture<'a, Error>;
+pub trait Download<Context, Error, Output = FileBody>: Send + Sync {
+    fn serve<'a>(
+        &'a self,
+        request: DownloadRequest<'a, Context>,
+    ) -> DownloadFuture<'a, Error, Output>;
     /// The link text and address of the way back on the card a browser sees
     /// when `serve` refuses `operation` with a reason (`Error::Refused`), such
     /// as the settings page that offers the download. `None` (the default)
@@ -200,4 +203,8 @@ pub trait Download<Context, Error>: Send + Sync {
 }
 /// Registry service type (Web uses Tenancy Scope and Database Error):
 /// contribute its service ID in `Download.service`.
-pub struct DownloadService<Context, Error>(pub Arc<dyn Download<Context, Error>>);
+/// Generated files use the default body. A portal owner can return a Media
+/// FileStream instead, keeping the stream slot until the client disconnects.
+pub struct DownloadService<Context, Error, Output = FileBody>(
+    pub Arc<dyn Download<Context, Error, Output>>,
+);

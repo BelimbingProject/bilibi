@@ -79,6 +79,14 @@ pub fn article_path(id: i64) -> String {
     format!("{INDEX}/articles/{id}")
 }
 
+fn active_link(rev: &crate::Revision, workspace: bool) -> Result<Html> {
+    if rev.published_revision_id.is_some_and(|id| id != rev.id) {
+        revision_link(rev.article_id, rev.id, &rev.title, workspace)
+    } else {
+        article_link(rev.article_id, &rev.title, workspace)
+    }
+}
+
 pub(crate) fn article_link(id: i64, title: &str, workspace: bool) -> Result<Html> {
     record_link(id, title, workspace, &article_path(id))
 }
@@ -341,6 +349,17 @@ pub(crate) fn render(template: impl Template) -> Result<Html> {
     Html::render(&template).map_err(|_| Error::Internal)
 }
 
+fn reviewed_source(value: &Value) -> Result<(i64, i64)> {
+    let (id, version) = value["key"]
+        .as_str()
+        .and_then(|s| s.split_once(':'))
+        .ok_or(Error::Invalid)?;
+    Ok((
+        bilibi_ui::params::positive_id(Some(id)).ok_or(Error::Invalid)?,
+        bilibi_ui::params::positive_id(Some(version)).ok_or(Error::Invalid)?,
+    ))
+}
+
 pub(crate) fn event(value: &Value) -> Result<&str> {
     value
         .get("type")
@@ -427,7 +446,7 @@ impl Page<Scope, Error> for Pages {
             let title = match request.operation {
                 "article" => {
                     let article_id = path_i64(&request, "id")?;
-                    let rev = if let Some(id) = article::selected_revision(request.query)? {
+                    let rev = if let Some(id) = article::selected_revision(&body.query)? {
                         let client = request.db.get().await?;
                         let fresh = self.knowledge.fresh(&**client, scope, crate::VIEW).await?;
                         let rev = crate::store::revision(&**client, &fresh, id).await?;

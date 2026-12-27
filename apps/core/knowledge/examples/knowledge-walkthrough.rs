@@ -1698,11 +1698,11 @@ async fn main() -> Result<(), BoxError> {
             p_files.len() == 1,
             "portal customer sees external article attachment",
         )?;
-        let portal_downloads = app
-            .services
-            .get::<DownloadService<PortalScope, bilibi_database::Error>>(
-                "core/knowledge.portal_files",
-            )?;
+        let portal_downloads = app.services.get::<DownloadService<
+            PortalScope,
+            bilibi_database::Error,
+            bilibi_media::FileStream,
+        >>("core/knowledge.portal_files")?;
         let dl_path = HashMap::from([
             ("id".to_string(), page_art_id.to_string()),
             ("public_id".to_string(), p_files[0].public_id.clone()),
@@ -1718,8 +1718,89 @@ async fn main() -> Result<(), BoxError> {
             })
             .await?;
         ensure(
-            dl.filename == "payment-details.txt",
-            "portal customer downloads external article attachment",
+            dl.filename == "payment-details.txt" && dl.len == staged_bytes.len() as u64,
+            "portal attachment metadata matches the uploaded file",
+        )?;
+        use tokio::io::AsyncReadExt;
+        let mut reader = dl.into_reader();
+        let mut received = vec![0; staged_bytes.len()];
+        reader.read_exact(&mut received).await?;
+        ensure(
+            received.as_slice() == staged_bytes && reader.read(&mut [0]).await? == 0,
+            "the customer receives exactly the uploaded bytes",
+        )?;
+
+        drop(reader);
+
+        // A draft with different text must not replace the live search hit.
+        let live = knowledge.revision(db, &manager, page_art_id, None).await?;
+        let translation = write(
+            db, &plans, &app, &mgr_tok, &manager, "core.knowledge.article.localize",
+            json!({"article_id": page_art_id, "language": if live.language == "de" {"en"} else {"de"},
+                "title": "Translated billing guide"}),
+        ).await?;
+        let translation_id = translation["article_id"].as_i64().ok_or("translation id")?;
+        let draft = write(
+            db, &plans, &app, &mgr_tok, &manager, "core.knowledge.article.save",
+            json!({"article_id": page_art_id, "version": live.version, "revision_id": live.id,
+                "title":"Billing draft", "summary":"Review payment dates", "body_markdown":"Check the due date."}),
+        ).await?;
+        let matches = global_search.suggest(db, &manager, "invoice").await?;
+        ensure(
+            matches.hits.iter().any(|hit| {
+                hit.href == format!("/knowledge/articles/{page_art_id}") && hit.title == live.title
+            }),
+            "global search still finds the live invoice guide when its draft has different text",
+        )?;
+        let opened = staff_pages
+            .0
+            .render(PageRequest {
+                db,
+                scope: Some(&manager),
+                operation: "article",
+                path: &art_path,
+                query: &empty,
+                body: &[],
+                framed: false,
+            })
+            .await?;
+        ensure(
+            opened.title.as_deref() == Some(live.title.as_str())
+                && opened.html.contains("Pay online or by bank transfer."),
+            "the global result opens the published text",
+        )?;
+
+        let updated = write(db, &plans, &app, &mgr_tok, &manager, "core.knowledge.article.transition",
+            json!({"article_id":page_art_id, "version":draft["version"], "revision_id":draft["revision_id"], "to":"published"})).await?;
+        let mark = json!({"article_id": translation_id, "revision_id": updated["revision_id"], "version":updated["version"]});
+        let operation = "core.knowledge.localization.mark_current";
+        ensure(
+            write(
+                db,
+                &plans,
+                &app,
+                &author_a_tok,
+                &author_a,
+                operation,
+                mark.clone(),
+            )
+            .await
+            .is_err(),
+            "a staff author cannot certify a translation",
+        )?;
+        let mut stale = mark.clone();
+        stale["version"] = json!(updated["version"].as_i64().ok_or("published version")? + 1);
+        ensure(
+            write(db, &plans, &app, &mgr_tok, &manager, operation, stale)
+                .await
+                .is_err(),
+            "an approver must have reviewed the same source version",
+        )?;
+        let certified = write(db, &plans, &app, &mgr_tok, &manager, operation, mark).await?;
+        ensure(
+            certified["parent_number"] == updated["number"]
+                && certified["parent_number"].as_i64() == Some(2),
+            "an approver can certify the translation against the displayed source",
         )?;
     }
 
