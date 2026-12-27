@@ -855,7 +855,7 @@ impl Plans {
         if request_key.trim().is_empty() {
             return Err(crate::invalid(
                 "request_key",
-                "Update your client to send the original plan’s request_key with every commit and retry.",
+                "Update your client to send the original plan's request_key with every commit and retry.",
             )
             .into());
         }

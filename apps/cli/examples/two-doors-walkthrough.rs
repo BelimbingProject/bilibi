@@ -1351,6 +1351,9 @@ async fn main() -> Outcome {
                 && failed
                 && http["committed"] == false
                 && reply["committed"] == false
+                && [&http, &reply]
+                    .iter()
+                    .all(|body| body.get("next").is_none() && body.get("next_operation").is_none())
                 && field == &reply["fields"]["request_key"]
                 && field[0]
                     .as_str()
