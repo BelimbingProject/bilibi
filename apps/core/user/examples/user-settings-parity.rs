@@ -479,6 +479,8 @@ async fn alerts(
         ("Alert me", ALERT_ME),
         ("Please alert me", ALERT_ME),
         ("Could you please alert me?", ALERT_ME),
+        ("Could you kindly alert me?", ALERT_ME),
+        ("Could you please alert me? Thanks.", ALERT_ME),
         ("tell me when", ALERT_ME),
         ("TELL me, when?", ALERT_ME),
         ("Tell me when, please", ALERT_ME),

@@ -72,7 +72,7 @@ for a code through Base Step-up instead. Search defaults
 to ten results and takes a `limit` up to `SEARCH_LIMIT` (50) at every door. The HTTP door and the command line also take a read/write filter and can include
 unavailable entries. Describe and guide reads also check fresh reach.
 
-Search ranks a literal key first, then an exact title, then an exact multi-word keyword. Key priority requires the registered spelling, including case and punctuation. Title and phrase matching ignore case and treat punctuation as word breaks. They can also match after dropping courtesy wording such as “Could you please” at the start or “please” at the end. They keep recipient words, so “Could you please alert me?” finds “Alert me” before “Alert a colleague”. Within each group and for other matches, search scores word stems, prefixes and coverage across fields, then breaks ties by key.
+Search ranks a literal key first, then an exact title, then an exact multi-word keyword. Key priority requires the registered spelling, including case and punctuation. Title and phrase matching ignore case and treat punctuation as word breaks. They can also match after dropping courtesy wording such as “Could you please” at the start or “please” at the end. Within each group, search scores word stems, prefixes and coverage across fields. Tied partial results rank a multi-word title or keyword that appears in full in the request first. This keeps “Alert me” ahead of “Alert a colleague” for “Could you kindly alert me?”. Search breaks any remaining ties by key.
 
 Read dispatch validates the declared input, caps `page_size` at 100, asks normal
 logged Authz authorization, then calls the owner handler. Owners continue to

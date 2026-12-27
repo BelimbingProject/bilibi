@@ -74,7 +74,7 @@ pub fn rank(
     keywords: &[&str],
     summary: &str,
     body: Option<&str>,
-) -> Option<(Match, u64)> {
+) -> Option<(Match, u64, bool)> {
     let exact = |field: &str| {
         let field = field.to_lowercase();
         let same_words = |phrase: &str| words(phrase).eq(words(&field));
@@ -95,10 +95,27 @@ pub fn rank(
         Match::Partial
     };
     if query.terms.is_empty() {
-        return Some((kind, 0));
+        return Some((kind, 0, false));
     }
     let score = score(&query.terms, key, title, keywords, summary, body);
-    (score > 0).then_some((kind, score))
+    if score == 0 {
+        return None;
+    }
+    let contains_phrase = if kind == Match::Partial {
+        let request: Vec<_> = words(&query.lowercase).collect();
+        let contains = |field: &str| {
+            let field = field.to_lowercase();
+            let phrase: Vec<_> = words(&field).collect();
+            phrase.len() > 1 && request.windows(phrase.len()).any(|part| part == phrase)
+        };
+        contains(title)
+            || keywords
+                .iter()
+                .any(|keyword| keyword.contains(char::is_whitespace) && contains(keyword))
+    } else {
+        false
+    };
+    Some((kind, score, contains_phrase))
 }
 
 fn stem(word: &str) -> String {
