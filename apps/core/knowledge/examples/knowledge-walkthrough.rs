@@ -18,8 +18,9 @@ use bilibi_authz::{
 use bilibi_bulk_data::BulkData;
 use bilibi_database::{Db, MutationBoundary};
 use bilibi_knowledge::{
-    Citation, CustomerQuery, GapInput, Knowledge, Reference, APPROVE, AUTHOR, CUSTOMER_ASK,
-    GAP_RECORD, MANAGE, PORTAL_ENABLED, PORTAL_VIEW, PUBLISH, SERVICE, VIEW,
+    Citation, CustomerQuery, GapInput, Knowledge, PortalHelpHook, PortalVisibilityHook, Reference,
+    APPROVE, AUTHOR, CUSTOMER_ASK, GAP_RECORD, MANAGE, PORTAL_ENABLED, PORTAL_HELP_HOOKS,
+    PORTAL_HOOKS, PORTAL_VIEW, PUBLISH, SERVICE, VIEW,
 };
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_party_ids::{OrganisationId, PersonId};
@@ -40,12 +41,60 @@ use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
 
 const BOT_PRINCIPAL: &str = "walkthrough-help-bot";
+
+static SEARCHES: AtomicUsize = AtomicUsize::new(0);
+static VIEWS: AtomicUsize = AtomicUsize::new(0);
+
+inventory::submit! {
+    Contribution::new(
+        PORTAL_HOOKS, "core/knowledge.walkthrough.visibility",
+        Provenance { module: "core/knowledge", source: file!(), line: line!() },
+        &PortalVisibilityHook {
+            check: |client, portal| Box::pin(async move {
+                bilibi_authz::holds_proof(client, portal.scope(), PORTAL_VIEW).await
+            }),
+        },
+    )
+}
+
+inventory::submit! {
+    Contribution::new(
+        PORTAL_HELP_HOOKS, "core/knowledge.walkthrough.language",
+        Provenance { module: "core/knowledge", source: file!(), line: line!() },
+        &PortalHelpHook::PreferredLanguage(|_, _| Box::pin(async { Ok(Some("de".into())) })),
+    )
+}
+
+inventory::submit! {
+    Contribution::new(
+        PORTAL_HELP_HOOKS, "core/knowledge.walkthrough.search",
+        Provenance { module: "core/knowledge", source: file!(), line: line!() },
+        &PortalHelpHook::Search(|_, _, text| Box::pin(async move {
+            if !text.is_empty() {
+                SEARCHES.fetch_add(1, Ordering::Relaxed);
+            }
+            Ok(())
+        })),
+    )
+}
+
+inventory::submit! {
+    Contribution::new(
+        PORTAL_HELP_HOOKS, "core/knowledge.walkthrough.view",
+        Provenance { module: "core/knowledge", source: file!(), line: line!() },
+        &PortalHelpHook::ArticleView(|_, _, _, _| Box::pin(async {
+            VIEWS.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        })),
+    )
+}
 
 inventory::submit! {
     Contribution::new(
@@ -1685,6 +1734,30 @@ async fn main() -> Result<(), BoxError> {
                 .any(|a| a.article_id == playbook_id || a.article_id == partner_article_id),
         "portal_search exposes external articles only, never internal or partner",
     )?;
+    ensure(
+        portal_found
+            .articles
+            .first()
+            .is_some_and(|a| a.language == "de")
+            && portal_found.articles.iter().any(|a| a.language == "en"),
+        "the contributed preference ranks German first without hiding English",
+    )?;
+    let english = knowledge
+        .portal_search(
+            db,
+            &portal_customer,
+            &CustomerQuery {
+                language: Some("en".into()),
+                ..CustomerQuery::default()
+            },
+        )
+        .await?;
+    ensure(
+        !english.articles.is_empty()
+            && english.articles.iter().all(|a| a.language == "en")
+            && SEARCHES.load(Ordering::Relaxed) == 0,
+        "an explicit language wins and browsing does not count as a search",
+    )?;
     for (term, visible) in [
         ("passphrase", false),
         ("credentials", false),
@@ -1717,6 +1790,18 @@ async fn main() -> Result<(), BoxError> {
     let ext_article = knowledge
         .portal_article(db, &portal_customer, external_id)
         .await?;
+    let published = knowledge
+        .articles_on(
+            &**db.get().await?,
+            &manager,
+            &[external_id, partner_article_id],
+            "external",
+        )
+        .await?;
+    ensure(
+        published.len() == 1 && published[0].id == ext_article.revision_id,
+        "citation reads return the live revision within the requested audience",
+    )?;
     let _portal_stream = knowledge
         .open_portal_file(
             db,
@@ -1737,6 +1822,17 @@ async fn main() -> Result<(), BoxError> {
     knowledge
         .portal_record_view(db, &portal_customer, external_id, ext_article.revision_id)
         .await?;
+
+    knowledge
+        .portal_record_view(db, &portal_customer, external_id, ext_article.revision_id)
+        .await?;
+    knowledge
+        .portal_record_view(db, &portal_customer, external_id, -1)
+        .await?;
+    ensure(
+        SEARCHES.load(Ordering::Relaxed) == 5 && VIEWS.load(Ordering::Relaxed) == 2,
+        "hooks receive searches including misses and repeat views but skip stale revisions",
+    )?;
 
     // Turn `knowledge.portal_enabled` off and verify portal reads answer NotFound, then restore it.
     {
@@ -2286,6 +2382,33 @@ async fn main() -> Result<(), BoxError> {
                 && !help_list.html.contains("Two-factor recovery playbook"),
             "/portal/help shows external articles and excludes internal articles",
         )?;
+        let search_query = HashMap::from([("search".to_string(), "invoice".to_string())]);
+        let mut list = portal_pages
+            .0
+            .mount(PageRequest {
+                db,
+                scope: Some(&portal_customer),
+                operation: "list",
+                path: &empty,
+                query: &empty,
+                body: &[],
+                framed: false,
+            })
+            .await?
+            .ok_or("Help list mount")?;
+        for input in [LiveInput::Params(&search_query), LiveInput::Refresh] {
+            list.update(LiveRequest {
+                db,
+                scope: &portal_customer,
+                credential: "",
+                input,
+            })
+            .await?;
+        }
+        ensure(
+            SEARCHES.load(Ordering::Relaxed) == 6,
+            "one live search, no duplicate on refresh",
+        )?;
         let portal_art = portal_pages
             .0
             .render(PageRequest {
@@ -2299,7 +2422,8 @@ async fn main() -> Result<(), BoxError> {
             })
             .await?;
         ensure(
-            portal_art.html.contains("Did this answer your question?"),
+            portal_art.html.contains("Did this answer your question?")
+                && VIEWS.load(Ordering::Relaxed) == 3,
             "/portal/help/articles/{id} renders usefulness prompt",
         )?;
         // Exercise the same event permit as the live host. Calling the

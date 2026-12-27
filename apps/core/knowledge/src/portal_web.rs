@@ -1,5 +1,7 @@
 //! Signed-in customer Help. The Knowledge module README documents page and download access.
-use crate::{web::render, CustomerArticle, CustomerDiscovery, CustomerQuery, Knowledge};
+use crate::{
+    portal::SearchMode, web::render, CustomerArticle, CustomerDiscovery, CustomerQuery, Knowledge,
+};
 
 use bilibi_database::{Db, Error, Result};
 use bilibi_media::FileStream;
@@ -98,22 +100,11 @@ impl Page<PortalScope, Error> for PortalPages {
                     title: Some(article.title),
                 });
             }
-            let mut state = self
-                .state(
-                    request.db,
-                    portal,
-                    request.operation,
-                    request.path,
-                    request.query,
-                )
-                .await?;
-            let body = state
-                .update(LiveRequest {
-                    db: request.db,
-                    scope: portal,
-                    credential: "",
-                    input: LiveInput::Refresh,
-                })
+            if request.operation != "list" {
+                return Err(Error::NotFound);
+            }
+            let body = PortalHelpList::new(self.0.clone(), request.query)?
+                .view(request.db, portal, SearchMode::Submitted)
                 .await?;
             Ok(PageBody {
                 html: body.html,
@@ -191,7 +182,12 @@ impl PortalHelpList {
         })
     }
 
-    async fn discover(&self, db: &mut Db, portal: &PortalScope) -> Result<CustomerDiscovery> {
+    async fn discover(
+        &self,
+        db: &mut Db,
+        portal: &PortalScope,
+        mode: SearchMode,
+    ) -> Result<CustomerDiscovery> {
         let category_id = {
             let raw = self.list.filters["category"].trim();
             if raw.is_empty() {
@@ -218,23 +214,28 @@ impl PortalHelpList {
         };
 
         self.knowledge
-            .search_portal(db, portal, &base_query, false)
+            .search_portal(db, portal, &base_query, mode)
             .await
     }
 
-    async fn view(&mut self, db: &mut Db, portal: &PortalScope) -> Result<LiveBody> {
-        let mut found = self.discover(db, portal).await?;
+    async fn view(
+        &mut self,
+        db: &mut Db,
+        portal: &PortalScope,
+        mode: SearchMode,
+    ) -> Result<LiveBody> {
+        let mut found = self.discover(db, portal, mode).await?;
         if found.articles.is_empty() && self.list.page > 1 {
             let requested = self.list.page;
             self.list.page = 1;
-            found = self.discover(db, portal).await?;
+            found = self.discover(db, portal, SearchMode::Refresh).await?;
             self.list.page = requested;
             self.list.clamp_to_last_page(
                 found.total.unsigned_abs().div_ceil(self.list.page_size),
                 true,
             );
             if self.list.page > 1 {
-                found = self.discover(db, portal).await?;
+                found = self.discover(db, portal, SearchMode::Refresh).await?;
             }
         }
         let langs = self.knowledge.portal_languages(db, portal).await?;
@@ -362,6 +363,7 @@ impl PortalHelpList {
 impl LiveState<PortalScope, Error> for PortalHelpList {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, PortalScope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
+            let previous = self.list.search.clone();
             match request.input {
                 LiveInput::Params(query) => {
                     self.list =
@@ -386,7 +388,12 @@ impl LiveState<PortalScope, Error> for PortalHelpList {
                 },
                 LiveInput::Refresh => {}
             }
-            self.view(request.db, request.scope).await
+            let mode = if previous.trim() == self.list.search.trim() {
+                SearchMode::Refresh
+            } else {
+                SearchMode::Submitted
+            };
+            self.view(request.db, request.scope, mode).await
         })
     }
 }

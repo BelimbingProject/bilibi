@@ -21,7 +21,26 @@ static INSTALLED_PORTAL_HOOKS: OnceLock<Vec<&'static PortalVisibilityHook>> = On
 
 /// Optional consumer hook allowing an installed Domain to gate portal Help.
 pub struct PortalVisibilityHook {
-    pub check: fn(&dyn ProofClient, &PortalScope) -> ProofFuture<'static, bool>,
+    pub check: for<'a> fn(&'a dyn ProofClient, &'a PortalScope) -> ProofFuture<'a, bool>,
+}
+
+/// Independent, best-effort contributions under [`crate::PORTAL_HELP_HOOKS`].
+/// Visibility remains exclusively with [`PortalVisibilityHook`] and Core.
+pub enum PortalHelpHook {
+    /// Rank this language first when the reader hasn't filtered by language.
+    PreferredLanguage(
+        for<'a> fn(&'a dyn ProofClient, &'a PortalScope) -> ProofFuture<'a, Option<String>>,
+    ),
+    /// A submitted, nonblank search, including a miss. Treat the text as private.
+    Search(for<'a> fn(&'a mut Db, &'a PortalScope, &'a str) -> ProofFuture<'a, ()>),
+    /// A navigation to the current article and revision, including repeat visits.
+    ArticleView(for<'a> fn(&'a mut Db, &'a PortalScope, i64, i64) -> ProofFuture<'a, ()>),
+}
+
+pub(crate) enum SearchMode {
+    Detailed,
+    Submitted,
+    Refresh,
 }
 
 #[derive(Clone, Debug)]
@@ -113,8 +132,8 @@ pub(crate) async fn portal_enabled_proof(client: &dyn ProofClient, tenant: i64) 
 }
 
 pub(crate) fn collect_portal_hooks(
+    catalog: &Catalog,
 ) -> bilibi_module_registry::Result<Vec<&'static PortalVisibilityHook>> {
-    let catalog = Catalog::discover(&bilibi_module_registry::discover()?)?;
     let hooks = catalog
         .entries::<PortalVisibilityHook>(PORTAL_HOOKS)?
         .iter()
@@ -263,7 +282,8 @@ impl Knowledge {
         portal: &PortalScope,
         query: &CustomerQuery,
     ) -> Result<CustomerDiscovery> {
-        self.search_portal(db, portal, query, true).await
+        self.search_portal(db, portal, query, SearchMode::Detailed)
+            .await
     }
 
     pub(crate) async fn search_portal(
@@ -271,7 +291,7 @@ impl Knowledge {
         db: &mut Db,
         portal: &PortalScope,
         query: &CustomerQuery,
-        details: bool,
+        mode: SearchMode,
     ) -> Result<CustomerDiscovery> {
         let client = db.get().await?;
         let fresh = self.check_portal_access(&**client, portal).await?;
@@ -290,6 +310,21 @@ impl Knowledge {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty());
+
+        let details = matches!(mode, SearchMode::Detailed);
+        let mut preferred = None;
+        if lang.is_none() {
+            for hook in &self.portal_help_hooks {
+                if let PortalHelpHook::PreferredLanguage(read) = hook {
+                    if let Ok(Some(code)) = read(&**client, &fresh).await {
+                        if crate::valid_code(&code) {
+                            preferred = Some(code);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
 
         let rows = client
             .query(
@@ -311,9 +346,9 @@ impl Knowledge {
                         OR core_knowledge_search_terms('simple', bilibi_searchable(r.title), '', \
                                 bilibi_searchable(r.summary), bilibi_searchable(r.body_markdown), '') \
                                 @@ websearch_to_tsquery('simple', bilibi_searchable($4))) \
-                 ORDER BY r.useful_count DESC, r.published_at DESC, a.id DESC \
+                 ORDER BY (a.language=$8::text) DESC, r.useful_count DESC, r.published_at DESC, a.id DESC \
                  LIMIT $5 OFFSET $6",
-                &[&tenant, &query.category_id, &lang, &text, &size, &offset, &details],
+                &[&tenant, &query.category_id, &lang, &text, &size, &offset, &details, &preferred],
             )
             .await?;
 
@@ -328,6 +363,13 @@ impl Knowledge {
                 Vec::new()
             };
             articles.push(decode_customer_article(row, attached));
+        }
+        if !text.is_empty() && !matches!(mode, SearchMode::Refresh) {
+            for hook in &self.portal_help_hooks {
+                if let PortalHelpHook::Search(search) = hook {
+                    let _ = search(db, &fresh, text).await;
+                }
+            }
         }
         Ok(CustomerDiscovery {
             categories: cats,

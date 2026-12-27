@@ -40,7 +40,9 @@ pub use gaps::{normalize_topic, scrub_pii, Gap, GapInput, GapPage, GapQuery};
 pub use links::{RelatedLink, UnlinkTarget};
 pub use localizations::{valid_code, Language, Localization, Localizations};
 pub use passages::{extract_sections, outline, replace_section, slugify, SectionOutline};
-pub use portal::{CustomerArticle, CustomerDiscovery, CustomerQuery, PortalVisibilityHook};
+pub use portal::{
+    CustomerArticle, CustomerDiscovery, CustomerQuery, PortalHelpHook, PortalVisibilityHook,
+};
 pub use ratings::{RatingSummary, UsefulnessSummary};
 pub use store::{
     ArticleView, Discovery, Draft, Facets, Publication, Revision, Search, SelectedSection, TagFacet,
@@ -65,6 +67,7 @@ pub const MODULE: &str = "core/knowledge";
 pub const SERVICE: &str = "core/knowledge.articles";
 pub(crate) const PUBLISHING_SERVICE: &str = "core/knowledge.publishing";
 pub const PUBLISHING_PRINCIPAL: &str = "core-knowledge-publishing";
+pub const PORTAL_HELP_HOOKS: &str = "core/knowledge.portal_help_hooks";
 pub const PORTAL_HOOKS: &str = "core/knowledge.portal_hooks";
 
 pub const VIEW: &str = "core.knowledge.view";
@@ -113,6 +116,7 @@ pub struct Knowledge {
     pub(crate) records: Arc<Records>,
     pub(crate) workflow: Arc<WorkflowEngine>,
     pub(crate) notifications: Arc<NotificationBoundary>,
+    portal_help_hooks: Vec<&'static PortalHelpHook>,
     pub(crate) portal_hooks: Vec<&'static PortalVisibilityHook>,
 }
 
@@ -127,6 +131,15 @@ impl Knowledge {
         bilibi_authz::authorize_key(client, &fresh, capability).await?;
         Ok(fresh)
     }
+}
+
+inventory::submit! {
+    Consumer::new::<PortalHelpHook>(PORTAL_HELP_HOOKS, MODULE, |entries| {
+        for entry in entries {
+            entry.get::<PortalHelpHook>()?;
+        }
+        Ok(())
+    })
 }
 
 inventory::submit! {
@@ -181,6 +194,7 @@ inventory::submit! {
             Service {
                 id: SERVICE,
                 factory: |services| {
+                    let catalog = bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?;
                     let owner = Arc::new(Knowledge {
                         boundary: services.get("base/database.mutations")?,
                         authentication: services.get("base/tenancy.authentication")?,
@@ -190,7 +204,12 @@ inventory::submit! {
                         records: services.get(bilibi_records::SERVICE)?,
                         workflow: services.get(bilibi_workflow::SERVICE)?,
                         notifications: services.get("base/notifications.sink")?,
-                        portal_hooks: portal::collect_portal_hooks()?,
+                        portal_hooks: portal::collect_portal_hooks(&catalog)?,
+                        portal_help_hooks: catalog
+                            .entries::<PortalHelpHook>(PORTAL_HELP_HOOKS)?
+                            .iter()
+                            .map(|entry| entry.get::<PortalHelpHook>())
+                            .collect::<bilibi_module_registry::Result<_>>()?,
                     });
                     approval::bind(owner.clone())?;
                     operations::bind(owner.clone())?;

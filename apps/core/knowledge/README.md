@@ -50,6 +50,8 @@ Audiences form a three-rung visibility ladder (`internal`, `partner`, `external`
 | `core.knowledge.gap.record` | `core.knowledge.view` | Record an unanswered question (`without_approval`, PII-scrubbed, deduplicated) |
 | `core.knowledge.gap.list` | `core.knowledge.view` | List unanswered questions ordered by `ask_count` |
 
+For staff AI citations, `Knowledge::articles_on(client, scope, article_ids, audience)` reads current, unexpired publications for up to 20 article IDs with `core.knowledge.view`. Match results by article ID. Articles outside the requested audience are omitted.
+
 Staff answers link to the exact citation trace. Customer answers link to the signed-in Help article. Article reads return a URL for the exact revision.
 
 Save, transition and delete require the revision ID and version from the same read. For `unpublish`, use the current published revision’s `revision_id` and `version`, even when a newer revision is scheduled. For a review-only submission, send `submit_for_review: true` on create or save, or transition to `in_review`. Review-only submissions require a published company approval rule. Use `publish: true` to follow the current company rule or publish directly when none exists.
@@ -75,6 +77,16 @@ Attachment listings and downloads both apply [Media’s scan policy](../../base/
 
 Portal downloads use the same Help permission as the article and stream through Media after the article and attachment checks. Customer votes use the portal account directly (`Pending::HumanOnly`, [ADR 16](../../../docs/architecture/decisions/16-customer-accounts-and-portal.md)). Each published revision counts at most one view per reader per day.
 
+### Portal Help contributions
+
+Register each `PortalHelpHook` with its own `Contribution::new` ID under `bilibi_knowledge::PORTAL_HELP_HOOKS`. The [walkthrough](examples/knowledge-walkthrough.rs) registers all three. Keep access checks on `PORTAL_HOOKS`. A `PortalVisibilityHook::check` future can borrow both the proof client and portal scope for the duration of the check. These optional callbacks run after access checks and their errors do not block Help.
+
+- `PreferredLanguage` receives a proof client and the signed-in `PortalScope`. The first valid code in module and contribution ID order ranks matching articles first before pagination. Other languages remain available. An explicit language filter takes precedence.
+- `Search` receives the caller’s mutable `Db`, fresh `PortalScope` and trimmed search text, including searches with no matches. A nonblank `portal_search`, a Help URL with a search or a changed live search counts once. Redraws and page corrections do not count. Treat the text as private.
+- `ArticleView` receives the caller’s mutable `Db`, fresh `PortalScope`, article ID and revision ID on each current `portal_record_view`, including repeat visits. Socket refreshes, ratings and downloads do not count.
+
+Use the supplied unit of work and your module’s mutation boundary for any writes.
+
 ## Privacy and scheduled work
 
 - `core/knowledge.readers` (`base/personal_data`, kind `core.knowledge.rating`): locates, exports and erases a person's staff and portal votes and daily view rows while keeping anonymous aggregate counts on revisions.
@@ -83,9 +95,4 @@ Portal downloads use the same Help permission as the article and stream through 
 
 ## Proof
 
-Run on a migrated and seeded disposable PostgreSQL 18 database:
-
-```sh
-BILIBI_KNOWLEDGE_WALKTHROUGH=disposable BILIBI_KNOWLEDGE_WALKTHROUGH_ROOT=/path/to/empty/dir \
-  cargo run -p bilibi-knowledge --example knowledge-walkthrough --locked
-```
+From the Platform root, run `scripts/run-walkthroughs.sh knowledge` with `DATABASE_URL` set to a PostgreSQL 18 role that can create databases. The runner prepares a disposable database, seeds it and supplies the signing keys for the walkthrough.

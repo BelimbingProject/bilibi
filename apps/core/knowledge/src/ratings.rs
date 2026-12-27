@@ -389,9 +389,18 @@ impl Knowledge {
         if rev_id != revision_id {
             return Ok(());
         }
+        // A repeat visit can matter to a contributor even when today's view was counted.
+        for hook in &self.portal_help_hooks {
+            if let crate::PortalHelpHook::ArticleView(view) = hook {
+                let _ = view(db, &fresh, article_id, revision_id).await;
+            }
+        }
         let mut tx = self
             .boundary
-            .begin(client, fresh.mutation_context("portal.knowledge.viewed"))
+            .begin(
+                db.get_mut().await?,
+                fresh.mutation_context("portal.knowledge.viewed"),
+            )
             .await?;
         let tenant = fresh.scope().tenant();
         let viewer = fresh.person().get();
