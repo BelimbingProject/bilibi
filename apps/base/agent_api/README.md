@@ -72,7 +72,7 @@ for a code through Base Step-up instead. Search defaults
 to ten results and takes a `limit` up to `SEARCH_LIMIT` (50) at every door. The HTTP door and the command line also take a read/write filter and can include
 unavailable entries. Describe and guide reads also check fresh reach.
 
-For operations and guides, search ranks an exact key first, then an exact title, then an exact multi-word keyword. A key match requires the entire request to use the registered spelling, including case and punctuation. An exact title or keyword match uses the whole sequence of words, ignores case, and treats punctuation as word breaks. It can drop courtesy wording such as “Could you please” at the start or “please” at the end. For example, “Could you please alert me?” matches the title “Alert me” exactly.
+For operations and guides, search uses up to 32 words from the first 255 characters. It ranks an exact key first, then an exact title, then an exact multi-word keyword. A key match requires the entire request to use the registered spelling, including case and punctuation. An exact title or keyword match uses the whole sequence of words, ignores case, and treats punctuation as word breaks. It can drop courtesy wording such as “Could you please” at the start or “please” at the end. For example, “Could you please alert me?” matches the title “Alert me” exactly.
 
 Within each group, search scores word stems, prefixes and coverage across fields. When partial results have the same score, a result comes first if its full multi-word title or keyword appears as consecutive words in the request. For example, “Could you kindly alert me?” uses this tie-break to rank “Alert me” ahead of “Alert a colleague”. Search breaks any remaining ties by key.
 

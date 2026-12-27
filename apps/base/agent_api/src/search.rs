@@ -1,12 +1,20 @@
 use std::collections::BTreeSet;
 
+// Bound the request before allocating or scanning it for every candidate.
+const MAX_QUERY_CHARS: usize = 255;
+const MAX_QUERY_WORDS: usize = 32;
+
 fn words(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| !c.is_alphanumeric())
         .filter(|word| !word.is_empty())
 }
 
 pub fn tokens(text: &str) -> BTreeSet<String> {
-    words(&text.to_lowercase())
+    stemmed(words(&text.to_lowercase()))
+}
+
+fn stemmed<'a>(words: impl Iterator<Item = &'a str>) -> BTreeSet<String> {
+    words
         .filter(|word| {
             ![
                 "a", "an", "the", "of", "for", "to", "in", "on", "and", "or", "by", "with", "my",
@@ -21,21 +29,25 @@ pub fn tokens(text: &str) -> BTreeSet<String> {
 /// drops them: an operation or guide may still hold them.
 const FILLER: &[&str] = &[
     "what", "which", "who", "whom", "whose", "when", "where", "how", "is", "are", "was", "were",
-    "be", "been", "am", "does", "did", "have", "has", "had", "can", "could", "we", "us", "our",
-    "you", "your", "he", "she", "his", "her", "they", "them", "their", "this", "that", "these",
-    "those", "there",
+    "be", "been", "am", "does", "did", "have", "has", "had", "can", "could", "will", "would", "we",
+    "us", "our", "you", "your", "he", "she", "his", "her", "they", "them", "their", "this", "that",
+    "these", "those", "there",
 ];
 
 pub struct Request<'a> {
     text: &'a str,
-    lowercase: String,
-    without_courtesy: Option<String>,
+    original: Vec<String>,
+    without_courtesy: Vec<String>,
     terms: BTreeSet<String>,
 }
 
 pub fn request(text: &str) -> Request<'_> {
-    let lowercase = text.to_lowercase();
-    let original: Vec<_> = words(&lowercase).collect();
+    let lowercase = text
+        .chars()
+        .take(MAX_QUERY_CHARS)
+        .collect::<String>()
+        .to_lowercase();
+    let original: Vec<_> = words(&lowercase).take(MAX_QUERY_WORDS).collect();
     let phrase = original.strip_prefix(&["please"]).unwrap_or(&original);
     let phrase = match phrase {
         ["can" | "could" | "will" | "would", "you", rest @ ..] => rest,
@@ -43,16 +55,19 @@ pub fn request(text: &str) -> Request<'_> {
     };
     let phrase = phrase.strip_prefix(&["please"]).unwrap_or(phrase);
     let phrase = phrase.strip_suffix(&["please"]).unwrap_or(phrase);
-    let without_courtesy =
-        (!phrase.is_empty() && phrase.len() < original.len()).then(|| phrase.join(" "));
-    let mut terms = tokens(text);
+    let without_courtesy = if phrase.len() < original.len() {
+        phrase.iter().copied().map(str::to_owned).collect()
+    } else {
+        Vec::new()
+    };
+    let mut terms = stemmed(original.iter().copied());
     let filler: BTreeSet<String> = FILLER.iter().map(|word| stem(word)).collect();
     if !terms.is_subset(&filler) {
         terms.retain(|word| !filler.contains(word));
     }
     Request {
         text,
-        lowercase,
+        original: original.into_iter().map(str::to_owned).collect(),
         without_courtesy,
         terms,
     }
@@ -77,10 +92,10 @@ pub fn rank(
 ) -> Option<(Match, u64, bool)> {
     let exact = |field: &str| {
         let field = field.to_lowercase();
-        let same_words = |phrase: &str| words(phrase).eq(words(&field));
-        words(&field).next().is_some()
-            && (same_words(&query.lowercase)
-                || query.without_courtesy.as_deref().is_some_and(same_words))
+        let same_words = |phrase: &[String]| {
+            !phrase.is_empty() && words(&field).eq(phrase.iter().map(String::as_str))
+        };
+        same_words(&query.original) || same_words(&query.without_courtesy)
     };
     let kind = if query.text == key {
         Match::Key
@@ -102,11 +117,14 @@ pub fn rank(
         return None;
     }
     let contains_phrase = if kind == Match::Partial {
-        let request: Vec<_> = words(&query.lowercase).collect();
         let contains = |field: &str| {
             let field = field.to_lowercase();
             let phrase: Vec<_> = words(&field).collect();
-            phrase.len() > 1 && request.windows(phrase.len()).any(|part| part == phrase)
+            phrase.len() > 1
+                && query
+                    .original
+                    .windows(phrase.len())
+                    .any(|part| part == phrase)
         };
         contains(title)
             || keywords
