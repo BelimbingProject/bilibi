@@ -430,10 +430,8 @@ impl UserService {
         Ok(())
     }
 
-    /// The signed-in account's own name and portable identity email.
-    /// The account is the session's, never a submitted id, and no capability
-    /// applies. A changed email is unverified again and requires portable
-    /// authentication authority.
+    /// Updates the account identified by the session token. Pass an empty
+    /// `current_password` when keeping the current email address.
     pub async fn update_profile(
         &self,
         db: &mut Db,
