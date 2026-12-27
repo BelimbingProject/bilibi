@@ -50,8 +50,7 @@ async fn awaiting_by_run(
 }
 
 impl Engine {
-    /// Scan bounded aggregate candidates, then apply the same live eligibility
-    /// as a vote. Returned counts describe this page, never hidden candidates.
+    /// Read one page of the caller's approval inbox.
     pub async fn my_approvals(
         &self,
         db: &mut Db,
