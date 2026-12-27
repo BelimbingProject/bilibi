@@ -15,6 +15,7 @@ pub(crate) const MISSING: &str = concat!(
     live_staff_from!(),
     " AND NOT EXISTS (SELECT 1 FROM user_desks d JOIN companies c ON c.tenant_id=d.tenant_id AND c.id=d.company_id AND c.deleted_at IS NULL WHERE d.tenant_id=u.tenant_id AND d.user_id=u.id)"
 );
+const STALE_REPAIR: &str = "Check the updated list of users without desks before trying again.";
 
 pub(crate) async fn authorize(client: &(impl GenericClient + Sync), scope: &Scope) -> Result<()> {
     bilibi_authz::authorize_key(client, scope, crate::DESK_MANAGE).await?;
@@ -87,16 +88,15 @@ pub(crate) struct Repairs {
 
 impl Repairs {
     pub(crate) async fn load(
-        db: &Db,
+        client: &(impl GenericClient + Sync),
         scope: &Scope,
         users: &crate::UserService,
         companies: &[OperatingCompany],
         page: &[i64],
     ) -> Result<Self> {
-        let client = db.get().await?;
         let limit = users
             .settings
-            .get_global(&**client, "agent_api.plan_max_operations")
+            .get_global(client, "agent_api.plan_max_operations")
             .await?
             .as_i64()
             .ok_or(Error::Internal)?;
@@ -117,7 +117,7 @@ impl Repairs {
             batch.truncate(1);
         }
         let company = if total > 0 {
-            target(&**client, scope, companies).await?
+            target(client, scope, companies).await?
         } else {
             None
         };
@@ -127,6 +127,11 @@ impl Repairs {
             batch,
             visible: row.get(2),
         })
+    }
+
+    fn batch_key(&self) -> String {
+        let ids: Vec<_> = self.batch.iter().map(i64::to_string).collect();
+        format!("batch:{}", ids.join(","))
     }
 
     pub(crate) fn row(&self, user: i64) -> Result<Html> {
@@ -168,7 +173,7 @@ impl Repairs {
             };
             parts.push(button(
                 company,
-                "all",
+                &self.batch_key(),
                 &format!("{action} in {}", company.name),
             )?);
         }
@@ -197,7 +202,10 @@ impl Repairs {
         let Some(key) = key.strip_prefix(&format!("{}:", company.id)) else {
             return Err(Error::Invalid.into());
         };
-        let ids = if key == "all" {
+        let ids = if key.starts_with("batch:") {
+            if key != self.batch_key() {
+                return Err(Error::Refused(STALE_REPAIR.into()).into());
+            }
             self.batch.clone()
         } else {
             let user = bilibi_ui::params::positive_id(Some(key))
@@ -307,7 +315,7 @@ async fn assign(
                 return Err(Error::Forbidden.into());
             }
             let message = if failures.any(|step| step["error"]["reason"] == "record_changed") {
-                "Check the updated list of users without desks before trying again."
+                STALE_REPAIR
             } else {
                 "Check the users and company before trying again."
             };

@@ -5,6 +5,14 @@ use bilibi_agent_api::page::PageContracts;
 use serde_json::json;
 use tokio_postgres::Client;
 
+fn repair_key(html: &str) -> Result<&str, Error> {
+    html.split_once("id=\"users-missing-desks\"")
+        .and_then(|(_, alert)| alert.split_once("</div>").map(|(body, _)| body))
+        .and_then(|alert| alert.split_once("data-value-key=\""))
+        .and_then(|(_, key)| key.split_once('"').map(|(key, _)| key))
+        .ok_or_else(|| "missing Users repair button".into())
+}
+
 pub(super) async fn verify(
     db: &mut bilibi_database::Db,
     sql: &Client,
@@ -44,13 +52,14 @@ pub(super) async fn verify(
     assert!(html.contains("users-missing-desks") && html.contains("100:930"));
     assert!(!html.contains("users-open-add-desks"));
     assert!(html.contains("Add my desk in"));
+    let own_key = repair_key(&html)?;
     let repaired = users_page(
         db,
         pages,
         contracts,
         scope,
         token,
-        &[json!({"type":"repair_desk","key":"100:all"})],
+        &[json!({"type":"repair_desk","key":own_key})],
     )
     .await?;
     assert!(
@@ -58,13 +67,24 @@ pub(super) async fn verify(
             && repaired.contains("2 active users have no desk")
     );
     let scope = &app.security.guard(db, token).await?;
+    let refreshed = users_page(
+        db,
+        pages,
+        contracts,
+        scope,
+        token,
+        &[json!({"type":"repair_desk","key":own_key})],
+    )
+    .await?;
+    assert!(refreshed.contains("2 active users have no desk"));
+    let remaining_key = repair_key(&refreshed)?;
     let html = users_page(
         db,
         pages,
         contracts,
         scope,
         token,
-        &[json!({"type":"repair_desk","key":"100:all"})],
+        &[json!({"type":"repair_desk","key":remaining_key})],
     )
     .await?;
     assert!(html.contains("now have a desk in"));

@@ -32,10 +32,9 @@ use bilibi_ui::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest,
     },
-    params, Badge, BadgeKind, BuiltinColumn, Button, Card, ColumnType, ConfirmDialog, CreateButton,
-    EmptyState, FilterToolbar, FlashGroup, FlexRow, Header, Html, IconButton, Instant, ListSpec,
-    ListState, MultiSelect, PageCounts, Pagination, RecordLink, RowMode, SortDir, TableEmpty,
-    ToolbarControl,
+    params, Badge, BadgeKind, BuiltinColumn, Card, ColumnType, ConfirmDialog, CreateButton,
+    FilterToolbar, FlashGroup, FlexRow, Header, Html, IconButton, Instant, ListSpec, ListState,
+    MultiSelect, PageCounts, Pagination, RecordLink, RowMode, SortDir, TableEmpty, ToolbarControl,
 };
 use jiff::Timestamp;
 use serde_json::{json, Value};
@@ -44,6 +43,7 @@ use std::{
     sync::{Arc, LazyLock},
     time::SystemTime,
 };
+use tokio_postgres::{GenericClient, IsolationLevel};
 
 bilibi_table_columns::table_columns! { "core/user",
     static USERS = bilibi_table_columns::TableColumns::new("users");
@@ -318,22 +318,15 @@ impl Index {
             page_size: self.list.page_size,
         }
     }
-    async fn grants(&self, db: &Db, scope: &Scope) -> Result<Grants> {
-        let client = db.get().await?;
+    async fn grants(client: &(impl GenericClient + Sync), scope: &Scope) -> Result<Grants> {
         Ok(Grants {
-            view: bilibi_authz::holds(&**client, scope, contributions::VIEW).await?,
-            invite: bilibi_authz::holds(&**client, scope, contributions::INVITE).await?,
-            delete: bilibi_authz::holds(&**client, scope, contributions::DELETE).await?,
-            impersonate: bilibi_authz::holds(&**client, scope, IMPERSONATE).await?,
-            reset: bilibi_authz::holds(&**client, scope, crate::RESET_TWO_FACTOR).await?,
-            desk_manage: bilibi_authz::holds(&**client, scope, contributions::DESK_MANAGE).await?,
+            view: bilibi_authz::holds(client, scope, contributions::VIEW).await?,
+            invite: bilibi_authz::holds(client, scope, contributions::INVITE).await?,
+            delete: bilibi_authz::holds(client, scope, contributions::DELETE).await?,
+            impersonate: bilibi_authz::holds(client, scope, IMPERSONATE).await?,
+            reset: bilibi_authz::holds(client, scope, crate::RESET_TWO_FACTOR).await?,
+            desk_manage: bilibi_authz::holds(client, scope, contributions::DESK_MANAGE).await?,
         })
-    }
-    /// The companies whose custom roles the actor may see, beside the
-    /// system roles.
-    async fn visible_companies(&self, db: &Db, scope: &Scope) -> Result<Vec<i64>> {
-        let client = db.get().await?;
-        self.pages.grants.visible_companies(&**client, scope).await
     }
     async fn role_options(
         &self,
@@ -512,7 +505,6 @@ impl Index {
     }
     async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
         self.columns.refresh_views(db, scope).await?;
-        let grants = self.grants(db, scope).await?;
         let attention = self
             .list
             .filters
@@ -520,28 +512,55 @@ impl Index {
             .map(String::as_str)
             .unwrap_or_default()
             .to_owned();
-        let without_desk = grants.desk_manage && attention == "without_desk";
-        let companies = self.visible_companies(db, scope).await?;
-        let mut page = {
-            let client = db.get().await?;
-            filtered_users(&**client, scope, &companies, &self.options(), without_desk).await?
-        };
         let cross_recovery = self
             .linked_recovery
             .filter(|(tenant, _)| *tenant != scope.tenant());
+        let tx = db
+            .get_mut_to_read()
+            .await?
+            .build_transaction()
+            .isolation_level(IsolationLevel::RepeatableRead)
+            .start()
+            .await?;
+        let grants = Self::grants(&*tx, scope).await?;
+        let without_desk = grants.desk_manage && attention == "without_desk";
+        let companies = self.pages.grants.visible_companies(&*tx, scope).await?;
+        let page = filtered_users(&*tx, scope, &companies, &self.options(), without_desk).await;
+        if matches!(page, Err(Error::Forbidden)) {
+            tx.commit().await?;
+            return Err(Error::Forbidden);
+        }
+        let mut page = page?;
         if let Some((tenant, user)) = cross_recovery {
-            let client = db.get().await?;
-            page.entries = super::query::recovery_entry(&**client, scope, tenant, user)
+            page.entries = super::query::recovery_entry(&*tx, scope, tenant, user)
                 .await?
                 .into_iter()
                 .collect();
             page.total_entries = page.entries.len() as u64;
         }
         let total_pages = page.total_entries.div_ceil(self.list.page_size);
-        if self.list.clamp_to_last_page(total_pages, true) {
-            let client = db.get().await?;
-            page =
-                filtered_users(&**client, scope, &companies, &self.options(), without_desk).await?;
+        if self.list.clamp_to_last_page(total_pages, true) && cross_recovery.is_none() {
+            page = filtered_users(&*tx, scope, &companies, &self.options(), without_desk).await?;
+        }
+        let can_repair = cross_recovery.is_none() && grants.desk_manage;
+        let desk_access = bulk_desks::load_access(&*tx, scope, can_repair).await?;
+        let repairs = if can_repair {
+            let ids: Vec<_> = page.entries.iter().map(|entry| entry.id).collect();
+            crate::missing_desks::Repairs::load(
+                &*tx,
+                scope,
+                &self.pages.users,
+                &desk_access.manageable,
+                &ids,
+            )
+            .await?
+        } else {
+            Default::default()
+        };
+        tx.commit().await?;
+        self.repairs = repairs;
+        if desk_access.manageable.is_empty() {
+            self.bulk_desks = None;
         }
         let display = self.pages.display(db, scope).await?;
         let keys: Vec<Value> = page.entries.iter().map(|e| json!(e.id)).collect();
@@ -579,31 +598,6 @@ impl Index {
             impersonate: false,
             reset: grants.reset,
             desk_manage: false,
-        };
-        let desk_access = {
-            let client = db.get().await?;
-            bulk_desks::load_access(
-                &**client,
-                scope,
-                cross_recovery.is_none() && grants.desk_manage,
-            )
-            .await?
-        };
-        if desk_access.manageable.is_empty() {
-            self.bulk_desks = None;
-        }
-        self.repairs = if cross_recovery.is_none() && grants.desk_manage {
-            let ids: Vec<_> = page.entries.iter().map(|entry| entry.id).collect();
-            crate::missing_desks::Repairs::load(
-                db,
-                scope,
-                &self.pages.users,
-                &desk_access.manageable,
-                &ids,
-            )
-            .await?
-        } else {
-            Default::default()
         };
         let mut rows = self.columns.rows.clone();
         for row in &mut rows {
@@ -836,19 +830,7 @@ impl Index {
             && self.role_ids.is_empty()
             && self.membership.is_none();
         if page.entries.is_empty() {
-            table.empty = Some(if only_missing {
-                TableEmpty::State(
-                    EmptyState::missing("All active users have a desk.", "").action(render(
-                        &Button {
-                            href: "/users",
-                            body: Html::text("Show all users"),
-                            ..Button::default()
-                        },
-                    )?),
-                )
-            } else {
-                TableEmpty::Content(Html::text("No users found."))
-            });
+            table.empty = Some(TableEmpty::Content(Html::text("No users found.")));
         }
         let card = render(&Card {
             id: "users-card",
