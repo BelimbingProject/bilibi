@@ -672,10 +672,10 @@ async fn main() -> Result<(), BoxError> {
     )?;
 
     // Multilingual stemming (German) and language fallback (`ms` -> `en`).
-    for (code, name, is_base) in [
-        ("en", "English", true),
-        ("de", "Deutsch", false),
-        ("ms", "Bahasa Melayu", false),
+    for (code, name) in [
+        ("en", "English"),
+        ("de", "Deutsch"),
+        ("ms", "Bahasa Melayu"),
     ] {
         write(
             db,
@@ -684,10 +684,24 @@ async fn main() -> Result<(), BoxError> {
             &mgr_tok,
             &manager,
             "core.knowledge.language.save",
-            json!({"code": code, "name": name, "is_base": is_base}),
+            json!({"code": code, "name": name}),
         )
         .await?;
     }
+    let default_language = write(
+        db,
+        &plans,
+        &app,
+        &mgr_tok,
+        &manager,
+        "core.knowledge.language.save",
+        json!({"code": "en", "is_base": true}),
+    )
+    .await?;
+    ensure(
+        default_language["name"] == "English" && default_language["is_base"] == true,
+        "making an existing language the default keeps its configured name",
+    )?;
     write(
         db,
         &plans,
@@ -944,7 +958,7 @@ async fn main() -> Result<(), BoxError> {
         json!({
             "title": "Annual tariff & overtime reference",
             "summary": "Reference bands across fiscal years.",
-            "body_markdown": "## Reset\n\nFirst band.\n\n## Reset 2\n\nSecond band.\n\n## Reset\n\nThird band.\n\n## 2024-2025\n\nFiscal year schedule.\n\n## Überstunden\n\nEvening overtime allowance.",
+            "body_markdown": "Use the latest tariff bands.\n\n## Reset\n\nFirst band.\n\n## Reset 2\n\nSecond band.\n\n## Reset\n\nThird band.\n\n## 2024-2025\n\nFiscal year schedule.\n\n## Überstunden\n\nEvening overtime allowance.",
             "audience": "internal",
             "publish": true
         }),
@@ -980,7 +994,8 @@ async fn main() -> Result<(), BoxError> {
             "citations": [
                 format!("knowledge:{edge_art_id}@{edge_rev1_id}#2024-2025"),
                 format!("knowledge:{edge_art_id}@{edge_rev1_id}#überstunden"),
-                format!("knowledge:{edge_art_id}@{edge_rev1_id}#missing-section")
+                format!("knowledge:{edge_art_id}@{edge_rev1_id}#missing-section"),
+                format!("knowledge:{edge_art_id}@{edge_rev1_id}#introduction")
             ],
             "audience": "internal"
         }),
@@ -1229,6 +1244,54 @@ async fn main() -> Result<(), BoxError> {
     ensure(
         linked_articles.iter().any(|r| r.article_id == warehouse_id),
         "articles_for_record finds article linked in $ref multi-step plan",
+    )?;
+
+    let linked_person = json!({"kind": "person", "id": linked_person_id.to_string()});
+    let original_link = knowledge
+        .links_for_article(db, &manager, warehouse_id)
+        .await?
+        .into_iter()
+        .find(|link| link.record.kind == "person" && link.record.id == linked_person_id.to_string())
+        .ok_or("warehouse person link")?;
+    write(
+        db,
+        &plans,
+        &app,
+        &mgr_tok,
+        &manager,
+        "core.knowledge.article.unlink",
+        json!({"article_id": warehouse_id, "record": linked_person}),
+    )
+    .await?;
+    let replacement = write(
+        db,
+        &plans,
+        &app,
+        &mgr_tok,
+        &manager,
+        "core.knowledge.article.link",
+        json!({"article_id": warehouse_id, "record": linked_person}),
+    )
+    .await?;
+    let stale_unlink = write(
+        db,
+        &plans,
+        &app,
+        &mgr_tok,
+        &manager,
+        "core.knowledge.article.unlink",
+        json!({"article_id": warehouse_id, "link_id": original_link.id}),
+    )
+    .await;
+    let current_links = knowledge
+        .links_for_article(db, &manager, warehouse_id)
+        .await?;
+    ensure(
+        stale_unlink.is_err()
+            && current_links
+                .iter()
+                .any(|link| replacement["id"].as_i64() == Some(link.id)),
+        "a stale unlink leaves the replacement link to the same person in place",
     )?;
 
     // Two staff colleagues without `core.knowledge.manage` (`staff@example.test` and `contractor@example.test`).
@@ -1484,6 +1547,60 @@ async fn main() -> Result<(), BoxError> {
             .services
             .get::<PageService<Scope, bilibi_database::Error>>("core/knowledge.pages")?;
         let empty = HashMap::new();
+        let intro_url = edge_cites["citations"][3]["url"]
+            .as_str()
+            .ok_or("introduction citation URL")?;
+        let intro_url = url::Url::parse(&format!("http://localhost{intro_url}"))?;
+        let citation_path = ["article", "revision", "start", "end"]
+            .into_iter()
+            .zip(intro_url.path().split('/').skip(3))
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+            .collect();
+        let intro_query = intro_url.query_pairs().into_owned().collect();
+        let mut citation_page = staff_pages
+            .0
+            .mount(PageRequest {
+                db,
+                scope: Some(&manager),
+                operation: "citation",
+                path: &citation_path,
+                query: &intro_query,
+                body: &[],
+                framed: false,
+            })
+            .await?
+            .ok_or("citation page state")?;
+        for (input, expected_query, passage) in [
+            (
+                LiveInput::Refresh,
+                &intro_query,
+                "Use the latest tariff bands.",
+            ),
+            (
+                LiveInput::Params(&empty),
+                &empty,
+                "Reference bands across fiscal years.",
+            ),
+            (
+                LiveInput::Params(&intro_query),
+                &intro_query,
+                "Use the latest tariff bands.",
+            ),
+        ] {
+            let body = citation_page
+                .update(LiveRequest {
+                    db,
+                    scope: &manager,
+                    credential: &mgr_tok,
+                    input,
+                })
+                .await?;
+            ensure(
+                &body.query == expected_query && body.html.contains(passage),
+                format!("citation live address preserves the passage {passage}"),
+            )?;
+        }
+
         let tab_question = "How do I redirect a returned parcel?";
         let template_name = "Return parcel instructions";
         write(
@@ -1496,7 +1613,7 @@ async fn main() -> Result<(), BoxError> {
             json!({"question": tab_question, "audience": "internal"}),
         )
         .await?;
-        write(
+        let template = write(
             db,
             &plans,
             &app,
@@ -1506,6 +1623,53 @@ async fn main() -> Result<(), BoxError> {
             json!({"name": template_name, "body_markdown": "## Return steps"}),
         )
         .await?;
+        let template_id = template["id"].as_i64().ok_or("template ID")?.to_string();
+        let mut articles = staff_pages
+            .0
+            .mount(PageRequest {
+                db,
+                scope: Some(&manager),
+                operation: "list",
+                path: &empty,
+                query: &empty,
+                body: &[],
+                framed: false,
+            })
+            .await?
+            .ok_or("articles page state")?;
+        let mut article_path = None;
+        for event in [
+            json!({"type": "open_create"}),
+            json!({"type": "draft_article_change", "article[template_id]": template_id}),
+            json!({
+                "type": "create_article",
+                "article[template_id]": template_id,
+                "article[title]": "Return steps without template text",
+                "article[body_markdown]": "",
+                "article[mode]": "draft"
+            }),
+        ] {
+            let body = articles
+                .update(LiveRequest {
+                    db,
+                    scope: &manager,
+                    credential: &mgr_tok,
+                    input: LiveInput::Event(&event),
+                })
+                .await?;
+            article_path = body.redirect;
+        }
+        let draft_id = article_path
+            .as_deref()
+            .and_then(|path| path.strip_prefix("/knowledge/articles/"))
+            .ok_or("created draft address")?
+            .parse::<i64>()?;
+        let draft = knowledge.revision(db, &manager, draft_id, None).await?;
+        ensure(
+            draft.draft.body_markdown.is_empty(),
+            "the saved draft keeps the cleared body",
+        )?;
+
         for (tab_name, expected) in [
             ("articles", "Invoice payment options"),
             ("unanswered", tab_question),

@@ -5,7 +5,7 @@ use crate::{
     gaps::GapInput,
     store::Search,
     transitions::TransitionInput,
-    Draft, Reference, Revision,
+    Draft, Reference, Revision, UnlinkTarget,
 };
 use bilibi_agent_api::{inline_file_output, inline_files_schema, invalid};
 use serde_json::{json, Value};
@@ -320,16 +320,41 @@ pub(crate) fn parse_id_version(
     Ok((id, version))
 }
 
-pub(crate) fn parse_link_input(input: &Value) -> bilibi_agent_api::Result<(i64, Reference)> {
-    let article_id = input["article_id"]
+fn link_article_id(input: &Value) -> bilibi_agent_api::Result<i64> {
+    input["article_id"]
         .as_i64()
         .filter(|n| *n > 0)
-        .ok_or_else(|| invalid("article_id", "must be a positive whole number"))?;
+        .ok_or_else(|| invalid("article_id", "must be a positive whole number"))
+}
+
+pub(crate) fn parse_link_input(input: &Value) -> bilibi_agent_api::Result<(i64, Reference)> {
+    let article_id = link_article_id(input)?;
     let record = input
         .get("record")
         .and_then(parse_ref)
         .ok_or_else(|| invalid("record", "must name record kind and id"))?;
     Ok((article_id, record))
+}
+
+pub(crate) fn parse_unlink_input(
+    input: &Value,
+) -> bilibi_agent_api::Result<(i64, UnlinkTarget)> {
+    if let Some(id) = input.get("link_id") {
+        if input.get("record").is_some() {
+            return Err(invalid(
+                "link_id",
+                "supply either a link ID or a stored record reference",
+            ));
+        }
+        let link_id = id
+            .as_i64()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| invalid("link_id", "must be a positive whole number"))?;
+        Ok((link_article_id(input)?, UnlinkTarget::LinkId(link_id)))
+    } else {
+        let (article_id, record) = parse_link_input(input)?;
+        Ok((article_id, UnlinkTarget::Record(record)))
+    }
 }
 
 pub(crate) fn parse_gap_input(input: &Value) -> bilibi_agent_api::Result<GapInput> {
@@ -525,6 +550,16 @@ pub(crate) fn link_schema() -> Value {
             "record": {"type": "object", "required": ["kind", "id"], "properties": {"kind": {"type": "string"}, "id": {"type": "string"}}}
         }
     })
+}
+pub(crate) fn unlink_schema() -> Value {
+    let mut schema = link_schema();
+    schema["required"] = json!(["article_id"]);
+    schema["properties"]["link_id"] = json!({"type": "integer", "minimum": 1});
+    schema["properties"]["record"]["description"] =
+        json!("Exact stored record reference. Supply either this reference or link_id.");
+    schema["properties"]["link_id"]["description"] =
+        json!("Stored link ID. Supply either this ID or record.");
+    schema
 }
 pub(crate) fn file_read_schema() -> Value {
     json!({"type": "object", "required": ["revision_id", "public_id"], "properties": {"revision_id": {"type": "integer"}, "public_id": {"type": "string"}}})

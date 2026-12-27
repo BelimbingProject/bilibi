@@ -17,6 +17,11 @@ pub struct RelatedLink {
     pub linked_at: String,
 }
 
+pub enum UnlinkTarget {
+    LinkId(i64),
+    Record(Reference),
+}
+
 pub(crate) async fn article_exists(
     client: &(impl GenericClient + Sync),
     tenant: i64,
@@ -205,39 +210,42 @@ impl Knowledge {
         client: &(impl GenericClient + Sync),
         scope: &Scope,
         article_id: i64,
-        target: &Reference,
+        target: &UnlinkTarget,
     ) -> Result<RelatedLink> {
         let scope = self.fresh(client, scope, AUTHOR).await?;
         article_exists(client, scope.tenant(), article_id).await?;
-        let canonical = self
-            .records
-            .check(client, &scope, &target.kind, &target.id)
-            .await?
-            .ok()
-            .unwrap_or_else(|| target.clone());
+        let (link_id, kind, record_id) = match target {
+            UnlinkTarget::LinkId(id) => (Some(id), None, None),
+            UnlinkTarget::Record(record) => {
+                (None, Some(record.kind.as_str()), Some(record.id.as_str()))
+            }
+        };
         let row = client
             .query_opt(
                 "SELECT id, article_id, record_kind, record_id, linked_by, to_json(linked_at)#>>'{}' \
                  FROM core_knowledge_links \
-                 WHERE tenant_id=$1 AND article_id=$2 AND record_kind=$3 AND (record_id=$4 OR record_id=$5) \
-                 ORDER BY (record_id=$4) DESC, id DESC LIMIT 1",
-                &[
-                    &scope.tenant(),
-                    &article_id,
-                    &target.kind,
-                    &target.id,
-                    &canonical.id,
-                ],
+                 WHERE tenant_id=$1 AND article_id=$2 AND (id=$3 OR (record_kind=$4 AND record_id=$5))",
+                &[&scope.tenant(), &article_id, &link_id, &kind, &record_id],
             )
             .await?
             .ok_or(Error::NotFound)?;
+        let record = Reference {
+            kind: row.get(2),
+            id: row.get(3),
+        };
+        if link_id.is_some()
+            && self
+                .records
+                .check(client, &scope, &record.kind, &record.id)
+                .await?
+                .is_err()
+        {
+            return Err(Error::NotFound);
+        }
         Ok(RelatedLink {
             id: row.get(0),
             article_id: row.get(1),
-            record: Reference {
-                kind: row.get(2),
-                id: row.get(3),
-            },
+            record,
             linked_by: row.get(4),
             linked_at: row.get(5),
         })
@@ -248,11 +256,12 @@ impl Knowledge {
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
         article_id: i64,
-        target: &Reference,
-    ) -> Result<()> {
+        target: &UnlinkTarget,
+    ) -> Result<Reference> {
         if tx.context().tenant != scope.tenant() {
             return Err(Error::Forbidden);
         }
+        store::lock(tx.sql(), scope).await?;
         let found = self
             .preview_unlink_record(tx.sql(), scope, article_id, target)
             .await?;
@@ -265,7 +274,7 @@ impl Knowledge {
                 )
                 .await?;
                 Ok((
-                    (),
+                    found.record.clone(),
                     vec![Change {
                         kind: LINK_RECORD.into(),
                         id: found.id,
@@ -376,14 +385,14 @@ impl Knowledge {
                SELECT revisions.*,
                  COALESCE(($1, source_kind, source_id) IN (SELECT * FROM targets), false) AS origin,
                  (
-                    SELECT l.record_id FROM core_knowledge_links l
+                    SELECT l.id FROM core_knowledge_links l
                     WHERE l.tenant_id=$1 AND l.article_id=revisions.article_id
                       AND (l.tenant_id, l.record_kind, l.record_id) IN (SELECT * FROM targets)
                     ORDER BY l.id DESC LIMIT 1
-                 ) AS linked_record_id
+                 ) AS link_id
                FROM revisions
              ) related
-             WHERE origin OR linked_record_id IS NOT NULL
+             WHERE origin OR link_id IS NOT NULL
              ORDER BY article_id DESC LIMIT 50",
             select_revision = store::SELECT_REVISION,
         );
@@ -393,7 +402,7 @@ impl Knowledge {
             .into_iter()
             .map(|row| RecordArticle {
                 origin: row.get("origin"),
-                linked_record_id: row.get("linked_record_id"),
+                link_id: row.get("link_id"),
                 revision: store::decode_revision(row),
             })
             .collect();
@@ -404,5 +413,5 @@ impl Knowledge {
 pub(crate) struct RecordArticle {
     pub revision: Revision,
     pub origin: bool,
-    pub linked_record_id: Option<String>,
+    pub link_id: Option<i64>,
 }

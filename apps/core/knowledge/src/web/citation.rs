@@ -9,10 +9,15 @@ use bilibi_ui::{
     page::*, status_badge, ActionLink, BackLink, BadgeKind, Card, Fact, Facts, Header, Html,
     Markdown, PageVariant, SectionHeading,
 };
+use std::collections::HashMap;
 
 pub(crate) struct CitationPage {
     pages: Pages,
     citation: Citation,
+}
+
+fn citation_slug(query: &HashMap<String, String>) -> String {
+    query.get("slug").map_or("", |slug| slug.trim()).to_owned()
 }
 
 impl CitationPage {
@@ -43,13 +48,7 @@ impl CitationPage {
             revision_id: parse_pos("revision")?,
             revision_number: 0,
             position: 0,
-            slug: request
-                .query
-                .get("slug")
-                .cloned()
-                .unwrap_or_default()
-                .trim()
-                .to_owned(),
+            slug: citation_slug(request.query),
             start: parse_off("start")?,
             end: parse_off("end")?,
         };
@@ -57,11 +56,11 @@ impl CitationPage {
         Ok(Self { pages, citation })
     }
 
-    async fn view(&self, db: &Db, scope: &Scope) -> Result<LiveBody> {
+    async fn view(&self, db: &Db, scope: &Scope, citation: &Citation) -> Result<LiveBody> {
         let traced = self
             .pages
             .knowledge
-            .trace_citation(db, scope, &self.citation)
+            .trace_citation(db, scope, citation)
             .await?;
         let clock = self.pages.clock(db, scope).await?;
 
@@ -169,6 +168,7 @@ impl CitationPage {
         Ok(LiveBody {
             html,
             rows: 1,
+            query: citation.query(),
             ..LiveBody::default()
         })
     }
@@ -176,6 +176,18 @@ impl CitationPage {
 
 impl LiveState<Scope, Error> for CitationPage {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
-        Box::pin(async move { self.view(request.db, request.scope).await })
+        Box::pin(async move {
+            if let LiveInput::Params(query) = request.input {
+                let citation = Citation {
+                    slug: citation_slug(query),
+                    ..self.citation.clone()
+                };
+                let body = self.view(request.db, request.scope, &citation).await?;
+                self.citation = citation;
+                Ok(body)
+            } else {
+                self.view(request.db, request.scope, &self.citation).await
+            }
+        })
     }
 }

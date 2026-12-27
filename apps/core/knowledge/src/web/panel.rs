@@ -187,17 +187,17 @@ impl RecordKnowledgePanel {
             if article.origin {
                 relation.push(Html::text("Source record"));
             }
-            if can_author && article.linked_record_id.is_some() {
+            if let Some(link_id) = article.link_id.filter(|_| can_author) {
                 let label = if article.origin {
                     "Remove extra link"
                 } else {
                     "Unlink"
                 };
                 relation.push(render(IconButton {
-                    id: &format!("{anchor}-unlink-{}", rev.article_id),
+                    id: &format!("{anchor}-unlink-{link_id}"),
                     event: "unlink_record",
-                    name: "article_id",
-                    value: &rev.article_id.to_string(),
+                    name: "link",
+                    value: &json!([rev.article_id, link_id, article.origin]).to_string(),
                     aria_label: &format!("Unlink {}", rev.title),
                     ..IconButton::new("unlink", label)
                 })?);
@@ -368,22 +368,9 @@ impl RecordKnowledgePanel {
                 }
             }
             "unlink_record" => {
-                let article_id = value["article_id"]
-                    .as_str()
-                    .and_then(|id| id.parse::<i64>().ok())
-                    .filter(|id| *id > 0)
-                    .ok_or(Error::Invalid)?;
-                let links = self
-                    .pages
-                    .knowledge
-                    .record_articles(db, scope, &self.record)
-                    .await?;
-                let link = links
-                    .iter()
-                    .find(|link| link.revision.article_id == article_id)
-                    .ok_or(Error::NotFound)?;
-                let record_id = link.linked_record_id.as_deref().ok_or(Error::NotFound)?;
-                let record = Reference::new(self.record.kind.as_str(), record_id);
+                let (article_id, link_id, origin): (i64, i64, bool) =
+                    serde_json::from_str(value["link"].as_str().ok_or(Error::Invalid)?)
+                        .map_err(|_| Error::Invalid)?;
                 match self
                     .pages
                     .submit(
@@ -392,13 +379,13 @@ impl RecordKnowledgePanel {
                         credential,
                         "unlink_record",
                         "core.knowledge.article.unlink",
-                        json!({"article_id": article_id, "record": record}),
+                        json!({"article_id": article_id, "link_id": link_id}),
                         "The article could not be unlinked.",
                     )
                     .await?
                 {
                     Ok(_) => {
-                        let message = if link.origin {
+                        let message = if origin {
                             "Link removed. This is still the source record."
                         } else {
                             "Link removed."

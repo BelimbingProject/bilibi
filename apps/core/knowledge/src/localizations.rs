@@ -87,6 +87,39 @@ fn decode_language(row: &Row) -> Language {
     }
 }
 
+async fn language_name_on(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    code: &str,
+    name: Option<&str>,
+    is_base: bool,
+) -> Result<String> {
+    if !valid_code(code) {
+        return Err(Error::refused(
+            "Use a valid language code such as en, ms, de or zh-CN.",
+        ));
+    }
+    if let Some(name) = name.map(str::trim) {
+        if name.is_empty() || name.chars().count() > 60 || name.contains('\0') {
+            return Err(Error::refused(
+                "Give the language a display name up to 60 characters.",
+            ));
+        }
+        return Ok(name.to_owned());
+    }
+    if !is_base {
+        return Err(Error::refused("Give the language a display name."));
+    }
+    client
+        .query_opt(
+            "SELECT name FROM core_knowledge_languages WHERE tenant_id=$1 AND code=$2",
+            &[&scope.tenant(), &code],
+        )
+        .await?
+        .map(|row| row.get(0))
+        .ok_or(Error::NotFound)
+}
+
 pub(crate) async fn base_language_on(
     client: &(impl GenericClient + Sync),
     tenant: i64,
@@ -135,22 +168,12 @@ impl Knowledge {
         client: &(impl GenericClient + Sync),
         scope: &Scope,
         code: &str,
-        name: &str,
+        name: Option<&str>,
         is_base: bool,
     ) -> Result<Value> {
         let scope = self.fresh(client, scope, MANAGE).await?;
         let code = code.trim();
-        let name = name.trim();
-        if !valid_code(code) {
-            return Err(Error::refused(
-                "Use a valid language code such as en, ms, de or zh-CN.",
-            ));
-        }
-        if name.is_empty() || name.chars().count() > 60 || name.contains('\0') {
-            return Err(Error::refused(
-                "Give the language a display name up to 60 characters.",
-            ));
-        }
+        let name = language_name_on(client, &scope, code, name, is_base).await?;
         let current_base: Option<String> = client
             .query_opt(
                 "SELECT code FROM core_knowledge_languages WHERE tenant_id=$1 AND is_base",
@@ -175,7 +198,7 @@ impl Knowledge {
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
         code: &str,
-        name: &str,
+        name: Option<&str>,
         is_base: bool,
     ) -> Result<Language> {
         if tx.context().tenant != scope.tenant() {
@@ -184,17 +207,7 @@ impl Knowledge {
         let scope = self.fresh(tx.sql(), scope, MANAGE).await?;
         store::lock(tx.sql(), &scope).await?;
         let code = code.trim().to_owned();
-        let name = name.trim().to_owned();
-        if !valid_code(&code) {
-            return Err(Error::refused(
-                "Use a valid language code such as en, ms, de or zh-CN.",
-            ));
-        }
-        if name.is_empty() || name.chars().count() > 60 || name.contains('\0') {
-            return Err(Error::refused(
-                "Give the language a display name up to 60 characters.",
-            ));
-        }
+        let name = language_name_on(tx.sql(), &scope, &code, name, is_base).await?;
         let tenant = scope.tenant();
         tx.mutate(move |sql| {
             Box::pin(async move {
@@ -295,8 +308,8 @@ impl Knowledge {
         if tx.context().tenant != scope.tenant() {
             return Err(Error::Forbidden);
         }
-        let lang = self.preview_remove_language(tx.sql(), scope, code).await?;
         store::lock(tx.sql(), scope).await?;
+        let lang = self.preview_remove_language(tx.sql(), scope, code).await?;
         let tenant = scope.tenant();
         let code_owned = lang.code.clone();
         tx.mutate(move |sql| {

@@ -171,11 +171,6 @@ impl NewArticleModal {
         if let Some(cat_id) = self.category_id.parse::<i64>().ok().filter(|n| *n > 0) {
             payload["category_id"] = json!(cat_id);
         }
-        if self.body_markdown.trim().is_empty() {
-            if let Some(tpl_id) = self.template_id.parse::<i64>().ok().filter(|n| *n > 0) {
-                payload["template_id"] = json!(tpl_id);
-            }
-        }
         if let Some(gap_id) = self.closes_gap_id {
             payload["closes_gap_id"] = json!(gap_id);
         }

@@ -506,8 +506,7 @@ impl TabsState {
                 }
             }
             "make_base_language" => {
-                let raw = value["lang"].as_str().ok_or(Error::Invalid)?;
-                let (code, name) = raw.split_once(':').ok_or(Error::Invalid)?;
+                let code = value["code"].as_str().ok_or(Error::Invalid)?;
                 return Ok(Some(
                     match pages
                         .submit(
@@ -516,7 +515,7 @@ impl TabsState {
                             credential,
                             "make_base_language",
                             "core.knowledge.language.save",
-                            json!({"code": code, "name": name, "is_base": true}),
+                            json!({"code": code, "is_base": true}),
                             "The default language could not be updated.",
                         )
                         .await?

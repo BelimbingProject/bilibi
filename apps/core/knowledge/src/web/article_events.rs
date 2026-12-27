@@ -354,8 +354,8 @@ impl ArticlePage {
                 }
             }
             "unlink_record" => {
-                let raw = value["record"].as_str().ok_or(Error::Invalid)?;
-                let (kind_key, rec_id) = raw.split_once(':').ok_or(Error::Invalid)?;
+                let link_id =
+                    params::positive_id(value["link_id"].as_str()).ok_or(Error::Invalid)?;
                 match self
                     .pages
                     .submit(
@@ -366,7 +366,7 @@ impl ArticlePage {
                         "core.knowledge.article.unlink",
                         json!({
                             "article_id": self.article_id,
-                            "record": {"kind": kind_key, "id": rec_id},
+                            "link_id": link_id,
                         }),
                         "The record could not be unlinked.",
                     )

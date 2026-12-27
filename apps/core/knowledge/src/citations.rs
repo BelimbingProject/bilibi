@@ -6,7 +6,7 @@ use crate::{
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use tokio_postgres::GenericClient;
 
 /// Citation pointing to an exact section or character span of a published revision.
@@ -37,14 +37,14 @@ impl Citation {
 
     /// Exact staff citation trace URL.
     pub fn url(&self) -> String {
-        let path = self.path();
+        bilibi_ui::params::address(&self.path(), &self.query())
+    }
+
+    pub(crate) fn query(&self) -> HashMap<String, String> {
         if self.slug.is_empty() {
-            path
+            HashMap::new()
         } else {
-            bilibi_ui::params::address(
-                &path,
-                &std::collections::HashMap::from([("slug".to_owned(), self.slug.clone())]),
-            )
+            HashMap::from([("slug".to_owned(), self.slug.clone())])
         }
     }
 

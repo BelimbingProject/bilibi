@@ -273,8 +273,8 @@ impl TabsState {
                     id: &format!("knowledge-lang-base-{}", lang.code),
                     button_type: "button",
                     event: "make_base_language",
-                    name: "lang",
-                    value: &format!("{}:{}", lang.code, lang.name),
+                    name: "code",
+                    value: &lang.code,
                     working: "Updating…",
                     body: Html::text("Make default"),
                     ..Button::default()

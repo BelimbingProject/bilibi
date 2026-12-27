@@ -155,17 +155,21 @@ impl ArticlePage {
                 if is_source {
                     pair.push(Html::text("Source record"));
                 }
-                if can_author && view.links.iter().any(|link| link.record == item.reference) {
+                if let Some(link) = view
+                    .links
+                    .iter()
+                    .find(|link| can_author && link.record == item.reference)
+                {
                     let label = if is_source {
                         "Remove extra link"
                     } else {
                         "Unlink record"
                     };
                     pair.push(render(IconButton {
-                        id: &format!("knowledge-unlink-{idx}"),
+                        id: &format!("knowledge-unlink-{}", link.id),
                         event: "unlink_record",
-                        name: "record",
-                        value: &format!("{}:{}", item.reference.kind, item.reference.id),
+                        name: "link_id",
+                        value: &link.id.to_string(),
                         aria_label: label,
                         ..IconButton::new("unlink", label)
                     })?);

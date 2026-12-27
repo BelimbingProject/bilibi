@@ -232,7 +232,10 @@ impl WriteHandler for AdminWrite {
                 }
                 Self::LanguageSave => {
                     let code = req_str(input, "code")?;
-                    let name = req_str(input, "name")?;
+                    let name = input
+                        .get("name")
+                        .map(|_| req_str(input, "name"))
+                        .transpose()?;
                     let is_base = input["is_base"].as_bool().unwrap_or(false);
                     let lang = owner()?
                         .save_language(tx, scope, code, name, is_base)
@@ -336,7 +339,10 @@ impl AdminWrite {
             }
             Self::LanguageSave => {
                 let code = req_str(input, "code")?;
-                let name = req_str(input, "name")?;
+                let name = input
+                    .get("name")
+                    .map(|_| req_str(input, "name"))
+                    .transpose()?;
                 let is_base = input["is_base"].as_bool().unwrap_or(false);
                 owner()?
                     .preview_save_language(sql, scope, code, name, is_base)
@@ -472,10 +478,10 @@ fn template_del_in() -> Value {
 fn lang_save_in() -> Value {
     json!({
         "type": "object",
-        "required": ["code", "name"],
+        "required": ["code"],
         "properties": {
             "code": {"type": "string"},
-            "name": {"type": "string", "maxLength": 60},
+            "name": {"type": "string", "maxLength": 60, "description": "Display name. Omit with is_base true to make an existing language the default and keep its name."},
             "is_base": {"type": "boolean", "default": false}
         }
     })

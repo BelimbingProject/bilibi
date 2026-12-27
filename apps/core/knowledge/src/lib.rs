@@ -38,7 +38,7 @@ pub use categories::{Category, CategoryInput};
 pub use citations::{Citation, Cited, CitedStatus, Traced};
 pub use files::ArticleFile;
 pub use gaps::{normalize_topic, scrub_pii, Gap, GapInput, GapPage, GapQuery};
-pub use links::RelatedLink;
+pub use links::{RelatedLink, UnlinkTarget};
 pub use localizations::{valid_code, Language, Localization, Localizations};
 pub use passages::{extract_sections, outline, replace_section, slugify, SectionOutline};
 pub use portal::{CustomerArticle, CustomerDiscovery, CustomerQuery, PortalVisibilityHook};
