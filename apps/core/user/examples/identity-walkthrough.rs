@@ -672,6 +672,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if impersonated_company != Some(2) {
         return Err("Impersonation did not persist the viewed account's default desk".into());
     }
+    // The operator's own All desks cannot be turned off from inside the
+    // session that needs it; the refusal says what to do.
+    let viewed = contractor.user();
+    let keys = "('admin.user.desk.manage'),('admin.company.tenant-wide.manage')";
+    sql.batch_execute(&format!("INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) SELECT 1,{viewed},k,true FROM (VALUES {keys}) v(k) ON CONFLICT(tenant_id,user_id,capability) DO UPDATE SET is_allowed=true")).await?;
+    let viewing = app.security.guard(db, &impersonation_login.token).await?;
+    let refused = users
+        .set_all_desks(db, &viewing, admin_scope.user(), false)
+        .await;
+    if !matches!(&refused, Err(bilibi_database::Error::Refused(why)) if why.starts_with("Stop viewing as someone else"))
+    {
+        return Err(format!("expected a clear refusal while viewing: {refused:?}").into());
+    }
+    app.security.guard(db, &impersonation_login.token).await?;
+    sql.batch_execute(&format!("DELETE FROM principal_capabilities WHERE tenant_id=1 AND user_id={viewed} AND capability IN (SELECT k FROM (VALUES {keys}) v(k))")).await?;
+    println!("Operator's own All desks while viewing as someone: refused, session kept");
     let archive_barrier = Arc::new(Barrier::new(3));
     let archive_companies = companies.clone();
     let archive_manager = manager.clone();

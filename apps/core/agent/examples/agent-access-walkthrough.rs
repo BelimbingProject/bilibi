@@ -4118,7 +4118,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     check_deskless_contact_review(db, &services, &authentication, &grants, &registry, &plans)
         .await?;
 
-    first_desk::check(db, &sessions, &grants, &plans, (&params, &exchange)).await?;
+    first_desk::check(db, &sessions, &grants, &plans, &users, (&params, &exchange)).await?;
 
     println!("\n== ended-connection and expired-token refusal reasons ==");
     // 1. Expired access token on a live connection returns AccessTokenExpired (not recorded as a refusal).

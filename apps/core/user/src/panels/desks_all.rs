@@ -49,7 +49,7 @@ pub(super) async fn confirm_all_desks_off(
     if !state.can_manage_all {
         return Err(Error::Forbidden);
     }
-    if !state.all_desks {
+    if !state.all_desks || crate::desks_all::viewed_through(scope, user_id) {
         return Ok(false);
     }
     let (lost_operating, lost_companies) =

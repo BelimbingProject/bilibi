@@ -941,7 +941,9 @@ impl CredentialRevoker for AgentAccess {
                     )
                 })
                 .collect::<Vec<_>>();
-            let (revoked, _) = revoke_rows(sql, tenant, user, Revoked::All, reason).await?;
+            let keep = account.keep();
+            let (revoked, _) =
+                revoke_rows(sql, tenant, user, Revoked::All { keep }, reason).await?;
             changes.extend(revoked);
             Ok(changes)
         })

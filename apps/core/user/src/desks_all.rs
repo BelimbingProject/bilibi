@@ -41,19 +41,28 @@ pub(crate) async fn check_all_desks(
                 "Assign at least one desk before turning off All desks.".into(),
             ));
         }
-        // Losing access ends the account's other sessions, which only the
-        // account itself or another person may do.
-        if scope.impersonator().is_some() && scope.user() == user_id {
+        // Losing access ends the account's other sessions, and this one
+        // depends on it.
+        if viewed_through(scope, user_id) {
             let (lost_operating, lost_companies) =
                 all_desks_revocation_impact(client, scope, user_id).await?;
             if lost_operating || !lost_companies.is_empty() {
                 return Err(Error::Refused(
-                    "Stop viewing as this person before turning off All desks.".into(),
+                    "Stop viewing as someone else before turning off All desks for this account."
+                        .into(),
                 ));
             }
         }
     }
     Ok(())
+}
+
+/// Whether `scope` is an operator viewing as someone, and `user_id` is either
+/// of the two accounts that session needs.
+pub(crate) fn viewed_through(scope: &Scope, user_id: i64) -> bool {
+    scope
+        .impersonator()
+        .is_some_and(|operator| operator.user() == user_id || scope.user() == user_id)
 }
 
 pub(crate) async fn all_desks_enabled(
@@ -145,7 +154,7 @@ impl crate::UserService {
         let live = self.authentication.reprove(tx.sql(), scope).await?;
         check_all_desks(tx.sql(), &live, user_id, true, all_desks).await?;
         let tenant = live.tenant();
-        if all_desks && live.user() == user_id {
+        if all_desks && (live.user() == user_id || viewed_through(&live, user_id)) {
             if let Some(current) = live.current_company() {
                 self.sessions
                     .pin_default_company(tx.sql(), &live, current.get())
@@ -192,7 +201,7 @@ impl crate::UserService {
             }
             if lost_operating || !lost_companies.is_empty() {
                 let ended = if user_id == live.user() && live.principal().is_none() {
-                    self.sessions.revoke_other_sessions(tx, &live).await?
+                    self.sessions.revoke_others(tx, &live).await?
                 } else {
                     self.sessions.revoke(tx, user_id, None).await?
                 };
