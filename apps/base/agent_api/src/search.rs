@@ -26,21 +26,26 @@ const FILLER: &[&str] = &[
     "those", "there",
 ];
 
-pub struct Request {
-    // Dropping “me” before comparing titles would turn “Alert me” into “alert”.
-    lowercase: String,
+pub struct Request<'a> {
+    text: &'a str,
+    phrase: String,
     terms: BTreeSet<String>,
 }
 
-pub fn request(text: &str) -> Request {
-    let mut words = tokens(text);
+pub fn request(text: &str) -> Request<'_> {
+    let lowercase = text.to_lowercase();
+    let phrase: Vec<_> = words(&lowercase).collect();
+    let phrase = phrase.strip_prefix(&["please"]).unwrap_or(&phrase);
+    let phrase = phrase.strip_suffix(&["please"]).unwrap_or(phrase);
+    let mut terms = tokens(text);
     let filler: BTreeSet<String> = FILLER.iter().map(|word| stem(word)).collect();
-    if !words.is_subset(&filler) {
-        words.retain(|word| !filler.contains(word));
+    if !terms.is_subset(&filler) {
+        terms.retain(|word| !filler.contains(word));
     }
     Request {
-        lowercase: text.to_lowercase(),
-        terms: words,
+        text,
+        phrase: phrase.join(" "),
+        terms,
     }
 }
 
@@ -54,22 +59,18 @@ pub enum Match {
 }
 
 pub fn rank(
-    query: &Request,
+    query: &Request<'_>,
     key: &str,
     title: &str,
     keywords: &[&str],
     summary: &str,
     body: Option<&str>,
 ) -> Option<(Match, u64)> {
-    if query.terms.is_empty() {
-        return Some((Match::Partial, 0));
-    }
-    let score = score(&query.terms, key, title, keywords, summary, body);
-    if score == 0 {
-        return None;
-    }
-    let exact = |field: &str| words(&query.lowercase).eq(words(&field.to_lowercase()));
-    let kind = if exact(key) {
+    let exact = |field: &str| {
+        !query.phrase.is_empty()
+            && query.phrase.split_whitespace().eq(words(&field.to_lowercase()))
+    };
+    let kind = if query.text == key {
         Match::Key
     } else if exact(title) {
         Match::Title
@@ -81,7 +82,11 @@ pub fn rank(
     } else {
         Match::Partial
     };
-    Some((kind, score))
+    if query.terms.is_empty() {
+        return Some((kind, 0));
+    }
+    let score = score(&query.terms, key, title, keywords, summary, body);
+    (kind != Match::Partial || score > 0).then_some((kind, score))
 }
 
 fn stem(word: &str) -> String {

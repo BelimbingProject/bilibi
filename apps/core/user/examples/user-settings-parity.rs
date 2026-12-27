@@ -477,9 +477,12 @@ async fn alerts(
     let registry = app.services.get::<Registry>("base/agent_api.registry")?;
     for (query, expected) in [
         ("Alert me", ALERT_ME),
+        ("Please alert me", ALERT_ME),
         ("tell me when", ALERT_ME),
         ("TELL me, when?", ALERT_ME),
+        ("Tell me when, please", ALERT_ME),
         ("Alert a colleague", ALERT_COLLEAGUE),
+        ("Please alert a colleague", ALERT_COLLEAGUE),
         (ALERT_ME, ALERT_ME),
     ] {
         let hits = registry
