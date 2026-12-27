@@ -10,6 +10,7 @@ askama.workspace = true
 bilibi-authz = { path = "../authz" }
 bilibi-database.workspace = true
 bilibi-module-registry.workspace = true
+bilibi-ports.workspace = true
 bilibi-settings = { path = "../settings" }
 bilibi-tenancy = { path = "../tenancy" }
 bilibi-ui.workspace = true

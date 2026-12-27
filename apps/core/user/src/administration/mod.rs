@@ -127,6 +127,16 @@ pub async fn list_users(
     companies: &[i64],
     options: &Options,
 ) -> Result<Page> {
+    filtered_users(client, scope, companies, options, false).await
+}
+
+async fn filtered_users(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    companies: &[i64],
+    options: &Options,
+    without_desk: bool,
+) -> Result<Page> {
     if options
         .search
         .as_ref()
@@ -140,7 +150,7 @@ pub async fn list_users(
         return Err(Error::Invalid);
     }
     bilibi_authz::authorize_key(client, scope, crate::LIST).await?;
-    query::list(client, scope, companies, options).await
+    query::list(client, scope, companies, options, without_desk).await
 }
 
 pub(crate) fn service(
@@ -202,6 +212,6 @@ inventory::submit! {
 // the facade rather than an operation contract (`base/agent_api` page).
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, SERVICE, bilibi_module_registry::Provenance { module: "core/user", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: SERVICE,
-    contracts: &[("grid", "base.grid.view.save"), ("grid", "base.grid.view.delete"), ("reset_two_factor", crate::two_factor::recovery::RESET), ("revoke", crate::invitations_agent::REVOKE), ("resend", crate::invitations_agent::RESEND), ("delete", crate::account_agent::REMOVE_MEMBERSHIP), ("assign_desks", "core.user.desk.set")],
+    contracts: &[("grid", "base.grid.view.save"), ("grid", "base.grid.view.delete"), ("reset_two_factor", crate::two_factor::recovery::RESET), ("revoke", crate::invitations_agent::REVOKE), ("resend", crate::invitations_agent::RESEND), ("delete", crate::account_agent::REMOVE_MEMBERSHIP), ("repair_desk", "core.user.desk.set"), ("assign_desks", "core.user.desk.set")],
     pending: bilibi_module_registry::contributions::Pending::None,
 }) }

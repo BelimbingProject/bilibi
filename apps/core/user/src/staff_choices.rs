@@ -128,6 +128,8 @@ macro_rules! live_staff_from {
         "FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.status='active' AND i.deleted_at IS NULL WHERE u.tenant_id=$1 AND u.kind='staff' AND u.deleted_at IS NULL AND u.status='active' AND NOT EXISTS(SELECT 1 FROM user_scim_users s WHERE s.tenant_id=u.tenant_id AND s.user_id=u.id AND NOT s.active) AND (u.person_id IS NULL OR EXISTS(SELECT 1 FROM persons p WHERE p.tenant_id=u.tenant_id AND p.id=u.person_id AND p.retired_at IS NULL AND p.system_key IS NULL))"
     };
 }
+pub(crate) use live_staff_from;
+
 /// The name test is a word-start match through `position`, so typed `%` and
 /// `_` stay literal and no pattern is built.
 const SEARCH: &str = concat!(

@@ -116,11 +116,6 @@ pub(super) async fn add_dialog(
     render(&Modal {
         id: &format!("{anchor}-add-dialog"),
         title: "Add desks",
-        description: if company {
-            "Assign desks in this company to the selected staff."
-        } else {
-            "Assign this person desks in the selected companies."
-        },
         cancel_event: "desk_close_add",
         close_icon: true,
         body,

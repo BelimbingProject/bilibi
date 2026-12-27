@@ -19,12 +19,18 @@ const OWN: Target = Target::User { company: None };
 pub struct Arrangements {
     dashboard: Arc<Dashboard>,
     settings: Arc<Settings>,
+    pub(crate) ports: Arc<bilibi_ports::Ports>,
 }
 impl Arrangements {
-    pub(crate) fn new(dashboard: Arc<Dashboard>, settings: Arc<Settings>) -> Self {
+    pub(crate) fn new(
+        dashboard: Arc<Dashboard>,
+        settings: Arc<Settings>,
+        ports: Arc<bilibi_ports::Ports>,
+    ) -> Self {
         Self {
             dashboard,
             settings,
+            ports,
         }
     }
 }

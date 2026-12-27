@@ -544,10 +544,28 @@ impl crate::UserService {
         user_id: i64,
         assigned: bool,
     ) -> Result<Value> {
+        self.change_desk_in(tx, scope, company, user_id, assigned, false)
+            .await
+    }
+
+    pub(crate) async fn change_desk_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        user_id: i64,
+        assigned: bool,
+        if_missing: bool,
+    ) -> Result<Value> {
         let target = OrganisationId::new(company).map_err(|_| Error::Invalid)?;
         bilibi_company::lock_work_context_and_target(tx.sql(), scope, target).await?;
         let live = self.authentication.reprove(tx.sql(), scope).await?;
         check(tx.sql(), &live, company, user_id, true, assigned).await?;
+        // check() now holds the user and identity rows. Recheck the repair
+        // condition under that lock before granting any additional access.
+        if if_missing {
+            crate::missing_desks::require_missing(tx.sql(), &live, user_id, assigned).await?;
+        }
         let result = if assigned {
             if live.user() == user_id {
                 if let Some(current) = live.current_company() {

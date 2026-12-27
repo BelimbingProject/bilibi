@@ -15,6 +15,8 @@ use std::collections::HashMap;
 
 #[path = "own-desk/connections.rs"]
 mod connections;
+#[path = "own-desk/repairs.rs"]
+mod repairs;
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
@@ -768,6 +770,7 @@ async fn main() -> Result<(), Error> {
     );
     assert_eq!(desks(920).await?, [100]);
     println!("PASS: single-company tenant hides /users Add desks header button and seats via /users/{{id}}");
+    repairs::verify(db, &sql, &admin_pages, &contracts, &app, &t2_login.token).await?;
 
     connections::Check {
         app: &app,

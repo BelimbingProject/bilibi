@@ -36,6 +36,10 @@ fn args(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<(i64, i64, boo
     Ok((company, user_id(input)?, assigned))
 }
 
+fn if_missing(input: &Value) -> bool {
+    input["if_missing"] == true
+}
+
 struct Set;
 impl Set {
     async fn preview_on(
@@ -53,6 +57,9 @@ impl Set {
                 return Err(Error::Forbidden.into());
             }
             Err(error) => return Err(error.into()),
+        }
+        if if_missing(input) {
+            crate::missing_desks::require_missing(client, scope, user, assigned).await?;
         }
         if assigned {
             bilibi_company::preview_writable_company(plan, company, "company_id")?;
@@ -116,6 +123,9 @@ impl WriteHandler for Set {
             }
             bilibi_authz::authorize_key(sql, scope, crate::DESK_MANAGE).await?;
             desks::check_user(sql, scope, user, false, assigned).await?;
+            if if_missing(input) {
+                crate::missing_desks::require_missing(sql, scope, user, assigned).await?;
+            }
             Ok(json!({
                 "summary": "Give this staff member a desk in the new company",
                 "user_id": user,
@@ -153,7 +163,7 @@ impl WriteHandler for Set {
             let (company, user, assigned) = args(scope, input)?;
             let users = USERS.get().ok_or(Error::Internal)?;
             let mut result = users
-                .set_desk_in(tx, scope, company, user, assigned)
+                .change_desk_in(tx, scope, company, user, assigned, if_missing(input))
                 .await?;
             let company_name: String = tx
                 .sql()
@@ -178,7 +188,8 @@ fn schema() -> Value {
         "properties": {
             "company_id": {"type": "integer", "minimum": 1, "description": "Company to manage the desk in. Omit to use your current working company."},
             "user_id": {"type": "integer", "minimum": 1, "description": "Staff account ID."},
-            "assigned": {"type": "boolean"}
+            "assigned": {"type": "boolean"},
+            "if_missing": {"type": "boolean", "description": "Assign only if this active staff account still has no desk. Requires permission to list users."}
         }
     })
 }

@@ -79,6 +79,7 @@ pub(crate) struct Desks {
     framed: bool,
     list: ListState,
     columns: ListColumns,
+    repair: Option<crate::missing_desks::Repairs>,
     notice: Option<(NoticeKind, String)>,
     modal_error: Option<String>,
     pending: Option<PendingRemoval>,
@@ -131,6 +132,7 @@ impl Desks {
             // columns: COMPANIES, USERS
             columns: ListColumns::mount(&table_id, builtins).map_err(|_| Error::Internal)?,
             list: ListState::parse(request.query, SPEC.clone()).map_err(|_| Error::Internal)?,
+            repair: None,
             notice: None,
             modal_error: None,
             pending: None,
@@ -324,6 +326,11 @@ impl Desks {
                 .await?;
         }
         let total = entries.first().map_or(0, |row| row.get::<_, i64>("total")) as u64;
+        self.repair = if !self.company && total == 0 && self.list.search.is_empty() && can_manage {
+            crate::missing_desks::for_user(&**client, scope, self.id).await?
+        } else {
+            None
+        };
         let manageable_company_ids: HashSet<i64> = if self.company || !can_manage {
             HashSet::new()
         } else {
@@ -440,11 +447,6 @@ impl Desks {
             id: &heading_id,
             title: "Desks",
             count: Some(total as usize),
-            description: if self.company {
-                "Who can access this company?"
-            } else {
-                "Which companies can this person access?"
-            },
             actions: if can_add {
                 render(&CreateButton {
                     id: &format!("{}-open-add", self.anchor),
@@ -535,7 +537,11 @@ impl Desks {
         table.target = &self.anchor;
         table.event = "desk_grid";
         self.columns.apply_to(&mut table);
-        card_body.push(&render(&table)?);
+        if let Some(repair) = &self.repair {
+            card_body.push(&repair.detail(self.id)?);
+        } else {
+            card_body.push(&render(&table)?);
+        }
 
         let card = render(&Card {
             id: &format!("{}-card", self.anchor),
@@ -633,6 +639,37 @@ impl LiveState<Scope, Error> for Desks {
                 LiveInput::Event(value) => {
                     let key = event(value)?;
                     match key {
+                        "repair_desk" => {
+                            let call = bilibi_agent_api::page::Call {
+                                scope: request.scope,
+                                credential: request.credential,
+                                service: "core/user.pages",
+                                event: key,
+                                contract: "core.user.desk.set",
+                            };
+                            let key = value["key"].as_str().ok_or(Error::Invalid)?;
+                            let repair = self.repair.as_ref().ok_or(Error::Forbidden)?;
+                            self.notice = Some(
+                                match repair
+                                    .submit(request.db, &self.pages.contracts, &call, key)
+                                    .await
+                                {
+                                    Ok((message, true)) => {
+                                        return Ok(LiveBody {
+                                            redirect: Some(format!("/users/{}", self.id)),
+                                            flash: Some((bilibi_ui::StatusKind::Success, message)),
+                                            ..LiveBody::default()
+                                        });
+                                    }
+                                    Ok((message, false)) => (NoticeKind::Success, message),
+                                    Err(bilibi_agent_api::Error::Backend(
+                                        error
+                                        @ (Error::Unauthorized | Error::StepUpRequired { .. }),
+                                    )) => return Err(error),
+                                    Err(error) => (NoticeKind::Error, write_refusal(error)),
+                                },
+                            );
+                        }
                         "desk_grid" => match self.columns.handle(
                             &params::string_values_checked(value, params::FIELD_LIMIT)
                                 .map_err(Error::refused)?,

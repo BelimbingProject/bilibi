@@ -16,7 +16,7 @@ use super::{
     bounded_search,
     bulk_desks::{self, BulkDesksModal, Flash},
     cells::{Actions, Body, CardBody, CreatedCell, Muted, NameCell, PlainName, RolesCell},
-    list_users, normalize_role_ids, Entry, Membership, Options, Sort, MAX_PAGE, PAGE_SIZES,
+    filtered_users, normalize_role_ids, Entry, Membership, Options, Sort, MAX_PAGE, PAGE_SIZES,
 };
 use crate::{contributions, UserService};
 use askama::Template;
@@ -32,9 +32,10 @@ use bilibi_ui::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest,
     },
-    params, Badge, BadgeKind, BuiltinColumn, Card, ColumnType, ConfirmDialog, CreateButton,
-    FilterToolbar, FlashGroup, FlexRow, Header, Html, IconButton, Instant, ListSpec, ListState,
-    MultiSelect, PageCounts, Pagination, RecordLink, RowMode, SortDir, TableEmpty, ToolbarControl,
+    params, Badge, BadgeKind, BuiltinColumn, Button, Card, ColumnType, ConfirmDialog, CreateButton,
+    EmptyState, FilterToolbar, FlashGroup, FlexRow, Header, Html, IconButton, Instant, ListSpec,
+    ListState, MultiSelect, PageCounts, Pagination, RecordLink, RowMode, SortDir, TableEmpty,
+    ToolbarControl,
 };
 use jiff::Timestamp;
 use serde_json::{json, Value};
@@ -77,7 +78,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
             ),
             (
                 RESET_REQUESTED.into(),
-                bilibi_ui::Filter::one_of(&["", "open"], ""),
+                bilibi_ui::Filter::one_of(&["", "open", "without_desk"], ""),
             ),
         ]),
         param_names: ParamNames {
@@ -217,7 +218,8 @@ struct Index {
     list: ListState,
     role_ids: Vec<i64>,
     membership: Option<Membership>,
-    reset_requested: bool,
+    repairs: crate::missing_desks::Repairs,
+    reload_workplace: bool,
     linked_recovery: Option<(i64, i64)>,
     columns: PageColumns,
     framed: bool,
@@ -252,7 +254,8 @@ impl Index {
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
             role_ids: Vec::new(),
             membership: None,
-            reset_requested: false,
+            repairs: Default::default(),
+            reload_workplace: false,
             linked_recovery: None,
             columns,
             framed,
@@ -281,9 +284,6 @@ impl Index {
         self.membership = query
             .get(MEMBERSHIP)
             .and_then(|value| Membership::parse(value));
-        self.reset_requested = query
-            .get(RESET_REQUESTED)
-            .is_some_and(|value| value == "open");
         self.linked_recovery = query
             .get("recoveryTenant")
             .and_then(|tenant| params::positive_id(Some(tenant)))
@@ -307,7 +307,11 @@ impl Index {
             search: Some(self.list.search.clone()).filter(|text| !text.is_empty() && text != "0"),
             role_ids: self.role_ids.clone(),
             membership: self.membership,
-            reset_requested: self.reset_requested,
+            reset_requested: self
+                .list
+                .filters
+                .get(RESET_REQUESTED)
+                .is_some_and(|v| v == "open"),
             sort,
             descending,
             page: self.list.page,
@@ -509,10 +513,18 @@ impl Index {
     async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
         self.columns.refresh_views(db, scope).await?;
         let grants = self.grants(db, scope).await?;
+        let attention = self
+            .list
+            .filters
+            .get(RESET_REQUESTED)
+            .map(String::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let without_desk = grants.desk_manage && attention == "without_desk";
         let companies = self.visible_companies(db, scope).await?;
         let mut page = {
             let client = db.get().await?;
-            list_users(&**client, scope, &companies, &self.options()).await?
+            filtered_users(&**client, scope, &companies, &self.options(), without_desk).await?
         };
         let cross_recovery = self
             .linked_recovery
@@ -528,7 +540,8 @@ impl Index {
         let total_pages = page.total_entries.div_ceil(self.list.page_size);
         if self.list.clamp_to_last_page(total_pages, true) {
             let client = db.get().await?;
-            page = list_users(&**client, scope, &companies, &self.options()).await?;
+            page =
+                filtered_users(&**client, scope, &companies, &self.options(), without_desk).await?;
         }
         let display = self.pages.display(db, scope).await?;
         let keys: Vec<Value> = page.entries.iter().map(|e| json!(e.id)).collect();
@@ -566,6 +579,31 @@ impl Index {
             impersonate: false,
             reset: grants.reset,
             desk_manage: false,
+        };
+        let desk_access = {
+            let client = db.get().await?;
+            bulk_desks::load_access(
+                &**client,
+                scope,
+                cross_recovery.is_none() && grants.desk_manage,
+            )
+            .await?
+        };
+        if desk_access.manageable.is_empty() {
+            self.bulk_desks = None;
+        }
+        self.repairs = if cross_recovery.is_none() && grants.desk_manage {
+            let ids: Vec<_> = page.entries.iter().map(|entry| entry.id).collect();
+            crate::missing_desks::Repairs::load(
+                db,
+                scope,
+                &self.pages.users,
+                &desk_access.manageable,
+                &ids,
+            )
+            .await?
+        } else {
+            Default::default()
         };
         let mut rows = self.columns.rows.clone();
         for row in &mut rows {
@@ -620,13 +658,7 @@ impl Index {
                 "desks".into(),
                 match user.desks.as_deref() {
                     Some(desks) => Html::text(desks),
-                    None if user.membership != Membership::Invited => render(&Badge {
-                        kind: BadgeKind::Neutral,
-                        dot: false,
-                        class: "",
-                        body: Html::text("No desk"),
-                    })?,
-                    None => Html::text("—"),
+                    None => self.repairs.row(user.id)?,
                 },
             );
             let (membership, kind) = match user.membership {
@@ -699,18 +731,6 @@ impl Index {
                 &add_to,
             )?;
         }
-        let desk_access = {
-            let client = db.get().await?;
-            bulk_desks::load_access(
-                &**client,
-                scope,
-                cross_recovery.is_none() && grants.desk_manage,
-            )
-            .await?
-        };
-        if desk_access.manageable.is_empty() {
-            self.bulk_desks = None;
-        }
         let mut actions = Html::EMPTY;
         if desk_access.multi_company {
             actions.push(&bulk_desks::header_button()?);
@@ -768,16 +788,20 @@ impl Index {
                     .values(self.role_ids.iter().map(ToString::to_string).collect()),
             ),
         ];
+        let mut attention_choices = vec![bilibi_ui::Choice::new("All users", "")];
         if grants.reset && scope.impersonator().is_none() {
+            attention_choices.push(bilibi_ui::Choice::new("Asked for a 2FA reset", "open"));
+        }
+        if grants.desk_manage && cross_recovery.is_none() {
+            attention_choices.push(bilibi_ui::Choice::new("Without a desk", "without_desk"));
+        }
+        if attention_choices.len() > 1 {
             controls.push(ToolbarControl::select(
                 "users-reset-requested-filter",
                 RESET_REQUESTED,
-                "Reset requested",
-                if self.reset_requested { "open" } else { "" },
-                vec![
-                    bilibi_ui::Choice::new("All users", ""),
-                    bilibi_ui::Choice::new("Asked for a 2FA reset", "open"),
-                ],
+                "Needs attention",
+                &attention,
+                attention_choices,
             ));
         }
         let toolbar = FilterToolbar::new("users-filters", controls);
@@ -807,8 +831,24 @@ impl Index {
             || grants.invite
             || grants.reset
             || add_to.iter().any(|target| target.has_page());
+        let only_missing = without_desk
+            && self.list.search.is_empty()
+            && self.role_ids.is_empty()
+            && self.membership.is_none();
         if page.entries.is_empty() {
-            table.empty = Some(TableEmpty::Content(Html::text("No users found.")));
+            table.empty = Some(if only_missing {
+                TableEmpty::State(
+                    EmptyState::missing("All active users have a desk.", "").action(render(
+                        &Button {
+                            href: "/users",
+                            body: Html::text("Show all users"),
+                            ..Button::default()
+                        },
+                    )?),
+                )
+            } else {
+                TableEmpty::Content(Html::text("No users found."))
+            });
         }
         let card = render(&Card {
             id: "users-card",
@@ -868,6 +908,7 @@ impl Index {
                     flash: self.flash.map(),
                 })?,
                 header,
+                missing: self.repairs.alert(scope, only_missing)?,
                 toolbar,
                 card,
                 dialog,
@@ -876,7 +917,10 @@ impl Index {
         })?
         .to_string();
         let query = self.query();
+        let reload = std::mem::take(&mut self.reload_workplace);
         Ok(LiveBody {
+            redirect: reload.then(|| params::address("/users", &query)),
+            flash: if reload { self.flash.0.take() } else { None },
             html,
             query,
             rows,
@@ -898,9 +942,6 @@ impl Index {
         if let Some(membership) = self.membership {
             query.insert(MEMBERSHIP.into(), membership.database_value().into());
         }
-        if self.reset_requested {
-            query.insert(RESET_REQUESTED.into(), "open".into());
-        }
         if let Some((tenant, user)) = self.linked_recovery {
             query.insert("recoveryTenant".into(), tenant.to_string());
             query.insert("recoveryAccount".into(), user.to_string());
@@ -921,6 +962,31 @@ impl Index {
         value: &Value,
     ) -> Result<()> {
         let key = event(value)?;
+        if key == "repair_desk" {
+            let call = Call {
+                scope,
+                credential,
+                service: super::SERVICE,
+                event: key,
+                contract: "core.user.desk.set",
+            };
+            let key = value["key"].as_str().ok_or(Error::Invalid)?;
+            match self
+                .repairs
+                .submit(db, &self.pages.contracts, &call, key)
+                .await
+            {
+                Ok((message, own)) => {
+                    self.reload_workplace = own;
+                    self.flash.success(message);
+                }
+                Err(ContractError::Backend(
+                    error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
+                )) => return Err(error),
+                Err(error) => self.flash.error(bulk_desks::write_refusal(error)),
+            }
+            return Ok(());
+        }
         if key == "open_add_desks" {
             self.pending_delete = None;
             self.pending_revoke = None;
@@ -959,9 +1025,6 @@ impl Index {
                 self.membership = filters
                     .get(MEMBERSHIP)
                     .and_then(|value| Membership::parse(value));
-                self.reset_requested = filters
-                    .get(RESET_REQUESTED)
-                    .is_some_and(|value| value == "open");
             }
             "page" => self
                 .list
@@ -1346,7 +1409,7 @@ bilibi_grid::contribute_page_metadata!(
         ),
         (
             "resetRequested",
-            "Use open to show accounts with an open 2FA reset request"
+            "Use open for 2FA reset requests or without_desk for active users without a desk"
         )
     ],
     None,
