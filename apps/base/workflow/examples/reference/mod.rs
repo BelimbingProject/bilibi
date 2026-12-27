@@ -660,6 +660,10 @@ impl bilibi_workflow::ApprovalAdapter for ApprovalOwner {
         case == APPROVAL_CASE.key
     }
 
+    fn recall_by_person(&self, case: &str) -> bool {
+        case == APPROVAL_CASE.key
+    }
+
     fn todo_amount(
         &self,
         subject: &bilibi_workflow::ApprovalSubject,
@@ -733,6 +737,10 @@ impl bilibi_workflow::ApprovalAdapter for ApprovalOwner {
                 return Err(Error::Conflict);
             }
             let preparer: i64 = row.get(1);
+            if matches!(access, bilibi_workflow::ApprovalAccess::Recall) && scope.user() != preparer
+            {
+                return Err(Error::Forbidden);
+            }
             let mut preparers = bilibi_workflow::ApprovalIdentities::default();
             preparers.accounts.insert(preparer);
             Ok(bilibi_workflow::ApprovalSubject {
