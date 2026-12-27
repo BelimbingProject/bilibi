@@ -258,19 +258,18 @@ impl OrganisationDirectory for Directory {
     ) -> ProofFuture<'a, Vec<NamedOrganisation>> {
         Box::pin(crate::work_companies(client, scope, keys))
     }
+    fn workplaces<'a>(
+        &'a self,
+        client: &'a dyn ProofClient,
+        scope: &'a Scope,
+    ) -> ProofFuture<'a, Vec<NamedOrganisation>> {
+        Box::pin(crate::work_access::signed_in_desk_companies(client, scope))
+    }
     fn reachable<'a>(
         &'a self,
         client: &'a dyn ProofClient,
         scope: &'a Scope,
     ) -> ProofFuture<'a, Vec<NamedOrganisation>> {
-        Box::pin(async move {
-            let ids: Vec<i64> = crate::work_access::companies(client, scope)
-                .await?
-                .into_iter()
-                .map(OrganisationId::get)
-                .collect();
-            // Archived desks stay listed, flagged, so their records can be read.
-            named_in_scope(client, scope, Some(ids), false).await
-        })
+        Box::pin(crate::work_access::desk_companies(client, scope))
     }
 }

@@ -38,7 +38,7 @@ const STATEMENT: &str = "WITH filtered_users AS (
     CASE WHEN eligibility.can_reset THEN (SELECT max(r.requested_at) FROM user_two_factor_reset_requests r WHERE r.tenant_id=u.tenant_id AND r.user_id=u.id AND r.closed_at IS NULL) END AS reset_requested_at,
     EXISTS(SELECT 1 FROM user_two_factor f WHERE f.identity_id=u.identity_id AND f.confirmed_at IS NOT NULL) AS two_factor_enabled,
     eligibility.can_reset,
-    (SELECT string_agg(c.name || CASE WHEN c.status='archived' THEN ' (archived)' ELSE '' END,', ' ORDER BY c.name) FROM user_desks d JOIN companies c ON c.tenant_id=d.tenant_id AND c.id=d.company_id WHERE d.tenant_id=u.tenant_id AND d.user_id=u.id AND c.deleted_at IS NULL) AS desks
+    CASE WHEN u.all_desks THEN 'All desks' ELSE (SELECT string_agg(c.name || CASE WHEN c.status='archived' THEN ' (archived)' ELSE '' END,', ' ORDER BY c.name) FROM user_desks d JOIN companies c ON c.tenant_id=d.tenant_id AND c.id=d.company_id WHERE d.tenant_id=u.tenant_id AND d.user_id=u.id AND c.deleted_at IS NULL) END AS desks
   FROM users u
   LEFT JOIN user_identities i ON i.id = u.identity_id AND i.status = 'active' AND i.deleted_at IS NULL
   LEFT JOIN user_invitations v ON v.tenant_id=u.tenant_id AND v.user_id=u.id AND v.accepted_at IS NULL AND v.revoked_at IS NULL
@@ -105,7 +105,9 @@ pub async fn list(
     } else {
         Vec::new()
     };
-    let params: [&(dyn ToSql + Sync); 12] = [
+    let reset_requested = options.reset_requested && can_reset;
+    let user = scope.user();
+    let mut params: Vec<&(dyn ToSql + Sync)> = vec![
         &tenant,
         &pattern,
         &options.role_ids,
@@ -113,16 +115,19 @@ pub async fn list(
         &offset,
         &companies,
         &membership,
-        &(options.reset_requested && can_reset),
+        &reset_requested,
         &can_reset,
-        &scope.user(),
+        &user,
         &owner,
         &administrators,
     ];
+    let operating;
     let missing = if without_desk {
+        operating = crate::missing_desks::operating_ids(client, scope).await?;
+        params.push(&operating);
         format!(
             "AND u.id IN (SELECT u.id {})",
-            crate::missing_desks::MISSING
+            crate::missing_desks::missing_from(params.len())
         )
     } else {
         String::new()

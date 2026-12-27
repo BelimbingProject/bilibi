@@ -37,3 +37,23 @@ pub(crate) struct Live {
 impl AccessQuestion for Live {
     type Answer = bool;
 }
+/// Whether the scope holds an explicit all-desks grant.
+#[derive(Eq, Hash, PartialEq)]
+pub(crate) struct AllDesks;
+impl AccessQuestion for AllDesks {
+    type Answer = bool;
+}
+/// The scope's explicit desk company IDs.
+#[derive(Eq, Hash, PartialEq)]
+pub(crate) struct Desks;
+impl AccessQuestion for Desks {
+    type Answer = Vec<bilibi_party_ids::OrganisationId>;
+}
+/// Whether the scope holds desk access (explicit desk or all-desks) to one company.
+#[derive(Eq, Hash, PartialEq)]
+pub(crate) struct Desk {
+    pub(crate) company: i64,
+}
+impl AccessQuestion for Desk {
+    type Answer = bool;
+}

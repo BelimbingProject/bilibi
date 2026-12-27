@@ -8,7 +8,7 @@ Sign in, protect your account, check your company, add the business areas you ne
 | --- | --- |
 | tenant | One customer: the data, people and settings of one business on an installation |
 | company | A legal entity the tenant trades as, or trades with |
-| desk | The company where a person works by default. Choose it in the top bar. |
+| desk | Access to work in one of the tenant's companies, subject to your roles. Choose the active desk in the top bar. |
 | Domain | A business area, such as Finance or Commerce, added to Bilibi |
 | AI bot | An AI you connect to Bilibi. It acts as you, with exactly your access. |
 
@@ -40,9 +40,9 @@ A Dev copy skips most 2FA checks. Staging and Production ask for 2FA as the tena
 2. If your business trades as more than one company, add each company on the same list.
 3. If you have desks in more than one company, choose one in the top bar. A new record takes that company by default.
 
-Lists show every company in the tenant, whatever the top bar shows. With one desk, the top bar shows only the company name.
+Company lists show only the companies where you have a desk (or all of them with **All desks**), whatever the top bar shows; contacts and trading companies stay shared across the tenant. With one desk, the top bar shows only the company name.
 
-To work in another company by default, ask an administrator for a desk there.
+To work in another company, ask an administrator for a desk there (or **All desks**).
 
 ## 4. Add business areas
 

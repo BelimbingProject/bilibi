@@ -43,6 +43,9 @@ impl CompanyAccount {
 
 const SELECT: &str = "SELECT u.id,u.name,COALESCE(u.work_email,i.email),CASE WHEN u.work_email IS NULL THEN i.email_verified_at WHEN lower(u.work_email)=u.recovery_email THEN u.recovery_verified_at END,u.person_id,d.company_id,u.created_at,u.updated_at FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.status='active' AND i.deleted_at IS NULL JOIN user_desks d ON d.tenant_id=u.tenant_id AND d.user_id=u.id JOIN companies c ON c.tenant_id=d.tenant_id AND c.id=d.company_id AND c.deleted_at IS NULL AND c.status <> 'archived' WHERE u.tenant_id=$1 AND d.company_id=$2 AND u.kind='staff' AND u.deleted_at IS NULL AND u.status='active' AND NOT EXISTS(SELECT 1 FROM user_scim_users s WHERE s.tenant_id=u.tenant_id AND s.user_id=u.id AND NOT s.active) AND (u.person_id IS NULL OR EXISTS(SELECT 1 FROM persons p WHERE p.tenant_id=u.tenant_id AND p.id=u.person_id AND p.retired_at IS NULL AND p.system_key IS NULL))";
 
+/// The same standing as `SELECT`, by All desks instead of a desk row.
+const ALL_DESKS: &str = "SELECT 1 FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.status='active' AND i.deleted_at IS NULL WHERE u.tenant_id=$1 AND u.id=$2 AND u.all_desks AND u.kind='staff' AND u.deleted_at IS NULL AND u.status='active' AND NOT EXISTS(SELECT 1 FROM user_scim_users s WHERE s.tenant_id=u.tenant_id AND s.user_id=u.id AND NOT s.active) AND (u.person_id IS NULL OR EXISTS(SELECT 1 FROM persons p WHERE p.tenant_id=u.tenant_id AND p.id=u.person_id AND p.retired_at IS NULL AND p.system_key IS NULL))";
+
 /// The staff accounts with desks in one live company of the scope's tenant, by
 /// id. A missing, deleted or other-tenant company is `NotFound`.
 async fn list(
@@ -100,6 +103,35 @@ impl UserService {
         user: i64,
     ) -> Result<CompanyAccount> {
         get(client, scope, company, user).await
+    }
+    /// Whether a task in `company` may be assigned to `user`, for a caller
+    /// that owns authorization: an active staff account that works there by an
+    /// explicit desk, or by All desks when it is an operating company.
+    /// Anything else is `NotFound`, as in [`Self::company_account_on`].
+    pub async fn assignable_in_company_on(
+        client: &dyn bilibi_tenancy::ProofClient,
+        scope: &Scope,
+        company: i64,
+        user: i64,
+    ) -> Result<()> {
+        match get(client, scope, company, user).await {
+            Ok(_) => return Ok(()),
+            Err(Error::NotFound) => {}
+            Err(error) => return Err(error),
+        }
+        let all_desks = client
+            .query_opt(ALL_DESKS, &[&scope.tenant(), &user])
+            .await?
+            .is_some();
+        if all_desks
+            && bilibi_company::operating_companies(client, scope)
+                .await?
+                .iter()
+                .any(|at| at.id.get() == company && !at.archived)
+        {
+            return Ok(());
+        }
+        Err(Error::NotFound)
     }
     pub async fn list_company_accounts(
         &self,

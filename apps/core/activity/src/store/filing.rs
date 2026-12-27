@@ -4,7 +4,8 @@ use bilibi_authz::authorize_proof;
 use bilibi_database::Error;
 use bilibi_tenancy::{ReadClient, Scope};
 
-/// A desk is a default, never a grant. A withheld desk has no fallback.
+/// The selected desk defaults the filing company without granting capabilities.
+/// A withheld desk has no fallback.
 pub(crate) fn filing_company(scope: &Scope) -> Option<i64> {
     scope.default_company().ok()?.map(|company| company.get())
 }

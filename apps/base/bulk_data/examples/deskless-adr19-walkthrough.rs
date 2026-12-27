@@ -955,26 +955,82 @@ async fn main() -> Result<(), Failure> {
         "deskless export omitting company_id auto-selected sole reachable company Y",
     )?;
 
-    // Deskless caller with a tenant-wide grant (no desk) discovers the type
-    // and reads its schema/template/record_type, matching `bulk-import`'s
-    // tenant-wide selling-price discovery contract.
+    // Deskless caller with a tenant-wide grant (zero desks, all_desks=false)
+    // must NOT discover company-scoped types or read company-scoped runs/exports.
     let nodesk_types = registry
         .read(db, &nodesk_scope, "base.bulk_data.types", &json!({}))
         .await?;
     require(
         nodesk_types["result"]
             .as_array()
+            .is_some_and(|rows| !rows.iter().any(|row| row["key"] == json!(TYPE))),
+        "deskless caller without all_desks does not discover company-scoped type",
+    )?;
+    require(
+        registry
+            .read(
+                db,
+                &nodesk_scope,
+                "base.bulk_data.schema",
+                &json!({"record_type": TYPE}),
+            )
+            .await
+            .is_err(),
+        "deskless caller without all_desks is refused by schema for company-scoped type",
+    )?;
+    {
+        let client = db.get().await?;
+        for run_id in [import_y_id, i64::MAX] {
+            require(
+                matches!(
+                    bulk.run(&**client, &nodesk_scope, run_id).await,
+                    Err(Error::NotFound)
+                ),
+                "deskless caller sees the same error for off-desk and absent import runs",
+            )?;
+        }
+        let (visible_runs, _) = bulk.runs(&**client, &nodesk_scope, 0, 50).await?;
+        require(
+            !visible_runs.iter().any(|run| run.id == import_y_id),
+            "deskless caller without all_desks does not see company-scoped import run in runs list",
+        )?;
+    }
+
+    // Granting explicit all_desks opens company-scoped discovery, schema and run reads.
+    {
+        let sql = db.get().await?;
+        sql.execute(
+            "UPDATE users SET all_desks = true WHERE tenant_id=1 AND id=$1",
+            &[&nodesk_scope.user()],
+        )
+        .await?;
+    }
+    let alldesks_scope = app.security.guard(db, &nodesk_token).await?;
+    let alldesks_types = registry
+        .read(db, &alldesks_scope, "base.bulk_data.types", &json!({}))
+        .await?;
+    require(
+        alldesks_types["result"]
+            .as_array()
             .is_some_and(|rows| rows.iter().any(|row| row["key"] == json!(TYPE))),
-        "deskless caller with tenant-wide grant discovers company-scoped type",
+        "caller with explicit all_desks discovers company-scoped type",
     )?;
     let _ = registry
         .read(
             db,
-            &nodesk_scope,
+            &alldesks_scope,
             "base.bulk_data.schema",
             &json!({"record_type": TYPE}),
         )
         .await?;
+    {
+        let client = db.get().await?;
+        let run = bulk.run(&**client, &alldesks_scope, import_y_id).await?;
+        require(
+            run.id == import_y_id,
+            "caller with explicit all_desks reads company-scoped import run",
+        )?;
+    }
 
     // =========================================================================
     // 3. Callers with NO access at any company (no grant, or direct deny)
@@ -984,13 +1040,13 @@ async fn main() -> Result<(), Failure> {
         let sql = db.get().await?;
         sql.execute(
             "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,$1,$2,false) ON CONFLICT (tenant_id,user_id,capability) DO UPDATE SET is_allowed=false",
-            &[&nodesk_scope.user(), &IMPORT_CAP],
+            &[&alldesks_scope.user(), &IMPORT_CAP],
         )
         .await?;
     }
     for (label, scope) in [
         ("viewer with no company-scoped grant", &viewer_scope),
-        ("deskless admin with direct deny", &nodesk_scope),
+        ("all-desks admin with direct deny", &alldesks_scope),
     ] {
         let listed = registry
             .read(db, scope, "base.bulk_data.types", &json!({}))

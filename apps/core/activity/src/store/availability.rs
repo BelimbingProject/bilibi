@@ -196,6 +196,10 @@ impl Activities {
          ), colleagues AS (
              SELECT d.user_id AS id FROM user_desks d
               WHERE d.tenant_id=$1 AND d.company_id=$6
+             UNION
+             SELECT u.id FROM users u
+               JOIN companies c ON c.tenant_id=u.tenant_id AND c.id=$6 AND c.deleted_at IS NULL AND c.status<>'archived'
+              WHERE u.tenant_id=$1 AND u.kind='staff' AND u.deleted_at IS NULL AND u.all_desks
          ), sharing AS (
              SELECT p.id, array_agg(DISTINCT p.account) AS accounts
                FROM participants p JOIN overlapping o ON o.id=p.id AND o.shared

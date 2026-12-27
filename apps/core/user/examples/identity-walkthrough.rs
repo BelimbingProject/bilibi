@@ -617,6 +617,41 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await
         .map_err(|error| format!("Could not create the impersonation session: {error}"))?;
+    // Desk is the access gate: an administrator without a desk (or all_desks) at
+    // company 2 cannot reach company 2 by impersonating a contractor seated there.
+    users
+        .impersonate(
+            &mut *db,
+            &impersonation_login.token,
+            &impersonation_login.csrf,
+            contractor.user(),
+            &RequestInfo::default(),
+        )
+        .await
+        .map_err(|error| {
+            format!("Could not enter impersonation without the target's desk: {error}")
+        })?;
+    let viewed = app.security.guard(db, &impersonation_login.token).await?;
+    if viewed.current_company().is_some() {
+        return Err("Impersonation opened a desk the operator does not hold".into());
+    }
+    let impersonation_login = users
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await
+        .map_err(|error| format!("Could not create another impersonation session: {error}"))?;
+    let admin_scope = app.security.guard(db, &impersonation_login.token).await?;
+    users
+        .set_all_desks(db, &admin_scope, admin_scope.user(), true)
+        .await?;
+    // Give the operator an explicit desk at company 2 as well, since archiving
+    // keeps existing explicit desks read-only while `all_desks` covers live ones.
+    users
+        .set_desk(db, &admin_scope, 2, admin_scope.user(), true)
+        .await?;
     users
         .impersonate(
             &mut *db,
@@ -637,6 +672,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if impersonated_company != Some(2) {
         return Err("Impersonation did not persist the viewed account's default desk".into());
     }
+    // The operator's own All desks cannot be turned off from inside the
+    // session that needs it; the refusal says what to do.
+    let viewed = contractor.user();
+    let keys = "('admin.user.desk.manage'),('admin.company.tenant-wide.manage')";
+    sql.batch_execute(&format!("INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) SELECT 1,{viewed},k,true FROM (VALUES {keys}) v(k) ON CONFLICT(tenant_id,user_id,capability) DO UPDATE SET is_allowed=true")).await?;
+    let viewing = app.security.guard(db, &impersonation_login.token).await?;
+    let refused = users
+        .set_all_desks(db, &viewing, admin_scope.user(), false)
+        .await;
+    if !matches!(&refused, Err(bilibi_database::Error::Refused(why)) if why.starts_with("Stop viewing as someone else"))
+    {
+        return Err(format!("expected a clear refusal while viewing: {refused:?}").into());
+    }
+    app.security.guard(db, &impersonation_login.token).await?;
+    sql.batch_execute(&format!("DELETE FROM principal_capabilities WHERE tenant_id=1 AND user_id={viewed} AND capability IN (SELECT k FROM (VALUES {keys}) v(k))")).await?;
+    println!("Operator's own All desks while viewing as someone: refused, session kept");
     let archive_barrier = Arc::new(Barrier::new(3));
     let archive_companies = companies.clone();
     let archive_manager = manager.clone();
@@ -794,7 +845,308 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if relinked.current_company().map(|id| id.get()) != Some(1) {
         return Err("Relinking contact changed the account's desk".into());
     }
-    account_bounds(&app, db, &users).await
+    account_bounds(&app, db, &users).await?;
+    prove_plan_lock_order(&pool, &app, db, &users).await
+}
+
+#[derive(Clone)]
+struct SessionPlanAuthority {
+    sessions: Arc<bilibi_session::Sessions>,
+    token: String,
+}
+
+impl bilibi_agent_api::plans::PlanAuthority for SessionPlanAuthority {
+    fn verify<'a>(
+        &'a self,
+        tx: &'a tokio_postgres::Transaction<'_>,
+    ) -> bilibi_tenancy::ProofFuture<'a, bilibi_agent_api::plans::PlanIdentity> {
+        Box::pin(async move {
+            let scope = self.sessions.hold(tx, &self.token).await?;
+            Ok(bilibi_agent_api::plans::PlanIdentity {
+                scope,
+                credential_binding: format!("browser-session:{}", self.token),
+            })
+        })
+    }
+
+    fn verify_unheld<'a>(
+        &'a self,
+        tx: &'a tokio_postgres::Transaction<'_>,
+    ) -> bilibi_tenancy::ProofFuture<'a, bilibi_agent_api::plans::PlanIdentity> {
+        Box::pin(async move {
+            let scope = self.sessions.check(tx, &self.token).await?;
+            Ok(bilibi_agent_api::plans::PlanIdentity {
+                scope,
+                credential_binding: format!("browser-session:{}", self.token),
+            })
+        })
+    }
+
+    fn credential_hold(
+        &self,
+        identity: &bilibi_agent_api::plans::PlanIdentity,
+    ) -> Option<bilibi_agent_api::plans::CredentialHold> {
+        Some(bilibi_agent_api::plans::CredentialHold::Session {
+            id: bilibi_session::session_id(&self.token),
+            tenant: identity.scope.tenant(),
+            user: identity.scope.user(),
+        })
+    }
+}
+
+/// Deterministic two-session concurrency check proving `Plans::submit` and
+/// `Plans::commit` hold zero `FOR KEY SHARE` locks on `users`, `user_desks`,
+/// or `companies` before `lock_plan_credentials`, and serialize cleanly with
+/// concurrent `set_all_desks(..., false)` without a `40P01` deadlock.
+async fn prove_plan_lock_order(
+    pool: &bilibi_database_pool::Pool,
+    app: &bilibi_web::App,
+    db: &mut bilibi_database::Db,
+    users: &Arc<UserService>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use bilibi_agent_api::{
+        plans::{PlannedOperation, Plans},
+        Error as PlanError,
+    };
+    use bilibi_database::Error as DbError;
+    use serde_json::json;
+
+    let plans = app.services.get::<Plans>("base/agent_api.plans")?;
+    let sessions = app
+        .services
+        .get::<bilibi_session::Sessions>("base/session.sessions")?;
+    let sql = bilibi_walkthrough_fixture::checking().await?;
+    let password = bilibi_walkthrough_fixture::PASSWORD;
+    let staff_id = 3_i64;
+    let admin_role: i64 = sql
+        .query_one(
+            "SELECT id FROM roles WHERE tenant_id=1 AND grant_all ORDER BY id LIMIT 1",
+            &[],
+        )
+        .await?
+        .get(0);
+    sql.execute(
+        "INSERT INTO principal_roles(tenant_id,user_id,role_id) VALUES(1,$1,$2) ON CONFLICT DO NOTHING",
+        &[&staff_id, &admin_role],
+    )
+    .await?;
+    // Keep an explicit desk at company 1 while `all_desks` also opens company 7,
+    // so turning off `all_desks` succeeds and revokes sessions for the lost company.
+    sql.execute(
+        "DELETE FROM user_desks WHERE tenant_id=1 AND user_id=$1 AND company_id<>1",
+        &[&staff_id],
+    )
+    .await?;
+    sql.execute(
+        "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,$1,1) ON CONFLICT DO NOTHING",
+        &[&staff_id],
+    )
+    .await?;
+
+    let admin_login = users.login(db, "admin@example.test", password).await?;
+    let admin_scope = app.security.guard(db, &admin_login.token).await?;
+
+    for mode in ["submit", "commit"] {
+        users
+            .set_all_desks(db, &admin_scope, staff_id, true)
+            .await?;
+        let staff_login = users.login(db, "staff@example.test", password).await?;
+        users
+            .choose_company(
+                db,
+                &staff_login.token,
+                &staff_login.csrf,
+                Some(7),
+                &RequestInfo::default(),
+            )
+            .await?;
+        let staff_scope = app.security.guard(db, &staff_login.token).await?;
+        if staff_scope.current_company().map(|c| c.get()) != Some(7) {
+            return Err(format!("staff expected company 7 via All desks in {mode}").into());
+        }
+        let company = sql
+            .query_one(
+                "SELECT version, website FROM companies WHERE tenant_id=1 AND id=7",
+                &[],
+            )
+            .await?;
+        let company_version: i64 = company.get(0);
+        let previous_website: Option<String> = company.get(1);
+        let new_website = format!("https://lock-order-{mode}.example.test");
+        let op = PlannedOperation {
+            key: "core.company.update".into(),
+            input: json!({
+                "company_id": 7,
+                "version": company_version,
+                "fields": {"website": new_website}
+            }),
+        };
+        let sid = bilibi_session::session_id(&staff_login.token);
+        let (locked_tx, pid_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let mut blocker_unit = pool.open();
+        let blocker_sid = sid.clone();
+        let blocker = tokio::spawn(async move {
+            let client = blocker_unit.get_mut().await?;
+            let pid: i32 = client
+                .query_one("SELECT pg_backend_pid()", &[])
+                .await?
+                .get(0);
+            let tx = client.transaction().await?;
+            tx.query_one(
+                "SELECT 1 FROM sessions WHERE id=$1 FOR UPDATE",
+                &[&blocker_sid],
+            )
+            .await?;
+            let _ = locked_tx.send(pid);
+            let _ = release_rx.await;
+            tx.commit().await?;
+            Ok::<_, bilibi_database::Error>(())
+        });
+        let blocker_pid = pid_rx.await?;
+
+        // Session 2 first (no 150ms lock_timeout): parks on `sessions FOR UPDATE`
+        // inside `set_all_desks`.
+        let mut revoke_unit = pool.open();
+        let users_cloned = users.clone();
+        let revoke_admin = admin_scope.clone();
+        let session_2 = tokio::spawn(async move {
+            users_cloned
+                .set_all_desks(&mut revoke_unit, &revoke_admin, staff_id, false)
+                .await
+        });
+
+        let mut session_2_pid = None;
+        for _ in 0..400 {
+            if let Some(row) = sql
+                .query_opt(
+                    "SELECT pid FROM pg_stat_activity WHERE array_position(pg_blocking_pids(pid), $1) IS NOT NULL LIMIT 1",
+                    &[&blocker_pid],
+                )
+                .await?
+            {
+                session_2_pid = Some(row.get::<_, i32>(0));
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let session_2_pid = session_2_pid
+            .ok_or_else(|| format!("Session 2 did not reach session lock barrier in {mode}"))?;
+
+        // Session 1: run Plans::submit or Plans::commit until it waits on the
+        // same session lock (`lock_plan_credentials`, 150ms lock_timeout).
+        let auth = SessionPlanAuthority {
+            sessions: sessions.clone(),
+            token: staff_login.token.clone(),
+        };
+        let mut plan_unit = pool.open();
+        let plans_cloned = plans.clone();
+        let plan_scope = staff_scope.clone();
+        let plan_op = op.clone();
+        let session_1 = tokio::spawn(async move {
+            if mode == "submit" {
+                plans_cloned
+                    .submit(&mut plan_unit, &plan_scope, &auth, &plan_op)
+                    .await
+            } else {
+                plans_cloned
+                    .commit(&mut plan_unit, &plan_scope, &auth, &[plan_op])
+                    .await
+            }
+        });
+
+        let mut waiter_pid = None;
+        for _ in 0..400 {
+            if let Some(row) = sql
+                .query_opt(
+                    "SELECT pid FROM pg_stat_activity \
+                     WHERE pid <> $2 \
+                       AND (array_position(pg_blocking_pids(pid), $1) IS NOT NULL \
+                         OR array_position(pg_blocking_pids(pid), $2) IS NOT NULL) \
+                     LIMIT 1",
+                    &[&blocker_pid, &session_2_pid],
+                )
+                .await?
+            {
+                waiter_pid = Some(row.get::<_, i32>(0));
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        let session_1_pid = match waiter_pid {
+            Some(pid) => pid,
+            None => {
+                let _ = release_tx.send(());
+                let _ = blocker.await;
+                let _ = session_2.await;
+                let early = session_1.await?;
+                return Err(format!(
+                    "Plans::{mode} never reached the session lock barrier (returned early: {early:?})"
+                )
+                .into());
+            }
+        };
+
+        // While Session 1 is parked at `lock_plan_credentials`, it must hold ZERO
+        // row-share or stronger locks on `users`, `user_desks`, or `companies`.
+        let pre_locks = sql
+            .query(
+                "SELECT c.relname, l.mode FROM pg_locks l JOIN pg_class c ON c.oid=l.relation \
+                 WHERE l.pid=$1 AND l.granted AND c.relname IN ('users','user_desks','companies') \
+                 AND l.mode <> 'AccessShareLock'",
+                &[&session_1_pid],
+            )
+            .await?;
+        let _ = release_tx.send(());
+        if !pre_locks.is_empty() {
+            let held: Vec<String> = pre_locks
+                .iter()
+                .map(|r| format!("{}:{}", r.get::<_, String>(0), r.get::<_, String>(1)))
+                .collect();
+            let _ = blocker.await;
+            let _ = session_1.await;
+            let _ = session_2.await;
+            return Err(format!(
+                "Plans::{mode} held locks on users/user_desks/companies before lock_plan_credentials: {held:?}"
+            )
+            .into());
+        }
+
+        blocker.await??;
+        let (res_1, res_2) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(session_1, session_2)
+        })
+        .await
+        .map_err(|_| format!("Plans::{mode} vs set_all_desks timed out"))?;
+        res_2??;
+        let actual_website: Option<String> = sql
+            .query_one(
+                "SELECT website FROM companies WHERE tenant_id=1 AND id=7",
+                &[],
+            )
+            .await?
+            .get(0);
+        match res_1? {
+            Ok(_) if actual_website.as_deref() == Some(new_website.as_str()) => {}
+            Err(PlanError::Backend(DbError::Unauthorized))
+                if actual_website == previous_website => {}
+            Ok(_) | Err(PlanError::Backend(DbError::Unauthorized)) => {
+                return Err(
+                    format!("Plans::{mode} produced an inconsistent company 7 website").into(),
+                );
+            }
+            Err(other) => {
+                return Err(format!(
+                    "Plans::{mode} vs set_all_desks failed unexpectedly: {other:?}"
+                )
+                .into());
+            }
+        }
+        println!(
+            "PASS: Plans::{mode} holds zero pre-credential users/user_desks/companies locks and serializes cleanly with concurrent set_all_desks(false)"
+        );
+    }
+    Ok(())
 }
 
 /// An account's current version, which an inline edit carries.

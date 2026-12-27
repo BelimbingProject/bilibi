@@ -5,9 +5,9 @@
 //! by the export (kind `export`, subject `export:{id}`), served the same way.
 //! Neither is read once an owner's erasure has marked its run or export
 //! (`privacy`), which also lets that erasure delete it.
-//! Everyone in the tenant holding the import capability reaches a run's file,
-//! with no desk in the company it is filed under. Only the person who started an export reaches its
-//! file, with no desk required when they hold the export capability for its company. Both kinds expire after `bulk_data.file_days`;
+//! `RunFiles::authorize` applies the import or export access rules to each
+//! file, including the workplace proof for company-scoped types.
+//! Both kinds expire after `bulk_data.file_days`;
 //! each upload and each export first purges the company's expired ones
 //! (Artifacts' bounded batch, as Reports' prepared exports do), and an hourly
 //! scheduled sweep purges the rest in every tenant, so expired bytes go even
@@ -32,6 +32,15 @@ pub struct RunFiles;
 /// The one adapter instance Base and the facade share.
 pub static FILES: RunFiles = RunFiles;
 static PARTIES: OnceLock<Arc<PartyProofs>> = OnceLock::new();
+static TYPE_SCOPES: OnceLock<std::collections::HashMap<&'static str, bool>> = OnceLock::new();
+
+pub(crate) fn is_company_scoped(record_type: &str) -> Result<bool> {
+    TYPE_SCOPES
+        .get()
+        .and_then(|types| types.get(record_type))
+        .copied()
+        .ok_or(Error::NotFound)
+}
 
 pub(crate) async fn operating_named(
     client: &(impl tokio_postgres::GenericClient + Sync),
@@ -42,6 +51,22 @@ pub(crate) async fn operating_named(
         return Ok(Vec::new());
     };
     parties.work_organisations(client, scope, keys).await
+}
+
+pub(crate) async fn import_companies(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    keys: &[&str],
+) -> Result<Vec<bilibi_tenancy::NamedOrganisation>> {
+    let mut companies = operating_named(client, scope, keys).await?;
+    companies.retain(|company| !company.archived);
+    if let Some(index) = companies
+        .iter()
+        .position(|company| Some(company.id) == scope.current_company())
+    {
+        companies[..=index].rotate_right(1);
+    }
+    Ok(companies)
 }
 
 pub(crate) async fn operating(
@@ -56,7 +81,11 @@ pub(crate) async fn operating(
         .collect())
 }
 
-pub(crate) fn bind(parties: Arc<PartyProofs>) -> bilibi_module_registry::Result<()> {
+pub(crate) fn bind(
+    parties: Arc<PartyProofs>,
+    type_scopes: std::collections::HashMap<&'static str, bool>,
+) -> bilibi_module_registry::Result<()> {
+    let _ = TYPE_SCOPES.set(type_scopes);
     PARTIES.set(parties).map_err(|_| {
         bilibi_module_registry::RegistryError::Service("duplicate import files binding".into())
     })
@@ -164,9 +193,8 @@ impl Owner for RunFiles {
     fn owner_id(&self) -> &'static str {
         ARTIFACT_OWNER
     }
-    // ADR 19: Bulk Data proves its own grants and operating-company access in
-    // `authorize`, so a desk in the filing company is never required for
-    // imports or exports.
+    // The filing company can be storage only. The owner checks work access
+    // when the run's registered record type is company-scoped.
     fn requires_desk(&self, _operation: Operation) -> bool {
         false
     }
@@ -253,6 +281,7 @@ impl Owner for RunFiles {
                 };
                 if reference.is_some_and(|reference| reference.kind == EXPORTED)
                     && scope.principal().is_none()
+                    && !bilibi_authz::holds_proof(client, scope, capability).await?
                 {
                     parties
                         .work_target(client, scope, company, capability)
@@ -283,31 +312,40 @@ impl Owner for RunFiles {
                 ),
                 _ => return Err(Error::NotFound),
             };
-            if reference.kind == EXPORTED && scope.principal().is_none() {
+            if !bilibi_authz::holds_proof(client, scope, capability).await? {
                 parties
                     .work_target(client, scope, company, capability)
                     .await?;
-            } else {
-                authorize_proof(client, scope, capability).await?;
             }
             let id = id.map_err(|_| Error::NotFound)?;
             let live = operation == Operation::Read
                 || (reference.kind == SOURCE && operation == Operation::Create);
-            // A run is the tenant's: everyone holding the import capability
-            // reaches its file. An export stays its starter's.
             let starter = if table == "base_bulk_data_exports" {
                 Some(scope.user())
             } else {
                 None
             };
-            client
+            let record_type: String = client
                 .query_opt(
-                    &format!("SELECT 1 FROM {table} WHERE tenant_id=$1 AND id=$2 AND ($3::bigint IS NULL OR started_by=$3) AND company_id=$4{}",
+                    &format!("SELECT record_type FROM {table} WHERE tenant_id=$1 AND id=$2 AND ($3::bigint IS NULL OR started_by=$3) AND company_id=$4{}",
                         if live { " AND cardinality(erased_for)=0" } else { "" }),
                     &[&scope.tenant(), &id, &starter, &company.get()],
                 )
                 .await?
-                .ok_or(Error::NotFound)?;
+                .ok_or(Error::NotFound)?
+                .get(0);
+            if is_company_scoped(&record_type)? && scope.principal().is_none() {
+                // Another desk's file answers as a missing one does.
+                parties
+                    .work_target(client, scope, company, capability)
+                    .await
+                    .map_err(|error| match error {
+                        Error::Forbidden => Error::NotFound,
+                        other => other,
+                    })?;
+            } else {
+                authorize_proof(client, scope, capability).await?;
+            }
             Ok(())
         })
     }

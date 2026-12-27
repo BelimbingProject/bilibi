@@ -51,6 +51,34 @@ impl Queue {
         worker_id: &str,
         args: Value,
     ) -> Result<JobRef> {
+        self.enqueue_user(
+            tx,
+            scope,
+            worker_id,
+            args,
+            scope.current_company().map(|id| id.get()),
+        )
+        .await
+    }
+
+    pub async fn enqueue_tenant_wide(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        worker_id: &str,
+        args: Value,
+    ) -> Result<JobRef> {
+        self.enqueue_user(tx, scope, worker_id, args, None).await
+    }
+
+    async fn enqueue_user(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        worker_id: &str,
+        args: Value,
+        company: Option<i64>,
+    ) -> Result<JobRef> {
         // A job's next slice must keep its `ai_connection_id`; only
         // [`Queue::enqueue_next`] does, so a handler may not start one with
         // this method by mistake.
@@ -72,7 +100,7 @@ impl Queue {
             person: scope.actor().person().map(|id| id.get()),
             organisation: scope.actor().organisation().map(|id| id.get()),
             affiliation: scope.actor().affiliation().map(|id| id.get()),
-            company: scope.current_company().map(|id| id.get()),
+            company,
             ai_connection: scope.agent().map(|agent| agent.connection()),
         };
         self.insert(tx, scope.tenant(), actor, worker_id, args, None)

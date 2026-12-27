@@ -107,7 +107,12 @@ static GRID: GridContribution = GridContribution {
         "Teams",
         crate::VIEW,
         Source::tenant(
-            "SELECT t.id,t.name,t.kind,(SELECT p.id FROM core_teams p WHERE p.tenant_id=t.tenant_id AND p.id=t.parent_id AND (p.company_id IS NULL OR EXISTS(SELECT 1 FROM user_desks d JOIN users u ON u.tenant_id=d.tenant_id AND u.id=d.user_id WHERE d.tenant_id=p.tenant_id AND d.company_id=p.company_id AND u.id=$2 AND u.kind='staff'))) AS parent_id,t.company_id,t.version,t.created_at,t.search_vector FROM core_teams t WHERE t.tenant_id=$1 AND (t.company_id IS NULL OR EXISTS(SELECT 1 FROM user_desks d JOIN users u ON u.tenant_id=d.tenant_id AND u.id=d.user_id WHERE d.tenant_id=t.tenant_id AND d.company_id=t.company_id AND u.id=$2 AND u.kind='staff'))",
+            "WITH visible AS NOT MATERIALIZED ( \
+                SELECT id,name,kind,parent_id,company_id,version,created_at,search_vector \
+                FROM core_teams WHERE tenant_id=$1 \
+                  AND (company_id IS NULL OR company_id=ANY(ARRAY[]::bigint[] /* grid workplaces */)) \
+             ) SELECT t.id,t.name,t.kind,p.id AS parent_id,t.company_id,t.version,t.created_at,t.search_vector \
+               FROM visible t LEFT JOIN visible p ON p.id=t.parent_id",
         ),
         "id",
         &[

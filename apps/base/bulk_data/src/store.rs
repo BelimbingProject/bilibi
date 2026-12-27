@@ -533,18 +533,28 @@ pub(crate) async fn list(
     scope: &Scope,
     offset: i64,
     limit: i64,
+    tenant_wide: bool,
+    (scoped_types, shared_types): (&[&str], &[&str]),
+    companies: &[i64],
 ) -> Result<(Vec<Run>, i64)> {
+    let filter = "tenant_id=$1 AND (($2::bool AND record_type = ANY($5::text[])) OR (record_type = ANY($3::text[]) AND company_id = ANY($4::bigint[])))";
     let total: i64 = client
         .query_one(
-            "SELECT count(*) FROM base_bulk_data_runs WHERE tenant_id=$1",
-            &[&scope.tenant()],
+            &format!("SELECT count(*) FROM base_bulk_data_runs WHERE {filter}"),
+            &[
+                &scope.tenant(),
+                &tenant_wide,
+                &scoped_types,
+                &companies,
+                &shared_types,
+            ],
         )
         .await?
         .get(0);
     let mut runs = client
         .query(
-            &format!("SELECT {COLUMNS} FROM base_bulk_data_runs WHERE tenant_id=$1 ORDER BY id DESC OFFSET $2 LIMIT $3"),
-            &[&scope.tenant(), &offset, &limit],
+            &format!("SELECT {COLUMNS} FROM base_bulk_data_runs WHERE {filter} ORDER BY id DESC OFFSET $6 LIMIT $7"),
+            &[&scope.tenant(), &tenant_wide, &scoped_types, &companies, &shared_types, &offset, &limit],
         )
         .await?
         .iter()

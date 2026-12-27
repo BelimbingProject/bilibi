@@ -357,6 +357,20 @@ pub(crate) enum Chosen<'a> {
     },
 }
 
+/// The live workplaces where the person holds both Bulk updates
+/// (`admin.bulk-update.view`) and the type's bulk-update capability. A list of
+/// keys means any of them, so each is asked on its own.
+async fn update_companies(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    capability: &str,
+) -> Result<Vec<bilibi_tenancy::NamedOrganisation>> {
+    let mut companies = crate::files::import_companies(client, scope, &[UPDATE_VIEW]).await?;
+    let updating = crate::files::import_companies(client, scope, &[capability]).await?;
+    companies.retain(|company| updating.iter().any(|other| other.id == company.id));
+    Ok(companies)
+}
+
 impl BulkData {
     fn updatable(
         &self,
@@ -434,15 +448,28 @@ impl BulkData {
             _ => false,
         };
         let fields = match &definition.bulk_update {
-            Some(bulk) if held.contains(UPDATE_VIEW) && held.contains(bulk.capability) => {
-                registered
-                    .bulk_fields
-                    .iter()
-                    .filter(|field| !restricted.contains(&field.name))
-                    .cloned()
-                    .collect()
+            Some(bulk) => {
+                let allowed = if registered.company_scoped {
+                    let companies = update_companies(client, scope, bulk.capability).await?;
+                    match scope.current_company() {
+                        Some(current) => companies.iter().any(|company| company.id == current),
+                        None => companies.len() == 1,
+                    }
+                } else {
+                    held.contains(UPDATE_VIEW) && held.contains(bulk.capability)
+                };
+                if allowed {
+                    registered
+                        .bulk_fields
+                        .iter()
+                        .filter(|field| !restricted.contains(&field.name))
+                        .cloned()
+                        .collect()
+                } else {
+                    Vec::new()
+                }
             }
-            _ => Vec::new(),
+            None => Vec::new(),
         };
         Ok(Offers { export, fields })
     }
@@ -494,6 +521,88 @@ impl BulkData {
         Ok(())
     }
 
+    pub(crate) async fn may_update_run(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        run: &UpdateRun,
+    ) -> Result<bool> {
+        let Ok((registered, bulk)) = self.updatable(&run.record_type) else {
+            return Ok(false);
+        };
+        let at = if registered.company_scoped {
+            let company =
+                bilibi_party_ids::OrganisationId::new(run.company).map_err(|_| Error::Internal)?;
+            if scope.current_company() == Some(company) {
+                scope.clone()
+            } else {
+                match self.reprove_scope(client, scope, company).await? {
+                    Some(at) => at,
+                    None => return Ok(false),
+                }
+            }
+        } else {
+            scope.clone()
+        };
+        let held = bilibi_authz::effective_capabilities(client, &at).await?;
+        Ok(held.contains(UPDATE_VIEW) && held.contains(bulk.capability))
+    }
+
+    async fn authorize_update_view(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        run: &UpdateRun,
+    ) -> Result<()> {
+        let registered = self
+            .types
+            .get(run.record_type.as_str())
+            .ok_or(Error::NotFound)?;
+        if registered.company_scoped {
+            let companies = crate::files::operating(client, scope, &[UPDATE_VIEW]).await?;
+            if !companies.contains(&run.company) {
+                return Err(Error::NotFound);
+            }
+            return Ok(());
+        }
+        bilibi_authz::authorize_key(client, scope, UPDATE_VIEW).await
+    }
+
+    async fn update_company(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        registered: &Registered,
+        capability: &str,
+    ) -> std::result::Result<(i64, Scope), WriteError> {
+        if !registered.company_scoped {
+            bilibi_authz::authorize_key(client, scope, UPDATE_VIEW).await?;
+            bilibi_authz::authorize_key(client, scope, capability).await?;
+            let company = crate::files::filing_company(client, scope, false, None)
+                .await?
+                .get();
+            return Ok((company, scope.clone()));
+        }
+        let companies = update_companies(client, scope, capability).await?;
+        let company = match scope.current_company() {
+            Some(current) if companies.iter().any(|c| c.id == current) => current,
+            Some(_) => return Err(WriteError::Access),
+            None if companies.len() == 1 => companies[0].id,
+            None if companies.is_empty() => return Err(WriteError::Access),
+            None => return Err(refused("company", "Choose a desk first.")),
+        };
+        let at = if scope.current_company() == Some(company) {
+            scope.clone()
+        } else {
+            self.reprove_scope(client, scope, company)
+                .await?
+                .ok_or(WriteError::Access)?
+        };
+        bilibi_authz::authorize_key(client, &at, UPDATE_VIEW).await?;
+        bilibi_authz::authorize_key(client, &at, capability).await?;
+        Ok((company.get(), at))
+    }
+
     /// Checks an update request before it starts, and answers the value as
     /// the update contract takes it.
     pub(crate) async fn ready_update(
@@ -506,10 +615,10 @@ impl BulkData {
         chosen: &Chosen<'_>,
     ) -> std::result::Result<Value, WriteError> {
         let (registered, bulk) = self.updatable(record_type)?;
-        bilibi_authz::authorize_key(client, scope, UPDATE_VIEW).await?;
-        bilibi_authz::authorize_key(client, scope, bulk.capability).await?;
-        crate::files::filing_company(client, scope, false, None).await?;
-        let field = self.settable(client, scope, registered, field).await?;
+        let (_, at) = self
+            .update_company(client, scope, registered, bulk.capability)
+            .await?;
+        let field = self.settable(client, &at, registered, field).await?;
         let value = match convert(field, value) {
             Ok(Some(value)) => value,
             Ok(None) => return Err(refused("value", "give the value to set")),
@@ -551,10 +660,10 @@ impl BulkData {
         let value = self
             .ready_update(tx.sql(), scope, record_type, field, value, chosen)
             .await?;
-        let (registered, _) = self.updatable(record_type)?;
-        let company = crate::files::filing_company(tx.sql(), scope, false, None)
-            .await?
-            .get();
+        let (registered, bulk) = self.updatable(record_type)?;
+        let (company, at) = self
+            .update_company(tx.sql(), scope, registered, bulk.capability)
+            .await?;
         self.finish_stranded_updates(tx, scope).await?;
         let (tenant, user, kind, field) = (
             scope.tenant(),
@@ -582,8 +691,7 @@ impl BulkData {
             })
             .await?;
         let job = self
-            .queue
-            .enqueue_for(tx, scope, WORKER, json!({"update": opened.id}))
+            .enqueue_bulk_job(tx, &at, registered, WORKER, json!({"update": opened.id}))
             .await?;
         let id = opened.id;
         let old = opened.evidence();
@@ -669,16 +777,40 @@ impl BulkData {
     /// Checks that an update of the tenant may be stopped.
     pub(crate) async fn cancellable_update(
         &self,
-        client: &impl GenericClient,
+        client: &(impl GenericClient + Sync),
         scope: &Scope,
         id: i64,
         version: i64,
         lock: bool,
     ) -> std::result::Result<UpdateRun, WriteError> {
-        bilibi_authz::authorize_key(client, scope, UPDATE_VIEW).await?;
-        let mut run = load(client, scope, id, lock).await?;
-        let (_, bulk) = self.updatable(&run.record_type)?;
-        bilibi_authz::authorize_key(client, scope, bulk.capability).await?;
+        let companies = crate::files::operating(client, scope, &[UPDATE_VIEW]).await?;
+        if companies.is_empty() {
+            bilibi_authz::authorize_key(client, scope, UPDATE_VIEW).await?;
+        }
+        let preview = load(client, scope, id, false).await?;
+        self.authorize_update_view(client, scope, &preview).await?;
+        let mut run = if lock {
+            let locked = load(client, scope, id, true).await?;
+            self.authorize_update_view(client, scope, &locked).await?;
+            locked
+        } else {
+            preview
+        };
+        let (registered, bulk) = self.updatable(&run.record_type)?;
+        let at = if registered.company_scoped {
+            let company =
+                bilibi_party_ids::OrganisationId::new(run.company).map_err(|_| Error::Internal)?;
+            if scope.current_company() == Some(company) {
+                scope.clone()
+            } else {
+                self.reprove_scope(client, scope, company)
+                    .await?
+                    .ok_or(WriteError::Access)?
+            }
+        } else {
+            scope.clone()
+        };
+        bilibi_authz::authorize_key(client, &at, bulk.capability).await?;
         if run.version != version {
             return Err(WriteError::Stale);
         }
@@ -693,31 +825,55 @@ impl BulkData {
     /// the browser.
     pub(crate) async fn resumable_update(
         &self,
-        client: &impl GenericClient,
+        client: &(impl GenericClient + Sync),
         scope: &Scope,
         id: i64,
         version: i64,
         lock: bool,
-    ) -> std::result::Result<UpdateRun, WriteError> {
+    ) -> std::result::Result<(UpdateRun, Scope), WriteError> {
         if scope.agent().is_some() {
             return Err(WriteError::Access);
         }
-        bilibi_authz::authorize_key(client, scope, UPDATE_VIEW).await?;
-        let mut run = load(client, scope, id, lock).await?;
+        let companies = crate::files::operating(client, scope, &[UPDATE_VIEW]).await?;
+        if companies.is_empty() {
+            bilibi_authz::authorize_key(client, scope, UPDATE_VIEW).await?;
+        }
+        let preview = load(client, scope, id, false).await?;
+        self.authorize_update_view(client, scope, &preview).await?;
+        let mut run = if lock {
+            let locked = load(client, scope, id, true).await?;
+            self.authorize_update_view(client, scope, &locked).await?;
+            locked
+        } else {
+            preview
+        };
         let (registered, bulk) = self.updatable(&run.record_type)?;
-        bilibi_authz::authorize_key(client, scope, bulk.capability).await?;
+        let at = if registered.company_scoped {
+            let company =
+                bilibi_party_ids::OrganisationId::new(run.company).map_err(|_| Error::Internal)?;
+            if scope.current_company() == Some(company) {
+                scope.clone()
+            } else {
+                self.reprove_scope(client, scope, company)
+                    .await?
+                    .ok_or(WriteError::Access)?
+            }
+        } else {
+            scope.clone()
+        };
+        bilibi_authz::authorize_key(client, &at, bulk.capability).await?;
         if run.version != version {
             return Err(WriteError::Stale);
         }
         if !run.state.working() {
             return Err(refused("update_id", "has already ended"));
         }
-        self.settable(client, scope, registered, &run.field).await?;
+        self.settable(client, &at, registered, &run.field).await?;
         mark_stopped(client, scope.tenant(), std::slice::from_mut(&mut run)).await?;
         if !run.held {
             return Err(refused("update_id", "is not held"));
         }
-        Ok(run)
+        Ok((run, at))
     }
 
     /// Continues a held bulk update of the person's company in the browser
@@ -756,19 +912,24 @@ impl BulkData {
         id: i64,
         version: i64,
     ) -> std::result::Result<UpdateRun, WriteError> {
-        let old = self
+        let (old, at) = self
             .resumable_update(tx.sql(), scope, id, version, true)
             .await?;
         // A held job keeps its starter's identity: someone else continuing it
         // cancels that job and queues a new one that runs as them (#1179).
-        let job = if crate::access::release_held(tx, scope, old.job_id).await? {
+        let job = if crate::access::release_held(tx, &at, old.job_id).await? {
             old.job_id
         } else {
             Some(
-                self.queue
-                    .enqueue_for(tx, scope, WORKER, json!({"update": id}))
-                    .await?
-                    .id(),
+                self.enqueue_bulk_job(
+                    tx,
+                    &at,
+                    self.registered(&old.record_type)?,
+                    WORKER,
+                    json!({"update": id}),
+                )
+                .await?
+                .id(),
             )
         };
         let tenant = scope.tenant();
@@ -819,15 +980,19 @@ impl BulkData {
         Ok(run)
     }
 
-    /// An update of the person's company, with its counts.
+    /// A visible bulk update, with its counts.
     pub async fn update(
         &self,
-        client: &impl GenericClient,
+        client: &(impl GenericClient + Sync),
         scope: &Scope,
         id: i64,
     ) -> Result<UpdateRun> {
-        bilibi_authz::authorize_key(client, scope, UPDATE_VIEW).await?;
+        let companies = crate::files::operating(client, scope, &[UPDATE_VIEW]).await?;
+        if companies.is_empty() {
+            bilibi_authz::authorize_key(client, scope, UPDATE_VIEW).await?;
+        }
         let mut runs = [load(client, scope, id, false).await?];
+        self.authorize_update_view(client, scope, &runs[0]).await?;
         count(client, scope.tenant(), &mut runs).await?;
         mark_stopped(client, scope.tenant(), &mut runs).await?;
         self.redact_values(client, scope, &mut runs).await?;
@@ -835,7 +1000,7 @@ impl BulkData {
         Ok(run)
     }
 
-    /// The newest updates of the tenant, with their counts, marked
+    /// The newest visible bulk updates, with their counts, marked
     /// as their pages show them.
     pub async fn updates(
         &self,
@@ -856,20 +1021,39 @@ impl BulkData {
         limit: i64,
     ) -> Result<(Vec<UpdateRun>, i64)> {
         let companies = crate::files::operating(client, scope, &[UPDATE_VIEW]).await?;
-        if companies.is_empty() {
+        let tenant_wide = bilibi_authz::holds_proof(client, scope, UPDATE_VIEW).await?;
+        if !tenant_wide && companies.is_empty() {
             bilibi_authz::authorize_key(client, scope, UPDATE_VIEW).await?;
         }
+        let (scoped, shared) = self.history_types();
         let total = client
             .query_one(
-                "SELECT count(*) FROM base_bulk_data_updates WHERE tenant_id=$1",
-                &[&scope.tenant()],
+                "SELECT count(*) FROM base_bulk_data_updates \
+                 WHERE tenant_id=$1 \
+                   AND (($2::bool AND record_type=ANY($3::text[])) \
+                     OR (record_type=ANY($4::text[]) AND company_id=ANY($5::bigint[])))",
+                &[&scope.tenant(), &tenant_wide, &shared, &scoped, &companies],
             )
             .await?
             .get(0);
         let mut runs = client
             .query(
-                &format!("SELECT {COLUMNS} FROM base_bulk_data_updates WHERE tenant_id=$1 ORDER BY id DESC LIMIT $2 OFFSET $3"),
-                &[&scope.tenant(), &limit.clamp(1, 100), &offset.max(0)],
+                &format!(
+                    "SELECT {COLUMNS} FROM base_bulk_data_updates \
+                     WHERE tenant_id=$1 \
+                       AND (($2::bool AND record_type=ANY($3::text[])) \
+                         OR (record_type=ANY($4::text[]) AND company_id=ANY($5::bigint[]))) \
+                     ORDER BY id DESC LIMIT $6 OFFSET $7"
+                ),
+                &[
+                    &scope.tenant(),
+                    &tenant_wide,
+                    &shared,
+                    &scoped,
+                    &companies,
+                    &limit.clamp(1, 100),
+                    &offset.max(0),
+                ],
             )
             .await?
             .iter()
@@ -885,7 +1069,7 @@ impl BulkData {
     /// are, optionally only one outcome.
     pub async fn update_rows(
         &self,
-        client: &impl GenericClient,
+        client: &(impl GenericClient + Sync),
         scope: &Scope,
         id: i64,
         outcome: Option<Outcome>,

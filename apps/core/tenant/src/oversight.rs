@@ -27,6 +27,7 @@ pub(super) async fn catalog(
         if !table.oversight_classified()
             || !table.source().tenant_scoped
             || table.source().company_scoped
+            || table.reads_workplaces()
             || client.prepare(table.source().sql).await?.params().len() != 1
         {
             continue;

@@ -605,16 +605,14 @@ async fn check_access(
     Ok(())
 }
 
-/// A route opens when the actor holds its capability. With no current desk,
-/// a role bound to one operating company is enough: the desk is not a grant.
+/// A route opens when the actor holds its capability in at least one operating
+/// company they have a desk (or all-desks) in, or tenant-wide.
 pub(crate) async fn admit_capability(
     client: &(impl tokio_postgres::GenericClient + Sync),
     scope: &bilibi_security::Scope,
     keys: &[&str],
 ) -> Result<()> {
-    if scope.current_company().is_none()
-        && bilibi_company::reaches_work(client, scope, keys).await?
-    {
+    if bilibi_company::reaches_work(client, scope, keys).await? {
         return Ok(());
     }
     if keys.len() == 1 {
@@ -872,8 +870,8 @@ async fn dispatch(
             return Ok(response);
         }
     }
-    // A missing desk does not stop the page (ADR 19).
-    // The page runs; a desk is only a default the page may read.
+    // The host does not block the page when the session has no desk (ADR 19);
+    // the page's own owner enforces workplace access for company-scoped records.
     let signed_in = scope.is_some();
     let (rendered, early) = if bound.route.method == Method::Get {
         crate::render_fields(db, scope.as_ref(), async |db| {

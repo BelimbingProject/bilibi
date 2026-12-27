@@ -79,6 +79,10 @@ impl Plans {
         )?;
         let mut tx = self.boundary.begin(client, context).await?;
         let result = match async {
+            // Keep pre-lock identity, shape, and preview checks unheld until
+            // `lock_plan_credentials` locks delegated credentials and sessions
+            // in canonical order.
+            bilibi_tenancy::suspend_row_locks(tx.sql()).await?;
             let (identity, binding_key) = self
                 .verify_plan_identity(tx.sql(), scope, authority, false)
                 .await?;
@@ -120,6 +124,7 @@ impl Plans {
                 &identity,
                 &final_identity,
                 owner.begins_caller_workplace(),
+                owner.changes_caller_desk(scope, &op.input),
                 false,
             )?;
             Ok::<_, Error>(result)

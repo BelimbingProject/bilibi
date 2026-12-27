@@ -9,11 +9,29 @@ use bilibi_ui::{Alert, Button, ButtonVariant, Cluster, Html, StatusKind};
 use serde_json::json;
 use tokio_postgres::GenericClient;
 
-pub(crate) const MISSING: &str = concat!(
-    live_staff_from!(),
-    " AND NOT EXISTS (SELECT 1 FROM user_desks d JOIN companies c ON c.tenant_id=d.tenant_id AND c.id=d.company_id AND c.deleted_at IS NULL WHERE d.tenant_id=u.tenant_id AND d.user_id=u.id)"
-);
 const STALE_REPAIR: &str = "Check the updated list of users without desks before trying again.";
+
+pub(crate) async fn operating_ids(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+) -> Result<Vec<i64>> {
+    Ok(bilibi_company::operating_companies(client, scope)
+        .await?
+        .into_iter()
+        .map(|company| company.id.get())
+        .collect())
+}
+
+pub(crate) fn missing_from(operating_parameter: usize) -> String {
+    format!(
+        "{} AND NOT u.all_desks AND NOT EXISTS (
+             SELECT 1 FROM user_desks d
+             WHERE d.tenant_id=u.tenant_id AND d.user_id=u.id
+               AND d.company_id=ANY(${operating_parameter}::bigint[])
+         )",
+        live_staff_from!()
+    )
+}
 
 async fn authorize(client: &(impl GenericClient + Sync), scope: &Scope) -> Result<()> {
     bilibi_authz::authorize_key(client, scope, crate::DESK_MANAGE).await?;
@@ -21,10 +39,11 @@ async fn authorize(client: &(impl GenericClient + Sync), scope: &Scope) -> Resul
 }
 
 async fn missing(client: &(impl GenericClient + Sync), scope: &Scope, user: i64) -> Result<bool> {
+    let companies = operating_ids(client, scope).await?;
     Ok(client
         .query_opt(
-            &format!("SELECT 1 {MISSING} AND u.id=$2"),
-            &[&scope.tenant(), &user],
+            &format!("SELECT 1 {} AND u.id=$2", missing_from(3)),
+            &[&scope.tenant(), &user, &companies],
         )
         .await?
         .is_some())
@@ -77,14 +96,16 @@ impl Repairs {
             .await?
             .as_i64()
             .ok_or(Error::Internal)?;
+        let companies = operating_ids(client, scope).await?;
         let row = client
             .query_one(
                 &format!(
-                    "WITH missing AS (SELECT u.id {MISSING})
+                    "WITH missing AS (SELECT u.id {})
                      SELECT count(*), ARRAY(SELECT id FROM missing WHERE id=ANY($2::bigint[])
-                         ORDER BY array_position($2,id)) FROM missing"
+                         ORDER BY array_position($2,id)) FROM missing",
+                    missing_from(3)
                 ),
-                &[&scope.tenant(), &page],
+                &[&scope.tenant(), &page, &companies],
             )
             .await?;
         let visible: Vec<i64> = row.get(1);

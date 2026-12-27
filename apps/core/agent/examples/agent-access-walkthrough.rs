@@ -27,6 +27,8 @@ use tokio_postgres::{Client, Transaction};
 mod first_desk;
 #[path = "agent-access/permission_raise.rs"]
 mod permission_raise;
+#[path = "agent-access/provider_lock.rs"]
+mod provider_lock;
 
 struct WalkthroughFactor;
 impl bilibi_step_up::Provider for WalkthroughFactor {
@@ -2425,6 +2427,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         return Err(Error::Unauthorized.into());
     }
     println!("provider-bound agent grant re-proved after switch: true");
+    provider_lock::check(db, &grants, &provider_claims, provider).await?;
     plans
         .commit(db, &agent_scope, &authority, &operations)
         .await?;
@@ -4115,7 +4118,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     check_deskless_contact_review(db, &services, &authentication, &grants, &registry, &plans)
         .await?;
 
-    first_desk::check(db, &sessions, &grants, &plans, (&params, &exchange)).await?;
+    first_desk::check(db, &sessions, &grants, &plans, &users, (&params, &exchange)).await?;
 
     println!("\n== ended-connection and expired-token refusal reasons ==");
     // 1. Expired access token on a live connection returns AccessTokenExpired (not recorded as a refusal).

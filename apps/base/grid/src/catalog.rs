@@ -76,6 +76,7 @@ pub(crate) struct TableRestrictions {
 #[derive(Clone, Debug)]
 pub struct Catalog {
     pub(crate) subject_scope: Option<Scope>,
+    pub(crate) scope: Scope,
     tenant: i64,
     user: i64,
     company: Option<i64>,
@@ -96,6 +97,20 @@ impl Catalog {
         keys.iter().any(|key| self.held.contains(key))
     }
 
+    /// The workplaces the reader's rows are filtered by, for a caller that
+    /// keeps a result and must notice when they change; empty when no table
+    /// here [reads them](Table::reads_workplaces).
+    pub async fn workplaces(
+        &self,
+        client: &(impl GenericClient + Sync),
+    ) -> bilibi_database::Result<Vec<i64>> {
+        if self.tables.values().any(Table::reads_workplaces) {
+            crate::workplaces::read(client, &self.scope).await
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
     pub async fn for_report(
         client: &(impl GenericClient + Sync),
         scope: &Scope,
@@ -112,6 +127,8 @@ impl Catalog {
     pub(crate) fn is_for(&self, scope: &Scope) -> bool {
         self.tenant == scope.tenant()
             && self.user == scope.user()
+            && self.scope.impersonator().map(|op| op.user())
+                == scope.impersonator().map(|op| op.user())
             && self.company == scope.current_company().map(|company| company.get())
     }
 
@@ -337,6 +354,7 @@ impl Catalog {
         }
         let catalog = Self {
             subject_scope: None,
+            scope: scope.clone(),
             tenant: scope.tenant(),
             user: scope.user(),
             company: scope.current_company().map(|company| company.get()),
@@ -374,8 +392,10 @@ impl Catalog {
             if !matches!(level, Some("rows" | "aggregates")) || (rows && level != Some("rows")) {
                 continue;
             }
+            // The parent's workplaces say nothing about a child's rows.
             if !table.source().tenant_scoped
                 || table.source().company_scoped
+                || crate::workplaces::uses_workplaces(table.source().sql)
                 || describe_source(client, table.id(), &table.source())
                     .await?
                     .parameters
@@ -423,6 +443,7 @@ impl Catalog {
                     } => table.field(from_field).is_some() && target.field(to_field).is_some(),
                     Join::Edge(source) => {
                         source.tenant_scoped
+                            && !crate::workplaces::uses_workplaces(source.sql)
                             && describe_source(client, link.id(), &source)
                                 .await?
                                 .parameters

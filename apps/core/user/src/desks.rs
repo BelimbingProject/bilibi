@@ -3,6 +3,7 @@
 //! one named-company seat (`ensure_desk_at`), and one operation
 //! (`core.user.desk.set`) serve company, user and agents.
 use crate::identity::{lock_staff_person, read_account, Account};
+use bilibi_company::Directory;
 use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_party_ids::{OrganisationId, PersonId};
@@ -10,9 +11,54 @@ use bilibi_tenancy::{OrganisationDirectory, OrganisationSearch, ProofClient, Pro
 use serde_json::{json, Value};
 use tokio_postgres::GenericClient;
 
-/// The single desk check: whether `scope`'s staff account holds an explicit
-/// desk at `company`. Shared by `WorkAccess::reaches` and available to any
-/// future desk-based access gate.
+async fn user_has_desk_row(
+    client: &dyn ProofClient,
+    tenant: i64,
+    user: i64,
+    company: i64,
+) -> Result<bool> {
+    Ok(bilibi_tenancy::held_row(
+        client,
+        "SELECT id FROM user_desks WHERE tenant_id=$1 AND user_id=$2 AND company_id=$3",
+        "FOR KEY SHARE",
+        &[&tenant, &user, &company],
+    )
+    .await?
+    .is_some())
+}
+
+async fn user_has_all_desks(client: &dyn ProofClient, tenant: i64, user: i64) -> Result<bool> {
+    Ok(bilibi_tenancy::held_row(
+        client,
+        "SELECT id FROM users WHERE tenant_id=$1 AND id=$2 AND kind='staff' AND deleted_at IS NULL AND all_desks",
+        "FOR KEY SHARE",
+        &[&tenant, &user],
+    )
+    .await?
+    .is_some())
+}
+
+/// Whether `scope`'s staff account holds an explicit all-desks grant. While
+/// impersonating, both the viewed account and the operator must hold it so an
+/// operator never widens their own desk reach through impersonation.
+pub(crate) async fn holds_all_desks(client: &dyn ProofClient, scope: &Scope) -> Result<bool> {
+    if scope.actor().kind() != bilibi_tenancy::AccountKind::Staff {
+        return Ok(false);
+    }
+    if !user_has_all_desks(client, scope.tenant(), scope.user()).await? {
+        return Ok(false);
+    }
+    if let Some(impersonator) = scope.impersonator() {
+        return user_has_all_desks(client, scope.tenant(), impersonator.user()).await;
+    }
+    Ok(true)
+}
+
+/// The single explicit-desk check: whether `scope`'s staff account holds an
+/// explicit desk at `company` (and when impersonating, that both the viewed
+/// account and the operator cover `company` by desk or all-desks, without
+/// admitting a company neither has an explicit desk in — `holds_all_desks`
+/// handles the both-all-desks case after Core Company proves operating standing).
 pub(crate) async fn holds_desk(
     client: &dyn ProofClient,
     scope: &Scope,
@@ -21,14 +67,25 @@ pub(crate) async fn holds_desk(
     if scope.actor().kind() != bilibi_tenancy::AccountKind::Staff {
         return Ok(false);
     }
-    Ok(bilibi_tenancy::held_row(
-        client,
-        "SELECT id FROM user_desks WHERE tenant_id=$1 AND user_id=$2 AND company_id=$3",
-        "FOR KEY SHARE",
-        &[&scope.tenant(), &scope.user(), &company.get()],
-    )
-    .await?
-    .is_some())
+    let tenant = scope.tenant();
+    let company_id = company.get();
+    let Some(impersonator) = scope.impersonator() else {
+        return user_has_desk_row(client, tenant, scope.user(), company_id).await;
+    };
+    let op = impersonator.user();
+    let target_desk = user_has_desk_row(client, tenant, scope.user(), company_id).await?;
+    let operator_desk = user_has_desk_row(client, tenant, op, company_id).await?;
+    let missing_desk = match (target_desk, operator_desk) {
+        (true, true) => return Ok(true),
+        (true, false) => op,
+        (false, true) => scope.user(),
+        (false, false) => return Ok(false),
+    };
+    Ok(user_has_all_desks(client, tenant, missing_desk).await?
+        && Directory
+            .lookup(client, scope, company)
+            .await?
+            .is_some_and(|company| !company.archived))
 }
 
 impl bilibi_company::WorkAccess for crate::UserService {
@@ -60,15 +117,37 @@ impl bilibi_company::WorkAccess for crate::UserService {
             if scope.actor().kind() != bilibi_tenancy::AccountKind::Staff {
                 return Ok(Vec::new());
             }
-            let row = client
-                .query_opt(
-                    "SELECT ARRAY(SELECT company_id FROM user_desks WHERE tenant_id=$1 AND user_id=$2)",
-                    &[&scope.tenant(), &scope.user()],
-                )
-                .await?
-                .ok_or(Error::Internal)?;
-            row.get::<_, Vec<i64>>(0)
-                .into_iter()
+            let tenant = scope.tenant();
+            let user = scope.user();
+            let ids: Vec<i64> = if let Some(impersonator) = scope.impersonator() {
+                let op = impersonator.user();
+                let target_all = user_has_all_desks(client, tenant, user).await?;
+                let op_all = user_has_all_desks(client, tenant, op).await?;
+                client
+                    .query_opt(
+                        "SELECT ARRAY(SELECT c.id FROM companies c
+                         LEFT JOIN user_desks td ON td.tenant_id=c.tenant_id AND td.company_id=c.id AND td.user_id=$2
+                         LEFT JOIN user_desks od ON od.tenant_id=c.tenant_id AND od.company_id=c.id AND od.user_id=$3
+                         WHERE c.tenant_id=$1 AND c.deleted_at IS NULL AND (
+                           (td.id IS NOT NULL AND od.id IS NOT NULL)
+                           OR (c.status<>'archived' AND ((td.id IS NOT NULL AND $5::bool) OR (od.id IS NOT NULL AND $4::bool)))
+                         ))",
+                        &[&tenant, &user, &op, &target_all, &op_all],
+                    )
+                    .await?
+                    .ok_or(Error::Internal)?
+                    .get(0)
+            } else {
+                client
+                    .query_opt(
+                        "SELECT ARRAY(SELECT company_id FROM user_desks WHERE tenant_id=$1 AND user_id=$2)",
+                        &[&tenant, &user],
+                    )
+                    .await?
+                    .ok_or(Error::Internal)?
+                    .get(0)
+            };
+            ids.into_iter()
                 .map(|id| OrganisationId::new(id).map_err(|_| Error::Internal))
                 .collect()
         })
@@ -80,6 +159,13 @@ impl bilibi_company::WorkAccess for crate::UserService {
         company: OrganisationId,
     ) -> ProofFuture<'a, bool> {
         Box::pin(holds_desk(client, scope, company))
+    }
+    fn has_all_desks<'a>(
+        &'a self,
+        client: &'a dyn ProofClient,
+        scope: &'a Scope,
+    ) -> ProofFuture<'a, bool> {
+        Box::pin(holds_all_desks(client, scope))
     }
 }
 
@@ -137,14 +223,9 @@ pub(crate) async fn check(
                 "This person has no desk in that company.".into(),
             ));
         }
-        let last: bool = client
-            .query_one(
-                "SELECT NOT EXISTS(SELECT 1 FROM user_desks d JOIN companies c ON c.tenant_id=d.tenant_id AND c.id=d.company_id WHERE d.tenant_id=$1 AND d.user_id=$2 AND d.company_id<>$3 AND c.deleted_at IS NULL)",
-                &[&scope.tenant(), &user_id, &company],
-            )
-            .await?
-            .get(0);
-        if last {
+        if !crate::desks_all::all_desks_enabled(client, scope, user_id).await?
+            && !crate::desks_all::has_operating_desk(client, scope, user_id, Some(company)).await?
+        {
             return Err(Error::Refused(
                 "Assign another desk before removing this one.".into(),
             ));
@@ -199,7 +280,7 @@ pub(crate) async fn check_user(
 
 /// The staff account a desk is for. One whose invitation is still open has no
 /// sign-in yet, so it is refused with that reason.
-async fn staff_account(
+pub(crate) async fn staff_account(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
     user_id: i64,
@@ -345,7 +426,8 @@ pub(crate) async fn ensure_desk_at(
     }
 }
 
-/// Whether the staff account has a desk at a company that still exists.
+/// Whether the staff account has a desk at a company that still exists (or holds
+/// an explicit all-desks grant).
 pub(crate) async fn seated(
     client: &(impl GenericClient + Sync),
     tenant: i64,
@@ -353,7 +435,8 @@ pub(crate) async fn seated(
 ) -> Result<bool> {
     Ok(client
         .query_one(
-            "SELECT EXISTS(SELECT 1 FROM user_desks d JOIN companies c ON c.tenant_id=d.tenant_id AND c.id=d.company_id AND c.deleted_at IS NULL WHERE d.tenant_id=$1 AND d.user_id=$2)",
+            "SELECT EXISTS(SELECT 1 FROM users u WHERE u.tenant_id=$1 AND u.id=$2 AND u.kind='staff' AND u.deleted_at IS NULL AND u.all_desks) \
+             OR EXISTS(SELECT 1 FROM user_desks d JOIN companies c ON c.tenant_id=d.tenant_id AND c.id=d.company_id AND c.deleted_at IS NULL WHERE d.tenant_id=$1 AND d.user_id=$2)",
             &[&tenant, &user_id],
         )
         .await?
@@ -485,6 +568,13 @@ async fn remove_desk_in(
     if rows.is_empty() {
         return Ok(false);
     }
+    let retains_access = crate::desks_all::all_desks_enabled(tx.sql(), scope, user_id).await?
+        && bilibi_company::operating_standing(tx.sql(), scope, company_id).await?
+            == bilibi_company::OperatingStanding::Operating
+        && Directory
+            .lookup(tx.sql(), scope, company)
+            .await?
+            .is_some_and(|company| !company.archived);
     let removed_desks: Vec<i64> = rows.iter().map(|row| row.get(0)).collect();
     tx.mutate(move |sql| {
         Box::pin(async move {
@@ -493,11 +583,13 @@ async fn remove_desk_in(
                 &[&tenant, &company_id, &user_id],
             )
             .await?;
-            sql.execute(
-                "UPDATE users SET last_desk_id=NULL WHERE tenant_id=$1 AND id=$2 AND last_desk_id=$3",
-                &[&tenant, &user_id, &company_id],
-            )
-            .await?;
+            if !retains_access {
+                sql.execute(
+                    "UPDATE users SET last_desk_id=NULL WHERE tenant_id=$1 AND id=$2 AND last_desk_id=$3",
+                    &[&tenant, &user_id, &company_id],
+                )
+                .await?;
+            }
             Ok((
                 (),
                 removed_desks
@@ -513,6 +605,9 @@ async fn remove_desk_in(
         })
     })
     .await?;
+    if retains_access {
+        return Ok(true);
+    }
     service
         .sso_grants
         .revoke_company_identity_roles_in(tx, scope, company, &[user_id])
@@ -570,6 +665,11 @@ impl crate::UserService {
         if_missing: bool,
     ) -> Result<Value> {
         let target = OrganisationId::new(company).map_err(|_| Error::Invalid)?;
+        if !assigned || scope.user() == user_id {
+            self.sessions
+                .lock_account_credentials(tx.sql(), scope.tenant(), user_id)
+                .await?;
+        }
         bilibi_company::lock_work_context_and_target(tx.sql(), scope, target).await?;
         let live = self.authentication.reprove(tx.sql(), scope).await?;
         check(

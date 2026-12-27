@@ -395,13 +395,19 @@ fn grid(error: QueryError) -> ReportError {
     }
 }
 
-fn access_key(catalog: &Catalog, report: &Report, records: &bilibi_records::Records) -> String {
+fn access_key(
+    catalog: &Catalog,
+    report: &Report,
+    records: &bilibi_records::Records,
+    workplaces: &[i64],
+) -> String {
     let Some(root) = catalog.table(&report.record_type) else {
         return format!("{}:unreadable", report.version);
     };
     let d = &report.definition;
     let mut references = std::collections::BTreeSet::new();
     let mut live_subjects = root.subject().is_some();
+    let mut by_workplace = root.reads_workplaces();
     // Record reach narrows the rows read (ADR 30), so a changed reach on the
     // root or any table a column crosses changes what the reader sees. Only
     // reach narrower than all is recorded, so keys over tables without reach
@@ -432,6 +438,7 @@ fn access_key(catalog: &Catalog, report: &Report, records: &bilibi_records::Reco
                     .filter_map(|link| catalog.table(link.to()))
                 {
                     live_subjects |= table.subject().is_some();
+                    by_workplace |= table.reads_workplaces();
                     include_reach(table);
                 }
                 if let Some(kind) = column.reference {
@@ -459,6 +466,9 @@ fn access_key(catalog: &Catalog, report: &Report, records: &bilibi_records::Reco
     );
     for (table, code) in reach {
         key.push_str(&format!(":reach:{table}={code}"));
+    }
+    if by_workplace {
+        key.push_str(&format!(":workplaces:{workplaces:?}"));
     }
     key
 }
@@ -997,7 +1007,8 @@ impl Reports {
             let catalog = Catalog::for_report(&**client, scope)
                 .await
                 .map_err(|e| ReportError::Database(e.into()))?;
-            access_key(&catalog, &report, &self.records)
+            let workplaces = catalog.workplaces(&**client).await?;
+            access_key(&catalog, &report, &self.records, &workplaces)
         };
         Ok((report, access))
     }
@@ -1017,13 +1028,14 @@ impl Reports {
         let catalog = Catalog::for_report(client, scope)
             .await
             .map_err(|e| ReportError::Database(e.into()))?;
+        let workplaces = catalog.workplaces(client).await?;
         Ok(reports
             .into_iter()
             .map(|report| {
                 let access = if report.definition.oversight {
                     format!("{}:oversight:{}", report.version, jiff::Timestamp::now())
                 } else {
-                    access_key(&catalog, &report, &self.records)
+                    access_key(&catalog, &report, &self.records, &workplaces)
                 };
                 (report, access)
             })

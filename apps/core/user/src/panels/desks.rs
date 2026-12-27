@@ -1,6 +1,10 @@
 //! Desks panels (`user.company-desks` on Company records,
 //! `user.user-desks` on User records): every write calls
 //! `core.user.desk.set`.
+use super::desks_all::{
+    confirm_all_desks_off, empty_desks_state, load_user_all_desks, query_desks_page,
+    render_all_desks_row, render_company_user_name, render_confirm_off_dialog, submit_all_desks,
+};
 use super::desks_dialog::{
     add_dialog, resolve_dropped_staff, resolve_pick, write_refusal, AddDialog, PickedItem,
     PICKER_LIMIT,
@@ -14,10 +18,10 @@ use bilibi_security::Scope;
 use bilibi_tenancy::{OrganisationDirectory, OrganisationSearch};
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PageRequest},
-    params, status_badge, BadgeKind, BuiltinColumn, Button, Card, Cell, ColumnsOutcome,
-    ConfirmDialog, CreateButton, EmptyState, FilterToolbar, FlexRow, FlexTable, Html, IconButton,
-    ListColumns, ListSpec, ListState, NoticeKind, Pagination, PanelNotice, RecordLink,
-    SectionHeading, SortDir, TableEmpty, ToolbarControl,
+    params, status_badge, BadgeKind, BuiltinColumn, Card, Cell, ColumnsOutcome, ConfirmDialog,
+    CreateButton, FilterToolbar, FlexRow, FlexTable, Html, IconButton, ListColumns, ListSpec,
+    ListState, NoticeKind, Pagination, PanelNotice, RecordLink, SectionHeading, SortDir,
+    TableEmpty, ToolbarControl,
 };
 use serde_json::json;
 use std::{
@@ -83,6 +87,7 @@ pub(crate) struct Desks {
     notice: Option<(NoticeKind, String)>,
     modal_error: Option<String>,
     pending: Option<PendingRemoval>,
+    pending_all_off: bool,
     rows_changed: bool,
     adding: bool,
     picker_query: String,
@@ -136,6 +141,7 @@ impl Desks {
             notice: None,
             modal_error: None,
             pending: None,
+            pending_all_off: false,
             rows_changed: true,
             adding: false,
             picker_query: String::new(),
@@ -223,17 +229,6 @@ impl Desks {
             self.pages
                 .require(db, scope, crate::contributions::VIEW)
                 .await?;
-            let client = db.get().await?;
-            let exists = client
-                .query_opt(
-                    "SELECT 1 FROM users WHERE tenant_id=$1 AND id=$2 AND kind='staff' AND deleted_at IS NULL LIMIT 1",
-                    &[&scope.tenant(), &self.id],
-                )
-                .await?
-                .is_some();
-            if !exists {
-                return Err(Error::NotFound);
-            }
         }
         let client = db.get().await?;
         let can_view_user = self.company
@@ -266,15 +261,13 @@ impl Desks {
         }
 
         self.list.search = self.list.search.trim().chars().take(200).collect();
-        let search_pattern =
-            (!self.list.search.is_empty()).then(|| format!("%{}%", escape_like(&self.list.search)));
         let desc = self.list.sort_dir == Some(SortDir::Desc);
         let order = if self.company {
             match (self.list.sort_by.as_deref(), desc) {
-                (Some("email"), false) => "lower(COALESCE(u.work_email, i.email)) ASC, u.id ASC",
-                (Some("email"), true) => "lower(COALESCE(u.work_email, i.email)) DESC, u.id DESC",
-                (_, true) => "lower(u.name) DESC, u.id DESC",
-                _ => "lower(u.name) ASC, u.id ASC",
+                (Some("email"), false) => "lower(email) ASC, id ASC",
+                (Some("email"), true) => "lower(email) DESC, id DESC",
+                (_, true) => "lower(name) DESC, id DESC",
+                _ => "lower(name) ASC, id ASC",
             }
         } else {
             match (self.list.sort_by.as_deref(), desc) {
@@ -284,33 +277,7 @@ impl Desks {
                 _ => "lower(c.name) ASC, c.id ASC",
             }
         };
-        let sql = if self.company {
-            format!(
-                "SELECT u.id, u.name, COALESCE(u.work_email, i.email) AS email, \
-                        (CASE WHEN u.work_email IS NULL THEN i.email_verified_at \
-                              WHEN lower(u.work_email)=u.recovery_email THEN u.recovery_verified_at \
-                         END IS NOT NULL) AS verified, \
-                        count(*) OVER () AS total, false AS archived, ''::text AS code, 'active'::text AS status \
-                 FROM user_desks d \
-                 JOIN users u ON u.tenant_id = d.tenant_id AND u.id = d.user_id \
-                 JOIN user_identities i ON i.id = u.identity_id AND i.deleted_at IS NULL \
-                 WHERE d.tenant_id = $1 AND d.company_id = $2 AND u.kind = 'staff' AND u.deleted_at IS NULL \
-                   AND ($5::text IS NULL OR u.name ILIKE $5 OR COALESCE(u.work_email, i.email) ILIKE $5) \
-                 ORDER BY {order} LIMIT $3 OFFSET $4"
-            )
-        } else {
-            format!(
-                "SELECT c.id, c.name, ''::text AS email, false AS verified, count(*) OVER () AS total, (c.status = 'archived') AS archived, c.code, c.status \
-                 FROM user_desks d \
-                 JOIN companies c ON c.tenant_id = d.tenant_id AND c.id = d.company_id \
-                 WHERE d.tenant_id = $1 AND d.user_id = $2 AND c.deleted_at IS NULL \
-                   AND ($5::text IS NULL OR c.name ILIKE $5 OR c.code ILIKE $5 OR c.legal_name ILIKE $5) \
-                 ORDER BY {order} LIMIT $3 OFFSET $4"
-            )
-        };
-        let limit = self.list.page_size as i64;
-        let offset = self.list.offset() as i64;
-        // Read the rows and first-desk eligibility from the same snapshot.
+        // Read the rows, grant and repair eligibility from the same snapshot.
         let tx = db
             .get_mut_to_read()
             .await?
@@ -318,23 +285,29 @@ impl Desks {
             .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
             .start()
             .await?;
-        let mut entries = tx
-            .query(
-                &sql,
-                &[&scope.tenant(), &self.id, &limit, &offset, &search_pattern],
-            )
-            .await?;
-        if entries.is_empty() && self.list.page > 1 {
-            self.list.page = 1;
-            entries = tx
-                .query(
-                    &sql,
-                    &[&scope.tenant(), &self.id, &limit, &0_i64, &search_pattern],
-                )
-                .await?;
-        }
+        let user_all = if self.company {
+            None
+        } else {
+            Some(load_user_all_desks(&*tx, scope, self.id).await?)
+        };
+        let all_desks = user_all.as_ref().is_some_and(|user| user.all_desks);
+        let entries = query_desks_page(
+            &*tx,
+            scope,
+            self.company,
+            self.id,
+            order,
+            &mut self.list,
+            can_view_user,
+        )
+        .await?;
         let total = entries.first().map_or(0, |row| row.get::<_, i64>("total")) as u64;
-        self.repair = if !self.company && total == 0 && self.list.search.is_empty() && can_manage {
+        self.repair = if !self.company
+            && !all_desks
+            && total == 0
+            && self.list.search.is_empty()
+            && can_manage
+        {
             crate::missing_desks::for_user(&*tx, scope, self.id).await?
         } else {
             None
@@ -375,8 +348,8 @@ impl Desks {
             let name: String = row.get(1);
             let archived: bool = row.get("archived");
             let mut item = if self.company {
-                let email: String = row.get("email");
-                let verified: bool = row.get("verified");
+                let email: Option<String> = row.get("email");
+                let verified: Option<bool> = row.get("verified");
                 let name_cell = if can_view_user {
                     let href = format!("/users/{id}");
                     render(&RecordLink {
@@ -390,19 +363,22 @@ impl Desks {
                 } else {
                     Html::text(&name)
                 };
+                let name_cell = render_company_user_name(name_cell, row.get("all_desks"))?;
                 FlexRow::new(&id_str)
                     .slot("name", name_cell)
-                    .cell("email", Cell::text(&email))
+                    .cell("email", Cell::text(email.as_deref().unwrap_or_default()))
                     .slot(
                         "verified",
-                        status_badge(
-                            if verified {
-                                BadgeKind::Success
-                            } else {
-                                BadgeKind::Warning
-                            },
-                            if verified { "verified" } else { "unverified" },
-                        ),
+                        verified.map_or_else(Html::default, |verified| {
+                            status_badge(
+                                if verified {
+                                    BadgeKind::Success
+                                } else {
+                                    BadgeKind::Warning
+                                },
+                                if verified { "verified" } else { "unverified" },
+                            )
+                        }),
                     )
             } else {
                 let code: String = row.get("code");
@@ -429,12 +405,20 @@ impl Desks {
                     .cell("code", Cell::text(&code))
                     .slot("status", status_badge(kind, &status))
             };
-            let removable = self.company
-                || manageable_company_ids.contains(&id)
-                || (archived
-                    && bilibi_company::authorize_target(&**client, scope, id, crate::DESK_MANAGE)
+            let removable = if self.company {
+                row.get::<_, bool>("has_explicit")
+            } else {
+                manageable_company_ids.contains(&id)
+                    || (archived
+                        && bilibi_company::authorize_target(
+                            &**client,
+                            scope,
+                            id,
+                            crate::DESK_MANAGE,
+                        )
                         .await
-                        .is_ok());
+                        .is_ok())
+            };
             if can_manage && removable {
                 let remove_label = if self.company {
                     format!("Remove {name}'s desk")
@@ -456,7 +440,12 @@ impl Desks {
         let mut card_body = render(&SectionHeading {
             id: &heading_id,
             title: "Desks",
-            count: Some(total as usize),
+            count: (!all_desks).then_some(total as usize),
+            description: if self.company {
+                "Who can access this company?"
+            } else {
+                "Which companies can this person access?"
+            },
             actions: if can_add {
                 render(&CreateButton {
                     id: &format!("{}-open-add", self.anchor),
@@ -470,6 +459,9 @@ impl Desks {
             },
             ..SectionHeading::default()
         })?;
+        if let Some(state) = &user_all {
+            card_body.push(&render_all_desks_row(&self.anchor, state)?);
+        }
 
         let filters_id = format!("{}-filters", self.anchor);
         let search_id = format!("{}-search", self.anchor);
@@ -511,34 +503,13 @@ impl Desks {
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
             .pagination(pagination);
         if entries.is_empty() {
-            let state = if !self.list.search.is_empty() {
-                EmptyState::missing(
-                    format!("No desks match “{}”.", self.list.search),
-                    "Clear the search to see all desks.",
-                )
-                .action(render(&Button {
-                    id: &format!("{}-clear-search", self.anchor),
-                    event: "desk_clear_search",
-                    button_type: "button",
-                    body: Html::text("Clear search"),
-                    ..Button::default()
-                })?)
-            } else {
-                EmptyState::missing(
-                    "No desks yet.",
-                    if self.company {
-                        if can_add {
-                            "Add desks so staff can choose this company and work here."
-                        } else {
-                            "Staff with a desk in this company appear here."
-                        }
-                    } else if can_add {
-                        "Add desks so this person can choose those companies and work there."
-                    } else {
-                        "Companies where this person has a desk appear here."
-                    },
-                )
-            };
+            let state = empty_desks_state(
+                &self.anchor,
+                &self.list.search,
+                self.company,
+                can_add,
+                all_desks,
+            )?;
             table.empty = Some(TableEmpty::State(state));
         }
         table.actions = can_manage;
@@ -607,6 +578,8 @@ impl Desks {
                 }
                 .destructive()),
             )?
+        } else if self.pending_all_off {
+            render_confirm_off_dialog(&self.anchor)?
         } else {
             Html::EMPTY
         };
@@ -860,6 +833,43 @@ impl LiveState<Scope, Error> for Desks {
                                     )) => return Err(error),
                                     Err(error) => self.modal_error = Some(write_refusal(error)),
                                 }
+                            }
+                        }
+                        "desk_all_on" if !self.company => {
+                            self.notice = Some(
+                                submit_all_desks(
+                                    &self.pages,
+                                    request.db,
+                                    request.scope,
+                                    request.credential,
+                                    key,
+                                    self.id,
+                                    true,
+                                )
+                                .await?,
+                            );
+                        }
+                        "desk_all_cancel_off" if !self.company => self.pending_all_off = false,
+                        "desk_all_off" | "desk_all_confirm_off" if !self.company => {
+                            self.pending_all_off = if key == "desk_all_off" {
+                                let client = request.db.get().await?;
+                                confirm_all_desks_off(&**client, request.scope, self.id).await?
+                            } else {
+                                false
+                            };
+                            if !self.pending_all_off {
+                                self.notice = Some(
+                                    submit_all_desks(
+                                        &self.pages,
+                                        request.db,
+                                        request.scope,
+                                        request.credential,
+                                        key,
+                                        self.id,
+                                        false,
+                                    )
+                                    .await?,
+                                );
                             }
                         }
                         "desk_cancel_remove" => self.pending = None,

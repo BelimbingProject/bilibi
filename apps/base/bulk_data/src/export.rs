@@ -203,22 +203,26 @@ pub(crate) async fn load(
     } else {
         crate::files::operating(client, scope, &[EXPORT_VIEW]).await?
     };
-    if companies.is_empty() {
-        // A missing capability is a logged denial. An empty reach after that
-        // grant is a missing export, not a second decision.
+    let tenant_wide = bilibi_authz::holds_proof(client, scope, EXPORT_VIEW).await?;
+    if !tenant_wide && companies.is_empty() {
         bilibi_authz::authorize_key(client, scope, EXPORT_VIEW).await?;
         return Err(Error::NotFound);
     }
     let sql = format!(
-        "SELECT {COLUMNS} FROM base_bulk_data_exports WHERE tenant_id=$1 AND id=$2 AND started_by=$3 AND company_id = ANY($4){}",
+        "SELECT {COLUMNS} FROM base_bulk_data_exports WHERE tenant_id=$1 AND id=$2 AND started_by=$3{}",
         if lock { " FOR UPDATE" } else { "" }
     );
-    client
-        .query_opt(&sql, &[&scope.tenant(), &id, &scope.user(), &companies])
+    let run = client
+        .query_opt(&sql, &[&scope.tenant(), &id, &scope.user()])
         .await?
         .map(|row| ExportRun::from_row(&row))
         .transpose()?
-        .ok_or(Error::NotFound)
+        .ok_or(Error::NotFound)?;
+    let scoped = crate::files::is_company_scoped(&run.record_type)?;
+    if (scoped && !companies.contains(&run.company)) || (!scoped && !tenant_wide) {
+        return Err(Error::NotFound);
+    }
+    Ok(run)
 }
 
 /// What a person may see, read once for any number of exports.
@@ -226,6 +230,7 @@ struct Seeing {
     held: std::collections::BTreeSet<&'static str>,
     catalog: bilibi_grid::Catalog,
     restricted: BTreeMap<String, BTreeMap<String, &'static str>>,
+    workplaces: Vec<i64>,
 }
 
 /// Why an export whose job ended first did not finish.
@@ -439,8 +444,7 @@ impl BulkData {
             })
             .await?;
         let job = self
-            .queue
-            .enqueue_for(tx, &at, WORKER, json!({"export": opened.id}))
+            .enqueue_bulk_job(tx, &at, registered, WORKER, json!({"export": opened.id}))
             .await?;
         let id = opened.id;
         let old = opened.evidence();
@@ -601,11 +605,6 @@ impl BulkData {
         scope: &Scope,
         id: i64,
     ) -> Result<ExportRun> {
-        let companies = crate::files::operating(client, scope, &[EXPORT_VIEW]).await?;
-        if companies.is_empty() {
-            bilibi_authz::authorize_key(client, scope, EXPORT_VIEW).await?;
-            return Err(Error::NotFound);
-        }
         let mut runs = [load(client, scope, id, false).await?];
         self.mark(client, scope, &mut runs).await?;
         let [run] = runs;
@@ -695,15 +694,17 @@ impl BulkData {
             .await
             .map_err(|_| Error::Internal)?;
         let restricted = bilibi_authz::fields::restriction_modes(client, scope).await?;
+        let workplaces = catalog.workplaces(client).await?;
         Ok(Seeing {
             held,
             catalog,
             restricted,
+            workplaces,
         })
     }
 
     /// A fixed-length fingerprint of column visibility, source field
-    /// restrictions and row reach. Returns `None` if the reader lacks a
+    /// restrictions, row reach and workplaces. Returns `None` if the reader lacks a
     /// required grant or the export's columns no longer resolve.
     fn access(&self, seeing: &Seeing, run: &ExportRun) -> Option<String> {
         let (registered, export) = self.exportable(&run.record_type).ok()?;
@@ -791,7 +792,18 @@ impl BulkData {
                 )
             })
             .collect();
-        let access = json!([seen, masks, restricted, aliases, reach, selection_reach]).to_string();
+        let mut access = json!([seen, masks, restricted, aliases, reach, selection_reach]);
+        // Added only where rows depend on it, so other prepared files stay valid.
+        if tables
+            .iter()
+            .filter_map(|table| installed.table(table))
+            .any(bilibi_grid::Table::reads_workplaces)
+        {
+            access
+                .as_array_mut()?
+                .push(json!({"workplaces": seeing.workplaces}));
+        }
+        let access = access.to_string();
         Some(
             Sha256::digest(access.as_bytes())
                 .iter()
@@ -1403,20 +1415,30 @@ impl BulkData {
         if let Some(company) = company {
             companies.retain(|id| *id == company);
         }
-        if companies.is_empty() {
+        let tenant_wide = bilibi_authz::holds_proof(tx, scope, EXPORT_VIEW).await?;
+        if !tenant_wide && companies.is_empty() {
             bilibi_authz::authorize_key(tx, scope, EXPORT_VIEW).await?;
             return Ok((Vec::new(), 0));
         }
-        let tenant = scope.tenant();
-        let user = scope.user();
-        let total = tx.query_one(
-            "SELECT count(*) FROM base_bulk_data_exports WHERE tenant_id=$1 AND started_by=$2 AND company_id = ANY($3)",
-            &[&tenant, &user, &companies],
-        ).await?.get(0);
-        let mut runs = tx.query(
-            &format!("SELECT {COLUMNS} FROM base_bulk_data_exports WHERE tenant_id=$1 AND started_by=$2 AND company_id = ANY($3) ORDER BY id DESC LIMIT $4 OFFSET $5"),
-            &[&tenant, &user, &companies, &limit.clamp(1,100), &offset.max(0)],
-        ).await?.iter().map(ExportRun::from_row).collect::<Result<Vec<_>>>()?;
+        let (scoped, shared) = self.history_types();
+        let (tenant, user) = (scope.tenant(), scope.user());
+        let filter = "tenant_id=$1 AND started_by=$2 AND (($3::bool AND record_type = ANY($7::text[]) AND ($6::bigint IS NULL OR company_id=$6)) OR (record_type = ANY($4::text[]) AND company_id = ANY($5::bigint[])))";
+        let total = tx
+            .query_one(
+                &format!("SELECT count(*) FROM base_bulk_data_exports WHERE {filter}"),
+                &[
+                    &tenant,
+                    &user,
+                    &tenant_wide,
+                    &scoped,
+                    &companies,
+                    &company,
+                    &shared,
+                ],
+            )
+            .await?
+            .get(0);
+        let mut runs = tx.query(&format!("SELECT {COLUMNS} FROM base_bulk_data_exports WHERE {filter} ORDER BY id DESC LIMIT $8 OFFSET $9"), &[&tenant, &user, &tenant_wide, &scoped, &companies, &company, &shared, &limit.clamp(1,100), &offset.max(0)]).await?.iter().map(ExportRun::from_row).collect::<Result<Vec<_>>>()?;
         self.mark(tx, scope, &mut runs).await?;
         Ok((runs, total))
     }

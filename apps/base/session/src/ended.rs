@@ -640,6 +640,7 @@ impl Sessions {
                 tenant,
                 user,
                 reason,
+                keep: None,
             })
             .collect();
         let count = accounts.len();

@@ -311,10 +311,11 @@ impl LiveState<Scope, Error> for MissingDesks {
                     ..LiveBody::default()
                 });
             }
+            let companies = crate::missing_desks::operating_ids(&**client, request.scope).await?;
             let total: i64 = client
                 .query_one(
-                    &format!("SELECT count(*) {}", crate::missing_desks::MISSING),
-                    &[&request.scope.tenant()],
+                    &format!("SELECT count(*) {}", crate::missing_desks::missing_from(2)),
+                    &[&request.scope.tenant(), &companies],
                 )
                 .await?
                 .get(0);

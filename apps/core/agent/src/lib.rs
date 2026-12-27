@@ -2728,7 +2728,10 @@ impl AgentAccess {
 #[derive(Clone, Copy)]
 pub(crate) enum Revoked {
     One(i64),
-    All,
+    /// Every live connection, except the one that asked.
+    All {
+        keep: Option<i64>,
+    },
 }
 
 /// The one token-and-connection revocation path, used by owner revocation,
@@ -2740,14 +2743,14 @@ pub(crate) async fn revoke_rows(
     which: Revoked,
     reason: &'static str,
 ) -> Result<(Vec<Change>, Vec<String>)> {
-    let id = match which {
-        Revoked::One(id) => Some(id),
-        Revoked::All => None,
+    let (id, keep) = match which {
+        Revoked::One(id) => (Some(id), None),
+        Revoked::All { keep } => (None, keep),
     };
     let rows = sql
         .query(
-            "UPDATE core_agent_connections SET revoked_at=now(),end_reason=$4,enabled_session_id=NULL,permission_level='review',chat_push_url=NULL,chat_push_secret=NULL,updated_at=now() WHERE tenant_id=$1 AND user_id=$2 AND ($3::bigint IS NULL OR id=$3) AND revoked_at IS NULL RETURNING id",
-            &[&tenant, &user, &id, &reason],
+            "UPDATE core_agent_connections SET revoked_at=now(),end_reason=$4,enabled_session_id=NULL,permission_level='review',chat_push_url=NULL,chat_push_secret=NULL,updated_at=now() WHERE tenant_id=$1 AND user_id=$2 AND ($3::bigint IS NULL OR id=$3) AND id IS DISTINCT FROM $5::bigint AND revoked_at IS NULL RETURNING id",
+            &[&tenant, &user, &id, &reason, &keep],
         )
         .await?;
     if rows.is_empty() {

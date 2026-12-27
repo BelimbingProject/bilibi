@@ -303,9 +303,8 @@ impl ActorVerifier for AccountVerifier {
     ) -> ProofFuture<'a, Vec<i64>> {
         Box::pin(crate::staff_choices::live_staff(client, tenant, accounts))
     }
-    /// The chosen workplace is proved through Core Company's work-access seam:
-    /// live and assigned as an explicit desk on this connection. An archived
-    /// desk qualifies (read-only); the default desk prefers an unarchived one.
+    /// Prove that the account still reaches the chosen operating company.
+    /// An archived desk qualifies for reads.
     fn reaches_company<'a>(
         &'a self,
         client: &'a dyn ProofClient,
@@ -362,32 +361,46 @@ impl ActorVerifier for AccountVerifier {
                 .ok()
                 .flatten()
                 .map(|company| company.id.get());
-            let row = client
+            use bilibi_tenancy::OrganisationDirectory;
+            let last_desk: Option<i64> = client
                 .query_opt(
-                    "SELECT ARRAY(
-                         SELECT d.company_id
-                         FROM user_desks d
-                         JOIN users u ON u.tenant_id=d.tenant_id AND u.id=d.user_id AND u.id=$2
-                         JOIN companies c ON c.tenant_id=d.tenant_id AND c.id=d.company_id
-                         WHERE d.tenant_id=$1 AND u.kind='staff' AND u.deleted_at IS NULL AND c.deleted_at IS NULL
-                         ORDER BY c.status='archived',
-                                  (d.company_id=u.last_desk_id) DESC NULLS LAST,
-                                  (d.company_id=$3::bigint) DESC NULLS LAST,
-                                  d.id
-                     )",
-                    &[&scope.tenant(), &scope.user(), &primary],
+                    "SELECT last_desk_id FROM users WHERE tenant_id=$1 AND id=$2 AND kind='staff' AND deleted_at IS NULL",
+                    &[&scope.tenant(), &scope.user()],
                 )
                 .await?
-                .ok_or(Error::Internal)?;
-            for id in row.get::<_, Vec<i64>>(0) {
-                let company = OrganisationId::new(id).map_err(|_| Error::Internal)?;
+                .and_then(|row| row.get(0));
+            let explicit_ids: Vec<i64> = client
+                .query_opt(
+                    "SELECT ARRAY(SELECT company_id FROM user_desks WHERE tenant_id=$1 AND user_id=$2 ORDER BY id)",
+                    &[&scope.tenant(), &scope.user()],
+                )
+                .await?
+                .ok_or(Error::Internal)?
+                .get(0);
+            let explicit_order: std::collections::HashMap<i64, usize> = explicit_ids
+                .into_iter()
+                .enumerate()
+                .map(|(index, company_id)| (company_id, index))
+                .collect();
+            let mut companies = bilibi_company::Directory.reachable(client, scope).await?;
+            companies.sort_by_key(|company| {
+                let id = company.id.get();
+                (
+                    company.archived,
+                    Some(id) != last_desk,
+                    Some(id) != primary,
+                    explicit_order.get(&id).copied().unwrap_or(usize::MAX),
+                    id,
+                )
+            });
+            for company in companies {
                 let default = if scope.is_ai_connection() {
-                    bilibi_company::reachable(client, scope, company).await?
+                    true
                 } else {
-                    bilibi_tenancy::reaches_work_company(client, scope, company).await?
+                    bilibi_tenancy::satisfies_sign_in(client, scope, company.id).await?
                 };
                 if default {
-                    return Ok(Some(company));
+                    return Ok(Some(company.id));
                 }
             }
             Ok(None)

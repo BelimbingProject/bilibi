@@ -313,6 +313,7 @@ pub struct RevocationAccount {
     tenant: i64,
     user: i64,
     reason: CredentialRevocationReason,
+    keep: Option<i64>,
 }
 impl RevocationAccount {
     pub fn tenant(self) -> i64 {
@@ -320,6 +321,10 @@ impl RevocationAccount {
     }
     pub fn user(self) -> i64 {
         self.user
+    }
+    /// The delegated credential that asked for this and stays live.
+    pub fn keep(self) -> Option<i64> {
+        self.keep
     }
     pub fn reason(self) -> CredentialRevocationReason {
         self.reason
@@ -373,7 +378,10 @@ pub trait CredentialRevoker: Send + Sync {
 /// What a change to an account's standing does to its delegated credentials.
 #[derive(Clone, Copy)]
 enum Delegated {
-    End,
+    /// Every one, except the credential that asked.
+    End {
+        keep: Option<i64>,
+    },
     Follow,
 }
 
@@ -547,8 +555,13 @@ impl Sessions {
         if keep.is_some_and(str::is_empty) {
             return Err(Error::Invalid);
         }
-        self.revoke_except(tx, user, keep.map(session_id), Delegated::End)
-            .await
+        self.revoke_except(
+            tx,
+            user,
+            keep.map(session_id),
+            Delegated::End { keep: None },
+        )
+        .await
     }
     /// [`Self::revoke`] for a holder giving their own account its first Person:
     /// every delegated credential stays and takes the new identity
@@ -560,6 +573,31 @@ impl Sessions {
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
     ) -> Result<Vec<(i64, String)>> {
+        let session = self.own_session(tx, scope).await?;
+        self.revoke_except(tx, scope.user(), session, Delegated::Follow)
+            .await
+    }
+    /// [`Self::revoke`] for a holder narrowing their own access: the sign-in
+    /// that proves `scope` stays, a browser session or an AI connection with
+    /// the session that enabled it. Every other session and delegated
+    /// credential of the account ends.
+    pub async fn revoke_others(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+    ) -> Result<Vec<(i64, String)>> {
+        let session = self.own_session(tx, scope).await?;
+        let keep = scope.agent().map(bilibi_tenancy::AgentFacet::connection);
+        self.revoke_except(tx, scope.user(), session, Delegated::End { keep })
+            .await
+    }
+    /// The holder's own session that stays, `None` only for an AI connection
+    /// whose enabling session has ended.
+    async fn own_session(
+        &self,
+        tx: &MutationTransaction<'_>,
+        scope: &Scope,
+    ) -> Result<Option<String>> {
         if scope.tenant() != tx.context().tenant
             || scope.impersonator().is_some()
             || scope.principal().is_some()
@@ -575,8 +613,7 @@ impl Sessions {
         if session.is_none() && !agent {
             return Err(Error::Unauthorized);
         }
-        self.revoke_except(tx, scope.user(), session, Delegated::Follow)
-            .await
+        Ok(session)
     }
     async fn revoke_except(
         &self,
@@ -594,6 +631,10 @@ impl Sessions {
             tenant: tx.context().tenant,
             user,
             reason: ended::revocation_reason(tx),
+            keep: match delegated {
+                Delegated::End { keep } => keep,
+                Delegated::Follow => None,
+            },
         };
         let revokers = self.credential_revokers()?;
         tx.mutate(move |sql| {
@@ -601,7 +642,7 @@ impl Sessions {
                 let mut changes = Vec::new();
                 for revoker in revokers {
                     changes.extend(match delegated {
-                        Delegated::End => revoker.revoke(sql, account).await?,
+                        Delegated::End { .. } => revoker.revoke(sql, account).await?,
                         Delegated::Follow => {
                             revoker
                                 .follow_account(sql, account.tenant, account.user)
@@ -665,17 +706,24 @@ impl Sessions {
     /// API's page caller). A key-share lock: the session's own step-up and
     /// activity updates still go ahead.
     pub async fn hold(&self, client: &(impl GenericClient + Sync), token: &str) -> Result<Scope> {
-        let scope = self
-            .resolve(client, token, false, AccountKind::Staff)
-            .await?;
+        if token.is_empty() || token.len() > 256 {
+            return Err(Error::Unauthorized);
+        }
+        let id = session_id(token);
+        if id.len() != 64 {
+            return Err(Error::Unauthorized);
+        }
+        // Lock the session row before resolving the actor so every held proof
+        // follows the canonical `sessions -> users/user_desks/companies` order.
         client
             .query_opt(
-                "SELECT id FROM sessions WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND expires_at>clock_timestamp() FOR KEY SHARE",
-                &[&session_id(token), &scope.tenant(), &scope.user()],
+                "SELECT id FROM sessions WHERE id=$1 AND expires_at>clock_timestamp() FOR KEY SHARE",
+                &[&id],
             )
             .await?
             .ok_or(Error::Unauthorized)?;
-        Ok(scope)
+        self.resolve_id(client, &id, false, AccountKind::Staff)
+            .await
     }
     /// Checks the live browser session sealed in the scope.
     pub async fn check_current(

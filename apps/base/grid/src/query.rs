@@ -379,7 +379,7 @@ pub(crate) async fn project_catalog<S: AsRef<str>>(
         bounds,
     )
     .await?;
-    let params: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[
+    let mut params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = vec![
         &tenant,
         &user,
         &company,
@@ -389,8 +389,11 @@ pub(crate) async fn project_catalog<S: AsRef<str>>(
         &since,
         &subjects,
     ];
+    let mut workplaces = Vec::new();
+    let sql =
+        crate::bind_workplaces(tx, &catalog.scope, &sql, &mut params, &mut workplaces).await?;
     let explain: Value = tx
-        .query_one(&format!("EXPLAIN (FORMAT JSON) {sql}"), params)
+        .query_one(&format!("EXPLAIN (FORMAT JSON) {sql}"), &params)
         .await?
         .try_get(0)?;
     let cost = explain[0]["Plan"]["Total Cost"]
@@ -401,7 +404,7 @@ pub(crate) async fn project_catalog<S: AsRef<str>>(
             "the estimated cost of the read exceeds its bound",
         ));
     }
-    let selected = tx.query(&sql, params).await?;
+    let selected = tx.query(sql.as_ref(), &params).await?;
     if selected.len() > MAX_ROWS {
         return Err(crate::CatalogError::Misdeclared(format!(
             "table {} source duplicated page keys",
@@ -511,9 +514,12 @@ pub async fn stats<S: AsRef<str>>(
     let tenant = scope.tenant();
     let user = scope.user();
     let company = scope.current_company().map(|company| company.get());
-    let params: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[&tenant, &user, &company];
+    let mut params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
+        vec![&tenant, &user, &company];
+    let mut workplaces = Vec::new();
+    let sql = crate::bind_workplaces(&*tx, scope, &sql, &mut params, &mut workplaces).await?;
     let explain: Value = tx
-        .query_one(&format!("EXPLAIN (FORMAT JSON) {sql}"), params)
+        .query_one(&format!("EXPLAIN (FORMAT JSON) {sql}"), &params)
         .await?
         .try_get(0)?;
     let cost = explain[0]["Plan"]["Total Cost"]
@@ -527,7 +533,7 @@ pub async fn stats<S: AsRef<str>>(
             skipped: true,
         });
     }
-    let row = tx.query_one(&sql, params).await?;
+    let row = tx.query_one(sql.as_ref(), &params).await?;
     let mut ranges = BTreeMap::new();
     for (i, column) in numeric.iter().enumerate() {
         let min: Option<Value> = row.try_get(2 * i)?;

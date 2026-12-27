@@ -670,16 +670,20 @@ pub fn page(
 /// timeout leaves the transaction usable for a direct-only fallback.
 pub(crate) async fn execute(
     tx: &tokio_postgres::Transaction<'_>,
+    scope: &bilibi_tenancy::Scope,
     sql: &str,
     params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
     savepoint: bool,
 ) -> bilibi_database::Result<Option<Vec<tokio_postgres::Row>>> {
+    let mut params = params.to_vec();
+    let mut workplaces = Vec::new();
+    let sql = bilibi_grid::bind_workplaces(tx, scope, sql, &mut params, &mut workplaces).await?;
     if savepoint {
         tx.batch_execute("SAVEPOINT search_related").await?;
     }
     let bounded = async {
         let explain: serde_json::Value = tx
-            .query_one(&format!("EXPLAIN (FORMAT JSON) {sql}"), params)
+            .query_one(&format!("EXPLAIN (FORMAT JSON) {sql}"), &params)
             .await?
             .try_get(0)?;
         let Some(cost) = explain[0]["Plan"]["Total Cost"].as_f64() else {
@@ -688,7 +692,7 @@ pub(crate) async fn execute(
         if !cost.is_finite() || cost > bilibi_grid::MAX_ESTIMATED_COST {
             return Ok(Ok(None));
         }
-        Ok::<_, tokio_postgres::Error>(Ok(Some(tx.query(sql, params).await?)))
+        Ok::<_, tokio_postgres::Error>(Ok(Some(tx.query(sql.as_ref(), &params).await?)))
     };
     match bounded.await {
         Ok(outcome) => {

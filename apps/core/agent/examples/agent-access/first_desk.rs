@@ -103,6 +103,7 @@ pub(super) async fn check(
     sessions: &Sessions,
     grants: &AgentAccess,
     plans: &Plans,
+    users: &bilibi_user::UserService,
     (params, exchange): (&AuthorizeParams, &CodeExchange),
 ) -> Checked<()> {
     println!("\n== one's own first desk through AI Connect ==");
@@ -195,6 +196,44 @@ pub(super) async fn check(
         return Err("re-adding a first desk must keep the connection".into());
     }
     println!("First desk saved again cleanly");
+
+    // Turning off one's own All desks ends the other connections and keeps
+    // the sign-in that asked: the AI connection here, the browser after it.
+    let all = |on: bool| PlannedOperation {
+        key: "core.user.desk.all.set".into(),
+        input: json!({"user_id": USER, "all_desks": on}),
+    };
+    let scope = seal(db).await?;
+    plans.commit(db, &scope, &authority, &[all(true)]).await?;
+    if !live(db, asking).await?.0 || !live(db, other).await?.0 {
+        return Err("turning on All desks must keep every connection".into());
+    }
+    let scope = seal(db).await?;
+    plans.commit(db, &scope, &authority, &[all(false)]).await?;
+    seal(db).await?;
+    if !live(db, asking).await?.0
+        || live(db, other).await?.0
+        || live(db, approved.connection).await?.0
+    {
+        return Err("only the asking connection must outlive its own All desks".into());
+    }
+    println!("All desks turned off by a connection: it stays, the others end");
+    run(
+        db,
+        &format!("UPDATE users SET all_desks=true WHERE id={USER}"),
+    )
+    .await?;
+    let browser = sessions
+        .check(&**db.get().await?, &format!("walkthrough-1-{USER}"))
+        .await?;
+    users.set_all_desks(db, &browser, USER, false).await?;
+    sessions
+        .check(&**db.get().await?, &format!("walkthrough-1-{USER}"))
+        .await?;
+    if live(db, asking).await?.0 {
+        return Err("turning off All desks in the browser must end every connection".into());
+    }
+    println!("All desks turned off in the browser: it stays, every connection ends");
 
     let actor = desk_manager(db, sessions, SIGNED_OUT, "signed-out-desk@example.test").await?;
     let (asking, tokens) = connect(db, grants, &actor, "Signed out desk agent").await?;

@@ -261,7 +261,7 @@ impl UserService {
             )
             .await?;
         let outcome = self
-            .scim_execute(&mut tx, tenant, public, bearer, &request)
+            .scim_execute(&mut tx, tenant, provider, public, bearer, &request)
             .await;
         match outcome {
             Ok(response) => {
@@ -280,10 +280,27 @@ impl UserService {
         &self,
         tx: &mut MutationTransaction<'_>,
         tenant: i64,
+        provider: i64,
         public: &str,
         bearer: &str,
         request: &ScimRequest<'_>,
     ) -> ScimResult<ScimResponse> {
+        if let ("Users", "DELETE" | "PUT" | "PATCH", Some(id)) =
+            (request.resource, request.method, request.id)
+        {
+            if let Some(row) = tx
+                .sql()
+                .query_opt(
+                    "SELECT user_id FROM user_scim_users WHERE tenant_id=$1 AND provider_id=$2 AND resource_id=$3",
+                    &[&tenant, &provider, &id],
+                )
+                .await?
+            {
+                self.sessions
+                    .lock_account_credentials(tx.sql(), tenant, row.get(0))
+                    .await?;
+            }
+        }
         // Company lock precedes connection, Person, Affiliation and account locks.
         let company: i64 = tx
             .sql()
@@ -641,6 +658,7 @@ impl UserService {
         let (record, user, person, affiliation): (i64, i64, i64, i64) =
             (row.get(0), row.get(1), row.get(2), row.get(3));
         doc["userName"].as_str().ok_or_else(ScimError::invalid)?;
+        let active = doc["active"].as_bool().ok_or_else(ScimError::invalid)?;
         let name = doc["displayName"]
             .as_str()
             .ok_or_else(ScimError::invalid)?
@@ -667,7 +685,6 @@ impl UserService {
                 )
                 .await?;
         }
-        let active = doc["active"].as_bool().ok_or_else(ScimError::invalid)?;
         if !active {
             self.sso_grants
                 .revoke_identity_source_roles_in(tx, &source(c.id), user)
@@ -686,7 +703,18 @@ impl UserService {
             ]))
         })).await?;
         if active {
-            if crate::desks::has_desk(tx.sql(), c.tenant, c.company, user).await? {
+            let covered_by_all: bool = tx
+                .sql()
+                .query_opt(
+                    "SELECT 1 FROM users u JOIN companies c ON c.tenant_id=u.tenant_id AND c.id=$3 AND c.deleted_at IS NULL AND c.status<>'archived' WHERE u.tenant_id=$1 AND u.id=$2 AND u.kind='staff' AND u.deleted_at IS NULL AND u.all_desks",
+                    &[&c.tenant, &user, &c.company],
+                )
+                .await?
+                .is_some();
+            if bilibi_company::is_operating_in(tx.sql(), c.tenant, c.company).await?
+                && (covered_by_all
+                    || crate::desks::has_desk(tx.sql(), c.tenant, c.company, user).await?)
+            {
                 self.scim_apply_roles(tx, c, user).await?;
             } else {
                 self.sso_grants
@@ -750,16 +778,17 @@ impl UserService {
         administrator: Option<&Scope>,
         members: Option<&[String]>,
     ) -> Result<()> {
+        let operating = bilibi_company::is_operating_in(tx.sql(), c.tenant, c.company).await?;
         let mut after = 0_i64;
         loop {
-            let users=tx.sql().query("SELECT s.user_id,s.active,(EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=u.tenant_id AND d.user_id=u.id AND d.company_id=$3) AND u.person_id=s.person_id AND u.deleted_at IS NULL) IS TRUE FROM user_scim_users s JOIN users u ON u.tenant_id=s.tenant_id AND u.id=s.user_id WHERE s.tenant_id=$1 AND s.provider_id=$2 AND ($4::text[] IS NULL OR s.resource_id=ANY($4)) AND s.user_id>$5 ORDER BY s.user_id LIMIT 200", &[&c.tenant,&c.id,&c.company,&members,&after]).await?;
+            let users=tx.sql().query("SELECT s.user_id,s.active,((EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=u.tenant_id AND d.user_id=u.id AND d.company_id=$3) OR (u.kind='staff' AND u.all_desks AND EXISTS(SELECT 1 FROM companies c WHERE c.tenant_id=u.tenant_id AND c.id=$3 AND c.deleted_at IS NULL AND c.status<>'archived'))) AND u.person_id=s.person_id AND u.deleted_at IS NULL) IS TRUE FROM user_scim_users s JOIN users u ON u.tenant_id=s.tenant_id AND u.id=s.user_id WHERE s.tenant_id=$1 AND s.provider_id=$2 AND ($4::text[] IS NULL OR s.resource_id=ANY($4)) AND s.user_id>$5 ORDER BY s.user_id LIMIT 200", &[&c.tenant,&c.id,&c.company,&members,&after]).await?;
             if users.is_empty() {
                 break;
             }
             for user in users {
                 let id = user.get(0);
                 after = id;
-                let eligible = user.get::<_, bool>(1) && user.get::<_, bool>(2);
+                let eligible = operating && user.get::<_, bool>(1) && user.get::<_, bool>(2);
                 let standing = self
                     .authentication
                     .authenticate(tx.sql(), c.tenant, id, String::new())

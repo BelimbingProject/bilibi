@@ -41,13 +41,9 @@ pub(crate) async fn reach(
     if scope.principal().is_some() {
         return Ok(None);
     }
+    let companies = bilibi_company::Directory.workplaces(client, scope).await?;
     Ok(Some(
-        bilibi_company::Directory
-            .reachable(client, scope)
-            .await?
-            .into_iter()
-            .map(|company| company.id.get())
-            .collect(),
+        companies.iter().map(|company| company.id.get()).collect(),
     ))
 }
 /// The SQL test that team alias `t` is visible to a reader whose reach is

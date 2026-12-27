@@ -138,10 +138,7 @@ impl UpdatePage {
             let object = db.get().await?;
             let client: &tokio_postgres::Client = object;
             let run = pages.bulk.update(client, scope, self.id).await?;
-            let may_stop = pages
-                .bulk
-                .may_update(client, scope, &run.record_type)
-                .await?;
+            let may_stop = pages.bulk.may_update_run(client, scope, &run).await?;
             let display = pages.display(client, scope).await?;
             let outcome = Outcome::parse(&self.state.filters["outcome"]);
             let size = self.state.page_size as i64;

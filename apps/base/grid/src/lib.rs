@@ -24,6 +24,7 @@ mod summary;
 mod transfer;
 pub mod view;
 mod view_operations;
+mod workplaces;
 pub use lens::{Lens, Range};
 pub use oversight::{
     ChildResult, OversightData, OversightQueries, OversightResult, OversightSpec, OVERSIGHT_QUERIES,
@@ -47,6 +48,7 @@ pub use summary::{
 };
 pub use transfer::{ViewPreview, ViewSetup, ViewTransfer};
 pub use view::View;
+pub use workplaces::bind_workplaces;
 
 use bilibi_module_registry::{Consumer, Layer, Module, RegistryError, Result, Service};
 use std::sync::OnceLock;
@@ -269,7 +271,7 @@ inventory::submit! {
     }
 }
 inventory::submit! {
-    bilibi_module_registry::Ready { module: "base/grid", check: |_| installed().map(|_| ()) }
+    bilibi_module_registry::Ready { module: "base/grid", check: |services| { installed()?; workplaces::bind(services) } }
 }
 
 /// A record field's word: the tenant's label for the Grid field it reads, or
