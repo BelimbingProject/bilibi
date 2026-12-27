@@ -160,21 +160,21 @@ impl TabsState {
             "all" | "" => None,
             other => Some(other.to_owned()),
         };
-        let page = pages
-            .knowledge
-            .gaps(
-                db,
-                scope,
-                &GapQuery {
-                    status: status_filter,
-                    audience: aud_filter,
-                    language: None,
-                    text: self.gap_list.search.chars().take(200).collect(),
-                    page: i64::try_from(self.gap_list.page).unwrap_or(1).max(1),
-                    page_size: i64::try_from(self.gap_list.page_size).unwrap_or(25),
-                },
-            )
-            .await?;
+        let mut query = GapQuery {
+            status: status_filter,
+            audience: aud_filter,
+            language: None,
+            text: self.gap_list.search.chars().take(200).collect(),
+            page: i64::try_from(self.gap_list.page).unwrap_or(1).max(1),
+            page_size: i64::try_from(self.gap_list.page_size).unwrap_or(25),
+        };
+        let mut page = pages.knowledge.gaps(db, scope, &query).await?;
+        if page.rows.is_empty() && self.gap_list.page > 1 {
+            let last = page.total.unsigned_abs().div_ceil(self.gap_list.page_size);
+            self.gap_list.clamp_to_last_page(last, true);
+            query.page = i64::try_from(self.gap_list.page).unwrap_or(1).max(1);
+            page = pages.knowledge.gaps(db, scope, &query).await?;
+        }
 
         let filtered = !self.gap_list.search.trim().is_empty()
             || self.gap_list.filters["status"] != "open"

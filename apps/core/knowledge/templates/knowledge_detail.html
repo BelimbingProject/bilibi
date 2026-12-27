@@ -1,4 +1,4 @@
 {#- A knowledge article's record page; announced so a following workspace tile can select it. -#}
 {% import "workspace.html" as workspace %}
 {% call workspace::announce(kind="core/knowledge", record_id=id) %}{% endcall %}
-{{ body }}
+<div id="knowledge-article-region" data-hook="BrowserTimeZone" data-timezone-request="{{ timezone_request }}">{{ body }}</div>

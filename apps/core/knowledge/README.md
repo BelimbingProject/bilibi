@@ -12,6 +12,10 @@
 - **Related-record links** (`core_knowledge_links` via `base/records`): link articles to any registered record kind without cross-module foreign keys; links help people find articles and never widen article visibility. For `core.knowledge.article.unlink`, use the link ID or the exact stored record reference. Unlinking a merged record reference never removes a link to its survivor.
 - **Categories, templates, languages, translations and ratings** (`core_knowledge_categories`, `core_knowledge_templates`, `core_knowledge_languages`, `core_knowledge_votes`, `core_knowledge_views`) and private `base/media` attachments (`core_knowledge_files`) with bounded 4 MiB AI file reads (`core.knowledge.file.read`). The first saved language is the workspace default even when `is_base` is omitted or false, and its preview reports `is_base: true`. Saving the current default with `is_base: false` leaves it as the default. A later language stays off the default unless the caller asks for it. To make an existing language the default while keeping its name, send only its code and `is_base: true` to `core.knowledge.language.save`.
 
+A citation for part of a long introduction uses `#introduction:<start>-<end>` to distinguish character offsets from a numeric heading. Older span keys still resolve.
+
+Writing from an unanswered question fills only the editable title. The saved title is searchable. To republish an expired article, clear **Expires** or choose a future date and publish the new revision.
+
 ## Access, audience ladder and imported-data mapping
 
 Audiences form a three-rung visibility ladder (`internal`, `partner`, `external`), paired with `for_support` for support-desk playbooks:
@@ -48,19 +52,20 @@ Audiences form a three-rung visibility ladder (`internal`, `partner`, `external`
 
 Staff answers link to the exact citation trace. Customer answers link to the signed-in Help article.
 
-## Pages, record panels, dashboard and portal Help
+## Pages, record panels and portal Help
 
 Every application using the standard web host includes Knowledge through its declared [`bilibi-knowledge` dependency](../../web/Cargo.toml). Staff edits go through the same Knowledge operation contracts as AI writes (`PageContracts`, `Pending::None`).
 
 - **Knowledge at `/knowledge`** (menu item `core.knowledge` under `core`): four addressable `Tab::patch` tabs (`Articles`, `Unanswered`, `Templates`, `Languages`), `+ Article` one-step creation and publication with file uploads, category management, gap writing and dismissal, reusable Markdown templates, language configuration and translations due for review.
 - **Article page `/knowledge/articles/{id}`** and **citation trace `/knowledge/citations/{article}/{revision}/{start}/{end}`**: read first and edit in place (`InlineEdit`, `InlineChoice`, `InlineSection`, `bilibi_ui::Markdown`), automatic draft forking on live published articles, workflow transitions, usefulness votes, private attachment upload and download, `RecordPicker` related-record links, translations, revision history and `audit.record-history`.
 - **Record panels** (`company.knowledge` on `core/company`, `person.activity.knowledge` on `core/person`, and `record.knowledge` on Domain pages that mount the slot): list linked articles, link existing articles, remove links and create articles with the host record as their source.
-- **Dashboard panels** (`bilibi-dashboard`): `knowledge-search` and `knowledge-unanswered`.
 - **Signed-in portal Help** (`/portal/help`, `/portal/help/articles/{id}`, `/portal/help/articles/{id}/files/{public_id}`, `portal.home` search card and `PortalMenuVisibility` on `portal.help`): serves current published `external` articles and clean attachments to signed-in customers while `knowledge.portal_enabled` and installed `PortalVisibilityHook` entries (`core/knowledge.portal_hooks`: `check`) allow access.
 
 The Articles tab’s Audience filter shows only the selected audience. The staff list and record panels open the working revision. Global search opens the published article when a newer draft exists.
 
 For a review-only submission, send `submit_for_review: true` on create or save, or transition to `in_review`. Without a company rule the operation refuses. Use `publish: true` to follow the current company rule or publish directly when none exists. For `unpublish`, pass the published revision’s `revision_id` and `version`, even when a newer revision is scheduled.
+
+A translation review belongs to the exact revision. Its `certified_source_number` identifies the published source the reviewer checked. Editing the text or opening a new draft clears that review. An older article’s `parent_number` preserves its source history but cannot identify which text was checked.
 
 To certify a translation, an approver calls `core.knowledge.localization.mark_current` with the translation’s `article_id`. From the localization list, pass the published source’s `source_revision_id` and `source_version` as `revision_id` and `version`, and the translation item’s `revision_id` and `version` as `translation_revision_id` and `translation_version`.
 

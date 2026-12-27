@@ -53,9 +53,7 @@ async fn refresh_vote_counts(
 
 fn check_vote_revision(expected: Option<i64>, current: i64) -> Result<()> {
     if expected.is_some_and(|id| id != current) {
-        return Err(Error::refused(
-            "The article changed. Open the current revision to vote.",
-        ));
+        return Err(Error::refused("Open the updated article to vote."));
     }
     Ok(())
 }

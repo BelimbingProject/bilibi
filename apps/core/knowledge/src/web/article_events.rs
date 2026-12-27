@@ -31,6 +31,12 @@ impl ArticlePage {
     ) -> Result<Option<LiveBody>> {
         let kind = event(value)?;
         match kind {
+            "browser_timezone" => {
+                self.browser_zone = value["timezone"]
+                    .as_str()
+                    .filter(|zone| bilibi_datetime::valid_timezone(zone))
+                    .map(str::to_owned);
+            }
             "clear-flash" => {
                 self.notice = None;
             }
@@ -527,6 +533,24 @@ impl ArticlePage {
             "version": version,
         });
         match field {
+            "expires_at" if !submitted.trim().is_empty() => {
+                let instant = value["timezone"]
+                    .as_str()
+                    .and_then(|name| jiff::tz::TimeZone::get(name).ok())
+                    .and_then(|zone| {
+                        submitted
+                            .parse::<jiff::civil::DateTime>()
+                            .ok()?
+                            .to_zoned(zone)
+                            .ok()
+                    });
+                let Some(at) = instant else {
+                    self.statuses
+                        .put(field, CommitStatus::Error("Choose a date and time.".into()));
+                    return Ok(());
+                };
+                payload[field] = json!(at.timestamp().to_string());
+            }
             "category_id" => {
                 let trimmed = submitted.trim();
                 payload["category_id"] = if trimmed.is_empty() {

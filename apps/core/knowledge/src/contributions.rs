@@ -1,15 +1,14 @@
 //! Module vocabulary, tenant settings, Grid tables, Base Records declarations
 //! and Bulk Data record-type contributions for `core/knowledge`.
 use crate::{
-    dashboard, portal_web, web, APPROVE, ARTICLE_RECORD, AUTHOR, CUSTOMER_ASK, DEFAULT_FLOOR,
-    MANAGE, MAX_FLOOR, MIN_FLOOR, MODULE, PORTAL_ENABLED, PORTAL_VIEW, PUBLISH,
-    PUBLISHING_PRINCIPAL, RELEVANCE_FLOOR, VIEW,
+    portal_web, web, APPROVE, ARTICLE_RECORD, AUTHOR, CUSTOMER_ASK, DEFAULT_FLOOR, MANAGE,
+    MAX_FLOOR, MIN_FLOOR, MODULE, PORTAL_ENABLED, PORTAL_VIEW, PUBLISH, PUBLISHING_PRINCIPAL,
+    RELEVANCE_FLOOR, VIEW,
 };
 use bilibi_authz::{
     authorize_proof, holds_proof, CapabilityDefinition as C, RoleDefinition,
     SystemPrincipalDefinition, VocabularyContribution, VOCABULARY,
 };
-use bilibi_dashboard::{Size, Widget};
 use bilibi_grid::{Field, FieldType, GridContribution, Source, TableDecl};
 use bilibi_media::{Subject as MediaSubject, SUBJECTS as MEDIA_SUBJECTS};
 use bilibi_module_registry::{
@@ -496,52 +495,6 @@ inventory::submit! {
         },
     )
 }
-
-// Knowledge dashboard widgets.
-macro_rules! dash_widget {
-    ($id:literal, $label:literal, $embed_id:literal, $slot:literal, $op:literal, $order:literal, $size:expr) => {
-        bilibi_dashboard::contribute!(
-            "core/knowledge",
-            Widget::new($id, $label, $embed_id)
-                .order($order)
-                .requires(VIEW)
-                .refresh(60_000)
-                .size($size)
-        );
-        inventory::submit! {
-            Contribution::new(
-                EMBEDS,
-                $embed_id,
-                provenance!(),
-                &Embed {
-                    slot: $slot,
-                    context: EmbedContext::Dashboard,
-                    service: dashboard::SERVICE,
-                    operation: $op,
-                    access: Access::Capability(VIEW),
-                },
-            )
-        }
-    };
-}
-dash_widget!(
-    "knowledge-search",
-    "Knowledge search",
-    "knowledge.dashboard-search",
-    "dashboard.knowledge-search",
-    "search",
-    84,
-    Size::Medium
-);
-dash_widget!(
-    "knowledge-unanswered",
-    "Unanswered knowledge questions",
-    "knowledge.dashboard-unanswered",
-    "dashboard.knowledge-unanswered",
-    "unanswered",
-    85,
-    Size::Small
-);
 
 // Portal customers do not have staff agent contracts (ADR 16).
 inventory::submit! {

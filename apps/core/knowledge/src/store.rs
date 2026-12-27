@@ -61,6 +61,7 @@ pub struct Revision {
     pub language: String,
     pub parent_article_id: Option<i64>,
     pub parent_number: Option<i32>,
+    pub certified_source_number: Option<i32>,
     pub source: Option<Reference>,
     pub active_revision_id: Option<i64>,
     pub published_revision_id: Option<i64>,
@@ -164,7 +165,7 @@ pub struct Publication {
 
 pub(crate) const SELECT_REVISION: &str = "SELECT \
     r.id, a.id AS article_id, a.author_id, a.language, \
-    a.parent_article_id, a.parent_number, a.source_kind, a.source_id, \
+    a.parent_article_id, a.parent_number, r.certified_source_number, a.source_kind, a.source_id, \
     a.active_revision_id, a.published_revision_id, \
     r.number, r.title, r.summary, r.questions, r.body_markdown, r.audience, r.for_support, \
     r.category_id, r.tags, r.status, r.approver_id, r.publish_on_approve, \
@@ -194,6 +195,7 @@ pub(crate) fn decode_revision(row: Row) -> Revision {
         language: row.get("language"),
         parent_article_id: row.get("parent_article_id"),
         parent_number: row.get("parent_number"),
+        certified_source_number: row.get("certified_source_number"),
         source,
         active_revision_id: row.get("active_revision_id"),
         published_revision_id: row.get("published_revision_id"),

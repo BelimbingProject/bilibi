@@ -382,12 +382,7 @@ impl TabsState {
                             revision_link(
                                 item.parent_article_id,
                                 item.source_revision_id,
-                                &format!(
-                                    "{} (#{} → #{})",
-                                    item.parent_title,
-                                    item.parent_number,
-                                    item.current_parent_number
-                                ),
+                                &format!("{} (#{})", item.parent_title, item.current_parent_number),
                                 framed,
                             )?,
                         )

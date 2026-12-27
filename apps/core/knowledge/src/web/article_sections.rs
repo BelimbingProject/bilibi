@@ -265,7 +265,7 @@ impl ArticlePage {
                 && rev.active_revision_id == Some(rev.id)
                 && locs
                     .source_number
-                    .is_some_and(|number| rev.parent_number.unwrap_or(1) < number)
+                    .is_some_and(|number| rev.certified_source_number != Some(number))
             {
                 actions.push(&render(Button {
                     id: "knowledge-mark-current-btn",
@@ -313,8 +313,9 @@ impl ArticlePage {
             let mut parts = Vec::with_capacity(locs.items.len());
             for item in &locs.items {
                 let mut row = vec![
-                    super::article_link(
+                    super::revision_link(
                         item.article_id,
+                        item.revision_id,
                         &format!("{} ({})", item.title, item.language),
                         self.framed,
                     )?,

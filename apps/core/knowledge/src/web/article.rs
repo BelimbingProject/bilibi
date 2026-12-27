@@ -5,7 +5,7 @@
 //! revisions, and `audit.record-history`.
 use super::{
     audience_badge_for, audience_label, render, revision_path, status_badge_for, uploads, Clock,
-    DetailShell, Pages, Region, INDEX,
+    DetailShell, Pages, INDEX,
 };
 use crate::{Category, RatingSummary, Revision};
 
@@ -33,6 +33,8 @@ pub(crate) struct ArticlePage {
     pub(crate) article_id: i64,
     pub(crate) selected_revision: Option<i64>,
     pub(crate) framed: bool,
+    pub(crate) browser_zone: Option<String>,
+    zone_request: String,
     pub(crate) statuses: CommitStates,
     pub(crate) editing_body: bool,
     pub(crate) shown: (i64, i64),
@@ -54,6 +56,7 @@ pub(crate) const INLINE_FIELDS: &[(&str, &str)] = &[
     ("summary", "Summary"),
     ("tags", "Tags"),
     ("review_due_on", "Review due"),
+    ("expires_at", "Expires"),
 ];
 
 pub(crate) fn field_label(key: &str) -> &'static str {
@@ -152,6 +155,8 @@ impl ArticlePage {
             article_id,
             selected_revision,
             framed,
+            browser_zone: None,
+            zone_request: uuid::Uuid::new_v4().to_string(),
             statuses: CommitStates::default(),
             editing_body: false,
             shown: (0, 0),
@@ -439,18 +444,18 @@ impl ArticlePage {
             )?);
         }
 
-        let region = render(Region {
-            id: "knowledge-article-region",
-            target: false,
-            body: page_body,
-        })?;
         let id_str = self.article_id.to_string();
         let html = render(bilibi_ui::Page {
             id: "knowledge-article-page",
             variant: PageVariant::Detail,
             body: render(DetailShell {
                 id: &id_str,
-                body: region,
+                timezone_request: if self.browser_zone.is_none() {
+                    &self.zone_request
+                } else {
+                    ""
+                },
+                body: page_body,
             })?,
             ..bilibi_ui::Page::default()
         })?
@@ -510,6 +515,22 @@ impl ArticlePage {
             .category_id
             .map_or_else(String::new, |id| id.to_string());
 
+        let instant = crate::publishing::parse_instant(&rev.expires_at)?;
+        let zone = clock
+            .0
+            .clock(self.browser_zone.as_deref(), jiff::Timestamp::now())
+            .timezone;
+        let tz = jiff::tz::TimeZone::get(&zone).map_err(|_| Error::Internal)?;
+        let local = instant
+            .map(|at| at.to_zoned(tz).strftime("%Y-%m-%dT%H:%M").to_string())
+            .unwrap_or_default();
+        let mut expiry = self
+            .inline_field(rev, "expires_at", "Expires", local, editable)
+            .input_type("datetime-local")
+            .allow_empty();
+        expiry.timezone = zone;
+        expiry.comparison_value = Some(instant.map(|at| at.to_string()).unwrap_or_default());
+        expiry.display_html = Some(clock.instant_html("knowledge-expires-at", &rev.expires_at)?);
         let mut items = vec![
             Fact {
                 title: "Title",
@@ -611,6 +632,11 @@ impl ArticlePage {
                         })
                         .allow_empty(),
                 })?,
+            },
+            Fact {
+                title: "Expires",
+                id: "knowledge-fact-cell-expires",
+                value: render(InlineEdit { field: expiry })?,
             },
             Fact {
                 title: "Language",

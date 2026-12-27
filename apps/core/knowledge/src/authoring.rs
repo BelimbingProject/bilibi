@@ -355,7 +355,7 @@ async fn update_revision_sql(
             category_id=$9, tags=$10, publish_on_approve=$11, \
             verified_at=$12::text::timestamptz, review_due_on=$13::text::date, \
             publish_at=$14::text::timestamptz, expires_at=$15::text::timestamptz, \
-            version=version+1 \
+            certified_source_number=NULL, version=version+1 \
          WHERE tenant_id=$1 AND id=$2",
         &[
             &tenant,
@@ -704,6 +704,7 @@ impl Knowledge {
             let rev_id = current.id;
             let old_title = current.title.clone();
             let old_ver = current.version;
+            let certified = current.certified_source_number;
             tx.mutate(move |sql| {
                 Box::pin(async move {
                     update_revision_sql(sql, tenant, rev_id, &merged).await?;
@@ -715,8 +716,8 @@ impl Knowledge {
                     let mut changes = vec![Change {
                         kind: REVISION_RECORD.into(),
                         id: rev_id,
-                        old: json!({"title": old_title, "version": old_ver}),
-                        new: json!({"title": merged.title, "version": old_ver + 1}),
+                        old: json!({"title": old_title, "version": old_ver, "certified_source_number":certified}),
+                        new: json!({"title": merged.title, "version": old_ver + 1, "certified_source_number":null}),
                     }];
                     if let Some(gid) = gap_to_bind {
                         if let Some(ch) = gaps::bind_gap_to_article(sql, tenant, gid, article_id).await? {

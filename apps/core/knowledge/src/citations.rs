@@ -24,9 +24,10 @@ pub struct Citation {
 impl Citation {
     /// Stable AI citation key (`knowledge:<article>@<revision>#<slug>`).
     pub fn key(&self) -> String {
-        let fragment = if !self.slug.is_empty()
-            && !(self.slug == passages::INTRO_SLUG && self.start < self.end)
-        {
+        let fragment = if self.slug == passages::INTRO_SLUG && self.start < self.end {
+            // A bare numeric span can also be a real heading slug.
+            format!("introduction:{}-{}", self.start, self.end)
+        } else if !self.slug.is_empty() {
             self.slug.clone()
         } else {
             format!("{}-{}", self.start, self.end)
@@ -74,6 +75,18 @@ impl Citation {
         let revision_id = parse_pos(revision_str)?;
         if fragment.is_empty() || fragment.chars().count() > 200 {
             return None;
+        }
+        if let Some(span) = fragment.strip_prefix("introduction:") {
+            let (start, end) = digit_span(span)?;
+            return (start < end).then(|| Self {
+                article_id,
+                revision_id,
+                revision_number: 0,
+                position: 0,
+                slug: passages::INTRO_SLUG.into(),
+                start,
+                end,
+            });
         }
         let valid_slug = fragment
             .chars()

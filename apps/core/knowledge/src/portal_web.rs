@@ -672,7 +672,7 @@ impl LiveState<PortalScope, Error> for PortalHelpArticle {
                     Err(Error::Refused(_)) => {
                         notice = Some((
                             bilibi_ui::StatusKind::Error,
-                            "The article changed. Read it again before voting.".into(),
+                            "Read the updated article before voting.".into(),
                         ))
                     }
                     Err(error) => return Err(error),

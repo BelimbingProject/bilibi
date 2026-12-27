@@ -325,6 +325,7 @@ pub(crate) struct Region<'a> {
 #[derive(Template)]
 #[template(path = "knowledge_detail.html")]
 pub(crate) struct DetailShell<'a> {
+    pub timezone_request: &'a str,
     pub id: &'a str,
     pub body: Html,
 }

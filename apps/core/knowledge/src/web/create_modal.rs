@@ -32,7 +32,6 @@ pub(crate) struct NewArticleModal {
     pub summary: String,
     pub body_markdown: String,
     pub body_edited: bool,
-    pub questions: Vec<String>,
     pub source: Option<Reference>,
     pub closes_gap_id: Option<i64>,
     pub errors: BTreeMap<String, Vec<String>>,
@@ -51,7 +50,6 @@ impl NewArticleModal {
             summary: String::new(),
             body_markdown: String::new(),
             body_edited: false,
-            questions: Vec::new(),
             source: None,
             closes_gap_id: None,
             errors: BTreeMap::new(),
@@ -63,9 +61,8 @@ impl NewArticleModal {
         let mut modal = Self::new(gap.language.clone());
         modal.title = gap.sample_question.clone();
         modal.audience = gap.audience.clone();
-        if gap.sample_question.chars().count() <= crate::store::MAX_SAMPLE_QUESTION_CHARS {
-            modal.questions = vec![gap.sample_question.clone()];
-        }
+        // Only the visible title travels from the question into the article.
+        // Replacing it must also remove the sample from search.
         modal.closes_gap_id = Some(gap.id);
         modal
     }
@@ -166,9 +163,6 @@ impl NewArticleModal {
             "publish": publish,
             "submit_for_review": form.get("mode").is_some_and(|m|m=="in_review"),
         });
-        if !self.questions.is_empty() {
-            payload["questions"] = json!(self.questions);
-        }
         if let Some(cat_id) = self.category_id.parse::<i64>().ok().filter(|n| *n > 0) {
             payload["category_id"] = json!(cat_id);
         }

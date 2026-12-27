@@ -28,6 +28,7 @@ pub struct Localization {
     pub revision_id: i64,
     pub version: i64,
     pub parent_number: i32,
+    pub certified_source_number: Option<i32>,
     pub outdated: bool,
 }
 
@@ -52,7 +53,6 @@ pub(crate) struct OutdatedTranslation {
     pub status: String,
     pub parent_article_id: i64,
     pub parent_title: String,
-    pub parent_number: i32,
     pub current_parent_number: i32,
     pub source_revision_id: i64,
     pub source_version: i64,
@@ -375,7 +375,7 @@ impl Knowledge {
             .ok_or(Error::NotFound)?;
         let root_row = client
             .query_opt(
-                "SELECT a.language, r.number, r.id, r.version, r.status = 'published' AND a.published_revision_id = r.id \
+                "SELECT a.language, r.number, r.id, r.version, r.status = 'published' AND a.published_revision_id = r.id AND (r.expires_at IS NULL OR r.expires_at>now()) \
                  FROM core_knowledge_articles a \
                  JOIN core_knowledge_revisions r \
                    ON r.tenant_id=a.tenant_id \
@@ -387,9 +387,10 @@ impl Knowledge {
             .await?;
         let source_language = root_row.as_ref().map(|row| row.get(0));
         let source_number = root_row.as_ref().map(|row| row.get(1));
+        let source_published = root_row.as_ref().is_some_and(|row| row.get(4));
         let rows = client
             .query(
-                "SELECT a.id, a.language, COALESCE(a.parent_number, 1), r.title, r.status, r.number, r.id, r.version \
+                "SELECT a.id, a.language, COALESCE(a.parent_number, 1), r.title, r.status, r.number, r.id, r.version, r.certified_source_number \
                  FROM core_knowledge_articles a \
                  JOIN core_knowledge_revisions r \
                    ON r.tenant_id=a.tenant_id \
@@ -412,14 +413,15 @@ impl Knowledge {
                     revision_number: r.get(5),
                     revision_id: r.get(6),
                     version: r.get(7),
-                    outdated: source_number.is_some_and(|number| parent_number < number),
+                    certified_source_number: r.get(8),
+                    outdated: source_published && r.get::<_, Option<i32>>(8) != source_number,
                 }
             })
             .collect();
         Ok(Localizations {
             source_article_id: root_id,
             source_language,
-            source_published: root_row.as_ref().is_some_and(|row| row.get(4)),
+            source_published,
             source_number,
             source_revision_id: root_row.as_ref().map(|row| row.get(2)),
             source_version: root_row.as_ref().map(|row| row.get(3)),
@@ -602,17 +604,17 @@ impl Knowledge {
         source_revision_id: i64,
         source_version: i64,
         translation: (i64, i64),
-    ) -> Result<(i64, i32, i32)> {
+    ) -> Result<(i64, Option<i32>, i32)> {
         let scope = self.fresh(client, scope, APPROVE).await?;
         let row = client
             .query_opt(
-                "SELECT a.parent_article_id, a.parent_number, pr.number, pr.id, pr.version, tr.id, tr.version \
+                "SELECT a.parent_article_id, tr.certified_source_number, pr.number, pr.id, pr.version, tr.id, tr.version \
                  FROM core_knowledge_articles a \
                  JOIN core_knowledge_articles p \
                    ON p.tenant_id=a.tenant_id AND p.id=a.parent_article_id AND p.deleted_at IS NULL \
                  JOIN core_knowledge_revisions pr \
                    ON pr.tenant_id=p.tenant_id \
-                  AND pr.id=p.published_revision_id AND pr.status='published' AND pr.deleted_at IS NULL \
+                  AND pr.id=p.published_revision_id AND pr.status='published' AND (pr.expires_at IS NULL OR pr.expires_at>now()) AND pr.deleted_at IS NULL \
                  JOIN core_knowledge_revisions tr ON tr.tenant_id=a.tenant_id \
                   AND tr.id=COALESCE(a.active_revision_id, a.published_revision_id) AND tr.deleted_at IS NULL \
                  WHERE a.tenant_id=$1 AND a.id=$2 AND a.deleted_at IS NULL",
@@ -621,17 +623,13 @@ impl Knowledge {
             .await?
             .ok_or_else(|| Error::refused("Publish the source article before reviewing this translation."))?;
         if source_revision_id != row.get::<_, i64>(3) || source_version != row.get::<_, i64>(4) {
-            return Err(Error::refused(
-                "The source changed. Review the latest revision.",
-            ));
+            return Err(Error::refused("Review the updated source article."));
         }
         if translation != (row.get(5), row.get(6)) {
-            return Err(Error::refused(
-                "The translation changed. Review the latest revision.",
-            ));
+            return Err(Error::refused("Review the updated translation."));
         }
         let parent_id: i64 = row.get(0);
-        let old_num: i32 = row.get(1);
+        let old_num: Option<i32> = row.get(1);
         let latest_num: i32 = row.get(2);
         Ok((parent_id, old_num, latest_num))
     }
@@ -659,23 +657,24 @@ impl Knowledge {
                 translation,
             )
             .await?;
-        if old_num != latest_num {
+        if old_num != Some(latest_num) {
             let tenant = scope.tenant();
             tx.mutate(move |sql| {
                 Box::pin(async move {
-                    sql.execute(
-                        "UPDATE core_knowledge_articles SET parent_number=$3, updated_at=now() \
-                         WHERE tenant_id=$1 AND id=$2",
-                        &[&tenant, &article_id, &latest_num],
+                    let count = sql.execute(
+                        "UPDATE core_knowledge_revisions SET certified_source_number=$3 \
+                         WHERE tenant_id=$1 AND id=$2 AND version=$4 AND deleted_at IS NULL",
+                        &[&tenant, &translation.0, &latest_num, &translation.1],
                     )
                     .await?;
+                    if count != 1 { return Err(Error::Conflict); }
                     Ok((
                         (),
                         vec![Change {
-                            kind: ARTICLE_RECORD.into(),
-                            id: article_id,
-                            old: json!({"parent_article_id": parent_id, "parent_number": old_num}),
-                            new: json!({"parent_article_id": parent_id, "parent_number": latest_num}),
+                            kind: REVISION_RECORD.into(),
+                            id: translation.0,
+                            old: json!({"parent_article_id":parent_id, "certified_source_number":old_num}),
+                            new: json!({"parent_article_id":parent_id,"certified_source_number":latest_num,"version":translation.1}),
                         }],
                     ))
                 })
@@ -697,7 +696,7 @@ impl Knowledge {
         let rows = client
             .query(
                 "SELECT a.id, a.language, r.title, r.status, \
-                        p.id, pr.title, COALESCE(a.parent_number, 1), pr.number, pr.id, pr.version, r.id, r.version \
+                        p.id, pr.title, pr.number, pr.id, pr.version, r.id, r.version \
                  FROM core_knowledge_articles a \
                  JOIN core_knowledge_revisions r \
                    ON r.tenant_id=a.tenant_id \
@@ -707,10 +706,10 @@ impl Knowledge {
                    ON p.tenant_id=a.tenant_id AND p.id=a.parent_article_id AND p.deleted_at IS NULL \
                  JOIN core_knowledge_revisions pr \
                    ON pr.tenant_id=p.tenant_id \
-                  AND pr.id=p.published_revision_id AND pr.status='published' \
+                  AND pr.id=p.published_revision_id AND pr.status='published' AND (pr.expires_at IS NULL OR pr.expires_at>now()) \
                   AND pr.deleted_at IS NULL \
                  WHERE a.tenant_id=$1 AND a.deleted_at IS NULL \
-                   AND COALESCE(a.parent_number, 1) < pr.number \
+                   AND r.certified_source_number IS DISTINCT FROM pr.number \
                  ORDER BY a.updated_at DESC, a.id DESC LIMIT $2",
                 &[&scope.tenant(), &cap],
             )
@@ -724,12 +723,11 @@ impl Knowledge {
                 status: r.get(3),
                 parent_article_id: r.get(4),
                 parent_title: r.get(5),
-                parent_number: r.get(6),
-                current_parent_number: r.get(7),
-                source_revision_id: r.get(8),
-                source_version: r.get(9),
-                revision_id: r.get(10),
-                version: r.get(11),
+                current_parent_number: r.get(6),
+                source_revision_id: r.get(7),
+                source_version: r.get(8),
+                revision_id: r.get(9),
+                version: r.get(10),
             })
             .collect())
     }

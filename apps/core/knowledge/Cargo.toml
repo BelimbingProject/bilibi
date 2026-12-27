@@ -10,7 +10,6 @@ askama.workspace = true
 bilibi-agent-api.workspace = true
 bilibi-authz.workspace = true
 bilibi-bulk-data.workspace = true
-bilibi-dashboard.workspace = true
 bilibi-database.workspace = true
 bilibi-datetime.workspace = true
 bilibi-grid.workspace = true

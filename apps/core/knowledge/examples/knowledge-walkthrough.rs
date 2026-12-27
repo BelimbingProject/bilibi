@@ -997,6 +997,12 @@ async fn main() -> Result<(), BoxError> {
             })
         })
         .ok_or("late introduction hit")?;
+    ensure(
+        hit["citation_key"]
+            .as_str()
+            .is_some_and(|key| key.contains("#introduction:")),
+        "intro spans cannot collide with numeric headings",
+    )?;
     let cited = json!({"citations":[hit["citation_key"]]});
     let check = read(
         db,
@@ -1757,10 +1763,8 @@ async fn main() -> Result<(), BoxError> {
         tx.commit().await?;
     }
 
-    // 5b. Staff web pages, global `/` search, `PageContracts` file uploads, dashboard widgets, and signed-in portal help.
-    println!(
-        "== 5b. web pages, global search, PageContracts file uploads, dashboard, and portal help"
-    );
+    // 5b. Staff web pages, global `/` search, `PageContracts` file uploads, and signed-in portal help.
+    println!("== 5b. web pages, global search, PageContracts file uploads, and portal help");
     {
         use bilibi_agent_api::{
             page::{Call as PageCall, PageContracts},
@@ -2211,47 +2215,6 @@ async fn main() -> Result<(), BoxError> {
             "/knowledge/articles/{id} renders inline article and uploaded file",
         )?;
 
-        let dash_pages = app
-            .services
-            .get::<PageService<Scope, bilibi_database::Error>>("core/knowledge.dashboard")?;
-        let dash_query = HashMap::from([
-            ("editing".to_string(), "false".to_string()),
-            ("refresh".to_string(), "60000".to_string()),
-        ]);
-        for op in ["search", "unanswered"] {
-            let p = HashMap::from([("entry".to_string(), format!("w-{op}"))]);
-            let mut panel = dash_pages
-                .0
-                .mount(PageRequest {
-                    db,
-                    scope: Some(&manager),
-                    operation: op,
-                    path: &p,
-                    query: &dash_query,
-                    body: &[],
-                    framed: false,
-                })
-                .await?
-                .ok_or("dashboard widget state")?;
-            let w = panel
-                .update(LiveRequest {
-                    db,
-                    scope: &manager,
-                    credential: &mgr_tok,
-                    input: LiveInput::Refresh,
-                })
-                .await?;
-            let expected = if op == "search" {
-                "Search published articles"
-            } else {
-                tab_question
-            };
-            ensure(
-                w.html.contains(expected),
-                format!("dashboard widget {op} shows {expected}"),
-            )?;
-        }
-
         let portal_pages = app
             .services
             .get::<PageService<PortalScope, bilibi_database::Error>>("core/knowledge.portal")?;
@@ -2534,9 +2497,28 @@ async fn main() -> Result<(), BoxError> {
         )?;
         let certified = write(db, &plans, &app, &mgr_tok, &manager, operation, mark).await?;
         ensure(
-            certified["parent_number"] == updated["number"]
-                && certified["parent_number"].as_i64() == Some(2),
+            certified["certified_source_number"] == updated["number"]
+                && certified["certified_source_number"].as_i64() == Some(2),
             "an approver can certify the translation against the displayed source",
+        )?;
+        let edited = write(db,&plans,&app,&mgr_tok,&manager,"core.knowledge.article.save",
+            json!({"article_id":translation_id,"revision_id":certified["revision_id"],"version":certified["version"],"body_markdown":"Revised billing instructions."})).await?;
+        let languages = read(
+            db,
+            &registry,
+            &manager,
+            "core.knowledge.localization.list",
+            json!({"article_id":page_art_id}),
+        )
+        .await?;
+        ensure(
+            edited["certified_source_number"].is_null()
+                && languages["items"].as_array().is_some_and(|rows| {
+                    rows.iter().any(|item| {
+                        item["article_id"] == translation_id && item["outdated"] == true
+                    })
+                }),
+            "editing a translation clears review of the previous text",
         )?;
     }
 
@@ -2781,6 +2763,14 @@ async fn main() -> Result<(), BoxError> {
     ensure(
         remaining_passages == 0,
         "scheduled expiry deleted all indexed passage rows for expired revision",
+    )?;
+    let renewed = write(db,&plans,&app,&mgr_tok,&manager,"core.knowledge.article.save",
+        json!({"article_id":expiring_art_id,"revision_id":after_exp.id,"version":after_exp.version,"expires_at":"","publish":true})).await?;
+    ensure(
+        renewed["status"] == "published"
+            && renewed["expires_at"] == ""
+            && renewed["revision_id"] != expiring_rev_id,
+        "clearing expiry republishes a fresh revision and preserves the expired one",
     )?;
     let remaining_old_gap: i64 = db
         .get()

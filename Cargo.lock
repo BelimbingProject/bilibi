@@ -1332,7 +1332,6 @@ dependencies = [
  "bilibi-base",
  "bilibi-bulk-data",
  "bilibi-core",
- "bilibi-dashboard",
  "bilibi-database",
  "bilibi-database-pool",
  "bilibi-datetime",

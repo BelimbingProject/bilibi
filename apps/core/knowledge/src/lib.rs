@@ -9,7 +9,6 @@ mod authoring;
 mod categories;
 mod citations;
 mod contributions;
-mod dashboard;
 mod files;
 mod gaps;
 mod links;
@@ -147,7 +146,6 @@ inventory::submit! {
             "base/agent_api",
             "base/authz",
             "base/bulk_data",
-            "base/dashboard",
             "base/database",
             "base/datetime",
             "base/grid",
@@ -172,6 +170,9 @@ inventory::submit! {
         migrations: &[(
             "core-knowledge-001-knowledge",
             include_str!("../migrations/001-knowledge.sql"),
+        ),(
+            "core-knowledge-002-translation-reviews",
+            include_str!("../migrations/002-translation-reviews.sql"),
         )],
         services: &[
             Service {
@@ -211,15 +212,6 @@ inventory::submit! {
                         Scope,
                         bilibi_database::Error,
                     >(Arc::new(web::Pages::new(services)?))))
-                },
-            },
-            Service {
-                id: dashboard::SERVICE,
-                factory: |services| {
-                    Ok(Arc::new(bilibi_ui::page::PageService::<
-                        Scope,
-                        bilibi_database::Error,
-                    >(Arc::new(dashboard::Panels::new(services)?))))
                 },
             },
             Service {

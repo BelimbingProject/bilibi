@@ -20,6 +20,7 @@ pub(crate) fn revision_json(rev: &Revision) -> Value {
         "language": rev.language,
         "parent_article_id": rev.parent_article_id,
         "parent_number": rev.parent_number,
+        "certified_source_number": rev.certified_source_number,
         "source": rev.source,
         "title": rev.title,
         "summary": rev.summary,
