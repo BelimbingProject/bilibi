@@ -31,7 +31,7 @@ const companyInput = {
 const emptyCompanyInput = {name:'Empty JSON Company',metadata:{},scope_activities:{}};
 const duplicateReason = 'Separate legal entities after review';
 const correctedReason = 'Separate legal entities in different jurisdictions';
-let recoveredFinishClicked = false, concurrentCommitSent = false, concurrentOutcomeSent = false, liveSave = false;
+let recoveredFinishClicked = false, concurrentCommitSent = false, concurrentOutcomeSent = false, receiptRefreshFailed = false, liveSave = false;
 let frame, stage = -1, corrected = false, objectsEntered = false, jsonRecovered = false, reasonStage = 0, clearing = false, checkedOperations;
 const structuredFields = ['metadata','scope_activities'];
 const importInstance = {...instance,label:'Production',role:'Production',environment:'production'};
@@ -136,6 +136,11 @@ addEventListener('message', event => {
       }}});
     } else if (method === 'tools/call' && params.name === 'review_status' && stage>=19) {
       if(stage>=21) {
+        if(stage===21&&concurrentOutcomeSent&&!receiptRefreshFailed) {
+          receiptRefreshFailed=true;
+          reply({isError:true,structuredContent:{error:'unavailable'}});
+          return;
+        }
         const progress = stage===21&&concurrentOutcomeSent
           ? {status:'edited_and_saved',saved_rows:[0,1,2,3],links:[{row:3,url:location.origin+'/companies/104'}]}
           : stage===22&&concurrentOutcomeSent
@@ -697,16 +702,6 @@ addEventListener('message', event => {
         return;
       }
       reply({structuredContent:{status:'edited_and_saved',saved_rows:[0,1,2,3]}});
-      when('#status[data-tone="warning"]', () => {
-        const doc=frame.contentDocument;
-        const receipt=doc.querySelector('.receipt');
-        const link=receipt.querySelector('li:nth-child(4) a');
-        expect(receipt.querySelector('p')?.textContent.startsWith('4 of 5') &&
-          link?.pathname==='/companies/104' && link.textContent.includes('saved record') &&
-          !doc.querySelector('#field-3-name') && !receipt.textContent.includes('After edit'),
-          'A batch proof must not present another tab’s save as the local edit.');
-        next();
-      });
     } else if(method==='tools/call' && params.name==='review_outcome' && stage>=19) {
       expect(params.arguments.status==='saved' &&
         JSON.stringify(params.arguments.outcome.final_rows)===(stage===19?'[0,1,2]':'[0,1,3]'),
@@ -736,6 +731,29 @@ addEventListener('message', event => {
       reply({structuredContent:{status:'saved',saved_rows:[0,1,2]}});
     } else if (method==='ui/update-model-context' && stage>=19) {
       const message=params.content?.[0]?.text;
+      if(stage===21) {
+        expect(message==='Check saved rows before proposing another write.' &&
+          params.structuredContent?.summary?.states?.done===4,
+          'The assistant must get the saved row count without a claim that the local submission succeeded.');
+        reply({});
+        when('#update:not([hidden]):not(:disabled)', button => {
+          const doc=frame.contentDocument;
+          const receipt=doc.querySelector('.receipt');
+          expect(doc.querySelector('#status').textContent==='Check the receipt for saved entries.' &&
+            receipt.querySelector('p')?.textContent.startsWith('4 of 5') &&
+            !doc.querySelector('#field-3-name') && !receipt.textContent.includes('After edit'),
+            'The card must report saved positions without presenting another tab’s save as the local edit.');
+          expect(button.textContent==='Check saved entries' && !receipt.querySelector('a'),
+            'A failed link refresh must leave confirmed positions and a read-only retry.');
+          button.click();
+          when('.receipt li:nth-child(4) a', link => {
+            expect(link.pathname==='/companies/104' && link.textContent.includes('saved record'),
+              'The read-only retry must restore the authorised link to the saved record.');
+            next();
+          });
+        });
+        return;
+      }
       if(message?.startsWith('Review complete')) {
         expect(stage===19&&outcomeAcknowledged,'The assistant must not receive a completion message before the stored outcome.');
         expect(frame.contentDocument.querySelector('#status').dataset.tone==='success',

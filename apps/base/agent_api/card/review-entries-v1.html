@@ -249,7 +249,7 @@ function el(tag, attributes={}, children=[]) {
 }
 // Edits are checked automatically after a short pause; Approve is the one deliberate save.
 const CHECK_DELAY=700, STATUS_EVERY=15000;
-const state={ data:null, rows:[], fields:[], plans:[], busy:false, saving:false, planning:false, stopRequested:false, cancelled:false, uncertain:false, finished:false, replaced:false, revision:0, plansRevision:-1, checkTimer:0, recheck:false, checkProblem:null, checkFailed:null, checkStopped:false, statusAt:0, next:0, nextIndex:0, nextToolAt:0, choices:new Map(), stepup:false, renderedRows:RENDER_STEP, renderedReviews:RENDER_STEP };
+const state={ data:null, rows:[], fields:[], plans:[], busy:false, saving:false, approvalEpoch:0, planning:false, stopRequested:false, cancelled:false, uncertain:false, receiptReadFailed:false, finished:false, replaced:false, revision:0, plansRevision:-1, checkTimer:0, recheck:false, checkProblem:null, checkFailed:null, checkStopped:false, statusAt:0, next:0, nextIndex:0, nextToolAt:0, choices:new Map(), stepup:false, renderedRows:RENDER_STEP, renderedReviews:RENDER_STEP };
 const pending=new Map();
 const prefix=Array.from(crypto.getRandomValues(new Uint8Array(12)),b=>b.toString(16).padStart(2,'0')).join('');
 let sequence=0, hostOrigin=null, host={}, browserReview=false;
@@ -353,6 +353,8 @@ window.addEventListener('message',event=>{
 new ResizeObserver(()=>notify('ui/notifications/size-changed',{height:Math.ceil(document.documentElement.getBoundingClientRect().height)})).observe(document.body);
 function busy(value) {state.busy=value;buttons();}
 const terminal=()=>state.cancelled||state.uncertain||state.finished||state.replaced;
+const canCheckSavedEntries=()=>!!state.data?.review_id&&!state.cancelled&&!state.replaced
+  &&(state.receiptReadFailed||(state.uncertain&&!state.finished));
 const importing=()=>state.data?.importing===true;
 const actionWord=()=>importing()?'Import':'Approve';
 const entryWord=()=>state.data?.linked?'Step':'Entry';
@@ -406,7 +408,7 @@ function buttons() {
   const tone=approval.ready?'ready':approval.problem?'problem':'blocked';
   if(reason.textContent!==approval.reason)reason.textContent=approval.reason;
   if(reason.dataset.tone!==tone)reason.dataset.tone=tone;
-  const checkSaved=state.uncertain&&!state.finished&&!state.cancelled&&!!state.data?.review_id;
+  const checkSaved=canCheckSavedEntries();
   const update=$('update'),updateText=checkSaved?'Check saved entries':'Check again';
   if(update.textContent!==updateText)update.textContent=updateText;
   update.hidden=!checkSaved&&(done||state.planning||!(state.checkStopped||state.checkFailed));update.disabled=state.busy;
@@ -1309,8 +1311,9 @@ function updateReceiptLinks(body) {
 async function refreshReceiptLinks() {
   try {
     const live=await tool('review_status',{review_id:state.data.review_id});
-    if(!live.failed)updateReceiptLinks(live.body);
-  }catch(_){}
+    if(live.failed||!live.body?.status)throw new Error('unavailable');
+    updateReceiptLinks(live.body);
+  }catch(_){state.receiptReadFailed=true;}
 }
 function showSavedPositions() {
   status(state.rows.some(row=>row.state==='done')
@@ -1318,7 +1321,7 @@ function showSavedPositions() {
     : 'No saved entries are confirmed.','warning');
 }
 async function checkSavedEntries() {
-  if(state.busy||!state.uncertain||state.finished||state.cancelled||!state.data?.review_id)return;
+  if(state.busy||!canCheckSavedEntries())return;
   busy(true);
   try {
     const answer=await tool('review_status',{review_id:state.data.review_id});
@@ -1327,7 +1330,8 @@ async function checkSavedEntries() {
     if(state.cancelled)return;
     restoreSaved(answer.body.saved_rows||[]);
     updateReceiptLinks(answer.body);
-    state.finished=!['open','refused'].includes(current);
+    state.receiptReadFailed=false;
+    state.finished||=!['open','refused'].includes(current);
     showSavedPositions();
   } catch(_) {
     status('Saved entries are unavailable. Select Check saved entries to try again.','warning');
@@ -1339,10 +1343,11 @@ async function checkSavedEntries() {
 // Whether this review is still the one waiting for a decision. A failed status read does not block.
 async function stillCurrent() {
   if(!state.data?.review_id||terminal())return !terminal();
+  const approvalEpoch=state.approvalEpoch;
   state.statusAt=Date.now();
   try {
     const answer=await tool('review_status',{review_id:state.data.review_id});
-    if(terminal())return false;
+    if(terminal()||approvalEpoch!==state.approvalEpoch)return false;
     const current=answer.body?.status;
     if(answer.failed||!current)return true;
     if(current==='replaced'){markReplaced(answer.body.outcome);return false;}
@@ -1363,7 +1368,7 @@ async function stillCurrent() {
     }
     return !restored;
   }catch(_){}
-  return !terminal();
+  return !terminal()&&approvalEpoch===state.approvalEpoch;
 }
 function explainBlocked() {
   const approval=approveState();
@@ -1381,7 +1386,7 @@ async function approve(stepUpCode) {
     total:state.rows.length,
     excluded:state.rows.filter(row=>row.state==='excluded').length
   };
-  state.saving=true;busy(true);
+  state.approvalEpoch++;state.saving=true;busy(true);
   if(total){$('progress').hidden=false;$('progress').max=total;$('progress').value=0;}
   for(const batch of pending)for(const row of batch.rows) {
     row.saveError=null;row.approved=new Map();
@@ -1457,7 +1462,7 @@ async function cancel() {
   context('Review cancelled on '+'Bilibi'+'. No further entries will be committed.',{summary:reviewSummary()});renderEditor();
   await outcome('cancelled');
 }
-$('update').addEventListener('click',()=>state.uncertain?checkSavedEntries():check());$('approve').addEventListener('click',()=>approve());$('cancel').addEventListener('click',cancel);
+$('update').addEventListener('click',()=>canCheckSavedEntries()?checkSavedEntries():check());$('approve').addEventListener('click',()=>approve());$('cancel').addEventListener('click',cancel);
 // Another review may have replaced this one while the person was away.
 const recheckCurrent=()=>{if(state.data&&!terminal()&&!state.busy&&Date.now()-state.statusAt>STATUS_EVERY)stillCurrent();};
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')recheckCurrent();});
