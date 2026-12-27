@@ -4,7 +4,7 @@
 //! A daily task deletes unused receipts after one day and saved answers after
 //! 30 days.
 use crate::{
-    plan_work_company::Workplace,
+    plan_work_company::{Workplace, WorkplaceSource},
     plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
     review_batches::ReviewCommit,
     Error, Result,
@@ -21,7 +21,7 @@ use bilibi_settings::Encryption;
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 use tokio_postgres::Transaction;
 
 pub(crate) struct Receipt {
@@ -32,9 +32,41 @@ pub(crate) struct Receipt {
 }
 
 pub(crate) struct Saved {
+    review: Option<String>,
     workplace: Option<Workplace>,
     answer: Value,
     binding: String,
+}
+
+pub(crate) fn written_record(
+    authority: &dyn PlanAuthority,
+    registry: &crate::Registry,
+    step: &crate::result_page::CommittedStep<'_>,
+    changes: &[(String, i64)],
+) -> Option<(String, i64)> {
+    let reference = if let Some(created) = step.owner.creates() {
+        let id = step.output.pointer(created.id_pointer)?;
+        (
+            created.kind,
+            id.as_i64().or_else(|| id.as_str()?.parse().ok())?,
+        )
+    } else {
+        let (_, path) = crate::result_page::declared_page(&registry.routes, step)?;
+        let (kind, id) = authority.record_on_path(&path)?;
+        (kind, id.parse().ok()?)
+    };
+    changes
+        .iter()
+        .find(|(kind, id)| kind.as_str() == reference.0 && *id == reference.1)
+        .cloned()
+}
+
+pub(crate) fn review_record(item: &Value) -> Option<(usize, Workplace, Value)> {
+    let workplace = Workplace::load(item.get("workplace").cloned()).ok()?;
+    let index = usize::try_from(item["step"].as_u64()?).ok()?;
+    let kind = item["kind"].as_str()?;
+    let id = item["id"].as_i64().filter(|id| *id > 0)?;
+    Some((index, workplace, json!({"kind":kind,"id":id.to_string()})))
 }
 
 fn record_reference(authority: &dyn PlanAuthority, entry: &Value) -> Option<Value> {
@@ -58,6 +90,82 @@ fn mismatch() -> Error {
         "request_key",
         "Check the tenant and whether the write was already saved. If it was not, plan again.",
     )
+}
+
+fn batch_key(
+    id: &str,
+    session: &[u8],
+    rows: Option<&[usize]>,
+    browser: bool,
+    encoded: &str,
+) -> String {
+    let context = json!(["review", id, session, rows, browser]);
+    Sha256::new()
+        .chain_update(context.to_string())
+        .chain_update(if rows.is_none() { encoded } else { "" })
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn batch_hash(key: &str) -> Vec<u8> {
+    Sha256::new()
+        .chain_update(b"review:")
+        .chain_update(key)
+        .finalize()
+        .to_vec()
+}
+
+// Compare against the original retry binding without exposing that binding,
+// copying inputs to the outcome call or storing another digest on the review.
+fn submission_digest(binding: &[u8]) -> String {
+    Sha256::digest(binding)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+pub(crate) fn submission(
+    identity: &PlanIdentity,
+    id: &str,
+    rows: &[usize],
+    browser: bool,
+    encoded: &str,
+) -> Result<Value> {
+    let session = identity
+        .scope
+        .agent()
+        .and_then(|agent| agent.browser_session_fingerprint())
+        .ok_or(Error::Forbidden)?;
+    let key = batch_key(id, session, Some(rows), browser, encoded);
+    let receipt = Receipt::new(&key, identity, encoded)?;
+    Ok(json!({"rows":rows,"browser":browser,"digest":submission_digest(&receipt.binding)}))
+}
+
+pub(crate) async fn matches_submission(
+    tx: &Transaction<'_>,
+    tenant: i64,
+    id: &str,
+    session: &[u8],
+    submission: &Value,
+    saved: &std::collections::BTreeSet<usize>,
+) -> Result<bool> {
+    let rows: Vec<usize> =
+        serde_json::from_value(submission["rows"].clone()).map_err(|_| Error::Forbidden)?;
+    if rows.is_empty() || rows.len() > crate::review::MAX_REVIEW_ENTRIES {
+        return Err(Error::Forbidden);
+    }
+    if !rows.iter().any(|row| saved.contains(row)) {
+        return Ok(true);
+    }
+    let browser = submission["browser"].as_bool().ok_or(Error::Forbidden)?;
+    let key = batch_key(id, session, Some(&rows), browser, "");
+    let row = tx.query_opt(
+        "SELECT binding FROM base_agent_api_commits WHERE tenant_id=$1 AND request_hash=$2 AND answer IS NOT NULL",
+        &[&tenant, &batch_hash(&key)],
+    ).await.map_err(Database::from)?;
+    Ok(row.is_some_and(|row| submission["digest"] == submission_digest(row.get::<_, &[u8]>(0))))
 }
 
 impl Receipt {
@@ -107,12 +215,26 @@ impl Receipt {
         answer: &Value,
     ) -> Result<()> {
         let sealed = self.cipher.encrypt(answer, &self.binding)?;
-        let rows = tx.execute("UPDATE base_agent_api_commits SET answer=$4,answered_at=clock_timestamp() WHERE tenant_id=$1 AND request_hash=$2 AND binding=$3 AND answer IS NULL",
-            &[&scope.tenant(), &self.hash, &self.binding, &sealed]).await.map_err(Database::from)?;
+        let rows = tx.execute("UPDATE base_agent_api_commits SET answer=$4,workplace=$5,answered_at=clock_timestamp() WHERE tenant_id=$1 AND request_hash=$2 AND binding=$3 AND answer IS NULL",
+            &[&scope.tenant(), &self.hash, &self.binding, &sealed, &json!(Workplace::capture(scope))]).await.map_err(Database::from)?;
         if rows != 1 {
             return Err(Database::Conflict.into());
         }
         Ok(())
+    }
+}
+
+// A denied read omits a link. A failed query must abort the entire lookup
+// so the caller can retry it with a fresh transaction.
+fn receipt_access<T>(result: Result<T>) -> Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(
+            Error::Forbidden
+            | Error::InvalidInput(_)
+            | Error::Backend(Database::Forbidden | Database::Unauthorized),
+        ) => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
@@ -135,20 +257,13 @@ impl Plans {
             let session = agent
                 .browser_session_fingerprint()
                 .ok_or(Error::Forbidden)?;
-            let context = json!([
-                "review",
+            batch = batch_key(
                 review.id,
                 session,
                 review.rows,
-                review.trusted_card
-            ]);
-            batch = Sha256::new()
-                .chain_update(context.to_string())
-                .chain_update(if review.rows.is_none() { encoded } else { "" })
-                .finalize()
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>();
+                review.trusted_card,
+                encoded,
+            );
             &batch
         } else if let Some(key) = key {
             key
@@ -157,11 +272,7 @@ impl Plans {
         };
         let mut receipt = Receipt::new(key, identity, encoded)?;
         if review.is_some() {
-            receipt.hash = Sha256::new()
-                .chain_update(b"review:")
-                .chain_update(key)
-                .finalize()
-                .to_vec();
+            receipt.hash = batch_hash(key);
         }
         let tenant = identity.scope.tenant();
         if review.is_some() && lock {
@@ -201,21 +312,14 @@ impl Plans {
             }
             return Ok((Some(receipt), None));
         };
-        let workplace = if let Some(review) = review {
-            let agent = scope.agent().ok_or(Error::Forbidden)?;
-            tx.query_opt("SELECT card->'workplace' FROM base_agent_api_reviews WHERE tenant_id=$1 AND user_id=$2 AND connection_id=$3 AND id=$4 AND browser_session_hash=$5 AND erased_at IS NULL AND (status NOT IN ('cancelled','replaced') OR outcome->>'cancelled_by'='upgrade')",
-                &[&tenant,&scope.user(),&agent.connection(),&review.id,&agent.browser_session_fingerprint()])
-                .await.map_err(Database::from)?.ok_or(Error::Forbidden)?.get(0)
-        } else {
-            row.get(3)
-        };
         let answer = receipt.cipher.decrypt(&sealed, &receipt.binding)?;
-        let workplace = Workplace::load(workplace)
+        let workplace = Workplace::load(row.get(3))
             .ok()
             .filter(|w| w.tenant == row.get::<_, i64>(0));
         Ok((
             None,
             Some(Saved {
+                review: review.map(|r| r.id.to_owned()),
                 workplace,
                 answer,
                 binding: identity.credential_binding.clone(),
@@ -238,80 +342,194 @@ impl Plans {
             .start()
             .await
             .map_err(Database::from)?;
+        let result = self.replay_in(&tx, authority, operations, saved).await;
+        crate::finish_read_transaction(tx, &result).await?;
+        result
+    }
+
+    async fn replay_in(
+        &self,
+        tx: &Transaction<'_>,
+        authority: &dyn PlanAuthority,
+        operations: &[PlannedOperation],
+        saved: Saved,
+    ) -> Result<Value> {
         let live = self
-            .workplace_proof(&tx, async {
-                authority.verify(&tx).await.map_err(Error::from)
+            .workplace_proof(tx, async {
+                authority.verify(tx).await.map_err(Error::from)
             })
             .await?;
         if live.credential_binding != saved.binding {
             return Err(Error::Forbidden);
         }
+        // Use the live holder in the same snapshot as the record reads.
+        // The encrypted retry receipt names positions, never a second copy
+        // of the records which could outlive erasure of the review.
+        let mut records = BTreeMap::new();
+        if let Some(id) = &saved.review {
+            let agent = live.scope.agent().ok_or(Error::Forbidden)?;
+            let session = agent
+                .browser_session_fingerprint()
+                .ok_or(Error::Forbidden)?;
+            let row = tx.query_opt(
+                "SELECT record_refs FROM base_agent_api_reviews WHERE tenant_id=$1 AND user_id=$2 AND connection_id=$3 AND id=$4 AND browser_session_hash=$5 AND erased_at IS NULL AND status <> 'replaced'",
+                &[&live.scope.tenant(), &live.scope.user(), &agent.connection(), id, &session],
+            ).await.map_err(Database::from)?.ok_or(Error::Forbidden)?;
+            let refs: Value = row.get(0);
+            for item in refs.as_array().into_iter().flatten() {
+                if let Some((index, workplace, reference)) = review_record(item) {
+                    records.insert(index, (workplace, reference));
+                }
+            }
+        }
         let mut answer = json!({"replayed": true});
         let Some(workplace) = saved.workplace.filter(|w| w.tenant == live.scope.tenant()) else {
             return Ok(answer);
         };
-        let scope = match self
-            .workplace_proof(
-                &tx,
-                self.plan_scope(
-                    &tx,
-                    &live.scope,
-                    &live.scope,
-                    operations,
-                    crate::plan_work_company::WorkplaceSource::Plan(workplace),
-                ),
-            )
-            .await
-        {
-            Ok(scope) if scope.current_company() == workplace.company => scope,
-            Ok(_)
-            | Err(
-                Error::Forbidden
-                | Error::InvalidInput(_)
-                | Error::Backend(Database::Forbidden | Database::Unauthorized),
-            ) => return Ok(answer),
-            Err(error) => return Err(error),
-        };
-        answer["tenant_id"] = json!(workplace.tenant);
-        answer["work_company_id"] = json!(workplace.company);
-        let mut results = Vec::new();
-        let mut links = Vec::new();
-        let refs: Vec<_> = operations
-            .iter()
-            .enumerate()
-            .filter_map(|(index, op)| {
+        let (results, links) = if saved.review.is_some() {
+            if self
+                .receipt_scope(tx, &live.scope, workplace, &[])
+                .await?
+                .is_some()
+            {
+                answer["tenant_id"] = json!(workplace.tenant);
+                answer["work_company_id"] = json!(workplace.company);
+            }
+            let refs = operations.iter().enumerate().filter_map(|(index, op)| {
                 if self.registry.operations.get(op.key.as_str())?.output["x-one-time-secret"]
                     == true
                 {
                     return None;
                 }
-                let entry = &saved.answer["results"][index];
-                let reference = record_reference(authority, entry)?;
-                Some((index, reference))
-            })
-            .collect();
-        if !refs.is_empty() {
-            let input = json!({"references": refs.iter().map(|(_, r)| r).collect::<Vec<_>>()});
+                let row = usize::try_from(saved.answer["review_rows"][index].as_u64()?).ok()?;
+                let (workplace, reference) = records.remove(&row)?;
+                Some((index, workplace, reference))
+            });
+            self.resolve_review_receipt(tx, &live.scope, refs).await?
+        } else {
+            let Some(scope) = self
+                .receipt_scope(tx, &live.scope, workplace, operations)
+                .await?
+            else {
+                return Ok(answer);
+            };
+            answer["tenant_id"] = json!(workplace.tenant);
+            answer["work_company_id"] = json!(workplace.company);
+            let refs: Vec<_> = operations
+                .iter()
+                .enumerate()
+                .filter_map(|(index, op)| {
+                    if self.registry.operations.get(op.key.as_str())?.output["x-one-time-secret"]
+                        == true
+                    {
+                        return None;
+                    }
+                    let reference = record_reference(authority, &saved.answer["results"][index])?;
+                    Some((index, reference))
+                })
+                .collect();
+            self.resolve_receipt(tx, &scope, &refs, saved.answer.get("results"))
+                .await?
+        };
+        if !results.is_empty() {
+            answer["results"] = json!(results);
+        }
+        if !links.is_empty() {
+            answer["next"] = json!(crate::result_page::next_instruction(&links));
+            answer["links"] = json!(links);
+        }
+        Ok(answer)
+    }
+
+    async fn receipt_scope(
+        &self,
+        tx: &Transaction<'_>,
+        live: &Scope,
+        workplace: Workplace,
+        operations: &[PlannedOperation],
+    ) -> Result<Option<Scope>> {
+        if workplace.tenant != live.tenant() {
+            return Ok(None);
+        }
+        let source = WorkplaceSource::Plan(workplace);
+        let scope = self
+            .workplace_proof(tx, self.plan_scope(tx, live, live, operations, source))
+            .await;
+        Ok(receipt_access(scope)?.filter(|scope| scope.current_company() == workplace.company))
+    }
+
+    pub(crate) async fn resolve_review_receipt(
+        &self,
+        tx: &Transaction<'_>,
+        live: &Scope,
+        refs: impl Iterator<Item = (usize, Workplace, Value)>,
+    ) -> Result<(Vec<Value>, Vec<Value>)> {
+        let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for (index, workplace, reference) in refs {
+            if workplace.tenant == live.tenant() {
+                groups
+                    .entry(workplace.company)
+                    .or_default()
+                    .push((index, reference));
+            }
+        }
+        let mut results = Vec::new();
+        let mut links = Vec::new();
+        for (company, group) in groups {
+            let workplace = Workplace {
+                tenant: live.tenant(),
+                company,
+            };
+            let Some(scope) = self.receipt_scope(tx, live, workplace, &[]).await? else {
+                continue;
+            };
+            let Some((group_results, group_links)) =
+                receipt_access(self.resolve_receipt(tx, &scope, &group, None).await)?
+            else {
+                continue;
+            };
+            results.extend(group_results);
+            for link in group_links {
+                if !links.contains(&link) {
+                    links.push(link);
+                }
+            }
+        }
+        results.sort_by_key(|record| record["index"].as_u64());
+        Ok((results, links))
+    }
+
+    /// Resolve only the exact saved record. A merge can redirect a reference
+    /// to a different ID. Ordinary plan receipts also pin the original page.
+    pub(crate) async fn resolve_receipt(
+        &self,
+        tx: &Transaction<'_>,
+        scope: &Scope,
+        refs: &[(usize, Value)],
+        original: Option<&Value>,
+    ) -> Result<(Vec<Value>, Vec<Value>)> {
+        let mut results = Vec::new();
+        let mut links = Vec::new();
+        for group in refs.chunks(100) {
+            let input = json!({"references": group.iter().map(|(_, r)| r).collect::<Vec<_>>()});
             let read = match self
                 .registry
-                .call_in(&tx, &scope, "base.records.resolve", &input)
+                .call_in(tx, scope, "base.records.resolve", &input)
                 .await
             {
-                Ok(read) => Some(read),
+                Ok(read) => read,
                 Err(
                     Error::Forbidden
                     | Error::UnknownOperation
                     | Error::ChannelNotAllowed
                     | Error::Backend(Database::Forbidden),
-                ) => None,
+                ) => continue,
                 Err(error) => return Err(error),
             };
-            for ((index, reference), record) in refs.iter().zip(
-                read.as_ref()
-                    .and_then(|read| read["result"]["references"].as_array())
-                    .into_iter()
-                    .flatten(),
-            ) {
+            let Some(records) = read["result"]["references"].as_array() else {
+                continue;
+            };
+            for ((index, reference), record) in group.iter().zip(records) {
                 if !record["label"].is_string()
                     || record["id"] != reference["id"]
                     || record["kind"] != reference["kind"]
@@ -320,7 +538,7 @@ impl Plans {
                 }
                 let mut result = json!({"index":index,"kind":record["kind"],"id":record["id"]});
                 if record["path"].is_string()
-                    && record["path"] == saved.answer["results"][*index]["path"]
+                    && original.is_none_or(|items| record["path"] == items[*index]["path"])
                 {
                     result["path"] = record["path"].clone();
                 }
@@ -328,18 +546,13 @@ impl Plans {
             }
         }
         if !results.is_empty() {
-            let origin = bilibi_system_instance::Instance::resolve(&self.settings, &tx)
+            let origin = bilibi_system_instance::Instance::resolve(&self.settings, tx)
                 .await?
                 .origin;
-            crate::result_page::receipt_links(&tx, self, &scope, &origin, &mut results, &mut links)
+            crate::result_page::receipt_links(tx, self, scope, &origin, &mut results, &mut links)
                 .await?;
-            answer["results"] = json!(results);
-            if !links.is_empty() {
-                answer["links"] = json!(links);
-            }
         }
-        tx.commit().await.map_err(Database::from)?;
-        Ok(answer)
+        Ok((results, links))
     }
 
     pub(crate) fn stored_answer(&self, operations: &[PlannedOperation], answer: &Value) -> Value {

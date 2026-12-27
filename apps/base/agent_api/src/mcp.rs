@@ -227,9 +227,14 @@ pub async fn dispatch(
                     Ok(value) => {
                         let text =
                             (name == "review_entries").then(|| crate::review::text_summary(&value));
-                        let note = matches!(name, "commit" | "review_status")
-                            .then(|| crate::result_page::links_text(&value))
-                            .flatten();
+                        let note = (name == "commit"
+                            || (name == "review_status"
+                                && matches!(
+                                    value["status"].as_str(),
+                                    Some("saved" | "edited_and_saved")
+                                )))
+                        .then(|| crate::result_page::links_text(&value))
+                        .flatten();
                         result(id, tool_result_with_note(value, false, text, note))
                     }
                     Err(Invoke::Protocol(code, message)) => error(id, code, &message),
@@ -508,6 +513,23 @@ async fn run_tool(
     if takes_self_report(registry, name) {
         args.remove(SelfReport::MCP_ARGUMENT);
     }
+    let unchanged = if trusted_card && name == "commit" {
+        args.remove("review_unchanged")
+            .map(|value| {
+                serde_json::from_value::<Vec<usize>>(value)
+                    .ok()
+                    .filter(|rows| rows.len() <= crate::review::MAX_REVIEW_ENTRIES)
+                    .ok_or_else(|| {
+                        Invoke::Protocol(
+                            -32_602,
+                            "`review_unchanged` must list at most 1,000 row positions.".into(),
+                        )
+                    })
+            })
+            .transpose()?
+    } else {
+        None
+    };
     // The tool schema is the first contract: name the field and the reason
     // before the per-tool arms decide anything else.
     if let Some(schema) = tool_input_schema(registry, name) {
@@ -665,11 +687,23 @@ async fn run_tool(
                 crate::BATCH_LIMIT
             ),
         )),
-        "plan" if tenant.is_none() && args.len() == 2 && args.contains_key("review_id") => {
+        "plan" if tenant.is_none() && args.contains_key("review_id") => {
             let id = string(&args, "review_id").ok_or_else(mismatch)?;
             let operations = operations(args.remove("operations").ok_or_else(mismatch)?)?;
+            let rows = args
+                .remove("review_rows")
+                .map(serde_json::from_value::<Vec<usize>>)
+                .transpose()
+                .map_err(|_| mismatch())?;
             Ok(plans
-                .preview_card(db, session.authority, &operations, &id)
+                .preview_card(
+                    db,
+                    session.authority,
+                    &operations,
+                    &id,
+                    rows.as_deref(),
+                    trusted_card,
+                )
                 .await?)
         }
         "plan" if args.len() == 1 => {
@@ -729,6 +763,9 @@ async fn run_tool(
                 }
                 Some(_) => return Err(mismatch()),
             };
+            if unchanged.is_some() && review_rows.is_none() {
+                return Err(mismatch());
+            }
             if review_id.is_some() && request_key.is_some() {
                 return Err(mismatch());
             }
@@ -763,8 +800,10 @@ async fn run_tool(
             if let Some(id) = review_id {
                 let claim = crate::review_batches::ReviewCommit {
                     id: &id,
+                    reviews: session.reviews,
                     trusted_card,
                     rows: review_rows.as_deref(),
+                    unchanged: unchanged.as_deref().unwrap_or_default(),
                 };
                 return Ok(plans
                     .commit_reviewed_for_door(db, &scope, session.authority, &operations, claim)
@@ -818,7 +857,14 @@ async fn run_tool(
             })?;
             Ok(session
                 .reviews
-                .status(db, session.scope, &review_id, wait_seconds)
+                .status(
+                    db,
+                    session.scope,
+                    &review_id,
+                    wait_seconds,
+                    plans,
+                    session.authority,
+                )
                 .await?)
         }
         "review_outcome" if args.len() == 3 => {
@@ -828,11 +874,17 @@ async fn run_tool(
                 .remove("outcome")
                 .filter(Value::is_object)
                 .ok_or_else(mismatch)?;
-            let status = session
+            Ok(session
                 .reviews
-                .finish_agent(db, session.scope, &review_id, &status, outcome)
-                .await?;
-            Ok(json!({"review_id":review_id,"status":status}))
+                .finish_agent(
+                    db,
+                    session.scope,
+                    session.authority,
+                    &review_id,
+                    &status,
+                    outcome,
+                )
+                .await?)
         }
         "chat_next" => {
             let chat = session.chat.ok_or(Invoke::Failed(Error::NotFound))?;
@@ -921,8 +973,8 @@ async fn run_tool(
 }
 
 /// The browser frame adapter calls the exact tool dispatcher an MCP App host
-/// calls. Protocol and business refusals remain tool results; storage faults
-/// stay errors for the live page boundary.
+/// calls. Return receipt read failures to the card for a read-only retry.
+/// Other storage faults stay errors for the live page boundary.
 pub async fn card_call(
     db: &mut Db,
     registry: &Registry,
@@ -941,7 +993,11 @@ pub async fn card_call(
             attach_commit_outcome(name, &mut body, false);
             Ok(tool_result(body, true))
         }
-        Err(Invoke::Failed(Error::Backend(backend))) if storage(&backend) => Err(backend),
+        Err(Invoke::Failed(Error::Backend(backend)))
+            if name != "review_status" && storage(&backend) =>
+        {
+            Err(backend)
+        }
         Err(Invoke::Failed(reason)) => {
             let unknown_outcome = matches!(
                 reason,
@@ -1154,7 +1210,7 @@ pub fn tools() -> Vec<Value> {
         tool(
             "plan",
             "Validate all proposed operations together before saving. Show the complete preview.",
-            json!({"operations": operations("Required. One or more ordered steps to check; nothing is written."), "review_id":{"type":"string","pattern":"^[0-9a-f]{32}$","description":"The open review whose entries the card is checking."}, "tenant_id": tenant_argument()}),
+            json!({"operations": operations("Required. One or more ordered steps to check; nothing is written."), "review_id":{"type":"string","pattern":"^[0-9a-f]{32}$","description":"The open review whose entries the card is checking."}, "review_rows":{"type":"array","items":{"type":"integer","minimum":0},"description":"Positions in the batch the review card is checking."}, "tenant_id": tenant_argument()}),
             false,
         ),
         tool(
@@ -1173,7 +1229,7 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "review_status",
-            "Learn the outcome of a review_entries card or browser review without asking the person to retype it. Wait at most 25 seconds, then call again while status is open. When status is saved or edited_and_saved, immediately tell the person what was saved and include the returned Bilibi links (`links`) in your reply without waiting to be asked.",
+            "Check a review without repeating a write. saved_rows lists confirmed zero-based rows even before finalisation. Read the records for values. Wait at most 25 seconds, then call again while status is open. When status is saved or edited_and_saved, immediately tell the person what was saved and include the returned Bilibi links (`links`) in your reply without waiting to be asked.",
             json!({"review_id": {"type":"string","pattern":"^[0-9a-f]{32}$","description":"Required. The review_id returned by review_entries."}, "wait_seconds":{"type":"integer","minimum":0,"maximum":25,"description":"Wait up to 25 seconds for the review to change before answering."}}),
             true,
         ),
@@ -1200,7 +1256,16 @@ pub fn tools() -> Vec<Value> {
         app_tool(
             "review_outcome",
             "Record what the shared review card showed its person.",
-            json!({"review_id":{"type":"string","pattern":"^[0-9a-f]{32}$","description":"Required. The review this outcome ends."},"status":{"type":"string","enum":["saved","edited_and_saved","cancelled","refused","uncertain"],"description":"Required. What happened to the review."},"outcome":{"type":"object","additionalProperties":true,"description":"Required. What the card showed its person: summary, final operations, results and links."}}),
+            json!({"review_id":{"type":"string","pattern":"^[0-9a-f]{32}$","description":"Required. The review this outcome ends."},"status":{"type":"string","enum":["saved","edited_and_saved","cancelled","refused","uncertain"],"description":"Required. What happened to the review."},"outcome":{"type":"object","additionalProperties":false,"properties":{
+                "submission":{"type":"object","additionalProperties":false,"required":["rows","digest","browser"],"properties":{
+                    "rows":{"type":"array","items":{"type":"integer","minimum":0},"maxItems":crate::review::MAX_REVIEW_ENTRIES},
+                    "digest":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+                    "browser":{"type":"boolean"}
+                }},
+                "final_rows":{"type":"array","items":{"type":"integer","minimum":0}},
+                "total":{"type":"integer","minimum":0},
+                "excluded":{"type":"integer","minimum":0}
+            },"description":"Required. For a save or uncertain save, include final_rows (the selected rows), total (entries in the review) and excluded (entries left out). Only committed rows count as saved."}}),
         ),
     ]
 }

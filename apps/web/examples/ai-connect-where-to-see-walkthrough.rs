@@ -461,7 +461,7 @@ async fn main() -> Result<()> {
         &addr,
         &auth,
         "tools/call",
-        json!({"name": "review_entries", "arguments": {"key": "core.company.create", "entries": [{"name": "Walkthrough Widgets Sdn Bhd", "code": "WalkWidgets"}]}}),
+        json!({"name": "review_entries", "arguments": {"key": "core.company.create", "entries": [{"name": "Walkthrough Widgets Sdn Bhd", "code": "WalkWidgets"}, {"name":"Excluded Widgets", "code":"WalkExcluded"}]}}),
     )
     .await?;
     let open_sc = &review_open.json()["result"]["structuredContent"];
@@ -475,15 +475,42 @@ async fn main() -> Result<()> {
             "review_rows": [0],
         }
     });
+    let report_saved = json!({"name":"review_outcome","arguments":{
+        "review_id":review_id, "status":"saved",
+        "outcome":{"final_rows":[0,1],"total":2,"excluded":0}
+    }});
+    let status_args = json!({"name":"review_status","arguments":{"review_id":review_id}});
+    let premature = mcp_call(&addr, &auth, "tools/call", report_saved.clone())
+        .await?
+        .json();
+    run.check(
+        "A card cannot report a save without any commit",
+        premature["result"]["isError"] == true,
+        "no saved rows",
+    );
+    // Both tabs preview the same position before one wins the write.
+    let mut checked = reviewed_args.clone();
+    checked["name"] = json!("plan");
+    let reviewed_plan = mcp_call(&addr, &auth, "tools/call", checked.clone())
+        .await?
+        .json();
+    checked["arguments"]["operations"][0]["input"]["name"] = json!("Other tab");
+    let other_plan = mcp_call(&addr, &auth, "tools/call", checked).await?.json();
+    let submission = &reviewed_plan["result"]["structuredContent"]["submission"];
+    let other = &other_plan["result"]["structuredContent"]["submission"];
+    run.check(
+        "Different edits to one row have distinct submissions",
+        submission["digest"].is_string() && other["digest"].is_string() && other != submission,
+        "two checked drafts",
+    );
     let reviewed_commit = mcp_call(&addr, &auth, "tools/call", reviewed_args.clone()).await?;
-    let again = mcp_call(&addr, &auth, "tools/call", reviewed_args).await?;
+    let again = mcp_call(&addr, &auth, "tools/call", reviewed_args.clone()).await?;
     let acknowledgement = again.json();
     run.check(
         "The review acknowledges a saved batch",
         acknowledgement["result"]["isError"] == false
             && acknowledgement["result"]["structuredContent"]["replayed"] == true
-            && acknowledgement["result"]["structuredContent"]["links"][0]["path"]
-                == reviewed_commit.json()["result"]["structuredContent"]["links"][0]["path"],
+            && acknowledgement["result"]["structuredContent"]["links"][0]["path"].is_string(),
         "one review acknowledgement",
     );
     let reviewed_json = reviewed_commit.json();
@@ -508,28 +535,85 @@ async fn main() -> Result<()> {
         .as_i64()
         .unwrap_or(1);
 
-    let outcome_reply = mcp_call(
-        &addr,
-        &auth,
-        "tools/call",
-        json!({
-            "name": "review_outcome",
-            "arguments": {
-                "review_id": review_id,
-                "status": "saved",
-                "outcome": {"results": [{"ok": true, "result": rc_sc["results"][0]["result"], "path": company_path, "url": company_url}]},
-            }
-        }),
-    )
-    .await?;
-    let outcome_status = outcome_reply.json()["result"]["structuredContent"]["status"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned();
+    let expected_path = format!("/companies/{company_id}");
+    let expected_url = format!("{origin}{expected_path}");
+    let partial = mcp_call(&addr, &auth, "tools/call", report_saved.clone())
+        .await?
+        .json();
+    let progress = mcp_call(&addr, &auth, "tools/call", status_args.clone())
+        .await?
+        .json();
+    let progress_text = progress["result"]["content"].to_string();
+    let progress = &progress["result"]["structuredContent"];
+    run.check(
+        "An interrupted review reports exactly the saved row and keeps the remainder open",
+        partial["result"]["isError"] == true
+            && progress["status"] == "open"
+            && progress.get("next").is_none()
+            && !progress_text.contains("Where to see the completed work")
+            && progress["saved_rows"] == json!([0])
+            && progress["links"][0]["url"] == expected_url
+            && !progress.to_string().contains("WalkWidgets"),
+        progress,
+    );
+    let mut completed = report_saved;
+    completed["arguments"]["outcome"]["final_rows"] = json!([0]);
+    completed["arguments"]["outcome"]["excluded"] = json!(1);
+    let mut stale = completed.clone();
+    stale["arguments"]["status"] = json!("uncertain");
+    stale["arguments"]["outcome"]["submission"] = other.clone();
+    let rejected = mcp_call(&addr, &auth, "tools/call", stale.clone())
+        .await?
+        .json();
+    let rejected = &rejected["result"]["structuredContent"];
+    run.check(
+        "A stale tab cannot claim or finish another tab's save",
+        rejected["stale_submission"] == true
+            && rejected["status"] == "open"
+            && rejected.get("saved_rows").is_none(),
+        rejected,
+    );
+    completed["arguments"]["outcome"]["submission"] = submission.clone();
+    let outcome_reply = mcp_call(&addr, &auth, "tools/call", completed.clone()).await?;
+    let late = mcp_call(&addr, &auth, "tools/call", stale).await?.json();
+    run.check(
+        "A terminal outcome still checks the lost submission",
+        late["result"]["structuredContent"]["stale_submission"] == true,
+        "stale retry",
+    );
+    completed["arguments"]["status"] = json!("uncertain");
+    completed["arguments"]["outcome"]["final_rows"] = json!([1]);
+    let repeated = mcp_call(&addr, &auth, "tools/call", completed)
+        .await?
+        .json();
+    let replay = mcp_call(&addr, &auth, "tools/call", reviewed_args)
+        .await?
+        .json();
+    let count: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT count(*) FROM companies WHERE tenant_id=$1 AND code IN ($2,$3)",
+            &[&browser_admin.tenant(), &"WalkWidgets", &"WalkExcluded"],
+        )
+        .await?
+        .get(0);
+    run.check(
+        "Excluding the second entry and retrying both replies saves exactly one company",
+        count == 1
+            && repeated["result"]["structuredContent"]["status"] == "edited_and_saved"
+            && repeated["result"]["structuredContent"]["saved_rows"] == json!([0])
+            && replay["result"]["structuredContent"]["replayed"] == true
+            && replay["result"]["structuredContent"]["links"][0]["url"] == expected_url,
+        "one company, original record link",
+    );
+    let outcome_json = outcome_reply.json();
+    let outcome = &outcome_json["result"]["structuredContent"];
     run.check(
         "review_outcome recorded terminal saved status",
         outcome_reply.status == 200
-            && (outcome_status == "saved" || outcome_status == "edited_and_saved"),
+            && outcome["status"] == "edited_and_saved"
+            && outcome["saved_rows"] == json!([0]),
         format!(
             "status={} body={}",
             outcome_reply.status, outcome_reply.body
@@ -550,8 +634,13 @@ async fn main() -> Result<()> {
         .unwrap_or_default();
     run.check(
         "review_status returns saved links, unprompted next, and content text",
-        company_path.starts_with("/companies/")
-            && status_sc["links"][0]["url"].as_str() == Some(company_url.as_str())
+        company_path == expected_path
+            && company_url == expected_url
+            && status_sc["links"] == json!([{"row":0,"path":expected_path,"url":expected_url}])
+            && status_sc["saved_rows"] == json!([0])
+            && status_sc.get("outcome").is_none()
+            && status_sc["results"].is_null()
+            && !status_reply.body.contains("WalkWidgets")
             && status_sc["next"]
                 .as_str()
                 .is_some_and(|n| n.contains("without waiting to be asked"))
@@ -689,6 +778,17 @@ async fn main() -> Result<()> {
             &[],
         )
         .await?;
+    let denied = mcp_call(&addr, &auth, "tools/call", status_args).await?;
+    let receipt = &denied.json()["result"]["structuredContent"];
+    run.check(
+        "After record access ends the receipt confirms the save without any destination or value",
+        receipt["status"] == "edited_and_saved"
+            && receipt["saved_rows"] == json!([0])
+            && receipt.get("links").is_none()
+            && !denied.body.contains("/companies/")
+            && !denied.body.contains("WalkWidgets"),
+        receipt,
+    );
     let hidden_ops = json!([{"key": "core.company.create", "input": {"name": "Hidden Company Sdn Bhd", "code": "HiddenCo"}}]);
     let hidden_commit = planned_call(
         &addr,

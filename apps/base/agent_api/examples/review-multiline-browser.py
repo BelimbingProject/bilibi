@@ -31,6 +31,7 @@ const companyInput = {
 const emptyCompanyInput = {name:'Empty JSON Company',metadata:{},scope_activities:{}};
 const duplicateReason = 'Separate legal entities after review';
 const correctedReason = 'Separate legal entities in different jurisdictions';
+let recoveredFinishClicked = false, concurrentCommitSent = false, concurrentOutcomeSent = false, receiptRefreshFailed = false, liveSave = false;
 let frame, stage = -1, corrected = false, objectsEntered = false, jsonRecovered = false, reasonStage = 0, clearing = false, checkedOperations;
 const structuredFields = ['metadata','scope_activities'];
 const importInstance = {...instance,label:'Production',role:'Production',environment:'production'};
@@ -66,6 +67,7 @@ function send(message) {
 function next() {
   frame?.remove();
   stage++;reasonStage=stage===6?2:0;objectsEntered=false;
+  concurrentCommitSent=false;concurrentOutcomeSent=false;
   frame = document.createElement('iframe');
   frame.src = '/card';
   frame.width = stage===16 ? '1260' : '600';
@@ -114,10 +116,10 @@ addEventListener('message', event => {
               name:'New trading name',legal_name:stage===8?'':'Old Legal Name',registration_number:''
             }}}]:[])
           ]} : {}),
-          entries:stage===16?importRows:stage>=19?[{name:'Batch Zero'},{name:'Batch One'}]:[companyDraft()],
-          ...(stage>=19?{committed_batches:[{rows:[0],operations:[{key:'core.company.create',input:{name:'Batch Zero'}}],results:[{id:101}]}]}:{}),
+          entries:stage===16?importRows:stage===19?[{},{name:'Batch One'},{name:'Batch Two'},{name:'Edited before interruption'},{name:'Left out'}]:stage===20?[{},{}]:stage>=21?['First','Second','Unchanged','Before edit','Excluded'].map(name=>({name})):[companyDraft()],
+          ...([19,20].includes(stage)?{review_unchanged:stage===19?[1,2]:[],committed_batches:[{rows:stage===19?[0]:[0,1,3]}]}:{}),
           review_id:'company-review',review_url:location.origin+'/ai/reviews/company-review',
-          instance:stage===16?importInstance:instance,plan_max_operations:stage===16?100:stage>=19?1:10,
+          instance:stage===16?importInstance:instance,plan_max_operations:stage===16?100:stage>=19?2:10,
           mcp_requests_per_minute:stage===16?60000:600,review_max_entries:1000
         }}});
         return;
@@ -132,6 +134,32 @@ addEventListener('message', event => {
           required:Object.keys(properties),'x-bilibi-review-verbatim':['sql_query']}},
         entries:[input],instance,plan_max_operations:10,mcp_requests_per_minute:600,review_max_entries:100
       }}});
+    } else if (method === 'tools/call' && params.name === 'review_status' && stage>=19) {
+      if(stage>=21) {
+        if(stage===21&&concurrentOutcomeSent&&!receiptRefreshFailed) {
+          receiptRefreshFailed=true;
+          reply({isError:true,structuredContent:{error:'unavailable'}});
+          return;
+        }
+        const progress = stage===21&&concurrentOutcomeSent
+          ? {status:'edited_and_saved',saved_rows:[0,1,2,3],links:[{row:3,url:location.origin+'/companies/104'}]}
+          : stage===22&&concurrentOutcomeSent
+            ? {status:'edited_and_saved',saved_rows:[4],links:[{row:4,url:location.origin+'/companies/105'}]}
+            : {status:'open',saved_rows:liveSave?[4]:[]};
+        reply({structuredContent:progress});
+        return;
+      }
+      reply({structuredContent:{status:'open',saved_rows:stage===19?[0]:[0,1,3],
+        links:[{row:stage===19?0:3,url:location.origin+'/companies/101'}]}});
+      if(stage===20&&!recoveredFinishClicked)when('.receipt li:last-child a', () => {
+        when('#approve[aria-disabled="false"]', button => {
+          recoveredFinishClicked=true;
+          const rows=frame.contentDocument.querySelectorAll('.receipt li');
+          expect(rows.length===3&&rows[2].querySelector('a')?.pathname==='/companies/101',
+            'A saved added row must be restored with its authorised link.');
+          button.click();
+        });
+      });
     } else if (method === 'tools/call' && params.name === 'plan') {
       const [operation] = params.arguments.operations;
       const input = operation.input;
@@ -220,18 +248,51 @@ addEventListener('message', event => {
         });
         return;
       }
+      if(stage>=21) {
+        const {operations,review_rows}=params.arguments;
+        if(liveSave) {
+          expect(!review_rows.includes(4),'A recorded row must stay out of subsequent plans.');
+          if(review_rows.includes(3))expect(operations[review_rows.indexOf(3)].input.name==='After edit',
+            'The recheck must send the still-selected edit.');
+        }
+        const submission={rows:review_rows,browser:true,digest:'a'.repeat(64)};
+        reply({structuredContent:{valid:true,instance,submission,results:operations.map((_,index)=>({index,valid:true,preview:{}}))}});
+        if(input.name==='First')when('#approve[aria-disabled="false"]', approve => {
+          if(liveSave) {
+            const doc=frame.contentDocument;
+            expect(doc.querySelector('#include-entry-3').checked &&
+              doc.querySelector('#field-3-name').value==='After edit',
+              'Live receipt updates must keep unrelated edits selected.');
+            expect(JSON.stringify(review_rows)==='[0,1]','The first remaining batch must stay selected.');
+            result.textContent='PASS: saved-query, Company JSON and responsive import review';
+            return;
+          }
+          if(objectsEntered) {liveSave=stage===23;approve.click();return;}
+          objectsEntered=true;
+          const doc=frame.contentDocument;
+          const field=doc.querySelector('#field-3-name');
+          field.value='After edit';
+          field.dispatchEvent(new frame.contentWindow.InputEvent('input',{bubbles:true}));
+          doc.querySelector('#include-entry-4').click();
+        });
+        return;
+      }
       if(stage>=19) {
         const operations=params.arguments.operations;
-        expect(operations.length===1 && operations[0].input.name==='Batch One',
+        expect(stage===19&&operations.length===2 && operations[0].input.name==='Batch One',
           'Committed batches must not be re-planned.');
-        reply({structuredContent:{valid:true,instance,results:[{index:0,valid:true,preview:{}}]}});
+        reply({structuredContent:{valid:true,instance,results:operations.map((_,index)=>({index,valid:true,preview:{}}))}});
         when('#approve[aria-disabled="false"]', approve => {
           const doc=frame.contentDocument;
-          expect(doc.querySelector('#field-0-name')?.disabled &&
+          expect(!doc.querySelector('#field-0-name') && doc.querySelector('tr[data-state=done] a')?.pathname==='/companies/101' &&
             doc.querySelector('#include-entry-0')?.disabled &&
             !doc.querySelector('#field-1-name')?.disabled &&
             doc.querySelector('#field-1-name')?.value==='Batch One',
             'Saved batch rows must be read-only while pending rows remain editable.');
+          expect(!doc.querySelector('#include-entry-3').checked&&!doc.querySelector('#include-entry-4').checked,
+            'Reloading must not reselect edited or excluded opening drafts.');
+          expect(doc.querySelector('.receipt li a')?.pathname==='/companies/101',
+            'Reopened reviews must restore the saved row link from live status.');
           approve.click();
         });
         return;
@@ -546,15 +607,24 @@ addEventListener('message', event => {
             'Import must submit the checked inline edit and the original structured value.');
           importCommits++;
         }
-        reply({structuredContent:{instance:importInstance,results:params.arguments.operations.map((_,i)=>({result:{id:i+1}}))}});
+        reply({structuredContent:{instance:importInstance,results:params.arguments.operations.map((_,i)=>({index:i,result:{id:i+1}}))}});
+        return;
+      }
+      if(stage>=21) {
+        expect(stage<23&&!concurrentCommitSent,'Checking the receipt must never submit another batch.');
+        expect(JSON.stringify(params.arguments.review_rows)==='[0,1]' &&
+          JSON.stringify(params.arguments.review_unchanged)==='[2]',
+          'Only the later unchanged selected row can resume after the first batch.');
+        concurrentCommitSent=true;
+        reply({isError:true,structuredContent:{write_outcome:'unknown'}});
         return;
       }
       if(stage>=19) {
-        expect(params.arguments.operations.length===1 && params.arguments.operations[0].input.name==='Batch One' &&
-          JSON.stringify(params.arguments.review_rows)==='[1]',
+        expect(stage===19&&params.arguments.operations.length===2 && params.arguments.operations[0].input.name==='Batch One' &&
+          JSON.stringify(params.arguments.review_rows)==='[1,2]',
           'Hydrated partial review must commit only the remaining batch.');
         recoveredCommits++;
-        reply({structuredContent:{instance,results:[{result:{id:102}}]}});
+        reply({structuredContent:{instance,replayed:true,results:[{index:1,url:location.origin+'/companies/103'}]}});
         return;
       }
       if([8,9,11].includes(stage)) {
@@ -562,25 +632,25 @@ addEventListener('message', event => {
           params.arguments.review_id==='company-review' &&
           JSON.stringify(params.arguments.review_rows)===JSON.stringify(stage===9?[0,1]:[0,1,2]),
           'Commit must use the checked linked payload.');
-        reply({structuredContent:{instance,results:params.arguments.operations.map((_,i)=>({result:{id:i===2?12:i+1}}))}});
+        reply({structuredContent:{instance,results:params.arguments.operations.map((_,i)=>({index:i,result:{id:i===2?12:i+1}}))}});
         return;
       }
       if(stage===10) {
         expect(JSON.stringify(input)===JSON.stringify(companyInput) && params.arguments.review_id==='company-review',
           'Objects entered in Bilibi must go through the existing reviewed commit.');
-        reply({structuredContent:{instance,results:[{result:{id:1}}]}});
+        reply({structuredContent:{instance,results:[{index:0,result:{id:1}}]}});
         next();
         return;
       }
       if(stage>=12) {
         expect(JSON.stringify(input)===JSON.stringify(companyDraft()),
           'Commit must preserve an owner-accepted reason and omit an unsubmitted reason.');
-        reply({structuredContent:{instance,results:[{result:{id:1}}]}});
+        reply({structuredContent:{instance,results:[{index:0,result:{id:1}}]}});
         return;
       }
       if (stage >= 3) {
         expect(JSON.stringify(input) === JSON.stringify(companyDraft()),'Approval dropped literal Company JSON.');
-        reply({structuredContent:{instance,results:[{result:{record:{id:1,...input}}}]}});
+        reply({structuredContent:{instance,results:[{index:0,result:{record:{id:1,...input}}}]}});
         when('#reviews .receipt', () => {
           const json = Object.fromEntries([...frame.contentDocument.querySelectorAll('#reviews article pre')]
             .map(node => [node.previousElementSibling.textContent, JSON.parse(node.textContent)]));
@@ -595,42 +665,95 @@ addEventListener('message', event => {
       expect(input.sql_query === raw && input.name === label &&
         input.description === description,
         'Approval changed the reviewed SQL or metadata.');
-      reply({structuredContent:{instance,results:[{result:{id:1}}]}});
+      reply({structuredContent:{instance,results:[{index:0,result:{id:1}}]}});
       next();
     } else if (method === 'tools/call' && params.name === 'review_outcome' && [8,9,11].includes(stage)) {
       expect(params.arguments.status==='saved' &&
-        JSON.stringify(params.arguments.outcome.final_operations)===checkedOperations,
-        'The saved outcome must use the checked linked payload.');
-      reply({structuredContent:{status:'saved'}});
+        JSON.stringify(params.arguments.outcome.final_rows)===(stage===9?'[0,1]':'[0,1,2]'),
+        'The saved outcome must name the committed linked steps.');
+      reply({structuredContent:{status:'saved',saved_rows:stage===9?[0,1]:[0,1,2]}});
       next();
     } else if(method==='tools/call' && params.name==='review_outcome' && stage===16) {
       expect(importCommits===425&&params.arguments.status==='saved','The import must save exactly the included entries.');
-      reply({structuredContent:{status:'saved'}});
+      reply({structuredContent:{status:'saved',saved_rows:importRows.map((_,i)=>i).filter(i=>i!==1)}});
       next();
+    } else if(method==='tools/call' && params.name==='review_outcome' && [21,22].includes(stage)) {
+      expect(JSON.stringify(params.arguments.outcome.submission?.rows)==='[0,1]' &&
+        params.arguments.outcome.submission?.digest==='a'.repeat(64),
+        'Recovery must identify the checked submission without resending the inputs.');
+      expect(params.arguments.status==='uncertain' &&
+        JSON.stringify(params.arguments.outcome.final_rows)==='[0,1,2,3]',
+        'The card must ask about its original selection after losing the reply.');
+      concurrentOutcomeSent=true;
+      if(stage===22) {
+        reply({isError:true,structuredContent:{error:'unavailable'}});
+        when('#update:not([hidden]):not(:disabled)', button => {
+          expect(button.textContent==='Check saved entries','An unavailable outcome must offer a status check.');
+          button.click();
+          when('.receipt li:nth-child(5) a', link => {
+            const receipt=link.closest('.receipt');
+            expect(receipt.querySelector('p')?.textContent.startsWith('1 of 5') &&
+              receipt.querySelector('li:nth-child(1)')?.textContent.includes('Not confirmed') &&
+              link.pathname==='/companies/105',
+              'A status check must restore only saved positions and their authorised links.');
+            next();
+          });
+        });
+        return;
+      }
+      reply({structuredContent:{status:'edited_and_saved',saved_rows:[0,1,2,3]}});
     } else if(method==='tools/call' && params.name==='review_outcome' && stage>=19) {
       expect(params.arguments.status==='saved' &&
-        JSON.stringify(params.arguments.outcome.final_operations.map(o=>o.input.name))==='["Batch Zero","Batch One"]',
+        JSON.stringify(params.arguments.outcome.final_rows)===(stage===19?'[0,1,2]':'[0,1,3]'),
         'Final outcome must include previously saved and newly saved batches.');
       const status = frame.contentDocument.querySelector('#status');
       expect(status.dataset.tone!=='success',
         'The browser must not report a finished review before the stored outcome is acknowledged.');
-      expect(recoveredCommits===stage-18,'Finalizing a review must not repeat a business write.');
+      expect(recoveredCommits===1,'Finalizing a recovered review must not repeat a business write.');
+      if(stage===19) {
+        const rows=frame.contentDocument.querySelectorAll('.receipt li');
+        expect(!rows[1].querySelector('a')&&rows[2].querySelector('a')?.pathname==='/companies/103',
+          'A sparse replay link must stay with its operation index.');
+      }
       if(stage===20) {
         reply({isError:true,structuredContent:{error:'unavailable'}});
         when('#status[data-tone="warning"]', warning=>{
           expect(warning.textContent.includes('entries were saved') &&
             warning.textContent.includes('Do not save the entries again.'),
             'An unconfirmed review must distinguish saved entries from its outcome.');
-          expect(frame.contentDocument.querySelector('#approve').getAttribute('aria-disabled')==='true',
-            'An outcome refusal must not let the user repeat the commit.');
-          result.textContent='PASS: saved-query, Company JSON and responsive import review';
+          expect(frame.contentDocument.querySelector('#approve').textContent==='Finish review',
+            'Retried finalisation must offer only confirmation of the saved selection.');
+          next();
         });
         return;
       }
       outcomeAcknowledged=true;
-      reply({structuredContent:{status:'saved'}});
+      reply({structuredContent:{status:'saved',saved_rows:[0,1,2]}});
     } else if (method==='ui/update-model-context' && stage>=19) {
       const message=params.content?.[0]?.text;
+      if(stage===21) {
+        expect(message==='Check saved rows before proposing another write.' &&
+          params.structuredContent?.summary?.states?.done===4,
+          'The assistant must get the saved row count without a claim that the local submission succeeded.');
+        reply({});
+        when('#update:not([hidden]):not(:disabled)', button => {
+          const doc=frame.contentDocument;
+          const receipt=doc.querySelector('.receipt');
+          expect(doc.querySelector('#status').textContent==='Check the receipt for saved entries.' &&
+            receipt.querySelector('p')?.textContent.startsWith('4 of 5') &&
+            !doc.querySelector('#field-3-name') && !receipt.textContent.includes('After edit'),
+            'The card must report saved positions without presenting another tab’s save as the local edit.');
+          expect(button.textContent==='Check saved entries' && !receipt.querySelector('a'),
+            'A failed link refresh must leave confirmed positions and a read-only retry.');
+          button.click();
+          when('.receipt li:nth-child(4) a', link => {
+            expect(link.pathname==='/companies/104' && link.textContent.includes('saved record'),
+              'The read-only retry must restore the authorised link to the saved record.');
+            next();
+          });
+        });
+        return;
+      }
       if(message?.startsWith('Review complete')) {
         expect(stage===19&&outcomeAcknowledged,'The assistant must not receive a completion message before the stored outcome.');
         expect(frame.contentDocument.querySelector('#status').dataset.tone==='success',
@@ -641,9 +764,9 @@ addEventListener('message', event => {
       }
       reply({});
     } else if(method==='tools/call' && params.name==='review_outcome' && stage>=12) {
-      expect(JSON.stringify(params.arguments.outcome.final_operations[0].input)===JSON.stringify(companyDraft()),
-        'The outcome must report the approved payload including any owner-accepted reason.');
-      reply({structuredContent:{status:'saved'}});
+      expect(JSON.stringify(params.arguments.outcome.final_rows)==='[0]',
+        'The outcome must name the saved row.');
+      reply({structuredContent:{status:'saved',saved_rows:[0]}});
       next();
     } else if (id) {
       reply({});

@@ -15,10 +15,12 @@
 //! leave B every business value but her phone, keep the history of fields
 //! that are not personal (status), and leave E and its history alone. Exits
 //! non-zero when a check fails.
+use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity};
 use bilibi_authz::grants::Grants;
 use bilibi_company::{
     CompanyFieldValues, CompanyService, CreateOutcome, NewCompany, SERVICE as COMPANIES,
 };
+use bilibi_core::agent::{AgentAccess, AgentClaims, OAuthError};
 use bilibi_custom_fields::{CustomFields, NewField};
 use bilibi_database::Db;
 use bilibi_database::MutationBoundary;
@@ -26,11 +28,11 @@ use bilibi_party_ids::{OrganisationId, PersonId};
 use bilibi_personal_data::Identifier;
 use bilibi_privacy::{ConfirmedRecord, NewRequest, Privacy, RequestKind, RequestView, SERVICE};
 use bilibi_settings::{Settings, Target};
-use bilibi_tenancy::Scope;
+use bilibi_tenancy::{ProofFuture, Scope};
 use serde_json::{json, Value};
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
-use tokio_postgres::Client;
+use tokio_postgres::{Client, Transaction};
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
@@ -43,6 +45,30 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 )]
 #[path = "../../../base/privacy/examples/support/erasure.rs"]
 mod erasure_approval;
+
+struct ReviewAuthority<'a> {
+    access: &'a AgentAccess,
+    claims: &'a AgentClaims,
+}
+
+impl PlanAuthority for ReviewAuthority<'_> {
+    fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
+        Box::pin(async move {
+            let scope = self
+                .access
+                .prove(tx, self.claims, true, "Company privacy walkthrough", None)
+                .await
+                .map_err(|error| match error {
+                    OAuthError::Other(error) => error,
+                    _ => bilibi_database::Error::Unauthorized,
+                })?;
+            Ok(PlanIdentity {
+                scope,
+                credential_binding: format!("agent-connection:{}", self.claims.connection),
+            })
+        })
+    }
+}
 
 const STORE: &str = "core/company.companies";
 const EMAIL: &str = "ada@lovelace.test";
@@ -515,18 +541,19 @@ async fn main() -> Result<()> {
             &[&id, &agent_session, &a_excluded_card, &admin.user(), &a_excluded_orig, &a_step1_batches, &a_step1_refs, &connection.id],
         ).await?;
     }
+    let authority = ReviewAuthority {
+        access: &agent_access,
+        claims: &claims,
+    };
     reviews
         .finish_agent(
             db,
             &agent_scope,
+            &authority,
             review_a_uncertain_server_committed,
             "uncertain",
             json!({
-                "summary": {"total": 2, "states": {"excluded": 1, "uncertain": 1}},
-                "final_operations": [a_op],
-                "final_rows": [1],
-                "results": [null],
-                "reason": "The host did not confirm the commit outcome."
+                "total": 2, "excluded": 1, "final_rows": [1]
             }),
         )
         .await?;
@@ -534,11 +561,11 @@ async fn main() -> Result<()> {
         .finish_agent(
             db,
             &agent_scope,
+            &authority,
             review_a_saved_no_results,
             "saved",
             json!({
-                "summary": {"total": 2, "states": {"excluded": 1, "saved": 1}},
-                "final_operations": [a_op]
+                "total": 2, "excluded": 1, "final_rows": [1]
             }),
         )
         .await?;
@@ -835,19 +862,16 @@ async fn main() -> Result<()> {
         review_a_uncertain_server_committed,
         review_a_saved_no_results,
     ] {
-        let finished_outcome = client
+        let finished = client
             .query_one(
-                "SELECT outcome FROM base_agent_api_reviews WHERE tenant_id=1 AND id=$1",
+                "SELECT status,outcome FROM base_agent_api_reviews WHERE tenant_id=1 AND id=$1",
                 &[&id],
             )
-            .await?
-            .get::<_, Value>(0);
+            .await?;
         ensure(
-            finished_outcome["final_operations"][0]["input"]["name"] == "[erased]"
-                && finished_outcome["final_operations"][0]["input"]["metadata"] == "[erased]"
-                && finished_outcome["final_operations"][0]["input"]["scope_activities"]
-                    == "[erased]",
-            &format!("sole-proprietorship review {id} scrubs final_operations even when outcome results are null or omitted"),
+            finished.get::<_, String>(0) == "edited_and_saved"
+                && finished.get::<_, Value>(1) == json!({}),
+            &format!("review {id} confirms the included row without retaining its values"),
         )?;
     }
     let role_row = client

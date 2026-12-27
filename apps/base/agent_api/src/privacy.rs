@@ -5,8 +5,8 @@
 //!   `original_operations`, and any partial `committed_batches`.
 //! - When terminal (`saved`, `edited_and_saved`, `cancelled`, `uncertain`,
 //!   `replaced`), `card`, `original_operations`, and `committed_batches` are
-//!   cleared; `outcome` keeps `summary`, `final_operations`, and `results` (with
-//!   `writeOnly` fields already scrubbed) so `review_status` can report it.
+//!   cleared. New receipts retain only row references and status. Older
+//!   outcomes may still contain operations and results and need erasure.
 //! - On privacy erasure, confirmed reviews matching the subject's identifiers
 //!   are cancelled (if pending) and redacted through the `base/agent_api.reviews`
 //!   store; unheld erased Companies also scrub their copied fields (including
@@ -61,7 +61,10 @@ pub struct ErasedCompany {
 #[derive(Deserialize)]
 struct RecordRef {
     step: usize,
+    // A saved row may have no associated record.
+    #[serde(default)]
     kind: String,
+    #[serde(default)]
     id: i64,
 }
 
@@ -125,8 +128,8 @@ impl Reviews {
             let mut original: Value = row.get(4);
             let mut batches: Value = row.get(5);
             let mut outcome: Option<Value> = row.get(6);
-            let refs_val: Value = row.get(7);
-            let refs: Vec<RecordRef> = serde_json::from_value(refs_val).unwrap_or_default();
+            let mut refs_val: Value = row.get(7);
+            let refs: Vec<RecordRef> = serde_json::from_value(refs_val.clone()).unwrap_or_default();
             let pending = matches!(status.as_str(), "open" | "refused");
 
             let matched = matched_companies(&refs, &original, &batches, outcome.as_ref(), &by_id);
@@ -147,19 +150,30 @@ impl Reviews {
                     json!([]),
                     json!([]),
                     Some(json!({"reason": ERASED})),
+                    refs_val,
                     true,
                 ));
                 continue;
             }
             let mut changed = false;
+            // A mixed receipt can stay readable for its other rows.
+            for item in refs_val.as_array_mut().into_iter().flatten() {
+                if item["kind"] == "company"
+                    && item["id"]
+                        .as_i64()
+                        .and_then(|id| by_id.get(&id))
+                        .is_some_and(|c| c.sole_proprietorship)
+                {
+                    if let Some(fields) = item.as_object_mut() {
+                        changed |= fields.remove("workplace").is_some();
+                    }
+                }
+            }
             changed |= scrub_operations_array(&mut original, &matched.draft_steps, &by_id);
             changed |= scrub_card(&mut card, &matched.draft_steps, &by_id);
             changed |= scrub_batches(&mut batches, &matched.committed_steps, &by_id);
             if let Some(outcome_obj) = outcome.as_mut() {
                 changed |= scrub_outcome(outcome_obj, &matched, &by_id);
-            }
-            if !changed {
-                continue;
             }
             let fully_erased = review_fully_erased(
                 &refs,
@@ -170,6 +184,11 @@ impl Reviews {
                 &matched,
                 &by_id,
             );
+            // A minimal receipt has no copied fields to scrub. Erasure
+            // still withdraws access to its record references.
+            if !changed && !fully_erased {
+                continue;
+            }
             updates.push((
                 seq,
                 review_id,
@@ -178,6 +197,7 @@ impl Reviews {
                 original,
                 batches,
                 outcome,
+                refs_val,
                 fully_erased,
             ));
         }
@@ -187,14 +207,14 @@ impl Reviews {
         tx.mutate(move |sql| {
             Box::pin(async move {
                 let mut changes = Vec::with_capacity(updates.len());
-                for (seq, review_id, cancel, card, original, batches, outcome, mark_erased) in
+                for (seq, review_id, cancel, card, original, batches, outcome, refs_val, mark_erased) in
                     updates
                 {
                     sql.execute(
                         "UPDATE base_agent_api_reviews \
                          SET status=CASE WHEN $3 THEN 'cancelled' ELSE status END, \
                              ended_at=CASE WHEN $3 THEN coalesce(ended_at,clock_timestamp()) ELSE ended_at END, \
-                             card=$4,original_operations=$5,committed_batches=$6,outcome=$7, \
+                             card=$4,original_operations=$5,committed_batches=$6,outcome=$7,record_refs=$9, \
                              erased_at=CASE WHEN $8 THEN coalesce(erased_at,clock_timestamp()) ELSE erased_at END \
                          WHERE tenant_id=$1 AND id=$2",
                         &[
@@ -206,6 +226,7 @@ impl Reviews {
                             &batches,
                             &outcome,
                             &mark_erased,
+                            &refs_val,
                         ],
                     )
                     .await?;

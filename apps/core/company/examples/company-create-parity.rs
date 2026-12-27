@@ -1502,7 +1502,7 @@ async fn main() -> Result<(), Error> {
     let request = tool(
         "review_outcome",
         json!({"review_id":review_id,"status":"saved",
-            "outcome":{"final_operations":checked_operations}}),
+            "outcome":{"final_rows":[0,1],"total":2,"excluded":0}}),
     );
     let completed = send(
         db,
@@ -1657,7 +1657,7 @@ async fn main() -> Result<(), Error> {
         .ok_or("could not mount multi-batch browser review")?;
     let batch_0_commit = tool(
         "commit",
-        json!({"review_id":batch_review_id,"review_rows":[0],"operations":[{"key":CREATE,"input":batch_c0}]}),
+        json!({"review_id":batch_review_id,"review_rows":[0],"review_unchanged":[1],"operations":[{"key":CREATE,"input":batch_c0}]}),
     );
     let batch_0_saved = send(
         db,
@@ -1700,7 +1700,10 @@ async fn main() -> Result<(), Error> {
             && replace_refused["result"]["structuredContent"]["fields"]["replaces"].is_array()
             && batch_status == "open"
             && committed_batches.as_array().is_some_and(|b| b.len() == 1 && b[0]["rows"] == json!([0]))
-            && record_refs == json!([{"step":0,"kind":"company","id":batch_0_id}]),
+            && record_refs[0]["step"] == 0 && record_refs[0]["kind"] == "company"
+            && record_refs[0]["id"] == batch_0_id && record_refs[0]["workplace"]["tenant"] == tenant
+            && committed_batches[0].get("results").is_none()
+            && committed_batches[0].get("operations").is_none(),
         (replace_refused, batch_status, committed_batches, record_refs),
     );
     let replay_batch_0 = tool(
@@ -1743,12 +1746,14 @@ async fn main() -> Result<(), Error> {
         .events
         .iter()
         .find(|(name, _)| *name == "app-frame")
-        .map(|(_, event)| &event["message"]["params"]["structuredContent"]["committed_batches"]);
+        .map(|(_, event)| &event["message"]["params"]["structuredContent"]);
     checks.check(
         "reloading a partially saved review hydrates its committed_batches into the browser card",
-        card_batches.is_some_and(|b| {
-            b.as_array()
-                .is_some_and(|arr| arr.len() == 1 && arr[0]["rows"] == json!([0]))
+        card_batches.is_some_and(|card| {
+            card["review_unchanged"] == json!([1])
+                && card["committed_batches"]
+                    .as_array()
+                    .is_some_and(|arr| arr.len() == 1 && arr[0]["rows"] == json!([0]))
         }),
         &init_reply.events,
     );
@@ -1777,10 +1782,7 @@ async fn main() -> Result<(), Error> {
     );
     let batch_done = tool(
         "review_outcome",
-        json!({"review_id":batch_review_id,"status":"saved","outcome":{"final_operations":[
-            {"key":CREATE,"input":batch_c0},
-            {"key":CREATE,"input":batch_c1}
-        ]}}),
+        json!({"review_id":batch_review_id,"status":"saved","outcome":{"final_rows":[0,1],"total":2,"excluded":0}}),
     );
     send(
         db,

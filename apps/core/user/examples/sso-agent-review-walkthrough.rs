@@ -335,7 +335,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .call(
             db,
             "plan",
-            json!({"operations": [{"key": OPERATION, "input": entered.clone()}]}),
+            json!({"review_id":review_id, "operations": [{"key": OPERATION, "input": entered.clone()}]}),
         )
         .await?;
     prove(
@@ -347,7 +347,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             db,
             "commit",
             json!({
-                "request_key":preview["request_key"], "operations": [{"key": OPERATION, "input": entered}],
+                "review_id":review_id, "review_rows":[0], "operations": [{"key": OPERATION, "input": entered}],
                 "step_up_code": format!(
                     "core.user.authenticator:{}",
                     authenticator_code(&authenticator, 0)
@@ -420,10 +420,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     db.release();
 
-    let final_operations = json!([{
-        "key": OPERATION,
-        "input": {"company_id": 1, "configuration": configuration},
-    }]);
     agent
         .call(
             db,
@@ -431,7 +427,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             json!({
                 "review_id": review_id,
                 "status": "saved",
-                "outcome": {"final_operations": final_operations, "results": committed["results"]},
+                "outcome": {"final_rows":[0],"total":1,"excluded":0},
             }),
         )
         .await?;
@@ -440,11 +436,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     prove(
         "review status reports the saved outcome",
-        status["status"] == "saved",
+        status["status"] == "edited_and_saved",
     )?;
     prove(
         "review status outcome omits both secret values",
-        !contains(&status, &draft_secret) && !contains(&status, &entered_secret),
+        !contains(&status, &draft_secret)
+            && !contains(&status, &entered_secret)
+            && !contains(&status, &configuration)
+            && status["saved_rows"] == json!([0]),
     )?;
 
     println!("Walkthrough complete; no secret value was printed.");

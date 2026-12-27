@@ -393,7 +393,11 @@ impl BrowserReviewPage {
         message: Value,
     ) -> Result<LiveBody> {
         Ok(LiveBody {
-            html: self.html(db, scope, review).await?,
+            html: if review.pending() {
+                self.html(db, scope, review).await?
+            } else {
+                self.render(review, true, false)?
+            },
             events: vec![(
                 "app-frame",
                 json!({"frame": self.frame, "message": message}),
@@ -450,6 +454,7 @@ fn review_error(error: bilibi_agent_api::Error) -> Error {
 }
 
 struct BrowserReviewAuthority {
+    records: Arc<bilibi_records::Records>,
     access: Arc<AgentAccess>,
     claims: crate::AgentClaims,
     tenant: i64,
@@ -485,6 +490,10 @@ impl BrowserReviewAuthority {
     }
 }
 impl PlanAuthority for BrowserReviewAuthority {
+    fn record_on_path(&self, path: &str) -> Option<(&'static str, String)> {
+        self.records.record_on_path(path)
+    }
+
     fn verify<'a>(
         &'a self,
         tx: &'a tokio_postgres::Transaction<'_>,
@@ -552,7 +561,16 @@ impl BrowserReviewPage {
             .browser(db, scope, &self.review)
             .await
             .map_err(review_error)?;
-        if !review.pending() {
+        let terminal_retry = message["method"] == "tools/call"
+            && matches!(
+                message.pointer("/params/name").and_then(Value::as_str),
+                Some("review_status" | "review_outcome")
+            )
+            && message
+                .pointer("/params/arguments/review_id")
+                .and_then(Value::as_str)
+                == Some(self.review.as_str());
+        if !review.pending() && !terminal_retry {
             return Ok(LiveBody {
                 html: self.html(db, scope, &review).await?,
                 ..LiveBody::default()
@@ -578,6 +596,7 @@ impl BrowserReviewPage {
             .and_then(ClientIdentity::parse);
         let trace = format!("review-{}", self.review);
         let authority = BrowserReviewAuthority {
+            records: self.pages.records.clone(),
             access: self.pages.access.clone(),
             claims: claims.clone(),
             tenant: review.tenant,

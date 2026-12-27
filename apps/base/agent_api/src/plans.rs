@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 use std::{future::Future, sync::Arc};
 use tokio_postgres::Transaction;
 
-const WORKPLACE_PROOF_BOUNDS: &str = "SET LOCAL lock_timeout = '150ms'";
+pub(crate) const WORKPLACE_PROOF_BOUNDS: &str = "SET LOCAL lock_timeout = '150ms'";
 
 pub(super) async fn max_operations(settings: &Settings, client: &dyn ReadClient) -> Result<u64> {
     settings
@@ -189,6 +189,17 @@ fn discard_unrecovered<T>(db: &mut Db, result: &Result<T>) {
     ) {
         db.discard();
     }
+}
+
+enum PreviewReceipt<'a> {
+    None,
+    Issue,
+    Batch {
+        id: &'a str,
+        rows: &'a [usize],
+        browser: bool,
+        encoded: String,
+    },
 }
 
 impl Plans {
@@ -576,8 +587,14 @@ impl Plans {
         authority: &dyn PlanAuthority,
         operations: &[PlannedOperation],
     ) -> Result<Value> {
-        self.preview_inner(db, authority, operations, false, WorkplaceSource::Current)
-            .await
+        self.preview_inner(
+            db,
+            authority,
+            operations,
+            PreviewReceipt::None,
+            WorkplaceSource::Current,
+        )
+        .await
     }
 
     /// Agent transports give the caller a key to echo with this exact write.
@@ -587,8 +604,14 @@ impl Plans {
         authority: &dyn PlanAuthority,
         operations: &[PlannedOperation],
     ) -> Result<Value> {
-        self.preview_inner(db, authority, operations, true, WorkplaceSource::Current)
-            .await
+        self.preview_inner(
+            db,
+            authority,
+            operations,
+            PreviewReceipt::Issue,
+            WorkplaceSource::Current,
+        )
+        .await
     }
 
     pub(crate) async fn preview_card(
@@ -597,9 +620,28 @@ impl Plans {
         authority: &dyn PlanAuthority,
         operations: &[PlannedOperation],
         id: &str,
+        rows: Option<&[usize]>,
+        browser: bool,
     ) -> Result<Value> {
-        self.preview_inner(db, authority, operations, false, WorkplaceSource::Card(id))
-            .await
+        // Commit keys cover the submitted operations before preview defaults.
+        let receipt = match rows {
+            None => PreviewReceipt::None,
+            Some(rows) if rows.len() == operations.len() => PreviewReceipt::Batch {
+                id,
+                rows,
+                browser,
+                encoded: canonical(&json!(operations)).to_string(),
+            },
+            Some(_) => return Err(Error::Forbidden),
+        };
+        self.preview_inner(
+            db,
+            authority,
+            operations,
+            receipt,
+            WorkplaceSource::Card(id),
+        )
+        .await
     }
 
     async fn preview_inner(
@@ -607,7 +649,7 @@ impl Plans {
         db: &mut Db,
         authority: &dyn PlanAuthority,
         operations: &[PlannedOperation],
-        issue: bool,
+        receipt: PreviewReceipt<'_>,
         mut source: WorkplaceSource<'_>,
     ) -> Result<Value> {
         let mut operations = operations.to_vec();
@@ -617,14 +659,14 @@ impl Plans {
             .prepare_previews(db, None, authority, operations, None, &mut source)
             .await?;
         // A door issues a receipt. An ordinary page preview only reads.
-        let client = if issue {
+        let client = if matches!(receipt, PreviewReceipt::Issue) {
             db.get_mut().await
         } else {
             db.get_mut_to_read().await
         }
         .map_err(bilibi_database::Error::from)?;
         let result = self
-            .preview_on(client, authority, operations, &prepared, issue, source)
+            .preview_on(client, authority, operations, &prepared, receipt, source)
             .await;
         discard_unrecovered(db, &result);
         result
@@ -674,7 +716,7 @@ impl Plans {
         authority: &dyn PlanAuthority,
         operations: &[PlannedOperation],
         prepared: &[PreviewFacts],
-        issue: bool,
+        receipt: PreviewReceipt<'_>,
         source: WorkplaceSource<'_>,
     ) -> Result<Value> {
         let mut tx = client
@@ -731,9 +773,21 @@ impl Plans {
         )
         .await?;
         let mut response = json!({"valid":valid,"work_company_id":work_company_id,"operations":shown_operations,"results":results,"meta":{"content_notice":CONTENT_NOTICE}});
-        if issue {
-            response["request_key"] =
-                json!(Receipt::issue(&tx, &identity, &encoded, &plan_scope).await?);
+        match receipt {
+            PreviewReceipt::Issue => {
+                response["request_key"] =
+                    json!(Receipt::issue(&tx, &identity, &encoded, &plan_scope).await?)
+            }
+            PreviewReceipt::Batch {
+                id,
+                rows,
+                browser,
+                encoded,
+            } if valid => {
+                response["submission"] =
+                    crate::receipt::submission(&identity, id, rows, browser, &encoded)?;
+            }
+            _ => {}
         }
         if let Some(agent) = plan_scope.agent() {
             response["permission"] = json!(agent.permission().code());
@@ -850,7 +904,7 @@ impl Plans {
         }
         let source = WorkplaceSource::Plan(workplace.ok_or(Error::Forbidden)?);
         let mut plan = self
-            .preview_inner(db, authority, operations, false, source)
+            .preview_inner(db, authority, operations, PreviewReceipt::None, source)
             .await?;
         plan["request_key"] = json!(key);
         Ok(plan)
@@ -1132,8 +1186,7 @@ impl Plans {
             if valid {
                 return self
                     .finish_commit_session(session, request, reservations, prepared, false)
-                    .await
-                    .map(CompletedCommit::Write);
+                    .await;
             }
             if !can_retry_simulated {
                 session.tx.rollback().await?;
@@ -1181,7 +1234,6 @@ impl Plans {
         }
         self.finish_commit_session(session, request, sim_reservations, prepared, true)
             .await
-            .map(CompletedCommit::Write)
     }
     async fn finish_commit_session(
         &self,
@@ -1190,7 +1242,7 @@ impl Plans {
         reservations: crate::PreviewReservations<'_>,
         prepared: (&[PreviewFacts], &[Option<Value>]),
         preview_before_step: bool,
-    ) -> std::result::Result<Value, DoorError> {
+    ) -> std::result::Result<CompletedCommit, DoorError> {
         let (preview_prepared, prepared) = prepared;
         let CommitRequest {
             scope,
@@ -1260,6 +1312,7 @@ impl Plans {
                 reservations.lock_rows(tx.sql(), &work_scope, owner).await?;
             }
             let mut committed = Vec::new();
+            let mut review_refs = Vec::new();
             let mut resolved_inputs = Vec::with_capacity(operations.len());
             let mut audit_events = Vec::new();
             let step_reservations = crate::PreviewReservations::default();
@@ -1316,10 +1369,10 @@ impl Plans {
                 let staged = prepared[index].as_ref();
                 crate::file::require_staged(owner, &input, staged)?;
                 let staged = staged.or(preview_prepared[index].value());
-                let result = match owner
-                    .commit_prepared(&mut tx, &scope, &input, staged)
-                    .await
-                {
+                if claimed.is_some() {
+                    tx.track_step_records();
+                }
+                let result = match owner.commit_prepared(&mut tx, &scope, &input, staged).await {
                     Ok(result) => result,
                     Err(error) => {
                         return Err(MissingCapability::owner_error(
@@ -1333,10 +1386,48 @@ impl Plans {
                         .await);
                     }
                 };
+                let envelope = result.envelope(&op.key);
+                if let Some(batch) = &claimed {
+                    let changes = tx.take_step_records();
+                    let mut reference = json!({"step": batch.row_indices[index]});
+                    if registered.output["x-one-time-secret"] != true {
+                        let step = crate::result_page::CommittedStep {
+                            key: &op.key,
+                            title: registered.definition.title,
+                            owner,
+                            input: &input,
+                            output: &envelope["result"],
+                        };
+                        if let Some((kind, id)) = crate::receipt::written_record(
+                            authority,
+                            &self.registry,
+                            &step,
+                            &changes,
+                        ) {
+                            reference["kind"] = json!(kind);
+                            reference["id"] = json!(id);
+                            reference["workplace"] = json!(Workplace::capture(&scope));
+                        } else if crate::privacy::is_company_key(&op.key) {
+                            if let Some(id) = input
+                                .get("company_id")
+                                .or_else(|| input.get("id"))
+                                .or_else(|| step.output.get("company_id"))
+                                .and_then(Value::as_i64)
+                                .filter(|id| *id > 0)
+                            {
+                                reference["kind"] = json!("company");
+                                reference["id"] = json!(id);
+                            }
+                        }
+                    }
+                    review_refs.push(reference);
+                }
                 if let Some(event) = owner.audit_event(&op.key) {
                     audit_events.push(event);
                 }
-                committed.push(json!({"index":index,"key":op.key,"created":owner.creates(),"result":result.envelope(&op.key)}));
+                committed.push(
+                    json!({"index":index,"key":op.key,"created":owner.creates(),"result":envelope}),
+                );
                 resolved_inputs.push((registered.definition.title, owner, input));
             }
             // Reprove the credential and workplace after owner execution, including
@@ -1405,6 +1496,23 @@ impl Plans {
                 begins_workplace,
                 operations.len() > 1,
             )?;
+            if let (Some(claim), Some(claimed)) = (review_commit, claimed.as_ref()) {
+                crate::review_batches::record_batch(
+                    tx.sql(),
+                    &self.registry,
+                    &work_scope,
+                    claim,
+                    operations,
+                    &review_refs,
+                    &claimed.row_indices,
+                )
+                .await?;
+                let review_id = claim.id.to_owned();
+                let changed = claim.reviews.changed.clone();
+                tx.after_commit(move || {
+                    let _ = changed.send(review_id);
+                });
+            }
             let steps: Vec<crate::result_page::CommittedStep<'_>> = operations
                 .iter()
                 .zip(&committed)
@@ -1436,17 +1544,6 @@ impl Plans {
                 }
             }
             let links = crate::result_page::collect_links(&resolved_links);
-            if let (Some(claim), Some(claimed)) = (review_commit, claimed.as_ref()) {
-                crate::review_batches::record_batch(
-                    tx.sql(),
-                    &self.registry,
-                    claim.id,
-                    operations,
-                    &committed,
-                    &claimed.row_indices,
-                )
-                .await?;
-            }
             Ok::<_, DoorError>((committed, links, audit_events))
         }
         .await
@@ -1472,14 +1569,11 @@ impl Plans {
             }
         }
         if let Some(receipt) = receipt {
-            if let Err(error) = receipt
-                .save(
-                    tx.sql(),
-                    &work_scope,
-                    &self.stored_answer(operations, &answer),
-                )
-                .await
-            {
+            let stored = match claimed {
+                Some(batch) => json!({"review_rows":batch.row_indices}),
+                None => self.stored_answer(operations, &answer),
+            };
+            if let Err(error) = receipt.save(tx.sql(), &work_scope, &stored).await {
                 tx.rollback().await?;
                 return Err(error.into());
             }
@@ -1501,7 +1595,7 @@ impl Plans {
             }
             return Err(error.into());
         }
-        Ok(answer)
+        Ok(CompletedCommit::Write(answer))
     }
 }
 impl Plans {
