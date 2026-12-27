@@ -28,15 +28,23 @@ const FILLER: &[&str] = &[
 
 pub struct Request<'a> {
     text: &'a str,
-    phrase: String,
+    lowercase: String,
+    without_courtesy: Option<String>,
     terms: BTreeSet<String>,
 }
 
 pub fn request(text: &str) -> Request<'_> {
     let lowercase = text.to_lowercase();
-    let phrase: Vec<_> = words(&lowercase).collect();
-    let phrase = phrase.strip_prefix(&["please"]).unwrap_or(&phrase);
+    let original: Vec<_> = words(&lowercase).collect();
+    let phrase = original.strip_prefix(&["please"]).unwrap_or(&original);
+    let phrase = match phrase {
+        ["can" | "could" | "will" | "would", "you", rest @ ..] => rest,
+        _ => phrase,
+    };
+    let phrase = phrase.strip_prefix(&["please"]).unwrap_or(phrase);
     let phrase = phrase.strip_suffix(&["please"]).unwrap_or(phrase);
+    let without_courtesy =
+        (!phrase.is_empty() && phrase.len() < original.len()).then(|| phrase.join(" "));
     let mut terms = tokens(text);
     let filler: BTreeSet<String> = FILLER.iter().map(|word| stem(word)).collect();
     if !terms.is_subset(&filler) {
@@ -44,7 +52,8 @@ pub fn request(text: &str) -> Request<'_> {
     }
     Request {
         text,
-        phrase: phrase.join(" "),
+        lowercase,
+        without_courtesy,
         terms,
     }
 }
@@ -67,8 +76,11 @@ pub fn rank(
     body: Option<&str>,
 ) -> Option<(Match, u64)> {
     let exact = |field: &str| {
-        !query.phrase.is_empty()
-            && query.phrase.split_whitespace().eq(words(&field.to_lowercase()))
+        let field = field.to_lowercase();
+        let same_words = |phrase: &str| words(phrase).eq(words(&field));
+        words(&field).next().is_some()
+            && (same_words(&query.lowercase)
+                || query.without_courtesy.as_deref().is_some_and(same_words))
     };
     let kind = if query.text == key {
         Match::Key
@@ -86,7 +98,7 @@ pub fn rank(
         return Some((kind, 0));
     }
     let score = score(&query.terms, key, title, keywords, summary, body);
-    (kind != Match::Partial || score > 0).then_some((kind, score))
+    (score > 0).then_some((kind, score))
 }
 
 fn stem(word: &str) -> String {
