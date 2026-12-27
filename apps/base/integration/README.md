@@ -196,7 +196,7 @@ Run the existing public-site walkthrough with a fresh disposable database, `BILI
 
 ## API exchanges
 
-Open **Administration › System › Integrations › API exchanges**.
+Open **Administration › System › API exchanges**.
 
 `/system/api-exchanges` and `/system/api-exchanges/{id}` (`src/web.rs`,
 `templates/`, service `base/integration.pages`). The list runs the shared flexible table

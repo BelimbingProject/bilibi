@@ -13,7 +13,7 @@
 {% call ui::section_heading(title=heading, description_html=description) %}{% endcall %}
 {% include "two_factor_body.html" %}
 {% else %}
-{% call settings::layout(header=header, current=current, heading=heading, description_html=description) %}
+{% call settings::layout(header=header, current=current, show_ownership=show_ownership, heading=heading, description_html=description) %}
 {% include "two_factor_body.html" %}
 {% endcall %}
 {% endif %}

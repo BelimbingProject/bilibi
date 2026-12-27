@@ -1,5 +1,5 @@
 //! The `base/authz.pages` adapter: it dispatches each discovered route's
-//! operation to its screen (capabilities in `capabilities_web.rs`, roles in
+//! operation to its screen (roles in
 //! `roles_web.rs`, field restrictions in `restrictions_web.rs`) and owns the
 //! decision-log screen itself.
 //!
@@ -563,7 +563,6 @@ impl Page<Scope, Error> for Pages {
     fn title(&self, operation: &str) -> Option<&'static str> {
         Some(match operation {
             "decision-logs" => "Decision logs",
-            "capabilities" => "Capabilities",
             "roles" => "Roles",
             "role-create" => "Create role",
             restrictions_web::OPERATION => "Field restrictions",
@@ -582,10 +581,6 @@ impl Page<Scope, Error> for Pages {
                     self.view(db, scope, &mut parse(request.query)?, &mut columns())
                         .await?
                 }
-                "capabilities" => crate::capabilities_web::view(
-                    &mut crate::capabilities_web::parse(request.query)?,
-                    &crate::capabilities_web::columns(),
-                )?,
                 "roles" => {
                     self.roles_view(
                         db,
@@ -635,10 +630,6 @@ impl Page<Scope, Error> for Pages {
                     pages: self.clone(),
                     state: parse(request.query)?,
                     columns: columns(),
-                }),
-                "capabilities" => Box::new(crate::capabilities_web::Capabilities {
-                    state: crate::capabilities_web::parse(request.query)?,
-                    columns: crate::capabilities_web::columns(),
                 }),
                 "roles" => Box::new(crate::roles_web::Roles {
                     pages: self.clone(),

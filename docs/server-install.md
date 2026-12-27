@@ -485,7 +485,7 @@ python3 path/to/release-proof.py sign --artifact "$asset" --private-key "$RELEAS
 
 Use `--kind installer --target x86_64-unknown-linux-gnu` for the installer and `--kind server-tools --target server-tools` for server tools. The workflow must not modify an asset after signing it. Bilibi accepts exactly one signature from the pinned key and exact canonical statement; a different digest, repository, workflow, tag, kind or target is refused. The public key is not secret. Rotate it only through the installation owner's fresh-2FA `base.software.trust` operation.
 
-Before preparing a release with customer code, follow the [installation policy](../apps/base/system/README.md#installation-policy-srcinstallation_editorrs) and [build-time admission requirements](versions.md#versions-inside-the-program). The [installer contract](../apps/installer/README.md) covers admission, rollback and preservation of the owner's policy during recovery.
+Before preparing a release with customer code, follow the [installation policy](../apps/base/system/README.md#installation-policy-srcinstancesrs) and [build-time admission requirements](versions.md#versions-inside-the-program). The [installer contract](../apps/installer/README.md) covers admission, rollback and preservation of the owner's policy during recovery.
 
 ### Focused component builds
 
@@ -578,7 +578,7 @@ AI bots are programs, not browsers. A browser check in front of Bilibi lets a pe
 | | |
 | --- | --- |
 | **Symptom** | The app gets its code approved and a token, then its first `/mcp` or `/api/v1` request answers with an HTML page instead of JSON. Cloudflare's reads `403`, "Error 1010: Access denied", "blocked access based on your browser's signature". |
-| **How to tell** | Every answer Bilibi gives on these paths is JSON. The blocked request never reached Bilibi, so it is missing from **Administration › System › Integrations › API exchanges**. |
+| **How to tell** | Every answer Bilibi gives on these paths is JSON. The blocked request never reached Bilibi, so it is missing from **Administration › System › API exchanges**. |
 | **Cause** | A rule that expects a browser: Cloudflare's Browser Integrity Check, Bot Fight Mode, or a managed or JavaScript challenge. |
 | **Fix** | Skip that check for the paths programs call, and only for them. |
 

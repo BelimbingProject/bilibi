@@ -361,7 +361,6 @@ struct ViewerAccess {
     capabilities: BTreeSet<&'static str>,
     operator: bool,
     owner: bool,
-    core_admin: bool,
     delegated_company: bool,
     work_capabilities: BTreeSet<&'static str>,
 }
@@ -378,14 +377,10 @@ impl ViewerAccess {
         let operator = effective.operator
             && scope.principal().is_none()
             && scope.actor().kind() == AccountKind::Staff;
-        let mut need_core_admin = false;
         let mut need_delegated = false;
         let mut work_checks: BTreeSet<&'static str> = BTreeSet::new();
         for (_, route, _) in candidates {
             match route.access.base() {
-                Access::OperatorCapability(bilibi_system_instance::INSTANCE_MANAGE) => {
-                    need_core_admin = true;
-                }
                 Access::OperatorCapability(GLOBAL_SETTINGS_MANAGE) => {
                     need_delegated = true;
                 }
@@ -405,11 +400,6 @@ impl ViewerAccess {
                 _ => {}
             }
         }
-        let core_admin = if need_core_admin && operator {
-            bilibi_system_instance::core_administrator(tx, scope).await?
-        } else {
-            false
-        };
         let delegated_company = if need_delegated {
             has_delegated_company(settings, parties, tx, scope).await?
         } else {
@@ -429,7 +419,6 @@ impl ViewerAccess {
             capabilities: effective.allowed,
             operator,
             owner: effective.owner,
-            core_admin,
             delegated_company,
             work_capabilities,
         })
@@ -443,13 +432,6 @@ impl ViewerAccess {
             Access::Capability(key) => held(key),
             Access::AnyOf(keys) => keys.iter().any(|key| held(key)),
             Access::Operator => self.operator,
-            Access::OperatorCapability(bilibi_system_instance::INSTANCE_MANAGE) => {
-                self.operator
-                    && self
-                        .capabilities
-                        .contains(bilibi_system_instance::INSTANCE_MANAGE)
-                    && self.core_admin
-            }
             Access::OperatorCapability(GLOBAL_SETTINGS_MANAGE) => {
                 (self.operator && self.capabilities.contains(GLOBAL_SETTINGS_MANAGE))
                     || self.delegated_company

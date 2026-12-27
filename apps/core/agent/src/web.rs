@@ -1268,6 +1268,7 @@ struct ConnectionsView<'a> {
     jobs: Vec<(&'static str, String, Html)>,
     flash: FlashMap<'a>,
     header: Html,
+    show_ownership: bool,
     table: Html,
     history: Html,
     pending: Option<i64>,
@@ -1749,6 +1750,10 @@ impl ConnectionsPage {
             }
         }
         let setup = self.setup(db, scope).await?;
+        let show_ownership = {
+            let client = db.get().await?;
+            bilibi_tenancy::ownership_visible(&**client, scope).await?
+        };
         let prompt = setup.as_ref().map(|setup| setup.prompt.clone());
         let show_setup = prompt.is_some();
         html(ConnectionsView {
@@ -1760,6 +1765,7 @@ impl ConnectionsPage {
                 title: Html::text("My settings"),
                 ..bilibi_ui::Header::default()
             }))?,
+            show_ownership,
             table: render(Html::render(&table))?,
             history: if has_earlier {
                 render(Html::render(&Button {

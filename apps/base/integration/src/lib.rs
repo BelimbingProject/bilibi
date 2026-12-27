@@ -1051,7 +1051,7 @@ bilibi_menu::contribute!(
         "API exchanges",
         "/system/api-exchanges"
     )
-    .under("admin.system.integrations")
+    .under("admin.system")
     .requires(bilibi_menu::Requirement::Capability(LIST))
-    .order(45)
+    .order(30)
 );

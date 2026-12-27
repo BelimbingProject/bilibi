@@ -6,7 +6,7 @@
 {% import "components.html" as ui %}
 {{ flash }}
 {% call ui::page(variant=bilibi_ui::PageVariant::Form) %}
-{% call settings::layout(header=header, current=current, heading=heading) %}
+{% call settings::layout(header=header, current=current, show_ownership=show_ownership, heading=heading) %}
 {{ body }}
 {% endcall %}
 {% endcall %}

@@ -267,6 +267,33 @@ impl ActorVerifier for AccountVerifier {
                 && crate::staff_choices::live_staff(tx, tenant, &[account]).await? == [account])
         })
     }
+    fn ownership_visible<'a>(
+        &'a self,
+        client: &'a dyn ProofClient,
+        tenant: i64,
+        user: i64,
+    ) -> ProofFuture<'a, bool> {
+        Box::pin(async move {
+            let row = client
+                .query_opt(
+                    "SELECT EXISTS(
+                         SELECT 1 FROM user_bootstrap
+                         WHERE id=1 AND tenant_id=$1 AND user_id=$2
+                     ) OR EXISTS(
+                         SELECT 1 FROM user_ownership_transfers x
+                         JOIN user_bootstrap b
+                           ON b.id=1 AND b.tenant_id=x.tenant_id AND b.user_id=x.from_user_id
+                         WHERE x.tenant_id=$1 AND x.status='pending'
+                           AND x.expires_at>clock_timestamp()
+                           AND x.to_user_id=$2
+                     )",
+                    &[&tenant, &user],
+                )
+                .await?
+                .ok_or(Error::Internal)?;
+            Ok(row.get(0))
+        })
+    }
     /// One read under the same standing rule as the staff search.
     fn live_staff<'a>(
         &'a self,

@@ -6,7 +6,7 @@
 {% import "components.html" as ui %}
 {{ flash }}
 {% call ui::page(variant=bilibi_ui::PageVariant::List) %}
-{% call settings::layout(header=header, current=bilibi_ui::SettingsTab::CalendarFeed, heading="Calendar") %}
+{% call settings::layout(header=header, current=bilibi_ui::SettingsTab::CalendarFeed, show_ownership=show_ownership, heading="Calendar") %}
 <div class="ui-surface">
 {{ sharing }}
 {{ reminders }}

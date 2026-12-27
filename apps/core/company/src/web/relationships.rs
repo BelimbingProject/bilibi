@@ -35,8 +35,8 @@ use bilibi_database::{Db, Error, Result};
 use bilibi_menu::{MenuItem, Requirement};
 use bilibi_module_registry::{
     contributions::{
-        Access, Embed, EmbedContext, Method, Moved, PageWrites, Pending, Route, EMBEDS, MOVED,
-        PAGE_WRITES, ROUTES,
+        Access, Embed, EmbedContext, Method, PageWrites, Pending, Route, EMBEDS, PAGE_WRITES,
+        ROUTES,
     },
     Contribution, Provenance,
 };
@@ -141,11 +141,6 @@ inventory::submit! { Contribution::new(PAGE_WRITES, SERVICE, provenance!(), &Pag
 inventory::submit! {
     Contribution::new(ROUTES, "core/company.relationship-types", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
         method: Method::Get, path: "/companies/relationship-types", service: SERVICE, operation: "roles", access: Access::Capability(LIST), framed: true,
-    })
-}
-inventory::submit! {
-    Contribution::new(MOVED, "core/company.relationship-roles", provenance!(), &Moved {
-        from: "/companies/relationship-roles", to: "/companies/relationship-types",
     })
 }
 inventory::submit! {

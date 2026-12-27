@@ -87,7 +87,7 @@ fn record_id(request: &PageRequest<'_, Scope>) -> Result<i64> {
         .get("id")
         .and_then(|v| v.parse().ok())
         .filter(|id: &i64| *id > 0)
-        .ok_or(Error::Invalid)
+        .ok_or(Error::NotFound)
 }
 impl Pages {
     /// The state of a page other than list/create/detail, by operation.

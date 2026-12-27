@@ -26,12 +26,12 @@ const OPERATOR_SETUP: &str = "/setup/platform-operator";
 /// that redirects returns no title.
 #[derive(Clone, Copy)]
 pub(crate) struct SpecialAccess {
-    pub manage_instance: bool,
+    pub show_ownership: bool,
     pub manage_settings: bool,
 }
 
-/// Unlogged page-search standing for routes whose access extends beyond static
-/// capability membership (`INSTANCE_MANAGE` and delegated `/system/settings`).
+/// Unlogged page-search standing for routes whose visibility extends beyond
+/// static capability membership (`/settings/ownership` and delegated `/system/settings`).
 pub(crate) async fn special_access(
     db: &Db,
     app: &App,
@@ -39,11 +39,10 @@ pub(crate) async fn special_access(
     operator: bool,
     capabilities: &std::collections::BTreeSet<&'static str>,
 ) -> Result<SpecialAccess> {
-    let manage_instance =
-        operator && capabilities.contains(bilibi_system_instance::INSTANCE_MANAGE) && {
-            let client = db.get().await?;
-            bilibi_system_instance::core_administrator(&**client, scope).await?
-        };
+    let show_ownership = {
+        let client = db.get().await?;
+        bilibi_tenancy::ownership_visible(&**client, scope).await?
+    };
     let manage_settings =
         if operator && capabilities.contains(bilibi_base::settings_editor::GLOBAL_MANAGE) {
             true
@@ -65,7 +64,7 @@ pub(crate) async fn special_access(
             }
         };
     Ok(SpecialAccess {
-        manage_instance,
+        show_ownership,
         manage_settings,
     })
 }
@@ -79,10 +78,10 @@ fn route_permitted(
     if route.path == OPERATOR_SETUP && !operator_company_missing {
         return false;
     }
+    if route.path == "/settings/ownership" && !special.show_ownership {
+        return false;
+    }
     match route.access.base() {
-        Access::OperatorCapability(bilibi_system_instance::INSTANCE_MANAGE) => {
-            special.manage_instance
-        }
         Access::OperatorCapability(bilibi_base::settings_editor::GLOBAL_MANAGE) => {
             special.manage_settings
         }

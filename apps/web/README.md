@@ -55,7 +55,7 @@ names must agree at shared nodes across HTTP methods. Paths use whole-segment
 The registry also rejects identical patterns with different parameter names.
 
 When a page's path changes, keep the old one working with a `Moved`
-contribution (`MOVED`) from the owning module, as Person does for `/persons*`
+contribution (`MOVED`) from the owning module.
 → `/contacts*`, not a host route or a redirect in the owner's page: Web binds it
 at boot under the same shadow and ambiguity rules, requires `to` to be a GET
 page's exact pattern, and answers GET with a 308 that keeps the parameter
@@ -300,7 +300,7 @@ Staging and Production show an application version when `release.json` beside th
 
 # Agent plugins
 
-AI Connect (`/settings/ai-connections`) is a `core/agent` page, not a host route. `/settings/mcp`, `/settings/agent-connections` and `/settings/chatgpt-plugin` redirect there. The page shows this `/mcp` edge from `APP_ORIGIN`. The ChatGPT plugin download is another `core/agent` contribution. The package is named after the instance (`bilibi-staging`, "Bilibi Staging", `bilibi-staging-chatgpt-plugin.zip`), so a person can hold a Dev, a Staging and a Production connection in one harness. The host only parses the exporter subcommand:
+AI Connect (`/settings/ai-connections`) is a `core/agent` page, not a host route. The page shows this `/mcp` edge from `APP_ORIGIN`. The ChatGPT plugin download is another `core/agent` contribution. The package is named after the instance (`bilibi-staging`, "Bilibi Staging", `bilibi-staging-chatgpt-plugin.zip`), so a person can hold a Dev, a Staging and a Production connection in one harness. The host only parses the exporter subcommand:
 
 ```sh
 bilibi-web plugin-export --harness chatgpt --output <new-directory>

@@ -1,20 +1,20 @@
 # System pages
 
-**Use it for:** the instance identity (Dev, Staging, Production; read it through `bilibi_system_instance`) and the System Info, Localization and Menu Inspector pages.
+**Use it for:** the instance identity (Dev, Staging, Production; read it through `bilibi_system_instance`), installation mode policy, and the System Info, Feedback, Database Tables and Menu Inspector pages.
 
 **Not for:** reading `BILIBI_ENV` or the origin to decide which instance this is, or operation contracts (use `base/system_agent`).
 
 The `/system/*` page routes and write contracts live in [`base/system_agent`](../system_agent/README.md) so `base/system` stays independent of `base/agent_api`. Both the live pages and AI Connect invoke the same `Instances` and `Locales` owner methods.
 
-## Installation policy (`src/installation_editor.rs`)
+## Installation policy (`instance/src/instances.rs`)
 
-`installation.mode` is the installation owner's choice: `shared` (**Shared service**) admits only reviewed Extensions, while `isolated` (**Isolated installation**) also admits customer code Extensions. It defaults to the safe shared policy. System › Installation policy (`/system/installation`) is an owner-only, step-up-protected page; no capability, Core Administrator role or tenant administrator can see or change it, and every change asks for fresh 2FA through `base.system.installation.mode.change`.
+`installation.mode` is the installation owner's choice: `shared` (**Shared service**) admits only reviewed Extensions, while `isolated` (**Isolated installation**) also admits customer code Extensions. It defaults to the safe shared policy. In **System Settings** (`/system/settings`), the **Installation mode** row is shown only to the installation owner; no capability, Core Administrator role or tenant administrator can see or change it, and every change asks for fresh 2FA through `base.system.installation.mode.change`.
 
 `bilibi-web run` validates the saved policy against its composition at startup. Switching to Shared service refuses while any customer code Extension remains compiled into the composition; the owner first installs a code-free release. A first installation starts with a code-free release, then the owner can select Isolated installation. The mode never changes rules, settings, custom fields, labels or shared views. The protected mutation takes the exclusive `base/system.installation-mode` advisory lock; admission readers take its shared form.
 
 Extension declarations belong to the [composition contract](../module_registry/README.md); build-time admission is documented in [Versions inside the program](../../../docs/versions.md#versions-inside-the-program). The [installer contract](../../installer/README.md) covers admission after approval, policy locking and preservation across restores.
 
-`base/system` owns `/system/info`, `/system/localization` and
+`base/system` owns `/system/info`, `/system/feedback` and
 `/system/menu-inspector`. Each requires its contributed platform capability
 **and** the persisted operator identity. It also owns the owner-only
 `/system/database-tables` (below). The `system_viewer` role contributes
@@ -46,13 +46,7 @@ empty or reachable queue. The Resident readers line counts readings by state (`b
 reports disabled collection explicitly. Settings has no value cache; its row
 says that values are read directly from PostgreSQL.
 
-Language & Region reads `Locales::resolve_global`, so an account locale cannot
-masquerade as the installation choice. Search **Locale** by language, region or supported locale code.
-Every save reauthorizes inside the audited mutation transaction and calls
-`Locales::put_global`: this atomically records manual provenance and removes
-any inferred-country fact. Unsupported choices are refused visibly. Bootstrap
-provenance remains read-only and no Core address tables are queried. English
-product copy is the only installed copy; regional support is not translation.
+The **Language and region** row in **System Settings** (`/system/settings`, key `ui.locale`) sets the installation-wide locale with options from `SUPPORTED`. Every save reauthorizes inside the audited mutation transaction and calls `Locales::put_global`: this atomically records manual provenance and removes any inferred-country fact. Clearing the override calls `Locales::delete_global`. Unsupported choices are refused visibly. Bootstrap provenance remains read-only and no Core address tables are queried. English product copy is the only installed copy; regional support is not translation.
 
 Menu Inspector lists the complete validated Menu catalog and module
 provenance. Allowed is the item's own capability rule (including any-of and
@@ -68,17 +62,17 @@ from the repository root for disposable database and browser procedures.
 
 ## Instance identity (`src/instance.rs`)
 
-`Instance`, `Role`, `InstallationMode`, `valid_instance_name`, `INSTANCE_ROLE_KEY`, `INSTALLATION_MODE_KEY`, `INSTANCE_MANAGE` and `core_administrator` live in the page-free `bilibi-system-instance` crate (`apps/base/system/instance`), which callers depend on directly; `bilibi_system` does not re-export them. `src/instance.rs` registers their settings definitions and production seed. Modules that only read `Instance` (`base/agent_api`, `base/software`, `core/agent`) depend on `bilibi-system-instance` rather than `bilibi-system`, keeping the System pages, `base/perf` and `base/residents` out of their dependency graph. This also keeps `base/mail` out of `base/agent_api` and `base/software`; `core/agent` still reaches it through `core/user`.
+`Instance`, `Role`, `InstallationMode`, `Instances`, `InstanceSettings`, `valid_instance_name`, `INSTANCE_ROLE_KEY`, `INSTALLATION_MODE_KEY`, `INSTANCE_MANAGE`, `CHANGE_ROLE`, `CHANGE_INSTALLATION` and `core_administrator` live in the page-free `bilibi-system-instance` crate (`apps/base/system/instance`), which callers depend on directly; `bilibi_system` does not re-export them. `src/instance.rs` registers their settings definitions, step-up declarations, 2FA enforcement and production seed. Modules that read `Instance` or update instance policy (`base/agent_api`, `base/software`, `base/settings_editor`, `core/agent`) depend on `bilibi-system-instance` rather than `bilibi-system`, keeping the System pages, `base/perf` and `base/residents` out of their dependency graph. This also keeps `base/mail` out of `base/agent_api`, `base/software` and `base/settings_editor`; `core/agent` still reaches it through `core/user`.
 
 `Instance::resolve(settings, client)` reads the stored server role from global settings. **`instance.role` is the single source of the role**, read only where behavior depends on it: step-up enforcement, mail relay, software installs and promotion evidence, and whether an agent address is public. No page banner or notice announces it, and there is no instance label or colour setting; the status bar shows only a `Dev` or `Staging` badge (omitted in Production).
 
 The explicit production seed initializes `instance.role` from `BILIBI_ENV`: `development`, `staging` or `production` (unset means Production). It refuses other values. `install-server.sh` supplies this first value for servers; `./bilibi start` supplies Development for local copies. Seeding again preserves the saved role. Boot never seeds, and changing the environment after install cannot override the setting.
 
-Use page search to open **Server Instance** (`/system/instance`). A **Core Administrator in the platform-operator organisation** can change the role, with `admin.system.instance.manage` and no impersonation. The page and the `Instances::save` facade recheck these rules; writes recheck inside the audited mutation transaction. Every role change requires a fresh 2FA code through `base.system.instance.role.change`, declared `.always()`, including on Dev. Its `require_code` check refuses a missing submitted code even immediately after enrollment or another browser confirmation. A stale page cannot overwrite a newer role.
+In **System Settings** (`/system/settings`), the **Server role** row (`instance.role`) is shown only to a **Core Administrator in the platform-operator organisation** holding `admin.system.instance.manage` and no impersonation. Settings Editor and the `Instances::save` facade recheck these rules; writes recheck inside the audited mutation transaction. Every role change requires a fresh 2FA code through `base.system.instance.role.change`, declared `.always()`, including on Dev. Its `require_code` check refuses a missing submitted code even immediately after enrollment or another browser confirmation.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `instance.role` | Install input | Dev, Staging or Production; only the protected instance page changes it |
+| `instance.role` | Install input | Dev, Staging or Production; only a Core Administrator changes it in System Settings or via `base.system_agent.instance.save` |
 
 Base Step-up binds an `Enforcement` policy supplied by `Instances`. It reads the saved role on every check across processes: ordinary operations skip 2FA on Dev; `.always()` operations never skip it. The policy holds no process-local role cache. The server layout is in [`docs/server-install.md`](../../../docs/server-install.md).
 

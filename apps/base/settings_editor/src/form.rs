@@ -123,6 +123,9 @@ pub async fn plan(
                 if owned.pattern.contains('*') || !definition.scopes.contains(&wanted) {
                     continue;
                 }
+                if !crate::system_settings::visible(client, scope, target, owned.pattern).await? {
+                    continue;
+                }
                 match editor.capability {
                     Some(capability) if !capabilities.contains(capability) => {
                         withheld.insert(capability);
@@ -208,6 +211,8 @@ pub async fn plan(
                 &field.value,
             )
             .await?;
+        } else if let Some(resolved) = crate::system_settings::choices(target, field.key) {
+            field.resolved = Some(resolved);
         }
     }
     Ok(Plan {

@@ -46,6 +46,8 @@ pub(crate) fn bind(
     parties: Arc<PartyProofs>,
     step_up: Arc<StepUp>,
     media: Arc<bilibi_media::Media>,
+    locales: Arc<bilibi_locale::Locales>,
+    instances: Arc<bilibi_system_instance::Instances>,
     images: HashMap<&'static str, &'static ImageSetting>,
     panels: HashMap<&'static str, &'static ImagePanel>,
 ) -> bool {
@@ -55,6 +57,8 @@ pub(crate) fn bind(
             parties,
             step_up,
             media,
+            locales,
+            instances,
             images,
             panels,
         })
@@ -294,6 +298,10 @@ async fn preview(
             {
                 return Err(invalid("value", INSTALL_SEEDED_CLEAR_REFUSED));
             }
+            if let Step::Write(ref value) = step {
+                crate::system_settings::preview_set(bound, client, scope, target, field.key, value)
+                    .await?;
+            }
             let after = match step {
                 Step::Skip => field.value.clone(),
                 Step::Clear => inherited_value(bound, client, scope, target, field).await?,
@@ -451,14 +459,13 @@ async fn commit(
             match step {
                 Step::Skip => {}
                 Step::Clear => {
-                    require_setting_step_up(bound, scope, field.key).await?;
-                    bound.settings.delete(tx, scope, target, field.key).await?;
+                    crate::system_settings::clear_setting(
+                        bound, tx, scope, target, field.key, true,
+                    )
+                    .await?;
                 }
                 Step::Write(value) => {
-                    require_setting_step_up(bound, scope, field.key).await?;
-                    bound
-                        .settings
-                        .put(tx, scope, target, field.key, value)
+                    crate::system_settings::put_setting(bound, tx, scope, target, field.key, value)
                         .await?;
                 }
             }
@@ -492,8 +499,8 @@ async fn commit(
                     "changed": false,
                 }));
             }
-            require_setting_step_up(bound, scope, field.key).await?;
-            bound.settings.delete(tx, scope, target, field.key).await?;
+            crate::system_settings::clear_setting(bound, tx, scope, target, field.key, true)
+                .await?;
             Ok(json!({
                 "key": field.key,
                 "scope": scope_name,
@@ -530,7 +537,8 @@ async fn commit(
             let mut restored = Vec::with_capacity(fields.len());
             for field in &fields {
                 let previous = field.value.as_i64().filter(|id| *id > 0);
-                bound.settings.delete(tx, scope, target, field.key).await?;
+                crate::system_settings::clear_setting(bound, tx, scope, target, field.key, false)
+                    .await?;
                 if bound.images.contains_key(field.key) {
                     let target_key = image_target_key(target, field.key);
                     release_image_asset(bound, tx, scope, &target_key, previous).await?;

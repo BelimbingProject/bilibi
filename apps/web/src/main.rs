@@ -242,7 +242,7 @@ async fn serve() -> Result<()> {
             let app = bilibi_web::App::new_server(&pool, &origin)?;
             match app
                 .services
-                .get::<bilibi_base::system::Instances>(bilibi_base::system::SERVICE)?
+                .get::<bilibi_system_instance::Instances>(bilibi_base::system::SERVICE)?
                 .validate_composition(db)
                 .await
             {

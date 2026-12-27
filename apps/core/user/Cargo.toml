@@ -68,7 +68,7 @@ axum.workspace = true
 futures-util.workspace = true
 tokio-tungstenite.workspace = true
 bilibi-database-pool.workspace = true
-bilibi-system.workspace = true
+bilibi-system-instance.workspace = true
 bilibi-walkthrough-fixture = { path = "../../../fixtures/walkthrough" }
 bilibi-base = { path = "../../base" }
 bilibi-core = { path = ".." }

@@ -6,7 +6,7 @@ use bilibi_authz::{
     VOCABULARY,
 };
 use bilibi_module_registry::{
-    contributions::{Access, Embed, EmbedContext, Method, Moved, Route, EMBEDS, MOVED, ROUTES},
+    contributions::{Access, Embed, EmbedContext, Method, Route, EMBEDS, ROUTES},
     Contribution, Provenance,
 };
 use bilibi_settings::{Definition, Editor, ScopeKind, Setting, Validator, ValueType, DEFINITIONS};
@@ -168,14 +168,4 @@ bilibi_menu::contribute!(
 // activity, so every signed-in account may see it.
 inventory::submit! { Contribution::new(EMBEDS, "core/agent.ai_status", provenance!(), &Embed {
     slot: "shell.ai", context: EmbedContext::Shell, service: "core/agent.pages", operation: "ai_status", access: Access::SignedIn,
-}) }
-// The MCP page and the connections list are one tab. Old addresses keep working.
-inventory::submit! { Contribution::new(MOVED, "core/agent.connections.moved", provenance!(), &Moved {
-    from: "/settings/agent-connections", to: "/settings/ai-connections",
-}) }
-inventory::submit! { Contribution::new(MOVED, "core/agent.mcp.moved", provenance!(), &Moved {
-    from: "/settings/mcp", to: "/settings/ai-connections",
-}) }
-inventory::submit! { Contribution::new(MOVED, "core/agent.chatgpt.moved", provenance!(), &Moved {
-    from: "/settings/chatgpt-plugin", to: "/settings/ai-connections",
 }) }

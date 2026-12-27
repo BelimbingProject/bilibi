@@ -36,7 +36,7 @@ const COMMON_TASKS: [(&str, &str); 20] = [
     ("add contact", "/contacts"),
     ("connect ai", "/settings/ai-connections"),
     ("permissions", "/authz/roles"),
-    ("localization", "/system/localization"),
+    ("localization", "/system/settings"),
     ("suppressions", "/consent/suppressions"),
     ("data mutations", "/audit/mutations"),
     ("resident readers", "/system/readers"),

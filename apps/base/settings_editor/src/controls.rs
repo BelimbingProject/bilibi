@@ -24,21 +24,19 @@ use std::collections::BTreeSet;
 use tokio_postgres::GenericClient;
 
 pub(super) fn displayed(field: &Field, image: bool) -> String {
-    if image {
-        return if field.value.as_i64().is_some() {
-            "Image uploaded".into()
-        } else {
-            "Not set".into()
-        };
-    }
-    if field.encrypted() {
+    let text = if image {
+        field
+            .value
+            .as_i64()
+            .map_or_else(String::new, |_| "Image uploaded".into())
+    } else if field.encrypted() {
         if field.stored_secret {
             SECRET_MASK.into()
         } else {
-            "Not set".into()
+            String::new()
         }
     } else if let Some(resolved) = &field.resolved {
-        let text = match resolved {
+        match resolved {
             FieldChoices::Select(options) => {
                 label_of(options, field.value.as_str().unwrap_or_default())
             }
@@ -53,26 +51,23 @@ pub(super) fn displayed(field: &Field, image: bool) -> String {
                 .map(|row| format!("{}: {}", row.key.label, label_of(&row.choices, &row.value)))
                 .collect::<Vec<_>>()
                 .join(", "),
-        };
-        if text.is_empty() {
-            "Not set".into()
-        } else {
-            text
         }
     } else {
         match field.value {
             Value::Bool(true) => "Yes".into(),
             Value::Bool(false) => "No".into(),
-            _ => {
-                let text = form::input_value(field);
-                if text.is_empty() {
-                    "Not set".into()
-                } else {
-                    text
-                }
-            }
+            _ => form::input_value(field),
         }
+    };
+    if text.is_empty() {
+        "Not set".into()
+    } else {
+        text
     }
+}
+
+fn current_value(field: &Field, draft: Option<&str>) -> String {
+    draft.map_or_else(|| form::input_value(field), str::to_owned)
 }
 
 /// The action `EmptyState::forbidden` completes into "You do not have
@@ -106,11 +101,7 @@ pub(super) fn control(
                 .kind(InputKind::Select)
                 .label(field.editor.label)
                 .options(choices(&[("Yes", "true"), ("No", "false")]))
-                .value(
-                    draft
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| form::input_value(field)),
-                )
+                .value(current_value(field, draft))
                 .wrapper_class("mb-0"),
         )
     } else if field.encrypted() {
@@ -128,17 +119,13 @@ pub(super) fn control(
         }
         render(secret)
     } else if let Some(resolved) = &field.resolved {
-        choice_control(field, &id, &name, resolved, draft)
+        choice_control(field, &id, &name, resolved, draft, install_seeded_global)
     } else {
         render(
             Control::named(name)
                 .id(id)
                 .label(field.editor.label)
-                .value(
-                    draft
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| form::input_value(field)),
-                )
+                .value(current_value(field, draft))
                 .hint(if install_seeded_global {
                     "Edit to replace this installation value, which Restore defaults keeps."
                 } else {
@@ -156,20 +143,27 @@ fn choice_control(
     name: &str,
     resolved: &FieldChoices,
     draft: Option<&str>,
+    install_seeded_global: bool,
 ) -> Result<Html> {
     match resolved {
         FieldChoices::Select(options) => {
-            let current = draft
-                .map(str::to_owned)
-                .unwrap_or_else(|| form::input_value(field));
+            let current = current_value(field, draft);
             render(
                 Control::named(name)
                     .id(id)
                     .kind(InputKind::Select)
                     .label(field.editor.label)
-                    .options(select_options("Use inherited value", options, &current))
+                    .options(select_options(
+                        (!install_seeded_global).then_some("Use inherited value"),
+                        options,
+                        &current,
+                    ))
                     .value(current)
-                    .hint("Choose a value, or the inherited one.")
+                    .hint(if install_seeded_global {
+                        "Choose a value. Restore defaults keeps installation settings."
+                    } else {
+                        "Choose a value, or the inherited one."
+                    })
                     .wrapper_class("mb-0"),
             )
         }
@@ -213,7 +207,7 @@ fn choice_control(
                         .id(format!("{id}-{index}"))
                         .kind(InputKind::Select)
                         .label(&row.key.label)
-                        .options(select_options("None", &row.choices, value))
+                        .options(select_options(Some("None"), &row.choices, value))
                         .value(value)
                         .hint(hint)
                         .wrapper_class("mb-0"),
@@ -246,10 +240,10 @@ fn ui_options(options: &[ChoiceOption]) -> Vec<Choice> {
         .collect()
 }
 
-/// A select offers its blank choice first. The current value is always an
-/// option, even when the owner stopped offering it.
-fn select_options(blank: &str, options: &[ChoiceOption], current: &str) -> Vec<Choice> {
-    let mut choices = vec![Choice::new(blank, "")];
+/// A select offers its optional blank choice first. The current value is always
+/// an option, even when the owner stopped offering it.
+fn select_options(blank: Option<&str>, options: &[ChoiceOption], current: &str) -> Vec<Choice> {
+    let mut choices = blank.map_or_else(Vec::new, |label| vec![Choice::new(label, "")]);
     choices.extend(ui_options(options));
     if !current.is_empty() && !options.iter().any(|option| option.value == current) {
         choices.push(Choice::new(current, current));

@@ -24,6 +24,7 @@ struct ChannelsView {
     flash: Html,
     header: Html,
     current: SettingsTab,
+    show_ownership: bool,
     heading: &'static str,
     body: Html,
 }
@@ -75,6 +76,7 @@ type Outcome = Option<std::result::Result<(), String>>;
 async fn page(db: &mut Db, pages: &Pages, scope: &Scope, outcome: &Outcome) -> Result<String> {
     let client = db.get().await?;
     let offered = pages.users.notification_channels(client, scope).await?;
+    let show_ownership = bilibi_tenancy::ownership_visible(&**client, scope).await?;
     let mut fields = Html::EMPTY;
     for channel in &offered {
         fields.push(&channel_field(channel, scope.impersonator().is_some())?);
@@ -112,6 +114,7 @@ async fn page(db: &mut Db, pages: &Pages, scope: &Scope, outcome: &Outcome) -> R
             ..Header::default()
         })?,
         current: SettingsTab::Notifications,
+        show_ownership,
         heading: "Notifications",
         body,
     })

@@ -2,10 +2,9 @@
     Bilibi uses the shared horizontal tab strip and standard page alignment. -#}
 {% import "components.html" as ui %}
 {% import "tabs.html" as tabs %}
-{% macro layout(header, current, heading="", subheading="", description_html=bilibi_ui::Html::EMPTY) %}
+{% macro layout(header, current, show_ownership, heading="", subheading="", description_html=bilibi_ui::Html::EMPTY) %}
 {{ header }}
-{% let items = current.tabs() %}
-{% call tabs::tabs(id="settings-tabs", items=items, label="My settings", class="mb-4") %}{% endcall %}
+{% if show_ownership %}{% let items = current.tabs(true) %}{% call tabs::tabs(id="settings-tabs", items=items, label="My settings", class="mb-4") %}{% endcall %}{% else %}{% let items = current.tabs(false) %}{% call tabs::tabs(id="settings-tabs", items=items, label="My settings", class="mb-4") %}{% endcall %}{% endif %}
 {% if !heading.is_empty() %}<h2 class="sr-only">{{ heading }}</h2>{% endif %}{% if !description_html.is_empty() %}<div class="mb-3 text-xs text-ink-subtle">{{ description_html|safe }}</div>{% elif !subheading.is_empty() %}<p class="mb-3 text-xs text-ink-subtle">{{ subheading }}</p>{% endif %}
 {{ caller() }}
 {% endmacro %}

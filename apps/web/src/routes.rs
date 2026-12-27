@@ -903,7 +903,8 @@ async fn dispatch(
                     ));
                 }
                 Err(Error::NotFound) => {
-                    return match crate::auth::missing_record_redirect(&app, bound.route.path) {
+                    return match crate::auth::missing_record_redirect(&app, bound.route.path, &path)
+                    {
                         Some(response) => Ok((None, Some(response))),
                         None => crate::page_outcome::recover(
                             db,
@@ -1259,29 +1260,14 @@ pub(crate) async fn may_resume(
 }
 
 /// Whether sending `scope` to a page or download of this access would not be
-/// refused, including the Core Administrator rule of the instance pages. A
-/// pending step-up counts as open: the page asks for it.
+/// refused. A pending step-up counts as open: the page asks for it.
 pub(crate) async fn may_open(
     db: &Db,
     app: &App,
     access: Access,
     scope: &bilibi_security::Scope,
 ) -> bool {
-    if admit_scope(db, app, access, scope, None).await.is_err() {
-        return false;
-    }
-    if !matches!(
-        access.base(),
-        Access::OperatorCapability(bilibi_system_instance::INSTANCE_MANAGE)
-    ) {
-        return true;
-    }
-    let Ok(client) = db.get().await else {
-        return false;
-    };
-    bilibi_system_instance::core_administrator(&**client, scope)
-        .await
-        .unwrap_or(false)
+    admit_scope(db, app, access, scope, None).await.is_ok()
 }
 
 /// Resolve the same discovered GET routes as HTTP, with literal siblings first.

@@ -430,16 +430,16 @@ async fn main() -> Result<()> {
         .commit(db, &shared, &shared_plan, Some(&totp_code(&owner_totp, 1)))
         .await?;
 
-    println!("== 6. Browser PageContracts path (base/system_agent.pages)");
-    let pages = app
+    println!("== 6. Browser PageContracts path (base/settings_editor.pages for ui.locale)");
+    let settings_pages = app
         .services
-        .get::<PageService<Scope, Error>>("base/system_agent.pages")?;
+        .get::<PageService<Scope, Error>>("base/settings_editor.pages")?;
     let empty = HashMap::new();
-    let mut state = pages
+    let mut state = settings_pages
         .0
         .mount(PageRequest {
             db,
-            operation: "localization",
+            operation: "global",
             scope: Some(&ai_browser),
             path: &empty,
             query: &empty,
@@ -447,19 +447,31 @@ async fn main() -> Result<()> {
             framed: false,
         })
         .await?
-        .ok_or("localization page did not mount")?;
+        .ok_or("settings page did not mount")?;
+    state
+        .update(LiveRequest {
+            scope: &ai_browser,
+            credential: &ai_token,
+            input: LiveInput::Event(&json!({
+                "type": "edit_setting",
+                "key": "ui.locale"
+            })),
+            db,
+        })
+        .await?;
     let body = state
         .update(LiveRequest {
             scope: &ai_browser,
             credential: &ai_token,
             input: LiveInput::Event(&json!({
-                "type": "save_locale",
-                "localization[locale]": "en-GB"
+                "type": "save_settings",
+                "key": "ui.locale",
+                "settings[ui.locale]": "en-GB"
             })),
             db,
         })
         .await?;
-    assert!(body.html.contains("Installation locale saved."));
+    assert!(body.html.contains("1 setting updated."));
 
     println!("== 7. Diagnostics list, clear, audit, and live status-bar wake");
     let recorder = app
@@ -759,8 +771,11 @@ async fn main() -> Result<()> {
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect::<HashMap<_, _>>()
     };
+    let system_pages = app
+        .services
+        .get::<PageService<Scope, Error>>("base/system_agent.pages")?;
     let stale = feedback(&[("page", "99")]);
-    let mut inbox = pages
+    let mut inbox = system_pages
         .0
         .mount(PageRequest {
             db,

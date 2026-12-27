@@ -294,6 +294,7 @@ struct TwoFactorView<'a> {
     flash: Html,
     header: Html,
     current: bilibi_ui::SettingsTab,
+    show_ownership: bool,
     portal: bool,
     heading: &'static str,
     description: Html,
@@ -424,7 +425,7 @@ impl TwoFactorPage {
         Ok(None)
     }
 
-    fn render(&self) -> Result<String, Error> {
+    fn render(&self, show_ownership: bool) -> Result<String, Error> {
         let portal = self.enrollment.portal;
         let (stage, pending) = if let Some(moving) = &self.moving {
             ("move", Some(moving))
@@ -491,6 +492,7 @@ impl TwoFactorPage {
                 actions: Html::EMPTY,
             }))?,
             current: bilibi_ui::SettingsTab::TwoFactor,
+            show_ownership,
             portal,
             heading,
             description: Html::text(first),
@@ -530,8 +532,11 @@ impl LiveState<Scope, Error> for TwoFactorPage {
                     Some((StatusKind::Success, self.success.to_owned()))
                 }
             });
+            let show_ownership = !self.enrollment.portal
+                && bilibi_tenancy::ownership_visible(&**request.db.get().await?, request.scope)
+                    .await?;
             Ok(LiveBody {
-                html: self.render()?,
+                html: self.render(show_ownership)?,
                 query: canonical(&self.enrollment.return_to),
                 rows: 1,
                 redirect,
@@ -756,23 +761,22 @@ impl PortalConfirm {
         ))
     }
 }
+fn portal_request<'a>(
+    request: LiveRequest<'a, bilibi_tenancy::PortalScope>,
+) -> LiveRequest<'a, Scope> {
+    LiveRequest {
+        db: request.db,
+        scope: request.scope.scope(),
+        credential: request.credential,
+        input: request.input,
+    }
+}
 impl LiveState<bilibi_tenancy::PortalScope, Error> for PortalConfirm {
     fn update<'a>(
         &'a mut self,
         request: LiveRequest<'a, bilibi_tenancy::PortalScope>,
     ) -> LiveFuture<'a, Error> {
-        let LiveRequest {
-            scope,
-            credential,
-            input,
-            db,
-        } = request;
-        self.0.update(LiveRequest {
-            db,
-            scope: scope.scope(),
-            credential,
-            input,
-        })
+        self.0.update(portal_request(request))
     }
 }
 impl LiveState<bilibi_tenancy::PortalScope, Error> for PortalTwoFactor {
@@ -780,17 +784,6 @@ impl LiveState<bilibi_tenancy::PortalScope, Error> for PortalTwoFactor {
         &'a mut self,
         request: LiveRequest<'a, bilibi_tenancy::PortalScope>,
     ) -> LiveFuture<'a, Error> {
-        let LiveRequest {
-            scope,
-            credential,
-            input,
-            db,
-        } = request;
-        self.0.update(LiveRequest {
-            db,
-            scope: scope.scope(),
-            credential,
-            input,
-        })
+        self.0.update(portal_request(request))
     }
 }

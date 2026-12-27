@@ -63,6 +63,7 @@ struct View {
     flash: Html,
     header: Html,
     sharing: Html,
+    show_ownership: bool,
     reminders: Html,
     own: Html,
     link: Html,
@@ -437,6 +438,10 @@ impl Feed {
                 _ => flash.error = message,
             }
         }
+        let show_ownership = {
+            let client = db.get().await?;
+            bilibi_tenancy::ownership_visible(&**client, scope).await?
+        };
         let html = render(View {
             flash: render(FlashGroup {
                 id: "feed-flash",
@@ -447,6 +452,7 @@ impl Feed {
                 ..Header::default()
             })?,
             sharing: super::availability::sharing(&self.pages, db, scope).await?,
+            show_ownership,
             reminders,
             own,
             link,
