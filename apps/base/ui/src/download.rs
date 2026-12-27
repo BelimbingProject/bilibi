@@ -1,9 +1,6 @@
-//! Module-owned file downloads: the owner half of a `Download` contribution
-//! Web establishes access on every
-//! request before calling an owner, and the owner reads through its facade,
-//! which authorizes again. The delivery rules live here, in `FileBody::headers`,
-//! so no route composes its own `Content-Disposition` or cache policy: a file is
-//! never cached, never sniffed, never scripted and never framed by another origin.
+//! Owner services for the Web download contract in `apps/web/README.md`.
+//! Web checks route access before invoking the owner, which authorizes the
+//! requested file through its facade.
 use std::{collections::HashMap, future::Future, pin::Pin, sync::Arc};
 
 pub type DownloadFuture<'a, Error, Output = FileBody> =
@@ -203,8 +200,8 @@ pub trait Download<Context, Error, Output = FileBody>: Send + Sync {
 }
 /// Registry service type (Web uses Tenancy Scope and Database Error):
 /// contribute its service ID in `Download.service`.
-/// Generated files use the default body. A portal owner can return a Media
-/// FileStream instead, keeping the stream slot until the client disconnects.
+/// Generated files use the default body. Stored portal attachments use Media's
+/// `FileStream`, whose reader holds the stream slot for the response lifetime.
 pub struct DownloadService<Context, Error, Output = FileBody>(
     pub Arc<dyn Download<Context, Error, Output>>,
 );

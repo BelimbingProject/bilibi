@@ -508,7 +508,7 @@ inventory::submit! {
     })
 }
 
-// Signed-in customer portal Help: list, article, attachment download, home search card, and menu visibility.
+// Signed-in customer portal Help.
 inventory::submit! {
     Contribution::new(
         ROUTES,

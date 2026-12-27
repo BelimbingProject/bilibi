@@ -1,5 +1,4 @@
-//! Citation keys (`knowledge:<article>@<revision>#<slug>` and legacy
-//! `#<start>-<end>`), live verification (`check_citations`), and staff trace.
+//! Citation keys, live verification (`check_citations`), and staff trace.
 use crate::{
     ask::audience_allows, passages, store, Knowledge, Revision, AUDIENCES, MAX_CITED, VIEW,
 };
@@ -22,7 +21,7 @@ pub struct Citation {
 }
 
 impl Citation {
-    /// Stable AI citation key (`knowledge:<article>@<revision>#<slug>`).
+    /// Encode a citation for inclusion in an AI answer.
     pub fn key(&self) -> String {
         let fragment = if self.slug == passages::INTRO_SLUG && self.start < self.end {
             // A bare numeric span can also be a real heading slug.
@@ -59,8 +58,7 @@ impl Citation {
         )
     }
 
-    /// Parse either `knowledge:<article>@<revision>#<slug>` or legacy
-    /// `knowledge:<article>@<revision>#<start>-<end>`.
+    /// Parse current citation keys and accept legacy numeric fragments for resolution.
     pub fn from_key(key: &str) -> Option<Self> {
         let rest = key.trim().strip_prefix("knowledge:")?;
         let (article_str, rest) = rest.split_once('@')?;

@@ -6,15 +6,15 @@
 
 - **Articles and revisions** (`core_knowledge_articles`, `core_knowledge_revisions`): lossless Markdown up to 32,000 characters, a direct `summary` (up to 500 characters), up to 10 natural `questions` weighted alongside `title`, audience ladder (`internal`, `partner` or `external`), `for_support` playbook mark (default `false`), category, up to 20 tags, freshness dates (`verified_at`, `review_due_on`), optional scheduled `publish_at` and `expires_at`, and `publish_on_approve`.
 - **Synchronous passage index** (`core_knowledge_passages`): whenever a revision enters `published`, its headings are split into passages inside the same SQL transaction (~1,500-character packing target, 2,000-character maximum, fenced code blocks kept whole, deterministic heading slugs and per-language `pg_ts_config` stemming normalized with `bilibi_searchable`). When a revision leaves `published`, its passages are deleted in that same transaction.
-- **Cited Q&A and citation verification** (`core.knowledge.ask`, `core.knowledge.customer.ask`, `core.knowledge.citations.check`): ranked passages at or above `knowledge.relevance_floor` (default 60%) with `citation_key` (`knowledge:<article_id>@<revision_id>#<slug>`), `url`, character `span` and `verified_at`, or `no_answer` with its reason and redacted `gap_topic`.
+- **Cited Q&A and citation verification** (`core.knowledge.ask`, `core.knowledge.customer.ask`, `core.knowledge.citations.check`): ranked passages at or above `knowledge.relevance_floor` (default 60%) with `citation_key`, `url`, character `span` and `verified_at`, or `no_answer` with its reason and redacted `gap_topic`.
 - **Unanswered questions** (`core_knowledge_gaps`, `core.knowledge.gap.*`): deduplicated by `(tenant_id, audience, language, topic_hash)` with `ask_count`, PII-scrubbed `sample_question` (emails, phone numbers and 6+ digit IDs stripped; no customer or visitor identifier stored), optional checked `source` `base/records` pointer, 90-day retention, and automatic resolution when an article linked with `closes_gap_id` publishes.
 - **Optional company approval** (`core.knowledge.approval` on `base/workflow`): `ApprovalAdapter::optional_approval` is `true`. With no published rule on `/workflow/approval-rules`, authors holding `core.knowledge.publish` finish in one audited write. That write publishes now when `publish_at` is empty or already due, and stores `approved` when `publish_at` is still in the future. Create, save and transition previews report that same status. Passages are indexed only when the revision enters `published`. When the primary company publishes an approval rule, `publish: true` submits to the policy seats, and final approval publishes when `publish_on_approve` is `true` and `publish_at` is due.
-- **Related-record links** (`core_knowledge_links` via `base/records`): link articles to any registered record kind without cross-module foreign keys; links help people find articles and never widen article visibility. For `core.knowledge.article.unlink`, use the link ID or the exact stored record reference. Unlinking a merged record reference never removes a link to its survivor.
+- **Related-record links** (`core_knowledge_links` via `base/records`): link articles to registered record kinds without cross-module foreign keys. Article visibility still applies when following a link. Unlink preview and removal require `core.knowledge.author`, `core.knowledge.view` and read access to the linked record. Pass the link ID or the exact stored record reference to `core.knowledge.article.unlink`. A reference to a merged record addresses only the link stored for that record.
 - **Categories, templates, languages, translations and ratings** (`core_knowledge_categories`, `core_knowledge_templates`, `core_knowledge_languages`, `core_knowledge_votes`, `core_knowledge_views`) and private `base/media` attachments (`core_knowledge_files`) with bounded 4 MiB AI file reads (`core.knowledge.file.read`). The first saved language is the workspace default even when `is_base` is omitted or false, and its preview reports `is_base: true`. Saving the current default with `is_base: false` leaves it as the default. A later language stays off the default unless the caller asks for it. To make an existing language the default while keeping its name, send only its code and `is_base: true` to `core.knowledge.language.save`.
 
-A citation for part of a long introduction uses `#introduction:<start>-<end>` to distinguish character offsets from a numeric heading. Older span keys still resolve.
+Citation keys use `knowledge:<article_id>@<revision_id>#<fragment>`. A heading uses its slug. An introduction passage uses `introduction:<start>-<end>` to distinguish its character offsets from a numeric heading. Verification also accepts legacy span keys.
 
-Writing from an unanswered question fills only the editable title. The saved title is searchable. To republish an expired article, clear **Expires** or choose a future date and publish the new revision.
+**Write article** puts the unanswered question’s text in the editable title. The saved title is searchable. To republish an expired article, clear **Expires** or choose a future date and publish the new revision.
 
 ## Access, audience ladder and imported-data mapping
 
@@ -50,7 +50,9 @@ Audiences form a three-rung visibility ladder (`internal`, `partner`, `external`
 | `core.knowledge.gap.record` | `core.knowledge.view` | Record an unanswered question (`without_approval`, PII-scrubbed, deduplicated) |
 | `core.knowledge.gap.list` | `core.knowledge.view` | List unanswered questions ordered by `ask_count` |
 
-Staff answers link to the exact citation trace. Customer answers link to the signed-in Help article.
+Staff answers link to the exact citation trace. Customer answers link to the signed-in Help article. Article reads return a URL for the exact revision.
+
+Save, transition and delete require the revision ID and version from the same read. For `unpublish`, use the current published revision’s `revision_id` and `version`, even when a newer revision is scheduled. For a review-only submission, send `submit_for_review: true` on create or save, or transition to `in_review`. Review-only submissions require a published company approval rule. Use `publish: true` to follow the current company rule or publish directly when none exists.
 
 ## Pages, record panels and portal Help
 
@@ -63,15 +65,13 @@ Every application using the standard web host includes Knowledge through its dec
 
 The Articles tab’s Audience filter shows only the selected audience. The staff list and record panels open the working revision. Global search opens the published article when a newer draft exists.
 
-For a review-only submission, send `submit_for_review: true` on create or save, or transition to `in_review`. Without a company rule the operation refuses. Use `publish: true` to follow the current company rule or publish directly when none exists. For `unpublish`, pass the published revision’s `revision_id` and `version`, even when a newer revision is scheduled.
-
 A translation review belongs to the exact revision. Its `certified_source_number` identifies the published source the reviewer checked. Editing the text or opening a new draft clears that review. An older article’s `parent_number` preserves its source history but cannot identify which text was checked.
 
-To certify a translation, an approver calls `core.knowledge.localization.mark_current` with the translation’s `article_id`. From the localization list, pass the published source’s `source_revision_id` and `source_version` as `revision_id` and `version`, and the translation item’s `revision_id` and `version` as `translation_revision_id` and `translation_version`.
+To certify a translation, call `core.knowledge.localization.mark_current` with `core.knowledge.approve`, `core.knowledge.view` and the translation’s `article_id`. From the localization list, pass the published source’s `source_revision_id` and `source_version` as `revision_id` and `version`, and the translation item’s `revision_id` and `version` as `translation_revision_id` and `translation_version`.
 
 Help search matches titles, summaries and article bodies. Staff sample questions and tags do not contribute to customer matches, including searches that exclude words.
 
-Media applies `media.scan.policy` to both attachment listings and downloads. The default `when_available` allows unscanned files. Set `required` to allow only files with a clean verdict. Pending, failed and quarantined files are unavailable under both policies.
+Attachment listings and downloads both apply [Media’s scan policy](../../base/media/README.md#policy-mediascanpolicy-global).
 
 Portal downloads use the same Help permission as the article and stream through Media after the article and attachment checks. Customer votes use the portal account directly (`Pending::HumanOnly`, [ADR 16](../../../docs/architecture/decisions/16-customer-accounts-and-portal.md)). Each published revision counts at most one view per reader per day.
 

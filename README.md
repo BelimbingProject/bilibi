@@ -38,7 +38,7 @@ Bilibi is MIT-licensed, like the earlier iterations. The architecture is the sam
 - **Sign-in:** server-held sessions, Argon2id passwords, password reset, limits on wrong passwords (per account and per sender, operator settings), and optional [company OIDC single sign-on](apps/core/user/sso.md) with provider 2FA and role mapping, plus optional [SCIM provisioning](apps/core/user/scim.md) with immediate deactivation.
 - **Permissions:** roles, capabilities and direct grants; a deny always wins; sensitive fields can be masked.
 - **Companies, people and addresses:** lists, details and inline edits, scoped to the tenant.
-- **[Knowledge](apps/core/knowledge/README.md#pages-record-panels-dashboard-and-portal-help):** open Knowledge to write guides and policies, ask your AI for answers with citations, or publish customer help.
+- **[Knowledge](apps/core/knowledge/README.md#pages-record-panels-and-portal-help):** open Knowledge to write guides and policies, ask your AI for answers with citations, or publish customer help.
 - **Audit:** every change records old and new values and who made it, in the same save; append-only.
 - **Notifications and mail:** a live notification bell; mail goes to `.local/mailbox/` until an SMTP relay is set.
 - **Agent access:** agents sign in for a person through OAuth and work through `/api/v1` and `/mcp`. Connection details are on My settings, under AI Connect. The tab holds one prompt the person pastes into their AI bot, so the agent connects itself.
