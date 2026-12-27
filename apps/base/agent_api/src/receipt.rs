@@ -38,17 +38,6 @@ pub(crate) struct Saved {
     binding: String,
 }
 
-impl Saved {
-    pub(crate) fn review(id: &str, scope: &Scope, binding: String, rows: &[usize]) -> Self {
-        Self {
-            review: Some(id.to_owned()),
-            workplace: Some(Workplace::capture(scope)),
-            answer: json!({"review_rows": rows}),
-            binding,
-        }
-    }
-}
-
 pub(crate) fn written_record(
     authority: &dyn PlanAuthority,
     registry: &crate::Registry,

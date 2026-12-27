@@ -542,6 +542,8 @@ async fn main() -> Result<()> {
     completed["arguments"]["outcome"]["final_rows"] = json!([0]);
     completed["arguments"]["outcome"]["excluded"] = json!(1);
     let outcome_reply = mcp_call(&addr, &auth, "tools/call", completed.clone()).await?;
+    completed["arguments"]["status"] = json!("uncertain");
+    completed["arguments"]["outcome"]["final_rows"] = json!([1]);
     let repeated = mcp_call(&addr, &auth, "tools/call", completed)
         .await?
         .json();
@@ -561,18 +563,18 @@ async fn main() -> Result<()> {
         "Excluding the second entry and retrying both replies saves exactly one company",
         count == 1
             && repeated["result"]["structuredContent"]["status"] == "edited_and_saved"
+            && repeated["result"]["structuredContent"]["saved_rows"] == json!([0])
             && replay["result"]["structuredContent"]["replayed"] == true
             && replay["result"]["structuredContent"]["links"][0]["url"] == expected_url,
         "one company, original record link",
     );
-    let outcome_status = outcome_reply.json()["result"]["structuredContent"]["status"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned();
+    let outcome_json = outcome_reply.json();
+    let outcome = &outcome_json["result"]["structuredContent"];
     run.check(
         "review_outcome recorded terminal saved status",
         outcome_reply.status == 200
-            && (outcome_status == "saved" || outcome_status == "edited_and_saved"),
+            && outcome["status"] == "edited_and_saved"
+            && outcome["saved_rows"] == json!([0]),
         format!(
             "status={} body={}",
             outcome_reply.status, outcome_reply.body

@@ -83,14 +83,7 @@ async fn read(
     let refs: Value = row.get(1);
     // A pending batch from before minimal receipts can have saved rows
     // without record references. Use its positions, never its values.
-    let mut saved: std::collections::BTreeSet<usize> =
-        serde_json::from_value(row.get(4)).map_err(|_| Error::Forbidden)?;
-    saved.extend(
-        refs.as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|r| usize::try_from(r["step"].as_u64()?).ok()),
-    );
+    let saved = crate::review::saved_positions(row.get(4), &refs)?;
     let mut answer = json!({"review_id":id, "status":status, "saved_rows":saved});
     // Never echo a historical outcome object. Only these lifecycle markers
     // originate on the server and are needed by a card opened in another tab.

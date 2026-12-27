@@ -279,14 +279,23 @@ function outcome(kind, detail={}, savedMessage) {
     return Promise.resolve(true);
   }
   return tool('review_outcome',{review_id:state.data.review_id,status:kind,outcome:detail}).then(answer=>{
-    if(answer.failed||(savedMessage&&!['saved','edited_and_saved'].includes(answer.body?.status)))throw new Error('refused');
-    if(kind==='uncertain'&&['saved','edited_and_saved'].includes(answer.body?.status)) {
-      restoreSaved(detail.final_rows);
-      state.uncertain=false;
-      savedMessage='All selected entries saved.';
+    if(answer.failed)throw new Error('refused');
+    const {status:decision,saved_rows:saved}=answer.body;
+    const restored=restoreSaved(saved);
+    const saving=savedMessage||kind==='uncertain';
+    const complete=saving&&['saved','edited_and_saved'].includes(decision)
+      && saved.length===detail.final_rows.length
+      && detail.final_rows.every(index=>saved.includes(index));
+    if(complete)state.uncertain=false;
+    if(kind!=='refused'||decision!=='refused')state.finished=true;
+    if(state.finished||restored)renderEditor();
+    if(restored)renderReviews();
+    if(complete) {
+      status(savedMessage||'All selected entries saved.','success');
+    } else if(savedMessage||decision!==kind) {
+      status('This review already ended. Check the receipt for saved entries.','warning');
+      return false;
     }
-    if(savedMessage)status(savedMessage,'success');
-    if(kind!=='refused'){state.finished=true;renderEditor();}
     return true;
   }).catch(()=>{
     status(savedMessage

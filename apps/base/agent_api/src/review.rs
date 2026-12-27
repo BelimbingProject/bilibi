@@ -369,7 +369,7 @@ impl Reviews {
         id: &str,
         status: &str,
         outcome: Value,
-    ) -> Result<String> {
+    ) -> Result<Value> {
         let agent = scope.agent().ok_or(Error::Forbidden)?;
         let session = agent
             .browser_session_fingerprint()
@@ -387,7 +387,7 @@ impl Reviews {
         session: &[u8],
         status: &str,
         outcome: Value,
-    ) -> Result<String> {
+    ) -> Result<Value> {
         if !matches!(
             status,
             "saved" | "edited_and_saved" | "cancelled" | "refused" | "uncertain"
@@ -405,16 +405,19 @@ impl Reviews {
             .map_err(bilibi_database::Error::from)?;
         let existing = tx
             .query_opt(
-                "SELECT status,committed_batches,jsonb_array_length(original_operations) FROM base_agent_api_reviews WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND browser_session_hash=$5 AND erased_at IS NULL FOR UPDATE",
+                "SELECT status,committed_batches,jsonb_array_length(original_operations),
+                    jsonb_path_query_array(committed_batches, '$[*].rows[*]'),record_refs
+                FROM base_agent_api_reviews WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND browser_session_hash=$5 AND erased_at IS NULL FOR UPDATE",
                 &[&id, &scope.tenant(), &scope.user(), &connection, &session],
             )
             .await
             .map_err(bilibi_database::Error::from)?
             .ok_or(Error::Forbidden)?;
         let current: String = existing.get(0);
+        let saved = saved_positions(existing.get(3), &existing.get(4))?;
         if !matches!(current.as_str(), "open" | "refused") {
             // A lost acknowledgement can only read back the decision.
-            return Ok(current);
+            return Ok(json!({"review_id":id,"status":current,"saved_rows":saved}));
         }
         let status = crate::review_batches::finish_status(
             status,
@@ -435,7 +438,7 @@ impl Reviews {
         tx.commit().await.map_err(bilibi_database::Error::from)?;
         let _ = self.changed.send(id.to_owned());
         self.wake_page(scope.tenant(), scope.user());
-        Ok(status.to_owned())
+        Ok(json!({"review_id":id,"status":status,"saved_rows":saved}))
     }
 
     /// End reviews when the connection switch moves away from the session
@@ -493,6 +496,21 @@ impl Default for Reviews {
     fn default() -> Self {
         Self::new()
     }
+}
+
+pub(crate) fn saved_positions(
+    batch_positions: Value,
+    refs: &Value,
+) -> Result<std::collections::BTreeSet<usize>> {
+    let mut saved: std::collections::BTreeSet<usize> =
+        serde_json::from_value(batch_positions).map_err(|_| Error::Forbidden)?;
+    saved.extend(
+        refs.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|r| usize::try_from(r["step"].as_u64()?).ok()),
+    );
+    Ok(saved)
 }
 
 pub(crate) fn valid_review_id(id: &str) -> bool {

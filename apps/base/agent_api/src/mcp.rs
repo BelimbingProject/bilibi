@@ -851,11 +851,10 @@ async fn run_tool(
                 .remove("outcome")
                 .filter(Value::is_object)
                 .ok_or_else(mismatch)?;
-            let status = session
+            Ok(session
                 .reviews
                 .finish_agent(db, session.scope, &review_id, &status, outcome)
-                .await?;
-            Ok(json!({"review_id":review_id,"status":status}))
+                .await?)
         }
         "chat_next" => {
             let chat = session.chat.ok_or(Invoke::Failed(Error::NotFound))?;
