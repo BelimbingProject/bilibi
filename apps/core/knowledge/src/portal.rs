@@ -242,7 +242,7 @@ impl Knowledge {
         Ok(row.get(1))
     }
 
-    pub(crate) async fn portal_row(
+    async fn portal_row(
         &self,
         client: &(impl GenericClient + Sync),
         portal: &PortalScope,

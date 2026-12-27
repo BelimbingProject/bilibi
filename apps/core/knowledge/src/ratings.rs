@@ -376,18 +376,22 @@ impl Knowledge {
         article_id: i64,
         revision_id: i64,
     ) -> Result<()> {
-        let client = db.get().await?;
-        let (fresh, row) = self.portal_row(&**client, portal, article_id).await?;
-        let rev_id: i64 = row.get(1);
+        let client = db.get_mut().await?;
+        let fresh = PortalScope::seal(
+            self.authentication
+                .reprove(&**client, portal.scope())
+                .await?,
+        )?;
+        authorize_portal(&**client, &fresh, PORTAL_VIEW).await?;
+        let rev_id = self
+            .portal_revision_id(&**client, &fresh, article_id)
+            .await?;
         if rev_id != revision_id {
             return Ok(());
         }
         let mut tx = self
             .boundary
-            .begin(
-                db.get_mut().await?,
-                fresh.mutation_context("portal.knowledge.viewed"),
-            )
+            .begin(client, fresh.mutation_context("portal.knowledge.viewed"))
             .await?;
         let tenant = fresh.scope().tenant();
         let viewer = fresh.person().get();
