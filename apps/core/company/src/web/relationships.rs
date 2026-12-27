@@ -494,10 +494,7 @@ fn access(error: Error, flash: &mut Flash) -> Result<()> {
     }
 }
 
-async fn has_assignable_role(
-    client: &(impl GenericClient + Sync),
-    scope: &Scope,
-) -> Result<bool> {
+async fn has_assignable_role(client: &(impl GenericClient + Sync), scope: &Scope) -> Result<bool> {
     for code in crate::relationship_roles::active_codes(client, scope).await? {
         if crate::relationships::may_manage_role(client, scope, &code).await? {
             return Ok(true);

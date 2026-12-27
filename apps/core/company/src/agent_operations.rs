@@ -979,9 +979,15 @@ impl WriteHandler for Parent {
             let before: Option<i64> = row.get(1);
             let parent_name = if let Some(parent) = parent {
                 organisation::authorize_record_target(sql, scope, parent, UPDATE).await?;
-                crate::page_data::authorize_parent_change(sql, scope, company_id, before, Some(parent))
-                    .await
-                    .map_err(parent_error)?;
+                crate::page_data::authorize_parent_change(
+                    sql,
+                    scope,
+                    company_id,
+                    before,
+                    Some(parent),
+                )
+                .await
+                .map_err(parent_error)?;
                 organisation::require_writable(sql, scope, parent, false)
                     .await
                     .map_err(parent_error)?;

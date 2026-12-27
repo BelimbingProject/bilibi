@@ -41,7 +41,7 @@ The production seed `company-legal-entity-types-v1` inserts Belimbing's eleven c
 `.create`, `.update`, `.delete` and `admin.company.tenant-wide.manage`, with
 `admin.company.customer.manage` and `admin.company.vendor.manage` beside them. It
 extends `tenant_owner` (all) and `staff` (view, list, update), and defines the built-in **Sales** (`sales`) and **Supply chain** (`supply_chain`) roles. The walkthrough fixture grants its `manager`
-(all), `clerk` (view, list, update) and `viewer` (view, list) the same keys.
+(view, list, create, update, delete and `admin.company.tenant-wide.manage`), `clerk` (view, list, update) and `viewer` (view, list) from the same keys.
 
 **Pick the check by what changes:**
 

@@ -164,8 +164,7 @@ impl Proof<'_> {
             Err(refusal) => {
                 let words = refusal.to_lowercase();
                 require(
-                    words.contains("you do not have permission")
-                        && refusal.contains(expected),
+                    words.contains("you do not have permission") && refusal.contains(expected),
                     format!("{what} refusal did not name “{expected}”: {refusal}"),
                 )?;
                 println!("  refused: {what}");
@@ -509,8 +508,16 @@ async fn main() -> Result<()> {
         )
         .await?;
     for (what, role_id, expected) in [
-        ("linking a customer from the desk", customer, "Edit customers"),
-        ("linking a prospect from the desk", prospect, "Edit customers"),
+        (
+            "linking a customer from the desk",
+            customer,
+            "Edit customers",
+        ),
+        (
+            "linking a prospect from the desk",
+            prospect,
+            "Edit customers",
+        ),
         ("linking a vendor from the desk", vendor, "Edit vendors"),
     ] {
         proof
@@ -554,7 +561,10 @@ async fn main() -> Result<()> {
     // Desk guidance in record_refusal follows reachable() (including all_desks).
     proof
         .checking
-        .execute("UPDATE users SET all_desks=true WHERE tenant_id=1 AND id=$1", &[&SAM])
+        .execute(
+            "UPDATE users SET all_desks=true WHERE tenant_id=1 AND id=$1",
+            &[&SAM],
+        )
         .await?;
     {
         let scope = sam.scope(db).await?;
@@ -567,7 +577,10 @@ async fn main() -> Result<()> {
     }
     proof
         .checking
-        .execute("UPDATE users SET all_desks=false WHERE tenant_id=1 AND id=$1", &[&SAM])
+        .execute(
+            "UPDATE users SET all_desks=false WHERE tenant_id=1 AND id=$1",
+            &[&SAM],
+        )
         .await?;
     {
         let scope = sam.scope(db).await?;
@@ -714,7 +727,13 @@ async fn main() -> Result<()> {
             ),
         ] {
             proof
-                .refused_mentioning(db, &sam, &format!("{job} {what}"), other_perm, &[(key, input)])
+                .refused_mentioning(
+                    db,
+                    &sam,
+                    &format!("{job} {what}"),
+                    other_perm,
+                    &[(key, input)],
+                )
                 .await?;
         }
         // Straight after creating, before anybody links it.
@@ -853,7 +872,10 @@ async fn main() -> Result<()> {
         // outside company requires tenant-wide company management.
         proof
             .checking
-            .execute("UPDATE companies SET parent_id=NULL WHERE tenant_id=1 AND id=$1", &[&DESK])
+            .execute(
+                "UPDATE companies SET parent_id=NULL WHERE tenant_id=1 AND id=$1",
+                &[&DESK],
+            )
             .await?;
         let (desk_root_ver, _) = proof.company(DESK).await?;
         proof
@@ -869,7 +891,10 @@ async fn main() -> Result<()> {
             .await?;
         proof
             .checking
-            .execute("UPDATE companies SET parent_id=$2 WHERE tenant_id=1 AND id=$1", &[&DESK, &HOLDING])
+            .execute(
+                "UPDATE companies SET parent_id=$2 WHERE tenant_id=1 AND id=$1",
+                &[&DESK, &HOLDING],
+            )
             .await?;
         proof
             .refused(

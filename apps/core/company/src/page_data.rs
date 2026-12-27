@@ -290,7 +290,7 @@ pub(crate) async fn save_detail_in(
     Ok(version + 1)
 }
 
-/// The one owner write for changing or clearing a company's parent.
+/// Authorizes changing or clearing a company's parent.
 ///
 /// Changing the parent of any company when the company, its current parent or
 /// its new parent belongs to the organisation's own group (`setup::tenant_own`)
@@ -331,6 +331,7 @@ pub(crate) async fn authorize_parent_change(
     }
 }
 
+/// The one owner write for changing or clearing a company's parent.
 /// The caller supplies the reviewed mutation transaction. Parent changes
 /// serialize on the tenant before either company row, so concurrent moves
 /// cannot both approve a cycle against uncommitted snapshots.
