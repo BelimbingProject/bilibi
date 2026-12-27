@@ -142,7 +142,7 @@ fn stem(word: &str) -> String {
     word
 }
 /// Integer scores avoid float ordering; each field scores a query token once,
-/// preferring exact identity (key/title) and multi-token coverage over loose
+/// preferring exact word matches in the key or title and multi-token coverage over loose
 /// description or single-word repeated matches. A keyword of several words is an
 /// everyday phrase ("take away access") and counts as part of the title.
 fn score(
