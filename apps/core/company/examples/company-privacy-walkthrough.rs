@@ -522,11 +522,7 @@ async fn main() -> Result<()> {
             review_a_uncertain_server_committed,
             "uncertain",
             json!({
-                "summary": {"total": 2, "states": {"excluded": 1, "uncertain": 1}},
-                "final_operations": [a_op],
-                "final_rows": [1],
-                "results": [null],
-                "reason": "The host did not confirm the commit outcome."
+                "total": 2, "excluded": 1, "final_rows": [1]
             }),
         )
         .await?;
@@ -537,9 +533,7 @@ async fn main() -> Result<()> {
             review_a_saved_no_results,
             "saved",
             json!({
-                "summary": {"total": 2, "states": {"excluded": 1, "done": 1}},
-                "final_rows": [1],
-                "final_operations": [a_op]
+                "total": 2, "excluded": 1, "final_rows": [1]
             }),
         )
         .await?;

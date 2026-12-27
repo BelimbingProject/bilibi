@@ -14,6 +14,7 @@ const MAX_SAFE_JSON_INT: i64 = 9_007_199_254_740_991;
 
 pub(crate) struct ReviewCommit<'a> {
     pub id: &'a str,
+    pub reviews: &'a crate::Reviews,
     pub trusted_card: bool,
     pub rows: Option<&'a [usize]>,
 }
@@ -275,12 +276,11 @@ pub(crate) async fn record_batch(
     scope: &bilibi_tenancy::Scope,
     review_id: &str,
     operations: &[PlannedOperation],
-    committed: &[Value],
+    refs: &[Value],
     row_indices: &[usize],
 ) -> Result<()> {
     let mut scrubbed = operations.to_vec();
-    let mut refs = Vec::with_capacity(committed.len());
-    for ((op, entry), step) in scrubbed.iter_mut().zip(committed).zip(row_indices) {
+    for op in &mut scrubbed {
         let registered = registry
             .operations
             .get(op.key.as_str())
@@ -290,29 +290,6 @@ pub(crate) async fn record_batch(
             return Err(Error::Forbidden);
         };
         owner.scrub_input(&mut op.input);
-        // Every saved row survives cancellation, even a write with no record page.
-        // Privacy also uses Company IDs which by themselves do not prove a link.
-        let mut reference = json!({"step": step});
-        if registered.output["x-one-time-secret"] != true {
-            if let Some((kind, id)) = crate::receipt::written_record(entry) {
-                reference["kind"] = json!(kind);
-                reference["id"] = json!(id);
-                reference["workplace"] = json!(crate::plan_work_company::Workplace::capture(scope));
-            } else if crate::privacy::is_company_key(&op.key) {
-                if let Some(id) = op
-                    .input
-                    .get("company_id")
-                    .or_else(|| op.input.get("id"))
-                    .or_else(|| entry["result"]["result"].get("company_id"))
-                    .and_then(Value::as_i64)
-                    .filter(|id| *id > 0)
-                {
-                    reference["kind"] = json!("company");
-                    reference["id"] = json!(id);
-                }
-            }
-        }
-        refs.push(reference);
     }
     // Compare against the original draft while it is locked. Never copy an
     // input, result or returned URL into the durable progress record.
@@ -351,32 +328,18 @@ pub(crate) fn finish_status<'a>(
         serde_json::from_value(batches).map_err(|_| Error::Forbidden)?;
     let saved = committed_indices(&batches);
     let all = saved.iter().copied().eq(0..original);
-    let selected = match outcome.get("final_rows") {
-        Some(rows) => serde_json::from_value::<Vec<usize>>(rows.clone()).is_ok_and(|rows| {
+    let selected = outcome.get("final_rows").is_some_and(|rows| {
+        serde_json::from_value::<Vec<usize>>(rows.clone()).is_ok_and(|rows| {
             rows.len() == saved.len() && rows.into_iter().collect::<BTreeSet<_>>() == saved
-        }),
-        None => all,
-    };
+        })
+    });
     let count = saved.len();
-    let summary = &outcome["summary"];
-    let excluded = summary["states"]["excluded"].as_u64().unwrap_or_default();
-    // The card removes deleted rows from its total, but counts unticked
-    // entries as excluded. A later unattempted group is still in the total.
-    let accounted_for = match outcome.get("summary") {
-        Some(summary) => {
-            summary["total"]
-                .as_u64()
-                .and_then(|total| total.checked_sub(excluded))
-                == Some(count as u64)
-        }
-        None => all,
-    };
-    let complete = count > 0
-        && selected
-        && accounted_for
-        && outcome
-            .get("final_operations")
-            .is_none_or(|ops| ops.as_array().is_some_and(|ops| ops.len() == count));
+    let accounted_for = outcome["total"]
+        .as_u64()
+        .zip(outcome["excluded"].as_u64())
+        .and_then(|(total, excluded)| total.checked_sub(excluded))
+        == Some(count as u64);
+    let complete = count > 0 && selected && accounted_for;
     if !complete {
         if requested == "uncertain" {
             return Ok(requested);

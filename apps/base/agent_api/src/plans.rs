@@ -165,7 +165,7 @@ enum Open<'a> {
 }
 
 enum CompletedCommit {
-    Write(Value),
+    Write(Value, Option<crate::receipt::Saved>),
     Replay(crate::receipt::Saved),
 }
 
@@ -985,7 +985,29 @@ impl Plans {
                 .commit_on(client, &request, (&preview_prepared, &prepared))
                 .await?
             {
-                CompletedCommit::Write(answer) => Ok(answer),
+                CompletedCommit::Write(mut answer, review) => {
+                    if let Some(saved) = review {
+                        if let Ok(receipt) = self
+                            .replay_answer(client, authority, operations, saved)
+                            .await
+                        {
+                            for record in receipt["results"].as_array().into_iter().flatten() {
+                                if let (Some(index), Some(url)) =
+                                    (record["index"].as_u64(), record.get("url"))
+                                {
+                                    answer["results"][index as usize]["path"] =
+                                        record["path"].clone();
+                                    answer["results"][index as usize]["url"] = url.clone();
+                                }
+                            }
+                            if let Some(links) = receipt["links"].as_array() {
+                                answer["links"] = json!(links);
+                                answer["next"] = json!(crate::result_page::next_instruction(links));
+                            }
+                        }
+                    }
+                    Ok(answer)
+                }
                 CompletedCommit::Replay(saved) => Ok(self
                     .replay_answer(client, authority, operations, saved)
                     .await?),
@@ -1132,8 +1154,7 @@ impl Plans {
             if valid {
                 return self
                     .finish_commit_session(session, request, reservations, prepared, false)
-                    .await
-                    .map(CompletedCommit::Write);
+                    .await;
             }
             if !can_retry_simulated {
                 session.tx.rollback().await?;
@@ -1181,7 +1202,6 @@ impl Plans {
         }
         self.finish_commit_session(session, request, sim_reservations, prepared, true)
             .await
-            .map(CompletedCommit::Write)
     }
     async fn finish_commit_session(
         &self,
@@ -1190,7 +1210,7 @@ impl Plans {
         reservations: crate::PreviewReservations<'_>,
         prepared: (&[PreviewFacts], &[Option<Value>]),
         preview_before_step: bool,
-    ) -> std::result::Result<Value, DoorError> {
+    ) -> std::result::Result<CompletedCommit, DoorError> {
         let (preview_prepared, prepared) = prepared;
         let CommitRequest {
             scope,
@@ -1260,6 +1280,7 @@ impl Plans {
                 reservations.lock_rows(tx.sql(), &work_scope, owner).await?;
             }
             let mut committed = Vec::new();
+            let mut review_refs = Vec::new();
             let mut resolved_inputs = Vec::with_capacity(operations.len());
             let mut audit_events = Vec::new();
             let step_reservations = crate::PreviewReservations::default();
@@ -1316,10 +1337,10 @@ impl Plans {
                 let staged = prepared[index].as_ref();
                 crate::file::require_staged(owner, &input, staged)?;
                 let staged = staged.or(preview_prepared[index].value());
-                let result = match owner
-                    .commit_prepared(&mut tx, &scope, &input, staged)
-                    .await
-                {
+                if claimed.is_some() {
+                    tx.track_step_records();
+                }
+                let result = match owner.commit_prepared(&mut tx, &scope, &input, staged).await {
                     Ok(result) => result,
                     Err(error) => {
                         return Err(MissingCapability::owner_error(
@@ -1333,10 +1354,48 @@ impl Plans {
                         .await);
                     }
                 };
+                let envelope = result.envelope(&op.key);
+                if let Some(batch) = &claimed {
+                    let changes = tx.take_step_records();
+                    let mut reference = json!({"step": batch.row_indices[index]});
+                    if registered.output["x-one-time-secret"] != true {
+                        let step = crate::result_page::CommittedStep {
+                            key: &op.key,
+                            title: registered.definition.title,
+                            owner,
+                            input: &input,
+                            output: &envelope["result"],
+                        };
+                        if let Some((kind, id)) = crate::receipt::written_record(
+                            authority,
+                            &self.registry,
+                            &step,
+                            &changes,
+                        ) {
+                            reference["kind"] = json!(kind);
+                            reference["id"] = json!(id);
+                            reference["workplace"] = json!(Workplace::capture(&scope));
+                        } else if crate::privacy::is_company_key(&op.key) {
+                            if let Some(id) = input
+                                .get("company_id")
+                                .or_else(|| input.get("id"))
+                                .or_else(|| step.output.get("company_id"))
+                                .and_then(Value::as_i64)
+                                .filter(|id| *id > 0)
+                            {
+                                reference["kind"] = json!("company");
+                                reference["id"] = json!(id);
+                            }
+                        }
+                    }
+                    review_refs.push(reference);
+                }
                 if let Some(event) = owner.audit_event(&op.key) {
                     audit_events.push(event);
                 }
-                committed.push(json!({"index":index,"key":op.key,"created":owner.creates(),"result":result.envelope(&op.key)}));
+                committed.push(
+                    json!({"index":index,"key":op.key,"created":owner.creates(),"result":envelope}),
+                );
                 resolved_inputs.push((registered.definition.title, owner, input));
             }
             // Reprove the credential and workplace after owner execution, including
@@ -1405,49 +1464,56 @@ impl Plans {
                 begins_workplace,
                 operations.len() > 1,
             )?;
-            let steps: Vec<crate::result_page::CommittedStep<'_>> = operations
-                .iter()
-                .zip(&committed)
-                .zip(&resolved_inputs)
-                .map(
-                    |((op, entry), (title, owner, input))| crate::result_page::CommittedStep {
-                        key: &op.key,
-                        title,
-                        owner: *owner,
-                        input,
-                        output: &entry["result"]["result"],
-                    },
-                )
-                .collect();
-            let resolved_links = crate::result_page::resolve_committed(
-                tx.sql(),
-                &self.registry.routes,
-                &self.settings,
-                &self.parties,
-                &final_scope,
-                &instance.origin,
-                &steps,
-            )
-            .await?;
-            for (entry, resolved) in committed.iter_mut().zip(&resolved_links) {
-                if let Some(link) = resolved {
-                    entry["path"] = json!(link.path);
-                    entry["url"] = json!(link.url);
-                }
-            }
-            let links = crate::result_page::collect_links(&resolved_links);
-            if let (Some(claim), Some(claimed)) = (review_commit, claimed.as_ref()) {
+            let links = if let (Some(claim), Some(claimed)) = (review_commit, claimed.as_ref()) {
                 crate::review_batches::record_batch(
                     tx.sql(),
                     &self.registry,
                     &work_scope,
                     claim.id,
                     operations,
-                    &committed,
+                    &review_refs,
                     &claimed.row_indices,
                 )
                 .await?;
-            }
+                let review_id = claim.id.to_owned();
+                let changed = claim.reviews.changed.clone();
+                tx.after_commit(move || {
+                    let _ = changed.send(review_id);
+                });
+                Vec::new()
+            } else {
+                let steps: Vec<crate::result_page::CommittedStep<'_>> = operations
+                    .iter()
+                    .zip(&committed)
+                    .zip(&resolved_inputs)
+                    .map(
+                        |((op, entry), (title, owner, input))| crate::result_page::CommittedStep {
+                            key: &op.key,
+                            title,
+                            owner: *owner,
+                            input,
+                            output: &entry["result"]["result"],
+                        },
+                    )
+                    .collect();
+                let resolved_links = crate::result_page::resolve_committed(
+                    tx.sql(),
+                    &self.registry.routes,
+                    &self.settings,
+                    &self.parties,
+                    &final_scope,
+                    &instance.origin,
+                    &steps,
+                )
+                .await?;
+                for (entry, resolved) in committed.iter_mut().zip(&resolved_links) {
+                    if let Some(link) = resolved {
+                        entry["path"] = json!(link.path);
+                        entry["url"] = json!(link.url);
+                    }
+                }
+                crate::result_page::collect_links(&resolved_links)
+            };
             Ok::<_, DoorError>((committed, links, audit_events))
         }
         .await
@@ -1472,6 +1538,14 @@ impl Plans {
                 answer["permission_label"] = json!(permission.label());
             }
         }
+        let saved = review_commit.zip(claimed.as_ref()).map(|(review, batch)| {
+            crate::receipt::Saved::review(
+                review.id,
+                &work_scope,
+                identity.credential_binding,
+                &batch.row_indices,
+            )
+        });
         if let Some(receipt) = receipt {
             let stored = match claimed {
                 Some(batch) => json!({"review_rows":batch.row_indices}),
@@ -1499,7 +1573,7 @@ impl Plans {
             }
             return Err(error.into());
         }
-        Ok(answer)
+        Ok(CompletedCommit::Write(answer, saved))
     }
 }
 impl Plans {

@@ -283,7 +283,7 @@ pub(crate) async fn receipt_links(
 
 /// The page the write handler declared, when the route is mounted and every
 /// parameter can be read from the committed step.
-fn declared_page(
+pub(crate) fn declared_page(
     routes: &BTreeMap<&'static str, &'static Route>,
     step: &CommittedStep<'_>,
 ) -> Option<(&'static Route, String)> {

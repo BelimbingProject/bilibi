@@ -420,10 +420,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     db.release();
 
-    let final_operations = json!([{
-        "key": OPERATION,
-        "input": {"company_id": 1, "configuration": configuration},
-    }]);
     agent
         .call(
             db,
@@ -431,7 +427,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             json!({
                 "review_id": review_id,
                 "status": "saved",
-                "outcome": {"final_operations": final_operations, "results": committed["results"]},
+                "outcome": {"final_rows":[0],"total":1,"excluded":0},
             }),
         )
         .await?;

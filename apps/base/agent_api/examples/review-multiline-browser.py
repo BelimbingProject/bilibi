@@ -31,6 +31,7 @@ const companyInput = {
 const emptyCompanyInput = {name:'Empty JSON Company',metadata:{},scope_activities:{}};
 const duplicateReason = 'Separate legal entities after review';
 const correctedReason = 'Separate legal entities in different jurisdictions';
+let recoveredFinishClicked = false;
 let frame, stage = -1, corrected = false, objectsEntered = false, jsonRecovered = false, reasonStage = 0, clearing = false, checkedOperations;
 const structuredFields = ['metadata','scope_activities'];
 const importInstance = {...instance,label:'Production',role:'Production',environment:'production'};
@@ -114,10 +115,10 @@ addEventListener('message', event => {
               name:'New trading name',legal_name:stage===8?'':'Old Legal Name',registration_number:''
             }}}]:[])
           ]} : {}),
-          entries:stage===16?importRows:stage>=19?[{name:'Batch Zero'},{name:'Batch One'}]:[companyDraft()],
-          ...(stage>=19?{committed_batches:[{rows:[0],operations:[{key:'core.company.create',input:{name:'Batch Zero'}}],results:[{id:101}]}]}:{}),
+          entries:stage===16?importRows:stage===19?[{},{name:'Batch One'},{name:'Batch Two'}]:stage===20?[{},{}]:[companyDraft()],
+          ...(stage>=19?{committed_batches:[{rows:stage===19?[0]:[0,1,3]}]}:{}),
           review_id:'company-review',review_url:location.origin+'/ai/reviews/company-review',
-          instance:stage===16?importInstance:instance,plan_max_operations:stage===16?100:stage>=19?1:10,
+          instance:stage===16?importInstance:instance,plan_max_operations:stage===16?100:stage>=19?2:10,
           mcp_requests_per_minute:stage===16?60000:600,review_max_entries:1000
         }}});
         return;
@@ -132,6 +133,18 @@ addEventListener('message', event => {
           required:Object.keys(properties),'x-bilibi-review-verbatim':['sql_query']}},
         entries:[input],instance,plan_max_operations:10,mcp_requests_per_minute:600,review_max_entries:100
       }}});
+    } else if (method === 'tools/call' && params.name === 'review_status' && stage>=19) {
+      reply({structuredContent:{status:'open',saved_rows:stage===19?[0]:[0,1,3],
+        links:[{row:stage===19?0:3,url:location.origin+'/companies/101'}]}});
+      if(stage===20&&!recoveredFinishClicked)when('.receipt li:last-child a', () => {
+        when('#approve[aria-disabled="false"]', button => {
+          recoveredFinishClicked=true;
+          const rows=frame.contentDocument.querySelectorAll('.receipt li');
+          expect(rows.length===3&&rows[2].querySelector('a')?.pathname==='/companies/101',
+            'A saved added row must be restored with its authorised link.');
+          button.click();
+        });
+      });
     } else if (method === 'tools/call' && params.name === 'plan') {
       const [operation] = params.arguments.operations;
       const input = operation.input;
@@ -222,9 +235,9 @@ addEventListener('message', event => {
       }
       if(stage>=19) {
         const operations=params.arguments.operations;
-        expect(operations.length===1 && operations[0].input.name==='Batch One',
+        expect(stage===19&&operations.length===2 && operations[0].input.name==='Batch One',
           'Committed batches must not be re-planned.');
-        reply({structuredContent:{valid:true,instance,results:[{index:0,valid:true,preview:{}}]}});
+        reply({structuredContent:{valid:true,instance,results:operations.map((_,index)=>({index,valid:true,preview:{}}))}});
         when('#approve[aria-disabled="false"]', approve => {
           const doc=frame.contentDocument;
           expect(doc.querySelector('#field-0-name')?.disabled &&
@@ -232,6 +245,8 @@ addEventListener('message', event => {
             !doc.querySelector('#field-1-name')?.disabled &&
             doc.querySelector('#field-1-name')?.value==='Batch One',
             'Saved batch rows must be read-only while pending rows remain editable.');
+          expect(doc.querySelector('.receipt li a')?.pathname==='/companies/101',
+            'Reopened reviews must restore the saved row link from live status.');
           approve.click();
         });
         return;
@@ -546,15 +561,15 @@ addEventListener('message', event => {
             'Import must submit the checked inline edit and the original structured value.');
           importCommits++;
         }
-        reply({structuredContent:{instance:importInstance,results:params.arguments.operations.map((_,i)=>({result:{id:i+1}}))}});
+        reply({structuredContent:{instance:importInstance,results:params.arguments.operations.map((_,i)=>({index:i,result:{id:i+1}}))}});
         return;
       }
       if(stage>=19) {
-        expect(params.arguments.operations.length===1 && params.arguments.operations[0].input.name==='Batch One' &&
-          JSON.stringify(params.arguments.review_rows)==='[1]',
+        expect(stage===19&&params.arguments.operations.length===2 && params.arguments.operations[0].input.name==='Batch One' &&
+          JSON.stringify(params.arguments.review_rows)==='[1,2]',
           'Hydrated partial review must commit only the remaining batch.');
         recoveredCommits++;
-        reply({structuredContent:{instance,results:[{result:{id:102}}]}});
+        reply({structuredContent:{instance,replayed:true,results:[{index:1,url:location.origin+'/companies/103'}]}});
         return;
       }
       if([8,9,11].includes(stage)) {
@@ -562,25 +577,25 @@ addEventListener('message', event => {
           params.arguments.review_id==='company-review' &&
           JSON.stringify(params.arguments.review_rows)===JSON.stringify(stage===9?[0,1]:[0,1,2]),
           'Commit must use the checked linked payload.');
-        reply({structuredContent:{instance,results:params.arguments.operations.map((_,i)=>({result:{id:i===2?12:i+1}}))}});
+        reply({structuredContent:{instance,results:params.arguments.operations.map((_,i)=>({index:i,result:{id:i===2?12:i+1}}))}});
         return;
       }
       if(stage===10) {
         expect(JSON.stringify(input)===JSON.stringify(companyInput) && params.arguments.review_id==='company-review',
           'Objects entered in Bilibi must go through the existing reviewed commit.');
-        reply({structuredContent:{instance,results:[{result:{id:1}}]}});
+        reply({structuredContent:{instance,results:[{index:0,result:{id:1}}]}});
         next();
         return;
       }
       if(stage>=12) {
         expect(JSON.stringify(input)===JSON.stringify(companyDraft()),
           'Commit must preserve an owner-accepted reason and omit an unsubmitted reason.');
-        reply({structuredContent:{instance,results:[{result:{id:1}}]}});
+        reply({structuredContent:{instance,results:[{index:0,result:{id:1}}]}});
         return;
       }
       if (stage >= 3) {
         expect(JSON.stringify(input) === JSON.stringify(companyDraft()),'Approval dropped literal Company JSON.');
-        reply({structuredContent:{instance,results:[{result:{record:{id:1,...input}}}]}});
+        reply({structuredContent:{instance,results:[{index:0,result:{record:{id:1,...input}}}]}});
         when('#reviews .receipt', () => {
           const json = Object.fromEntries([...frame.contentDocument.querySelectorAll('#reviews article pre')]
             .map(node => [node.previousElementSibling.textContent, JSON.parse(node.textContent)]));
@@ -595,12 +610,12 @@ addEventListener('message', event => {
       expect(input.sql_query === raw && input.name === label &&
         input.description === description,
         'Approval changed the reviewed SQL or metadata.');
-      reply({structuredContent:{instance,results:[{result:{id:1}}]}});
+      reply({structuredContent:{instance,results:[{index:0,result:{id:1}}]}});
       next();
     } else if (method === 'tools/call' && params.name === 'review_outcome' && [8,9,11].includes(stage)) {
       expect(params.arguments.status==='saved' &&
-        JSON.stringify(params.arguments.outcome.final_operations)===checkedOperations,
-        'The saved outcome must use the checked linked payload.');
+        JSON.stringify(params.arguments.outcome.final_rows)===(stage===9?'[0,1]':'[0,1,2]'),
+        'The saved outcome must name the committed linked steps.');
       reply({structuredContent:{status:'saved'}});
       next();
     } else if(method==='tools/call' && params.name==='review_outcome' && stage===16) {
@@ -609,20 +624,25 @@ addEventListener('message', event => {
       next();
     } else if(method==='tools/call' && params.name==='review_outcome' && stage>=19) {
       expect(params.arguments.status==='saved' &&
-        JSON.stringify(params.arguments.outcome.final_operations.map(o=>o.input.name))==='["Batch Zero","Batch One"]',
+        JSON.stringify(params.arguments.outcome.final_rows)===(stage===19?'[0,1,2]':'[0,1,3]'),
         'Final outcome must include previously saved and newly saved batches.');
       const status = frame.contentDocument.querySelector('#status');
       expect(status.dataset.tone!=='success',
         'The browser must not report a finished review before the stored outcome is acknowledged.');
-      expect(recoveredCommits===stage-18,'Finalizing a review must not repeat a business write.');
+      expect(recoveredCommits===1,'Finalizing a recovered review must not repeat a business write.');
+      if(stage===19) {
+        const rows=frame.contentDocument.querySelectorAll('.receipt li');
+        expect(!rows[1].querySelector('a')&&rows[2].querySelector('a')?.pathname==='/companies/103',
+          'A sparse replay link must stay with its operation index.');
+      }
       if(stage===20) {
         reply({isError:true,structuredContent:{error:'unavailable'}});
         when('#status[data-tone="warning"]', warning=>{
           expect(warning.textContent.includes('entries were saved') &&
             warning.textContent.includes('Do not save the entries again.'),
             'An unconfirmed review must distinguish saved entries from its outcome.');
-          expect(frame.contentDocument.querySelector('#approve').getAttribute('aria-disabled')==='true',
-            'An outcome refusal must not let the user repeat the commit.');
+          expect(frame.contentDocument.querySelector('#approve').textContent==='Finish review',
+            'Retried finalisation must offer only confirmation of the saved selection.');
           result.textContent='PASS: saved-query, Company JSON and responsive import review';
         });
         return;
@@ -641,8 +661,8 @@ addEventListener('message', event => {
       }
       reply({});
     } else if(method==='tools/call' && params.name==='review_outcome' && stage>=12) {
-      expect(JSON.stringify(params.arguments.outcome.final_operations[0].input)===JSON.stringify(companyDraft()),
-        'The outcome must report the approved payload including any owner-accepted reason.');
+      expect(JSON.stringify(params.arguments.outcome.final_rows)==='[0]',
+        'The outcome must name the saved row.');
       reply({structuredContent:{status:'saved'}});
       next();
     } else if (id) {

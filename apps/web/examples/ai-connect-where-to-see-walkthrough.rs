@@ -477,7 +477,7 @@ async fn main() -> Result<()> {
     });
     let report_saved = json!({"name":"review_outcome","arguments":{
         "review_id":review_id, "status":"saved",
-        "outcome":{"results":[{"path":"/companies/1"}],"links":[{"url":"https://unverified.invalid"}]}
+        "outcome":{"final_rows":[0,1],"total":2,"excluded":0}
     }});
     let status_args = json!({"name":"review_status","arguments":{"review_id":review_id}});
     let premature = mcp_call(&addr, &auth, "tools/call", report_saved.clone())
@@ -540,8 +540,7 @@ async fn main() -> Result<()> {
     );
     let mut completed = report_saved;
     completed["arguments"]["outcome"]["final_rows"] = json!([0]);
-    completed["arguments"]["outcome"]["summary"] =
-        json!({"total":2,"states":{"done":1,"excluded":1}});
+    completed["arguments"]["outcome"]["excluded"] = json!(1);
     let outcome_reply = mcp_call(&addr, &auth, "tools/call", completed.clone()).await?;
     let repeated = mcp_call(&addr, &auth, "tools/call", completed)
         .await?
@@ -599,7 +598,7 @@ async fn main() -> Result<()> {
             && status_sc["links"] == json!([{"row":0,"path":expected_path,"url":expected_url}])
             && status_sc["saved_rows"] == json!([0])
             && status_sc.get("outcome").is_none()
-            && !status_reply.body.contains("unverified.invalid")
+            && status_sc["results"].is_null()
             && !status_reply.body.contains("WalkWidgets")
             && status_sc["next"]
                 .as_str()

@@ -4,7 +4,7 @@
 //! A daily task deletes unused receipts after one day and saved answers after
 //! 30 days.
 use crate::{
-    plan_work_company::Workplace,
+    plan_work_company::{Workplace, WorkplaceSource},
     plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
     review_batches::ReviewCommit,
     Error, Result,
@@ -21,7 +21,7 @@ use bilibi_settings::Encryption;
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 use tokio_postgres::Transaction;
 
 pub(crate) struct Receipt {
@@ -38,26 +38,45 @@ pub(crate) struct Saved {
     binding: String,
 }
 
-/// A review link must identify the write itself. A returned page may
-/// instead point at a different record or an arbitrary destination.
-pub(crate) fn written_record(entry: &Value) -> Option<(&str, i64)> {
-    let output = &entry["result"]["result"];
-    let (kind, id) = if entry["key"] == "core.company.update" {
-        ("company", output.get("company_id")?)
-    } else {
+impl Saved {
+    pub(crate) fn review(id: &str, scope: &Scope, binding: String, rows: &[usize]) -> Self {
+        Self {
+            review: Some(id.to_owned()),
+            workplace: Some(Workplace::capture(scope)),
+            answer: json!({"review_rows": rows}),
+            binding,
+        }
+    }
+}
+
+pub(crate) fn written_record(
+    authority: &dyn PlanAuthority,
+    registry: &crate::Registry,
+    step: &crate::result_page::CommittedStep<'_>,
+    changes: &[(String, i64)],
+) -> Option<(String, i64)> {
+    let reference = if let Some(created) = step.owner.creates() {
+        let id = step.output.pointer(created.id_pointer)?;
         (
-            entry["created"]["kind"].as_str()?,
-            output.pointer(entry["created"]["id_pointer"].as_str()?)?,
+            created.kind,
+            id.as_i64().or_else(|| id.as_str()?.parse().ok())?,
         )
+    } else {
+        let (_, path) = crate::result_page::declared_page(&registry.routes, step)?;
+        let (kind, id) = authority.record_on_path(&path)?;
+        (kind, id.parse().ok()?)
     };
-    Some((kind, id.as_i64().filter(|id| *id > 0)?))
+    changes
+        .iter()
+        .find(|(kind, id)| kind.as_str() == reference.0 && *id == reference.1)
+        .cloned()
 }
 
 pub(crate) fn review_record(item: &Value) -> Option<(usize, Workplace, Value)> {
     let workplace = Workplace::load(item.get("workplace").cloned()).ok()?;
     let index = usize::try_from(item["step"].as_u64()?).ok()?;
     let kind = item["kind"].as_str()?;
-    let id = item["id"].as_i64()?;
+    let id = item["id"].as_i64().filter(|id| *id > 0)?;
     Some((index, workplace, json!({"kind":kind,"id":id.to_string()})))
 }
 
@@ -266,7 +285,7 @@ impl Plans {
         // Use the live holder in the same snapshot as the record reads.
         // The encrypted retry receipt names positions, never a second copy
         // of the records which could outlive erasure of the review.
-        let mut records = std::collections::BTreeMap::new();
+        let mut records = BTreeMap::new();
         if let Some(id) = &saved.review {
             let agent = live.scope.agent().ok_or(Error::Forbidden)?;
             let session = agent
@@ -279,11 +298,7 @@ impl Plans {
             let refs: Value = row.get(0);
             for item in refs.as_array().into_iter().flatten() {
                 if let Some((index, workplace, reference)) = review_record(item) {
-                    if saved.workplace.is_some_and(|w| {
-                        w.tenant == workplace.tenant && w.company == workplace.company
-                    }) {
-                        records.insert(index, reference);
-                    }
+                    records.insert(index, (workplace, reference));
                 }
             }
         }
@@ -291,54 +306,108 @@ impl Plans {
         let Some(workplace) = saved.workplace.filter(|w| w.tenant == live.scope.tenant()) else {
             return Ok(answer);
         };
-        let scope = match self
-            .workplace_proof(
-                &tx,
-                self.plan_scope(
-                    &tx,
-                    &live.scope,
-                    &live.scope,
-                    operations,
-                    crate::plan_work_company::WorkplaceSource::Plan(workplace),
-                ),
-            )
-            .await
-        {
-            Ok(scope) if scope.current_company() == workplace.company => scope,
-            _ => return Ok(answer),
-        };
-        answer["tenant_id"] = json!(workplace.tenant);
-        answer["work_company_id"] = json!(workplace.company);
+        let scope = self.receipt_scope(&tx, &live.scope, workplace).await;
+        if scope.is_some() {
+            answer["tenant_id"] = json!(workplace.tenant);
+            answer["work_company_id"] = json!(workplace.company);
+        }
 
-        let refs: Vec<_> = operations
-            .iter()
-            .enumerate()
-            .filter_map(|(index, op)| {
+        let (results, links) = if saved.review.is_some() {
+            let refs = operations.iter().enumerate().filter_map(|(index, op)| {
                 if self.registry.operations.get(op.key.as_str())?.output["x-one-time-secret"]
                     == true
                 {
                     return None;
                 }
-                if saved.review.is_some() {
-                    let step = saved.answer["review_rows"][index].as_u64()?;
-                    return Some((index, records.get(&(step as usize))?.clone()));
-                }
-                let entry = &saved.answer["results"][index];
-                let reference = record_reference(authority, entry)?;
-                Some((index, reference))
-            })
-            .collect();
-        // Optional record reads cannot undo an authenticated confirmation.
-        let original = saved.answer.get("results");
-        if let Ok((results, links)) = self.resolve_receipt(&tx, &scope, &refs, original).await {
-            if !results.is_empty() {
-                answer["results"] = json!(results);
-            }
-            if !links.is_empty() {
-                answer["links"] = json!(links);
-            }
+                let row = usize::try_from(saved.answer["review_rows"][index].as_u64()?).ok()?;
+                let (workplace, reference) = records.remove(&row)?;
+                Some((index, workplace, reference))
+            });
+            self.resolve_review_receipt(&tx, &live.scope, refs).await
+        } else {
+            let Some(scope) = scope else {
+                return Ok(answer);
+            };
+            let refs: Vec<_> = operations
+                .iter()
+                .enumerate()
+                .filter_map(|(index, op)| {
+                    if self.registry.operations.get(op.key.as_str())?.output["x-one-time-secret"]
+                        == true
+                    {
+                        return None;
+                    }
+                    let reference = record_reference(authority, &saved.answer["results"][index])?;
+                    Some((index, reference))
+                })
+                .collect();
+            self.resolve_receipt(&tx, &scope, &refs, saved.answer.get("results"))
+                .await
+                .unwrap_or_default()
+        };
+        if !results.is_empty() {
+            answer["results"] = json!(results);
+        }
+        if !links.is_empty() {
+            answer["links"] = json!(links);
         }
         Ok(answer)
+    }
+
+    async fn receipt_scope(
+        &self,
+        tx: &Transaction<'_>,
+        live: &Scope,
+        workplace: Workplace,
+    ) -> Option<Scope> {
+        if workplace.tenant != live.tenant() {
+            return None;
+        }
+        let source = WorkplaceSource::Plan(workplace);
+        let scope = self
+            .workplace_proof(tx, self.plan_scope(tx, live, live, &[], source))
+            .await
+            .ok()?;
+        (scope.current_company() == workplace.company).then_some(scope)
+    }
+
+    pub(crate) async fn resolve_review_receipt(
+        &self,
+        tx: &Transaction<'_>,
+        live: &Scope,
+        refs: impl Iterator<Item = (usize, Workplace, Value)>,
+    ) -> (Vec<Value>, Vec<Value>) {
+        let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for (index, workplace, reference) in refs {
+            if workplace.tenant == live.tenant() {
+                groups
+                    .entry(workplace.company)
+                    .or_default()
+                    .push((index, reference));
+            }
+        }
+        let mut results = Vec::new();
+        let mut links = Vec::new();
+        for (company, group) in groups {
+            let workplace = Workplace {
+                tenant: live.tenant(),
+                company,
+            };
+            if let Some(scope) = self.receipt_scope(tx, live, workplace).await {
+                if let Ok((group_results, group_links)) =
+                    self.resolve_receipt(tx, &scope, &group, None).await
+                {
+                    results.extend(group_results);
+                    for link in group_links {
+                        if !links.contains(&link) {
+                            links.push(link);
+                        }
+                    }
+                }
+            }
+        }
+        results.sort_by_key(|record| record["index"].as_u64());
+        (results, links)
     }
 
     /// Resolve only the exact saved record. A merge can redirect a reference

@@ -1,40 +1,27 @@
 //! A review reports progress from the write transaction. Only Records can
 //! turn a saved reference into a destination for the current reader.
 use crate::{
-    plan_work_company::{Workplace, WorkplaceSource},
     plans::{PlanAuthority, Plans},
     Error, Result, Reviews,
 };
 use bilibi_database::{Db, Error as Database};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, time::Duration};
-use tokio_postgres::{IsolationLevel, Transaction};
-
-type Door<'a> = (&'a Plans, &'a dyn PlanAuthority);
+use std::time::Duration;
+use tokio_postgres::IsolationLevel;
 
 impl Reviews {
-    /// Status only. A caller without a fresh credential proof gets no links.
-    pub async fn status(
+    pub(crate) async fn status(
         &self,
         db: &mut Db,
         scope: &Scope,
         id: &str,
         wait_seconds: u64,
-    ) -> Result<Value> {
-        self.status_with(db, scope, id, wait_seconds, None).await
-    }
-
-    pub(crate) async fn status_with(
-        &self,
-        db: &mut Db,
-        scope: &Scope,
-        id: &str,
-        wait_seconds: u64,
-        door: Option<Door<'_>>,
+        plans: &Plans,
+        authority: &dyn PlanAuthority,
     ) -> Result<Value> {
         let mut receiver = self.changed.subscribe();
-        let first = read(db, scope, id, door).await?;
+        let first = read(db, scope, id, plans, authority).await?;
         if !matches!(first["status"].as_str(), Some("open" | "refused")) || wait_seconds == 0 {
             return Ok(first);
         }
@@ -48,11 +35,17 @@ impl Reviews {
             }
         })
         .await;
-        read(db, scope, id, door).await
+        read(db, scope, id, plans, authority).await
     }
 }
 
-async fn read(db: &mut Db, scope: &Scope, id: &str, door: Option<Door<'_>>) -> Result<Value> {
+async fn read(
+    db: &mut Db,
+    scope: &Scope,
+    id: &str,
+    plans: &Plans,
+    authority: &dyn PlanAuthority,
+) -> Result<Value> {
     let client = db.get_mut_to_read().await.map_err(Database::from)?;
     let tx = client
         .build_transaction()
@@ -60,13 +53,8 @@ async fn read(db: &mut Db, scope: &Scope, id: &str, door: Option<Door<'_>>) -> R
         .start()
         .await
         .map_err(Database::from)?;
-    let identity;
-    let live = if let Some((plans, authority)) = door {
-        identity = plans.verified(&tx, scope, authority).await?;
-        &identity.scope
-    } else {
-        scope
-    };
+    let identity = plans.verified(&tx, scope, authority).await?;
+    let live = &identity.scope;
     let agent = live.agent().ok_or(Error::Forbidden)?;
     let session = agent
         .browser_session_fingerprint()
@@ -115,61 +103,22 @@ async fn read(db: &mut Db, scope: &Scope, id: &str, door: Option<Door<'_>>) -> R
     if row.get::<_, Option<String>>(3).as_deref() == Some("upgrade") {
         answer["outcome"] = json!({"cancelled_by":"upgrade","reason":"Ask your AI for a new review of the remaining entries."});
     }
-    if let Some((plans, _)) = door {
-        let links = record_links(&tx, plans, live, &refs).await;
-        if matches!(status.as_str(), "saved" | "edited_and_saved") {
-            answer["next"] = json!(crate::result_page::next_instruction(&links));
-        }
-        if !links.is_empty() {
-            answer["links"] = json!(links);
-        }
-    }
-    Ok(answer)
-}
-
-async fn record_links(
-    tx: &Transaction<'_>,
-    plans: &Plans,
-    live: &Scope,
-    refs: &Value,
-) -> Vec<Value> {
-    let mut groups = BTreeMap::new();
-    for (index, workplace, reference) in refs
+    let records = refs
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(crate::receipt::review_record)
-    {
-        if workplace.tenant == live.tenant() {
-            groups
-                .entry(workplace.company)
-                .or_insert_with(Vec::new)
-                .push((index, reference));
-        }
+        .filter_map(crate::receipt::review_record);
+    let (records, links) = plans.resolve_review_receipt(&tx, live, records).await;
+    if matches!(status.as_str(), "saved" | "edited_and_saved") {
+        answer["next"] = json!(crate::result_page::next_instruction(&links));
     }
-    let mut links = Vec::new();
-    for (company, group) in groups {
-        let source = WorkplaceSource::Plan(Workplace {
-            tenant: live.tenant(),
-            company,
-        });
-        let Ok(scope) = plans
-            .workplace_proof(tx, plans.plan_scope(tx, live, live, &[], source))
-            .await
-        else {
-            continue;
-        };
-        if scope.current_company() != company {
-            continue;
-        }
-        if let Ok((records, _)) = plans.resolve_receipt(tx, &scope, &group, None).await {
-            for record in records.into_iter().filter(|r| r["url"].is_string()) {
-                links.push(
-                    json!({"row":record["index"], "path":record["path"],"url":record["url"]}),
-                );
-            }
-        }
+    let links: Vec<_> = records
+        .into_iter()
+        .filter(|r| r["url"].is_string())
+        .map(|r| json!({"row":r["index"],"path":r["path"],"url":r["url"]}))
+        .collect();
+    if !links.is_empty() {
+        answer["links"] = json!(links);
     }
-    links.sort_by_key(|link| link["row"].as_u64());
-    links
+    Ok(answer)
 }

@@ -763,6 +763,7 @@ async fn run_tool(
             if let Some(id) = review_id {
                 let claim = crate::review_batches::ReviewCommit {
                     id: &id,
+                    reviews: session.reviews,
                     trusted_card,
                     rows: review_rows.as_deref(),
                 };
@@ -818,12 +819,13 @@ async fn run_tool(
             })?;
             Ok(session
                 .reviews
-                .status_with(
+                .status(
                     db,
                     session.scope,
                     &review_id,
                     wait_seconds,
-                    Some((plans, session.authority)),
+                    plans,
+                    session.authority,
                 )
                 .await?)
         }
@@ -1206,7 +1208,11 @@ pub fn tools() -> Vec<Value> {
         app_tool(
             "review_outcome",
             "Record what the shared review card showed its person.",
-            json!({"review_id":{"type":"string","pattern":"^[0-9a-f]{32}$","description":"Required. The review this outcome ends."},"status":{"type":"string","enum":["saved","edited_and_saved","cancelled","refused","uncertain"],"description":"Required. What happened to the review."},"outcome":{"type":"object","additionalProperties":true,"description":"Required. Include final_rows and summary for an edited selection. Only committed rows count as saved."}}),
+            json!({"review_id":{"type":"string","pattern":"^[0-9a-f]{32}$","description":"Required. The review this outcome ends."},"status":{"type":"string","enum":["saved","edited_and_saved","cancelled","refused","uncertain"],"description":"Required. What happened to the review."},"outcome":{"type":"object","additionalProperties":false,"properties":{
+                "final_rows":{"type":"array","items":{"type":"integer","minimum":0}},
+                "total":{"type":"integer","minimum":0},
+                "excluded":{"type":"integer","minimum":0}
+            },"description":"Required. For a save or uncertain save, include final_rows (the selected rows), total (entries in the review) and excluded (entries left out). Only committed rows count as saved."}}),
         ),
     ]
 }

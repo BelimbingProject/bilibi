@@ -1502,7 +1502,7 @@ async fn main() -> Result<(), Error> {
     let request = tool(
         "review_outcome",
         json!({"review_id":review_id,"status":"saved",
-            "outcome":{"final_operations":checked_operations}}),
+            "outcome":{"final_rows":[0,1],"total":2,"excluded":0}}),
     );
     let completed = send(
         db,
@@ -1780,10 +1780,7 @@ async fn main() -> Result<(), Error> {
     );
     let batch_done = tool(
         "review_outcome",
-        json!({"review_id":batch_review_id,"status":"saved","outcome":{"final_operations":[
-            {"key":CREATE,"input":batch_c0},
-            {"key":CREATE,"input":batch_c1}
-        ]}}),
+        json!({"review_id":batch_review_id,"status":"saved","outcome":{"final_rows":[0,1],"total":2,"excluded":0}}),
     );
     send(
         db,

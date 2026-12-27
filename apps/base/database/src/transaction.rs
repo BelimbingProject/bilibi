@@ -252,6 +252,7 @@ pub struct MutationTransaction<'a> {
     /// A `Mutex` keeps the transaction `Sync`, so an owner future that holds
     /// `&MutationTransaction` across an await (the Artifacts facade does) is `Send`.
     callbacks: std::sync::Mutex<Vec<Box<dyn FnOnce() + Send>>>,
+    step_records: Option<Vec<(String, i64)>>,
     poisoned: bool,
     simulated: bool,
     continuation_failed: Arc<std::sync::atomic::AtomicBool>,
@@ -295,6 +296,7 @@ impl<'a> MutationTransaction<'a> {
             context,
             capture,
             callbacks: std::sync::Mutex::new(Vec::new()),
+            step_records: None,
             poisoned: false,
             simulated: false,
             continuation_failed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -431,6 +433,14 @@ impl<'a> MutationTransaction<'a> {
         result
     }
 
+    pub fn track_step_records(&mut self) {
+        self.step_records = Some(Vec::new());
+    }
+
+    pub fn take_step_records(&mut self) -> Vec<(String, i64)> {
+        self.step_records.take().unwrap_or_default()
+    }
+
     pub async fn record(&mut self, change: Change) -> Result<()> {
         if self.poisoned
             || self
@@ -448,6 +458,11 @@ impl<'a> MutationTransaction<'a> {
         let result =
             crate::timing::timed(self.capture.mutation(&self.tx, &self.context, &change)).await;
         self.poisoned = result.is_err();
+        if result.is_ok() {
+            if let Some(records) = &mut self.step_records {
+                records.push((change.kind, change.id));
+            }
+        }
         result
     }
     /// Prefer `mutate` for owner writes: an owner/capture error permanently
@@ -487,6 +502,11 @@ impl<'a> MutationTransaction<'a> {
                     crate::timing::timed(self.capture.mutations(&self.tx, &self.context, &changes))
                         .await;
                 self.poisoned = result.is_err();
+                if result.is_ok() {
+                    if let Some(records) = &mut self.step_records {
+                        records.extend(changes.into_iter().map(|change| (change.kind, change.id)));
+                    }
+                }
                 result.map(|()| value)
             }
             Err(error) => {
