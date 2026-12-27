@@ -82,7 +82,7 @@ impl FollowUp {
         };
         bilibi_authz::authorize_proof(client, scope, permission).await?;
         let assignee = input["assignee_user_id"].as_i64().ok_or(Error::Invalid)?;
-        bilibi_user::UserService::company_account_on(client, scope, company.get(), assignee)
+        bilibi_user::UserService::assignable_in_company_on(client, scope, company.get(), assignee)
             .await?;
         let title = bilibi_agent_api::text_field(input, "title");
         if title.is_empty() || title.chars().count() > 160 {

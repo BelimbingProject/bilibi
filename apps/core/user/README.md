@@ -235,7 +235,7 @@ Use `StaffInlinePicker { .. }.inline()` for a record owner. Supply the selected 
 - **Picker:** a Domain shows it with the shared `RecordPicker` combobox, as it does for records; no new component.
 - Proof: `examples/staff-choices-walkthrough.rs` (`BILIBI_STAFF_CHOICES_DEMO=disposable`, migrated disposable `DATABASE_URL`).
 
-`CompanyAccount` carries id, name, email, verification, Person, the requested organisation and timestamps. It contains no credential or employment affiliation. Staff without an explicit assignment are left out. Business affiliations neither add nor remove workplace access.
+`CompanyAccount` carries id, name, email, verification, Person, the requested organisation and timestamps. It contains no credential or employment affiliation. Staff without an explicit desk are left out, also when they hold All desks. To check that a task may be assigned to someone in a company, use `UserService::assignable_in_company_on(client, scope, company, user)`, which also accepts an All desks colleague at an operating company. Business affiliations neither add nor remove workplace access.
 
 ## Pages
 

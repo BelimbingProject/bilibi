@@ -230,6 +230,7 @@ struct Seeing {
     held: std::collections::BTreeSet<&'static str>,
     catalog: bilibi_grid::Catalog,
     restricted: BTreeMap<String, BTreeMap<String, &'static str>>,
+    workplaces: Vec<i64>,
 }
 
 /// Why an export whose job ended first did not finish.
@@ -693,15 +694,17 @@ impl BulkData {
             .await
             .map_err(|_| Error::Internal)?;
         let restricted = bilibi_authz::fields::restriction_modes(client, scope).await?;
+        let workplaces = catalog.workplaces(client).await?;
         Ok(Seeing {
             held,
             catalog,
             restricted,
+            workplaces,
         })
     }
 
     /// A fixed-length fingerprint of column visibility, source field
-    /// restrictions and row reach. Returns `None` if the reader lacks a
+    /// restrictions, row reach and workplaces. Returns `None` if the reader lacks a
     /// required grant or the export's columns no longer resolve.
     fn access(&self, seeing: &Seeing, run: &ExportRun) -> Option<String> {
         let (registered, export) = self.exportable(&run.record_type).ok()?;
@@ -789,7 +792,18 @@ impl BulkData {
                 )
             })
             .collect();
-        let access = json!([seen, masks, restricted, aliases, reach, selection_reach]).to_string();
+        let mut access = json!([seen, masks, restricted, aliases, reach, selection_reach]);
+        // Added only where rows depend on it, so other prepared files stay valid.
+        if tables
+            .iter()
+            .filter_map(|table| installed.table(table))
+            .any(bilibi_grid::Table::reads_workplaces)
+        {
+            access
+                .as_array_mut()?
+                .push(json!({"workplaces": seeing.workplaces}));
+        }
+        let access = access.to_string();
         Some(
             Sha256::digest(access.as_bytes())
                 .iter()

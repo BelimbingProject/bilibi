@@ -1,8 +1,9 @@
 //! A full first page of overlaps must never hide the next busy colleague.
 //! Run with scripts/run-walkthroughs.sh activity-availability.
-use bilibi_activity::{Activities, Patch, Reference, WriteError, SERVICE};
-use bilibi_agent_api::{page, Registry};
+use bilibi_activity::{Activities, FollowUp, Patch, Reference, WriteError, SERVICE};
+use bilibi_agent_api::{page, Registry, WriteHandler};
 use bilibi_database::Error;
+use bilibi_party_ids::OrganisationId;
 use serde_json::json;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -78,6 +79,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(*row, json!({"user_id":user,"busy":false}));
     }
     assert_eq!(reply["result"], json!({"accounts":rows}));
+
+    // A follow-up goes to a colleague who works in the company: by a desk
+    // there (101) or by All desks (130), and to nobody else (131).
+    client
+        .batch_execute("UPDATE users SET all_desks=true WHERE tenant_id=1 AND id=130")
+        .await?;
+    let follow_up = FollowUp {
+        module: "core/activity",
+        kind: "person",
+        check: |_, _, _| Box::pin(async { Ok(OrganisationId::new(1).expect("company 1")) }),
+    };
+    for (assignee, allowed) in [(101, true), (130, true), (131, false)] {
+        let task = json!({"record_id":20,"expected_revision":1,"assignee_user_id":assignee,"title":"Call back"});
+        let preview = follow_up.preview(&**client, &scope, &task).await;
+        println!(
+            "Follow-up for {assignee}: {}",
+            if preview.is_ok() {
+                "accepted"
+            } else {
+                "refused"
+            }
+        );
+        assert_eq!(
+            preview.is_ok(),
+            allowed,
+            "follow-up for {assignee}: {:?}",
+            preview.err()
+        );
+    }
 
     let mut too_precise = input.clone();
     too_precise["starts_at"] = json!("2030-01-01T10:00:00.000000001Z");

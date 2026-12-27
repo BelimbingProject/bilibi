@@ -404,6 +404,16 @@ impl Table {
     pub fn source(&self) -> Source {
         self.decl.source
     }
+    /// Whether this table, or an edge it declares, filters rows by the
+    /// reader's workplaces. A stored result then also depends on
+    /// [`crate::Catalog::workplaces`].
+    pub fn reads_workplaces(&self) -> bool {
+        crate::workplaces::uses_workplaces(self.decl.source.sql)
+            || self.links.iter().any(|link| match link.decl.join {
+                Join::Edge(source) => crate::workplaces::uses_workplaces(source.sql),
+                Join::On { .. } => false,
+            })
+    }
     /// Declared fields in declaration order, hidden ones included.
     pub fn fields(&self) -> &[Field] {
         &self.fields

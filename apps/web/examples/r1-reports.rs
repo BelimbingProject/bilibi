@@ -1396,6 +1396,62 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     narrowed.map(|f| f.rows).map_err(|e| e.to_string())
                 ),
             );
+            // Fewer workplaces retire it too: the teams a reader sees follow
+            // the companies they work in.
+            client.execute("INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES($1,$2,'teams.view',true) ON CONFLICT(tenant_id,user_id,capability) DO UPDATE SET is_allowed=true", &[&manager.tenant(), &manager.user()]).await?;
+            client
+                .execute(
+                    "UPDATE users SET all_desks=true WHERE tenant_id=$1 AND id=$2",
+                    &[&manager.tenant(), &manager.user()],
+                )
+                .await?;
+            let crews = Draft {
+                name: "Every team".into(),
+                description: String::new(),
+                record_type: "teams".into(),
+                kind: Kind::Rows,
+                definition: Definition {
+                    columns: vec!["name".into()],
+                    ..Definition::default()
+                },
+            };
+            let crews_id = write(&boundary, &manager, "reports.create", async |tx| {
+                reports.create(tx, &manager, &crews).await
+            })
+            .await?;
+            let made = reports.access(db, &manager, crews_id).await?;
+            client
+                .execute(
+                    "UPDATE base_report_exports SET report_id=$2, access=$3 WHERE id=$1",
+                    &[export, &crews_id, &made],
+                )
+                .await?;
+            let same = reports.access(db, &manager, crews_id).await?;
+            let unchanged = reports.exported(db, &manager, *export).await;
+            client
+                .execute(
+                    "UPDATE users SET all_desks=false WHERE tenant_id=$1 AND id=$2",
+                    &[&manager.tenant(), &manager.user()],
+                )
+                .await?;
+            let now = reports.access(db, &manager, crews_id).await?;
+            let fewer = reports.exported(db, &manager, *export).await;
+            client.execute("DELETE FROM principal_capabilities WHERE tenant_id=$1 AND user_id=$2 AND capability='teams.view'", &[&manager.tenant(), &manager.user()]).await?;
+            checks.check(
+                "turning off All desks changes what its requester may see",
+                made == same && made != now && now.contains(":workplaces:"),
+                format!("{made} -> {now}"),
+            );
+            checks.check(
+                "a file made with All desks is refused after it is turned off",
+                !matches!(&unchanged, Err(ReportError::Refused(_)))
+                    && matches!(&fewer, Err(ReportError::Refused(m)) if m.contains("changed")),
+                format!(
+                    "before {:?}, after {:?}",
+                    unchanged.map(|f| f.rows).map_err(|e| e.to_string()),
+                    fewer.map(|f| f.rows).map_err(|e| e.to_string())
+                ),
+            );
             // One person's waiting exports are few (#551): the default is
             // three, and the next is refused with a sentence to wait.
             let already: i64 = client.query_one("SELECT count(*) FROM base_report_exports WHERE tenant_id=1 AND requester_id=1 AND state='queued'", &[]).await?.get(0);
