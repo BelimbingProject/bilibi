@@ -120,6 +120,19 @@ pub(super) fn selected_revision(query: &HashMap<String, String>) -> Result<Optio
         .transpose()
 }
 
+pub(super) fn can_edit_revision(
+    rev: &Revision,
+    user: i64,
+    can_author: bool,
+    can_manage: bool,
+) -> bool {
+    can_author
+        && rev.status != "in_review"
+        && (matches!(rev.status.as_str(), "published" | "expired")
+            || rev.author_id == user
+            || can_manage)
+}
+
 impl ArticlePage {
     pub async fn new(
         db: &mut Db,
@@ -219,12 +232,8 @@ impl ArticlePage {
         let rev = &view.revision;
         self.shown = (rev.id, rev.version);
         let is_active_view = rev.id == active_rev.id;
-        let editable = is_active_view
-            && can_author
-            && rev.status != "in_review"
-            && (matches!(rev.status.as_str(), "published" | "expired")
-                || rev.author_id == scope.user()
-                || can_manage);
+        let editable =
+            is_active_view && can_edit_revision(rev, scope.user(), can_author, can_manage);
 
         let languages = self.pages.knowledge.languages(db, scope).await?;
         let localizations = self
@@ -708,12 +717,15 @@ impl ArticlePage {
         can_publish: bool,
         governed: bool,
     ) -> Result<Html> {
+        let revision_key = format!("{}:{}", rev.id, rev.version);
         let mut heading_actions = Html::EMPTY;
         if editable && !self.editing_body {
             heading_actions.push(&render(IconButton {
                 id: "knowledge-edit-body-btn",
                 context: IconContext::Inline,
                 event: "open_edit_body",
+                name: "key",
+                value: &revision_key,
                 aria_label: "Edit article",
                 ..IconButton::edit("Edit")
             })?);
@@ -794,6 +806,7 @@ impl ArticlePage {
                         id: "knowledge-write-body-btn",
                         button_type: "button",
                         event: "open_edit_body",
+                        data_key: &revision_key,
                         body: Html::text("Write article"),
                         ..Button::default()
                     })?);

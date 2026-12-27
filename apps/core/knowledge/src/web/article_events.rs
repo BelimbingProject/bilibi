@@ -1,8 +1,8 @@
 //! Live event handlers and `LiveState` implementation for `/knowledge/articles/{id}`.
 use super::{
     article::{
-        field_label, format_items, parse_items, ArticlePage, LocalizeModal, HISTORY_ANCHOR,
-        INLINE_FIELDS,
+        can_edit_revision, field_label, format_items, parse_items, ArticlePage, LocalizeModal,
+        HISTORY_ANCHOR, INLINE_FIELDS,
     },
     article_path, event, event_revision, parse_revision_key, Refusal, INDEX, UPLOAD_FILES,
 };
@@ -74,15 +74,31 @@ impl ArticlePage {
                 }
             }
             "open_edit_body" => {
+                if self.editing_body {
+                    return Ok(None);
+                }
+                let base = event_revision(value)?;
+                let (can_author, _, _, can_manage) = self.pages.capabilities(db, scope).await?;
+                if !can_author {
+                    self.notice = Some((StatusKind::Error, bilibi_ui::forbidden("edit articles")));
+                    return Ok(None);
+                }
                 let rev = self
                     .pages
                     .knowledge
                     .revision(db, scope, self.article_id, None)
                     .await?;
+                if base != self.shown
+                    || base != (rev.id, rev.version)
+                    || !can_edit_revision(&rev, scope.user(), can_author, can_manage)
+                {
+                    self.notice = Some((StatusKind::Error, bilibi_ui::stale_record().into()));
+                    return Ok(None);
+                }
                 self.body_draft = rev.body_markdown.clone();
                 self.questions_draft = format_items(&rev.questions, '\n');
                 self.body_error = None;
-                self.edit_base = (rev.id, rev.version);
+                self.edit_base = base;
                 self.editing_body = true;
             }
             "cancel_edit_body" => {

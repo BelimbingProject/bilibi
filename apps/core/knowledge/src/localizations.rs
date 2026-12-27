@@ -606,6 +606,7 @@ impl Knowledge {
         translation: (i64, i64),
     ) -> Result<(i64, Option<i32>, i32)> {
         let scope = self.fresh(client, scope, APPROVE).await?;
+        bilibi_authz::authorize_key(client, &scope, VIEW).await?;
         let row = client
             .query_opt(
                 "SELECT a.parent_article_id, tr.certified_source_number, pr.number, pr.id, pr.version, tr.id, tr.version \

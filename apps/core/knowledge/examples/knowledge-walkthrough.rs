@@ -2000,6 +2000,14 @@ async fn main() -> Result<(), BoxError> {
             })
             .await?
             .ok_or("article editor state")?;
+        editor
+            .update(LiveRequest {
+                db,
+                scope: &manager,
+                credential: &mgr_tok,
+                input: LiveInput::Refresh,
+            })
+            .await?;
         let quoted_question = r#""How do I request a refund?\nWhat if the parcel is open?""#;
         for (entry, expected) in [
             (quoted_question.to_owned(), vec![question]),
@@ -2008,8 +2016,9 @@ async fn main() -> Result<(), BoxError> {
                 vec![question, "Where can I check the status?"],
             ),
         ] {
+            let shown = knowledge.revision(db, &manager, draft_id, None).await?;
             for event in [
-                json!({"type": "open_edit_body"}),
+                json!({"type": "open_edit_body", "key": format!("{}:{}", shown.id, shown.version)}),
                 json!({
                     "type": "save_article",
                     "content[body_markdown]": "Keep the receipt.",
@@ -2061,6 +2070,10 @@ async fn main() -> Result<(), BoxError> {
 
         let displayed = knowledge.revision(db, &manager, draft_id, None).await?;
         let publish_key = format!("publish:{}:{}", displayed.id, displayed.version);
+        let open_editor = json!({
+            "type": "open_edit_body",
+            "key": format!("{}:{}", displayed.id, displayed.version)
+        });
         let before_refresh = editor
             .update(LiveRequest {
                 db,
@@ -2089,6 +2102,21 @@ async fn main() -> Result<(), BoxError> {
             }),
         )
         .await?;
+        let outcome = editor
+            .update(LiveRequest {
+                db,
+                scope: &manager,
+                credential: &mgr_tok,
+                input: LiveInput::Event(&open_editor),
+            })
+            .await?;
+        ensure(
+            outcome
+                .notice
+                .is_some_and(|(kind, _)| kind == bilibi_ui::StatusKind::Error)
+                && !outcome.html.contains("id=\"knowledge-body-form\""),
+            "a queued Edit click cannot open a newer draft version",
+        )?;
         let newer_key = format!("publish:{}:{}", revised["revision_id"], revised["version"]);
         let after_refresh = editor
             .update(LiveRequest {
