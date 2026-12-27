@@ -999,10 +999,19 @@ impl Engine {
         let can_recall = saved.state == "awaiting"
             && recall_actor(sql, &scope, &saved, adapter.as_ref()).await?
             && (!adapter.recall_by_person(&saved.case)
-                || adapter
+                || match adapter
                     .inspect(sql, &scope, &subject, ApprovalAccess::Recall)
                     .await
-                    .is_ok());
+                {
+                    Ok(_) => true,
+                    Err(
+                        Error::Forbidden
+                        | Error::NotFound
+                        | Error::Unauthorized
+                        | Error::Refused(_),
+                    ) => false,
+                    Err(e) => return Err(e),
+                });
         Ok(ApprovalHistory {
             can_recall,
             policy: serde_json::from_value(policy.get(0)).map_err(|_| Error::Invalid)?,
