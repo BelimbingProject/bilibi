@@ -50,7 +50,7 @@ impl Set {
         input: &Value,
     ) -> bilibi_agent_api::Result<bilibi_agent_api::json::Output> {
         let (company, user, assigned) = args(scope, input)?;
-        match desks::check(client, scope, company, user, false, assigned).await {
+        match desks::check(client, scope, company, user, false, assigned, false).await {
             Ok(()) => {}
             Err(Error::Forbidden) if assigned => {
                 bilibi_company::preview_writable_company(plan, company, "company_id")?;

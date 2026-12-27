@@ -275,8 +275,10 @@ async fn assign(
     if ids.is_empty() {
         return Err(Error::Invalid.into());
     }
-    let inputs = ids
-        .iter()
+    let mut ordered_ids = ids.to_vec();
+    ordered_ids.sort_unstable();
+    let inputs = ordered_ids
+        .into_iter()
         .map(|id| json!({"user_id":id,"company_id":company.id.get(),"assigned":true,"if_missing":true}))
         .collect();
     // A failed preview wraps the refusal in the plan's per-operation results.
