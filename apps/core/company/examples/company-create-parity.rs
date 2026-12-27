@@ -1657,7 +1657,7 @@ async fn main() -> Result<(), Error> {
         .ok_or("could not mount multi-batch browser review")?;
     let batch_0_commit = tool(
         "commit",
-        json!({"review_id":batch_review_id,"review_rows":[0],"operations":[{"key":CREATE,"input":batch_c0}]}),
+        json!({"review_id":batch_review_id,"review_rows":[0],"review_unchanged":[1],"operations":[{"key":CREATE,"input":batch_c0}]}),
     );
     let batch_0_saved = send(
         db,
@@ -1746,12 +1746,14 @@ async fn main() -> Result<(), Error> {
         .events
         .iter()
         .find(|(name, _)| *name == "app-frame")
-        .map(|(_, event)| &event["message"]["params"]["structuredContent"]["committed_batches"]);
+        .map(|(_, event)| &event["message"]["params"]["structuredContent"]);
     checks.check(
         "reloading a partially saved review hydrates its committed_batches into the browser card",
-        card_batches.is_some_and(|b| {
-            b.as_array()
-                .is_some_and(|arr| arr.len() == 1 && arr[0]["rows"] == json!([0]))
+        card_batches.is_some_and(|card| {
+            card["review_unchanged"] == json!([1])
+                && card["committed_batches"]
+                    .as_array()
+                    .is_some_and(|arr| arr.len() == 1 && arr[0]["rows"] == json!([0]))
         }),
         &init_reply.events,
     );

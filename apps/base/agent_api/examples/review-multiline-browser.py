@@ -115,8 +115,8 @@ addEventListener('message', event => {
               name:'New trading name',legal_name:stage===8?'':'Old Legal Name',registration_number:''
             }}}]:[])
           ]} : {}),
-          entries:stage===16?importRows:stage===19?[{},{name:'Batch One'},{name:'Batch Two'}]:stage===20?[{},{}]:[companyDraft()],
-          ...(stage>=19?{committed_batches:[{rows:stage===19?[0]:[0,1,3]}]}:{}),
+          entries:stage===16?importRows:stage===19?[{},{name:'Batch One'},{name:'Batch Two'},{name:'Edited before interruption'},{name:'Left out'}]:stage===20?[{},{}]:[companyDraft()],
+          ...(stage>=19?{review_unchanged:stage===19?[1,2]:[],committed_batches:[{rows:stage===19?[0]:[0,1,3]}]}:{}),
           review_id:'company-review',review_url:location.origin+'/ai/reviews/company-review',
           instance:stage===16?importInstance:instance,plan_max_operations:stage===16?100:stage>=19?2:10,
           mcp_requests_per_minute:stage===16?60000:600,review_max_entries:1000
@@ -240,11 +240,13 @@ addEventListener('message', event => {
         reply({structuredContent:{valid:true,instance,results:operations.map((_,index)=>({index,valid:true,preview:{}}))}});
         when('#approve[aria-disabled="false"]', approve => {
           const doc=frame.contentDocument;
-          expect(doc.querySelector('#field-0-name')?.disabled &&
+          expect(!doc.querySelector('#field-0-name') && doc.querySelector('tr[data-state=done] a')?.pathname==='/companies/101' &&
             doc.querySelector('#include-entry-0')?.disabled &&
             !doc.querySelector('#field-1-name')?.disabled &&
             doc.querySelector('#field-1-name')?.value==='Batch One',
             'Saved batch rows must be read-only while pending rows remain editable.');
+          expect(!doc.querySelector('#include-entry-3').checked&&!doc.querySelector('#include-entry-4').checked,
+            'Reloading must not reselect edited or excluded opening drafts.');
           expect(doc.querySelector('.receipt li a')?.pathname==='/companies/101',
             'Reopened reviews must restore the saved row link from live status.');
           approve.click();

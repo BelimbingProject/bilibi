@@ -306,13 +306,15 @@ impl Plans {
         let Some(workplace) = saved.workplace.filter(|w| w.tenant == live.scope.tenant()) else {
             return Ok(answer);
         };
-        let scope = self.receipt_scope(&tx, &live.scope, workplace).await;
-        if scope.is_some() {
-            answer["tenant_id"] = json!(workplace.tenant);
-            answer["work_company_id"] = json!(workplace.company);
-        }
-
         let (results, links) = if saved.review.is_some() {
+            if self
+                .receipt_scope(&tx, &live.scope, workplace)
+                .await
+                .is_some()
+            {
+                answer["tenant_id"] = json!(workplace.tenant);
+                answer["work_company_id"] = json!(workplace.company);
+            }
             let refs = operations.iter().enumerate().filter_map(|(index, op)| {
                 if self.registry.operations.get(op.key.as_str())?.output["x-one-time-secret"]
                     == true
@@ -325,9 +327,30 @@ impl Plans {
             });
             self.resolve_review_receipt(&tx, &live.scope, refs).await
         } else {
-            let Some(scope) = scope else {
-                return Ok(answer);
+            let scope = match self
+                .workplace_proof(
+                    &tx,
+                    self.plan_scope(
+                        &tx,
+                        &live.scope,
+                        &live.scope,
+                        operations,
+                        WorkplaceSource::Plan(workplace),
+                    ),
+                )
+                .await
+            {
+                Ok(scope) if scope.current_company() == workplace.company => scope,
+                Ok(_)
+                | Err(
+                    Error::Forbidden
+                    | Error::InvalidInput(_)
+                    | Error::Backend(Database::Forbidden | Database::Unauthorized),
+                ) => return Ok(answer),
+                Err(error) => return Err(error),
             };
+            answer["tenant_id"] = json!(workplace.tenant);
+            answer["work_company_id"] = json!(workplace.company);
             let refs: Vec<_> = operations
                 .iter()
                 .enumerate()
@@ -341,9 +364,11 @@ impl Plans {
                     Some((index, reference))
                 })
                 .collect();
-            self.resolve_receipt(&tx, &scope, &refs, saved.answer.get("results"))
-                .await
-                .unwrap_or_default()
+            let resolved = self
+                .resolve_receipt(&tx, &scope, &refs, saved.answer.get("results"))
+                .await?;
+            tx.commit().await.map_err(Database::from)?;
+            resolved
         };
         if !results.is_empty() {
             answer["results"] = json!(results);
@@ -423,13 +448,23 @@ impl Plans {
         let mut links = Vec::new();
         for group in refs.chunks(100) {
             let input = json!({"references": group.iter().map(|(_, r)| r).collect::<Vec<_>>()});
-            let read = self
+            let read = match self
                 .registry
                 .call_in(tx, scope, "base.records.resolve", &input)
-                .await?;
-            let records = read["result"]["references"]
-                .as_array()
-                .ok_or(Error::Forbidden)?;
+                .await
+            {
+                Ok(read) => read,
+                Err(
+                    Error::Forbidden
+                    | Error::UnknownOperation
+                    | Error::ChannelNotAllowed
+                    | Error::Backend(Database::Forbidden),
+                ) => continue,
+                Err(error) => return Err(error),
+            };
+            let Some(records) = read["result"]["references"].as_array() else {
+                continue;
+            };
             for ((index, reference), record) in group.iter().zip(records) {
                 if !record["label"].is_string()
                     || record["id"] != reference["id"]

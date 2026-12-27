@@ -1469,7 +1469,7 @@ impl Plans {
                     tx.sql(),
                     &self.registry,
                     &work_scope,
-                    claim.id,
+                    claim,
                     operations,
                     &review_refs,
                     &claimed.row_indices,

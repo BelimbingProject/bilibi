@@ -450,6 +450,7 @@ fn review_error(error: bilibi_agent_api::Error) -> Error {
 }
 
 struct BrowserReviewAuthority {
+    records: Arc<bilibi_records::Records>,
     access: Arc<AgentAccess>,
     claims: crate::AgentClaims,
     tenant: i64,
@@ -485,6 +486,10 @@ impl BrowserReviewAuthority {
     }
 }
 impl PlanAuthority for BrowserReviewAuthority {
+    fn record_on_path(&self, path: &str) -> Option<(&'static str, String)> {
+        self.records.record_on_path(path)
+    }
+
     fn verify<'a>(
         &'a self,
         tx: &'a tokio_postgres::Transaction<'_>,
@@ -578,6 +583,7 @@ impl BrowserReviewPage {
             .and_then(ClientIdentity::parse);
         let trace = format!("review-{}", self.review);
         let authority = BrowserReviewAuthority {
+            records: self.pages.records.clone(),
             access: self.pages.access.clone(),
             claims: claims.clone(),
             tenant: review.tenant,

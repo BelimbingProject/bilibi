@@ -97,7 +97,7 @@ tr[data-state=done] { background:var(--success-surface); } tr[data-state=exclude
 .import-grid { table-layout:fixed; }
 .import-grid :is(th,td) { padding:2px 6px; overflow-wrap:anywhere; }
 .import-grid th { white-space:normal; }
-.import-grid :is(th,td):first-child { position:static; width:92px; min-width:0; }
+.import-grid :is(th,td):first-child { position:static; width:108px; min-width:0; }
 .import-grid th:first-child { position:sticky; }
 .import-grid td .field { min-width:0; gap:0; }
 .import-grid td .field:has(>input:not([type=checkbox])) { padding:0 2px; }
@@ -112,6 +112,7 @@ tr[data-state=done] { background:var(--success-surface); } tr[data-state=exclude
 .import-grid .cell-label { display:none; }
 .import-grid td .row { gap:4px; }
 .import-grid .entry-actions { min-height:28px; }
+.import-grid .entry-actions label { display:flex; align-items:center; gap:4px; }
 .import-grid .entry-actions .state { white-space:normal; }
 .import-grid .row-error { margin:2px 0; white-space:normal; }
 @media(max-width:760px) {
@@ -279,8 +280,13 @@ function outcome(kind, detail={}, savedMessage) {
   }
   return tool('review_outcome',{review_id:state.data.review_id,status:kind,outcome:detail}).then(answer=>{
     if(answer.failed||(savedMessage&&!['saved','edited_and_saved'].includes(answer.body?.status)))throw new Error('refused');
+    if(kind==='uncertain'&&['saved','edited_and_saved'].includes(answer.body?.status)) {
+      restoreSaved(detail.final_rows);
+      state.uncertain=false;
+      savedMessage='All selected entries saved.';
+    }
     if(savedMessage)status(savedMessage,'success');
-    if(kind!=='refused'){state.finished=true;renderEditor();$('status').append(el('p',{class:'muted',text:'This review is finished. Editing and approval are off. Ask your assistant to open a new review for further changes.'}));}
+    if(kind!=='refused'){state.finished=true;renderEditor();}
     return true;
   }).catch(()=>{
     status(savedMessage
@@ -383,6 +389,7 @@ function buttons() {
   const done=terminal(),approval=approveState(),approve=$('approve'),reason=$('approve-reason');
   approve.setAttribute('aria-disabled',String(!approval.ready));approve.disabled=false;
   const tone=approval.ready?'ready':approval.problem?'problem':'blocked';
+  reason.hidden=approval.ready&&state.rows.some(row=>row.state==='done');
   if(reason.textContent!==approval.reason)reason.textContent=approval.reason;
   if(reason.dataset.tone!==tone)reason.dataset.tone=tone;
   $('update').hidden=done||state.planning||!(state.checkStopped||state.checkFailed);$('update').disabled=state.busy;
@@ -444,12 +451,18 @@ async function opened(answer) {
   if(answer?.isError||!data.operation)throw new Error(data.error||'Bilibi could not open this review.');
   data.importing=browserReview&&!data.linked&&data.entries?.length>1&&/\.create$/.test(data.key);
   state.nextIndex=0;
-  const rows=data.operations?data.operations.map((op,index)=>{const operation=data.descriptions?.[index]||data.operation;return {...newRow(op.input,operation,state.nextIndex++),key:op.key,operation,originalInput:inputSignature(op.input)};}):data.entries.map(input=>newRow(input,data.operation,state.nextIndex++));
+  const rows=data.operations?data.operations.map((op,index)=>{const operation=data.descriptions?.[index]||data.operation;return {...newRow(op.input,operation,state.nextIndex++),key:op.key,operation,originalInput:inputSignature(op.input)};}):data.entries.map(input=>({...newRow(input,data.operation,state.nextIndex++),originalInput:inputSignature(input)}));
   delete data.entries;delete data.operations;
   const committedBatches=Array.isArray(data.committed_batches)?data.committed_batches:[];
   delete data.committed_batches;
   state.data=data;state.rows=rows;
-  restoreSaved(committedBatches.flatMap(batch=>batch.rows));
+  if(restoreSaved(committedBatches.flatMap(batch=>batch.rows))) {
+    // Only unchanged, selected opening rows can be checked again on reload.
+    // There is no saved copy of a person's edits or secret fields.
+    const unchanged=new Set(data.review_unchanged||[]);
+    for(const row of rows)if(row.state==='draft'&&!unchanged.has(row.index))row.state='excluded';
+  }
+  delete data.review_unchanged;
   state.renderedRows=Math.min(RENDER_STEP,state.rows.length);applyHost({});state.fields=fields(data.operation.input);
   $('title').textContent=importing()?'Review import':data.linked?'Review linked steps':data.operation.title;
   $('add').hidden=importing();
@@ -474,14 +487,15 @@ async function opened(answer) {
   }
   let current;
   try {
-    for(const row of state.rows)if(row.state==='draft')await choices(schemaFor(row));
+    for(const row of state.rows)if(row.state!=='done')await choices(schemaFor(row));
     current=await stillCurrent();
   }finally{
     busy(false);renderEditor();if(state.rows.some(row=>row.state==='done'))renderReviews();
   }
   if(!current)return;
+  if(state.rows.some(row=>row.state==='excluded'))$('row-actions').hidden=true;
   if(!state.rows.some(row=>row.state==='draft')) {
-    status('The included entries are saved. Finish the review to confirm your selection.');return;
+    status(state.rows.some(row=>row.state==='excluded')?'Check unticked rows for missing edits before including them.':'All selected entries saved.');return;
   }
   await check();
 }
@@ -831,16 +845,19 @@ function renderEditorNow() {
         !state.fields.some(([field])=>key===field||key.startsWith(field+'.'))).map(([key,messages])=>label(key)+': '+messages.join(' ')):[];
       const first=importing()?el('td',{role:'cell'},[
         el('div',{class:'row entry-actions'},[el('label',{},[checkbox,el('span',{text:String(index+1)})]),
-          el('span',{class:'state',text:row.state==='draft'?(row.error?'Needs attention':null):label(row.state)})]),
+          el('span',{class:'state',text:row.state==='draft'?(row.error?'Needs attention':null):row.state==='done'?'Saved':label(row.state)})]),
         problems.length&&el('p',{class:'error row-error',text:problems.join(' · ')+' Untick this row or correct the source.'}),
         row.error&&!Object.keys(row.fields).length&&el('p',{class:'error row-error',text:errorText(row.error)}),
-      ]):el('td',{},[el('div',{class:'row'},[!inlineCompanyReview()&&checkbox,el('span',{text:String(index+1)}),!inlineCompanyReview()&&el('button',{type:'button',text:'×','aria-label':'Remove entry '+(index+1),title:'Remove entry','data-locked':row.state==='done'||row.state==='uncertain',onclick:()=>{state.rows.splice(index,1);invalidate();renderEditor();focusCell(Math.min(index,state.rows.length-1),0);}})]),el('span',{class:'state',text:row.state==='draft'?(row.error?'Refused':row.preview?'Ready':'Draft'):label(row.state)})]);
+      ]):el('td',{},[el('div',{class:'row'},[!inlineCompanyReview()&&checkbox,el('span',{text:String(index+1)}),!inlineCompanyReview()&&el('button',{type:'button',text:'×','aria-label':'Remove entry '+(index+1),title:'Remove entry','data-locked':row.state==='done'||row.state==='uncertain',onclick:()=>{state.rows.splice(index,1);invalidate();renderEditor();focusCell(Math.min(index,state.rows.length-1),0);}})]),el('span',{class:'state',text:row.state==='draft'?(row.error?'Refused':row.preview?'Ready':'Draft'):row.state==='done'?'Saved':label(row.state)})]);
       const tr=el('tr',{'data-state':row.state,role:'row'},[first]);
-      state.fields.forEach(([key,schema],col)=>{
+      if(row.state==='done'&&!Object.keys(row.input).length&&state.fields.length) {
+        const link=row.receiptLink&&recordLink(row.receiptLink,'Open record ↗');
+        tr.append(el('td',{role:'cell',colspan:state.fields.length},[link||'Saved']));
+      } else state.fields.forEach(([key,schema],col)=>{
         const field=control(row,schema,[key],state.data.operation.input.required?.includes(key),{row:index,col});
         tr.append(el('td',{role:'cell'},[importing()&&field&&el('span',{class:'cell-label','aria-hidden':'true',text:schema.title||label(key)}),field]));
       });
-      if(!importing())tr.append(el('td',{},[el('span',{class:row.error?'error':'muted',text:row.error?errorText(row.error):row.state==='done'?'Saved':row.preview?'See changes below':'Checking…'})]));
+      if(!importing())tr.append(el('td',{},[el('span',{class:row.error?'error':'muted',text:row.error?errorText(row.error):row.state==='done'?'Saved':row.state==='excluded'?'Not included':row.preview?'See changes below':'Checking…'})]));
       body.append(tr);
     });table.append(body);
     const parts=[el('div',{class:'grid-scroll'},[table])];
@@ -1084,7 +1101,7 @@ function receipt() {
   if(!state.rows.some(row=>['done','uncertain','cancelled'].includes(row.state))&&!state.rows.some(row=>row.saveError))return null;
   const items=state.rows.map((row,index)=>{
     const title=(index+1)+'. '+(state.data.linked?stepTitle(row):row.operation?.title||state.data.operation.title);
-    const [tone,word]=row.state==='done'?['success','Saved']:row.state==='uncertain'?['warning','Not confirmed']:row.saveError?['danger','Not saved']:row.state==='excluded'?['info','Not included']:row.state==='cancelled'?['info','Not saved (cancelled)']:['info','Pending'];
+    const [tone,word]=row.state==='done'?['success','Saved']:row.state==='uncertain'?['warning','Not confirmed']:row.saveError?['danger','Not saved']:row.state==='excluded'?['info','Excluded']:row.state==='cancelled'?['info','Not saved (cancelled)']:['info','Pending'];
     const parts=[el('span',{class:'badge','data-tone':tone,text:word}),title];
     if(row.state==='done') {
       const result=unwrap(row.result)||{},name=result.name||result.title||result.label||result.record?.name||result.person?.name||result.code;
@@ -1212,7 +1229,9 @@ async function check() {
       const refusal=JSON.stringify(contextRows(state.rows));
       if(refusal!==state.lastRefusal){state.lastRefusal=refusal;context('Review entries were refused on '+'Bilibi'+(state.data.linked?'. Correct the linked steps before planning again.':'. Correct or exclude them before planning again.'),{rows:contextRows(state.rows)});}
     }
-    status(refused?refused+' '+(refused===1?(state.data.linked?'step needs':'entry needs'):(state.data.linked?'steps need':'entries need'))+' a change. '+(state.rows.some(row=>row.error&&Object.keys(row.fields||{}).length)?'Fix the marked fields':'Correct the values')+(state.data.linked?'':' or untick the entry')+'; the review checks again as you edit.':needsReason?duplicateReasonHelp():rows.length+' '+(rows.length===1?'entry is':'entries are')+' ready on '+'Bilibi'+(importing()?'. Review, edit, and import.':'. Review every change below, then approve.'),refused?'warning':importing()&&!needsReason?'ready':'info');
+    if(!refused&&!needsReason&&state.rows.some(row=>row.state==='done')) {
+      status(state.rows.some(row=>row.state==='excluded')?'Check unticked rows for missing edits before including them.':'Review the remaining entries.');
+    } else status(refused?refused+' '+(refused===1?(state.data.linked?'step needs':'entry needs'):(state.data.linked?'steps need':'entries need'))+' a change. '+(state.rows.some(row=>row.error&&Object.keys(row.fields||{}).length)?'Fix the marked fields':'Correct the values')+(state.data.linked?'':' or untick the entry')+'; the review checks again as you edit.':needsReason?duplicateReasonHelp():rows.length+' '+(rows.length===1?'entry is':'entries are')+' ready on '+'Bilibi'+(importing()?'. Review, edit, and import.':'. Review every change below, then approve.'),refused?'warning':importing()&&!needsReason?'ready':'info');
   }catch(error){
     if(revision!==state.revision){stale=true;return;}
     if(!await stillCurrent())return;
@@ -1259,6 +1278,12 @@ function markReplaced(outcome) {
   context('Review on '+'Bilibi'+' was replaced by review '+(outcome?.replaced_by||'a newer one')+'.',{summary:reviewSummary()});
   renderEditor();if(!$('reviews').hidden)renderReviews();
 }
+function applyProgress(body) {
+  const restored=restoreSaved(body.saved_rows||[]);
+  const links=new Map((body.links||[]).map(link=>[link.row,link.url]));
+  for(const row of state.rows)if(row.state==='done')row.receiptLink=links.get(row.index);
+  return restored;
+}
 // Whether this review is still the one waiting for a decision. A failed status read does not block.
 async function stillCurrent() {
   if(!state.data?.review_id||terminal())return !terminal();
@@ -1268,14 +1293,16 @@ async function stillCurrent() {
     const current=answer.body?.status;
     if(answer.failed||!current)return true;
     if(current==='replaced'){markReplaced(answer.body.outcome);return false;}
-    const restored=restoreSaved(answer.body.saved_rows||[]);
-    const links=new Map((answer.body.links||[]).map(link=>[link.row,link.url]));
-    for(const row of state.rows)if(row.state==='done')row.receiptLink=links.get(row.index);
+    const restored=applyProgress(answer.body);
+    if(restored&&!state.data.linked) {
+      // A concurrent card or a host replay supplied no matching selection.
+      for(const row of state.rows)if(row.state==='draft')row.state='excluded';
+    }
     if(restored) {
       state.revision++;discardPlans();state.next=0;
       state.renderedRows=Math.max(state.renderedRows,Math.min(RENDER_STEP,state.rows.length));
     }
-    if(state.rows.some(row=>row.state==='done'))renderReviews();
+    if(state.rows.some(row=>row.state==='done')){renderEditor();renderReviews();}
     if(!['open','refused'].includes(current)){state.finished=true;const outcome=answer.body.outcome;status(outcome?.cancelled_by==='upgrade'?outcome.reason:'This review already ended ('+current.replace(/_/g,' ')+'). Nothing more will be saved here.','warning');renderEditor();return false;}
     if(restored) {
       if(state.rows.some(row=>row.state==='draft'))scheduleCheck(0);
@@ -1295,6 +1322,8 @@ function explainBlocked() {
 async function approve(stepUpCode) {
   if(!approveState().ready)return explainBlocked();
   const pending=state.plans.slice(state.next),total=pending.reduce((n,p)=>n+p.rows.length,0),positions=new Map(state.rows.map((row,index)=>[row,index+1]));let savedThisRun=0;
+  const unchanged=pending.flatMap(batch=>batch.rows.map((row,i)=>
+    row.originalInput===inputSignature(batch.operations[i].input)?row.index:null));
   const selection={
     final_rows:state.rows.filter(row=>row.state==='done'||row.state==='draft').map(row=>row.index),
     total:state.rows.length,
@@ -1313,18 +1342,35 @@ async function approve(stepUpCode) {
       status('Saving batch '+(state.next+1)+' / '+state.plans.length+' on '+'Bilibi'+'…');
       const args={operations:batch.operations};
       if(state.data?.review_id){args.review_id=state.data.review_id;if(batch.rows.every(row=>Number.isInteger(row.index)))args.review_rows=batch.rows.map(row=>row.index);}
+      if(browserReview&&args.review_rows&&!state.data.linked) {
+        args.review_unchanged=unchanged.slice(savedThisRun+batch.rows.length).filter(index=>index!==null);
+      }
       if(stepUpCode)args.step_up_code=stepUpCode;stepUpCode=undefined;
       let answer;
       if(!await waitUntilRequest(state.nextToolAt,0,0))return;
       reserveRequest();
-      try {answer=await tool('commit',args);}catch(error){
+      try {answer=await tool('commit',args);}
+      catch(_){answer={failed:true,body:{write_outcome:'unknown'}};}
+      finally{delete args.step_up_code;}
+      if(answer.failed&&answer.body.write_outcome==='unknown') {
         if(state.cancelled)return;
-        state.uncertain=true;for(const row of batch.rows)row.state='uncertain';scrubRows(state.rows);discardPlans();
-        status('The host did not confirm whether this batch was saved. Ask your assistant to read the records before trying again.','warning');
-        context('Commit outcome uncertain on '+'Bilibi'+'. Read records before proposing another write.',{rows:contextRows(batch.rows,positions),summary:reviewSummary()});
-        await outcome('uncertain',selection);
-        $('status').append(el('button',{text:'Ask assistant to verify',onclick:()=>request('ui/message',{role:'user',content:[{type:'text',text:'Verify the uncertain '+state.data.key+' review on '+'Bilibi'+' through reads before proposing another write.'}]}).catch(()=>status('The host could not send the message. Ask your assistant to verify through reads.','warning'))}));return;
-      }finally{delete args.step_up_code;}
+        for(const row of batch.rows)row.state='uncertain';
+        scrubRows(state.rows);discardPlans();
+        // Read first while the browser bridge is still open. Never resend a commit.
+        try {
+          const live=await tool('review_status',{review_id:state.data.review_id});
+          if(!live.failed)applyProgress(live.body);
+        }catch(_){}
+        state.uncertain=true;
+        const confirmed=await outcome('uncertain',selection);
+        if(!state.uncertain) {
+          context('Review complete on Bilibi.',{summary:reviewSummary()});
+          return;
+        }
+        if(confirmed)status('Check the remaining entries before starting a new review.','warning');
+        context('Check saved rows before proposing another write.',{rows:contextRows(batch.rows,positions),summary:reviewSummary()});
+        return;
+      }
       if(answer.failed) {
         if(answer.body.error==='step_up_required') {showStepup(answer.body);status('Your current 2FA code is needed to continue.','warning');return;}
         let marked=false;

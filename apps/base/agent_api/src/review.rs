@@ -10,7 +10,21 @@ use serde_json::{json, Value};
 
 use tokio::sync::broadcast;
 
-const MAX_REVIEW_ENTRIES: usize = 1_000;
+pub(crate) const MAX_REVIEW_ENTRIES: usize = 1_000;
+
+// Reviews begun before minimal receipts may have committed positions
+// without record references. Preserve just those positions on close.
+macro_rules! preserve_positions {
+    () => {
+        "record_refs=record_refs || COALESCE((
+            SELECT jsonb_agg(jsonb_build_object('step', position_id))
+            FROM (
+                SELECT jsonb_path_query(committed_batches, '$[*].rows[*]') AS position_id
+                EXCEPT SELECT jsonb_path_query(record_refs, '$[*].step')
+            ) missing
+        ), '[]'::jsonb), "
+    };
+}
 
 const DIGEST_ENTRIES: usize = 20;
 const DIGEST_FIELDS: usize = 4;
@@ -410,12 +424,12 @@ impl Reviews {
         )?;
         let terminal = status != "refused";
         tx.execute(
-            "UPDATE base_agent_api_reviews SET status=$6,outcome='{}'::jsonb,
+            concat!("UPDATE base_agent_api_reviews SET ", preserve_positions!(), "status=$6,outcome='{}'::jsonb,
                 ended_at=CASE WHEN $7 THEN clock_timestamp() END,
                 card=CASE WHEN $7 THEN '{}'::jsonb ELSE card END,
                 original_operations=CASE WHEN $7 THEN '[]'::jsonb ELSE original_operations END,
                 committed_batches=CASE WHEN $7 THEN '[]'::jsonb ELSE committed_batches END
-             WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND browser_session_hash=$5",
+             WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND browser_session_hash=$5"),
             &[&id, &scope.tenant(), &scope.user(), &connection, &session, &status, &terminal],
         ).await.map_err(bilibi_database::Error::from)?;
         tx.commit().await.map_err(bilibi_database::Error::from)?;
@@ -440,7 +454,7 @@ impl Reviews {
     ) -> Result<()> {
         let client = db.get().await.map_err(bilibi_database::Error::from)?;
         let rows = client.query(
-            "UPDATE base_agent_api_reviews SET status='cancelled',outcome=jsonb_build_object('reason',$3::text),ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb,committed_batches='[]'::jsonb WHERE connection_id=$1 AND browser_session_hash=sha256(convert_to($2,'UTF8')) AND ($4::timestamptz IS NULL OR created_at<$4) AND status IN ('open','refused') RETURNING id",
+            concat!("UPDATE base_agent_api_reviews SET ", preserve_positions!(), "status='cancelled',outcome=jsonb_build_object('reason',$3::text),ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb,committed_batches='[]'::jsonb WHERE connection_id=$1 AND browser_session_hash=sha256(convert_to($2,'UTF8')) AND ($4::timestamptz IS NULL OR created_at<$4) AND status IN ('open','refused') RETURNING id"),
             &[&connection, &session, &reason, &before],
         ).await.map_err(bilibi_database::Error::from)?;
         for row in rows {
@@ -459,7 +473,7 @@ impl Reviews {
     ) -> Result<Vec<String>> {
         let rows = sql
             .query(
-                "UPDATE base_agent_api_reviews SET status='cancelled',outcome=jsonb_build_object('reason',$2::text,'cancelled_by','tenant_ai_switch'),ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb,committed_batches='[]'::jsonb WHERE tenant_id=$1 AND status IN ('open','refused') RETURNING id",
+                concat!("UPDATE base_agent_api_reviews SET ", preserve_positions!(), "status='cancelled',outcome=jsonb_build_object('reason',$2::text,'cancelled_by','tenant_ai_switch'),ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb,committed_batches='[]'::jsonb WHERE tenant_id=$1 AND status IN ('open','refused') RETURNING id"),
                 &[&tenant, &reason],
             )
             .await

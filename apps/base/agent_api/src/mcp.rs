@@ -729,6 +729,20 @@ async fn run_tool(
                 }
                 Some(_) => return Err(mismatch()),
             };
+            // Only the browser bridge can resume a selection. This hint
+            // never supplies values or authorises a write.
+            let unchanged = if trusted_card && review_rows.is_some() {
+                args.remove("review_unchanged")
+                    .map(serde_json::from_value::<Vec<usize>>)
+                    .transpose()
+                    .map_err(|_| mismatch())?
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            if unchanged.len() > crate::review::MAX_REVIEW_ENTRIES {
+                return Err(mismatch());
+            }
             if review_id.is_some() && request_key.is_some() {
                 return Err(mismatch());
             }
@@ -766,6 +780,7 @@ async fn run_tool(
                     reviews: session.reviews,
                     trusted_card,
                     rows: review_rows.as_deref(),
+                    unchanged: &unchanged,
                 };
                 return Ok(plans
                     .commit_reviewed_for_door(db, &scope, session.authority, &operations, claim)

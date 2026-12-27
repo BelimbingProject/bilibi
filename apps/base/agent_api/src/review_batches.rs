@@ -17,6 +17,7 @@ pub(crate) struct ReviewCommit<'a> {
     pub reviews: &'a crate::Reviews,
     pub trusted_card: bool,
     pub rows: Option<&'a [usize]>,
+    pub unchanged: &'a [usize],
 }
 
 pub(crate) struct ClaimedBatch {
@@ -274,7 +275,7 @@ pub(crate) async fn record_batch(
     tx: &Transaction<'_>,
     registry: &Registry,
     scope: &bilibi_tenancy::Scope,
-    review_id: &str,
+    claim: &ReviewCommit<'_>,
     operations: &[PlannedOperation],
     refs: &[Value],
     row_indices: &[usize],
@@ -301,9 +302,10 @@ pub(crate) async fn record_batch(
                     SELECT FROM jsonb_array_elements_text($3) WITH ORDINALITY AS r(step,n)
                     WHERE original_operations->(r.step::int) IS DISTINCT FROM $4::jsonb->(r.n::int-1)
                 )),
-            record_refs = record_refs || $5::jsonb
+            record_refs = record_refs || $5::jsonb,
+            card = jsonb_set(card, '{review_unchanged}', $6::jsonb)
          WHERE tenant_id=$1 AND id=$2 AND status IN ('open','refused')",
-        &[&scope.tenant(), &review_id, &json!(row_indices), &json!(scrubbed), &json!(refs)],
+        &[&scope.tenant(), &claim.id, &json!(row_indices), &json!(scrubbed), &json!(refs), &json!(claim.unchanged)],
     )
     .await
     .map_err(bilibi_database::Error::from)?;
