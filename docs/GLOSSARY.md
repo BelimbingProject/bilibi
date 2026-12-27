@@ -9,7 +9,7 @@ Use the term in the first column for that thing. A word in the last column is a 
 | tenant | One customer's isolated data, people and settings on an installation. | Platform. Administration → Tenancy. Tenant settings. | workspace, organisation, account |
 | workspace | Pages open side by side. The address is `/workspace`. | Platform shell. | tenant |
 | company | A legal entity the tenant trades as, or trades with. | Platform. Core → Companies. | organisation, organization, business |
-| desk | The company a staff person works in by default. It grants nothing; the top bar chooses it. | Platform. Users, Contacts, Companies, Tenant, Switch desk. | workplace, seat, site, company access |
+| desk | A staff account’s access to work in an operating company, subject to its role. The top bar shows the selected desk. | Platform. Users, Companies, Tenant, Switch desk. | workplace, seat, site, company access |
 | user | A person's membership in one tenant. | Platform. Administration → Users. | member, account |
 | account | The sign-in. One account can belong to more than one tenant. | Platform. Sign-in, invitations. | user, login |
 | contact | A person the tenant keeps, with or without an account. | Platform. Contacts. | person, lead |

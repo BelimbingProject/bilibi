@@ -14,7 +14,7 @@ Consent owns decisions, withdrawals, evidence, purpose and channel scope, compan
 
 Every decision, suppression and check names the company sending the message. A grant for one company never authorises another company in the same tenant.
 
-Staff pages list every operating company the role reaches. A missing desk does not empty the Consent panel or the Suppressions page, and does not refuse with `Access denied`. Facade callers pass `company_id`, and the facade proves the caller can work in that company with `authorize_work_target` before reading or writing. An archived company's decisions and suppressions still read; recording, suppressing, lifting and checks (which log an answer) are refused with `WriteError::CompanyArchived`.
+The Consent panel and Suppressions page show companies the viewer can work in under [ADR 19](../../../docs/architecture/decisions/19-company-work-access-and-page-scope.md). Facade callers pass `company_id`, and the facade proves the caller can work in that company with `authorize_work_target` before reading or writing. An archived company's decisions and suppressions still read; recording, suppressing, lifting and checks (which log an answer) are refused with `WriteError::CompanyArchived`.
 
 ## Example
 

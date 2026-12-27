@@ -90,7 +90,7 @@ Writes are reviewed safe writes: an agent's plan shows a review card ("Add Aisya
 
 ## Storage
 
-`core_teams` and `core_team_members` (migration `core-team-001-teams`). A team's roles and Authz's copy of its members live in Authz's `authz_groups`, `authz_group_roles` and `authz_group_members` (source `team`). Every statement binds the tenant. The `teams` Grid table and the `team` record kind (`/teams/{id}`) let lists and references name a team; both show only the teams the reader may see (the Grid source reads the reader's desks).
+`core_teams` and `core_team_members` (migration `core-team-001-teams`). A team's roles and Authz's copy of its members live in Authz's `authz_groups`, `authz_group_roles` and `authz_group_members` (source `team`). Every statement binds the tenant. The `teams` Grid table and the `team` record kind (`/teams/{id}`) let lists and references name a team; both show only the teams the reader may see (the Grid source and record reads use the reader’s signed-in workplace reach, including **All desks** where granted).
 
 ## Runtime check
 

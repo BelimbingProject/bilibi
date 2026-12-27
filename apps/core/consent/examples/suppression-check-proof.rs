@@ -7,7 +7,7 @@
 //! stopped; an unrequested reason, another channel, another company, a lifted
 //! suppression and another tenant's rows stop nothing; a company the role
 //! does not reach, no `core.consent.check` and invalid input are refused.
-//! A missing desk does not refuse a company the role reaches. Explicit disposable DB
+//! A missing desk refuses a company even when the role reaches it (ADR 19). Explicit disposable DB
 //! only; fails the executable when a check does not hold.
 use bilibi_authz::grants::Grants;
 use bilibi_consent::{
@@ -345,10 +345,8 @@ async fn main() -> Result<()> {
         )
         .await?;
     ensure(
-        matches!(outside, Ok(true)),
-        &format!(
-            "a company the organizer's role reaches is answered without a desk there ({outside:?})"
-        ),
+        refused(&outside),
+        &format!("a company where the organizer has no desk is refused ({outside:?})"),
     )?;
     let foreign = proof
         .ask(

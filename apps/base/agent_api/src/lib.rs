@@ -415,6 +415,12 @@ pub trait WriteHandler: Send + Sync {
         false
     }
 
+    /// A standalone write may intentionally change its caller’s selected desk.
+    /// Closing proof still checks the caller’s identity and credential.
+    fn changes_caller_desk(&self, _scope: &Scope, _input: &Value) -> bool {
+        false
+    }
+
     /// An owner whose write sends data outside the installation declares it
     /// here; a tenant script may then select it only under approved terms.
     fn outbound(&self) -> Option<&'static Outbound> {

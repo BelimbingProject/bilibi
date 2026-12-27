@@ -132,8 +132,8 @@ impl BulkData {
         }
     }
 
-    /// Authorizes reading Bulk Data imports (`VIEW`), admitting a role that
-    /// reaches at least one operating company even when the session has no desk.
+    /// Admits a reader of tenant-wide imports or of imports at an eligible
+    /// workplace. `authorize_run_view` checks access to a specific run.
     pub(crate) async fn authorize_view(
         &self,
         client: &(impl GenericClient + Sync),
@@ -146,8 +146,70 @@ impl BulkData {
         Ok(())
     }
 
-    /// One authorized scope for importing `registered`, checking the current
-    /// scope first and then any other company the person reaches (ADR 19).
+    pub(crate) async fn reachable_company_caps(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        held: &std::collections::BTreeSet<&'static str>,
+        company_keys: &[&str],
+    ) -> Result<Vec<(Scope, std::collections::BTreeSet<&'static str>)>> {
+        let mut reachable = Vec::new();
+        if company_keys.is_empty() {
+            return Ok(reachable);
+        }
+        for company in crate::files::import_companies(client, scope, company_keys).await? {
+            if scope.current_company() == Some(company.id) {
+                reachable.push((scope.clone(), held.clone()));
+            } else if let Some(at) = self.reprove_scope(client, scope, company.id).await? {
+                let caps = bilibi_authz::effective_capabilities(client, &at).await?;
+                reachable.push((at, caps));
+            }
+        }
+        Ok(reachable)
+    }
+
+    pub(crate) fn history_types(&self) -> (Vec<&'static str>, Vec<&'static str>) {
+        self.types
+            .values()
+            .map(|registered| registered.key)
+            .partition(|key| self.types[key].company_scoped)
+    }
+
+    pub(crate) async fn load_authorized_run(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        run_id: i64,
+        lock: bool,
+    ) -> Result<Run> {
+        self.authorize_view(client, scope).await?;
+        let run = crate::store::load(client, scope, run_id, lock).await?;
+        self.authorize_run_view(client, scope, &run).await?;
+        Ok(run)
+    }
+
+    pub(crate) async fn authorize_run_view(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        run: &Run,
+    ) -> Result<()> {
+        let registered = self
+            .types
+            .get(run.record_type.as_str())
+            .ok_or(Error::NotFound)?;
+        if registered.company_scoped {
+            let companies = crate::files::operating(client, scope, &[crate::VIEW]).await?;
+            if !companies.contains(&run.company) {
+                return Err(Error::NotFound);
+            }
+            return Ok(());
+        }
+        bilibi_authz::authorize_key(client, scope, crate::VIEW).await
+    }
+
+    /// One authorized scope for importing `registered`, checking the companies
+    /// the person holds a desk (or all-desks) in (ADR 19).
     /// Returns `Err(Error::NotFound)` if `registered` does not support import.
     pub(crate) async fn require_any_import_scope(
         &self,
@@ -166,16 +228,14 @@ impl BulkData {
                     .create_capability
                     .is_none_or(|key| held.contains(key))
         };
-        if allows(&bilibi_authz::effective_capabilities(client, scope).await?) {
-            registered.authorize_import(client, scope).await?;
-            return Ok(scope.clone());
-        }
-        for company in crate::files::operating_named(client, scope, &[import.capability]).await? {
-            if company.archived || scope.current_company() == Some(company.id) {
-                continue;
-            }
-            let Some(at) = self.reprove_scope(client, scope, company.id).await? else {
-                continue;
+        for company in crate::files::import_companies(client, scope, &[import.capability]).await? {
+            let at = if scope.current_company() == Some(company.id) {
+                scope.clone()
+            } else {
+                let Some(at) = self.reprove_scope(client, scope, company.id).await? else {
+                    continue;
+                };
+                at
             };
             if allows(&bilibi_authz::effective_capabilities(client, &at).await?) {
                 registered.authorize_import(client, &at).await?;
@@ -271,7 +331,7 @@ impl BulkData {
 
     /// The company an export targets and is filed under (ADR 19). For a
     /// company-scoped record type: the company named in the request, else the
-    /// desk's, else the sole live company the person's role reaches for
+    /// desk's, else the sole live operating company the person can access for
     /// exporting it; when it reaches several, the request asks, never guesses.
     /// Any tenant-wide export uses the desk or the tenant's primary company
     /// (storage only, needing no desk).

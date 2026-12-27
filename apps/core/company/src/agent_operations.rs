@@ -228,7 +228,7 @@ impl ReadHandler for List {
     }
 }
 
-/// The operating companies the caller's role may work in (ADR 19). Work access
+/// The operating companies the caller can work in under ADR 19. Work access
 /// and Company-record administration are separate facts; an operation proves
 /// its own target rule again.
 struct Reachable;

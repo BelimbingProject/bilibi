@@ -539,8 +539,12 @@ pub(crate) async fn summarize_catalog(
             columns.join(", ")
         ),
     };
-    let estimated_cost = admit(tx, &sql, &binds, spec.bounds.max_cost).await?;
-    let fetched = tx.query(&sql, &binds.refs()).await?;
+    let mut params = binds.refs();
+    let mut workplaces = Vec::new();
+    let sql =
+        crate::bind_workplaces(tx, &catalog.scope, &sql, &mut params, &mut workplaces).await?;
+    let estimated_cost = admit(tx, &sql, &params, spec.bounds.max_cost).await?;
+    let fetched = tx.query(sql.as_ref(), &params).await?;
     let width = groupings.len();
     let mut lines = Vec::new();
     let mut total = None;
@@ -765,16 +769,39 @@ pub(crate) async fn page_keys_catalog(
         spec.offset
     );
     let count = format!("{head} SELECT count(*) {tail}");
-    let estimated_cost = admit(tx, &page, &binds, spec.bounds.max_cost)
+    let mut page_params = binds.refs();
+    let mut count_params = binds.refs();
+    let mut page_workplaces = Vec::new();
+    let mut count_workplaces = Vec::new();
+    let page = crate::bind_workplaces(
+        tx,
+        &catalog.scope,
+        &page,
+        &mut page_params,
+        &mut page_workplaces,
+    )
+    .await?;
+    let count = crate::bind_workplaces(
+        tx,
+        &catalog.scope,
+        &count,
+        &mut count_params,
+        &mut count_workplaces,
+    )
+    .await?;
+    let estimated_cost = admit(tx, &page, &page_params, spec.bounds.max_cost)
         .await?
-        .max(admit(tx, &count, &binds, spec.bounds.max_cost).await?);
+        .max(admit(tx, &count, &count_params, spec.bounds.max_cost).await?);
     let keys = tx
-        .query(&page, &binds.refs())
+        .query(page.as_ref(), &page_params)
         .await?
         .iter()
         .map(|row| row.try_get(0))
         .collect::<Result<Vec<Value>, _>>()?;
-    let total: i64 = tx.query_one(&count, &binds.refs()).await?.try_get(0)?;
+    let total: i64 = tx
+        .query_one(count.as_ref(), &count_params)
+        .await?
+        .try_get(0)?;
     Ok(KeyPage {
         keys,
         total,
@@ -811,11 +838,11 @@ impl Binds {
 async fn admit(
     tx: &tokio_postgres::Transaction<'_>,
     sql: &str,
-    binds: &Binds,
+    params: &[&(dyn ToSql + Sync)],
     max_cost: f64,
 ) -> Result<f64, QueryError> {
     let explain: Value = tx
-        .query_one(&format!("EXPLAIN (FORMAT JSON) {sql}"), &binds.refs())
+        .query_one(&format!("EXPLAIN (FORMAT JSON) {sql}"), params)
         .await?
         .try_get(0)?;
     let cost = explain[0]["Plan"]["Total Cost"]

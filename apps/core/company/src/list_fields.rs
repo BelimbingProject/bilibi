@@ -483,7 +483,7 @@ async fn read_page(
     let head =
         "WITH actor AS (SELECT $1::bigint AS tenant, $2::bigint AS usr, $3::bigint AS company)";
     let count = format!("{head} SELECT count(*) {tail}");
-    let counted = args.len();
+    let count_args = args.len();
     // A search or filter counts its matches in the page statement, which finds
     // them all before it sorts them. Given only the limit, PostgreSQL may walk
     // the tenant's companies in name order instead, testing each one until the
@@ -491,11 +491,14 @@ async fn read_page(
     let total: Option<i64> = if narrowed {
         None
     } else {
-        let binds = refs(&args);
+        let mut binds = refs(&args);
+        let mut workplaces = Vec::new();
+        let count =
+            bilibi_grid::bind_workplaces(tx, scope, &count, &mut binds, &mut workplaces).await?;
         if !admit(tx, &count, &binds).await? {
             return Ok(Page::limited());
         }
-        Some(tx.query_one(&count, &binds).await?.get(0))
+        Some(tx.query_one(count.as_ref(), &binds).await?.get(0))
     };
     // A custom sort key is a bound value of the page statement only, so the
     // count statement above has no unused parameter.
@@ -528,17 +531,26 @@ async fn read_page(
         ""
     };
     let sql = format!("{head} SELECT {columns}{matches} {tail} ORDER BY {expression} {dir} NULLS LAST, r.id ASC LIMIT ${limit} OFFSET ${}", args.len());
-    let binds = refs(&args);
+    let mut binds = refs(&args);
+    let mut workplaces = Vec::new();
+    let sql = bilibi_grid::bind_workplaces(tx, scope, &sql, &mut binds, &mut workplaces).await?;
     if !admit(tx, &sql, &binds).await? {
         return Ok(Page::limited());
     }
-    let rows = tx.query(&sql, &binds).await?;
+    let rows = tx.query(sql.as_ref(), &binds).await?;
     let total = match (total, rows.first()) {
         (Some(total), _) => total,
         (None, Some(row)) => row.get("matches"),
         (None, None) if params.page <= 1 => 0,
         // Past the last match, no row carries the count.
-        (None, None) => tx.query_one(&count, &binds[..counted]).await?.get(0),
+        (None, None) => {
+            let mut binds = refs(&args[..count_args]);
+            let mut workplaces = Vec::new();
+            let count =
+                bilibi_grid::bind_workplaces(tx, scope, &count, &mut binds, &mut workplaces)
+                    .await?;
+            tx.query_one(count.as_ref(), &binds).await?.get(0)
+        }
     };
     let rows = rows
         .iter()

@@ -223,14 +223,12 @@ async fn context<'a>(
     let instance = bilibi_system_instance::Instance::resolve(&app.settings, &**client).await?;
     let effective = authz::effective_grants(&**client, scope).await?;
     let mut capabilities = effective.allowed;
-    if scope.current_company().is_none() {
-        let menu_keys = app.menu.capability_keys();
-        let keys: Vec<&str> = menu_keys.iter().copied().collect();
-        let held = bilibi_company::work_keys(&**client, scope, &keys).await?;
-        for key in menu_keys {
-            if held.contains(key) {
-                capabilities.insert(key);
-            }
+    let menu_keys = app.menu.capability_keys();
+    let keys: Vec<&str> = menu_keys.iter().copied().collect();
+    let held = bilibi_company::work_keys(&**client, scope, &keys).await?;
+    for key in menu_keys {
+        if held.contains(key) {
+            capabilities.insert(key);
         }
     }
     // Owner-only items answer the live owner proof, never a capability.

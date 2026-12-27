@@ -697,18 +697,19 @@ impl Records {
                 Err(QueryError::ForbiddenRoot) => return Ok(None),
                 Err(error) => return Err(Error::from(error)),
             };
+            let sql = format!("SELECT k::text FROM ({sql}) AS s(k) ORDER BY k LIMIT $5 OFFSET $6");
+            let (tenant, user, company) = (
+                scope.tenant(),
+                scope.user(),
+                scope.current_company().map(|company| company.get()),
+            );
+            let mut params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
+                vec![&tenant, &user, &company, &needle, &page_size, &offset];
+            let mut workplaces = Vec::new();
+            let sql =
+                bilibi_grid::bind_workplaces(tx, scope, &sql, &mut params, &mut workplaces).await?;
             let page = tx
-                .query(
-                    &format!("SELECT k::text FROM ({sql}) AS s(k) ORDER BY k LIMIT $5 OFFSET $6"),
-                    &[
-                        &scope.tenant(),
-                        &scope.user(),
-                        &scope.current_company().map(|company| company.get()),
-                        &needle,
-                        &page_size,
-                        &offset,
-                    ],
-                )
+                .query(sql.as_ref(), &params)
                 .await?
                 .iter()
                 .map(|row| row.get(0))

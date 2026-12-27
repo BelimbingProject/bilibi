@@ -65,6 +65,8 @@ impl UserService {
         }
         let client = db.get_mut().await?;
         let tx = client.transaction().await?;
+        // Admission proves this again after locking the connection.
+        bilibi_tenancy::suspend_row_locks(&tx).await?;
         let row = tx.query_opt("SELECT id,user_id FROM user_external_identities WHERE tenant_id=$1 AND company_id=$2 AND provider_id=$3 AND issuer=$4 AND subject=$5", &[&c.tenant,&c.company,&c.id,&issuer,&subject]).await?.ok_or(Error::Unauthorized)?;
         let link: i64 = row.get(0);
         let scope = self
@@ -106,7 +108,9 @@ impl UserService {
     }
 
     /// Recheck the exact link and saved trust version on the caller's
-    /// transaction. The share locks serialize a commit with disable/unlink.
+    /// transaction. The share locks serialize a commit with disable/unlink,
+    /// and come after the caller has locked the connection, the order SCIM
+    /// deactivation uses.
     /// A configuration save intentionally invalidates earlier grants.
     pub async fn prove_provider_access(
         &self,
@@ -119,7 +123,14 @@ impl UserService {
         if scope.impersonator().is_some() || scope.actor().kind() != AccountKind::Staff {
             return Err(Error::Unauthorized);
         }
-        let row = client.query_opt("SELECT p.company_id FROM user_identity_providers p JOIN user_external_identities i ON i.tenant_id=p.tenant_id AND i.provider_id=p.id AND i.company_id=p.company_id WHERE p.tenant_id=$1 AND p.public_id=$2 AND p.version=$3 AND p.enabled AND i.id=$4 AND i.user_id=$5 FOR SHARE OF p,i", &[&scope.tenant(),&public,&version,&link,&scope.user()]).await?.ok_or(Error::Unauthorized)?;
+        let row = bilibi_tenancy::held_row(
+            client,
+            "SELECT p.company_id FROM user_identity_providers p JOIN user_external_identities i ON i.tenant_id=p.tenant_id AND i.provider_id=p.id AND i.company_id=p.company_id WHERE p.tenant_id=$1 AND p.public_id=$2 AND p.version=$3 AND p.enabled AND i.id=$4 AND i.user_id=$5",
+            "FOR SHARE OF p,i",
+            &[&scope.tenant(), &public, &version, &link, &scope.user()],
+        )
+        .await?
+        .ok_or(Error::Unauthorized)?;
         let company = OrganisationId::new(row.get(0)).map_err(|_| Error::Unauthorized)?;
         if !bilibi_company::reachable(client, scope, company).await? {
             return Err(Error::Unauthorized);

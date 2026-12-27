@@ -218,19 +218,15 @@ pub async fn search(
     } else {
         ""
     };
-    let rows = client
-        .query(
-            &format!("SELECT {COLUMNS}{matches} FROM persons WHERE {predicate} ORDER BY {sort},id {direction} LIMIT ${limit} OFFSET ${offset}"),
-            &binds(&args),
-        )
-        .await?;
+    let sql = format!("SELECT {COLUMNS}{matches} FROM persons WHERE {predicate} ORDER BY {sort},id {direction} LIMIT ${limit} OFFSET ${offset}");
+    let rows = client.query(&sql, &binds(&args)).await?;
     let total = match (total, rows.first()) {
         (Some(total), _) => total,
         (None, Some(row)) => row.get("matches"),
         (None, None) if query.page <= 1 => 0,
         // Past the last match, no row carries the count.
         (None, None) => client
-            .query_one(&count, &binds(&args)[..counted])
+            .query_one(&count, &binds(&args[..counted]))
             .await?
             .get(0),
     };

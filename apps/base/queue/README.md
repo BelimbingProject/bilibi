@@ -17,7 +17,7 @@ Use `Queue::enqueue_for` with the sealed `Scope` and the owner's existing
 `MutationTransaction`. The audit context must match the tenant/user in that
 scope. It refuses a job-channel scope (`Channel::Job`): a handler continues its
 work with `Queue::enqueue_next`, which carries the AI marker, or enqueues
-Platform work with `Queue::enqueue_system_within`.
+Platform work with `Queue::enqueue_system_within`. For tenant-wide work, use `Queue::enqueue_tenant_wide` to capture the same actor without a work company.
 
 `Queue::enqueue_next(tx, execution, scope, ..)` takes the sealed scope of the person the next job runs as, and the transaction must be that person's. The scope is in the execution's tenant, with one exception: a system principal's execution (an installation-wide sweep such as scheduled reports) may queue a person's job in another tenant. Such a job never carries the execution's `ai_connection_id`.
 

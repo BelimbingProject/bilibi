@@ -665,17 +665,24 @@ impl Sessions {
     /// API's page caller). A key-share lock: the session's own step-up and
     /// activity updates still go ahead.
     pub async fn hold(&self, client: &(impl GenericClient + Sync), token: &str) -> Result<Scope> {
-        let scope = self
-            .resolve(client, token, false, AccountKind::Staff)
-            .await?;
+        if token.is_empty() || token.len() > 256 {
+            return Err(Error::Unauthorized);
+        }
+        let id = session_id(token);
+        if id.len() != 64 {
+            return Err(Error::Unauthorized);
+        }
+        // Lock the session row before resolving the actor so every held proof
+        // follows the canonical `sessions -> users/user_desks/companies` order.
         client
             .query_opt(
-                "SELECT id FROM sessions WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND expires_at>clock_timestamp() FOR KEY SHARE",
-                &[&session_id(token), &scope.tenant(), &scope.user()],
+                "SELECT id FROM sessions WHERE id=$1 AND expires_at>clock_timestamp() FOR KEY SHARE",
+                &[&id],
             )
             .await?
             .ok_or(Error::Unauthorized)?;
-        Ok(scope)
+        self.resolve_id(client, &id, false, AccountKind::Staff)
+            .await
     }
     /// Checks the live browser session sealed in the scope.
     pub async fn check_current(

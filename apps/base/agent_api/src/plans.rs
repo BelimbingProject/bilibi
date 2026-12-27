@@ -232,7 +232,10 @@ impl Plans {
                 if held {
                     authority.verify(tx).await.map_err(Error::from)
                 } else {
-                    authority.verify_unheld(tx).await.map_err(Error::from)
+                    bilibi_tenancy::without_row_locks(tx, async {
+                        authority.verify_unheld(tx).await.map_err(Error::from)
+                    })
+                    .await
                 }
             })
             .await?;
@@ -248,6 +251,7 @@ impl Plans {
         initial_identity: &PlanIdentity,
         initial_binding: &str,
     ) -> Result<()> {
+        bilibi_tenancy::resume_row_locks(tx).await?;
         let accounts = reservations.take_account_credentials()?;
         let hold = authority.credential_hold(initial_identity);
         if accounts.is_empty() {
@@ -1065,6 +1069,10 @@ impl Plans {
             .transaction()
             .await
             .map_err(bilibi_database::Error::from)?;
+        // Keep pre-lock identity, workplace, admission, and preview checks
+        // unheld until `lock_plan_credentials` locks delegated credentials and
+        // sessions in canonical order.
+        bilibi_tenancy::suspend_row_locks(&tx).await?;
         let identity = self
             .workplace_proof(&tx, async {
                 request
@@ -1445,17 +1453,22 @@ impl Plans {
                     authority.verify(tx.sql()).await.map_err(Error::from)
                 })
                 .await?;
-            let final_scope = if let Some(company) = work_scope.current_company() {
-                self.workplace_proof(tx.sql(), async {
-                    self.authentication
-                        .reprove_work_company(tx.sql(), &final_identity.scope, company)
-                        .await
-                        .map_err(Error::from)
-                })
-                .await?
-            } else {
-                final_identity.scope.clone()
-            };
+            let changes_desk = resolved_inputs.len() == 1
+                && resolved_inputs[0]
+                    .1
+                    .changes_caller_desk(scope, &resolved_inputs[0].2);
+            let final_scope =
+                if let Some(company) = work_scope.current_company().filter(|_| !changes_desk) {
+                    self.workplace_proof(tx.sql(), async {
+                        self.authentication
+                            .reprove_work_company(tx.sql(), &final_identity.scope, company)
+                            .await
+                            .map_err(Error::from)
+                    })
+                    .await?
+                } else {
+                    final_identity.scope.clone()
+                };
             let reducing_permission = operations.len() == 1
                 && operations.iter().any(|op| {
                     self.registry
@@ -1502,6 +1515,7 @@ impl Plans {
                     credential_binding: final_identity.credential_binding,
                 },
                 begins_workplace,
+                changes_desk,
                 operations.len() > 1,
             )?;
             if let (Some(claim), Some(claimed)) = (review_commit, claimed.as_ref()) {
@@ -1681,6 +1695,7 @@ pub(crate) fn closing_proof(
     began: &PlanIdentity,
     ended: &PlanIdentity,
     begins_workplace: bool,
+    changes_desk: bool,
     shared: bool,
 ) -> Result<()> {
     let (first, last) = (binding(began)?, binding(ended)?);
@@ -1696,9 +1711,13 @@ pub(crate) fn closing_proof(
             .actor()
             .person()
             .and(ended.scope.actor().person()),
-        bound_company(&began.scope).and(bound_company(&ended.scope)),
+        if changes_desk {
+            bound_company(&began.scope)
+        } else {
+            bound_company(&began.scope).and(bound_company(&ended.scope))
+        },
     );
-    if !begins_workplace
+    if !(begins_workplace || changes_desk)
         || began.credential_binding != ended.credential_binding
         || scope_binding(&began.scope) != without_new
     {

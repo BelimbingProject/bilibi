@@ -141,11 +141,14 @@ pub(crate) async fn proofs<'a>(
         "{head} SELECT DISTINCT kind, id FROM ({candidates}) candidates WHERE id IS NOT NULL LIMIT {}",
         MAX_SUBJECTS + 1
     );
+    let mut params = params.to_vec();
+    let mut workplaces = Vec::new();
+    let sql = crate::bind_workplaces(tx, scope, &sql, &mut params, &mut workplaces).await?;
     tokio::time::timeout(
         Duration::from_millis(u64::from(bounds.statement_ms)),
         async {
             let explain: Value = tx
-                .query_one(&format!("EXPLAIN (FORMAT JSON) {sql}"), params)
+                .query_one(&format!("EXPLAIN (FORMAT JSON) {sql}"), &params)
                 .await?
                 .try_get(0)?;
             if !explain[0]["Plan"]["Total Cost"]
@@ -156,7 +159,7 @@ pub(crate) async fn proofs<'a>(
                     "the estimated cost of subject checks exceeds its bound",
                 ));
             }
-            let candidates = tx.query(&sql, params).await?;
+            let candidates = tx.query(sql.as_ref(), &params).await?;
             if candidates.len() > MAX_SUBJECTS {
                 return Err(QueryError::TooHeavy(
                     "the number of subjects exceeds the read bound",

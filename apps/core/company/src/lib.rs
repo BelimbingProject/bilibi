@@ -37,7 +37,7 @@ mod setup;
 mod web;
 mod work_access;
 pub use operating::{
-    is_operating_in, operating_standing, sole_writable_operating_company,
+    is_operating_in, operating_companies, operating_standing, sole_writable_operating_company,
     writable_operating_companies, OperatingCompany, OperatingStanding,
 };
 pub use work_access::{

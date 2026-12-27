@@ -127,7 +127,7 @@ pub async fn is_operating_in(
 }
 
 /// Every operating company of the tenant, named by the directory, in one pass.
-pub(crate) async fn named(
+pub async fn operating_companies(
     client: &dyn ProofClient,
     scope: &Scope,
 ) -> Result<Vec<bilibi_tenancy::NamedOrganisation>> {

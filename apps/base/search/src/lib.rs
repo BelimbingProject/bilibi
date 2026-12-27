@@ -607,6 +607,7 @@ impl Search {
         };
         let rows = match query::execute(
             tx,
+            scope,
             &build(&related_targets),
             &params,
             !related_targets.is_empty(),
@@ -617,7 +618,7 @@ impl Search {
             None if !related_targets.is_empty() => {
                 // Fall back to direct matches so a broad related-target plan
                 // never hides direct hits.
-                match query::execute(tx, &build(&[]), &params, false).await? {
+                match query::execute(tx, scope, &build(&[]), &params, false).await? {
                     Some(rows) => rows,
                     None => {
                         found.broad = true;

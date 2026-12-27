@@ -1925,7 +1925,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "ok  agent contracts list, set, restore and review-card probe passed with all refusals"
     );
 
-    // 7. A missing desk does not revoke a company the role still reaches.
+    // 7. Desk is the access gate: removing desks immediately revokes access to
+    //    those companies even while the capability grant remains.
     //    (a) Remove desks (100 and 102) while the capability grant remains.
     {
         let client = db.get().await?;
@@ -1948,8 +1949,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await?;
     ensure(
-        after_desk_drop == 200,
-        "removing every desk leaves /system/settings open while the capability remains",
+        after_desk_drop == 403,
+        "removing every desk immediately blocks /system/settings with HTTP 403",
     )?;
     ensure(
         live.update(LiveRequest {
@@ -1959,8 +1960,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             input: LiveInput::Refresh,
         })
         .await
-        .is_ok(),
-        "removing every desk leaves an open LiveState refresh working",
+        .is_err(),
+        "removing every desk immediately blocks an open LiveState refresh",
     )?;
     ensure(
         registry
@@ -1971,15 +1972,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &json!({"company_id": 100}),
             )
             .await
-            .is_ok(),
-        "removing every desk leaves company.list working",
+            .is_err(),
+        "removing every desk immediately blocks company.list",
     )?;
     ensure(
         plans
             .commit(db, &delegated, &delegated_browser, &set_ops)
             .await
-            .is_ok(),
-        "removing every desk leaves company.set working",
+            .is_err(),
+        "removing every desk immediately blocks company.set",
     )?;
 
     //    (b) Restore desk in Company 100, confirm access returns, then revoke ALPHA_MANAGE capability -> immediate refusal.

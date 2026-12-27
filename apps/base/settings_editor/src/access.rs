@@ -136,11 +136,10 @@ pub(crate) async fn default_delegated_company(
 }
 
 /// Proves `company` on `client` (a connection or `MutationTransaction::sql()`)
-/// for a delegated administrator through `PartyProofs::work_target` (Core
-/// Company's `authorize_work_target`: logged live Authz check in `company` and
-/// the tenant-bound company fence), returning the named company and the live
-/// proved capability set (`manage_capability` keys plus any distinct
-/// `editor.capability` keys on those delegated settings). A desk is not a grant.
+/// for a delegated administrator through `PartyProofs::work_target` under
+/// ADR 19. Returns the named company and the proved capability set
+/// (`manage_capability` keys and any distinct `editor.capability` keys on
+/// those delegated settings).
 pub(crate) async fn prove_delegated_company(
     client: &(impl GenericClient + Sync),
     settings: &Settings,

@@ -76,6 +76,7 @@ pub(crate) struct TableRestrictions {
 #[derive(Clone, Debug)]
 pub struct Catalog {
     pub(crate) subject_scope: Option<Scope>,
+    pub(crate) scope: Scope,
     tenant: i64,
     user: i64,
     company: Option<i64>,
@@ -112,6 +113,8 @@ impl Catalog {
     pub(crate) fn is_for(&self, scope: &Scope) -> bool {
         self.tenant == scope.tenant()
             && self.user == scope.user()
+            && self.scope.impersonator().map(|op| op.user())
+                == scope.impersonator().map(|op| op.user())
             && self.company == scope.current_company().map(|company| company.get())
     }
 
@@ -337,6 +340,7 @@ impl Catalog {
         }
         let catalog = Self {
             subject_scope: None,
+            scope: scope.clone(),
             tenant: scope.tenant(),
             user: scope.user(),
             company: scope.current_company().map(|company| company.get()),

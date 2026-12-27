@@ -655,10 +655,15 @@ impl BulkData {
             .transpose()?;
         let job = if let Some(pass) = pass {
             Some(
-                self.queue
-                    .enqueue_for(tx, &at, WORKER, json!({"run": id, "pass": pass.as_str()}))
-                    .await?
-                    .id(),
+                self.enqueue_bulk_job(
+                    tx,
+                    &at,
+                    registered,
+                    WORKER,
+                    json!({"run": id, "pass": pass.as_str()}),
+                )
+                .await?
+                .id(),
             )
         } else {
             None

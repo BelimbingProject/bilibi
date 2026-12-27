@@ -1291,7 +1291,7 @@ async fn main() -> Result<(), Failure> {
     }
     let guide_body = guide["body"].as_str().unwrap_or("");
     for needle in [
-        "No desk needed",
+        "Company desks",
         "review_entries",
         "core.company.relationship.assign",
         "company",

@@ -764,6 +764,11 @@ pub(super) async fn contracts(
     let tenant = viewer.scope.tenant();
     let viewer_id = viewer.scope.user();
     let manager_id = manager.scope.user();
+    sql.execute(
+        "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES($1,$2,1) ON CONFLICT DO NOTHING",
+        &[&tenant, &viewer_id],
+    )
+    .await?;
     allow(sql, tenant, viewer_id, "admin.import.view").await?;
     allow(sql, tenant, viewer_id, "admin.import.create").await?;
     let hidden = [

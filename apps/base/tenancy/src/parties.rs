@@ -302,8 +302,8 @@ impl PartyProofs {
             None => Ok(Vec::new()),
         }
     }
-    /// Operating companies where the actor holds any of `keys`
-    /// (`OrganisationDirectory::work_organisations`). A desk is not a grant.
+    /// Eligible workplaces where the actor holds any of `keys`, as proved by
+    /// `OrganisationDirectory::work_organisations` under ADR 19.
     pub async fn work_organisations(
         &self,
         client: &dyn ReadClient,

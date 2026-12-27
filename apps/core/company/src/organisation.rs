@@ -228,33 +228,38 @@ impl OrganisationProvider for Provider {
 mod directory;
 pub use directory::Directory;
 
-/// Whether `scope` may work in company `id` right now: a live company of its
-/// own tenant with an explicit desk. An archived company stays reachable for
-/// the people whose desks it kept, so its records stay readable for audit and
-/// retention; every write into it is refused by [`require_writable`]. This is
-/// the fact Tenancy asks for a session's chosen company
-/// (`Scope::current_company`) and the test the switch applies before storing
-/// a choice. It grants nothing: an operational owner still uses
-/// `authorize_work_target` with its own capability, while company-record
-/// administration uses `authorize_target`. A missing or cross-tenant company
-/// is `false`, never an error, so a stale choice selects another valid desk.
+/// Whether `scope` may work in company `id` right now: a live operating
+/// company of its own tenant with an explicit desk or an explicit all-desks
+/// grant (archived stays readable; writes still check [`require_writable`]).
+/// Used by Tenancy for `Scope::current_company` and the desk switcher.
 pub async fn reachable(
     client: &dyn ProofClient,
     scope: &Scope,
     id: OrganisationId,
 ) -> Result<bool> {
-    let live = bilibi_tenancy::held_row(
+    if scope.pinned_company().is_some_and(|bound| bound != id) {
+        return Ok(false);
+    }
+    let status: Option<String> = bilibi_tenancy::held_row(
         client,
-        "SELECT id FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL",
+        "SELECT status FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL",
         "FOR KEY SHARE",
         &[&scope.tenant(), &id.get()],
     )
     .await?
-    .is_some();
-    if !live {
+    .map(|row| row.get(0));
+    let Some(status) = status else {
+        return Ok(false);
+    };
+    if crate::operating::operating_standing(client, scope, id.get()).await?
+        != crate::operating::OperatingStanding::Operating
+    {
         return Ok(false);
     }
-    crate::work_access::reaches(client, scope, id).await
+    if crate::work_access::reaches(client, scope, id).await? {
+        return Ok(true);
+    }
+    Ok(status != "archived" && crate::work_access::has_all_desks(client, scope).await?)
 }
 
 /// Whether the actor reaches the whole tenant's companies (the tenant-wide

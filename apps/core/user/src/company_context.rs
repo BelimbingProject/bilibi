@@ -81,6 +81,7 @@ impl UserService {
             .mutations
             .begin(&mut *client, scope.mutation_context("user.company.switch"))
             .await?;
+        let scope = self.sessions.lock_company_choice(tx.sql(), &scope).await?;
         if let Some(id) = company {
             // An archived desk may be chosen: its records stay readable and
             // their owners refuse every write.
@@ -108,7 +109,6 @@ impl UserService {
             .map_err(Error::from)?
             .ok_or(Error::Unauthorized)?
             .get(0);
-        let scope = self.sessions.lock_company_choice(tx.sql(), &scope).await?;
         let before = scope.current_company().map(OrganisationId::get);
         let Some(id) = company.filter(|&id| Some(id) != before) else {
             tx.rollback().await?;

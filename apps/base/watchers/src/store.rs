@@ -607,11 +607,20 @@ impl Watchers {
             );
             let statement = format!("SELECT {values} FROM {} r WHERE {key}=$4::text::{cast} AND $1::bigint IS NOT NULL AND $2::bigint IS NOT NULL AND $3::bigint IS NOT DISTINCT FROM $3::bigint AND ({reachable}) LIMIT 1", root.scoped_source());
             let company = scope.current_company().map(|company| company.get());
+            let (tenant, user) = (scope.tenant(), scope.user());
+            let mut params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
+                vec![&tenant, &user, &company, &subject];
+            let mut workplaces = Vec::new();
+            let statement = bilibi_grid::bind_workplaces(
+                client,
+                scope,
+                &statement,
+                &mut params,
+                &mut workplaces,
+            )
+            .await?;
             let explain: Value = client
-                .query_one(
-                    &format!("EXPLAIN (FORMAT JSON) {statement}"),
-                    &[&scope.tenant(), &scope.user(), &company, &subject],
-                )
+                .query_one(&format!("EXPLAIN (FORMAT JSON) {statement}"), &params)
                 .await?
                 .get(0);
             let cost = explain[0]["Plan"]["Total Cost"]
@@ -622,13 +631,7 @@ impl Watchers {
                     "The watcher's record read exceeds its cost bound".into(),
                 ));
             }
-            let Some(row) = client
-                .query_opt(
-                    &statement,
-                    &[&scope.tenant(), &scope.user(), &company, &subject],
-                )
-                .await?
-            else {
+            let Some(row) = client.query_opt(statement.as_ref(), &params).await? else {
                 return Ok(Err("subject_unavailable"));
             };
             let facts = fields

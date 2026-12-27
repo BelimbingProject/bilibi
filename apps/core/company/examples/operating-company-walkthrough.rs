@@ -403,18 +403,54 @@ async fn main() -> Result<()> {
     let wide_scope = app.security.sessions.check(&**client, &wide).await?;
     require(
         one_scope.current_company().is_none() && wide_scope.current_company().is_none(),
-        "neither account has a desk",
+        "neither account has a desk yet",
     )?;
+    // Desk is the access gate: without a desk (and with all_desks = false),
+    // neither an ADR 20 company-bound role nor a tenant-wide role reaches any
+    // operating company.
+    require(
+        bilibi_company::work_companies(&**client, &one_scope, &[key])
+            .await?
+            .is_empty()
+            && matches!(
+                bilibi_company::authorize_work_target(&**client, &one_scope, 2, key).await,
+                Err(Error::Forbidden)
+            ),
+        "a company-bound role without a desk is refused",
+    )?;
+    require(
+        bilibi_company::work_companies(&**client, &wide_scope, &[key])
+            .await?
+            .is_empty()
+            && matches!(
+                bilibi_company::authorize_work_target(&**client, &wide_scope, 1, key).await,
+                Err(Error::Forbidden)
+            )
+            && matches!(
+                bilibi_company::authorize_work_target(&**client, &wide_scope, 2, key).await,
+                Err(Error::Forbidden)
+            ),
+        "a tenant-wide role without a desk or all_desks is refused",
+    )?;
+    // Give `one` (user 91) an explicit desk at company 2, and `wide` (user 92)
+    // an explicit desk ONLY at company 1.
+    client
+        .batch_execute(
+            "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,91,2),(1,92,1);",
+        )
+        .await?;
+    let one_scope = app.security.sessions.check(&**client, &one).await?;
+    let wide_scope = app.security.sessions.check(&**client, &wide).await?;
     let one_companies = bilibi_company::work_companies(&**client, &one_scope, &[key]).await?;
     require(
         one_companies.len() == 1 && one_companies[0].id.get() == 2,
-        format!("one-company role reaches {one_companies:?}"),
+        format!("one-company role with desk reaches {one_companies:?}"),
     )?;
     require(
         bilibi_company::authorize_work_target(&**client, &one_scope, 2, key)
             .await
             .is_ok(),
-        "the one-company role can work in its company with no desk",
+        "the one-company role works in its company once seated there",
     )?;
     require(
         matches!(
@@ -423,6 +459,38 @@ async fn main() -> Result<()> {
         ),
         "the one-company role does not reach another operating company",
     )?;
+    let wide_single_desk = bilibi_company::work_companies(&**client, &wide_scope, &[key]).await?;
+    require(
+        wide_single_desk.len() == 1
+            && wide_single_desk[0].id.get() == 1
+            && bilibi_company::authorize_work_target(&**client, &wide_scope, 1, key)
+                .await
+                .is_ok()
+            && matches!(
+                bilibi_company::authorize_work_target(&**client, &wide_scope, 2, key).await,
+                Err(Error::Forbidden)
+            ),
+        "a tenant-wide role with a desk only at company 1 reaches company 1 and is refused at company 2",
+    )?;
+    // Grant explicit all_desks to `wide` (user 92): opens all operating
+    // companies (never trading partners).
+    db.release();
+    app.user.set_all_desks(db, &wide_scope, 92, true).await?;
+    app.user.set_all_desks(db, &wide_scope, 92, false).await?;
+    let client = db.get().await?;
+    let wide_scope = app.security.sessions.check(&**client, &wide).await?;
+    require(
+        bilibi_company::work_companies(&**client, &wide_scope, &[key])
+            .await?
+            .iter()
+            .map(|company| company.id.get())
+            .eq([1]),
+        "turning off one's own All desks grant returns the account to its explicit desk",
+    )?;
+    db.release();
+    app.user.set_all_desks(db, &wide_scope, 92, true).await?;
+    let client = db.get().await?;
+    let wide_scope = app.security.sessions.check(&**client, &wide).await?;
     let wide_companies = bilibi_company::work_companies(&**client, &wide_scope, &[key]).await?;
     require(
         wide_companies.iter().any(|company| company.id.get() == 1)
@@ -430,7 +498,7 @@ async fn main() -> Result<()> {
             && wide_companies
                 .iter()
                 .all(|company| company.id.get() != 9001),
-        "a tenant-wide role reaches operating companies and not the trading partner",
+        "a tenant-wide role with explicit all_desks reaches operating companies and not the trading partner",
     )?;
     require(
         matches!(
@@ -480,6 +548,13 @@ async fn main() -> Result<()> {
             Err(Error::Forbidden)
         ),
         "a password session is refused when the company requires its own sign-in",
+    )?;
+    require(
+        bilibi_company::work_companies(&**client, &wide_scope, &[key])
+            .await?
+            .iter()
+            .all(|company| company.id.get() != 2),
+        "batched work reach respects the same sign-in policy",
     )?;
     let grants = app.services.get::<AgentAccess>("core/agent.grants")?;
     let (password_claims, password_ai) =
@@ -613,6 +688,12 @@ async fn main() -> Result<()> {
         .await?;
     client
         .execute(
+            "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(2,93,100)",
+            &[],
+        )
+        .await?;
+    client
+        .execute(
             "INSERT INTO roles(tenant_id,name,code,is_system,grant_all,description) VALUES(2,'Tenant 2 Admin','t2_admin',false,true,'')",
             &[],
         )
@@ -641,30 +722,29 @@ async fn main() -> Result<()> {
     let plans = app.services.get::<Plans>("base/agent_api.plans")?;
 
     let (t1_claims, t1_agent) =
-        connect_full_access(db, &grants, &wide_scope, "Deskless Tenant 1").await?;
+        connect_full_access(db, &grants, &wide_scope, "All-desks Tenant 1").await?;
     require(
-        t1_agent.current_company().is_none(),
-        "deskless tenant-1 agent scope keeps no explicit desk",
+        t1_agent.current_company().map(|id| id.get()) == Some(1),
+        "all-desks tenant-1 agent starts at its default desk (company 1)",
     )?;
     let t1_hello = plans
         .hello(db, &t1_agent, None)
         .await?
         .ok_or("tenant-1 hello returned None")?;
     require(
-        t1_hello.get("work_company_id").is_none(),
-        format!("multi-company deskless hello must omit work_company_id, got {t1_hello}"),
+        t1_hello["work_company_id"] == 1,
+        format!("all-desks tenant-1 hello expected work_company_id 1, got {t1_hello}"),
     )?;
     let (_one_claims, one_agent) =
-        connect_full_access(db, &grants, &one_scope, "Deskless Company 2").await?;
+        connect_full_access(db, &grants, &one_scope, "Seated Company 2").await?;
     let one_hello = plans
         .hello(db, &one_agent, None)
         .await?
-        .ok_or("one-company deskless hello returned None")?;
+        .ok_or("one-company hello returned None")?;
     require(
-        one_hello["work_company_id"] == 2 && one_agent.current_company().is_none(),
-        format!(
-            "single-reached-company deskless hello expected work_company_id 2, got {one_hello}"
-        ),
+        one_hello["work_company_id"] == 2
+            && one_agent.current_company().map(|id| id.get()) == Some(2),
+        format!("single-reached-company hello expected work_company_id 2, got {one_hello}"),
     )?;
     let t1_reachable = registry
         .read(db, &t1_agent, "core.company.reachable", &json!({}))
@@ -677,7 +757,8 @@ async fn main() -> Result<()> {
         .collect();
     require(
         t1_ids.contains(&1)
-            && t1_ids.contains(&2)
+            && !t1_ids.contains(&2)
+            && t1_ids.contains(&3)
             && !t1_ids.contains(&9001)
             && !t1_ids.contains(&9002)
             && !t1_ids.contains(&100),
@@ -829,13 +910,13 @@ async fn main() -> Result<()> {
         )
         .await?;
     require(
-        target_record_plan["valid"] == true && target_record_plan["work_company_id"].is_null(),
-        format!("uses_selected_work_company target company_id must not become workplace, got {target_record_plan}"),
+        target_record_plan["valid"] == true && target_record_plan["work_company_id"] == 1,
+        format!("uses_selected_work_company keeps selected desk work_company_id 1, got {target_record_plan}"),
     )?;
     let multi_company_plan = plans
         .preview(
             db,
-            &t1_authority,
+            &seated_authority,
             &[
                 PlannedOperation {
                     key: "core.team.create".into(),
@@ -847,10 +928,12 @@ async fn main() -> Result<()> {
                 },
             ],
         )
-        .await?;
+        .await;
     require(
-        multi_company_plan["work_company_id"].is_null(),
-        format!("multi-company plan must keep work_company_id null, got {multi_company_plan}"),
+        multi_company_plan
+            .as_ref()
+            .is_err_and(|error| format!("{error:?}").contains("one workplace per plan")),
+        format!("multi-company plan across two reachable desks must be refused, got {multi_company_plan:?}"),
     )?;
     let partner_plan = plans
         .preview(
@@ -863,8 +946,8 @@ async fn main() -> Result<()> {
         )
         .await?;
     require(
-        partner_plan["work_company_id"].is_null(),
-        format!("trading partner plan must keep work_company_id null, got {partner_plan}"),
+        partner_plan["valid"] == false,
+        format!("trading partner plan must be refused, got {partner_plan}"),
     )?;
     let ambiguous_plan = plans
         .preview(
@@ -877,8 +960,8 @@ async fn main() -> Result<()> {
         )
         .await?;
     require(
-        ambiguous_plan["valid"] == true && ambiguous_plan["work_company_id"].is_null(),
-        format!("multi-operating-company plan without company_id must keep work_company_id null, got {ambiguous_plan}"),
+        ambiguous_plan["valid"] == true,
+        format!("contact create plan must succeed, got {ambiguous_plan}"),
     )?;
 
     let t2_token = app
@@ -892,15 +975,16 @@ async fn main() -> Result<()> {
     };
     db.release();
     let (t2_claims, t2_agent) =
-        connect_full_access(db, &grants, &t2_browser, "Deskless Tenant 2").await?;
+        connect_full_access(db, &grants, &t2_browser, "Seated Tenant 2").await?;
     let t2_hello = plans
         .hello(db, &t2_agent, None)
         .await?
         .ok_or("tenant-2 hello returned None")?;
     require(
-        t2_hello["work_company_id"] == 100 && t2_agent.current_company().is_none(),
+        t2_hello["work_company_id"] == 100
+            && t2_agent.current_company().map(|id| id.get()) == Some(100),
         format!(
-            "single-operating-company deskless hello expected work_company_id 100, got {t2_hello}"
+            "single-operating-company seated hello expected work_company_id 100, got {t2_hello}"
         ),
     )?;
     let t2_reachable = registry
@@ -940,7 +1024,18 @@ async fn main() -> Result<()> {
         sole_plan["valid"] == true && sole_plan["work_company_id"] == 100,
         format!("single-operating-company plan expected work_company_id 100, got {sole_plan}"),
     )?;
-    // A step that refuses for lack of a workplace must not sit beside a fallback work_company_id.
+    // A deskless user (0 desks, all_desks=false) calling base.settings.company.set
+    // is refused and must keep work_company_id null.
+    {
+        let client = db.get().await?;
+        client
+            .execute(
+                "DELETE FROM user_desks WHERE tenant_id=2 AND user_id=93",
+                &[],
+            )
+            .await?;
+    }
+    db.release();
     let no_desk_refusal = plans
         .preview(
             db,
@@ -969,6 +1064,17 @@ async fn main() -> Result<()> {
         switch_plan["work_company_id"].is_null(),
         format!("permission-reducing plan without desk must keep work_company_id null, got {switch_plan}"),
     )?;
+    // Restore user 93's desk at company 100 for the archived-company checks.
+    {
+        let client = db.get().await?;
+        client
+            .execute(
+                "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(2,93,100)",
+                &[],
+            )
+            .await?;
+    }
+    db.release();
     // Archived operating companies must not break active sole resolution or be
     // reported as the sole active workplace when no active company remains.
     {
@@ -1013,8 +1119,12 @@ async fn main() -> Result<()> {
             .await?;
     }
     db.release();
+    let only_archived_agent = grants
+        .seal(db, &t2_claims, "operating-company-walkthrough", None)
+        .await
+        .map_err(|error| format!("seal failed: {error:?}"))?;
     let only_archived_hello = plans
-        .hello(db, &t2_agent, None)
+        .hello(db, &only_archived_agent, None)
         .await?
         .ok_or("tenant-2 hello with only archived companies returned None")?;
     let only_archived_plan = plans
@@ -1028,11 +1138,10 @@ async fn main() -> Result<()> {
         )
         .await?;
     require(
-        only_archived_hello.get("work_company_id").is_none()
-            && only_archived_plan["valid"] == true
-            && only_archived_plan["work_company_id"].is_null(),
+        only_archived_hello["work_company_id"] == 100
+            && only_archived_plan["valid"] == true,
         format!(
-            "archived-only operating companies must not be reported as workplace: hello={only_archived_hello}, plan={only_archived_plan}"
+            "archived seated desk stays readable: hello={only_archived_hello}, plan={only_archived_plan}"
         ),
     )?;
     {

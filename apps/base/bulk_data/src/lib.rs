@@ -314,6 +314,25 @@ impl BulkData {
             .changes
             .send(bilibi_ui::page::Change { tenant, user: None });
     }
+    async fn enqueue_bulk_job(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        registered: &Registered,
+        worker: &str,
+        args: Value,
+    ) -> Result<bilibi_queue::JobRef> {
+        if registered.company_scoped
+            || (registered.owner_module == "core/company" && registered.table == Some("companies"))
+        {
+            self.queue.enqueue_for(tx, scope, worker, args).await
+        } else {
+            self.queue
+                .enqueue_tenant_wide(tx, scope, worker, args)
+                .await
+        }
+    }
+
     fn registered(&self, key: &str) -> std::result::Result<&Registered, WriteError> {
         self.types
             .get(key)
@@ -327,14 +346,15 @@ impl BulkData {
                     .filter(|registered| registered.enrichment.contains(&parent))
                     .map(|registered| registered.key),
             )
-            .partition(|key| {
+            .filter_map(|key| {
                 self.types
                     .get(key)
-                    .is_some_and(|registered| registered.company_scoped)
-            });
+                    .map(|registered| (key, registered.company_scoped))
+            })
+            .partition::<Vec<_>, _>(|(_, scoped)| *scoped);
         store::ParentTypes {
-            shared,
-            company_bound,
+            shared: shared.into_iter().map(|(key, _)| key).collect(),
+            company_bound: company_bound.into_iter().map(|(key, _)| key).collect(),
         }
     }
     /// A field's label on a record type: what a bulk update sets.
@@ -515,29 +535,17 @@ impl BulkData {
         let mut company_keys: Vec<&'static str> = self
             .types
             .values()
-            .filter(|registered| registered.company_scoped && !allows(registered, &held))
+            .filter(|registered| registered.company_scoped)
             .filter_map(|registered| registered.import().ok().map(|import| import.capability))
             .collect();
         company_keys.sort_unstable();
         company_keys.dedup();
-        let mut reachable = Vec::new();
-        if !company_keys.is_empty() {
-            for company in files::operating_named(client, scope, &company_keys).await? {
-                if company.archived || scope.current_company() == Some(company.id) {
-                    continue;
-                }
-                if let Some(at) = self.reprove_scope(client, scope, company.id).await? {
-                    let caps = bilibi_authz::effective_capabilities(client, &at).await?;
-                    reachable.push((at, caps));
-                }
-            }
-        }
+        let reachable = self
+            .reachable_company_caps(client, scope, &held, &company_keys)
+            .await?;
         let scope_for = |registered: &Registered| -> Option<&Scope> {
-            if allows(registered, &held) {
-                return Some(scope);
-            }
             if !registered.company_scoped {
-                return None;
+                return allows(registered, &held).then_some(scope);
             }
             reachable
                 .iter()
@@ -624,7 +632,7 @@ impl BulkData {
     }
 
     /// The tenant's operating companies the person may import `record_type`
-    /// into: the companies their role reaches for it (ADR 19).
+    /// into: the eligible workplaces where they hold the import capability (ADR 19).
     pub(crate) async fn import_companies(
         &self,
         client: &(impl GenericClient + Sync),
@@ -727,24 +735,23 @@ impl BulkData {
             .map_err(artifact)
     }
 
-    /// One run of the tenant.
+    /// One run of the tenant, restricted to the person's desks for company-scoped types.
     pub async fn run(
         &self,
         client: &(impl GenericClient + Sync),
         scope: &Scope,
         id: i64,
     ) -> Result<Run> {
-        bilibi_authz::authorize_key(client, scope, VIEW).await?;
+        self.authorize_view(client, scope).await?;
         let mut run = store::load(client, scope, id, false).await?;
+        self.authorize_run_view(client, scope, &run).await?;
         self.keep_live_sources(client, scope, std::slice::from_mut(&mut run))
             .await?;
         self.redact_run_mappings(client, scope, std::slice::from_mut(&mut run))
             .await?;
         Ok(run)
     }
-    /// The tenant's runs, newest first. A role that reaches one operating
-    /// company sees them with no desk. Someone who reaches none is checked
-    /// once, so a missing capability is one logged denial.
+    /// Visible runs, newest first: tenant-wide runs and company-scoped runs in the person's desks.
     pub async fn runs(
         &self,
         client: &(impl GenericClient + Sync),
@@ -753,10 +760,21 @@ impl BulkData {
         limit: i64,
     ) -> Result<(Vec<Run>, i64)> {
         let companies = crate::files::operating(client, scope, &[VIEW]).await?;
-        if companies.is_empty() {
+        let tenant_wide = bilibi_authz::holds_proof(client, scope, VIEW).await?;
+        if !tenant_wide && companies.is_empty() {
             bilibi_authz::authorize_key(client, scope, VIEW).await?;
         }
-        let (mut runs, total) = store::list(client, scope, offset, limit.clamp(1, 100)).await?;
+        let (scoped, shared) = self.history_types();
+        let (mut runs, total) = store::list(
+            client,
+            scope,
+            offset,
+            limit.clamp(1, 100),
+            tenant_wide,
+            (&scoped, &shared),
+            &companies,
+        )
+        .await?;
         self.keep_live_sources(client, scope, &mut runs).await?;
         self.redact_run_mappings(client, scope, &mut runs).await?;
         Ok((runs, total))
@@ -1094,8 +1112,7 @@ impl BulkData {
                 )
             }
             Action::Pause { run, version } => {
-                bilibi_authz::authorize_key(client, scope, VIEW).await?;
-                let run = store::load(client, scope, *run, false).await?;
+                let run = self.load_authorized_run(client, scope, *run, false).await?;
                 Self::pausable(&run, *version)?;
                 let summary = if run.state == RunState::Running {
                     format!(
@@ -1136,8 +1153,7 @@ impl BulkData {
                 }))
             }
             Action::Cancel { run, version } => {
-                bilibi_authz::authorize_key(client, scope, VIEW).await?;
-                let run = store::load(client, scope, *run, false).await?;
+                let run = self.load_authorized_run(client, scope, *run, false).await?;
                 Self::cancellable(&run, *version)?;
                 let summary = if run.pass == Some(Pass::Run) {
                     format!(
@@ -1282,10 +1298,10 @@ impl BulkData {
                     .ready(tx.sql(), scope, &old, *version, pass, mapping)
                     .await?;
                 let job = self
-                    .queue
-                    .enqueue_for(
+                    .enqueue_bulk_job(
                         tx,
                         &at,
+                        self.registered(&old.record_type)?,
                         WORKER,
                         json!({"run": old.id, "pass": pass.as_str()}),
                     )
@@ -1308,8 +1324,9 @@ impl BulkData {
                 self.run_reply(tx.sql(), scope, run).await?
             }
             Action::Pause { run, version } => {
-                bilibi_authz::authorize_key(tx.sql(), scope, VIEW).await?;
-                let old = store::load(tx.sql(), scope, *run, true).await?;
+                let old = self
+                    .load_authorized_run(tx.sql(), scope, *run, true)
+                    .await?;
                 Self::pausable(&old, *version)?;
                 let id = old.id;
                 let run = tx
@@ -1378,10 +1395,10 @@ impl BulkData {
                     .await?
                 } else {
                     let job = self
-                        .queue
-                        .enqueue_for(
+                        .enqueue_bulk_job(
                             tx,
                             &at,
+                            self.registered(&old.record_type)?,
                             WORKER,
                             json!({"run": old.id, "pass": pass.as_str()}),
                         )
@@ -1418,8 +1435,9 @@ impl BulkData {
                 self.run_reply(tx.sql(), scope, run).await?
             }
             Action::Cancel { run, version } => {
-                bilibi_authz::authorize_key(tx.sql(), scope, VIEW).await?;
-                let old = store::load(tx.sql(), scope, *run, true).await?;
+                let old = self
+                    .load_authorized_run(tx.sql(), scope, *run, true)
+                    .await?;
                 Self::cancellable(&old, *version)?;
                 if old.held {
                     if let Some(job_id) = old.job_id {
@@ -1481,8 +1499,13 @@ impl BulkData {
                     .await?
                 } else {
                     let job = self
-                        .queue
-                        .enqueue_for(tx, &at, undo::WORKER, json!({"run": old.id}))
+                        .enqueue_bulk_job(
+                            tx,
+                            &at,
+                            self.registered(&old.record_type)?,
+                            undo::WORKER,
+                            json!({"run": old.id}),
+                        )
                         .await?;
                     tx.mutate(move |sql| Box::pin(async move {
                         let row = sql.query_one(&format!("UPDATE base_bulk_data_runs SET state='undoing',undo_next_row=CASE WHEN $4 THEN undo_next_row ELSE 0 END,job_id=$3,undo_started_at=CASE WHEN $4 THEN undo_started_at ELSE clock_timestamp() END,undo_finished_at=NULL,version=version+1,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 RETURNING {}", store::COLUMNS), &[&tenant, &id, &job.id(), &resuming]).await?;
@@ -1557,7 +1580,7 @@ impl BulkData {
         pass: Pass,
         mapping: &Mapping,
     ) -> std::result::Result<Scope, WriteError> {
-        bilibi_authz::authorize_key(client, scope, VIEW).await?;
+        self.authorize_run_view(client, scope, run).await?;
         if run.version != version {
             return Err(WriteError::Stale);
         }
@@ -1646,7 +1669,7 @@ impl BulkData {
         run: &Run,
         version: i64,
     ) -> std::result::Result<(Pass, Scope), WriteError> {
-        bilibi_authz::authorize_key(client, scope, VIEW).await?;
+        self.authorize_run_view(client, scope, run).await?;
         if run.version != version {
             return Err(WriteError::Stale);
         }
@@ -1694,6 +1717,7 @@ impl BulkData {
         run: &Run,
         record_type: &str,
     ) -> std::result::Result<Scope, WriteError> {
+        self.authorize_run_view(client, scope, run).await?;
         if run.record_type != record_type
             || run.erased
             || !run.state.open()
@@ -1836,7 +1860,8 @@ inventory::submit! { bilibi_module_registry::Module {
             let records = services.get::<bilibi_records::Records>(bilibi_records::SERVICE)?;
             let catalog = bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?;
             let types = record::register(&catalog, &jobs, &records)?;
-            files::bind(services.get::<PartyProofs>("base/tenancy.parties")?)?;
+            let type_scopes = types.values().map(|r| (r.key, r.company_scoped)).collect();
+            files::bind(services.get::<PartyProofs>("base/tenancy.parties")?, type_scopes)?;
             let bulk = Arc::new(BulkData {
                 boundary: services.get("base/database.mutations")?,
                 settings: services.get("base/settings.store")?,

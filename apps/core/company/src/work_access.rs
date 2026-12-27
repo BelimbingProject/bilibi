@@ -29,6 +29,15 @@ pub trait WorkAccess: Send + Sync {
     ) -> ProofFuture<'a, Vec<OrganisationId>> {
         Box::pin(async { Ok(Vec::new()) })
     }
+    /// Whether `scope`'s staff account holds an explicit all-desks grant
+    /// (every live operating company of the tenant). The default is `false`.
+    fn has_all_desks<'a>(
+        &'a self,
+        _client: &'a dyn ProofClient,
+        _scope: &'a Scope,
+    ) -> ProofFuture<'a, bool> {
+        Box::pin(async { Ok(false) })
+    }
 }
 static ACCESS: OnceLock<Arc<dyn WorkAccess>> = OnceLock::new();
 pub fn bind_work_access(access: Arc<dyn WorkAccess>) -> bilibi_module_registry::Result<()> {
@@ -42,13 +51,16 @@ pub(crate) async fn companies(
     client: &dyn ProofClient,
     scope: &Scope,
 ) -> Result<Vec<OrganisationId>> {
-    let mut ids = match ACCESS.get() {
-        Some(access) => access.companies(client, scope).await?,
-        None => Vec::new(),
+    let ask = async {
+        let mut ids = match ACCESS.get() {
+            Some(access) => access.companies(client, scope).await?,
+            None => Vec::new(),
+        };
+        ids.sort_by_key(|id| id.get());
+        ids.dedup();
+        Ok(ids)
     };
-    ids.sort_by_key(|id| id.get());
-    ids.dedup();
-    Ok(ids)
+    scope.remembered(crate::answers::Desks, ask).await
 }
 pub(crate) async fn staffed(
     client: &dyn ProofClient,
@@ -69,17 +81,100 @@ pub(crate) async fn reaches(
         None => Ok(false),
     }
 }
+pub(crate) async fn has_all_desks(client: &dyn ProofClient, scope: &Scope) -> Result<bool> {
+    let ask = async {
+        match ACCESS.get() {
+            Some(access) => access.has_all_desks(client, scope).await,
+            None => Ok(false),
+        }
+    };
+    scope.remembered(crate::answers::AllDesks, ask).await
+}
+
+/// System principals (unattended tenant workers bounded by `authz_system_grants`)
+/// and tenant-setup operators (ADR 36, bounded by `.setup()` and own companies)
+/// have no staff desks.
+fn desk_bypasses(scope: &Scope) -> bool {
+    scope.principal().is_some() || scope.setup_operator().is_some()
+}
+
+/// The single desk gate: whether `scope` holds a desk at `company` or an
+/// explicit all-desks grant on a live (non-archived) operating company (or is
+/// a system/setup scope). A provider-pinned AI connection reaches only its
+/// pinned company.
+async fn desk_admits(client: &dyn ProofClient, scope: &Scope, company: i64) -> Result<bool> {
+    if desk_bypasses(scope) {
+        return Ok(true);
+    }
+    let id = OrganisationId::new(company).map_err(|_| Error::Invalid)?;
+    if scope.pinned_company().is_some_and(|bound| bound != id) {
+        return Ok(false);
+    }
+    let ask = async {
+        if reaches(client, scope, id).await? {
+            return Ok(true);
+        }
+        if !has_all_desks(client, scope).await? {
+            return Ok(false);
+        }
+        Ok(bilibi_tenancy::held_row(
+            client,
+            "SELECT 1 FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL AND status<>'archived'",
+            "FOR KEY SHARE",
+            &[&scope.tenant(), &company],
+        )
+        .await?
+        .is_some())
+    };
+    scope
+        .remembered(crate::answers::Desk { company }, ask)
+        .await
+}
+
+/// Live operating companies `scope` may work in: every non-archived operating
+/// company (plus any archived operating company where an explicit desk already
+/// exists) when `all_desks` is on; otherwise only the operating companies where
+/// `scope` holds an explicit desk. Provider-pinned AI connections are bounded
+/// to their pinned company.
+pub(crate) async fn desk_companies(
+    client: &dyn ProofClient,
+    scope: &Scope,
+) -> Result<Vec<bilibi_tenancy::NamedOrganisation>> {
+    let mut operating = crate::operating_companies(client, scope).await?;
+    if let Some(bound) = scope.pinned_company() {
+        operating.retain(|company| company.id == bound);
+    }
+    if operating.is_empty() {
+        return Ok(Vec::new());
+    }
+    let all = has_all_desks(client, scope).await?;
+    let desks = companies(client, scope).await?;
+    if !all && desks.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(operating
+        .into_iter()
+        .filter(|company| {
+            (all && !company.archived)
+                || desks
+                    .binary_search_by_key(&company.id.get(), |id| id.get())
+                    .is_ok()
+        })
+        .collect())
+}
+
 /// Authorize company-owned operational data, separately from administration
 /// of company records (`authorize_target`).
 ///
-/// The tenant and the role decide the company. A desk is not a grant: the
-/// current desk is only a default for a new record or a filter. The company
-/// must be one the tenant operates. A trading partner (customer, vendor,
-/// prospect) is refused. The decision is the audited
-/// [`bilibi_authz::authorize_company_proof`]. A browser session must also
-/// satisfy that company's sign-in policy (`enforce_sso`). Company 0 is never
-/// read. An archived operating company passes, so a read of its records
-/// works; a write must also hold [`crate::require_writable`].
+/// The person's desks, the tenant and the role decide the company (ADR 19):
+/// a staff account reaches only the operating companies where it holds an
+/// explicit desk or an explicit all-desks grant, and holds `capability` there
+/// (by a tenant-wide role or an ADR 20 company-bound role). A trading partner
+/// (customer, vendor, prospect) is always refused. The decision is the audited
+/// [`bilibi_authz::authorize_company_proof`]. A browser session or AI
+/// connection must also satisfy that company's sign-in policy (`enforce_sso`).
+/// Company 0 is never read. An archived operating company passes, so a read of
+/// its records works; a write must also hold [`crate::require_writable`].
 pub async fn authorize_work_target(
     client: &dyn ProofClient,
     scope: &Scope,
@@ -93,14 +188,17 @@ pub async fn authorize_work_target(
     crate::operating::require_operating(
         crate::operating::operating_standing(client, scope, company).await?,
     )?;
+    if !desk_admits(client, scope, company).await? {
+        return Err(Error::Forbidden);
+    }
     enforce_sign_in(client, scope, company).await?;
     fence(client, scope, company).await?;
     Ok(company)
 }
 
-/// Operating companies where `scope` holds any of `keys`, named once.
-/// `companies_holding_any` answers the company-scoped and tenant-wide grants.
-/// The same query adds a role bound to one company.
+/// Operating companies where `scope` holds a desk (or all-desks) and any of
+/// `keys`, named once. `companies_reaching` answers the tenant-wide and
+/// ADR 20 company-bound role grants in one query.
 pub async fn work_companies(
     client: &dyn bilibi_tenancy::ReadClient,
     scope: &Scope,
@@ -109,7 +207,7 @@ pub async fn work_companies(
     if keys.is_empty() {
         return Ok(Vec::new());
     }
-    let operating = crate::operating::named(client, scope).await?;
+    let operating = signed_in_desk_companies(client, scope).await?;
     if operating.is_empty() {
         return Ok(Vec::new());
     }
@@ -121,7 +219,8 @@ pub async fn work_companies(
         .collect())
 }
 
-/// Whether `scope` holds any of `keys` in at least one operating company.
+/// Whether `scope` holds a desk (or all-desks) and any of `keys` in at least
+/// one operating company.
 pub async fn reaches_work(
     client: &dyn bilibi_tenancy::ReadClient,
     scope: &Scope,
@@ -130,7 +229,7 @@ pub async fn reaches_work(
     if keys.is_empty() {
         return Ok(false);
     }
-    let operating = crate::operating::named(client, scope).await?;
+    let operating = signed_in_desk_companies(client, scope).await?;
     if operating.is_empty() {
         return Ok(false);
     }
@@ -138,18 +237,37 @@ pub async fn reaches_work(
     bilibi_authz::reaches_any_in_companies(client, scope, &ids, keys).await
 }
 
-/// The subset of `keys` held in at least one operating company.
+/// The subset of `keys` held in at least one operating company `scope` has a
+/// desk (or all-desks) in.
 pub async fn work_keys(
     client: &dyn bilibi_tenancy::ReadClient,
     scope: &Scope,
     keys: &[&str],
 ) -> Result<std::collections::BTreeSet<String>> {
-    let operating = crate::operating::named(client, scope).await?;
+    let operating = signed_in_desk_companies(client, scope).await?;
     if operating.is_empty() || keys.is_empty() {
         return Ok(std::collections::BTreeSet::new());
     }
     let ids: Vec<i64> = operating.iter().map(|company| company.id.get()).collect();
     bilibi_authz::keys_reaching(client, scope, &ids, keys).await
+}
+
+async fn signed_in_desk_companies(
+    client: &dyn ProofClient,
+    scope: &Scope,
+) -> Result<Vec<bilibi_tenancy::NamedOrganisation>> {
+    let mut signed_in = Vec::new();
+    let candidates = if desk_bypasses(scope) {
+        crate::operating_companies(client, scope).await?
+    } else {
+        desk_companies(client, scope).await?
+    };
+    for company in candidates {
+        if bilibi_tenancy::satisfies_sign_in(client, scope, company.id).await? {
+            signed_in.push(company);
+        }
+    }
+    Ok(signed_in)
 }
 
 async fn enforce_sign_in(client: &dyn ProofClient, scope: &Scope, company: i64) -> Result<()> {

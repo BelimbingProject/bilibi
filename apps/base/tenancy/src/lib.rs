@@ -17,7 +17,7 @@ pub use answers::AccessQuestion;
 use answers::{OperatorTenant, OwnerReceipt, Reproof, SignInPolicy, Workplace};
 use bilibi_database::{Context, Error, Result};
 use bilibi_party_ids::{AffiliationId, OrganisationId, PersonId};
-pub use held_row::held_row;
+pub use held_row::{held_row, resume_row_locks, suspend_row_locks, without_row_locks};
 pub use oversight::{
     ChildGrant, Oversight, OversightScope, MAX_OVERSIGHT_CHILDREN, OVERSIGHT, OVERSIGHT_GRANT,
     OVERSIGHT_MANAGE, OVERSIGHT_READ, OVERSIGHT_VIEW,
@@ -596,6 +596,9 @@ pub struct Scope {
     /// The staff workplace selected or resolved at authentication, kept only
     /// while the verifier confirms the account has a live desk there.
     company: Option<OrganisationId>,
+    /// A company-provider AI connection's sole bound workplace, sealed at the
+    /// auth edge so neither `all_desks` nor another explicit desk crosses it.
+    pinned_company: Option<OrganisationId>,
     withheld: Option<WithheldCompany>,
     pub tenant_name: String,
     pub user_name: String,
@@ -646,6 +649,10 @@ impl Scope {
     /// Customer affiliation companies are returned only by `current_company`.
     pub fn chosen_company(&self) -> Option<OrganisationId> {
         self.company
+    }
+    /// The sole company a provider-pinned AI connection may work in, if pinned.
+    pub fn pinned_company(&self) -> Option<OrganisationId> {
+        self.pinned_company
     }
     /// The company left out of an AI connection for its required sign-in.
     /// [`Scope::current_company`] never names another in its place.
@@ -1177,6 +1184,19 @@ impl Authentication {
         chosen.withheld = None;
         self.reprove(client, &chosen).await
     }
+    /// Seals a provider-pinned AI connection to its single approved workplace.
+    pub async fn pin_work_company(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company: OrganisationId,
+    ) -> Result<Scope> {
+        let mut pinned = scope.clone();
+        pinned.pinned_company = Some(company);
+        pinned.company = Some(company);
+        pinned.withheld = None;
+        self.reprove(client, &pinned).await
+    }
     pub async fn reprove_work_company(
         &self,
         client: &(impl GenericClient + Sync),
@@ -1291,6 +1311,7 @@ impl Authentication {
             step_up: None,
             sign_in,
             company: None,
+            pinned_company: None,
             withheld: None,
             tenant_name: row.get(0),
             user_name: identity.name,
@@ -1357,6 +1378,7 @@ impl Authentication {
             step_up: None,
             sign_in: None,
             company: None,
+            pinned_company: None,
             withheld: None,
             tenant_name: row.get(0),
             user_name: format!("System · {principal}"),
@@ -1470,6 +1492,12 @@ impl Authentication {
         }
         fresh.step_up.clone_from(&scope.step_up);
         fresh.job = scope.job;
+        fresh.pinned_company = scope.pinned_company;
+        if let Some(bound) = fresh.pinned_company {
+            if fresh.company != Some(bound) {
+                fresh.company = None;
+            }
+        }
         if let Some(company) = target_company {
             if !reaches_work_company(client, &fresh, company).await? {
                 return Err(Error::Forbidden);
@@ -1548,6 +1576,9 @@ pub async fn satisfies_sign_in(
     scope: &Scope,
     company: OrganisationId,
 ) -> Result<bool> {
+    if scope.pinned_company.is_some_and(|bound| bound != company) {
+        return Ok(false);
+    }
     let Some(evidence) = scope.sign_in_evidence() else {
         return Ok(true);
     };

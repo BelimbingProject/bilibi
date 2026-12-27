@@ -660,13 +660,15 @@ async fn main() -> Result<(), Failure> {
         manager.reasons(db, busy_id).await;
     }
 
-    println!("\n== the captured desk was revoked before the job ran");
+    println!("\n== a desk was taken away before the job ran");
+    // Contacts belong to the whole tenant, so their update captures no desk
+    // and still runs once the desk it was started from is gone.
     let _ = stop.send(true);
     let _ = worker.await;
     let moved_id = manager
         .start(
             db,
-            "500 to human, then desk revoked",
+            "500 to human, then desk removed",
             json!({"field": "kind", "value": "human", "filter": "{\"search\":\"Bulk\"}"}),
         )
         .await
@@ -679,6 +681,34 @@ async fn main() -> Result<(), Failure> {
     let (stop, worker) = start(&pool, &app)?;
     let run = manager.settle(db, moved_id).await;
     manager.report("moved", &run);
+    sql.execute(
+        "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,1,1) ON CONFLICT(tenant_id,user_id,company_id) DO NOTHING",
+        &[],
+    )
+    .await?;
+    if run.stopped || run.state != UpdateState::Completed {
+        return Err("a tenant-wide update stopped when its person lost a desk".into());
+    }
+
+    println!("\n== the person's account was disabled before the job ran");
+    let _ = stop.send(true);
+    let _ = worker.await;
+    let stranded_id = manager
+        .start(
+            db,
+            "500 to agent, then account disabled",
+            json!({"field": "kind", "value": "agent", "filter": "{\"search\":\"Bulk\"}"}),
+        )
+        .await
+        .expect("started");
+    sql.execute(
+        "UPDATE users SET status='disabled' WHERE tenant_id=1 AND id=1",
+        &[],
+    )
+    .await?;
+    let (stop, worker) = start(&pool, &app)?;
+    let run = manager.settle(db, stranded_id).await;
+    manager.report("stranded", &run);
     println!("  stopped: {}", run.stopped);
     let changed: i64 = sql
         .query_one(
@@ -689,10 +719,13 @@ async fn main() -> Result<(), Failure> {
         .get(0);
     println!("  person changes under its trace: {changed}");
     sql.execute(
-        "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,1,1) ON CONFLICT(tenant_id,user_id,company_id) DO NOTHING",
+        "UPDATE users SET status='active' WHERE tenant_id=1 AND id=1",
         &[],
     )
     .await?;
+    if !run.stopped || changed != 0 {
+        return Err("a disabled account's update still ran".into());
+    }
 
     println!(
         "\n== an update whose job ended before it found its records is finished by the next one"
@@ -702,7 +735,7 @@ async fn main() -> Result<(), Failure> {
     let left = sql
         .query_one(
             "SELECT state, filter IS NOT NULL FROM base_bulk_data_updates WHERE id=$1",
-            &[&moved_id],
+            &[&stranded_id],
         )
         .await?;
     println!(
@@ -723,13 +756,13 @@ async fn main() -> Result<(), Failure> {
     let after = sql
         .query_one(
             "SELECT state, filter IS NULL AND ids IS NULL AND except_ids IS NULL, coalesce(error, '') FROM base_bulk_data_updates WHERE id=$1",
-            &[&moved_id],
+            &[&stranded_id],
         )
         .await?;
     let told: i64 = sql
         .query_one(
             "SELECT count(*) FROM notifications WHERE user_id=1 AND type='bulk_data.update' AND url=$1",
-            &[&format!("/updates/{moved_id}")],
+            &[&format!("/updates/{stranded_id}")],
         )
         .await?
         .get(0);

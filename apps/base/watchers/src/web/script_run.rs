@@ -84,11 +84,17 @@ async fn query_trigger_records(
     } else {
         escape_like(query)
     };
+    let (tenant, user) = (scope.tenant(), scope.user());
+    let mut params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
+        vec![&tenant, &user, &company, &pattern, &exact];
+    let mut workplaces = Vec::new();
+    let Ok(sql) =
+        bilibi_grid::bind_workplaces(client, scope, &sql, &mut params, &mut workplaces).await
+    else {
+        return (kind_label, Vec::new());
+    };
     let Ok(explain_row) = client
-        .query_one(
-            &format!("EXPLAIN (FORMAT JSON) {sql}"),
-            &[&scope.tenant(), &scope.user(), &company, &pattern, &exact],
-        )
+        .query_one(&format!("EXPLAIN (FORMAT JSON) {sql}"), &params)
         .await
     else {
         return (kind_label, Vec::new());
@@ -100,13 +106,7 @@ async fn query_trigger_records(
     {
         return (kind_label, Vec::new());
     }
-    let Ok(rows) = client
-        .query(
-            &sql,
-            &[&scope.tenant(), &scope.user(), &company, &pattern, &exact],
-        )
-        .await
-    else {
+    let Ok(rows) = client.query(sql.as_ref(), &params).await else {
         return (kind_label, Vec::new());
     };
     let hits = rows

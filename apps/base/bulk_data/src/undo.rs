@@ -174,6 +174,7 @@ impl BulkData {
     ) -> std::result::Result<(Run, Scope), crate::WriteError> {
         bilibi_authz::authorize_key(client, scope, CREATE).await?;
         let run = store::load(client, scope, run_id, true).await?;
+        self.authorize_run_view(client, scope, &run).await?;
         if run.version != version {
             return Err(crate::WriteError::Stale);
         }
@@ -225,11 +226,12 @@ impl BulkData {
         let registered = self.types.get(record_type).ok_or(Error::NotFound)?;
         bilibi_authz::authorize_key(client, scope, registered.import()?.capability).await?;
         let run = store::load(client, scope, run_id, false).await?;
-        if run.erased
-            || run.state != RunState::Undoing
-            || run.record_type != record_type
+        if run.record_type != record_type
             || crate::access::outside_company(scope, registered.company_scoped, run.company)
         {
+            return Err(Error::NotFound);
+        }
+        if run.erased || run.state != RunState::Undoing {
             return Err(Error::Forbidden);
         }
         client.query_opt(
@@ -259,11 +261,12 @@ impl BulkData {
         // this same row before forgetting import metadata, so it cannot race
         // a successful claim and reintroduce a deletion after erasure starts.
         let run = store::lock(tx.sql(), scope, run_id).await?;
-        if run.erased
-            || run.state != RunState::Undoing
-            || run.record_type != record_type
+        if run.record_type != record_type
             || crate::access::outside_company(scope, registered.company_scoped, run.company)
         {
+            return Err(Error::NotFound);
+        }
+        if run.erased || run.state != RunState::Undoing {
             return Err(Error::Forbidden);
         }
         let tenant = scope.tenant();

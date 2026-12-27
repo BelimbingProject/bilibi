@@ -107,7 +107,7 @@ impl AgentAccess {
         {
             scope = self
                 .authentication
-                .choose_work_company(client, &scope, company)
+                .pin_work_company(client, &scope, company)
                 .await
                 .map_err(crate::refused)?;
             if scope.current_company() != Some(company) {

@@ -119,6 +119,16 @@ async fn main() -> Result<(), Failure> {
         .get::<Grants>("base/authz.grants")?
         .reconcile(db)
         .await?;
+    db.get()
+        .await?
+        .batch_execute(
+            "INSERT INTO user_desks(tenant_id,user_id,company_id) \
+             SELECT tenant_id, id, c FROM users CROSS JOIN (VALUES (1), (2)) AS companies(c) \
+             WHERE tenant_id=1 AND kind='staff' AND deleted_at IS NULL \
+             ON CONFLICT DO NOTHING",
+        )
+        .await?;
+    db.release();
     let login = app
         .user
         .login(db, "ai@agent.my", bilibi_walkthrough_fixture::PASSWORD)

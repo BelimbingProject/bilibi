@@ -53,6 +53,8 @@ impl AgentAccess {
                 &[&digest],
             )
             .await?;
+        // The connection before the provider, as SCIM deactivation locks them.
+        let prior = tx.sql().query_opt("SELECT id,provider_public,provider_version,provider_link,resource,enabled_session_id FROM core_agent_connections WHERE tenant_id=$1 AND user_id=$2 AND provider_token_hash=$3 FOR UPDATE", &[&tenant,&user,&digest]).await?;
         let company = self
             .users
             .prove_provider_access(tx.sql(), scope, public, admitted.version, admitted.link)
@@ -61,7 +63,6 @@ impl AgentAccess {
         if company != admitted.company || scope.current_company() != Some(company) {
             return Err(OAuthError::InvalidToken);
         }
-        let prior = tx.sql().query_opt("SELECT id,provider_public,provider_version,provider_link,resource,enabled_session_id FROM core_agent_connections WHERE tenant_id=$1 AND user_id=$2 AND provider_token_hash=$3 FOR UPDATE", &[&tenant,&user,&digest]).await?;
         let (id, enabled_session) = if let Some(row) = prior {
             if row.get::<_, String>(1) != public
                 || row.get::<_, i64>(2) != admitted.version

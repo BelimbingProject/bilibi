@@ -81,6 +81,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let users = app.services.get::<UserService>("core/user.accounts")?;
     let grants = app.services.get::<Grants>("base/authz.grants")?;
     grants.reconcile(db).await?;
+    // Seat the operator at company 2 too so the impersonation desk intersection
+    // includes TARGET's company 2 desk for live capability-intersection proofs.
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,$1,2) ON CONFLICT DO NOTHING",
+            &[&OPERATOR],
+        )
+        .await?;
+    db.release();
 
     let administrator_login = users
         .login(
