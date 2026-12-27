@@ -943,6 +943,9 @@ impl crate::reset::ResetMail {
     /// Nothing is counted while locked. The sign-in form runs this after it
     /// answers (`password_sign_in::password_identity`), so a wrong password on a
     /// real address takes no longer than one on an unknown address.
+    /// Pass `identity_already_locked` only while the caller holds the identity
+    /// lock through this call. Profile uses a separate transaction here so a
+    /// refused save cannot roll back the failed attempt.
     pub(crate) async fn sign_in_failed(
         &self,
         db: &mut Db,

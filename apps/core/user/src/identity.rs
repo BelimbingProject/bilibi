@@ -391,7 +391,10 @@ impl UserService {
         let mail = self.reset_mail();
         self.background
             .spawn("counting a wrong password", move |mut db| async move {
-                if let Err(error) = mail.sign_in_failed(&mut db, tenant, user, limits, false).await {
+                if let Err(error) = mail
+                    .sign_in_failed(&mut db, tenant, user, limits, false)
+                    .await
+                {
                     bilibi_module_registry::server_log!(
                         Error,
                         "sign-in: a wrong password for user {user} was not counted: {error}"
