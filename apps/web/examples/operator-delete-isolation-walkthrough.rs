@@ -711,18 +711,23 @@ async fn main() -> Result<()> {
             && users
                 .begin_two_factor(db, &imp_scope, OPERATOR_PW)
                 .await
-                .is_err()
-            && users
+                .is_err(),
+    );
+    checks.check(
+        "impersonated Cas AD session is forbidden from changing the shared sign-in email",
+        matches!(
+            users
                 .update_profile(
                     db,
                     &cas_ad_owner_login.token,
                     &imp_csrf,
                     "Hijacked",
                     "hijacked@example.test",
-                    "",
+                    OPERATOR_PW,
                 )
-                .await
-                .is_err(),
+                .await,
+            Err(bilibi_user::AccountError::Access(Error::Forbidden))
+        ),
     );
     users
         .leave_impersonation(

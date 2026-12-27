@@ -443,7 +443,7 @@ async fn main() -> Result<()> {
                 &acme_login.csrf,
                 &name,
                 "acme-controlled@example.test",
-                "",
+                bilibi_walkthrough_fixture::PASSWORD,
             )
             .await,
         Err(bilibi_user::AccountError::Access(Error::Forbidden))

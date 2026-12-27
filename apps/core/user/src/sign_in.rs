@@ -1007,10 +1007,9 @@ impl crate::reset::ResetMail {
             })
             .await?;
         tx.commit().await?;
-        db.release();
-        if lock.locks > 1 {
-            return Ok(());
+        if lock.locks == 1 {
+            self.notify_sign_in_lock(tenant, user, lock.minutes);
         }
-        self.mail_lock_notice(db, tenant, user, lock.minutes).await
+        Ok(())
     }
 }

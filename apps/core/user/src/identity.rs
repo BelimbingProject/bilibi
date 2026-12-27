@@ -468,7 +468,11 @@ pub(crate) async fn read_account(
 ) -> Result<Option<Account>> {
     let sql = format!(
         "SELECT {ACCOUNT_COLUMNS} FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.id=$2 AND u.kind='staff' AND u.deleted_at IS NULL{}",
-        if lock { " FOR UPDATE" } else { "" }
+        if lock {
+            " FOR UPDATE OF u FOR NO KEY UPDATE OF i"
+        } else {
+            ""
+        }
     );
     client
         .query_opt(&sql, &[&scope.tenant(), &user])

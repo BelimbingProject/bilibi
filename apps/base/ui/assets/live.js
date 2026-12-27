@@ -296,11 +296,18 @@
       const sent = [...inflight.values()].filter((entry) => entry.ownerForm === form).map((entry) => entry.id);
       preserve(form, Math.max(0, ...sent));
     }
+    for (let index = queued.length - 1; index >= 0; index--) {
+      const entry = queued[index];
+      if (!entry.sensitive) continue;
+      queued.splice(index, 1);
+      settle(entry);
+      unconfirmed = true;
+    }
     const hasDraft = stepUpDraft || drafts.length || [...inflight.values()].some((entry) => entry.form)
       || [...holders].some((holds) => holds());
     for (const entry of inflight.values()) {
       if (entry.guard) {
-        unansweredActions.set(entry.guard, {id: entry.requestId, intent: entry.intent});
+        unansweredActions.set(entry.guard, {id: entry.requestId, intent: entry.sensitive ? null : entry.intent});
       }
       settle(entry);
       entry.onReply?.({type: 'error', message: 'The connection dropped before this change was confirmed. The draft is kept; check the stored value before retrying.'});
@@ -508,13 +515,21 @@
     // A new click replaces the note about the one the drop ate.
     if (entry.asked) showUnconfirmedNote = false;
     if (meta.guard && pendingPress.has(meta.guard)) return;
+    if (meta.sensitive && socket?.readyState !== WebSocket.OPEN) {
+      showError('Wait for the connection, then enter your current password and try again.');
+      return;
+    }
     entry.id = ++sequence;
     entry.requestId = entry.id;
     const last = meta.guard && unansweredActions.get(meta.guard);
-    if (last && JSON.stringify(intent) === JSON.stringify(last.intent)) {
+    if (!meta.sensitive && last?.intent && JSON.stringify(intent) === JSON.stringify(last.intent)) {
       entry.requestId = last.id;
     }
     if (!entry.prepareOriginal && !encode(entry)) return;
+    if (meta.sensitive) {
+      entry.sensitive = true;
+      entry.intent = {type: intent.type, target: intent.target};
+    }
     if (meta.guard) {
       // Keep a retry associated with the original action until it is answered.
       if (entry.requestId === entry.id) unansweredActions.delete(meta.guard);
@@ -558,7 +573,11 @@
         }
       }
       inflight.set(entry.requestId, entry);
-      socket.send(entry.wire);
+      try {
+        socket.send(entry.wire);
+      } finally {
+        if (entry.sensitive) delete entry.wire;
+      }
     }
     loading();
   }
@@ -1165,6 +1184,7 @@
   function sweep(form) {
     const at = ++sequence;
     for (const el of form.elements) {
+      if (submitPassword(el)) continue;
       const now = state(el);
       if (seen.get(el) === now) continue;
       seen.set(el, now);
@@ -1173,7 +1193,9 @@
   }
   function record() {
     for (const form of document.querySelectorAll('form[data-change]')) {
-      for (const el of form.elements) seen.set(el, state(el));
+      for (const el of form.elements) {
+        if (!submitPassword(el)) seen.set(el, state(el));
+      }
     }
   }
   // A current password on a validating form belongs only to the submit
@@ -1528,7 +1550,7 @@
     const values = {};
     for (const [key, value] of new FormData(form, submitter)) {
       if (value instanceof File) continue;
-      if (!submitting && form.dataset.submitEvent && submitPassword(form.elements.namedItem(key))) continue;
+      if (!submitting && submitPassword(form.elements.namedItem(key))) continue;
       // The no-JS post carries these. The socket event is the same shape as before.
       if (key === "csrf" || key === "_event") continue;
       if (key.endsWith('[]')) (values[key] ||= []).push(value);
@@ -1556,18 +1578,21 @@
     event.preventDefault();
     if (form.hasAttribute('data-change') && !form.dataset.submitEvent) return sendChange(form, true, true);
     const values = formValues(form, event.submitter, true);
-    if (form.dataset.submitEvent) {
-      for (const el of form.elements) if (submitPassword(el)) el.value = '';
+    let sensitive = false;
+    for (const el of form.elements) {
+      if (!submitPassword(el)) continue;
+      if (el.value) sensitive = true;
+      el.value = '';
     }
     const target = ownerTarget(form);
     const source = event.submitter || form;
     const type = form.dataset.submitEvent || form.dataset.event;
     if (type === 'params') {
-      enqueue({type: 'params', params: values}, {source, form, loading: true, pressed: true});
+      enqueue({type: 'params', params: values}, {source, form, loading: true, pressed: true, sensitive});
     } else if (type === 'save') {
-      enqueue({type: 'event', target, payload: {type, edit: {...values, id: Number(values.id), version: Number(values.version)}}}, {source, form, guard: form, asked: true, pressed: true});
+      enqueue({type: 'event', target, payload: {type, edit: {...values, id: Number(values.id), version: Number(values.version)}}}, {source, form, guard: form, asked: true, pressed: true, sensitive});
     } else {
-      enqueue({type: 'event', target, payload: {type, ...values}}, {source, form, guard: form, asked: true, pressed: true});
+      enqueue({type: 'event', target, payload: {type, ...values}}, {source, form, guard: form, asked: true, pressed: true, sensitive});
     }
   });
 
@@ -1731,8 +1756,9 @@
       const form = control.form;
       if (!form || !form.dataset.event) return;
       unansweredActions.delete(form);
-      if (control.type === 'file' || submitPassword(control)) return;
+      if (control.type === 'file') return;
       clearFieldErrors(control);
+      if (submitPassword(control)) return;
       if (kind === 'input' && control.dataset.editedMarker) {
         if (!editedMarkers.has(form)) editedMarkers.set(form, new Set());
         editedMarkers.get(form).add(control.dataset.editedMarker);

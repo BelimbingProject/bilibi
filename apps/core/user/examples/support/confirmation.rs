@@ -144,6 +144,19 @@ pub(super) async fn run(
             "the password field explains a refused save without sending mail",
         )?;
     }
+    let failures: i32 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT a.failures FROM user_credential_attempts a JOIN users u ON u.identity_id=a.identity_id WHERE u.tenant_id=$1 AND u.id=$2 AND a.kind='sign_in'",
+            &[&scope.tenant(), &scope.user()],
+        )
+        .await?
+        .get(0);
+    ensure(
+        failures == 1,
+        "only the wrong password counts toward sign-in lockout",
+    )?;
     edit["profile[current_password]"] = json!(bilibi_walkthrough_fixture::PASSWORD);
     let saved = live
         .update(LiveRequest {
@@ -178,13 +191,14 @@ pub(super) async fn run(
     }
     ensure(
         notice.to.len() == 1
+            && notice.to[0].name.is_none()
             && notice.to[0].email == "staff@example.test"
+            && notice.from.len() == 1
+            && notice.from[0].name.is_none()
+            && notice.html.is_none()
             && notice.subject.as_deref() == Some("Your Bilibi sign-in email was changed")
-            && mail_link(&notice).is_none()
-            && notice.text.as_deref().is_some_and(|body| {
-                body.contains("contact your administrator")
-                    && !body.contains("sam.staff@example.test")
-            }),
+            && notice.text.as_deref().map(str::trim)
+                == Some("If you didn’t change your sign-in email, contact your administrator immediately."),
         "only a plain notice goes to the previous sign-in address",
     )?;
     let second_url = mail_link(&second).ok_or("confirmation link after the email change")?;

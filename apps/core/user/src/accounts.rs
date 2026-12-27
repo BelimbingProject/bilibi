@@ -470,6 +470,7 @@ impl UserService {
     ) -> std::result::Result<ProfileOutcome, AccountError> {
         let (name, email) = profile_fields(name, email).map_err(AccountError::Validation)?;
         let scope = self.fresh(tx.sql(), scope).await?;
+        let tenant = scope.tenant();
         let user = scope.user();
         let account = read_account(tx.sql(), &scope, user, true)
             .await?
@@ -504,9 +505,36 @@ impl UserService {
                     BLANK,
                 )]));
             }
+            if let Some(seconds) = crate::credential_attempts::locked(
+                tx.sql(),
+                tenant,
+                user,
+                crate::credential_attempts::Kind::SignIn,
+            )
+            .await?
+            {
+                let minutes = (seconds + 59) / 60;
+                let duration = if minutes == 1 {
+                    "1 minute".to_owned()
+                } else {
+                    format!("{minutes} minutes")
+                };
+                return Err(AccountError::Validation(vec![field_error(
+                    "current_password",
+                    format!("Sign-in is locked. Try again in {duration}."),
+                )]));
+            }
             if current_password.len() > crate::password::MAX_LENGTH
                 || !crate::password::verify(current_password, Some(row.get(1))).await?
             {
+                let limits = self.sign_in_limits(tx.sql()).await?;
+                let mut attempts = self
+                    .independent
+                    .open("count a wrong password even when the profile save is refused");
+                attempts.try_get().await.map_err(Error::from)?;
+                self.reset_mail()
+                    .sign_in_failed(&mut attempts, tenant, user, limits)
+                    .await?;
                 return Err(AccountError::Validation(vec![field_error(
                     "current_password",
                     "is incorrect",
@@ -522,7 +550,6 @@ impl UserService {
                 EMAIL_TAKEN,
             )]));
         }
-        let tenant = scope.tenant();
         let identity = crate::sign_in_identity::id(tx.sql(), tenant, user).await?;
         let old_name = account.name;
         let previous = email_changed.then(|| bilibi_mail::Address::new(None, &old_email));
@@ -578,7 +605,7 @@ impl UserService {
                         "Your Bilibi sign-in email was changed",
                         "If you didn’t change your sign-in email, contact your administrator immediately.",
                     );
-                    if let Err(error) = mailer.deliver_for(&mut db, tenant, &message).await {
+                    if let Err(error) = mailer.deliver_unbranded(&mut db, &message).await {
                         bilibi_module_registry::server_log!(Warning, "mail: sign-in email change notice for user {user} was not delivered: {error}");
                     }
                 });
