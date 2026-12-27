@@ -47,7 +47,7 @@ async fn read(
     authority: &dyn PlanAuthority,
 ) -> Result<Value> {
     let client = db.get_mut_to_read().await.map_err(Database::from)?;
-    let tx = client
+    let tx = (**client)
         .build_transaction()
         .isolation_level(IsolationLevel::RepeatableRead)
         .start()
