@@ -31,7 +31,7 @@ const companyInput = {
 const emptyCompanyInput = {name:'Empty JSON Company',metadata:{},scope_activities:{}};
 const duplicateReason = 'Separate legal entities after review';
 const correctedReason = 'Separate legal entities in different jurisdictions';
-let recoveredFinishClicked = false, concurrentCommitSent = false, concurrentOutcomeSent = false;
+let recoveredFinishClicked = false, concurrentCommitSent = false, concurrentOutcomeSent = false, liveSave = false;
 let frame, stage = -1, corrected = false, objectsEntered = false, jsonRecovered = false, reasonStage = 0, clearing = false, checkedOperations;
 const structuredFields = ['metadata','scope_activities'];
 const importInstance = {...instance,label:'Production',role:'Production',environment:'production'};
@@ -67,6 +67,7 @@ function send(message) {
 function next() {
   frame?.remove();
   stage++;reasonStage=stage===6?2:0;objectsEntered=false;
+  concurrentCommitSent=false;concurrentOutcomeSent=false;
   frame = document.createElement('iframe');
   frame.src = '/card';
   frame.width = stage===16 ? '1260' : '600';
@@ -115,7 +116,7 @@ addEventListener('message', event => {
               name:'New trading name',legal_name:stage===8?'':'Old Legal Name',registration_number:''
             }}}]:[])
           ]} : {}),
-          entries:stage===16?importRows:stage===19?[{},{name:'Batch One'},{name:'Batch Two'},{name:'Edited before interruption'},{name:'Left out'}]:stage===20?[{},{}]:stage===21?['First','Second','Unchanged','Before edit','Excluded'].map(name=>({name})):[companyDraft()],
+          entries:stage===16?importRows:stage===19?[{},{name:'Batch One'},{name:'Batch Two'},{name:'Edited before interruption'},{name:'Left out'}]:stage===20?[{},{}]:stage>=21?['First','Second','Unchanged','Before edit','Excluded'].map(name=>({name})):[companyDraft()],
           ...([19,20].includes(stage)?{review_unchanged:stage===19?[1,2]:[],committed_batches:[{rows:stage===19?[0]:[0,1,3]}]}:{}),
           review_id:'company-review',review_url:location.origin+'/ai/reviews/company-review',
           instance:stage===16?importInstance:instance,plan_max_operations:stage===16?100:stage>=19?2:10,
@@ -134,10 +135,13 @@ addEventListener('message', event => {
         entries:[input],instance,plan_max_operations:10,mcp_requests_per_minute:600,review_max_entries:100
       }}});
     } else if (method === 'tools/call' && params.name === 'review_status' && stage>=19) {
-      if(stage===21) {
-        reply({structuredContent:concurrentOutcomeSent
-          ?{status:'edited_and_saved',saved_rows:[4],links:[{row:4,url:location.origin+'/companies/105'}]}
-          :{status:'open',saved_rows:[]}});
+      if(stage>=21) {
+        const progress = stage===21&&concurrentOutcomeSent
+          ? {status:'edited_and_saved',saved_rows:[0,1,2,3],links:[{row:3,url:location.origin+'/companies/104'}]}
+          : stage===22&&concurrentOutcomeSent
+            ? {status:'edited_and_saved',saved_rows:[4],links:[{row:4,url:location.origin+'/companies/105'}]}
+            : {status:'open',saved_rows:liveSave?[4]:[]};
+        reply({structuredContent:progress});
         return;
       }
       reply({structuredContent:{status:'open',saved_rows:stage===19?[0]:[0,1,3],
@@ -239,12 +243,26 @@ addEventListener('message', event => {
         });
         return;
       }
-      if(stage===21) {
+      if(stage>=21) {
         const {operations,review_rows}=params.arguments;
+        if(liveSave) {
+          expect(!review_rows.includes(4),'A recorded row must stay out of subsequent plans.');
+          if(review_rows.includes(3))expect(operations[review_rows.indexOf(3)].input.name==='After edit',
+            'The recheck must send the still-selected edit.');
+        }
         const submission={rows:review_rows,browser:true,digest:'a'.repeat(64)};
         reply({structuredContent:{valid:true,instance,submission,results:operations.map((_,index)=>({index,valid:true,preview:{}}))}});
         if(input.name==='First')when('#approve[aria-disabled="false"]', approve => {
-          if(objectsEntered) {approve.click();return;}
+          if(liveSave) {
+            const doc=frame.contentDocument;
+            expect(doc.querySelector('#include-entry-3').checked &&
+              doc.querySelector('#field-3-name').value==='After edit',
+              'Live receipt updates must keep unrelated edits selected.');
+            expect(JSON.stringify(review_rows)==='[0,1]','The first remaining batch must stay selected.');
+            result.textContent='PASS: saved-query, Company JSON and responsive import review';
+            return;
+          }
+          if(objectsEntered) {liveSave=stage===23;approve.click();return;}
           objectsEntered=true;
           const doc=frame.contentDocument;
           const field=doc.querySelector('#field-3-name');
@@ -587,8 +605,8 @@ addEventListener('message', event => {
         reply({structuredContent:{instance:importInstance,results:params.arguments.operations.map((_,i)=>({index:i,result:{id:i+1}}))}});
         return;
       }
-      if(stage===21) {
-        expect(!concurrentCommitSent,'A lost reply must stop the batch sequence.');
+      if(stage>=21) {
+        expect(stage<23&&!concurrentCommitSent,'Checking the receipt must never submit another batch.');
         expect(JSON.stringify(params.arguments.review_rows)==='[0,1]' &&
           JSON.stringify(params.arguments.review_unchanged)==='[2]',
           'Only the later unchanged selected row can resume after the first batch.');
@@ -654,7 +672,7 @@ addEventListener('message', event => {
       expect(importCommits===425&&params.arguments.status==='saved','The import must save exactly the included entries.');
       reply({structuredContent:{status:'saved',saved_rows:importRows.map((_,i)=>i).filter(i=>i!==1)}});
       next();
-    } else if(method==='tools/call' && params.name==='review_outcome' && stage===21) {
+    } else if(method==='tools/call' && params.name==='review_outcome' && [21,22].includes(stage)) {
       expect(JSON.stringify(params.arguments.outcome.submission?.rows)==='[0,1]' &&
         params.arguments.outcome.submission?.digest==='a'.repeat(64),
         'Recovery must identify the checked submission without resending the inputs.');
@@ -662,14 +680,32 @@ addEventListener('message', event => {
         JSON.stringify(params.arguments.outcome.final_rows)==='[0,1,2,3]',
         'The card must ask about its original selection after losing the reply.');
       concurrentOutcomeSent=true;
-      reply({structuredContent:{status:'edited_and_saved',saved_rows:[4]}});
+      if(stage===22) {
+        reply({isError:true,structuredContent:{error:'unavailable'}});
+        when('#update:not([hidden]):not(:disabled)', button => {
+          expect(button.textContent==='Check saved entries','An unavailable outcome must offer a status check.');
+          button.click();
+          when('.receipt li:nth-child(5) a', link => {
+            const receipt=link.closest('.receipt');
+            expect(receipt.querySelector('p')?.textContent.startsWith('1 of 5') &&
+              receipt.querySelector('li:nth-child(1)')?.textContent.includes('Not confirmed') &&
+              link.pathname==='/companies/105',
+              'A status check must restore only saved positions and their authorised links.');
+            next();
+          });
+        });
+        return;
+      }
+      reply({structuredContent:{status:'edited_and_saved',saved_rows:[0,1,2,3]}});
       when('#status[data-tone="warning"]', () => {
-        const receipt=frame.contentDocument.querySelector('.receipt');
-        expect(receipt.querySelector('p')?.textContent.startsWith('1 of 5') &&
-          receipt.querySelector('li:nth-child(1)')?.textContent.includes('Not confirmed') &&
-          receipt.querySelector('li:nth-child(5) a')?.pathname==='/companies/105',
-          'A concurrent decision confirms only the saved row and restores its late link.');
-        result.textContent='PASS: saved-query, Company JSON and responsive import review';
+        const doc=frame.contentDocument;
+        const receipt=doc.querySelector('.receipt');
+        const link=receipt.querySelector('li:nth-child(4) a');
+        expect(receipt.querySelector('p')?.textContent.startsWith('4 of 5') &&
+          link?.pathname==='/companies/104' && link.textContent.includes('saved record') &&
+          !doc.querySelector('#field-3-name') && !receipt.textContent.includes('After edit'),
+          'A batch proof must not present another tab’s save as the local edit.');
+        next();
       });
     } else if(method==='tools/call' && params.name==='review_outcome' && stage>=19) {
       expect(params.arguments.status==='saved' &&

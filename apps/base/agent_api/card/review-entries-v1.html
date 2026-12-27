@@ -277,26 +277,24 @@ function context(result, extra={}) {
 function outcome(kind, detail={}, savedMessage) {
   if(!state.data?.review_id){
     if(savedMessage)status(savedMessage,'success');
+    if(kind==='uncertain')status('Ask your assistant to check which entries were saved.','warning');
     return Promise.resolve(true);
   }
   return tool('review_outcome',{review_id:state.data.review_id,status:kind,outcome:detail}).then(async answer=>{
     if(answer.failed)throw new Error('refused');
     if(answer.body.stale_submission)return staleSubmission();
     const {status:decision,saved_rows:saved}=answer.body;
-    if(kind==='uncertain'&&detail.submission&&['saved','edited_and_saved'].includes(decision)
-      &&detail.submission.rows.every(index=>saved.includes(index))) {
-      savedMessage='The selected entries were saved.';
-      state.uncertain=false;
-    }
     const restored=restoreSaved(saved);
-    if(restored)await refreshProgress();
+    if(restored)await refreshReceiptLinks();
     const complete=savedMessage&&['saved','edited_and_saved'].includes(decision)
       && saved.length===detail.final_rows.length
       && detail.final_rows.every(index=>saved.includes(index));
     if(kind!=='refused'||decision!=='refused')state.finished=true;
     if(state.finished||restored)renderEditor();
     if(restored)renderReviews();
-    if(complete) {
+    if(kind==='uncertain') {
+      showSavedPositions();
+    } else if(complete) {
       status(savedMessage,'success');
     } else if(savedMessage||decision!==kind) {
       status('This review already ended. Check the receipt for saved entries.','warning');
@@ -304,10 +302,12 @@ function outcome(kind, detail={}, savedMessage) {
     }
     return true;
   }).catch(()=>{
-    status(savedMessage
+    status(kind==='uncertain'
+      ? 'The last save is unconfirmed. Select Check saved entries.'
+      : savedMessage
       ? 'The entries were saved, but the review outcome is not confirmed. Reload the review link to check the outcome. Do not save the entries again.'
       : 'Your assistant could not be told the result of this review. Reload the review link before trying again.',
-      savedMessage?'warning':'danger');
+      kind==='uncertain'||savedMessage?'warning':'danger');
     return false;
   });
 }
@@ -369,8 +369,8 @@ function approveState() {
   if(!state.data)return {ready:false,reason:'Connecting to Bilibi…'};
   if(state.replaced)return {ready:false,reason:'Replaced by a newer review. Open that review instead.'};
   if(state.cancelled)return {ready:false,reason:'This review was cancelled. Ask your assistant for a new review.'};
-  if(state.uncertain)return {ready:false,reason:'The last save was not confirmed. Ask your assistant to check the records before trying again.'};
   if(state.finished)return {ready:false,reason:'This review is finished.'};
+  if(state.uncertain)return {ready:false,reason:'The last save is unconfirmed.'};
   if(state.saving)return {ready:false,reason:'Saving on '+'Bilibi'+'…'};
   if(state.busy)return {ready:false,reason:'Loading choices…'};
   if(state.stepup)return {ready:false,reason:'Enter your current 2FA code above, then confirm.'};
@@ -406,7 +406,10 @@ function buttons() {
   const tone=approval.ready?'ready':approval.problem?'problem':'blocked';
   if(reason.textContent!==approval.reason)reason.textContent=approval.reason;
   if(reason.dataset.tone!==tone)reason.dataset.tone=tone;
-  $('update').hidden=done||state.planning||!(state.checkStopped||state.checkFailed);$('update').disabled=state.busy;
+  const checkSaved=state.uncertain&&!state.finished&&!state.cancelled&&!!state.data?.review_id;
+  const update=$('update'),updateText=checkSaved?'Check saved entries':'Check again';
+  if(update.textContent!==updateText)update.textContent=updateText;
+  update.hidden=!checkSaved&&(done||state.planning||!(state.checkStopped||state.checkFailed));update.disabled=state.busy;
   $('cancel').disabled=state.busy||done||!state.data||!state.rows.some(row=>row.state==='draft'||row.state==='excluded');
   $('add').disabled=inlineCompanyReview()||state.busy||done||!state.data||state.rows.some(row=>row.state==='done')||state.rows.length>=state.data.review_max_entries;
   $('stop').hidden=!state.planning||state.rows.filter(row=>row.state==='draft').length<=(state.data?.plan_max_operations||Infinity);$('stop').disabled=!state.planning||state.stopRequested;
@@ -864,7 +867,7 @@ function renderEditorNow() {
       ]):el('td',{},[el('div',{class:'row'},[!inlineCompanyReview()&&checkbox,el('span',{text:String(index+1)}),!inlineCompanyReview()&&el('button',{type:'button',text:'×','aria-label':'Remove entry '+(index+1),title:'Remove entry','data-locked':row.state==='done'||row.state==='uncertain',onclick:()=>{state.rows.splice(index,1);invalidate();renderEditor();focusCell(Math.min(index,state.rows.length-1),0);}})]),el('span',{class:'state',text:row.state==='draft'?(row.error?'Refused':row.preview?'Ready':'Draft'):row.state==='done'?'Saved':label(row.state)})]);
       const tr=el('tr',{'data-state':row.state,role:'row'},[first]);
       if(row.state==='done'&&(row.recovered||!Object.keys(row.input).length)&&state.fields.length) {
-        const link=row.receiptLink&&recordLink(row.receiptLink,'Open record ↗');
+        const link=row.receiptLink&&recordLink(row.receiptLink,row.recovered?'Open saved record ↗':'Open record ↗');
         tr.append(el('td',{role:'cell',colspan:state.fields.length},[link||'Saved']));
       } else state.fields.forEach(([key,schema],col)=>{
         const field=control(row,schema,[key],state.data.operation.input.required?.includes(key),{row:index,col});
@@ -1119,7 +1122,7 @@ function receipt() {
     if(row.state==='done') {
       const result=unwrap(row.result)||{},name=result.name||result.title||result.label||result.record?.name||result.person?.name||result.code;
       if(name&&!title.includes(name))parts.push(': '+name);
-      const link=row.receiptLink&&recordLink(row.receiptLink,'Open record ↗');
+      const link=row.receiptLink&&recordLink(row.receiptLink,row.recovered?'Open saved record ↗':'Open record ↗');
       if(link)parts.push(' · ',link);
     } else if(row.saveError)parts.push(' — '+errorText(row.saveError));
     else if(row.state==='uncertain')parts.push(' — check the records before trying again.');
@@ -1299,18 +1302,39 @@ function staleSubmission() {
   renderEditor();
   return false;
 }
-function applyProgress(body) {
-  const restored=restoreSaved(body.saved_rows||[]);
+function updateReceiptLinks(body) {
   const links=new Map((body.links||[]).map(link=>[link.row,link.url]));
   for(const row of state.rows)if(row.state==='done')row.receiptLink=links.get(row.index);
-  return restored;
 }
-async function refreshProgress() {
-  if(!state.data?.review_id)return;
+async function refreshReceiptLinks() {
   try {
     const live=await tool('review_status',{review_id:state.data.review_id});
-    if(!live.failed)applyProgress(live.body);
+    if(!live.failed)updateReceiptLinks(live.body);
   }catch(_){}
+}
+function showSavedPositions() {
+  status(state.rows.some(row=>row.state==='done')
+    ? 'Check the receipt for saved entries.'
+    : 'No saved entries are confirmed.','warning');
+}
+async function checkSavedEntries() {
+  if(state.busy||!state.uncertain||state.finished||state.cancelled||!state.data?.review_id)return;
+  busy(true);
+  try {
+    const answer=await tool('review_status',{review_id:state.data.review_id});
+    const current=answer.body?.status;
+    if(answer.failed||!current)throw new Error('unavailable');
+    if(state.cancelled)return;
+    restoreSaved(answer.body.saved_rows||[]);
+    updateReceiptLinks(answer.body);
+    state.finished=!['open','refused'].includes(current);
+    showSavedPositions();
+  } catch(_) {
+    status('Saved entries are unavailable. Select Check saved entries to try again.','warning');
+  } finally {
+    busy(false);
+    if(!state.cancelled){renderEditor();renderReviews();}
+  }
 }
 // Whether this review is still the one waiting for a decision. A failed status read does not block.
 async function stillCurrent() {
@@ -1318,16 +1342,14 @@ async function stillCurrent() {
   state.statusAt=Date.now();
   try {
     const answer=await tool('review_status',{review_id:state.data.review_id});
+    if(terminal())return false;
     const current=answer.body?.status;
     if(answer.failed||!current)return true;
     if(current==='replaced'){markReplaced(answer.body.outcome);return false;}
     const saved=new Set(answer.body.saved_rows||[]);
     if(state.rows.some(row=>row.state==='draft'&&saved.has(row.index)))return staleSubmission();
-    const restored=applyProgress(answer.body);
-    if(restored&&!state.data.linked) {
-      // A concurrent card or a host replay supplied no matching selection.
-      for(const row of state.rows)if(row.state==='draft')row.state='excluded';
-    }
+    const restored=restoreSaved(saved);
+    updateReceiptLinks(answer.body);
     if(restored) {
       state.revision++;discardPlans();state.next=0;
       state.renderedRows=Math.max(state.renderedRows,Math.min(RENDER_STEP,state.rows.length));
@@ -1341,7 +1363,7 @@ async function stillCurrent() {
     }
     return !restored;
   }catch(_){}
-  return true;
+  return !terminal();
 }
 function explainBlocked() {
   const approval=approveState();
@@ -1389,12 +1411,7 @@ async function approve(stepUpCode) {
         // Compare the checked batch to the saved binding before attaching
         // a result to this tab. Row positions alone do not identify an edit.
         state.uncertain=true;
-        const confirmed=await outcome('uncertain',{...selection,submission:batch.submission});
-        if(!state.uncertain) {
-          if(confirmed)context('Review complete on Bilibi.',{summary:reviewSummary()});
-          return;
-        }
-        if(confirmed)status('Check the remaining entries before starting a new review.','warning');
+        await outcome('uncertain',{...selection,submission:batch.submission});
         context('Check saved rows before proposing another write.',{rows:contextRows(batch.rows,positions),summary:reviewSummary()});
         return;
       }
@@ -1440,7 +1457,7 @@ async function cancel() {
   context('Review cancelled on '+'Bilibi'+'. No further entries will be committed.',{summary:reviewSummary()});renderEditor();
   await outcome('cancelled');
 }
-$('update').addEventListener('click',()=>check());$('approve').addEventListener('click',()=>approve());$('cancel').addEventListener('click',cancel);
+$('update').addEventListener('click',()=>state.uncertain?checkSavedEntries():check());$('approve').addEventListener('click',()=>approve());$('cancel').addEventListener('click',cancel);
 // Another review may have replaced this one while the person was away.
 const recheckCurrent=()=>{if(state.data&&!terminal()&&!state.busy&&Date.now()-state.statusAt>STATUS_EVERY)stillCurrent();};
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')recheckCurrent();});
