@@ -4,7 +4,7 @@ use super::{
         field_label, format_items, parse_items, ArticlePage, LocalizeModal, HISTORY_ANCHOR,
         INLINE_FIELDS,
     },
-    article_path, event, Pages, Refusal, INDEX, UPLOAD_FILES,
+    article_path, event, Refusal, INDEX, UPLOAD_FILES,
 };
 use crate::ARTICLE_RECORD;
 use bilibi_database::{Db, Error, Result};
@@ -318,22 +318,16 @@ impl ArticlePage {
             "search_records" => {
                 let form = params::form_values_checked(value, "related", params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
-                let q: String = form
+                self.record_query = form
                     .get("record_search")
                     .cloned()
                     .unwrap_or_default()
                     .chars()
                     .take(100)
                     .collect();
-                if q != self.record_query {
-                    self.record_query = q;
-                    self.record_hits =
-                        search_all_records(db, &self.pages, scope, &self.record_query).await?;
-                }
             }
             "clear_record_search" => {
                 self.record_query.clear();
-                self.record_hits.clear();
             }
             "link_record" => {
                 let raw = value["record"].as_str().ok_or(Error::Invalid)?;
@@ -356,7 +350,6 @@ impl ArticlePage {
                 {
                     Ok(_) => {
                         self.record_query.clear();
-                        self.record_hits.clear();
                         self.notice = Some((StatusKind::Success, "Record linked.".into()));
                     }
                     Err(err) => {
@@ -591,28 +584,6 @@ impl ArticlePage {
         self.statuses.put(field, status);
         Ok(())
     }
-}
-
-async fn search_all_records(
-    db: &mut Db,
-    pages: &Pages,
-    scope: &Scope,
-    text: &str,
-) -> Result<Vec<bilibi_records::Hit>> {
-    if text.trim().is_empty() {
-        return Ok(Vec::new());
-    }
-    let kinds: Vec<&str> = pages
-        .records
-        .kinds()
-        .map(|k| k.key)
-        .filter(|k| *k != ARTICLE_RECORD)
-        .take(bilibi_records::MAX_SEARCH_KINDS)
-        .collect();
-    if kinds.is_empty() {
-        return Ok(Vec::new());
-    }
-    pages.records.search(db, scope, &kinds, text).await
 }
 
 impl LiveState<Scope, Error> for ArticlePage {

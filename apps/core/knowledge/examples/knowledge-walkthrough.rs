@@ -1306,6 +1306,43 @@ async fn main() -> Result<(), BoxError> {
     .await?;
     let product_id = product["id"].as_i64().ok_or("product ID")?;
     let product_ref = json!({"kind": "product", "id": product_id.to_string()});
+    use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
+
+    let staff_pages = app
+        .services
+        .get::<PageService<Scope, bilibi_database::Error>>("core/knowledge.pages")?;
+    let warehouse_path = std::collections::HashMap::from([("id".into(), warehouse_id.to_string())]);
+    let mut warehouse_page = staff_pages
+        .0
+        .mount(PageRequest {
+            db,
+            scope: Some(&admin),
+            operation: "article",
+            path: &warehouse_path,
+            query: &Default::default(),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or("warehouse page state")?;
+    let search = json!({
+        "type": "search_records",
+        "related[record_search]": "packing tape",
+    });
+    let result = warehouse_page
+        .update(LiveRequest {
+            db,
+            scope: &admin,
+            credential: &admin_tok,
+            input: LiveInput::Event(&search),
+        })
+        .await?;
+    let product_option = format!("product:{product_id}");
+    ensure(
+        result.html.contains("Walkthrough packing tape") && result.html.contains(&product_option),
+        "the active product appears as a related-record picker option",
+    )?;
+
     let product_link = write(
         db,
         &plans,
@@ -1344,6 +1381,20 @@ async fn main() -> Result<(), BoxError> {
                 .iter()
                 .all(|link| Some(link.id) != product_link["id"].as_i64()),
         "a stored link to a readable retired product can be removed by its ID",
+    )?;
+
+    let refreshed = warehouse_page
+        .update(LiveRequest {
+            db,
+            scope: &admin,
+            credential: &admin_tok,
+            input: LiveInput::Refresh,
+        })
+        .await?;
+    ensure(
+        !refreshed.html.contains("Walkthrough packing tape")
+            && !refreshed.html.contains(&product_option),
+        "refresh drops the cached picker label and ID after product retirement",
     )?;
 
     // Two staff colleagues without `core.knowledge.manage` (`staff@example.test` and `contractor@example.test`).

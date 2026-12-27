@@ -8,7 +8,6 @@ use super::{
 };
 use crate::{Reference, ARTICLE_RECORD};
 use bilibi_database::{Db, Error, Result};
-use bilibi_records::Hit;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::*, params, BuiltinColumn, Button, ButtonVariant, Card, Cluster, FlexRow, FlexTable, Form,
@@ -48,7 +47,6 @@ pub(crate) struct RecordKnowledgePanel {
     columns: ListColumns,
     linking: bool,
     link_query: String,
-    link_hits: Vec<Hit>,
     create_modal: Option<NewArticleModal>,
     uploads: Uploads,
     notice: Option<(NoticeKind, String)>,
@@ -83,7 +81,6 @@ impl RecordKnowledgePanel {
             .map_err(|_| Error::Internal)?,
             linking: false,
             link_query: String::new(),
-            link_hits: Vec::new(),
             create_modal: None,
             uploads: uploads(),
             notice: None,
@@ -148,12 +145,19 @@ impl RecordKnowledgePanel {
         }
 
         if self.linking && can_author {
-            let hits: Vec<PickerHit> = self
-                .link_hits
-                .iter()
+            let hits = if self.link_query.trim().is_empty() {
+                Vec::new()
+            } else {
+                self.pages
+                    .records
+                    .search(db, scope, &[ARTICLE_RECORD], &self.link_query)
+                    .await?
+            };
+            let hits: Vec<PickerHit> = hits
+                .into_iter()
                 .map(|h| PickerHit {
                     value: format!("{}:{}", h.kind, h.id),
-                    label: h.label.clone(),
+                    label: h.label,
                     kind_label: String::new(),
                     instant: None,
                 })
@@ -290,43 +294,23 @@ impl RecordKnowledgePanel {
             }
             "toggle_link_picker" => {
                 self.linking = !self.linking;
-                if self.linking {
-                    self.link_hits = self
-                        .pages
-                        .records
-                        .search(db, scope, &[ARTICLE_RECORD], "")
-                        .await
-                        .unwrap_or_default();
-                } else {
+                if !self.linking {
                     self.link_query.clear();
-                    self.link_hits.clear();
                 }
             }
             "clear_link_search" => {
                 self.link_query.clear();
-                self.link_hits.clear();
             }
             "search_articles" => {
                 let form = params::form_values_checked(value, "panel_link", params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
-                let q: String = form
+                self.link_query = form
                     .get("article_search")
                     .cloned()
                     .unwrap_or_default()
                     .chars()
                     .take(100)
                     .collect();
-                if q != self.link_query {
-                    self.link_query = q;
-                    self.link_hits = if self.link_query.trim().is_empty() {
-                        Vec::new()
-                    } else {
-                        self.pages
-                            .records
-                            .search(db, scope, &[ARTICLE_RECORD], &self.link_query)
-                            .await?
-                    };
-                }
             }
             "link_record" => {
                 let article_id = if let Some(raw_rec) = value["record"].as_str() {
@@ -359,7 +343,6 @@ impl RecordKnowledgePanel {
                     Ok(_) => {
                         self.linking = false;
                         self.link_query.clear();
-                        self.link_hits.clear();
                         self.notice = Some((NoticeKind::Success, "Article linked.".into()));
                     }
                     Err(err) => {

@@ -10,7 +10,6 @@ use super::{
 use crate::{Category, RatingSummary, Revision};
 
 use bilibi_database::{Db, Error, Result};
-use bilibi_records::Hit;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::*, status_badge, ActionLink, Alert, BackLink, BadgeKind, Button, ButtonVariant, Card,
@@ -44,7 +43,6 @@ pub(crate) struct ArticlePage {
     pub(crate) confirm_delete: Option<(i64, i64)>,
     pub(crate) localize_modal: Option<LocalizeModal>,
     pub(crate) record_query: String,
-    pub(crate) record_hits: Vec<Hit>,
     pub(crate) uploads: Uploads,
     pub(crate) notice: Option<(StatusKind, String)>,
 }
@@ -164,7 +162,6 @@ impl ArticlePage {
             confirm_delete: None,
             localize_modal: None,
             record_query: String::new(),
-            record_hits: Vec::new(),
             uploads: uploads(),
             notice: None,
         })

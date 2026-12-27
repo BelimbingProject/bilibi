@@ -2,9 +2,9 @@
 //! records, translations, revision history, and the translation creation modal.
 use super::{
     article::{ArticlePage, LocalizeModal},
-    render, revision_path, status_badge_for, Clock, UPLOAD_FILES,
+    render, revision_path, status_badge_for, Clock, Pages, UPLOAD_FILES,
 };
-use crate::{ArticleView, Language, Localizations, Revision};
+use crate::{ArticleView, Language, Localizations, Revision, ARTICLE_RECORD};
 
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
@@ -180,13 +180,13 @@ impl ArticlePage {
         }
 
         if can_author {
-            let hits: Vec<PickerHit> = self
-                .record_hits
-                .iter()
+            let hits: Vec<PickerHit> = search_all_records(db, &self.pages, scope, &self.record_query)
+                .await?
+                .into_iter()
                 .map(|h| PickerHit {
                     value: format!("{}:{}", h.kind, h.id),
-                    label: h.label.clone(),
-                    kind_label: h.kind.clone(),
+                    label: h.label,
+                    kind_label: h.kind,
                     instant: None,
                 })
                 .collect();
@@ -453,4 +453,26 @@ impl ArticlePage {
             ..Modal::default()
         })
     }
+}
+
+async fn search_all_records(
+    db: &mut Db,
+    pages: &Pages,
+    scope: &Scope,
+    text: &str,
+) -> Result<Vec<bilibi_records::Hit>> {
+    if text.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let kinds: Vec<&str> = pages
+        .records
+        .kinds()
+        .map(|k| k.key)
+        .filter(|k| *k != ARTICLE_RECORD)
+        .take(bilibi_records::MAX_SEARCH_KINDS)
+        .collect();
+    if kinds.is_empty() {
+        return Ok(Vec::new());
+    }
+    pages.records.search(db, scope, &kinds, text).await
 }
