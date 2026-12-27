@@ -462,11 +462,12 @@ impl Profile {
                 };
                 self.load(request.db, request.scope).await?;
                 match landing {
+                    Ok(()) if email_changed && !self.pages.users.verification_configured() => {
+                        self.flash.error("Your email was saved. Ask your administrator to set up email confirmation.");
+                    }
                     Ok(()) => {
                         self.flash.success(if saved["result"]["confirmation_queued"] == true {
                             "Check your inbox to confirm your new email address."
-                        } else if email_changed && !self.pages.users.verification_configured() {
-                            "Ask your administrator to set up email confirmation."
                         } else if email_changed {
                             "Request a confirmation link for your new address in a minute."
                         } else {
@@ -579,6 +580,9 @@ impl Profile {
             }
             Err(CredentialError::VerificationUnavailable) => {
                 "Ask your administrator to set up email confirmation.".into()
+            }
+            Err(CredentialError::Other(Error::Forbidden)) => {
+                "The confirmation link could not be sent. Reload the page and try again.".into()
             }
             Err(CredentialError::Delivery) => {
                 self.flash

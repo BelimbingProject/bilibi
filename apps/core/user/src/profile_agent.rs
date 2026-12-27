@@ -117,7 +117,7 @@ impl ReadHandler for Read {
                     Err(error) => return Err(error.into()),
                 };
             let can_confirm =
-                can_change_email && !account.email_verified && users()?.verification_configured();
+                can_change_email && users()?.can_send_verification(sql, scope).await?;
             Ok(json!({"name":account.name,"email":account.email,"can_change_email":can_change_email,"can_confirm":can_confirm,"version":profile_version(scope, &account)}).into())
         })
     }
