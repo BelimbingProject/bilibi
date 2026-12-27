@@ -441,6 +441,7 @@ impl UserService {
         csrf: &str,
         name: &str,
         email: &str,
+        current_password: &str,
     ) -> std::result::Result<ProfileOutcome, AccountError> {
         let client = db.get_mut().await.map_err(Error::from)?;
         let scope = self.sessions.activity(&**client, token).await?;
@@ -452,7 +453,7 @@ impl UserService {
             .begin(&mut *client, scope.mutation_context("user.profile"))
             .await?;
         let outcome = self
-            .update_profile_in(&mut tx, &scope, None, name, email)
+            .update_profile_in(&mut tx, &scope, None, name, email, current_password)
             .await?;
         tx.commit().await?;
         Ok(outcome)
@@ -465,6 +466,7 @@ impl UserService {
         version: Option<&str>,
         name: &str,
         email: &str,
+        current_password: &str,
     ) -> std::result::Result<ProfileOutcome, AccountError> {
         let (name, email) = profile_fields(name, email).map_err(AccountError::Validation)?;
         let scope = self.fresh(tx.sql(), scope).await?;
@@ -482,12 +484,38 @@ impl UserService {
                 confirmation_queued: false,
             });
         }
-        if email_changed {
+        let old_email = if email_changed {
             validate_new_address(&email)?;
             self.sessions
                 .require_portable_authority(tx.sql(), &scope)
                 .await?;
-        }
+            if account.company_sign_in.is_some() {
+                return Err(Error::Forbidden.into());
+            }
+            // read_account holds the identity lock through commit. The sign-in
+            // address can differ from the work email shown on a membership.
+            let row = tx.sql().query_one(
+                "SELECT i.email,i.password_hash FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.id=$2",
+                &[&scope.tenant(), &user],
+            ).await.map_err(Error::from)?;
+            if current_password.is_empty() {
+                return Err(AccountError::Validation(vec![field_error(
+                    "current_password",
+                    BLANK,
+                )]));
+            }
+            if current_password.len() > crate::password::MAX_LENGTH
+                || !crate::password::verify(current_password, Some(row.get(1))).await?
+            {
+                return Err(AccountError::Validation(vec![field_error(
+                    "current_password",
+                    "is incorrect",
+                )]));
+            }
+            row.get::<_, String>(0)
+        } else {
+            account.email
+        };
         if email_changed && email_taken(tx.sql(), &email, Some(user)).await? {
             return Err(AccountError::Validation(vec![field_error(
                 "email",
@@ -496,7 +524,8 @@ impl UserService {
         }
         let tenant = scope.tenant();
         let identity = crate::sign_in_identity::id(tx.sql(), tenant, user).await?;
-        let (old_name, old_email) = (account.name, account.email);
+        let old_name = account.name;
+        let previous = email_changed.then(|| bilibi_mail::Address::new(None, &old_email));
         let (new_name, new_email) = (name, email);
         tx.mutate(move |sql| {
             Box::pin(async move {
@@ -535,7 +564,25 @@ impl UserService {
         })
         .await?;
         let mut confirmation_queued = false;
-        if email_changed {
+        if let Some(previous) = previous {
+            let mailer = self.mailer.clone();
+            let background = self.background.clone();
+            tx.after_commit(move || {
+                background.spawn("the sign-in email change notice", move |mut db| async move {
+                    let Ok(to) = previous else {
+                        bilibi_module_registry::server_log!(Warning, "mail: invalid previous sign-in address for user {user}");
+                        return;
+                    };
+                    let message = bilibi_mail::Message::text(
+                        to,
+                        "Your Bilibi sign-in email was changed",
+                        "If you didn’t change your sign-in email, contact your administrator immediately.",
+                    );
+                    if let Err(error) = mailer.deliver_for(&mut db, tenant, &message).await {
+                        bilibi_module_registry::server_log!(Warning, "mail: sign-in email change notice for user {user} was not delivered: {error}");
+                    }
+                });
+            });
             match self.queue_email_verification(tx, &scope).await {
                 Ok(queued) => confirmation_queued = queued,
                 Err(crate::CredentialError::VerificationUnavailable) => {

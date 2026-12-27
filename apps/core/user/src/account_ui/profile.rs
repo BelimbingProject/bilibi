@@ -67,6 +67,8 @@ pub(crate) struct Profile {
     pages: Pages,
     name: String,
     email: String,
+    saved_email: String,
+    can_change_email: bool,
     confirmation_address: Option<String>,
     profile_version: String,
     landing: String,
@@ -83,6 +85,8 @@ impl Profile {
             pages,
             name: String::new(),
             email: String::new(),
+            saved_email: String::new(),
+            can_change_email: false,
             confirmation_address: None,
             profile_version: String::new(),
             landing: String::new(),
@@ -104,6 +108,8 @@ impl Profile {
         let profile = self.read(db, scope, READ).await?;
         self.name = profile["name"].as_str().ok_or(Error::Internal)?.to_owned();
         self.email = profile["email"].as_str().ok_or(Error::Internal)?.to_owned();
+        self.saved_email.clone_from(&self.email);
+        self.can_change_email = profile["can_change_email"] == true;
         self.confirmation_address = profile["can_confirm"]
             .as_bool()
             .ok_or(Error::Internal)?
@@ -139,11 +145,15 @@ impl Profile {
         Ok(reply["result"].clone())
     }
 
+    fn changing_email(&self) -> bool {
+        crate::accounts::validate_email(&self.email).is_ok_and(|email| email != self.saved_email)
+    }
+
     fn errors_for(&self, field: &str) -> Vec<String> {
         let label = match field {
             "name" => "Name",
             "email" => "Email",
-            "password" => "Password",
+            "current_password" => "Current password",
             "person_id" => "Person",
             "affiliation_id" => "Company",
             "landing_menu_id" => "Page after sign-in",
@@ -157,6 +167,7 @@ impl Profile {
                 ("name", "should be at most 255 character(s)") => {
                     "Name must be 255 characters or fewer.".into()
                 }
+                ("current_password", "can't be blank") => "Enter your current password.".into(),
                 ("email", "can't be blank") => "Enter your email address.".into(),
                 ("email", "must be an email address") => "Enter a valid email address.".into(),
                 ("email", "has already been taken") => {
@@ -201,16 +212,31 @@ impl Profile {
                 .errors(self.errors_for("name"))
                 .attr("data-debounce", "300"),
         )?;
-        let email = render(
-            &Field::in_form("profile", "email")
-                .id("profile-email")
-                .kind(InputKind::Email)
-                .label(words.get(&crate::record_fields::get("email")))
-                .value(&self.email)
-                .autocomplete("email")
-                .errors(self.errors_for("email"))
-                .attr("data-debounce", "300"),
-        )?;
+        let email = Field::in_form("profile", "email")
+            .id("profile-email")
+            .kind(InputKind::Email)
+            .label(words.get(&crate::record_fields::get("email")))
+            .value(&self.email)
+            .autocomplete("email")
+            .errors(self.errors_for("email"))
+            .attr("data-debounce", "300");
+        let mut email = render(&if self.can_change_email {
+            email
+        } else {
+            email.readonly()
+        })?;
+        if self.can_change_email && self.changing_email() {
+            email.push(&render(
+                &bilibi_ui::SecretInput::in_form("profile", "current_password", "password")
+                    .id("profile-current-password")
+                    .label("Current password")
+                    .errors(self.errors_for("current_password"))
+                    .attrs(bilibi_ui::Attrs {
+                        autocomplete: Some("current-password".into()),
+                        ..Default::default()
+                    }),
+            )?);
+        }
         let landing = render(
             &Field::in_form("profile", "landing_menu_id")
                 .id("profile-landing")
@@ -385,21 +411,22 @@ impl Profile {
         request: &mut LiveRequest<'_, Scope>,
         profile_version: &str,
         landing_version: &str,
+        current_password: String,
     ) -> Result<()> {
-        let outcome = self
-            .pages
-            .contracts
-            .submit(
-                request.db,
-                &Call {
-                    scope: request.scope,
-                    credential: request.credential,
-                    service: SERVICE,
-                    event: "save_profile",
-                    contract: UPDATE,
-                },
-                json!({"version":profile_version,"name":self.name,"email":self.email}),
-            )
+        let call = Call {
+            scope: request.scope,
+            credential: request.credential,
+            service: SERVICE,
+            event: "save_profile",
+            contract: UPDATE,
+        };
+        let submit = self.pages.contracts.submit(
+            request.db,
+            &call,
+            json!({"version":profile_version,"name":self.name,"email":self.email}),
+        );
+        let outcome = crate::profile_agent::CURRENT_PASSWORD
+            .scope(current_password, submit)
             .await;
         match outcome {
             Ok(saved) => {
@@ -465,6 +492,7 @@ impl Profile {
                         let field = match field.as_str() {
                             "name" => "name",
                             "email" => "email",
+                            "current_password" => "current_password",
                             _ => "profile",
                         };
                         messages
@@ -611,12 +639,14 @@ impl LiveState<Scope, Error> for Profile {
                         if !self.loaded {
                             self.load(request.db, request.scope).await?;
                         }
-                        let fields = bilibi_ui::params::form_values_checked(
+                        let mut fields = bilibi_ui::params::form_values_checked(
                             value,
                             "profile",
                             bilibi_ui::params::FIELD_LIMIT,
                         )
                         .map_err(bilibi_database::Error::refused)?;
+                        let current_password =
+                            fields.remove("current_password").unwrap_or_default();
                         let profile_version = fields.get("version").ok_or(Error::Invalid)?;
                         let landing_version =
                             fields.get("landing_version").ok_or(Error::Invalid)?;
@@ -634,8 +664,13 @@ impl LiveState<Scope, Error> for Profile {
                         self.errors = self.validate();
                         self.flash.clear();
                         if action == "save_profile" && self.errors.is_empty() {
-                            self.save(&mut request, profile_version, landing_version)
-                                .await?;
+                            self.save(
+                                &mut request,
+                                profile_version,
+                                landing_version,
+                                current_password,
+                            )
+                            .await?;
                         }
                     }
                     _ => return Err(Error::Invalid),

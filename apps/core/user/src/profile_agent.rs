@@ -106,9 +106,7 @@ impl ReadHandler for Read {
         Box::pin(async move {
             let sql = client.sql_client().await?;
             let account = current(sql, scope).await?;
-            let can_confirm = !account.email_verified
-                && account.company_sign_in.is_none()
-                && users()?.verification_configured()
+            let can_change_email = account.company_sign_in.is_none()
                 && match users()?
                     .sessions
                     .require_portable_authority(sql, scope)
@@ -118,9 +116,17 @@ impl ReadHandler for Read {
                     Err(Error::Forbidden) => false,
                     Err(error) => return Err(error.into()),
                 };
-            Ok(json!({"name":account.name,"email":account.email,"can_confirm":can_confirm,"version":profile_version(scope, &account)}).into())
+            let can_confirm =
+                can_change_email && !account.email_verified && users()?.verification_configured();
+            Ok(json!({"name":account.name,"email":account.email,"can_change_email":can_change_email,"can_confirm":can_confirm,"version":profile_version(scope, &account)}).into())
         })
     }
+}
+
+// Only the browser submit carries a password. Scope it to this single
+// operation, outside the JSON that plans, previews and audit can retain.
+tokio::task_local! {
+    pub(crate) static CURRENT_PASSWORD: String;
 }
 
 struct Update;
@@ -187,8 +193,16 @@ impl WriteHandler for Update {
         Box::pin(async move {
             let (name, email) = fields(input);
             let image = image_asset_id(input)?;
+            let current_password = CURRENT_PASSWORD.try_with(Clone::clone).unwrap_or_default();
             let outcome = users()?
-                .update_profile_in(tx, scope, Some(version(input)?), name, email)
+                .update_profile_in(
+                    tx,
+                    scope,
+                    Some(version(input)?),
+                    name,
+                    email,
+                    &current_password,
+                )
                 .await
                 .map_err(account_error)?;
             if let Some(id) = image {
@@ -247,7 +261,7 @@ fn output() -> Value {
 inventory::submit! { Contribution::new(DEFINITIONS,"core/user.profile",Provenance{module:"core/user",source:file!(),line:line!()},&Definitions{
     operations:&[
         Operation{key:READ,title:"Read my profile",summary:"Read your name, sign-in email and current version before editing your profile.",keywords:&["profile","name","email","me"],capability:SIGNED_IN,input:empty_schema,output,handler:Handler::Read(&Read),channels:Channels::Every,step_up:&[]},
-        Operation{key:UPDATE,title:"Update my profile",summary:"Change your name, portable sign-in email or profile picture. An email change requires the portable browser credential that owns the shared identity.",keywords:&["profile","name","email","picture","me"],capability:SIGNED_IN,input:update_schema,output,handler:Handler::SafeWrite(&Update),channels:Channels::Every,step_up:&[]},
+        Operation{key:UPDATE,title:"Update my profile",summary:"Change your name or profile picture. To change your sign-in email, open My settings → Profile and enter your current password.",keywords:&["profile","name","email","picture","me"],capability:SIGNED_IN,input:update_schema,output,handler:Handler::SafeWrite(&Update),channels:Channels::Every,step_up:&[]},
         Operation{key:REMOVE_IMAGE,title:"Remove my profile picture",summary:"Clear your profile picture and show your initials.",keywords:&["profile","picture","image"],capability:SIGNED_IN,input:empty_schema,output,handler:Handler::SafeWrite(&RemoveImage),channels:Channels::Every,step_up:&[]},
     ],guides:&[],
 })}

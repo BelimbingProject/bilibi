@@ -1176,10 +1176,15 @@
       for (const el of form.elements) seen.set(el, state(el));
     }
   }
+  // A current password on a validating form belongs only to the submit
+  // event. Keep it in the browser while other fields are being corrected.
+  function submitPassword(el) {
+    return el?.autocomplete === 'current-password' && !!el.form?.dataset.submitEvent;
+  }
   function following(el) {
     return ['INPUT', 'SELECT', 'TEXTAREA'].includes(el.tagName) && !!el.form
       && el.form.hasAttribute('data-change') && !preservedForms.has(el.form)
-      && !unanswered(el) && el !== document.activeElement;
+      && !submitPassword(el) && !unanswered(el) && el !== document.activeElement;
   }
 
   function follow(el) {
@@ -1518,11 +1523,12 @@
   // the upload stream (upload.js), never inside an intent. A named submit
   // button adds its value, as a native submission does.
   const editedMarkers = new WeakMap();
-  function formValues(form, submitter) {
+  function formValues(form, submitter, submitting = false) {
     sweep(form);
     const values = {};
     for (const [key, value] of new FormData(form, submitter)) {
       if (value instanceof File) continue;
+      if (!submitting && form.dataset.submitEvent && submitPassword(form.elements.namedItem(key))) continue;
       // The no-JS post carries these. The socket event is the same shape as before.
       if (key === "csrf" || key === "_event") continue;
       if (key.endsWith('[]')) (values[key] ||= []).push(value);
@@ -1549,7 +1555,10 @@
     if (!form.dataset.event) return;
     event.preventDefault();
     if (form.hasAttribute('data-change') && !form.dataset.submitEvent) return sendChange(form, true, true);
-    const values = formValues(form, event.submitter);
+    const values = formValues(form, event.submitter, true);
+    if (form.dataset.submitEvent) {
+      for (const el of form.elements) if (submitPassword(el)) el.value = '';
+    }
     const target = ownerTarget(form);
     const source = event.submitter || form;
     const type = form.dataset.submitEvent || form.dataset.event;
@@ -1722,7 +1731,7 @@
       const form = control.form;
       if (!form || !form.dataset.event) return;
       unansweredActions.delete(form);
-      if (control.type === 'file') return;
+      if (control.type === 'file' || submitPassword(control)) return;
       clearFieldErrors(control);
       if (kind === 'input' && control.dataset.editedMarker) {
         if (!editedMarkers.has(form)) editedMarkers.set(form, new Set());

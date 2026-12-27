@@ -719,6 +719,7 @@ async fn main() -> Result<()> {
                     &imp_csrf,
                     "Hijacked",
                     "hijacked@example.test",
+                    "",
                 )
                 .await
                 .is_err(),

@@ -118,19 +118,39 @@ pub(super) async fn run(
             .ok_or_else(|| format!("{name} in the profile form").into())
     };
     let before_change = mailbox.entries()?.len();
+    let mut edit = json!({
+        "type":"save_profile",
+        "profile[name]":"Sam Staff",
+        "profile[email]":"sam.staff@example.test",
+        "profile[landing_menu_id]":"",
+        "profile[version]":hidden(&sent.html, "version")?,
+        "profile[landing_version]":hidden(&sent.html, "landing_version")?,
+    });
+    for (password, error) in [
+        ("", "Enter your current password."),
+        ("wrong", "Current password is incorrect."),
+    ] {
+        edit["profile[current_password]"] = json!(password);
+        let refused = live
+            .update(LiveRequest {
+                db,
+                scope: &scope,
+                credential: &login.token,
+                input: LiveInput::Event(&edit),
+            })
+            .await?;
+        ensure(
+            refused.html.contains(error) && mailbox.entries()?.len() == before_change,
+            "the password field explains a refused save without sending mail",
+        )?;
+    }
+    edit["profile[current_password]"] = json!(bilibi_walkthrough_fixture::PASSWORD);
     let saved = live
         .update(LiveRequest {
             db,
             scope: &scope,
             credential: &login.token,
-            input: LiveInput::Event(&json!({
-                "type":"save_profile",
-                "profile[name]":"Sam Staff",
-                "profile[email]":"sam.staff@example.test",
-                "profile[landing_menu_id]":"",
-                "profile[version]":hidden(&sent.html, "version")?,
-                "profile[landing_version]":hidden(&sent.html, "landing_version")?,
-            })),
+            input: LiveInput::Event(&edit),
         })
         .await?;
     if !saved
@@ -143,7 +163,30 @@ pub(super) async fn run(
         saved.html.contains("profile-send-verification"),
         "Profile still offers another confirmation link after the change",
     )?;
-    let second = wait_mail(mailbox, before_change).await?;
+    // Both deliveries run after commit and can arrive in either order.
+    wait_mail(mailbox, before_change + 1).await?;
+    let entries = mailbox.entries()?;
+    let parse = |index: usize| -> Result<bilibi_mail::Parsed> {
+        Ok(bilibi_mail::parse(
+            mailbox.read(&entries[index].id)?.as_bytes(),
+            &bilibi_mail::ParseLimits::default(),
+        )?)
+    };
+    let (mut second, mut notice) = (parse(0)?, parse(1)?);
+    if mail_link(&second).is_none() {
+        std::mem::swap(&mut second, &mut notice);
+    }
+    ensure(
+        notice.to.len() == 1
+            && notice.to[0].email == "staff@example.test"
+            && notice.subject.as_deref() == Some("Your Bilibi sign-in email was changed")
+            && mail_link(&notice).is_none()
+            && notice.text.as_deref().is_some_and(|body| {
+                body.contains("contact your administrator")
+                    && !body.contains("sam.staff@example.test")
+            }),
+        "only a plain notice goes to the previous sign-in address",
+    )?;
     let second_url = mail_link(&second).ok_or("confirmation link after the email change")?;
     ensure(
         second_url.contains("/verify-email/")
@@ -240,6 +283,7 @@ pub(super) async fn run(
             &login.csrf,
             "Sam Staff",
             "staff@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
         )
         .await?;
     ensure(restored.email_changed, "the original address is restored")?;
