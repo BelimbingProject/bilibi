@@ -1478,7 +1478,6 @@ async fn main() -> Result<(), BoxError> {
             .await?;
         let page_art_id = page_created["result"]["article_id"]
             .as_i64()
-            .or_else(|| page_created["article_id"].as_i64())
             .ok_or("page_created article_id")?;
 
         let staff_pages = app
@@ -1661,7 +1660,15 @@ async fn main() -> Result<(), BoxError> {
             .await?
             .ok_or("live help article")?;
         let service = "core/knowledge.portal";
-        let vote = json!({"type": "portal_rate", "vote": "yes"});
+        let vote_key = portal_art
+            .html
+            .split_once("id=\"portal-help-rate-yes\"")
+            .and_then(|(_, rest)| rest.split_once('>'))
+            .and_then(|(button, _)| button.split_once("data-value-key=\""))
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .map(|(key, _)| key)
+            .ok_or("portal vote revision key")?;
+        let vote = json!({"type": "portal_rate", "key": vote_key, "vote": "yes"});
         bilibi_database::page_write::during(
             bilibi_database::page_write::Event {
                 service,

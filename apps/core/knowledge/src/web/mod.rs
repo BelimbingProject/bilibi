@@ -80,11 +80,24 @@ pub fn article_path(id: i64) -> String {
 }
 
 pub(crate) fn article_link(id: i64, title: &str, workspace: bool) -> Result<Html> {
+    record_link(id, title, workspace, &article_path(id))
+}
+
+pub(crate) fn revision_link(
+    id: i64,
+    revision_id: i64,
+    title: &str,
+    workspace: bool,
+) -> Result<Html> {
+    record_link(id, title, workspace, &revision_path(id, revision_id))
+}
+
+fn record_link(id: i64, title: &str, workspace: bool, href: &str) -> Result<Html> {
     render(bilibi_ui::lists::RecordLink {
         workspace,
         kind: crate::MODULE,
         record_id: &id.to_string(),
-        href: &article_path(id),
+        href,
         class: "font-medium text-ink-strong hover:underline",
         body: Html::text(title),
     })
@@ -413,10 +426,20 @@ impl Page<Scope, Error> for Pages {
                 .await?;
             let title = match request.operation {
                 "article" => {
-                    let rev = self
-                        .knowledge
-                        .revision(request.db, scope, path_i64(&request, "id")?, None)
-                        .await?;
+                    let article_id = path_i64(&request, "id")?;
+                    let rev = if let Some(id) = article::selected_revision(request.query)? {
+                        let client = request.db.get().await?;
+                        let fresh = self.knowledge.fresh(&**client, scope, crate::VIEW).await?;
+                        let rev = crate::store::revision(&**client, &fresh, id).await?;
+                        if rev.article_id != article_id {
+                            return Err(Error::NotFound);
+                        }
+                        rev
+                    } else {
+                        self.knowledge
+                            .revision(request.db, scope, article_id, None)
+                            .await?
+                    };
                     Some(rev.title.clone())
                 }
                 "citation" => Some("Citation".into()),

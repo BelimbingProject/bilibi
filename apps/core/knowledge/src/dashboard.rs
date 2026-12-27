@@ -1,7 +1,7 @@
 //! Each panel renders one root element matching `PanelArgs::id()`, reads through
 //! `PanelCache`, and withholds links while `args.editing` is true.
 use crate::{
-    web::{article_link, render, Region, INDEX},
+    web::{render, revision_link, Region, INDEX},
     GapQuery, Knowledge, Search,
 };
 
@@ -88,11 +88,11 @@ struct DashboardPanel {
 }
 
 impl DashboardPanel {
-    fn article_link(&self, id: i64, title: &str) -> Result<Html> {
+    fn article_link(&self, id: i64, revision_id: i64, title: &str) -> Result<Html> {
         if self.args.editing {
             return Ok(Html::text(title));
         }
-        article_link(id, title, false)
+        revision_link(id, revision_id, title, false)
     }
 
     fn nav_button(&self, id_suffix: &str, event: &str, value: &str, label: &str) -> Result<Html> {
@@ -234,7 +234,7 @@ impl DashboardPanel {
             for hit in &found.rows {
                 rows.push(render(Cluster {
                     parts: vec![
-                        self.article_link(hit.article_id, &hit.title)?,
+                        self.article_link(hit.article_id, hit.id, &hit.title)?,
                         Html::text(&hit.language),
                     ],
                 })?);

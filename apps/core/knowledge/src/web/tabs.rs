@@ -558,6 +558,8 @@ impl TabsState {
                 }
             }
             "mark_current" => {
+                let source_id =
+                    bilibi_ui::params::positive_id(value["key"].as_str()).ok_or(Error::Invalid)?;
                 let article_id = value["article_id"]
                     .as_str()
                     .and_then(|s| s.parse::<i64>().ok())
@@ -571,7 +573,7 @@ impl TabsState {
                             credential,
                             "mark_current",
                             "core.knowledge.localization.mark_current",
-                            json!({"article_id": article_id}),
+                            json!({"article_id": article_id, "revision_id": source_id}),
                             "The translation could not be marked up to date.",
                         )
                         .await?

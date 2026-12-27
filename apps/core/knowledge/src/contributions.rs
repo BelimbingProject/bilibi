@@ -163,7 +163,7 @@ static GRID: GridContribution = GridContribution {
                  FROM core_knowledge_articles a \
                  JOIN core_knowledge_revisions r \
                    ON r.tenant_id = a.tenant_id \
-                  AND r.id = COALESCE(a.published_revision_id, a.active_revision_id) \
+                  AND r.id = COALESCE(a.active_revision_id, a.published_revision_id) \
                   AND r.deleted_at IS NULL \
                  WHERE a.tenant_id = $1 AND a.deleted_at IS NULL",
             ),
@@ -549,8 +549,8 @@ inventory::submit! {
         service: portal_web::SERVICE,
         contracts: &[],
         pending: Pending::HumanOnly {
-            events: &["portal_rate", "filters"],
-            reason: "Only a signed-in customer can rate help or search it on their own portal account. A search may notify a portal activity hook (ADR 16).",
+            events: &["portal_rate"],
+            reason: "Only a signed-in customer can rate an article on their own portal account (ADR 16).",
         },
     })
 }

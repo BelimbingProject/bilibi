@@ -201,11 +201,9 @@ impl NewArticleModal {
             Ok(out) => {
                 let id = out["result"]["article_id"]
                     .as_i64()
-                    .or_else(|| out["result"]["id"].as_i64())
-                    .or_else(|| out["article_id"].as_i64())
-                    .or_else(|| out["id"].as_i64())
-                    .unwrap_or(0);
-                Ok((id > 0).then_some(id))
+                    .filter(|id| *id > 0)
+                    .ok_or(Error::Internal)?;
+                Ok(Some(id))
             }
             Err(Refusal::Fields(fields)) => {
                 self.errors = fields;

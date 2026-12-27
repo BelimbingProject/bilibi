@@ -34,6 +34,7 @@ pub struct Localizations {
     pub source_article_id: i64,
     pub source_language: Option<String>,
     pub source_number: Option<i32>,
+    pub source_revision_id: Option<i64>,
     pub items: Vec<Localization>,
 }
 
@@ -47,6 +48,7 @@ pub(crate) struct OutdatedTranslation {
     pub parent_title: String,
     pub parent_number: i32,
     pub current_parent_number: i32,
+    pub source_revision_id: i64,
 }
 
 /// Check BCP-47 language codes accepted by the schema (`^[a-z]{2,3}(-[A-Z]{2})?$`).
@@ -343,7 +345,7 @@ impl Knowledge {
             .ok_or(Error::NotFound)?;
         let root_row = client
             .query_opt(
-                "SELECT a.language, r.number \
+                "SELECT a.language, r.number, r.id \
                  FROM core_knowledge_articles a \
                  JOIN core_knowledge_revisions r \
                    ON r.tenant_id=a.tenant_id \
@@ -386,6 +388,7 @@ impl Knowledge {
             source_article_id: root_id,
             source_language,
             source_number,
+            source_revision_id: root_row.as_ref().map(|row| row.get(2)),
             items,
         })
     }
@@ -562,6 +565,7 @@ impl Knowledge {
         client: &(impl GenericClient + Sync),
         scope: &Scope,
         article_id: i64,
+        source_revision_id: Option<i64>,
     ) -> Result<(i64, i32, i32)> {
         let scope = if bilibi_authz::holds_proof(client, scope, APPROVE).await? {
             self.fresh(client, scope, APPROVE).await?
@@ -570,7 +574,7 @@ impl Knowledge {
         };
         let row = client
             .query_opt(
-                "SELECT a.parent_article_id, a.parent_number, pr.number \
+                "SELECT a.parent_article_id, a.parent_number, pr.number, pr.id \
                  FROM core_knowledge_articles a \
                  JOIN core_knowledge_articles p \
                    ON p.tenant_id=a.tenant_id AND p.id=a.parent_article_id AND p.deleted_at IS NULL \
@@ -582,6 +586,11 @@ impl Knowledge {
             )
             .await?
             .ok_or_else(|| Error::refused("This article is not a translation of another article."))?;
+        if source_revision_id.is_some_and(|id| id != row.get::<_, i64>(3)) {
+            return Err(Error::refused(
+                "The source changed. Review the latest revision.",
+            ));
+        }
         let parent_id: i64 = row.get(0);
         let old_num: i32 = row.get(1);
         let latest_num: i32 = row.get(2);
@@ -593,13 +602,14 @@ impl Knowledge {
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
         article_id: i64,
+        source_revision_id: Option<i64>,
     ) -> Result<Revision> {
         if tx.context().tenant != scope.tenant() {
             return Err(Error::Forbidden);
         }
         store::lock(tx.sql(), scope).await?;
         let (parent_id, old_num, latest_num) = self
-            .preview_mark_current(tx.sql(), scope, article_id)
+            .preview_mark_current(tx.sql(), scope, article_id, source_revision_id)
             .await?;
         if old_num != latest_num {
             let tenant = scope.tenant();
@@ -639,7 +649,7 @@ impl Knowledge {
         let rows = client
             .query(
                 "SELECT a.id, a.language, r.title, r.status, \
-                        p.id, pr.title, COALESCE(a.parent_number, 1), pr.number \
+                        p.id, pr.title, COALESCE(a.parent_number, 1), pr.number, pr.id \
                  FROM core_knowledge_articles a \
                  JOIN core_knowledge_revisions r \
                    ON r.tenant_id=a.tenant_id \
@@ -668,6 +678,7 @@ impl Knowledge {
                 parent_title: r.get(5),
                 parent_number: r.get(6),
                 current_parent_number: r.get(7),
+                source_revision_id: r.get(8),
             })
             .collect())
     }

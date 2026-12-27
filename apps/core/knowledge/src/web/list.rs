@@ -66,10 +66,10 @@ static ARTICLES_SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
             ("audience".into(), ListFilter::string("all")),
             ("status".into(), ListFilter::string("all")),
             ("category".into(), ListFilter::string("all")),
-            ("language".into(), ListFilter::string("all")),
+            ("language".into(), ListFilter::string("")),
             ("support".into(), ListFilter::string("all")),
         ]),
-        omit_blank: vec!["search".into()],
+        omit_blank: vec!["search".into(), "language".into()],
         omit_defaults: true,
         ..ListSpec::default()
     }
@@ -163,7 +163,7 @@ impl KnowledgeIndex {
                 .filters
                 .get(key)
                 .map(|s| s.trim())
-                .filter(|s| !s.is_empty() && *s != "all")
+                .filter(|s| !s.is_empty() && (key == "language" || *s != "all"))
                 .map(str::to_owned)
         };
         let category_id = opt("category").and_then(|v| v.parse::<i64>().ok().filter(|n| *n > 0));
@@ -451,7 +451,7 @@ impl KnowledgeIndex {
             ));
         }
         if languages.len() > 1 {
-            let mut opts = vec![Choice::new("All languages", "all")];
+            let mut opts = vec![Choice::new("All languages", "")];
             for l in languages {
                 opts.push(Choice::new(format!("{} ({})", l.name, l.code), &l.code));
             }
@@ -465,7 +465,8 @@ impl KnowledgeIndex {
         }
 
         let filtered = !self.list.search.trim().is_empty()
-            || ["audience", "status", "category", "language", "support"]
+            || !self.list.filters["language"].is_empty()
+            || ["audience", "status", "category", "support"]
                 .iter()
                 .any(|k| self.list.filters[*k] != "all");
 

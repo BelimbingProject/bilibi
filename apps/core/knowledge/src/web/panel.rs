@@ -1,6 +1,5 @@
 //! Record-page Knowledge panel (`company.knowledge`, `person.knowledge`,
-//! `record.knowledge`): lists articles linked to the host record, offers
-//! optional suggestions for free-form context (`query`), links existing
+//! `record.knowledge`): lists articles linked to the host record, links existing
 //! articles via `RecordPicker`, unlinks in one click, and drafts new pre-linked
 //! articles in place.
 use super::{
@@ -46,7 +45,6 @@ pub(crate) struct RecordKnowledgePanel {
     record: Reference,
     anchor: String,
     framed: bool,
-    suggestion_text: String,
     columns: ListColumns,
     linking: bool,
     link_query: String,
@@ -67,21 +65,11 @@ impl RecordKnowledgePanel {
         {
             return Err(Error::Invalid);
         }
-        let suggestion_text = request
-            .query
-            .get("query")
-            .or_else(|| request.path.get("query"))
-            .cloned()
-            .unwrap_or_default()
-            .chars()
-            .take(400)
-            .collect();
         Ok(Self {
             pages,
             record: parse_panel_record(request.operation, request)?,
             anchor: anchor.clone(),
             framed: request.framed,
-            suggestion_text,
             // columns: REVISIONS
             columns: ListColumns::mount(
                 &format!("{anchor}-table"),
@@ -249,41 +237,6 @@ impl RecordKnowledgePanel {
             "No articles linked to this record yet.",
         )));
         body.push(&render(table)?);
-
-        if !self.suggestion_text.trim().is_empty() {
-            let suggestions: Vec<_> = self
-                .pages
-                .knowledge
-                .suggest_for_text(db, scope, &self.suggestion_text, 5)
-                .await?
-                .into_iter()
-                .filter(|s| !linked.iter().any(|l| l.revision.article_id == s.article_id))
-                .collect();
-            if !suggestions.is_empty() {
-                let mut sug_parts = Vec::with_capacity(suggestions.len());
-                for sug in &suggestions {
-                    let mut pair = vec![super::article_link(
-                        sug.article_id,
-                        &sug.title,
-                        self.framed,
-                    )?];
-                    if can_author {
-                        pair.push(render(Button {
-                            id: &format!("{anchor}-sug-link-{}", sug.article_id),
-                            button_type: "button",
-                            event: "link_record",
-                            name: "article_id",
-                            value: &sug.article_id.to_string(),
-                            working: "Linking…",
-                            body: Html::text("Link"),
-                            ..Button::default()
-                        })?);
-                    }
-                    sug_parts.push(render(Cluster { parts: pair })?);
-                }
-                body.push(&render(Cluster { parts: sug_parts })?);
-            }
-        }
 
         if let Some(modal) = &self.create_modal {
             let languages = self.pages.knowledge.languages(db, scope).await?;

@@ -356,6 +356,7 @@ impl TabsState {
                         id: &format!("knowledge-outdated-mark-{}", item.article_id),
                         button_type: "button",
                         event: "mark_current",
+                        data_key: &item.source_revision_id.to_string(),
                         name: "article_id",
                         value: &item.article_id.to_string(),
                         working: "Saving…",
@@ -369,8 +370,9 @@ impl TabsState {
                         .cell("language", Cell::text(&item.language))
                         .slot(
                             "source",
-                            article_link(
+                            super::revision_link(
                                 item.parent_article_id,
+                                item.source_revision_id,
                                 &format!(
                                     "{} (#{} → #{})",
                                     item.parent_title,

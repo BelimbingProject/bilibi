@@ -325,7 +325,7 @@ impl PortalHelpList {
             text: self.list.search.chars().take(200).collect(),
             category_id,
             language: match chosen_lang {
-                "" | "all" => None,
+                "" => None,
                 code => Some(code.to_owned()),
             },
             page: i64::try_from(self.list.page).unwrap_or(1).max(1),
@@ -365,20 +365,15 @@ impl PortalHelpList {
             ));
         }
         if langs.len() > 1 {
-            let mut opts = vec![Choice::new("All languages", "all")];
+            let mut opts = vec![Choice::new("All languages", "")];
             for (code, name) in &langs {
                 opts.push(Choice::new(format!("{name} ({code})"), code));
             }
-            let cur_lang = if self.list.filters["language"].is_empty() {
-                "all"
-            } else {
-                &self.list.filters["language"]
-            };
             controls.push(ToolbarControl::select(
                 "portal-help-language",
                 "language",
                 "Language",
-                cur_lang,
+                &self.list.filters["language"],
                 opts,
             ));
         }

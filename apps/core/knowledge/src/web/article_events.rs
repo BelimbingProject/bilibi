@@ -161,10 +161,7 @@ impl ArticlePage {
                 {
                     Ok(out) => {
                         self.selected_revision = None;
-                        let new_status = out["result"]["status"]
-                            .as_str()
-                            .or_else(|| out["status"].as_str())
-                            .unwrap_or(to);
+                        let new_status = out["result"]["status"].as_str().ok_or(Error::Internal)?;
                         let msg = match (to, new_status) {
                             ("expired" | "unpublish", _) => "Article unpublished.",
                             (_, "published") => "Article published.",
@@ -203,8 +200,7 @@ impl ArticlePage {
                     Ok(out) => {
                         let gone = out["result"]["article_deleted"]
                             .as_bool()
-                            .or_else(|| out["article_deleted"].as_bool())
-                            .unwrap_or(false);
+                            .ok_or(Error::Internal)?;
                         if gone {
                             return Ok(Some(LiveBody {
                                 redirect: Some(INDEX.into()),
@@ -446,18 +442,13 @@ impl ArticlePage {
                         self.localize_modal = None;
                         let new_id = out["result"]["article_id"]
                             .as_i64()
-                            .or_else(|| out["article_id"].as_i64())
-                            .unwrap_or(0);
-                        if new_id > 0 {
-                            return Ok(Some(LiveBody {
-                                redirect: Some(article_path(new_id)),
-                                flash: Some((
-                                    StatusKind::Success,
-                                    "Translation draft created.".into(),
-                                )),
-                                ..LiveBody::default()
-                            }));
-                        }
+                            .filter(|id| *id > 0)
+                            .ok_or(Error::Internal)?;
+                        return Ok(Some(LiveBody {
+                            redirect: Some(article_path(new_id)),
+                            flash: Some((StatusKind::Success, "Translation draft created.".into())),
+                            ..LiveBody::default()
+                        }));
                     }
                     Err(err) => {
                         if let Some(m) = &mut self.localize_modal {
@@ -469,6 +460,8 @@ impl ArticlePage {
                 }
             }
             "mark_current" => {
+                let source_id =
+                    bilibi_ui::params::positive_id(value["key"].as_str()).ok_or(Error::Invalid)?;
                 match self
                     .pages
                     .submit(
@@ -477,7 +470,7 @@ impl ArticlePage {
                         credential,
                         "mark_current",
                         "core.knowledge.localization.mark_current",
-                        json!({"article_id": self.article_id}),
+                        json!({"article_id": self.article_id, "revision_id": source_id}),
                         "The translation could not be marked up to date.",
                     )
                     .await?
@@ -508,8 +501,17 @@ impl ArticlePage {
             return Err(Error::Invalid);
         }
         let submitted = value["value"].as_str().ok_or(Error::Invalid)?;
-        let (revision_id, version) = self.shown;
-        if value["id"].as_str() != Some(&revision_id.to_string()) {
+        // The live host compares the original field value and supplies the
+        // version it read. The owner checks this pair again under its lock.
+        let revision_id = value["id"]
+            .as_str()
+            .and_then(|s| s.parse::<i64>().ok())
+            .ok_or(Error::Invalid)?;
+        let version = value["version"]
+            .as_str()
+            .and_then(|s| s.parse::<i64>().ok())
+            .ok_or(Error::Invalid)?;
+        if (revision_id, version) != self.shown {
             self.statuses
                 .put(field, CommitStatus::stale(bilibi_ui::stale_record()));
             return Ok(());

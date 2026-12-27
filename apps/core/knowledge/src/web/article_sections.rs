@@ -2,7 +2,7 @@
 //! records, translations, revision history, and the translation creation modal.
 use super::{
     article::{ArticlePage, LocalizeModal},
-    article_path, render, status_badge_for, Clock, UPLOAD_FILES,
+    render, revision_path, status_badge_for, Clock, UPLOAD_FILES,
 };
 use crate::{ArticleView, Language, Localizations, Revision};
 
@@ -234,12 +234,14 @@ impl ArticlePage {
             && languages.iter().any(|l| !taken.contains(&l.code.as_str()));
 
         let mut actions = Html::EMPTY;
-        if let (Some(parent_id), Some(language)) =
-            (rev.parent_article_id, locs.source_language.as_deref())
-        {
+        if let (Some(parent_id), Some(language), Some(source_id)) = (
+            rev.parent_article_id,
+            locs.source_language.as_deref(),
+            locs.source_revision_id,
+        ) {
             actions.push(&render(ActionLink {
                 id: "knowledge-source-article-link",
-                href: &article_path(parent_id),
+                href: &revision_path(parent_id, source_id),
                 body: Html::text(&format!("Source article ({language})")),
                 ..ActionLink::default()
             })?);
@@ -252,6 +254,7 @@ impl ArticlePage {
                     id: "knowledge-mark-current-btn",
                     button_type: "button",
                     event: "mark_current",
+                    data_key: &source_id.to_string(),
                     working: "Saving…",
                     body: Html::text("Mark up to date"),
                     ..Button::default()

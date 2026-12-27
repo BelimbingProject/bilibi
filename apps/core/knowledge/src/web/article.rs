@@ -65,7 +65,7 @@ pub(crate) fn field_label(key: &str) -> &'static str {
         .map_or("Field", |(_, label)| label)
 }
 
-fn selected_revision(query: &HashMap<String, String>) -> Result<Option<i64>> {
+pub(super) fn selected_revision(query: &HashMap<String, String>) -> Result<Option<i64>> {
     query
         .get("revision")
         .map(|value| {
@@ -307,15 +307,15 @@ impl ArticlePage {
 
         let mut parts = Vec::new();
         if !is_active_view {
-            let mut alert_body = Html::text(&format!(
-                "Showing historical revision #{} ({}). ",
-                rev.number,
-                super::status_label(&rev.status)
-            ));
+            let mut alert_body = Html::text(&format!("Revision #{}. ", rev.number));
             alert_body.push(&render(ActionLink {
                 id: "knowledge-open-current-revision",
                 href: &article_path(self.article_id),
-                body: Html::text("Open current revision"),
+                body: Html::text(if active_rev.status == "draft" {
+                    "Open draft"
+                } else {
+                    "Open latest revision"
+                }),
                 ..ActionLink::default()
             })?);
             parts.push(render(Alert {
