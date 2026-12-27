@@ -1,11 +1,4 @@
-//! Staff live pages and record panels for `core/knowledge`:
-//! - `/knowledge`: one-door tabs (`Articles`, `Unanswered`, `Templates`, `Languages`)
-//! - `/knowledge/articles/{id}`: read-first, edit-in-place article page
-//! - `/knowledge/citations/{article}/{revision}/{start}/{end}`: citation trace
-//! - `company.knowledge`, `person.knowledge`, and `record.knowledge` panels
-//!
-//! Every browser write invokes the same `core.knowledge.*` operation contracts
-//! used by AI callers through `PageContracts` (`Pending::None`).
+//! Staff live pages and record panels. The Knowledge module README documents their entry points.
 mod article;
 mod article_events;
 mod article_sections;

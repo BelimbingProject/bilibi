@@ -1,10 +1,4 @@
-//! Signed-in customer portal Help (`/portal/help`, `/portal/help/articles/{id}`,
-//! `/portal/help/articles/{id}/files/{public_id}`, `portal.home` search card,
-//! and `PortalMenuVisibility`).
-//!
-//! Serves strictly current, published, unexpired `external` articles under
-//! `PortalScope` + `portal.knowledge.view` while `knowledge.portal_enabled` and
-//! any installed `PortalVisibilityHook` allow access.
+//! Signed-in customer Help. The Knowledge module README documents page and download access.
 use crate::{
     web::{render, Region},
     CustomerArticle, CustomerDiscovery, CustomerQuery, Knowledge,

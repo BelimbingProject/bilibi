@@ -115,7 +115,8 @@ impl ArticlePage {
                     let Some(questions) = parse_items(&questions_raw, '\n') else {
                         self.body_draft = body_md;
                         self.questions_draft = questions_raw;
-                        self.body_error = Some("Check the double quotes in Sample questions.".into());
+                        self.body_error =
+                            Some("Check the double quotes in Sample questions.".into());
                         return Ok(None);
                     };
                     if questions != current.questions {

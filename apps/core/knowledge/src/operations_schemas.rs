@@ -336,9 +336,7 @@ pub(crate) fn parse_link_input(input: &Value) -> bilibi_agent_api::Result<(i64, 
     Ok((article_id, record))
 }
 
-pub(crate) fn parse_unlink_input(
-    input: &Value,
-) -> bilibi_agent_api::Result<(i64, UnlinkTarget)> {
+pub(crate) fn parse_unlink_input(input: &Value) -> bilibi_agent_api::Result<(i64, UnlinkTarget)> {
     if let Some(id) = input.get("link_id") {
         if input.get("record").is_some() {
             return Err(invalid(

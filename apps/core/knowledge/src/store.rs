@@ -238,8 +238,6 @@ pub(crate) async fn query_revisions(
         .collect())
 }
 
-/// Per-tenant transactional advisory lock serialising knowledge mutations in
-/// one tenant without blocking any other tenant.
 pub(crate) const MAX_SAMPLE_QUESTION_CHARS: usize = 200;
 
 pub(crate) fn check_revision(revision: &Revision, id: Option<i64>, version: i64) -> Result<()> {
@@ -249,6 +247,8 @@ pub(crate) fn check_revision(revision: &Revision, id: Option<i64>, version: i64)
     Ok(())
 }
 
+/// Per-tenant transactional advisory lock serialising knowledge mutations in
+/// one tenant without blocking any other tenant.
 pub(crate) async fn lock(client: &(impl GenericClient + Sync), scope: &Scope) -> Result<()> {
     let key: i64 = 0x4b4e_4f57_0000_0000_i64 ^ scope.tenant();
     client

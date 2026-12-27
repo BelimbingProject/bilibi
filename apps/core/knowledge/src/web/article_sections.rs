@@ -188,16 +188,17 @@ impl ArticlePage {
         }
 
         if can_author {
-            let hits: Vec<PickerHit> = search_all_records(db, &self.pages, scope, &self.record_query)
-                .await?
-                .into_iter()
-                .map(|h| PickerHit {
-                    value: format!("{}:{}", h.kind, h.id),
-                    label: h.label,
-                    kind_label: h.kind,
-                    instant: None,
-                })
-                .collect();
+            let hits: Vec<PickerHit> =
+                search_all_records(db, &self.pages, scope, &self.record_query)
+                    .await?
+                    .into_iter()
+                    .map(|h| PickerHit {
+                        value: format!("{}:{}", h.kind, h.id),
+                        label: h.label,
+                        kind_label: h.kind,
+                        instant: None,
+                    })
+                    .collect();
             let picker = RecordPicker::new(
                 "knowledge-link-picker",
                 "related",

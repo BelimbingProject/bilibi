@@ -1858,10 +1858,7 @@ async fn main() -> Result<(), BoxError> {
             })
             .await?;
         ensure(
-            knowledge
-                .revision(db, &manager, draft_id, None)
-                .await?
-                .tags
+            knowledge.revision(db, &manager, draft_id, None).await?.tags
                 == ["billing, refunds", "parcel"],
             "adding a browser tag keeps the API-authored tag with a comma intact",
         )?;
@@ -1896,10 +1893,7 @@ async fn main() -> Result<(), BoxError> {
             }),
         )
         .await?;
-        let newer_key = format!(
-            "publish:{}:{}",
-            revised["revision_id"], revised["version"]
-        );
+        let newer_key = format!("publish:{}:{}", revised["revision_id"], revised["version"]);
         let after_refresh = editor
             .update(LiveRequest {
                 db,
@@ -1923,7 +1917,9 @@ async fn main() -> Result<(), BoxError> {
             .await?;
         let remaining = knowledge.revision(db, &manager, draft_id, None).await?;
         ensure(
-            outcome.notice.is_some_and(|(kind, _)| kind == bilibi_ui::StatusKind::Error)
+            outcome
+                .notice
+                .is_some_and(|(kind, _)| kind == bilibi_ui::StatusKind::Error)
                 && remaining.status == "draft"
                 && remaining.published_revision_id.is_none()
                 && remaining.audience == "external",
@@ -1996,13 +1992,9 @@ async fn main() -> Result<(), BoxError> {
             outcome
                 .notice
                 .is_some_and(|(kind, _)| matches!(kind, bilibi_ui::StatusKind::Error))
-                && knowledge
-                    .languages(db, &manager)
-                    .await?
-                    .iter()
-                    .any(|lang| {
-                        replacement["id"].as_i64() == Some(lang.id) && lang.name == "Español"
-                    }),
+                && knowledge.languages(db, &manager).await?.iter().any(|lang| {
+                    replacement["id"].as_i64() == Some(lang.id) && lang.name == "Español"
+                }),
             "confirming a stale language removal keeps the replacement row",
         )?;
 

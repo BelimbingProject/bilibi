@@ -1,7 +1,4 @@
-//! Record-page Knowledge panel (`company.knowledge`, `person.knowledge`,
-//! `record.knowledge`): lists articles linked to the host record, links existing
-//! articles via `RecordPicker`, unlinks in one click, and drafts new pre-linked
-//! articles in place.
+//! Knowledge panels on related records. The owner declares their slots in `contributions.rs`.
 use super::{
     article_path, audience_badge_for, create_modal::NewArticleModal, event, render,
     status_badge_for, uploads, Pages, Region, REVISIONS, UPLOAD_FILES,

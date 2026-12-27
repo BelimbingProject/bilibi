@@ -46,19 +46,23 @@ Audiences form a three-rung visibility ladder (`internal`, `partner`, `external`
 | `core.knowledge.gap.record` | `core.knowledge.view` | Record an unanswered question (`without_approval`, PII-scrubbed, deduplicated) |
 | `core.knowledge.gap.list` | `core.knowledge.view` | List unanswered questions ordered by `ask_count` |
 
+Passage answers include a `url` for the exact staff citation trace. Opening it requires staff Knowledge access, even for a passage retrieved by a Domain bot.
+
 ## Pages, record panels, dashboard and portal Help
 
-The Platform web app composes `core/knowledge` (`apps/web/Cargo.toml`), and every staff browser write invokes the operation contracts above through `PageContracts` (`Pending::None`):
+Every application using the standard web host includes Knowledge through its declared [`bilibi-knowledge` dependency](../../web/Cargo.toml). Staff edits go through the same Knowledge operation contracts as AI writes (`PageContracts`, `Pending::None`).
 
 - **Knowledge at `/knowledge`** (menu item `core.knowledge` under `core`): four addressable `Tab::patch` tabs (`Articles`, `Unanswered`, `Templates`, `Languages`), `+ Article` one-step creation and publication with file uploads, category management, gap writing and dismissal, reusable Markdown templates, language configuration and translations due for review.
 - **Article page `/knowledge/articles/{id}`** and **citation trace `/knowledge/citations/{article}/{revision}/{start}/{end}`**: read first and edit in place (`InlineEdit`, `InlineChoice`, `InlineSection`, `bilibi_ui::Markdown`), automatic draft forking on live published articles, workflow transitions, usefulness votes, private attachment upload and download, `RecordPicker` related-record links, translations, revision history and `audit.record-history`.
-- **Record panels** (`company.knowledge` on `core/company`, `person.knowledge` on `core/person`, and `knowledge.record-knowledge` on `record.knowledge` for any Domain record): lists linked articles, links existing articles, removes links and creates articles with the host record as their source.
+- **Record panels** (`company.knowledge` on `core/company`, `person.activity.knowledge` on `core/person`, and `record.knowledge` on Domain pages that mount the slot): list linked articles, link existing articles, remove links and create articles with the host record as their source.
 - **Dashboard panels** (`bilibi-dashboard`): `knowledge-search` and `knowledge-unanswered`.
 - **Signed-in portal Help** (`/portal/help`, `/portal/help/articles/{id}`, `/portal/help/articles/{id}/files/{public_id}`, `portal.home` search card and `PortalMenuVisibility` on `portal.help`): serves current published `external` articles and clean attachments to signed-in customers while `knowledge.portal_enabled` and installed `PortalVisibilityHook` entries (`core/knowledge.portal_hooks`: `check`) allow access.
 
-Global search opens the published article when a newer draft exists. The staff list and record panels open the working revision. To certify a translation, an approver calls `core.knowledge.localization.mark_current` with the translation’s `article_id` and the reviewed source’s `revision_id` and `version` from `source_revision_id` and `source_version` in the localization list.
+The Articles tab’s Audience filter shows only the selected audience. The staff list and record panels open the working revision. Global search opens the published article when a newer draft exists.
 
-Portal downloads stream through Media after the article and attachment checks. Customer votes use the portal account directly (`Pending::HumanOnly`, [ADR 16](../../../docs/architecture/decisions/16-customer-accounts-and-portal.md)). For a portal visibility hook, use `PortalVisibilityHook::new(check)`. A page open counts once, even when the live socket reconnects.
+To certify a translation, an approver calls `core.knowledge.localization.mark_current` with the translation’s `article_id` and the reviewed source’s `revision_id` and `version` from `source_revision_id` and `source_version` in the localization list.
+
+Portal downloads also require `portal.account.view` and stream through Media after the article and attachment checks. Customer votes use the portal account directly (`Pending::HumanOnly`, [ADR 16](../../../docs/architecture/decisions/16-customer-accounts-and-portal.md)). For a portal visibility hook, use `PortalVisibilityHook::new(check)`. Each published revision counts at most one view per reader per day.
 
 ## Privacy and scheduled work
 
