@@ -134,6 +134,18 @@ impl UserService {
         self.signer.key.is_some()
     }
 
+    /// Whether Profile may offer a link: the same recipient a send requires.
+    pub(crate) async fn can_send_verification(
+        &self,
+        sql: &(impl GenericClient + Sync),
+        scope: &Scope,
+    ) -> Result<bool, Error> {
+        Ok(self.verification_configured()
+            && recipient(sql, scope.tenant(), scope.user(), false)
+                .await?
+                .is_some_and(|to| !to.verified))
+    }
+
     async fn prepare_verification(
         &self,
         sql: &tokio_postgres::Transaction<'_>,
@@ -228,11 +240,18 @@ impl UserService {
             })?;
         tx.commit().await?;
         db.release();
+        let (tenant, user) = (scope.tenant(), scope.user());
         self.mailer
-            .deliver_linked_for(db, scope.tenant(), &mail.message, Some(&mail.link))
+            .deliver_linked_for(db, tenant, &mail.message, Some(&mail.link))
             .await
             .map(|_| ())
-            .map_err(|_| CredentialError::Delivery)
+            .map_err(|error| {
+                bilibi_module_registry::server_log!(
+                    Warning,
+                    "mail: verification for user {user} was not delivered: {error}"
+                );
+                CredentialError::Delivery
+            })
     }
 
     /// A quick correction still saves the address even during the cooldown.
@@ -281,6 +300,10 @@ impl UserService {
     ) -> Result<Verification, CredentialError> {
         let link = Link::parse(link)?;
         let client = db.get_mut().await.map_err(Error::from)?;
+        // Only a valid link for an unconfirmed address opens a write.
+        if link.check(&self.signer, &**client, false).await?.verified {
+            return Ok(Verification::AlreadyVerified);
+        }
         let mut tx = self
             .mutations
             .begin(
@@ -365,6 +388,9 @@ impl Link {
         lock: bool,
     ) -> Result<Recipient, CredentialError> {
         let invalid = || CredentialError::InvalidOrExpiredToken;
+        if signer.key.is_none() {
+            return Err(CredentialError::VerificationUnavailable);
+        }
         let to = recipient(sql, self.tenant, self.user, lock)
             .await?
             .ok_or_else(invalid)?;
