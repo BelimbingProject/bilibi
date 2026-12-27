@@ -9,7 +9,7 @@ use crate::{
     Knowledge, PORTAL_ENABLED, PORTAL_HOOKS, PORTAL_VIEW,
 };
 use bilibi_authz::authorize_portal;
-use bilibi_database::{Db, Error, Result};
+use bilibi_database::{Db, Error, MutationBoundary, MutationTransaction, Result};
 use bilibi_module_registry::Catalog;
 use bilibi_settings::{Settings, Target as SettingTarget};
 use bilibi_tenancy::{PortalScope, ProofClient, ProofFuture};
@@ -24,17 +24,53 @@ pub struct PortalVisibilityHook {
     pub check: for<'a> fn(&'a dyn ProofClient, &'a PortalScope) -> ProofFuture<'a, bool>,
 }
 
+pub struct PortalHelpReader<'a>(pub(crate) &'a PortalScope);
+
+impl PortalHelpReader<'_> {
+    pub fn tenant(&self) -> i64 {
+        self.0.scope().tenant()
+    }
+
+    pub fn person(&self) -> i64 {
+        self.0.person().get()
+    }
+
+    pub fn organisation(&self) -> Option<i64> {
+        self.0.organisation().map(|id| id.get())
+    }
+
+    pub async fn begin<'a>(
+        &self,
+        db: &'a mut Db,
+        boundary: &MutationBoundary,
+        action: &'static str,
+    ) -> Result<MutationTransaction<'a>> {
+        boundary
+            .begin(db.get_mut().await?, self.0.mutation_context(action))
+            .await
+    }
+}
+
+pub(crate) fn portal_help_hook_failed(id: &str) {
+    bilibi_module_registry::server_log!(
+        Warning,
+        "Knowledge portal Help contribution failed"
+            => "Knowledge portal Help contribution failed: {id}",
+        detail: id,
+    );
+}
+
 /// Independent, best-effort contributions under [`crate::PORTAL_HELP_HOOKS`].
 /// Visibility remains exclusively with [`PortalVisibilityHook`] and Core.
 pub enum PortalHelpHook {
     /// Rank this language first when the reader hasn't filtered by language.
     PreferredLanguage(
-        for<'a> fn(&'a dyn ProofClient, &'a PortalScope) -> ProofFuture<'a, Option<String>>,
+        for<'a> fn(&'a dyn ProofClient, PortalHelpReader<'a>) -> ProofFuture<'a, Option<String>>,
     ),
     /// A submitted, nonblank search, including a miss. Treat the text as private.
-    Search(for<'a> fn(&'a mut Db, &'a PortalScope, &'a str) -> ProofFuture<'a, ()>),
+    Search(for<'a> fn(&'a mut Db, PortalHelpReader<'a>, &'a str) -> ProofFuture<'a, ()>),
     /// A navigation to the current article and revision, including repeat visits.
-    ArticleView(for<'a> fn(&'a mut Db, &'a PortalScope, i64, i64) -> ProofFuture<'a, ()>),
+    ArticleView(for<'a> fn(&'a mut Db, PortalHelpReader<'a>, i64, i64) -> ProofFuture<'a, ()>),
 }
 
 pub(crate) enum SearchMode {
@@ -237,7 +273,7 @@ impl Knowledge {
         Ok(row.get(1))
     }
 
-    async fn portal_row(
+    pub(crate) async fn portal_row(
         &self,
         client: &(impl GenericClient + Sync),
         portal: &PortalScope,
@@ -314,13 +350,15 @@ impl Knowledge {
         let details = matches!(mode, SearchMode::Detailed);
         let mut preferred = None;
         if lang.is_none() {
-            for hook in &self.portal_help_hooks {
+            for (id, hook) in &self.portal_help_hooks {
                 if let PortalHelpHook::PreferredLanguage(read) = hook {
-                    if let Ok(Some(code)) = read(&**client, &fresh).await {
-                        if crate::valid_code(&code) {
+                    match read(&**client, PortalHelpReader(&fresh)).await {
+                        Ok(Some(code)) if crate::valid_code(&code) => {
                             preferred = Some(code);
                             break;
                         }
+                        Ok(None) => {}
+                        Ok(Some(_)) | Err(_) => portal_help_hook_failed(id),
                     }
                 }
             }
@@ -365,9 +403,11 @@ impl Knowledge {
             articles.push(decode_customer_article(row, attached));
         }
         if !text.is_empty() && !matches!(mode, SearchMode::Refresh) {
-            for hook in &self.portal_help_hooks {
+            for (id, hook) in &self.portal_help_hooks {
                 if let PortalHelpHook::Search(search) = hook {
-                    let _ = search(db, &fresh, text).await;
+                    if search(db, PortalHelpReader(&fresh), text).await.is_err() {
+                        portal_help_hook_failed(id);
+                    }
                 }
             }
         }

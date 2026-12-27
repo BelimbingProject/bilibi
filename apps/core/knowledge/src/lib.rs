@@ -41,7 +41,8 @@ pub use links::{RelatedLink, UnlinkTarget};
 pub use localizations::{valid_code, Language, Localization, Localizations};
 pub use passages::{extract_sections, outline, replace_section, slugify, SectionOutline};
 pub use portal::{
-    CustomerArticle, CustomerDiscovery, CustomerQuery, PortalHelpHook, PortalVisibilityHook,
+    CustomerArticle, CustomerDiscovery, CustomerQuery, PortalHelpHook, PortalHelpReader,
+    PortalVisibilityHook,
 };
 pub use ratings::{RatingSummary, UsefulnessSummary};
 pub use store::{
@@ -116,7 +117,7 @@ pub struct Knowledge {
     pub(crate) records: Arc<Records>,
     pub(crate) workflow: Arc<WorkflowEngine>,
     pub(crate) notifications: Arc<NotificationBoundary>,
-    portal_help_hooks: Vec<&'static PortalHelpHook>,
+    portal_help_hooks: Vec<(&'static str, &'static PortalHelpHook)>,
     pub(crate) portal_hooks: Vec<&'static PortalVisibilityHook>,
 }
 
@@ -208,7 +209,7 @@ inventory::submit! {
                         portal_help_hooks: catalog
                             .entries::<PortalHelpHook>(PORTAL_HELP_HOOKS)?
                             .iter()
-                            .map(|entry| entry.get::<PortalHelpHook>())
+                            .map(|entry| Ok((entry.id, entry.get::<PortalHelpHook>()?)))
                             .collect::<bilibi_module_registry::Result<_>>()?,
                     });
                     approval::bind(owner.clone())?;

@@ -16,7 +16,7 @@ use bilibi_authz::{
     SystemPrincipalDefinition, SystemScope, VocabularyContribution, VOCABULARY,
 };
 use bilibi_bulk_data::BulkData;
-use bilibi_database::{Db, MutationBoundary};
+use bilibi_database::{Change, Db, Error, MutationBoundary};
 use bilibi_knowledge::{
     Citation, CustomerQuery, GapInput, Knowledge, PortalHelpHook, PortalVisibilityHook, Reference,
     APPROVE, AUTHOR, CUSTOMER_ASK, GAP_RECORD, MANAGE, PORTAL_ENABLED, PORTAL_HELP_HOOKS,
@@ -41,7 +41,10 @@ use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc, OnceLock,
+};
 use std::time::Duration;
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
@@ -49,7 +52,7 @@ bilibi_walkthrough_fixture::walkthrough_module_roles!();
 
 const BOT_PRINCIPAL: &str = "walkthrough-help-bot";
 
-static SEARCHES: AtomicUsize = AtomicUsize::new(0);
+static SEARCH_BOUNDARY: OnceLock<Arc<MutationBoundary>> = OnceLock::new();
 static VIEWS: AtomicUsize = AtomicUsize::new(0);
 
 inventory::submit! {
@@ -76,11 +79,24 @@ inventory::submit! {
     Contribution::new(
         PORTAL_HELP_HOOKS, "core/knowledge.walkthrough.search",
         Provenance { module: "core/knowledge", source: file!(), line: line!() },
-        &PortalHelpHook::Search(|_, _, text| Box::pin(async move {
-            if !text.is_empty() {
-                SEARCHES.fetch_add(1, Ordering::Relaxed);
-            }
-            Ok(())
+        &PortalHelpHook::Search(|db, reader, _| Box::pin(async move {
+            let boundary = SEARCH_BOUNDARY.get().ok_or(Error::Internal)?;
+            let (tenant, person) = (reader.tenant(), reader.person());
+            let mut tx = reader.begin(db, boundary, "walkthrough.help_search").await?;
+            tx.mutate(move |sql| Box::pin(async move {
+                let row = sql.query_one(
+                    "INSERT INTO walkthrough_help_searches (tenant_id, person_id)
+                     VALUES ($1, $2) RETURNING id",
+                    &[&tenant, &person],
+                ).await?;
+                Ok(((), vec![Change {
+                    kind: "walkthrough.help_search".into(),
+                    id: row.get(0),
+                    old: Value::Null,
+                    new: json!({}),
+                }]))
+            })).await?;
+            tx.commit().await
         })),
     )
 }
@@ -163,6 +179,18 @@ fn ensure(cond: bool, msg: impl Into<String>) -> Result<(), BoxError> {
     } else {
         Err(msg.into().into())
     }
+}
+
+async fn search_count(db: &Db, portal: &PortalScope) -> bilibi_database::Result<i64> {
+    let row = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT count(*) FROM walkthrough_help_searches WHERE tenant_id=$1 AND person_id=$2",
+            &[&portal.scope().tenant(), &portal.person().get()],
+        )
+        .await?;
+    Ok(row.get(0))
 }
 
 async fn login(
@@ -311,7 +339,9 @@ async fn main() -> Result<(), BoxError> {
              UPDATE users SET person_id=5 WHERE tenant_id=1 AND id=3; \
              INSERT INTO user_desks(tenant_id,user_id,company_id) \
              VALUES(1,1,1),(1,4,1),(1,6,1),(1,3,1) ON CONFLICT DO NOTHING; \
-             SELECT setval(pg_get_serial_sequence('persons','id'),(SELECT max(id) FROM persons));",
+             SELECT setval(pg_get_serial_sequence('persons','id'),(SELECT max(id) FROM persons)); \
+             CREATE TABLE walkthrough_help_searches (id bigint GENERATED ALWAYS AS IDENTITY, \
+                 tenant_id bigint NOT NULL, person_id bigint NOT NULL);",
         )
         .await?;
 
@@ -329,6 +359,7 @@ async fn main() -> Result<(), BoxError> {
     let boundary = app
         .services
         .get::<MutationBoundary>("base/database.mutations")?;
+    SEARCH_BOUNDARY.get_or_init(|| boundary.clone());
     let auth = app
         .services
         .get::<Authentication>("base/tenancy.authentication")?;
@@ -1720,6 +1751,18 @@ async fn main() -> Result<(), BoxError> {
         "portal_customer role holds portal.knowledge.view",
     )?;
 
+    let ext_article = knowledge
+        .portal_article(db, &portal_customer, external_id)
+        .await?;
+    knowledge
+        .portal_rate(
+            db,
+            &portal_customer,
+            external_id,
+            Some(ext_article.revision_id),
+            Some(true),
+        )
+        .await?;
     let portal_found = knowledge
         .portal_search(db, &portal_customer, &CustomerQuery::default())
         .await?;
@@ -1740,7 +1783,7 @@ async fn main() -> Result<(), BoxError> {
             .first()
             .is_some_and(|a| a.language == "de")
             && portal_found.articles.iter().any(|a| a.language == "en"),
-        "the contributed preference ranks German first without hiding English",
+        "the contributed preference ranks German ahead of the upvoted English article",
     )?;
     let english = knowledge
         .portal_search(
@@ -1755,7 +1798,7 @@ async fn main() -> Result<(), BoxError> {
     ensure(
         !english.articles.is_empty()
             && english.articles.iter().all(|a| a.language == "en")
-            && SEARCHES.load(Ordering::Relaxed) == 0,
+            && search_count(db, &portal_customer).await? == 0,
         "an explicit language wins and browsing does not count as a search",
     )?;
     for (term, visible) in [
@@ -1787,36 +1830,12 @@ async fn main() -> Result<(), BoxError> {
             .is_err(),
         "partner article stays staff-only and refuses PortalScope reader",
     )?;
-    let ext_article = knowledge
-        .portal_article(db, &portal_customer, external_id)
-        .await?;
-    let published = knowledge
-        .articles_on(
-            &**db.get().await?,
-            &manager,
-            &[external_id, partner_article_id],
-            "external",
-        )
-        .await?;
-    ensure(
-        published.len() == 1 && published[0].id == ext_article.revision_id,
-        "citation reads return the live revision within the requested audience",
-    )?;
     let _portal_stream = knowledge
         .open_portal_file(
             db,
             &portal_customer,
             external_id,
             &ext_article.files[0].public_id,
-        )
-        .await?;
-    knowledge
-        .portal_rate(
-            db,
-            &portal_customer,
-            external_id,
-            Some(ext_article.revision_id),
-            Some(true),
         )
         .await?;
     knowledge
@@ -1830,7 +1849,7 @@ async fn main() -> Result<(), BoxError> {
         .portal_record_view(db, &portal_customer, external_id, -1)
         .await?;
     ensure(
-        SEARCHES.load(Ordering::Relaxed) == 5 && VIEWS.load(Ordering::Relaxed) == 2,
+        search_count(db, &portal_customer).await? == 5 && VIEWS.load(Ordering::Relaxed) == 2,
         "hooks receive searches including misses and repeat views but skip stale revisions",
     )?;
 
@@ -2382,7 +2401,24 @@ async fn main() -> Result<(), BoxError> {
                 && !help_list.html.contains("Two-factor recovery playbook"),
             "/portal/help shows external articles and excludes internal articles",
         )?;
-        let search_query = HashMap::from([("search".to_string(), "invoice".to_string())]);
+        let service = "core/knowledge.portal";
+        let search_query = HashMap::from([("search".to_string(), "inbox".to_string())]);
+        portal_pages
+            .0
+            .render(PageRequest {
+                db,
+                scope: Some(&portal_customer),
+                operation: "list",
+                path: &empty,
+                query: &search_query,
+                body: &[],
+                framed: false,
+            })
+            .await?;
+        ensure(
+            search_count(db, &portal_customer).await? == 6,
+            "a searched Help URL records one search",
+        )?;
         let mut list = portal_pages
             .0
             .mount(PageRequest {
@@ -2390,13 +2426,37 @@ async fn main() -> Result<(), BoxError> {
                 scope: Some(&portal_customer),
                 operation: "list",
                 path: &empty,
-                query: &empty,
+                query: &search_query,
                 body: &[],
                 framed: false,
             })
             .await?
             .ok_or("Help list mount")?;
-        for input in [LiveInput::Params(&search_query), LiveInput::Refresh] {
+        let filters = json!({"type": "filters", "filters[search]": "invoice"});
+        let response = bilibi_database::page_write::during(
+            bilibi_database::page_write::Event {
+                service,
+                name: "filters".into(),
+                permit: page_contracts.permit(service, "filters"),
+            },
+            list.update(LiveRequest {
+                db,
+                scope: &portal_customer,
+                credential: "",
+                input: LiveInput::Event(&filters),
+            }),
+        )
+        .await?;
+        ensure(
+            response.html.contains("Invoice payment options")
+                && search_count(db, &portal_customer).await? == 7,
+            "the toolbar search returns results and commits one contributed write",
+        )?;
+        for input in [
+            LiveInput::Params(&search_query),
+            LiveInput::Params(&search_query),
+            LiveInput::Refresh,
+        ] {
             list.update(LiveRequest {
                 db,
                 scope: &portal_customer,
@@ -2406,8 +2466,8 @@ async fn main() -> Result<(), BoxError> {
             .await?;
         }
         ensure(
-            SEARCHES.load(Ordering::Relaxed) == 6,
-            "one live search, no duplicate on refresh",
+            search_count(db, &portal_customer).await? == 8,
+            "a changed live address records once and refreshes leave the count alone",
         )?;
         let portal_art = portal_pages
             .0
@@ -2441,7 +2501,6 @@ async fn main() -> Result<(), BoxError> {
             })
             .await?
             .ok_or("live help article")?;
-        let service = "core/knowledge.portal";
         let vote_key = portal_art
             .html
             .split_once("id=\"portal-help-rate-yes\"")

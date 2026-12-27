@@ -182,6 +182,15 @@ impl PortalHelpList {
         })
     }
 
+    fn search_text(&self) -> &str {
+        let search = &self.list.search;
+        let end = search
+            .char_indices()
+            .nth(200)
+            .map_or(search.len(), |(index, _)| index);
+        search[..end].trim()
+    }
+
     async fn discover(
         &self,
         db: &mut Db,
@@ -203,7 +212,7 @@ impl PortalHelpList {
         };
         let chosen_lang = self.list.filters["language"].trim();
         let base_query = CustomerQuery {
-            text: self.list.search.chars().take(200).collect(),
+            text: self.search_text().to_owned(),
             category_id,
             language: match chosen_lang {
                 "" => None,
@@ -363,7 +372,7 @@ impl PortalHelpList {
 impl LiveState<PortalScope, Error> for PortalHelpList {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, PortalScope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
-            let previous = self.list.search.clone();
+            let previous = self.search_text().to_owned();
             match request.input {
                 LiveInput::Params(query) => {
                     self.list =
@@ -388,7 +397,7 @@ impl LiveState<PortalScope, Error> for PortalHelpList {
                 },
                 LiveInput::Refresh => {}
             }
-            let mode = if previous.trim() == self.list.search.trim() {
+            let mode = if previous == self.search_text() {
                 SearchMode::Refresh
             } else {
                 SearchMode::Submitted

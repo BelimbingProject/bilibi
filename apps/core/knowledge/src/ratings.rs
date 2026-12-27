@@ -376,23 +376,21 @@ impl Knowledge {
         article_id: i64,
         revision_id: i64,
     ) -> Result<()> {
-        let client = db.get_mut().await?;
-        let fresh = PortalScope::seal(
-            self.authentication
-                .reprove(&**client, portal.scope())
-                .await?,
-        )?;
-        authorize_portal(&**client, &fresh, PORTAL_VIEW).await?;
-        let rev_id = self
-            .portal_revision_id(&**client, &fresh, article_id)
-            .await?;
+        let client = db.get().await?;
+        let (fresh, row) = self.portal_row(&**client, portal, article_id).await?;
+        let rev_id: i64 = row.get(1);
         if rev_id != revision_id {
             return Ok(());
         }
         // A repeat visit can matter to a contributor even when today's view was counted.
-        for hook in &self.portal_help_hooks {
+        for (id, hook) in &self.portal_help_hooks {
             if let crate::PortalHelpHook::ArticleView(view) = hook {
-                let _ = view(db, &fresh, article_id, revision_id).await;
+                if view(db, crate::PortalHelpReader(&fresh), article_id, rev_id)
+                    .await
+                    .is_err()
+                {
+                    crate::portal::portal_help_hook_failed(id);
+                }
             }
         }
         let mut tx = self

@@ -167,21 +167,6 @@ pub struct Traced {
 }
 
 impl Knowledge {
-    /// Current publications for staff citation reads. Match results by article ID.
-    pub async fn articles_on(
-        &self,
-        client: &(impl GenericClient + Sync),
-        scope: &Scope,
-        article_ids: &[i64],
-        audience: &str,
-    ) -> Result<Vec<Revision>> {
-        if article_ids.len() > MAX_CITED || !AUDIENCES.contains(&audience) {
-            return Err(Error::Invalid);
-        }
-        let scope = self.fresh(client, scope, VIEW).await?;
-        store::published_by_ids(client, &scope, audience, article_ids).await
-    }
-
     /// Verify up to 20 stored slug or span citations against live publications.
     pub async fn check_citations(
         &self,

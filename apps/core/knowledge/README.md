@@ -50,8 +50,6 @@ Audiences form a three-rung visibility ladder (`internal`, `partner`, `external`
 | `core.knowledge.gap.record` | `core.knowledge.view` | Record an unanswered question (`without_approval`, PII-scrubbed, deduplicated) |
 | `core.knowledge.gap.list` | `core.knowledge.view` | List unanswered questions ordered by `ask_count` |
 
-For staff AI citations, `Knowledge::articles_on(client, scope, article_ids, audience)` reads current, unexpired publications for up to 20 article IDs with `core.knowledge.view`. Match results by article ID. Articles outside the requested audience are omitted.
-
 Staff answers link to the exact citation trace. Customer answers link to the signed-in Help article. Article reads return a URL for the exact revision.
 
 Save, transition and delete require the revision ID and version from the same read. For `unpublish`, use the current published revision’s `revision_id` and `version`, even when a newer revision is scheduled. For a review-only submission, send `submit_for_review: true` on create or save, or transition to `in_review`. Review-only submissions require a published company approval rule. Use `publish: true` to follow the current company rule or publish directly when none exists.
@@ -79,13 +77,15 @@ Portal downloads use the same Help permission as the article and stream through 
 
 ### Portal Help contributions
 
-Register each `PortalHelpHook` with its own `Contribution::new` ID under `bilibi_knowledge::PORTAL_HELP_HOOKS`. The [walkthrough](examples/knowledge-walkthrough.rs) registers all three. Keep access checks on `PORTAL_HOOKS`. A `PortalVisibilityHook::check` future can borrow both the proof client and portal scope for the duration of the check. These optional callbacks run after access checks and their errors do not block Help.
+Register each `PortalHelpHook` with its own `Contribution::new` ID under `bilibi_knowledge::PORTAL_HELP_HOOKS`. The [walkthrough](examples/knowledge-walkthrough.rs) registers all three. Keep access checks on `PORTAL_HOOKS`. A `PortalVisibilityHook::check` future can borrow both the proof client and portal scope for the duration of the check. These optional callbacks run after access checks. Help logs failed contributions by ID and continues serving the reader.
 
-- `PreferredLanguage` receives a proof client and the signed-in `PortalScope`. The first valid code in module and contribution ID order ranks matching articles first before pagination. Other languages remain available. An explicit language filter takes precedence.
-- `Search` receives the caller’s mutable `Db`, fresh `PortalScope` and trimmed search text, including searches with no matches. A nonblank `portal_search`, a Help URL with a search or a changed live search counts once. Redraws and page corrections do not count. Treat the text as private.
-- `ArticleView` receives the caller’s mutable `Db`, fresh `PortalScope`, article ID and revision ID on each current `portal_record_view`, including repeat visits. Socket refreshes, ratings and downloads do not count.
+All three callbacks receive a `PortalHelpReader`. It exposes the tenant ID, person ID and, for company customers, organisation ID. Use those IDs for tenant and customer scoping. Use `PortalHelpReader::begin` with the supplied unit of work and your module’s mutation boundary to attribute writes to the customer.
 
-Use the supplied unit of work and your module’s mutation boundary for any writes.
+- `PreferredLanguage` receives a proof client. The first valid code in module and contribution ID order ranks matching articles first before pagination. Other languages remain available. An explicit language filter takes precedence.
+- `Search` receives the caller’s mutable `Db` and trimmed search text, including searches with no matches. A nonblank `portal_search`, a Help URL with a search or a changed live search counts once. Redraws and page corrections do not count.
+- `ArticleView` receives the caller’s mutable `Db`, article ID and revision ID on each current `portal_record_view`, including repeat visits. Socket refreshes, ratings and downloads do not count.
+
+Register a contribution only in an installed module that owns the corresponding portal feature. Use reader IDs, searches and view history only for that feature. Keep search text out of logs and audit payloads. Declare any retained personal data through [Base Personal Data](../../base/personal_data/README.md) so access, erasure and retention apply.
 
 ## Privacy and scheduled work
 
