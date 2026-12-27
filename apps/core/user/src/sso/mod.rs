@@ -400,11 +400,12 @@ impl UserService {
                 .ok_or(Error::Unauthorized)?;
             let account = tx
                 .sql()
-                .query_one(
-                    "SELECT COALESCE(u.work_email,i.email) FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.id=$2 FOR KEY SHARE OF u FOR SHARE OF i",
+                .query_opt(
+                    "SELECT COALESCE(u.work_email,i.email) FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.id=$2 AND u.deleted_at IS NULL FOR KEY SHARE OF u FOR SHARE OF i",
                     &[&tenant, &s.user()],
                 )
                 .await?
+                .ok_or(Error::Unauthorized)?
                 .get::<_, String>(0);
             if config::claim(&identity.claims, &c.config.email_verified_claim) != Some(&json!(true))
                 || !email.eq_ignore_ascii_case(&account)
@@ -483,7 +484,10 @@ impl UserService {
             user = Some(id);
         }
         let user = user.ok_or(Error::Forbidden)?;
-        tx.sql().query_opt("SELECT id FROM users WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR SHARE",&[&tenant,&user]).await?.ok_or(Error::Unauthorized)?;
+        // Linking already holds the account. Keep that lock through commit.
+        if f.purpose != "link" {
+            tx.sql().query_opt("SELECT id FROM users WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR SHARE",&[&tenant,&user]).await?.ok_or(Error::Unauthorized)?;
+        }
         let account = self
             .authentication
             .authenticate_session(tx.sql(), tenant, user, None, Some(company), String::new())
@@ -610,13 +614,6 @@ impl UserService {
         tx.sql().query_opt("SELECT id FROM user_identity_providers WHERE tenant_id=$1 AND id=$2 AND version=$3 AND enabled FOR SHARE",&[&tenant,&provider,&version]).await?.ok_or(Error::Unauthorized)?;
         tx.sql().query_opt("SELECT id FROM user_identity_flows WHERE tenant_id=$1 AND id=$2 AND state='processing' AND expires_at>clock_timestamp() FOR UPDATE",&[&tenant,&f.id]).await?.ok_or(Error::Unauthorized)?;
         tx.sql().query_opt("SELECT id FROM user_external_identities WHERE tenant_id=$1 AND provider_id=$2 AND user_id=$3 FOR SHARE",&[&tenant,&provider,&user]).await?.ok_or(Error::Unauthorized)?;
-        let account = self
-            .authentication
-            .authenticate_session(tx.sql(), tenant, user, None, Some(company), String::new())
-            .await?;
-        if account.current_company().map(|id| id.get()) != Some(company) {
-            return Err(Error::Forbidden);
-        }
         let login = self
             .external_admission(&mut tx, &account, pending, provider)
             .await?;
