@@ -30,14 +30,6 @@ pub(super) async fn verify(
          (932,2,932,'Repair Disabled','disabled');"
     ).await?;
     let scope = &app.security.guard(db, token).await?;
-    let filter = json!({"without_desk":true,"search":"Repair "});
-    let result = contracts
-        .read(db, scope, "core.user.desk.list", &filter)
-        .await?;
-    let entries = result["result"].as_array().ok_or("missing desk list")?;
-    assert_eq!(entries.len(), 2);
-    assert_eq!(entries[0]["user_id"], 930);
-    assert_eq!(entries[1]["user_id"], 931);
     let html = users_page(
         db,
         pages,
@@ -93,12 +85,7 @@ pub(super) async fn verify(
         WHERE d.tenant_id=2 AND d.company_id=100 AND u.person_id IS NULL AND d.user_id BETWEEN 930 AND 932 ORDER BY d.user_id)", &[]
     ).await?.get(0);
     assert_eq!(assigned, [930, 931]);
-    let result = contracts
-        .read(db, scope, "core.user.desk.list", &filter)
-        .await?;
-    assert_eq!(result["result"], json!([]));
-    println!(
-        "PASS: Users and the AI filter agree and the one-click repair seats only active staff"
-    );
+    assert!(!html.contains("users-missing-desks"));
+    println!("PASS: the Users filter and one-click repair cover only active staff without a desk");
     Ok(())
 }

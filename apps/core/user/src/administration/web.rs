@@ -652,6 +652,12 @@ impl Index {
                 "desks".into(),
                 match user.desks.as_deref() {
                     Some(desks) => Html::text(desks),
+                    None if !grants.desk_manage
+                        && cross_recovery.is_none()
+                        && user.membership == Membership::Active =>
+                    {
+                        bilibi_ui::status_badge(BadgeKind::Neutral, "No desk")
+                    }
                     None => self.repairs.row(user.id)?,
                 },
             );

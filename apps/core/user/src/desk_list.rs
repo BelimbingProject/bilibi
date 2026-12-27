@@ -55,7 +55,6 @@ struct DeskQuery<'a> {
     search: &'a str,
     /// Only the desks at this company, without the staff who have none.
     company: Option<i64>,
-    without_desk: bool,
     limit: i64,
     offset: i64,
 }
@@ -70,11 +69,6 @@ async fn search(
 ) -> Result<(Vec<StaffDeskRow>, i64)> {
     let pattern = (!query.search.is_empty()).then(|| format!("%{}%", escape_like(query.search)));
     let order = "lower(display_name) ASC, lower(COALESCE(company_name, '')) ASC, sort_id ASC";
-    let unseated = if query.without_desk {
-        crate::missing_desks::MISSING.to_owned()
-    } else {
-        format!("{ACCOUNTS} AND NOT EXISTS (SELECT 1 FROM {LIVE_DESKS} d WHERE d.tenant_id=u.tenant_id AND d.user_id=u.id)")
-    };
     let matching = format!(
         "WITH unified AS ( \
              SELECT d.user_id AS user_id, d.user_name AS display_name, \
@@ -85,13 +79,16 @@ async fn search(
              JOIN users u ON u.tenant_id = d.tenant_id AND u.id = d.user_id \
              JOIN user_identities i ON i.id = u.identity_id AND i.deleted_at IS NULL \
              JOIN companies c ON c.tenant_id = d.tenant_id AND c.id = d.company_id \
-             WHERE d.tenant_id = $1 AND NOT $4::bool \
+             WHERE d.tenant_id = $1 \
              UNION ALL \
              SELECT u.id AS user_id, u.name AS display_name, \
                     COALESCE(u.work_email, i.email) AS email, NULL::bigint AS company_id, \
                     NULL::text AS company_name, \
                     false AS company_archived, u.id AS sort_id \
-             {unseated} \
+             {ACCOUNTS} \
+               AND NOT EXISTS ( \
+                   SELECT 1 FROM {LIVE_DESKS} d \
+                   WHERE d.tenant_id = u.tenant_id AND d.user_id = u.id) \
          ), matching AS ( \
              SELECT * FROM unified \
              WHERE ($2::text IS NULL OR display_name ILIKE $2 OR email ILIKE $2 \
@@ -104,13 +101,12 @@ async fn search(
             &format!(
                 "{matching} SELECT user_id, display_name, email, company_id, company_name, \
                         company_archived, count(*) OVER () AS total \
-                 FROM matching ORDER BY {order} LIMIT $5 OFFSET $6"
+                 FROM matching ORDER BY {order} LIMIT $4 OFFSET $5"
             ),
             &[
                 &scope.tenant(),
                 &pattern,
                 &query.company,
-                &query.without_desk,
                 &query.limit,
                 &query.offset,
             ],
@@ -121,12 +117,7 @@ async fn search(
         None if query.offset > 0 => client
             .query_one(
                 &format!("{matching} SELECT count(*) FROM matching"),
-                &[
-                    &scope.tenant(),
-                    &pattern,
-                    &query.company,
-                    &query.without_desk,
-                ],
+                &[&scope.tenant(), &pattern, &query.company],
             )
             .await?
             .get(0),
@@ -149,16 +140,11 @@ impl List {
         if !(1..=1_000_000).contains(&page) || !(1..=100).contains(&page_size) {
             return Err(Error::Invalid);
         }
-        let without_desk = input["without_desk"].as_bool().unwrap_or(false);
-        if without_desk {
-            crate::missing_desks::authorize(client, scope).await?;
-        }
         let (rows, total) = search(
             client,
             scope,
             &DeskQuery {
                 search: input["search"].as_str().unwrap_or_default().trim(),
-                without_desk,
                 company: input["company_id"].as_i64(),
                 limit: page_size,
                 offset: (page - 1) * page_size,
@@ -195,7 +181,6 @@ impl ReadHandler for List {
 pub(crate) fn list_schema() -> Value {
     json!({"type":"object","properties":{
         "company_id":{"type":"integer","minimum":1,"description":"Only the desks at this company. Staff without a desk are left out."},
-        "without_desk":{"type":"boolean","description":"Only active staff without a desk. Requires permission to list users and manage desks."},
         "search":{"type":"string","maxLength":200,"description":"Part of a name, sign-in email or company name. \"No desk\" finds staff without one."},
         "page":{"type":"integer","minimum":1,"maximum":1_000_000},
         "page_size":{"type":"integer","minimum":1,"maximum":100,"description":"Default 50."}

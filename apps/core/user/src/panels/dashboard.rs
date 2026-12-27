@@ -1,11 +1,12 @@
 //! The dashboard entries (`dashboard.users`, `dashboard.people`):
 //! account counts as a stat strip, and the first five accounts that have a
 //! desk in a company the actor can list, on the shared flexible table. Both
-//! refresh under `admin.user.list`. A missing desk is not a refusal.
-use super::{event, recent_users, render, verified_badge, Listed, Strong};
+//! read `summary` once per refresh period the dashboard asks for, under
+//! `admin.user.list`. A missing desk is not a refusal.
+use super::{event, render, summary, verified_badge, Listed, Strong, Summary};
 use crate::{contributions::LIST, web::Pages};
 use askama::Template;
-use bilibi_dashboard::{PanelArgs, PanelCache};
+use bilibi_dashboard::PanelArgs;
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_security::Scope;
@@ -25,10 +26,10 @@ bilibi_table_columns::table_columns! { "core/user",
 enum Read {
     /// The actor may not list accounts.
     Hidden,
-    Accounts(Vec<Listed>),
+    Accounts(Summary),
 }
 impl Read {
-    fn accounts(&self) -> Option<&[Listed]> {
+    fn accounts(&self) -> Option<&Summary> {
         match self {
             Self::Accounts(summary) => Some(summary),
             Self::Hidden => None,
@@ -57,7 +58,7 @@ impl Cache {
                 let client = db.get().await?;
                 let companies = bilibi_company::work_companies(&**client, scope, &[LIST]).await?;
                 let ids: Vec<i64> = companies.iter().map(|company| company.id.get()).collect();
-                Read::Accounts(recent_users(&**client, scope, &ids).await?)
+                Read::Accounts(summary(&**client, scope, &ids).await?)
             } else {
                 Read::Hidden
             };
@@ -70,14 +71,14 @@ impl Cache {
 pub(crate) struct Stats {
     pages: Pages,
     args: PanelArgs,
-    cache: PanelCache,
+    cache: Cache,
 }
 impl Stats {
     pub fn new(pages: Pages, request: &PageRequest<'_, Scope>) -> Result<Self> {
         Ok(Self {
             pages,
             args: PanelArgs::from_request(request)?,
-            cache: PanelCache::default(),
+            cache: Cache { read: None },
         })
     }
 }
@@ -87,20 +88,12 @@ impl LiveState<Scope, Error> for Stats {
             if !matches!(request.input, LiveInput::Refresh) {
                 return Err(Error::Invalid);
             }
-            if let Some(html) = self.cache.fresh(&self.args) {
-                return Ok(LiveBody {
-                    html: html.to_owned(),
-                    rows: 1,
-                    ..LiveBody::default()
-                });
-            }
-            let accounts = if self.pages.allowed(request.db, request.scope, LIST).await? {
-                let client = request.db.get().await?;
-                Some(super::counts(&**client, request.scope).await?)
-            } else {
-                None
-            };
-            let (total, verified, unverified) = match &accounts {
+            let read = self
+                .cache
+                .summary(request.db, &self.pages, request.scope, &self.args)
+                .await?;
+            let accounts = read.accounts();
+            let (total, verified, unverified) = match accounts {
                 Some(summary) => (
                     summary.total.to_string(),
                     summary.verified.to_string(),
@@ -124,7 +117,7 @@ impl LiveState<Scope, Error> for Stats {
                 ],
             })?;
             Ok(LiveBody {
-                html: self.cache.store(html.to_string()),
+                html: html.to_string(),
                 rows: 1,
                 ..LiveBody::default()
             })
@@ -202,7 +195,7 @@ impl LiveState<Scope, Error> for People {
                 .summary(request.db, &self.pages, request.scope, &self.args)
                 .await?;
             let accounts = read.accounts();
-            let users: &[Listed] = accounts.unwrap_or_default();
+            let users: &[Listed] = accounts.map_or(&[], |s| s.users.as_slice());
             if rows_changed {
                 self.columns.load(users, Listed::key);
             }

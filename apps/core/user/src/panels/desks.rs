@@ -310,7 +310,15 @@ impl Desks {
         };
         let limit = self.list.page_size as i64;
         let offset = self.list.offset() as i64;
-        let mut entries = client
+        // Read the rows and first-desk eligibility from the same snapshot.
+        let tx = db
+            .get_mut_to_read()
+            .await?
+            .build_transaction()
+            .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+            .start()
+            .await?;
+        let mut entries = tx
             .query(
                 &sql,
                 &[&scope.tenant(), &self.id, &limit, &offset, &search_pattern],
@@ -318,7 +326,7 @@ impl Desks {
             .await?;
         if entries.is_empty() && self.list.page > 1 {
             self.list.page = 1;
-            entries = client
+            entries = tx
                 .query(
                     &sql,
                     &[&scope.tenant(), &self.id, &limit, &0_i64, &search_pattern],
@@ -327,10 +335,12 @@ impl Desks {
         }
         let total = entries.first().map_or(0, |row| row.get::<_, i64>("total")) as u64;
         self.repair = if !self.company && total == 0 && self.list.search.is_empty() && can_manage {
-            crate::missing_desks::for_user(&**client, scope, self.id).await?
+            crate::missing_desks::for_user(&*tx, scope, self.id).await?
         } else {
             None
         };
+        tx.commit().await?;
+        let client = db.get().await?;
         let manageable_company_ids: HashSet<i64> = if self.company || !can_manage {
             HashSet::new()
         } else {
@@ -648,7 +658,13 @@ impl LiveState<Scope, Error> for Desks {
                                 contract: "core.user.desk.set",
                             };
                             let key = value["key"].as_str().ok_or(Error::Invalid)?;
-                            let repair = self.repair.as_ref().ok_or(Error::Forbidden)?;
+                            let Some(repair) = &self.repair else {
+                                self.notice = Some((
+                                    NoticeKind::Error,
+                                    "Check the updated desks before trying again.".into(),
+                                ));
+                                return self.view(request.db, request.scope).await;
+                            };
                             self.notice = Some(
                                 match repair
                                     .submit(request.db, &self.pages.contracts, &call, key)

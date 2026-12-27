@@ -1,4 +1,4 @@
-//! One population for the Users error, the desk list, the home count and the
+//! One population for the Users error and filter, the home count and the
 //! conditional write. The sign-in standing check belongs to live_staff_from.
 use crate::staff_choices::live_staff_from;
 use bilibi_agent_api::page::{Call, PageContracts};
@@ -17,16 +17,12 @@ pub(crate) const MISSING: &str = concat!(
 );
 const STALE_REPAIR: &str = "Check the updated list of users without desks before trying again.";
 
-pub(crate) async fn authorize(client: &(impl GenericClient + Sync), scope: &Scope) -> Result<()> {
+async fn authorize(client: &(impl GenericClient + Sync), scope: &Scope) -> Result<()> {
     bilibi_authz::authorize_key(client, scope, crate::DESK_MANAGE).await?;
     bilibi_authz::authorize_key(client, scope, crate::LIST).await
 }
 
-pub(crate) async fn missing(
-    client: &(impl GenericClient + Sync),
-    scope: &Scope,
-    user: i64,
-) -> Result<bool> {
+async fn missing(client: &(impl GenericClient + Sync), scope: &Scope, user: i64) -> Result<bool> {
     Ok(client
         .query_opt(
             &format!("SELECT 1 {MISSING} AND u.id=$2"),
@@ -197,10 +193,10 @@ impl Repairs {
         key: &str,
     ) -> bilibi_agent_api::Result<(String, bool)> {
         let Some(company) = &self.company else {
-            return Err(Error::Forbidden.into());
+            return Err(Error::Refused(STALE_REPAIR.into()).into());
         };
         let Some(key) = key.strip_prefix(&format!("{}:", company.id)) else {
-            return Err(Error::Invalid.into());
+            return Err(Error::Refused(STALE_REPAIR.into()).into());
         };
         let ids = if key.starts_with("batch:") {
             if key != self.batch_key() {
@@ -210,7 +206,7 @@ impl Repairs {
         } else {
             let user = bilibi_ui::params::positive_id(Some(key))
                 .filter(|id| self.visible.contains(id))
-                .ok_or(Error::Invalid)?;
+                .ok_or_else(|| Error::Refused(STALE_REPAIR.into()))?;
             vec![user]
         };
         let message = assign(db, contracts, call, company, &ids).await?;

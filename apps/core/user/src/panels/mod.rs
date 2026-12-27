@@ -99,34 +99,34 @@ pub(crate) async fn unlinked_accounts(
     Ok(rows.iter().map(PersonAccount::from_row).collect())
 }
 
-/// Keep the recent-accounts table restricted to the companies the reader
-/// can list. Only the Users tile counts the whole tenant's active staff.
-pub(crate) struct Counts {
+/// Account counts and the first five accounts that have a desk in one of
+/// `companies`, in one statement. A person with desks in several of them is
+/// one row; the company column names those desks.
+pub(crate) struct Summary {
     pub total: i64,
     pub verified: i64,
+    pub users: Vec<Listed>,
 }
-pub(crate) async fn counts(client: &(impl GenericClient + Sync), scope: &Scope) -> Result<Counts> {
-    let row=client.query_one(concat!(
-        "SELECT count(*),count(CASE WHEN u.work_email IS NULL THEN i.email_verified_at WHEN lower(u.work_email)=u.recovery_email THEN u.recovery_verified_at END) ",
-        crate::staff_choices::live_staff_from!()
-    ), &[&scope.tenant()]).await?;
-    Ok(Counts {
-        total: row.get(0),
-        verified: row.get(1),
-    })
-}
-pub(crate) async fn recent_users(
+pub(crate) async fn summary(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
     companies: &[i64],
-) -> Result<Vec<Listed>> {
+) -> Result<Summary> {
     let rows = client
         .query(
-            "SELECT u.id,u.name,COALESCE(u.work_email,i.email),CASE WHEN u.work_email IS NULL THEN i.email_verified_at WHEN lower(u.work_email)=u.recovery_email THEN u.recovery_verified_at END,NULL::bigint,(SELECT string_agg(c.name,', ' ORDER BY c.name) FROM user_desks d JOIN companies c ON c.tenant_id=d.tenant_id AND c.id=d.company_id AND c.deleted_at IS NULL WHERE d.tenant_id=u.tenant_id AND d.user_id=u.id AND d.company_id=ANY($2)) FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.kind='staff' AND u.deleted_at IS NULL AND EXISTS (SELECT 1 FROM user_desks d WHERE d.tenant_id=u.tenant_id AND d.user_id=u.id AND d.company_id=ANY($2)) ORDER BY u.id LIMIT 5",
+            "SELECT u.id,u.name,COALESCE(u.work_email,i.email),CASE WHEN u.work_email IS NULL THEN i.email_verified_at WHEN lower(u.work_email)=u.recovery_email THEN u.recovery_verified_at END,NULL::bigint,(SELECT string_agg(c.name,', ' ORDER BY c.name) FROM user_desks d JOIN companies c ON c.tenant_id=d.tenant_id AND c.id=d.company_id AND c.deleted_at IS NULL WHERE d.tenant_id=u.tenant_id AND d.user_id=u.id AND d.company_id=ANY($2)),count(*) OVER () AS total,count(CASE WHEN u.work_email IS NULL THEN i.email_verified_at WHEN lower(u.work_email)=u.recovery_email THEN u.recovery_verified_at END) OVER () AS verified FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.kind='staff' AND u.deleted_at IS NULL AND EXISTS (SELECT 1 FROM user_desks d WHERE d.tenant_id=u.tenant_id AND d.user_id=u.id AND d.company_id=ANY($2)) ORDER BY u.id LIMIT 5",
             &[&scope.tenant(), &companies],
         )
         .await?;
-    Ok(rows.iter().map(Listed::from_row).collect())
+    let (total, verified) = rows
+        .first()
+        .map(|row| (row.get::<_, i64>(6), row.get::<_, i64>(7)))
+        .unwrap_or_default();
+    Ok(Summary {
+        total,
+        verified,
+        users: rows.iter().map(Listed::from_row).collect(),
+    })
 }
 
 pub(crate) fn render(template: &impl Template) -> Result<Html> {
