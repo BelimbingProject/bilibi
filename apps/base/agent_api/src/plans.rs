@@ -851,6 +851,14 @@ impl Plans {
         review: CommitReview,
         request_key: &str,
     ) -> std::result::Result<Value, DoorError> {
+        // Older clients omit the key. Refuse before preparing any owner inputs.
+        if request_key.trim().is_empty() {
+            return Err(crate::invalid(
+                "request_key",
+                "Update your client to send the original plan’s request_key with every commit and retry.",
+            )
+            .into());
+        }
         self.commit_inner(
             db,
             CommitRequest {
