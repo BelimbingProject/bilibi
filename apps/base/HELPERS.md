@@ -28,6 +28,7 @@ Before writing a small helper, use one of these. To add one, give a public Base 
 | `bilibi_ui::file_size` | Show a byte count as B, KB or MB. | `let size = bilibi_ui::file_size(48_213);` | [ui/src/components.rs](ui/src/components.rs) |
 | `bilibi_ui::forbidden` | Format the permission refusal for `action` with the administrator next step. | `bilibi_ui::forbidden("view units")` | [ui/src/feedback.rs](ui/src/feedback.rs) |
 | `bilibi_ui::forbidden_server_owner` | Format a server-wide permission refusal for `action` with the server owner next step. | `bilibi_ui::forbidden_server_owner("change the software")` | [ui/src/feedback.rs](ui/src/feedback.rs) |
+| `bilibi_ui::forbidden_without_permission` | Format the permission refusal for `action` naming the `permission` to ask an administrator for. | `bilibi_ui::forbidden_without_permission("manage customer relationships", "Edit customers")` | [ui/src/feedback.rs](ui/src/feedback.rs) |
 | `bilibi_ui::params::blank_to_none` | Trim text; `None` when it is absent or only whitespace. | `let note = bilibi_ui::params::blank_to_none(Some(&draft.note));` | [ui/src/params.rs](ui/src/params.rs) |
 | `bilibi_ui::stale_record` | Return the refusal shown when another edit changed the record first. | `bilibi_ui::stale_record()` | [ui/src/feedback.rs](ui/src/feedback.rs) |
 | `bilibi_ui::status_badge` | Render a status badge of `kind` showing `text`. | `.slot("status", bilibi_ui::status_badge(BadgeKind::Success, "Posted"))` | [ui/src/components.rs](ui/src/components.rs) |

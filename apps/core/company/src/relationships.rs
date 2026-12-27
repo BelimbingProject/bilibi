@@ -724,9 +724,9 @@ pub(crate) async fn authorize_role(
     if decide_proof(client, scope, right).await?.allowed {
         return Ok(());
     }
-    Err(Error::Refused(organisation::forbidden_without_permission(
+    Err(Error::Refused(bilibi_ui::forbidden_without_permission(
         &format!("manage {role_code} relationships"),
-        right,
+        organisation::permission_label(right),
     )))
 }
 

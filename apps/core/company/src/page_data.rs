@@ -312,9 +312,9 @@ pub(crate) async fn authorize_parent_change(
         if touches_own && !organisation::reaches_tenant_proof(client, scope).await? {
             return Err(crate::WriteError::Invalid(vec![FieldError::new(
                 "parent_id",
-                organisation::forbidden_without_permission(
+                bilibi_ui::forbidden_without_permission(
                     "change the parent of one of the organisation's own companies",
-                    crate::TENANT_WIDE,
+                    organisation::permission_label(crate::TENANT_WIDE),
                 ),
             )]));
         }

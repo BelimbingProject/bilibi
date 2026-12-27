@@ -271,14 +271,6 @@ pub(crate) fn permission_label(capability: &str) -> &str {
         _ => capability,
     }
 }
-/// Refusal wording naming both the action and the permission to ask an
-/// administrator for.
-pub(crate) fn forbidden_without_permission(action: &str, capability: &str) -> String {
-    format!(
-        "You do not have permission to {action}. Ask an administrator for the {} permission.",
-        permission_label(capability)
-    )
-}
 /// What a person who may not change this company's record is told, naming the
 /// permission to ask for: a tenant's own Sales role may not hold it.
 pub async fn record_refusal(
@@ -950,9 +942,9 @@ async fn check_create_parent(
             let message = if reaches_without_tenant_wide(scope, parent)
                 || holds_proof(client, scope, VIEW).await?
             {
-                forbidden_without_permission(
+                bilibi_ui::forbidden_without_permission(
                     "add a company under one of the organisation's own companies",
-                    TENANT_WIDE,
+                    permission_label(TENANT_WIDE),
                 )
             } else {
                 bilibi_ui::forbidden("add a company under this one")

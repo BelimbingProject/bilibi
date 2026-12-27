@@ -195,7 +195,8 @@ pub(super) async fn detail(
         can_create,
         settings_allowed,
         can_target,
-        can_change_hierarchy,
+        can_change_parent,
+        can_add_subsidiary,
     ) = {
         let connection = db.get().await?;
         let client = &**connection;
@@ -206,10 +207,13 @@ pub(super) async fn detail(
         let editable = can_update
             && !company.archived()
             && crate::may_change_record(client, scope, id).await?;
-        let in_tenant_own = crate::setup::tenant_own(client, scope)
-            .await?
-            .contains(&id);
-        let can_change_hierarchy = !in_tenant_own || can_tenant_wide;
+        let own = crate::setup::tenant_own(client, scope).await?;
+        let in_tenant_own = own.contains(&id);
+        let parent_in_tenant_own = company
+            .parent_id
+            .is_some_and(|parent| own.contains(&parent));
+        let can_change_parent = (!in_tenant_own && !parent_in_tenant_own) || can_tenant_wide;
+        let can_add_subsidiary = !in_tenant_own || can_tenant_wide;
         let can_create = bilibi_authz::holds(client, scope, crate::CREATE).await?;
         let hierarchy = crate::hierarchy::hierarchy(client, scope, id).await?;
         let primary = crate::primary::is_primary(client, scope, id).await?;
@@ -228,7 +232,8 @@ pub(super) async fn detail(
             can_create,
             settings_allowed,
             can_target,
-            can_change_hierarchy,
+            can_change_parent,
+            can_add_subsidiary,
         )
     };
 
@@ -411,7 +416,7 @@ pub(super) async fn detail(
                     masked: &masked,
                     picklists,
                     editable,
-                    parent_editable: editable && can_change_hierarchy,
+                    parent_editable: editable && can_change_parent,
                     zone_editable: editable && can_target,
                     workspace,
                     display,
@@ -433,7 +438,7 @@ pub(super) async fn detail(
                     scope,
                     &company,
                     &masked,
-                    can_create && editable && can_change_hierarchy,
+                    can_create && editable && can_add_subsidiary,
                     workspace,
                     children_columns,
                 )

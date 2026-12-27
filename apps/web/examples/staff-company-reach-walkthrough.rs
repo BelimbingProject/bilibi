@@ -537,7 +537,7 @@ async fn main() -> Result<()> {
             )],
         )
         .await?;
-    let partner_link_id = partner_saved["results"][0]["result"]["id"]
+    let partner_link_id = partner_saved["results"][0]["result"]["result"]["id"]
         .as_i64()
         .ok_or("missing partner link id")?;
     proof
@@ -650,7 +650,7 @@ async fn main() -> Result<()> {
                 )],
             )
             .await?;
-        let external_id = external_saved["results"][0]["result"]["id"]
+        let external_id = external_saved["results"][0]["result"]["result"]["id"]
             .as_i64()
             .ok_or("missing external link id")?;
         proof.cannot_edit(db, &sam, others).await?;
@@ -985,7 +985,7 @@ async fn main() -> Result<()> {
             )],
         )
         .await?;
-    let tw_link_id = tw_link["results"][0]["result"]["id"]
+    let tw_link_id = tw_link["results"][0]["result"]["result"]["id"]
         .as_i64()
         .ok_or("missing tenant-wide link id")?;
     proof

@@ -125,7 +125,8 @@ pub use error_page::{
     DebugFrame, DebugReport, ErrorCopy,
 };
 pub use feedback::{
-    forbidden, forbidden_server_owner, stale_record, status_badges, Alert, ConfirmDialog,
+    forbidden, forbidden_server_owner, forbidden_without_permission, stale_record, status_badges,
+    Alert, ConfirmDialog,
     ConnectionBanners, CreateDialog, DestructiveConfirm, ErrorSummary, Flash, FlashGroup, FlashMap,
     FloatingFlashGroup, Modal, ModalWidth, NoticeKind, PanelNotice, StatusKind, SummaryItem, Tab,
     Tabs, AUTO_DISMISS_MS, NO_FLASH,

@@ -1977,7 +1977,10 @@ impl Panel {
             PartyId::Organisation(company) => {
                 let client = db.get().await?;
                 let can_edit_company = bilibi_authz::holds_proof(&**client, scope, UPDATE).await?
-                    && organisation::may_change_record(&**client, scope, company.get()).await?;
+                    && organisation::may_change_record(&**client, scope, company.get()).await?
+                    && organisation::require_writable(&**client, scope, company.get(), false)
+                        .await
+                        .is_ok();
                 if can_edit_company {
                     let mut any = has_assignable_role(&**client, scope).await?;
                     if !any {
