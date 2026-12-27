@@ -561,7 +561,7 @@ impl TabsState {
                 }
             }
             "mark_current" => {
-                let (source_id, version) = super::reviewed_source(value)?;
+                let (source_id, version) = super::event_revision(value)?;
                 let article_id = value["article_id"]
                     .as_str()
                     .and_then(|s| s.parse::<i64>().ok())

@@ -266,6 +266,7 @@ impl ArticlePage {
             ..BackLink::default()
         })?;
         if is_active_view && !self.editing_body {
+            let key = format!("{}:{}", rev.id, rev.version);
             if rev.status == "draft" && (can_publish || (governed && can_author)) {
                 let (label, working) = if governed {
                     ("Submit for review", "Submitting…")
@@ -277,8 +278,8 @@ impl ArticlePage {
                     button_type: "button",
                     variant: ButtonVariant::Primary,
                     event: "transition_article",
-                    name: "to",
-                    value: "publish",
+                    name: "key",
+                    value: &format!("publish:{key}"),
                     working,
                     body: Html::text(label),
                     ..Button::default()
@@ -289,8 +290,8 @@ impl ArticlePage {
                     button_type: "button",
                     variant: ButtonVariant::Primary,
                     event: "transition_article",
-                    name: "to",
-                    value: "publish",
+                    name: "key",
+                    value: &format!("publish:{key}"),
                     working: "Publishing…",
                     body: Html::text("Publish now"),
                     ..Button::default()
@@ -300,8 +301,8 @@ impl ArticlePage {
                     id: "knowledge-article-recall",
                     button_type: "button",
                     event: "transition_article",
-                    name: "to",
-                    value: "draft",
+                    name: "key",
+                    value: &format!("draft:{key}"),
                     working: "Returning…",
                     body: Html::text("Return to draft"),
                     ..Button::default()
@@ -312,8 +313,8 @@ impl ArticlePage {
                     id: "knowledge-article-unpublish",
                     button_type: "button",
                     event: "transition_article",
-                    name: "to",
-                    value: "unpublish",
+                    name: "key",
+                    value: &format!("unpublish:{key}"),
                     working: "Unpublishing…",
                     body: Html::text("Unpublish"),
                     ..Button::default()
@@ -328,6 +329,8 @@ impl ArticlePage {
                     button_type: "button",
                     variant: ButtonVariant::Danger,
                     event: "ask_delete_article",
+                    name: "key",
+                    value: &key,
                     body: Html::text(if rev.status == "draft" {
                         "Delete draft"
                     } else {
@@ -535,7 +538,8 @@ impl ArticlePage {
                     on: rev.for_support,
                     event: "toggle_support",
                     disabled: !editable,
-                    ..bilibi_ui::Toggle::default()
+                    name: "key",
+                    value: &format!("{}:{}:{}", !rev.for_support, rev.id, rev.version),
                 })?,
             });
         }

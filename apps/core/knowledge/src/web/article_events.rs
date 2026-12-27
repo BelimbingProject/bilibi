@@ -4,7 +4,7 @@ use super::{
         field_label, format_items, parse_items, ArticlePage, LocalizeModal, HISTORY_ANCHOR,
         INLINE_FIELDS,
     },
-    article_path, event, Refusal, INDEX, UPLOAD_FILES,
+    article_path, event, event_revision, parse_revision_key, Refusal, INDEX, UPLOAD_FILES,
 };
 use crate::ARTICLE_RECORD;
 use bilibi_database::{Db, Error, Result};
@@ -12,6 +12,14 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{page::*, params, CommitStatus, StatusKind, Uploads};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+
+fn revision_action(value: &Value) -> Result<(&str, (i64, i64))> {
+    let (action, key) = value["key"]
+        .as_str()
+        .and_then(|value| value.split_once(':'))
+        .ok_or(Error::Invalid)?;
+    Ok((action, parse_revision_key(key)?))
+}
 
 impl ArticlePage {
     pub(crate) async fn handle(
@@ -30,11 +38,8 @@ impl ArticlePage {
                 self.save_inline_field(db, scope, credential, value).await?;
             }
             "toggle_support" => {
-                let rev = self
-                    .pages
-                    .knowledge
-                    .revision(db, scope, self.article_id, None)
-                    .await?;
+                let (support, (revision_id, version)) = revision_action(value)?;
+                let for_support = support.parse::<bool>().map_err(|_| Error::Invalid)?;
                 match self
                     .pages
                     .submit(
@@ -45,9 +50,9 @@ impl ArticlePage {
                         "core.knowledge.article.save",
                         json!({
                             "article_id": self.article_id,
-                            "revision_id": self.shown.0,
-                            "version": self.shown.1,
-                            "for_support": !rev.for_support,
+                            "revision_id": revision_id,
+                            "version": version,
+                            "for_support": for_support,
                         }),
                         "The article could not be updated.",
                     )
@@ -144,13 +149,7 @@ impl ArticlePage {
                 }
             }
             "transition_article" => {
-                let to = value["to"].as_str().ok_or(Error::Invalid)?;
-                let rev = self
-                    .pages
-                    .knowledge
-                    .revision(db, scope, self.article_id, None)
-                    .await?;
-                let recall = to == "draft" && rev.status == "in_review";
+                let (to, (revision_id, version)) = revision_action(value)?;
                 match self
                     .pages
                     .submit(
@@ -161,10 +160,10 @@ impl ArticlePage {
                         "core.knowledge.article.transition",
                         json!({
                             "article_id": self.article_id,
-                            "revision_id": self.shown.0,
-                            "version": self.shown.1,
+                            "revision_id": revision_id,
+                            "version": version,
                             "to": to,
-                            "recall": recall,
+                            "recall": to == "draft",
                         }),
                         "The article status could not be changed.",
                     )
@@ -188,7 +187,7 @@ impl ArticlePage {
                 }
             }
             "ask_delete_article" => {
-                self.confirm_delete = Some(self.shown);
+                self.confirm_delete = Some(event_revision(value)?);
             }
             "cancel_delete_article" => {
                 self.confirm_delete = None;
@@ -228,6 +227,7 @@ impl ArticlePage {
                 }
             }
             "upload_files" => {
+                let (revision_id, version) = event_revision(value)?;
                 if self.uploads.ready(UPLOAD_FILES).is_empty() {
                     self.notice = Some((
                         StatusKind::Info,
@@ -243,7 +243,7 @@ impl ArticlePage {
                         credential,
                         "upload_files",
                         "core.knowledge.article.save",
-                        json!({"article_id": self.article_id, "revision_id": self.shown.0, "version": self.shown.1}),
+                        json!({"article_id": self.article_id, "revision_id": revision_id, "version": version}),
                         &mut self.uploads,
                         "The files could not be attached.",
                     )
@@ -259,7 +259,7 @@ impl ArticlePage {
                 }
             }
             "remove_file" => {
-                let public_id = value["public_id"].as_str().ok_or(Error::Invalid)?;
+                let (public_id, (revision_id, version)) = revision_action(value)?;
                 match self
                     .pages
                     .submit(
@@ -270,8 +270,8 @@ impl ArticlePage {
                         "core.knowledge.article.save",
                         json!({
                             "article_id": self.article_id,
-                            "revision_id": self.shown.0,
-                            "version": self.shown.1,
+                            "revision_id": revision_id,
+                            "version": version,
                             "remove_files": [public_id],
                         }),
                         "The file could not be removed.",
@@ -464,7 +464,7 @@ impl ArticlePage {
                 }
             }
             "mark_current" => {
-                let (source_id, version) = super::reviewed_source(value)?;
+                let (source_id, version) = event_revision(value)?;
                 match self
                     .pages
                     .submit(

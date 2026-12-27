@@ -349,11 +349,12 @@ pub(crate) fn render(template: impl Template) -> Result<Html> {
     Html::render(&template).map_err(|_| Error::Internal)
 }
 
-fn reviewed_source(value: &Value) -> Result<(i64, i64)> {
-    let (id, version) = value["key"]
-        .as_str()
-        .and_then(|s| s.split_once(':'))
-        .ok_or(Error::Invalid)?;
+fn event_revision(value: &Value) -> Result<(i64, i64)> {
+    parse_revision_key(value["key"].as_str().ok_or(Error::Invalid)?)
+}
+
+fn parse_revision_key(key: &str) -> Result<(i64, i64)> {
+    let (id, version) = key.split_once(':').ok_or(Error::Invalid)?;
     Ok((
         bilibi_ui::params::positive_id(Some(id)).ok_or(Error::Invalid)?,
         bilibi_ui::params::positive_id(Some(version)).ok_or(Error::Invalid)?,

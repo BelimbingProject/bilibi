@@ -11,7 +11,7 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     flex_table::Cell, status_badge, ActionLink, Alert, BadgeKind, BuiltinColumn, Button,
     ButtonVariant, Card, Choice, Cluster, Combobox, ExpandableCard, Field, FlexRow, FlexTable,
-    Form, Html, IconButton, ListColumns, Modal, ModalWidth, PickerHit, RecordPicker,
+    Form, Html, IconButton, InputKind, ListColumns, Modal, ModalWidth, PickerHit, RecordPicker,
     SectionHeading, StatusKind,
 };
 
@@ -23,6 +23,7 @@ impl ArticlePage {
         view: &ArticleView,
         editable: bool,
     ) -> Result<Html> {
+        let key = format!("{}:{}", view.revision.id, view.revision.version);
         let mut body = render(SectionHeading {
             id: "knowledge-files-heading",
             title: "Attachments",
@@ -63,8 +64,8 @@ impl ArticlePage {
                     row.push(render(IconButton {
                         id: &format!("knowledge-file-rm-{}", f.public_id),
                         event: "remove_file",
-                        name: "public_id",
-                        value: &f.public_id,
+                        name: "key",
+                        value: &format!("{}:{key}", f.public_id),
                         aria_label: &format!("Remove {}", f.name),
                         ..IconButton::delete("Remove")
                     })?);
@@ -91,10 +92,17 @@ impl ArticlePage {
                     ..Button::default()
                 })?
             };
+            let mut fields = render(file_input)?;
+            fields.push(&render(
+                Field::named("key")
+                    .id("knowledge-upload-revision")
+                    .kind(InputKind::Hidden)
+                    .value(&key),
+            )?);
             body.push(&render(Form {
                 id: "knowledge-upload-form",
                 event: "upload_files",
-                body: render(file_input)?,
+                body: fields,
                 actions,
                 ..Form::default()
             })?);

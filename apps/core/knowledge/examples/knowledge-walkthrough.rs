@@ -1866,6 +1866,70 @@ async fn main() -> Result<(), BoxError> {
             "adding a browser tag keeps the API-authored tag with a comma intact",
         )?;
 
+        let displayed = knowledge.revision(db, &manager, draft_id, None).await?;
+        let publish_key = format!("publish:{}:{}", displayed.id, displayed.version);
+        let before_refresh = editor
+            .update(LiveRequest {
+                db,
+                scope: &manager,
+                credential: &mgr_tok,
+                input: LiveInput::Refresh,
+            })
+            .await?;
+        ensure(
+            before_refresh.html.contains(&publish_key),
+            "the rendered Publish action identifies the draft the reader sees",
+        )?;
+        let revised = write(
+            db,
+            &plans,
+            &app,
+            &mgr_tok,
+            &manager,
+            "core.knowledge.article.save",
+            json!({
+                "article_id": draft_id,
+                "revision_id": displayed.id,
+                "version": displayed.version,
+                "audience": "external",
+                "body_markdown": "Revised return instructions for customers."
+            }),
+        )
+        .await?;
+        let newer_key = format!(
+            "publish:{}:{}",
+            revised["revision_id"], revised["version"]
+        );
+        let after_refresh = editor
+            .update(LiveRequest {
+                db,
+                scope: &manager,
+                credential: &mgr_tok,
+                input: LiveInput::Refresh,
+            })
+            .await?;
+        ensure(
+            after_refresh.html.contains(&newer_key),
+            "a live refresh renders the newly edited draft",
+        )?;
+        let publish = json!({"type": "transition_article", "key": publish_key});
+        let outcome = editor
+            .update(LiveRequest {
+                db,
+                scope: &manager,
+                credential: &mgr_tok,
+                input: LiveInput::Event(&publish),
+            })
+            .await?;
+        let remaining = knowledge.revision(db, &manager, draft_id, None).await?;
+        ensure(
+            outcome.notice.is_some_and(|(kind, _)| kind == bilibi_ui::StatusKind::Error)
+                && remaining.status == "draft"
+                && remaining.published_revision_id.is_none()
+                && remaining.audience == "external",
+            "a queued Publish click cannot publish a newer external draft after refresh",
+        )?;
+
         let language = write(
             db,
             &plans,
