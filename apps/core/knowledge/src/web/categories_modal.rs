@@ -169,7 +169,7 @@ pub(crate) fn render_confirm(confirm: &ConfirmTarget) -> Result<Html> {
             "Deleting…",
             "delete_template",
         ),
-        ConfirmTarget::Language { name, code } => (
+        ConfirmTarget::Language { name, code, .. } => (
             format!("Remove {name} ({code})?"),
             "Existing articles in this language stay intact.",
             "Remove",

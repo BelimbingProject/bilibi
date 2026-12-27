@@ -246,7 +246,7 @@ impl WriteHandler for AdminWrite {
                 Self::LanguageRemove => {
                     let code = req_str(input, "code")?;
                     owner()?
-                        .remove_language(tx, scope, code)
+                        .remove_language(tx, scope, code, expected_language_id(input)?)
                         .await
                         .map_err(|e| map_err(e, "code"))?;
                     Ok(json!({"removed_code": code}).into())
@@ -352,7 +352,7 @@ impl AdminWrite {
             Self::LanguageRemove => {
                 let code = req_str(input, "code")?;
                 let found = owner()?
-                    .preview_remove_language(sql, scope, code)
+                    .preview_remove_language(sql, scope, code, expected_language_id(input)?)
                     .await
                     .map_err(|e| map_err(e, "code"))?;
                 json!(found)
@@ -486,8 +486,22 @@ fn lang_save_in() -> Value {
         }
     })
 }
+fn expected_language_id(input: &Value) -> bilibi_agent_api::Result<Option<i64>> {
+    input
+        .get("language_id")
+        .map(|_| req_pos_int(input, "language_id"))
+        .transpose()
+}
+
 fn lang_rem_in() -> Value {
-    json!({"type": "object", "required": ["code"], "properties": {"code": {"type": "string"}}})
+    json!({
+        "type": "object",
+        "required": ["code"],
+        "properties": {
+            "code": {"type": "string"},
+            "language_id": {"type": "integer", "minimum": 1, "description": "ID of the language row to remove if the code still identifies that row."}
+        }
+    })
 }
 
 const KW: &[&str] = &[

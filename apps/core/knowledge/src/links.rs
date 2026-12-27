@@ -236,9 +236,9 @@ impl Knowledge {
         if link_id.is_some()
             && self
                 .records
-                .check(client, &scope, &record.kind, &record.id)
+                .readable_references(client, &scope, std::slice::from_ref(&record))
                 .await?
-                .is_err()
+                .is_empty()
         {
             return Err(Error::NotFound);
         }

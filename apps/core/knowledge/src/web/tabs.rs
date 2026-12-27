@@ -69,7 +69,7 @@ static GAPS_SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 pub(crate) enum ConfirmTarget {
     Category { id: i64, version: i64, name: String },
     Template { id: i64, version: i64, name: String },
-    Language { code: String, name: String },
+    Language { id: i64, code: String, name: String },
 }
 
 pub(crate) struct TabsState {
@@ -526,17 +526,21 @@ impl TabsState {
                 ));
             }
             "ask_remove_language" => {
-                let code = value["code"].as_str().ok_or(Error::Invalid)?;
+                let id =
+                    params::positive_id(value["language_id"].as_str()).ok_or(Error::Invalid)?;
                 let langs = pages.knowledge.languages(db, scope).await?;
-                if let Some(found) = langs.into_iter().find(|l| l.code == code) {
+                if let Some(found) = langs.into_iter().find(|l| l.id == id) {
                     self.confirm = Some(ConfirmTarget::Language {
+                        id,
                         code: found.code,
                         name: found.name,
                     });
+                } else {
+                    return Ok(Some((StatusKind::Error, bilibi_ui::stale_record().into())));
                 }
             }
             "remove_language" => {
-                if let Some(ConfirmTarget::Language { code, .. }) = self.confirm.take() {
+                if let Some(ConfirmTarget::Language { id, code, .. }) = self.confirm.take() {
                     return Ok(Some(
                         match pages
                             .submit(
@@ -545,7 +549,7 @@ impl TabsState {
                                 credential,
                                 "remove_language",
                                 "core.knowledge.language.remove",
-                                json!({"code": code}),
+                                json!({"code": code, "language_id": id}),
                                 "The language could not be removed.",
                             )
                             .await?

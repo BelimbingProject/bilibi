@@ -291,7 +291,7 @@ async fn main() -> Result<(), BoxError> {
     let privacy = app.services.get::<Privacy>(PRIVACY_SERVICE)?;
     let schedule = app.services.get::<Schedule>("base/schedule.store")?;
 
-    let (admin, _admin_tok) = login(db, &app, "admin@example.test").await?;
+    let (admin, admin_tok) = login(db, &app, "admin@example.test").await?;
     let (second, _second_tok) = login(db, &app, "ai@agent.my").await?;
     let (manager, mgr_tok) = login(db, &app, "manager@example.test").await?;
     let (other_tenant_mgr, _other_tok) = login(db, &app, "manager@other.example.test").await?;
@@ -1294,6 +1294,58 @@ async fn main() -> Result<(), BoxError> {
         "a stale unlink leaves the replacement link to the same person in place",
     )?;
 
+    let product = write(
+        db,
+        &plans,
+        &app,
+        &admin_tok,
+        &admin,
+        "core.product.create",
+        json!({"name": "Walkthrough packing tape", "kind": "goods", "base_unit": "roll"}),
+    )
+    .await?;
+    let product_id = product["id"].as_i64().ok_or("product ID")?;
+    let product_ref = json!({"kind": "product", "id": product_id.to_string()});
+    let product_link = write(
+        db,
+        &plans,
+        &app,
+        &admin_tok,
+        &admin,
+        "core.knowledge.article.link",
+        json!({"article_id": warehouse_id, "record": product_ref}),
+    )
+    .await?;
+    write(
+        db,
+        &plans,
+        &app,
+        &admin_tok,
+        &admin,
+        "core.product.update",
+        json!({"id": product_id, "version": product["version"], "patch": {"status": "retired"}}),
+    )
+    .await?;
+    let unlinked = write(
+        db,
+        &plans,
+        &app,
+        &admin_tok,
+        &admin,
+        "core.knowledge.article.unlink",
+        json!({"article_id": warehouse_id, "link_id": product_link["id"]}),
+    )
+    .await?;
+    ensure(
+        unlinked["unlinked"] == product_ref
+            && knowledge
+                .links_for_article(db, &admin, warehouse_id)
+                .await?
+                .iter()
+                .all(|link| Some(link.id) != product_link["id"].as_i64()),
+        "a stored link to a readable retired product can be removed by its ID",
+    )?;
+
     // Two staff colleagues without `core.knowledge.manage` (`staff@example.test` and `contractor@example.test`).
     let (author_a, author_a_tok) = login(db, &app, "staff@example.test").await?;
     let (author_b, author_b_tok) = login(db, &app, "contractor@example.test").await?;
@@ -1668,6 +1720,175 @@ async fn main() -> Result<(), BoxError> {
         ensure(
             draft.draft.body_markdown.is_empty(),
             "the saved draft keeps the cleared body",
+        )?;
+
+        let question = "How do I request a refund?\nWhat if the parcel is open?";
+        write(
+            db,
+            &plans,
+            &app,
+            &mgr_tok,
+            &manager,
+            "core.knowledge.article.save",
+            json!({
+                "article_id": draft_id,
+                "revision_id": draft.id,
+                "version": draft.version,
+                "questions": [question],
+                "tags": ["billing, refunds"]
+            }),
+        )
+        .await?;
+        let draft_path = HashMap::from([("id".to_owned(), draft_id.to_string())]);
+        let mut editor = staff_pages
+            .0
+            .mount(PageRequest {
+                db,
+                scope: Some(&manager),
+                operation: "article",
+                path: &draft_path,
+                query: &empty,
+                body: &[],
+                framed: false,
+            })
+            .await?
+            .ok_or("article editor state")?;
+        let quoted_question = r#""How do I request a refund?\nWhat if the parcel is open?""#;
+        for (entry, expected) in [
+            (quoted_question.to_owned(), vec![question]),
+            (
+                format!("{quoted_question}\nWhere can I check the status?"),
+                vec![question, "Where can I check the status?"],
+            ),
+        ] {
+            for event in [
+                json!({"type": "open_edit_body"}),
+                json!({
+                    "type": "save_article",
+                    "content[body_markdown]": "Keep the receipt.",
+                    "content[questions]": entry
+                }),
+            ] {
+                let reply = editor
+                    .update(LiveRequest {
+                        db,
+                        scope: &manager,
+                        credential: &mgr_tok,
+                        input: LiveInput::Event(&event),
+                    })
+                    .await?;
+                if event["type"] == "open_edit_body" {
+                    ensure(
+                        reply.html.contains(r"refund?\nWhat if"),
+                        "the editor prefills the multiline question on one input line",
+                    )?;
+                }
+            }
+            let saved = knowledge.revision(db, &manager, draft_id, None).await?;
+            ensure(
+                saved.body_markdown == "Keep the receipt." && saved.questions == expected,
+                "browser body and question edits keep an API-authored multiline question intact",
+            )?;
+        }
+        let latest = knowledge.revision(db, &manager, draft_id, None).await?;
+        let tag_edit = json!({
+            "type": "save_field",
+            "field": "tags",
+            "id": latest.id.to_string(),
+            "version": latest.version.to_string(),
+            "value": r#""billing, refunds", parcel"#,
+        });
+        editor
+            .update(LiveRequest {
+                db,
+                scope: &manager,
+                credential: &mgr_tok,
+                input: LiveInput::Event(&tag_edit),
+            })
+            .await?;
+        ensure(
+            knowledge
+                .revision(db, &manager, draft_id, None)
+                .await?
+                .tags
+                == ["billing, refunds", "parcel"],
+            "adding a browser tag keeps the API-authored tag with a comma intact",
+        )?;
+
+        let language = write(
+            db,
+            &plans,
+            &app,
+            &mgr_tok,
+            &manager,
+            "core.knowledge.language.save",
+            json!({"code": "es", "name": "Spanish"}),
+        )
+        .await?;
+        let language_id = language["id"].as_i64().ok_or("language ID")?;
+        let language_tab = HashMap::from([("tab".to_owned(), "languages".to_owned())]);
+        articles
+            .update(LiveRequest {
+                db,
+                scope: &manager,
+                credential: &mgr_tok,
+                input: LiveInput::Params(&language_tab),
+            })
+            .await?;
+        let ask = json!({"type": "ask_remove_language", "language_id": language_id.to_string()});
+        let confirmation = articles
+            .update(LiveRequest {
+                db,
+                scope: &manager,
+                credential: &mgr_tok,
+                input: LiveInput::Event(&ask),
+            })
+            .await?;
+        ensure(
+            confirmation.html.contains("Remove Spanish (es)?"),
+            "the removal dialog names the original language",
+        )?;
+        write(
+            db,
+            &plans,
+            &app,
+            &mgr_tok,
+            &manager,
+            "core.knowledge.language.remove",
+            json!({"code": "es"}),
+        )
+        .await?;
+        let replacement = write(
+            db,
+            &plans,
+            &app,
+            &mgr_tok,
+            &manager,
+            "core.knowledge.language.save",
+            json!({"code": "es", "name": "Español"}),
+        )
+        .await?;
+        let remove = json!({"type": "remove_language"});
+        let outcome = articles
+            .update(LiveRequest {
+                db,
+                scope: &manager,
+                credential: &mgr_tok,
+                input: LiveInput::Event(&remove),
+            })
+            .await?;
+        ensure(
+            outcome
+                .notice
+                .is_some_and(|(kind, _)| matches!(kind, bilibi_ui::StatusKind::Error))
+                && knowledge
+                    .languages(db, &manager)
+                    .await?
+                    .iter()
+                    .any(|lang| {
+                        replacement["id"].as_i64() == Some(lang.id) && lang.name == "Español"
+                    }),
+            "confirming a stale language removal keeps the replacement row",
         )?;
 
         for (tab_name, expected) in [

@@ -65,6 +65,47 @@ pub(crate) fn field_label(key: &str) -> &'static str {
         .map_or("Field", |(_, label)| label)
 }
 
+pub(super) fn format_items(items: &[String], separator: char) -> String {
+    items
+        .iter()
+        .map(|item| {
+            if item.starts_with('"') || item.contains([separator, '\r', '\n']) {
+                serde_json::Value::String(item.clone()).to_string()
+            } else {
+                item.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(if separator == ',' { ", " } else { "\n" })
+}
+
+pub(super) fn parse_items(mut input: &str, separator: char) -> Option<Vec<String>> {
+    let mut items = Vec::new();
+    loop {
+        input = input.trim_start_matches(|c: char| c != separator && c.is_whitespace());
+        if input.starts_with('"') {
+            let mut quoted = serde_json::Deserializer::from_str(input).into_iter::<String>();
+            items.push(quoted.next()?.ok()?);
+            input = input[quoted.byte_offset()..]
+                .trim_start_matches(|c: char| c != separator && c.is_whitespace());
+            if input.is_empty() {
+                return Some(items);
+            }
+            input = input.strip_prefix(separator)?;
+        } else {
+            let (item, rest) = input.split_once(separator).unwrap_or((input, ""));
+            let item = item.trim();
+            if !item.is_empty() {
+                items.push(item.to_owned());
+            }
+            if rest.is_empty() {
+                return Some(items);
+            }
+            input = rest;
+        }
+    }
+}
+
 pub(super) fn selected_revision(query: &HashMap<String, String>) -> Result<Option<i64>> {
     query
         .get("revision")
@@ -533,9 +574,11 @@ impl ArticlePage {
                 id: "knowledge-fact-cell-tags",
                 value: render(InlineEdit {
                     field: self
-                        .inline_field(rev, "tags", "Tags", rev.tags.join(", "), editable)
+                        .inline_field(rev, "tags", "Tags", format_items(&rev.tags, ','), editable)
+                        .display_value(rev.tags.join(", "))
                         .allow_empty()
-                        .placeholder("Add comma-separated tags"),
+                        .placeholder("Add comma-separated tags")
+                        .hint("Put double quotes around a tag that contains a comma."),
                 })?,
             },
             Fact {
@@ -668,6 +711,7 @@ impl ArticlePage {
                     .id("knowledge-questions-textarea")
                     .kind(InputKind::Textarea)
                     .label("Sample questions (one per line)")
+                    .hint(r#"For a question with a line break, use double quotes and type \n for the break."#)
                     .value(&self.questions_draft),
             )?);
             let mut actions = render(Button {

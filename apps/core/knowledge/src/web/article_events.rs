@@ -1,6 +1,9 @@
 //! Live event handlers and `LiveState` implementation for `/knowledge/articles/{id}`.
 use super::{
-    article::{field_label, ArticlePage, LocalizeModal, HISTORY_ANCHOR, INLINE_FIELDS},
+    article::{
+        field_label, format_items, parse_items, ArticlePage, LocalizeModal, HISTORY_ANCHOR,
+        INLINE_FIELDS,
+    },
     article_path, event, Pages, Refusal, INDEX, UPLOAD_FILES,
 };
 use crate::ARTICLE_RECORD;
@@ -66,7 +69,7 @@ impl ArticlePage {
                     .revision(db, scope, self.article_id, None)
                     .await?;
                 self.body_draft = rev.body_markdown.clone();
-                self.questions_draft = rev.questions.join("\n");
+                self.questions_draft = format_items(&rev.questions, '\n');
                 self.body_error = None;
                 self.edit_base = (rev.id, rev.version);
                 self.editing_body = true;
@@ -80,7 +83,10 @@ impl ArticlePage {
                     params::form_values_checked(value, "content", crate::MAX_BODY_CHARS + 4096)
                         .map_err(Error::refused)?;
                 let body_md = form.get("body_markdown").cloned().unwrap_or_default();
-                let questions_raw = form.get("questions").cloned().unwrap_or_default();
+                let questions_raw = form
+                    .get("questions")
+                    .cloned()
+                    .unwrap_or_else(|| self.questions_draft.clone());
                 let current = self
                     .pages
                     .knowledge
@@ -93,12 +99,24 @@ impl ArticlePage {
                         Some("This article changed. Copy your edits before reopening it.".into());
                     return Ok(None);
                 }
-                let questions: Vec<String> = questions_raw
-                    .lines()
-                    .map(str::trim)
-                    .filter(|l| !l.is_empty())
-                    .map(str::to_owned)
-                    .collect();
+                let mut payload = json!({
+                    "article_id": self.article_id,
+                    "revision_id": self.edit_base.0,
+                    "version": self.edit_base.1,
+                    "publish": form.get("mode").is_some_and(|mode| mode == "publish"),
+                    "body_markdown": body_md,
+                });
+                if form.contains_key("questions") {
+                    let Some(questions) = parse_items(&questions_raw, '\n') else {
+                        self.body_draft = body_md;
+                        self.questions_draft = questions_raw;
+                        self.body_error = Some("Check the double quotes in Sample questions.".into());
+                        return Ok(None);
+                    };
+                    if questions != current.questions {
+                        payload["questions"] = json!(questions);
+                    }
+                }
                 match self
                     .pages
                     .submit(
@@ -107,14 +125,7 @@ impl ArticlePage {
                         credential,
                         "save_article",
                         "core.knowledge.article.save",
-                        json!({
-                            "article_id": self.article_id,
-                            "revision_id": self.edit_base.0,
-                            "version": self.edit_base.1,
-                            "publish": form.get("mode").is_some_and(|mode| mode == "publish"),
-                            "body_markdown": body_md,
-                            "questions": questions,
-                        }),
+                        payload,
                         "The article could not be saved.",
                     )
                     .await?
@@ -540,13 +551,14 @@ impl ArticlePage {
                 };
             }
             "tags" => {
-                let list: Vec<String> = submitted
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-                    .collect();
-                payload["tags"] = json!(list);
+                let Some(tags) = parse_items(submitted, ',') else {
+                    self.statuses.put(
+                        field,
+                        CommitStatus::Error("Check the double quotes in Tags.".into()),
+                    );
+                    return Ok(());
+                };
+                payload["tags"] = json!(tags);
             }
             _ => {
                 payload[field] = json!(submitted);

@@ -283,8 +283,8 @@ impl TabsState {
                     actions.push(render(IconButton {
                         id: &format!("knowledge-lang-del-{}", lang.code),
                         event: "ask_remove_language",
-                        name: "code",
-                        value: &lang.code,
+                        name: "language_id",
+                        value: &lang.id.to_string(),
                         aria_label: &format!("Remove {}", lang.name),
                         ..IconButton::delete("Remove")
                     })?);

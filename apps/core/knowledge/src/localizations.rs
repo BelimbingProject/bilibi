@@ -280,6 +280,7 @@ impl Knowledge {
         client: &(impl GenericClient + Sync),
         scope: &Scope,
         code: &str,
+        expected_id: Option<i64>,
     ) -> Result<Language> {
         let scope = self.fresh(client, scope, MANAGE).await?;
         let code = code.trim();
@@ -289,8 +290,15 @@ impl Knowledge {
                 &[&scope.tenant(), &code],
             )
             .await?
-            .ok_or(Error::NotFound)?;
+            .ok_or(if expected_id.is_some() {
+                Error::Conflict
+            } else {
+                Error::NotFound
+            })?;
         let lang = decode_language(&row);
+        if expected_id.is_some_and(|id| id != lang.id) {
+            return Err(Error::Conflict);
+        }
         if lang.is_base {
             return Err(Error::refused(
                 "Choose another default language before removing the current default.",
@@ -304,19 +312,21 @@ impl Knowledge {
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
         code: &str,
+        expected_id: Option<i64>,
     ) -> Result<()> {
         if tx.context().tenant != scope.tenant() {
             return Err(Error::Forbidden);
         }
         store::lock(tx.sql(), scope).await?;
-        let lang = self.preview_remove_language(tx.sql(), scope, code).await?;
+        let lang = self
+            .preview_remove_language(tx.sql(), scope, code, expected_id)
+            .await?;
         let tenant = scope.tenant();
-        let code_owned = lang.code.clone();
         tx.mutate(move |sql| {
             Box::pin(async move {
                 sql.execute(
-                    "DELETE FROM core_knowledge_languages WHERE tenant_id=$1 AND code=$2 AND NOT is_base",
-                    &[&tenant, &code_owned],
+                    "DELETE FROM core_knowledge_languages WHERE tenant_id=$1 AND id=$2 AND NOT is_base",
+                    &[&tenant, &lang.id],
                 )
                 .await?;
                 Ok((
