@@ -90,6 +90,21 @@ async fn transition(
         Ok(((), vec![change(id, "pending", state)]))
     })).await
 }
+
+/// Take the account lock needed by either insert before the identity, as
+/// account writes do. A full admission updates the identity in `admit`, so
+/// take its write lock now. Check standing in a fresh statement after any wait.
+async fn lock_admission(
+    tx: &MutationTransaction<'_>,
+    user: i64,
+    pending: bool,
+) -> Result<Option<(String, i64)>> {
+    let tenant = tx.context().tenant;
+    let hold = if pending { "SHARE" } else { "UPDATE" };
+    let row = tx.sql().query_opt(&format!("SELECT i.password_hash,i.id FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.deleted_at IS NULL AND i.status='active' WHERE u.tenant_id=$1 AND u.id=$2 AND u.deleted_at IS NULL AND u.status='active' FOR KEY SHARE OF u FOR {hold} OF i"), &[&tenant,&user]).await?;
+    Ok(row.map(|row| (row.get(0), row.get(1))))
+}
+
 async fn admit(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
@@ -169,12 +184,10 @@ impl UserService {
             context.actor_role = Some("customer".into());
         }
         let mut tx = self.mutations.begin(&mut *client, context).await?;
-        // Serialize against password replacement between verification and admission.
-        // `admit` updates this row. Two sign-ins that shared it first would each
-        // wait there for the other, so one that will admit takes it whole now.
-        let hold = if pending { "SHARE" } else { "UPDATE" };
-        let row = tx.sql().query_opt(&format!("SELECT i.password_hash,i.id FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.deleted_at IS NULL AND i.status='active' WHERE u.tenant_id=$1 AND u.id=$2 AND u.deleted_at IS NULL AND u.status='active' FOR {hold} OF i"), &[&tenant,&user]).await?;
-        let Some(row) = row.filter(|row| row.get::<_, String>(0) == stored) else {
+        let Some((_, identity)) = lock_admission(&tx, user, pending)
+            .await?
+            .filter(|(hash, _)| *hash == stored)
+        else {
             let _ = tx.rollback().await;
             crate::door_audit::sign_in_refused(
                 &**client,
@@ -186,7 +199,6 @@ impl UserService {
             .await;
             return Err(CredentialError::Rejected);
         };
-        let identity: i64 = row.get(1);
         let scope = self
             .authentication
             .authenticate(tx.sql(), tenant, user, String::new())
@@ -227,23 +239,24 @@ impl UserService {
     pub(crate) async fn external_admission(
         &self,
         tx: &mut MutationTransaction<'_>,
-        scope: &Scope,
+        previous: &Scope,
         pending: bool,
         provider: i64,
     ) -> Result<Login> {
+        let (tenant, user) = (previous.tenant(), previous.user());
+        let company = previous.current_company().ok_or(Error::Unauthorized)?.get();
+        let (stored, identity) = lock_admission(tx, user, pending)
+            .await?
+            .ok_or(Error::Unauthorized)?;
+        let scope = self
+            .authentication
+            .authenticate_session(tx.sql(), tenant, user, None, Some(company), String::new())
+            .await?;
+        if scope.current_company().map(|id| id.get()) != Some(company) {
+            return Err(Error::Forbidden);
+        }
         let login = credential(pending);
         if pending {
-            let tenant = scope.tenant();
-            let user = scope.user();
-            let stored: String = tx
-                .sql()
-                .query_one(
-                    "SELECT i.password_hash,i.id FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.id=$2 FOR SHARE OF i",
-                    &[&tenant, &user],
-                )
-                .await?
-                .get(0);
-            let identity = crate::sign_in_identity::id(tx.sql(), tenant, user).await?;
             let credential_hash = fingerprint(&stored);
             let token_hash = fingerprint(&login.token);
             let csrf = login.csrf.clone();
@@ -253,18 +266,16 @@ impl UserService {
                 .await?
                 .as_i64()
                 .ok_or(Error::Internal)? as i32;
-            let company = scope.current_company().ok_or(Error::Unauthorized)?.get();
             tx.mutate(move|sql|Box::pin(async move{
                 let id=sql.query_one("INSERT INTO user_sign_ins(tenant_id,user_id,identity_id,token_hash,csrf,credential_hash,state,expires_at,identity_provider_id,authentication_authority,authentication_tenant_id,authentication_provider_id,authentication_company_id) VALUES($1,$2,$3,$4,$5,$6,'pending',now()+make_interval(mins=>$7),$8,'tenant_sso',$1,$8,$9) RETURNING id",&[&tenant,&user,&identity,&token_hash,&csrf,&credential_hash,&minutes,&provider,&company]).await?.get(0);
                 Ok(((),vec![change(id,"external_identity_verified","pending")]))
             })).await?;
         } else {
-            let company = scope.current_company().ok_or(Error::Unauthorized)?.get();
             admit(
                 tx,
-                scope,
+                &scope,
                 &login,
-                AuthenticationAuthority::tenant_sso(scope.tenant(), provider, company)?,
+                AuthenticationAuthority::tenant_sso(tenant, provider, company)?,
             )
             .await?;
         }

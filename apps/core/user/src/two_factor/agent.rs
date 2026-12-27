@@ -103,9 +103,8 @@ pub(crate) async fn lock_reset_target(
         return Err(Error::Forbidden);
     }
     // Serialize resets and membership removal through the owning account row.
-    // `NO KEY` lets a sign-in that already holds the identity row pass its
-    // foreign key check on this one; `FOR UPDATE` would block that check while
-    // this waits for the identity, a deadlock.
+    // `NO KEY` lets a sign-in share the row beside it: only the identity below
+    // makes one wait for the other.
     tx.sql()
         .query_opt(
             "SELECT id FROM users WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR NO KEY UPDATE",

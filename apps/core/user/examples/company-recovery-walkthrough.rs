@@ -143,6 +143,26 @@ struct World {
 }
 
 impl World {
+    async fn callback(
+        &self,
+        db: &mut bilibi_database::Db,
+        purpose: IdentityPurpose,
+        scope: Option<&Scope>,
+    ) -> bilibi_database::Result<IdentityOutcome> {
+        let redirect = self
+            .users
+            .begin_external_sign_in(db, &self.connection, purpose, scope, "/")
+            .await?;
+        let state = redirect
+            .url
+            .split("state=")
+            .nth(1)
+            .ok_or(bilibi_database::Error::Invalid)?;
+        self.users
+            .finish_external_sign_in(db, state, &redirect.browser_binding, "accepted", scope)
+            .await
+    }
+
     /// One company sign-in with these claims; the account it lands in.
     async fn company_sign_in(
         &self,
@@ -150,20 +170,11 @@ impl World {
         subject: &str,
         email: &str,
         verified: bool,
-    ) -> Outcome<()> {
+    ) -> Outcome<bilibi_user::Login> {
         *self.provider.0.lock().map_err(|_| "claims")? =
             json!({"sub": subject, "email": email, "email_verified": verified, "name": subject});
-        let redirect = self
-            .users
-            .begin_external_sign_in(db, &self.connection, IdentityPurpose::SignIn, None, "/")
-            .await?;
-        let state = redirect.url.split("state=").nth(1).ok_or("no state")?;
-        match self
-            .users
-            .finish_external_sign_in(db, state, &redirect.browser_binding, "accepted", None)
-            .await?
-        {
-            IdentityOutcome::SignIn(_) => Ok(()),
+        match self.callback(db, IdentityPurpose::SignIn, None).await? {
+            IdentityOutcome::SignIn(login) => Ok(login),
             _ => Err("company sign-in did not sign in".into()),
         }
     }
@@ -179,6 +190,141 @@ impl World {
         let scope = scope_of.security.guard(db, &login.token).await.ok()?;
         Some((scope.tenant(), scope.user()))
     }
+}
+
+/// Wait for the two operations to meet before letting either proceed.
+async fn waiting(client: &tokio_postgres::Client, count: i64) -> Outcome<()> {
+    for _ in 0..500 {
+        let row = client.query_one(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'",
+            &[],
+        ).await?;
+        if row.get::<_, i64>(0) == count {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    Err(format!("expected {count} waiting operations").into())
+}
+
+async fn company_account_changes(
+    pool: &bilibi_database_pool::Pool,
+    world: &World,
+    scope: &Scope,
+    provider: i64,
+    client: &tokio_postgres::Client,
+    writer: &mut tokio_postgres::Client,
+) -> Outcome<()> {
+    let user = scope.user();
+    let mut db = pool.open();
+    let tx = writer.transaction().await?;
+    tx.query_one(
+        "SELECT id FROM users WHERE tenant_id=1 AND id=$1 FOR NO KEY UPDATE",
+        &[&user],
+    )
+    .await?;
+    let link = tokio::time::timeout(
+        Duration::from_secs(5),
+        world.callback(&mut db, IdentityPurpose::Link, Some(scope)),
+    )
+    .await;
+    tx.rollback().await?;
+    check(
+        matches!(link, Ok(Ok(IdentityOutcome::Linked(_)))),
+        "linking completes alongside a 2FA account lock",
+    )?;
+
+    client.execute("INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) VALUES('step_up.policy',1,'tenant',1,$1,false)", &[&json!({(bilibi_user::SIGN_IN): "on"})]).await?;
+    bilibi_walkthrough_fixture::set_instance_role(&db, "production").await?;
+    for pending in [false, true] {
+        *world.provider.0.lock().map_err(|_| "claims")? =
+            json!({"sub":"pat","amr":if pending {vec![]} else {vec!["mfa"]}});
+        // Pause role mapping in the first transaction. Queue an account change
+        // so it gets the account before the second transaction admits anyone.
+        let gate = bilibi_walkthrough_fixture::Held::open(
+            pool,
+            "LOCK TABLE authz_identity_policies IN EXCLUSIVE MODE",
+        )
+        .await?;
+        let change = async {
+            waiting(client, 1).await?;
+            let tx = writer.transaction().await?;
+            tokio::try_join!(
+                async {
+                    tx.query_one(
+                        "SELECT id FROM users WHERE tenant_id=1 AND id=$1 FOR UPDATE",
+                        &[&user],
+                    )
+                    .await?;
+                    Outcome::Ok(())
+                },
+                async {
+                    waiting(client, 2).await?;
+                    gate.release().await?;
+                    Outcome::Ok(())
+                }
+            )?;
+            if pending {
+                tx.execute("UPDATE users SET status='deleted',deleted_at=now() WHERE tenant_id=1 AND id=$1", &[&user]).await?;
+            } else {
+                tx.execute("INSERT INTO user_scim_users(tenant_id,provider_id,resource_id,user_id,person_id,affiliation_id,document,active) SELECT 1,$1,'pat',u.id,u.person_id,a.id,'{}',false FROM users u JOIN person_affiliations a ON a.tenant_id=u.tenant_id AND a.person_id=u.person_id WHERE u.tenant_id=1 AND u.id=$2", &[&provider,&user]).await?;
+            }
+            waiting(client, 1).await?;
+            tx.commit().await?;
+            Outcome::Ok(())
+        };
+        let (changed, login) = tokio::join!(
+            change,
+            world.callback(&mut db, IdentityPurpose::SignIn, None)
+        );
+        changed?;
+        check(
+            matches!(login, Err(bilibi_database::Error::Unauthorized)),
+            if pending {
+                "a removed account cannot start 2FA"
+            } else {
+                "a deactivated account cannot sign in"
+            },
+        )?;
+        let counts = client.query_one(
+            "SELECT (SELECT count(*) FROM sessions WHERE tenant_id=1 AND user_id=$1),
+                    (SELECT count(*) FROM user_sign_ins WHERE tenant_id=1 AND user_id=$1 AND state='pending'),
+                    (SELECT count(*) FROM user_external_sessions WHERE tenant_id=1 AND user_id=$1)",
+            &[&user],
+        ).await?;
+        // Only the original company sign-in remains.
+        assert_eq!(
+            (
+                counts.get::<_, i64>(0),
+                counts.get::<_, i64>(1),
+                counts.get::<_, i64>(2)
+            ),
+            (1, 0, 1)
+        );
+        if pending {
+            client
+                .execute(
+                    "UPDATE users SET status='active',deleted_at=NULL WHERE tenant_id=1 AND id=$1",
+                    &[&user],
+                )
+                .await?;
+        } else {
+            client
+                .execute(
+                    "DELETE FROM user_scim_users WHERE tenant_id=1 AND user_id=$1",
+                    &[&user],
+                )
+                .await?;
+        }
+    }
+    client
+        .execute(
+            "DELETE FROM base_settings WHERE key='step_up.policy' AND tenant_id=1",
+            &[],
+        )
+        .await?;
+    bilibi_walkthrough_fixture::set_instance_role(&db, "development").await?;
+    Ok(())
 }
 
 async fn recover(
@@ -281,10 +427,15 @@ async fn main() -> Outcome<()> {
     };
 
     println!("\n== company sign-in records the verified address ==");
-    world
+    let signed_in = world
         .company_sign_in(db, "pat", "Shared@company.test", true)
         .await?;
     let pat = account_of("pat").await?;
+    let holder = app.security.guard(db, &signed_in.token).await?;
+    db.release();
+    let mut writer = bilibi_walkthrough_fixture::checking().await?;
+    company_account_changes(&pool, &world, &holder, id, &client, &mut writer).await?;
+    drop(writer);
     check(
         recovery_of(pat).await?.as_deref() == Some(SHARED),
         "the verified address is kept for this account",

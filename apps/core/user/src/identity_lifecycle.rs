@@ -159,7 +159,7 @@ impl UserService {
             sql.execute("UPDATE user_identities SET email=$2,email_verified_at=now(),password_hash='!recovered',password_version=password_version+1,updated_at=now() WHERE id=$1", &[&identity,&recovered]).await?;
             sql.execute("DELETE FROM password_reset_tokens WHERE identity_id=$1", &[&identity]).await?;
             let mut changes = vec![Change { kind:"user_identity".into(), id:identity, old:json!({"email":before,"password_hash":"previous"}), new:json!({"email":recovered,"password_hash":"removed","recovered_by":RECOVER_PRINCIPAL}) }];
-            let stale = sql.query("SELECT tenant_id,id,work_email,recovery_email FROM users WHERE identity_id=$1 AND (work_email IS NOT NULL OR recovery_email IS NOT NULL OR recovery_providers<>'{}') ORDER BY tenant_id,id FOR UPDATE", &[&identity]).await?;
+            let stale = sql.query("SELECT tenant_id,id,work_email,recovery_email FROM users WHERE identity_id=$1 AND (work_email IS NOT NULL OR recovery_email IS NOT NULL OR recovery_providers<>'{}') ORDER BY tenant_id,id FOR NO KEY UPDATE", &[&identity]).await?;
             sql.execute("UPDATE users SET work_email=NULL,recovery_email=NULL,recovery_verified_at=NULL,recovery_providers='{}',version=version+1,updated_at=now() WHERE identity_id=$1 AND (work_email IS NOT NULL OR recovery_email IS NOT NULL OR recovery_providers<>'{}')", &[&identity]).await?;
             for row in stale {
                 let old = if row.get::<_, i64>(0) == tenant {
