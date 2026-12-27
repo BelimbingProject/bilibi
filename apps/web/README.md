@@ -29,7 +29,7 @@ The optional external credential adapter uses `GET /login/sso/{provider}/start`,
 
 ## Sign-in email confirmation
 
-`GET /verify-email/{token}` (`src/verify_email.rs`) reads the link status and shows the confirmation card or the current result. Its same-origin POST confirms the address. Both work signed out and use the same per-sender limit, set by `user.sign_in.per_sender_per_minute`. An unavailable link returns 404 with a link to Profile. The route follows the credential link handling described below.
+`GET /verify-email/{token}` (`src/verify_email.rs`) reads the link status and shows the confirmation card or the current result. Its same-origin POST confirms the address. Both work signed out and share a per-sender budget for this route, set by `user.sign_in.per_sender_per_minute`. An unavailable link returns 404 with a link to Profile. The route follows the credential link handling described below.
 
 # SCIM provisioning
 
