@@ -463,7 +463,7 @@ fn set_signed_out(app: &App, response: &mut Response, signed_out: bool) {
     }
 }
 
-async fn card<T: Template>(
+pub(crate) async fn card<T: Template>(
     db: &Db,
     app: &App,
     title: &str,

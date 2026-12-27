@@ -264,13 +264,21 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         "weak password:    {}",
         outcome(&users.reset_password(db, email, &token, "short").await)
     );
-    println!(
-        "valid reset:      {}",
-        outcome(
-            &users
-                .reset_password(db, email, &token, "reset-secret-2")
-                .await
+    let reset = users
+        .reset_password(db, email, &token, "reset-secret-2")
+        .await;
+    println!("valid reset:      {}", outcome(&reset));
+    reset?;
+    let verified: bool = client
+        .query_one(
+            "SELECT email_verified_at IS NOT NULL FROM user_identities WHERE kind='staff' AND email=$1",
+            &[&email],
         )
+        .await?
+        .get(0);
+    assert!(
+        !verified,
+        "a successful password reset leaves the sign-in address unconfirmed"
     );
     println!(
         "token reuse:      {}",
@@ -438,7 +446,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 )
             );
         }
-        None => println!("no verification mail arrived (is BILIBI_USER_SIGNING_KEY set?)"),
+        None => return Err("no verification mail arrived".into()),
     }
 
     println!("\n== platform wording and workspace sender name ==");

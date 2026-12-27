@@ -104,8 +104,21 @@ impl ReadHandler for Read {
         _input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let account = current(client.sql_client().await?, scope).await?;
-            Ok(json!({"name":account.name,"email":account.email,"version":profile_version(scope, &account)}).into())
+            let sql = client.sql_client().await?;
+            let account = current(sql, scope).await?;
+            let can_confirm = !account.email_verified
+                && account.company_sign_in.is_none()
+                && users()?.verification_configured()
+                && match users()?
+                    .sessions
+                    .require_portable_authority(sql, scope)
+                    .await
+                {
+                    Ok(()) => true,
+                    Err(Error::Forbidden) => false,
+                    Err(error) => return Err(error.into()),
+                };
+            Ok(json!({"name":account.name,"email":account.email,"can_confirm":can_confirm,"version":profile_version(scope, &account)}).into())
         })
     }
 }
@@ -132,6 +145,7 @@ async fn preview_update_on(
     }
     let email_changed = account.email != email;
     if email_changed {
+        crate::accounts::validate_new_address(&email).map_err(account_error)?;
         users()?
             .sessions
             .require_portable_authority(sql, scope)
@@ -183,7 +197,7 @@ impl WriteHandler for Update {
                 }
             }
             let account = current(tx.sql(), scope).await?;
-            Ok(json!({"name":account.name,"email":account.email,"version":profile_version(scope, &account),"email_changed":outcome.email_changed,"path":"/settings/profile"}).into())
+            Ok(json!({"name":account.name,"email":account.email,"version":profile_version(scope, &account),"email_changed":outcome.email_changed,"confirmation_queued":outcome.confirmation_queued,"path":"/settings/profile"}).into())
         })
     }
 }

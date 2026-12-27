@@ -93,7 +93,7 @@ impl Downloads {
 pub const PORTAL_SIGN_IN: &str = "/portal/sign-in";
 
 /// The host paths no discovered route, download or moved path may overlap.
-const HOST_PATHS: [&str; 24] = [
+const HOST_PATHS: [&str; 25] = [
     "/",
     "/login",
     "/login/challenge",
@@ -106,6 +106,7 @@ const HOST_PATHS: [&str; 24] = [
     crate::shell::TENANT_PATH,
     "/forgot-password",
     "/reset-password/{token}",
+    "/verify-email/{token}",
     "/accept/{token}",
     "/live",
     "/fonts/{name}",

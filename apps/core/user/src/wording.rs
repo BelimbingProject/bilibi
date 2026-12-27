@@ -170,10 +170,10 @@ template!(
         base_language: "en",
         defaults: &[DefaultText {
             language: "en",
-            version: "2",
+            version: "3",
             slots: &[
                 ("subject", "Verify your email address"),
-                ("intro", "Verify your email address by opening this link:"),
+                ("intro", "Open this link and select Confirm my email address:"),
                 ("closing", "The link expires in one hour. If you did not request this, you can ignore this email."),
             ],
         }],
