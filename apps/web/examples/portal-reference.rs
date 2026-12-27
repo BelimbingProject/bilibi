@@ -697,6 +697,14 @@ async fn home_embeds() -> Result<std::process::ExitCode> {
             &[&customer],
         )
         .await?;
+        // Keep the default customer role for portal admission and isolate the reference panels.
+        tx.execute(
+            "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed)
+             VALUES(1,$1,$2,false)
+             ON CONFLICT (tenant_id,user_id,capability) DO UPDATE SET is_allowed=false",
+            &[&customer, &bilibi_knowledge::PORTAL_VIEW],
+        )
+        .await?;
         let token = uuid::Uuid::new_v4().simple().to_string();
         tx.execute(
             "INSERT INTO sessions(id,tenant_id,user_id,csrf,expires_at,authentication_authority)
