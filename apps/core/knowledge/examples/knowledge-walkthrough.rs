@@ -458,11 +458,11 @@ async fn main() -> Result<(), BoxError> {
         json!({
             "title": "Resetting your portal password",
             "summary": "Use the password reset link on the sign-in page to choose a new password.",
-            "questions": ["I forgot my portal password, how do I sign in?"],
+            "questions": ["I forgot my portal password, how do I sign in?", "Can I recover my passphrase?"],
             "body_markdown": "## Request a reset email\n\nSelect Forgot password on the portal sign-in card and check your inbox.\n\n## Choose a new password\n\nEnter at least 12 characters and confirm.",
             "audience": "external",
             "category_id": category_id,
-            "tags": ["portal", "password"],
+            "tags": ["portal", "password", "credentials"],
             "publish": true,
             "files": [{
                 "file_name": "portal-guide.txt",
@@ -1685,6 +1685,28 @@ async fn main() -> Result<(), BoxError> {
                 .any(|a| a.article_id == playbook_id || a.article_id == partner_article_id),
         "portal_search exposes external articles only, never internal or partner",
     )?;
+    for (term, visible) in [
+        ("passphrase", false),
+        ("credentials", false),
+        ("inbox", true),
+        ("choose a new password", true),
+        ("inbox -credentials", true),
+    ] {
+        let hits = knowledge
+            .portal_search(
+                db,
+                &portal_customer,
+                &CustomerQuery {
+                    text: term.to_owned(),
+                    ..CustomerQuery::default()
+                },
+            )
+            .await?;
+        ensure(
+            hits.articles.iter().any(|a| a.article_id == external_id) == visible,
+            format!("Help matches only customer article text for {term}"),
+        )?;
+    }
     ensure(
         knowledge
             .portal_article(db, &portal_customer, partner_article_id)
@@ -2218,23 +2240,6 @@ async fn main() -> Result<(), BoxError> {
         let portal_pages = app
             .services
             .get::<PageService<PortalScope, bilibi_database::Error>>("core/knowledge.portal")?;
-        let home_path = HashMap::from([("panel".to_string(), "portal-home-help".to_string())]);
-        let home_html = portal_pages
-            .0
-            .render(PageRequest {
-                db,
-                scope: Some(&portal_customer),
-                operation: "home_panel",
-                path: &home_path,
-                query: &empty,
-                body: &[],
-                framed: false,
-            })
-            .await?;
-        ensure(
-            home_html.html.contains("Search help"),
-            "portal.home Search help card renders",
-        )?;
         let help_list = portal_pages
             .0
             .render(PageRequest {

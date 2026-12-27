@@ -67,7 +67,7 @@ static ARTICLES_SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
             ("status".into(), ListFilter::string("all")),
             ("category".into(), ListFilter::string("all")),
             ("language".into(), ListFilter::string("")),
-            ("support".into(), ListFilter::string("all")),
+            ("support".into(), ListFilter::one_of(&["all", "yes"], "all")),
         ]),
         omit_blank: vec!["search".into(), "language".into()],
         omit_defaults: true,
@@ -167,11 +167,7 @@ impl KnowledgeIndex {
                 .map(str::to_owned)
         };
         let category_id = opt("category").and_then(|v| v.parse::<i64>().ok().filter(|n| *n > 0));
-        let for_support = match opt("support").as_deref() {
-            Some("yes") => Some(true),
-            Some("no") => Some(false),
-            _ => None,
-        };
+        let for_support = (opt("support").as_deref() == Some("yes")).then_some(true);
         Search {
             text: self.list.search.chars().take(200).collect(),
             exact_audience: opt("audience"),

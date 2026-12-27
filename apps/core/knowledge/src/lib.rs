@@ -173,6 +173,9 @@ inventory::submit! {
         ),(
             "core-knowledge-002-translation-reviews",
             include_str!("../migrations/002-translation-reviews.sql"),
+        ),(
+            "core-knowledge-003-help-search",
+            include_str!("../migrations/003-help-search.sql"),
         )],
         services: &[
             Service {

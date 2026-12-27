@@ -233,12 +233,11 @@ impl Knowledge {
             kind: row.get(2),
             id: row.get(3),
         };
-        if link_id.is_some()
-            && self
-                .records
-                .readable_references(client, &scope, std::slice::from_ref(&record))
-                .await?
-                .is_empty()
+        if self
+            .records
+            .readable_references(client, &scope, std::slice::from_ref(&record))
+            .await?
+            .is_empty()
         {
             return Err(Error::NotFound);
         }

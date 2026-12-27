@@ -554,20 +554,6 @@ inventory::submit! {
         },
     )
 }
-inventory::submit! {
-    Contribution::new(
-        EMBEDS,
-        "knowledge.portal-home",
-        provenance!(),
-        &Embed {
-            slot: "portal.home",
-            context: EmbedContext::Portal,
-            service: portal_web::SERVICE,
-            operation: "home_panel",
-            access: Access::Portal(PORTAL_VIEW),
-        },
-    )
-}
 bilibi_menu::contribute!(
     "core/knowledge",
     bilibi_menu::MenuItem::page(portal_web::MENU_ITEM, "Help", portal_web::HELP_PATH)

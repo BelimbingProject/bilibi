@@ -310,19 +310,12 @@ impl RecordKnowledgePanel {
                     .collect();
             }
             "link_record" => {
-                let article_id = if let Some(raw_rec) = value["record"].as_str() {
-                    raw_rec
-                        .rsplit_once(':')
-                        .map_or(raw_rec, |(_, id)| id)
-                        .parse::<i64>()
-                        .ok()
-                } else {
-                    value["article_id"]
-                        .as_str()
-                        .and_then(|s| s.parse::<i64>().ok())
-                }
-                .filter(|n| *n > 0)
-                .ok_or(Error::Invalid)?;
+                let (_, id) = value["record"]
+                    .as_str()
+                    .and_then(|record| record.split_once(':'))
+                    .filter(|(kind, _)| *kind == ARTICLE_RECORD)
+                    .ok_or(Error::Invalid)?;
+                let article_id = params::positive_id(Some(id)).ok_or(Error::Invalid)?;
 
                 match self
                     .pages

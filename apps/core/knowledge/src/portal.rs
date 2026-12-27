@@ -19,17 +19,9 @@ use tokio_postgres::{GenericClient, Row};
 
 static INSTALLED_PORTAL_HOOKS: OnceLock<Vec<&'static PortalVisibilityHook>> = OnceLock::new();
 
-pub type PortalCheckHook = fn(&dyn ProofClient, &PortalScope) -> ProofFuture<'static, bool>;
-
 /// Optional consumer hook allowing an installed Domain to gate portal Help.
 pub struct PortalVisibilityHook {
-    pub check: PortalCheckHook,
-}
-
-impl PortalVisibilityHook {
-    pub const fn new(check: PortalCheckHook) -> Self {
-        Self { check }
-    }
+    pub check: fn(&dyn ProofClient, &PortalScope) -> ProofFuture<'static, bool>,
 }
 
 #[derive(Clone, Debug)]
@@ -314,8 +306,11 @@ impl Knowledge {
                    AND (r.expires_at IS NULL OR r.expires_at > now()) \
                    AND ($2::bigint IS NULL OR r.category_id=$2) \
                    AND ($3::text IS NULL OR a.language=$3) \
-                   AND ($4='' OR r.search_vector @@ websearch_to_tsquery('english', $4) \
-                        OR r.simple_search_vector @@ websearch_to_tsquery('simple', bilibi_searchable($4))) \
+                   AND ($4='' OR core_knowledge_search_terms('english', r.title, '', r.summary, r.body_markdown, '') \
+                                @@ websearch_to_tsquery('english', $4) \
+                        OR core_knowledge_search_terms('simple', bilibi_searchable(r.title), '', \
+                                bilibi_searchable(r.summary), bilibi_searchable(r.body_markdown), '') \
+                                @@ websearch_to_tsquery('simple', bilibi_searchable($4))) \
                  ORDER BY r.useful_count DESC, r.published_at DESC, a.id DESC \
                  LIMIT $5 OFFSET $6",
                 &[&tenant, &query.category_id, &lang, &text, &size, &offset, &details],
@@ -341,7 +336,7 @@ impl Knowledge {
         })
     }
 
-    /// Whether `/portal/help` and the `portal.home` search card are visible to
+    /// Whether `/portal/help` is visible to
     /// `portal` right now (`knowledge.portal_enabled` and every installed
     /// `PortalVisibilityHook::check`).
     pub async fn portal_visible(&self, db: &Db, portal: &PortalScope) -> Result<bool> {

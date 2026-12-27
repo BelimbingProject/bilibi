@@ -16,7 +16,7 @@ Keep citation keys intact. Introductions use character offsets in place of a hea
 
 ## 2. Read one section, check citations or read an attachment
 
-Pass `outline_only: true` or `sections: ["<slug>"]` to `core.knowledge.article.get` to read specific headings of a long guide without loading the whole Markdown body. Use `core.knowledge.citations.check` to verify stored citations and `core.knowledge.file.read` to read a clean attachment up to 4 MiB.
+Pass `outline_only: true` or `sections: ["<slug>"]` to `core.knowledge.article.get` to read specific headings of a long guide without loading the whole Markdown body. Use `core.knowledge.citations.check` to verify stored citations and `core.knowledge.file.read` to read an attachment allowed by Media up to 4 MiB.
 
 {{contract:core.knowledge.article.get}}
 

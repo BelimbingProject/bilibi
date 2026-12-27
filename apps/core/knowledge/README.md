@@ -28,7 +28,7 @@ Audiences form a three-rung visibility ladder (`internal`, `partner`, `external`
 | Reader | Scope and capability | May read | Never sees |
 | --- | --- | --- | --- |
 | Staff and a staff person's AI | `Scope` + `core.knowledge.view` (`staff`, `tenant_owner`) | All published unexpired articles (`internal`, `partner`, `external`), drafts, revision history, passages, citations and gaps | Other tenants; restricted fields on linked records |
-| Portal account | `PortalScope` + `portal.knowledge.view` (`portal_customer`, while `knowledge.portal_enabled` is on) | Current published, unexpired `external` articles and clean attachments; own usefulness vote | `internal` and `partner` articles, drafts, expired revisions, staff names, total vote/view counts, linked records |
+| Portal account | `PortalScope` + `portal.knowledge.view` (`portal_customer`, while `knowledge.portal_enabled` is on) | Current published, unexpired `external` articles and attachments allowed by Media; own usefulness vote | `internal` and `partner` articles, drafts, expired revisions, staff names, total vote/view counts, linked records |
 | Domain bot AI | System `Scope` + `core.knowledge.customer.view` only | Current published, unexpired `external` passages via `Knowledge::ask_customer` | `internal` and `partner` articles, drafts, revision history, or writes beyond `Knowledge::record_gap_in` |
 
 - `core.knowledge.author` (`staff`, `tenant_owner`): create and edit drafts, auto-fork revisions, attach files, link records and create translations.
@@ -46,7 +46,7 @@ Audiences form a three-rung visibility ladder (`internal`, `partner`, `external`
 | `core.knowledge.article.get` | `core.knowledge.view` | Read an article, its heading `outline_only`, or selected `sections` by slug |
 | `core.knowledge.article.create` | `core.knowledge.author` | Create a guide (with `creates()`, `for_support`, inline `files`, `links`, `closes_gap_id` and one-step `publish: true`) |
 | `core.knowledge.article.save` | `core.knowledge.author` | Update a draft or auto-fork a live guide, patch one section via `replace_section`, attach files and `publish: true` |
-| `core.knowledge.file.read` | `core.knowledge.view` | Read a clean revision attachment up to 4 MiB (UTF-8 text or base64) |
+| `core.knowledge.file.read` | `core.knowledge.view` | Read a revision attachment allowed by Media up to 4 MiB (UTF-8 text or base64) |
 | `core.knowledge.gap.record` | `core.knowledge.view` | Record an unanswered question (`without_approval`, PII-scrubbed, deduplicated) |
 | `core.knowledge.gap.list` | `core.knowledge.view` | List unanswered questions ordered by `ask_count` |
 
@@ -59,7 +59,7 @@ Every application using the standard web host includes Knowledge through its dec
 - **Knowledge at `/knowledge`** (menu item `core.knowledge` under `core`): four addressable `Tab::patch` tabs (`Articles`, `Unanswered`, `Templates`, `Languages`), `+ Article` one-step creation and publication with file uploads, category management, gap writing and dismissal, reusable Markdown templates, language configuration and translations due for review.
 - **Article page `/knowledge/articles/{id}`** and **citation trace `/knowledge/citations/{article}/{revision}/{start}/{end}`**: read first and edit in place (`InlineEdit`, `InlineChoice`, `InlineSection`, `bilibi_ui::Markdown`), automatic draft forking on live published articles, workflow transitions, usefulness votes, private attachment upload and download, `RecordPicker` related-record links, translations, revision history and `audit.record-history`.
 - **Record panels** (`company.knowledge` on `core/company`, `person.activity.knowledge` on `core/person`, and `record.knowledge` on Domain pages that mount the slot): list linked articles, link existing articles, remove links and create articles with the host record as their source.
-- **Signed-in portal Help** (`/portal/help`, `/portal/help/articles/{id}`, `/portal/help/articles/{id}/files/{public_id}`, `portal.home` search card and `PortalMenuVisibility` on `portal.help`): serves current published `external` articles and clean attachments to signed-in customers while `knowledge.portal_enabled` and installed `PortalVisibilityHook` entries (`core/knowledge.portal_hooks`: `check`) allow access.
+- **Signed-in portal Help** (`/portal/help`, `/portal/help/articles/{id}`, `/portal/help/articles/{id}/files/{public_id}` and `PortalMenuVisibility` on `portal.help`): serves current published `external` articles and readable attachments to signed-in customers while `knowledge.portal_enabled` and installed `PortalVisibilityHook` entries (`core/knowledge.portal_hooks`: `check`) allow access.
 
 The Articles tab’s Audience filter shows only the selected audience. The staff list and record panels open the working revision. Global search opens the published article when a newer draft exists.
 
@@ -69,7 +69,11 @@ A translation review belongs to the exact revision. Its `certified_source_number
 
 To certify a translation, an approver calls `core.knowledge.localization.mark_current` with the translation’s `article_id`. From the localization list, pass the published source’s `source_revision_id` and `source_version` as `revision_id` and `version`, and the translation item’s `revision_id` and `version` as `translation_revision_id` and `translation_version`.
 
-Portal downloads use the same Help permission as the article and stream through Media after the article and attachment checks. Customer votes use the portal account directly (`Pending::HumanOnly`, [ADR 16](../../../docs/architecture/decisions/16-customer-accounts-and-portal.md)). For a portal visibility hook, use `PortalVisibilityHook::new(check)`. Each published revision counts at most one view per reader per day.
+Help search matches titles, summaries and article bodies. Staff sample questions and tags do not contribute to customer matches, including searches that exclude words.
+
+Media applies `media.scan.policy` to both attachment listings and downloads. The default `when_available` allows unscanned files. Set `required` to allow only files with a clean verdict. Pending, failed and quarantined files are unavailable under both policies.
+
+Portal downloads use the same Help permission as the article and stream through Media after the article and attachment checks. Customer votes use the portal account directly (`Pending::HumanOnly`, [ADR 16](../../../docs/architecture/decisions/16-customer-accounts-and-portal.md)). Each published revision counts at most one view per reader per day.
 
 ## Privacy and scheduled work
 

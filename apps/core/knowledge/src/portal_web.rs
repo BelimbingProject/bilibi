@@ -1,8 +1,5 @@
 //! Signed-in customer Help. The Knowledge module README documents page and download access.
-use crate::{
-    web::{render, Region},
-    CustomerArticle, CustomerDiscovery, CustomerQuery, Knowledge,
-};
+use crate::{web::render, CustomerArticle, CustomerDiscovery, CustomerQuery, Knowledge};
 
 use bilibi_database::{Db, Error, Result};
 use bilibi_media::FileStream;
@@ -15,8 +12,8 @@ use bilibi_ui::{
     list_state::{Filter as ListFilter, InvalidPageSize, ListSpec, ListState, FILTERS_FORM},
     page::*,
     params, ActionLink, BackLink, BuiltinColumn, Button, ButtonVariant, Card, Choice, Cluster,
-    EmptyState, Field, FilterToolbar, FlexRow, FlexTable, Form, Header, Html, ListColumns,
-    Markdown, PageCounts, PageVariant, Pagination, SectionHeading, TableEmpty, ToolbarControl,
+    EmptyState, FilterToolbar, FlexRow, FlexTable, Header, Html, ListColumns, Markdown, PageCounts,
+    PageVariant, Pagination, SectionHeading, TableEmpty, ToolbarControl,
 };
 use serde_json::Value;
 use std::{
@@ -165,111 +162,7 @@ impl PortalPages {
                     .await?;
                 Box::new(page)
             }
-            "home_panel" => Box::new(PortalHomeSearch::new(self.0.clone(), path)?),
             _ => return Err(Error::NotFound),
-        })
-    }
-}
-
-struct PortalHomeSearch {
-    knowledge: Arc<Knowledge>,
-    anchor: String,
-}
-
-impl PortalHomeSearch {
-    fn new(knowledge: Arc<Knowledge>, path: &HashMap<String, String>) -> Result<Self> {
-        let anchor = path.get("panel").ok_or(Error::Invalid)?;
-        if anchor.is_empty()
-            || anchor.len() > 100
-            || !anchor
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        {
-            return Err(Error::Invalid);
-        }
-        Ok(Self {
-            knowledge,
-            anchor: anchor.clone(),
-        })
-    }
-
-    async fn view(&self, db: &Db, portal: &PortalScope) -> Result<Html> {
-        if !self.knowledge.portal_visible(db, portal).await? {
-            return Err(Error::NotFound);
-        }
-        let anchor = &self.anchor;
-        let heading_id = format!("{anchor}-heading");
-        let actions = render(ActionLink {
-            id: &format!("{anchor}-browse"),
-            href: HELP_PATH,
-            body: Html::text("Browse all"),
-            ..ActionLink::default()
-        })?;
-        let mut body = render(SectionHeading {
-            id: &heading_id,
-            title: "Search help",
-            actions,
-            ..SectionHeading::default()
-        })?;
-        let field = render(
-            Field::in_form("help", "search")
-                .id(format!("{anchor}-input"))
-                .label("How can we help?"),
-        )?;
-        let submit = render(Button {
-            id: &format!("{anchor}-submit"),
-            button_type: "submit",
-            variant: ButtonVariant::Primary,
-            body: Html::text("Search"),
-            ..Button::default()
-        })?;
-        body.push(&render(Form {
-            id: &format!("{anchor}-form"),
-            event: "search_help",
-            body: field,
-            actions: submit,
-            ..Form::default()
-        })?);
-        let card = render(Card {
-            id: &format!("{anchor}-card"),
-            role: "region",
-            labelledby: &heading_id,
-            body,
-            ..Card::default()
-        })?;
-        render(Region {
-            id: anchor,
-            target: true,
-            body: card,
-        })
-    }
-}
-
-impl LiveState<PortalScope, Error> for PortalHomeSearch {
-    fn update<'a>(&'a mut self, request: LiveRequest<'a, PortalScope>) -> LiveFuture<'a, Error> {
-        Box::pin(async move {
-            if let LiveInput::Event(value) = request.input {
-                if value.get("type").and_then(Value::as_str) != Some("search_help") {
-                    return Err(Error::Invalid);
-                }
-                let form = params::form_values_checked(value, "help", params::FIELD_LIMIT)
-                    .map_err(Error::refused)?;
-                let q = form.get("search").map_or("", String::as_str).trim();
-                let dest = if q.is_empty() {
-                    HELP_PATH.to_owned()
-                } else {
-                    let enc: String = url::form_urlencoded::byte_serialize(q.as_bytes()).collect();
-                    format!("{HELP_PATH}?search={enc}")
-                };
-                return Ok(LiveBody {
-                    redirect: Some(dest),
-                    ..LiveBody::default()
-                });
-            }
-            Ok(LiveBody {
-                html: self.view(request.db, request.scope).await?.to_string(),
-                ..LiveBody::default()
-            })
         })
     }
 }
@@ -689,7 +582,7 @@ impl LiveState<PortalScope, Error> for PortalHelpArticle {
     }
 }
 
-/// `/portal/help/articles/{id}/files/{public_id}`: streams clean private
+/// `/portal/help/articles/{id}/files/{public_id}`: streams readable private
 /// attachments on current, published, unexpired `external` help articles to a
 /// signed-in portal customer.
 pub struct PortalFiles(pub Arc<Knowledge>);

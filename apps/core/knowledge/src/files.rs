@@ -362,7 +362,7 @@ impl Knowledge {
         }))
     }
 
-    /// Read a clean private attachment of a knowledge revision (up to 4 MiB)
+    /// Read a readable private attachment of a knowledge revision (up to 4 MiB)
     /// inline for an AI caller (UTF-8 text or standard base64).
     pub async fn read_file(
         &self,
@@ -437,7 +437,7 @@ impl Knowledge {
         )
     }
 
-    /// Open a clean attachment of a current published customer help article for
+    /// Open a readable attachment of a current published customer help article for
     /// a portal customer session.
     pub async fn open_portal_file(
         &self,
