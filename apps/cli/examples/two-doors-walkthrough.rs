@@ -1332,6 +1332,35 @@ async fn main() -> Outcome {
             .ok_or("missing CLI access_token")?
             .to_owned();
 
+        // A client from before request keys can still plan. Replanning cannot fix its commit.
+        let old_commit = json!({"operations": operations});
+        let (status, http) = api_json(
+            &addr,
+            "POST",
+            "/api/v1/plans/commit",
+            &http_token,
+            &[],
+            Some(&old_commit),
+        )
+        .await?;
+        let (reply, failed) = mcp(&addr, &token, "commit", old_commit).await?;
+        let field = &http["fields"]["request_key"];
+        checks.expect(
+            "HTTP and MCP tell a client that omits the plan key to update",
+            status == 422
+                && failed
+                && http["committed"] == false
+                && reply["committed"] == false
+                && [&http, &reply]
+                    .iter()
+                    .all(|body| body.get("next").is_none() && body.get("next_operation").is_none())
+                && field == &reply["fields"]["request_key"]
+                && field[0]
+                    .as_str()
+                    .is_some_and(|text| text.contains("Update your client")),
+            field,
+        );
+
         // 10a. Plan while chat_waiting is 0, arrive a chat message (chat_waiting=1), then commit.
         let (chat_plan, _) = cli
             .json(&[

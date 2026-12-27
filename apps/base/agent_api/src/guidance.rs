@@ -120,6 +120,15 @@ impl Registry {
         attempt: Attempt<'_>,
         body: &mut Value,
     ) {
+        // The commit key comes from the plan, not the operation's schema.
+        // Individual plan steps still get guidance for their own input fields.
+        if body["error"] == "invalid_input"
+            && body["fields"]
+                .as_object()
+                .is_some_and(|fields| fields.len() == 1 && fields.contains_key("request_key"))
+        {
+            return;
+        }
         let Some(visible) = self.visible(client, scope).await else {
             return;
         };

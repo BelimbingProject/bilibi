@@ -168,6 +168,9 @@ def gather():
         f'They come from pull requests merged after {previous}.',
         '',
     ]
+    cutover = notes_file(version).with_suffix('.cutover.md')
+    if cutover.is_file():
+        lines.extend([cutover.read_text().strip(), ''])
     if not pulls:
         lines.extend([f'No pull requests were merged after {previous}.', ''])
     for pull in pulls:
