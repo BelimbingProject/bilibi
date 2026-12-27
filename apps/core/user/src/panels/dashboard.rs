@@ -1,8 +1,6 @@
-//! Dashboard entries for missing desks and accounts:
-//! account counts as a stat strip, and the first five accounts that have a
-//! desk in a company the actor can list, on the shared flexible table. Both
-//! read `summary` once per refresh period the dashboard asks for, under
-//! `admin.user.list`. A missing desk is not a refusal.
+//! The Users stat strip and recent-users table share a desk-scoped summary.
+//! The separate missing-desks panel uses the same tenant-wide population as
+//! the Users repair filter.
 use super::{event, render, summary, verified_badge, Listed, Strong, Summary};
 use crate::{contributions::LIST, web::Pages};
 use askama::Template;

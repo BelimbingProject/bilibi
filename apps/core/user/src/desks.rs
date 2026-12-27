@@ -572,7 +572,16 @@ impl crate::UserService {
         let target = OrganisationId::new(company).map_err(|_| Error::Invalid)?;
         bilibi_company::lock_work_context_and_target(tx.sql(), scope, target).await?;
         let live = self.authentication.reprove(tx.sql(), scope).await?;
-        check(tx.sql(), &live, company, user_id, true, assigned, if_missing).await?;
+        check(
+            tx.sql(),
+            &live,
+            company,
+            user_id,
+            true,
+            assigned,
+            if_missing,
+        )
+        .await?;
         let result = if assigned {
             if live.user() == user_id {
                 if let Some(current) = live.current_company() {
