@@ -1300,6 +1300,11 @@
       this.current = () => (this.el.dataset.query || "").trim() === this.input.value.trim()
       this.options = () => [...this.list.querySelectorAll('[role="option"]')]
         .filter(option => !option.hidden && !option.parentElement.hidden && (option.hasAttribute("data-create") || this.current()))
+      const same = (name, query) => (name || "").trim().toLocaleLowerCase() === query.trim().toLocaleLowerCase()
+      this.chips = () => [...this.el.querySelectorAll('[data-selected-chip]')].filter(chip => !chip.hidden)
+      this.chosen = query => this.chips().some(chip => same(chip.title, query))
+      this.match = query => [...this.list.querySelectorAll('[data-result] [role="option"]')]
+        .find(option => same(option.dataset.label, query))
       this.paint = () => {
         const expanded = String(this.open)
         if (this.input.getAttribute("aria-expanded") !== expanded) this.input.setAttribute("aria-expanded", expanded)
@@ -1307,7 +1312,9 @@
         const create = this.list.querySelector('[data-create]')
         if (create) {
           const query = this.input.value.trim()
-          if (create.hidden !== !query) create.hidden = !query
+          // No Add row for a name that is already chosen or listed.
+          const hide = !query || this.chosen(query) || (this.current() && !!this.match(query))
+          if (create.hidden !== hide) create.hidden = hide
           const label = `${this.el.dataset.createLabel} ${query}`
           if (create.textContent !== label) create.textContent = label
         }
@@ -1333,8 +1340,11 @@
       }
       this.choose = option => {
         if (!option || option.getAttribute("aria-disabled") === "true") return
-        if (option.hasAttribute("data-create")) this.emit(this.el.dataset.createEvent, {query: this.input.value.trim()})
+        if (option.hasAttribute("data-create")) this.add(this.el.dataset.createEvent, {query: this.input.value.trim()})
         else this.emit(this.el.dataset.pickEvent, {value: option.dataset.value})
+        this.close()
+      }
+      this.close = () => {
         // A pick closes the list: left open it floats over what follows (a
         // dialog's Create button), and a click meant for that lands on an
         // option and takes the pick back. The reply's patch moves the
@@ -1343,22 +1353,97 @@
         this.open = false
         this.picked = true
         this.active = -1
+        this.awaiting = null
         this.input.focus()
         this.paint()
+      }
+      this.search = onReply => {
+        clearTimeout(this.timer)
+        this.emit(this.el.dataset.searchEvent, {query: this.input.value, passive: true, onReply})
+      }
+      const chipValues = () => new Set(this.chips().map(chip => chip.dataset.selectedChip))
+      let pendingAdds = 0
+      let before
+      // Adding what was typed empties the box at once, so the next name starts
+      // clean. The text comes back if the reply added no chip, so a refused name
+      // can be corrected, unless the person has typed again by then.
+      this.add = (event, values) => {
+        const typed = this.input.value
+        if (pendingAdds === 0) before = chipValues()
+        pendingAdds++
+        // The owner gets this search first: one sent after a refusal could clear
+        // the message that explains it.
+        if (!this.current()) this.search()
+        clearTimeout(this.timer)
+        this.input.value = ""
+        this.added = true
+        const turn = this.turn = (this.turn || 0) + 1
+        this.emit(event, {...values, onReply: reply => {
+          // Replies arrive in order. Even a superseded add can change the
+          // chips that the next reply must be compared against.
+          const after = chipValues()
+          const added = reply.type !== "error" && (values.value !== undefined
+            ? after.has(values.value)
+            : [...after].some(value => !before.has(value)))
+          before = after
+          pendingAdds--
+          // Typing or a later add since then owns the box now.
+          if (!this.el.isConnected || turn !== this.turn) return
+          this.refused = !added
+          this.input.value = added ? "" : typed
+          if (added && !this.current()) this.search()
+          this.paint()
+        }})
+      }
+      // Enter with no highlighted row, in a picker that can create. It waits for
+      // the results of the typed text, so an existing choice is picked rather
+      // than made twice.
+      this.addTyped = answered => {
+        const query = this.input.value.trim()
+        if (!query || this.awaiting === query) return
+        const already = () => {
+          this.input.value = ""
+          this.added = true
+          this.close()
+          if (!this.current()) this.search()
+        }
+        if (this.chosen(query)) return already()
+        if (!answered && !this.current()) {
+          this.awaiting = query
+          this.search(reply => {
+            if (this.awaiting !== query) return
+            this.awaiting = null
+            if (reply.type !== "error" && this.el.isConnected && this.open) this.addTyped(true)
+          })
+          return
+        }
+        const match = this.match(query)
+        if (!match) this.choose(this.list.querySelector('[data-create]'))
+        // A pick toggles, so one already selected is left alone.
+        else if (match.getAttribute("aria-selected") === "true") already()
+        else if (match.getAttribute("aria-disabled") !== "true") {
+          this.add(this.el.dataset.pickEvent, {value: match.dataset.value})
+          this.close()
+        }
       }
       this.onInput = event => {
         event.stopPropagation()
         this.wake()
         this.picked = false
+        this.turn = (this.turn || 0) + 1
+        this.refused = false
+        this.added = false
+        this.awaiting = null
         this.open = true
         this.active = -1
         this.paint()
         clearTimeout(this.timer)
-        const query = this.input.value
-        this.timer = setTimeout(() => this.emit(this.el.dataset.searchEvent, {query, passive: true}), 300)
+        this.timer = setTimeout(() => this.search(), 300)
       }
       this.onFocus = () => { if (this.picked || this.quiet || this.input.disabled) return; this.open = true; this.paint() }
       this.onKey = event => {
+        // Keys that confirm or move through an input method's candidates are its own.
+        if (event.isComposing || event.keyCode === 229) return
         this.wake()
         if (event.key === "ArrowDown" || event.key === "ArrowUp") {
           event.preventDefault()
@@ -1370,14 +1455,27 @@
           this.active = options.length ? (this.active < 0 ? (delta > 0 ? 0 : options.length - 1) : (this.active + delta + options.length) % options.length) : -1
           this.paint()
           options[this.active]?.scrollIntoView({block: "nearest"})
-        } else if (event.key === "Enter" && this.open) {
+        } else if (event.key === "Enter") {
+          const creates = !!this.list.querySelector('[data-create]')
+          const typed = !!this.input.value.trim()
+          // With the list closed Enter submits the form, as in any field. A box
+          // that creates holds it back straight after an add, so a second press
+          // does not send the form, and over a new name still waiting in it.
+          if (!this.open && (!creates || (typed ? this.picked && !this.refused : !this.added))) return
           event.preventDefault()
-          if (this.active >= 0) this.choose(this.options()[this.active])
+          if (event.repeat || (!this.open && !typed)) return
+          if (!this.open) {
+            this.picked = false
+            this.open = true
+            this.paint()
+          } else if (this.active >= 0) this.choose(this.options()[this.active])
+          else if (creates) this.addTyped()
         } else if (event.key === "Escape" && this.open) {
           event.preventDefault()
           event.stopPropagation()
           this.open = false
           this.active = -1
+          this.awaiting = null
           this.paint()
         }
       }
@@ -1419,7 +1517,7 @@
         if (event.relatedTarget && this.el.contains(event.relatedTarget)) return
         this.wake()
         requestAnimationFrame(() => {
-          if (!this.el.contains(document.activeElement)) { this.open = false; this.picked = false; this.active = -1; this.paint() }
+          if (!this.el.contains(document.activeElement)) { this.open = false; this.picked = false; this.active = -1; this.awaiting = null; this.added = false; this.paint() }
         })
       }
       this.onChange = event => event.stopPropagation()
