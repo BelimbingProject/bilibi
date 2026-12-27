@@ -20,6 +20,9 @@ const NO_MATCH: &str = "matches no record you may see";
 const NAMED_FIELDS: usize = 10;
 /// The most edits that still read as a mistyped key.
 const TYPO_EDITS: usize = 2;
+/// The longest key, in bytes, compared with every operation name. A plan takes
+/// no longer key either.
+const MAX_KEY_BYTES: usize = 255;
 
 /// One operation a caller tried: its key and, when the door still holds it,
 /// the input it sent.
@@ -543,6 +546,9 @@ impl Visible<'_> {
     /// Operation names this caller may use, nearest to `key` first, and the
     /// one `key` mistypes when a single name is clearly closest.
     fn nearest(&self, key: &str) -> (Vec<&'static str>, Option<&'static str>) {
+        if key.len() > MAX_KEY_BYTES {
+            return (Vec::new(), None);
+        }
         let mut ranked: Vec<(usize, usize, &'static str)> = self
             .operations()
             .filter_map(|candidate| {

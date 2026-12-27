@@ -70,7 +70,11 @@ break "the agent acts as its person" in the audit trail, so it is never agent
 reach and no agent operation may declare it. Sensitive writes ask the person
 for a code through Base Step-up instead. Search defaults
 to ten results and takes a `limit` up to `SEARCH_LIMIT` (50) at every door. The HTTP door and the command line also take a read/write filter and can include
-unavailable entries. Rankings follow token stemming, exact and prefix field weights, multi-token coverage (preferring entries whose key or title matches every query word), and key tie breaker. Words that say nothing ("we", "which", "is") are ignored in a request. Describe and guide reads also check fresh reach.
+unavailable entries. Describe and guide reads also check fresh reach.
+
+For operations and guides, search uses up to 32 words from the first 255 characters. It ranks an exact key first, then an exact title, then an exact multi-word keyword. A key match requires the entire request to use the registered spelling, including case and punctuation. An exact title or keyword match uses the whole sequence of words, ignores case, and treats punctuation as word breaks. It can drop courtesy wording such as “Could you please” at the start or “please” at the end. For example, “Could you please alert me?” matches the title “Alert me” exactly.
+
+Within each group, search scores word stems, prefixes and coverage across fields. When partial results have the same score, a result comes first if its full multi-word title or keyword appears as consecutive words in the request. For example, “Could you kindly alert me?” uses this tie-break to rank “Alert me” ahead of “Alert a colleague”. Search breaks any remaining ties by key.
 
 Read dispatch validates the declared input, caps `page_size` at 100, asks normal
 logged Authz authorization, then calls the owner handler. Owners continue to
@@ -398,7 +402,7 @@ Use `title` for the field label and `description` for a short hint. Static choic
 | What next | `next`, `next_operation` | One sentence, and the operation to call. In a plan step they sit beside `error`. A `missing_capability` refusal says it in `hint` |
 
 - `next_operation` is always an operation the caller may use. It is the one the owner names in its refusal sentence. Otherwise it is the read that the refused field's schema `description` names. Without one, it is the read that finds the record (`customer_id` leads to the `….customer.list` read, or `base.records.search` for a field marked `x-bilibi-reference`). A read the description names is not used when it requires the sought ID or is the refused operation; a read found any other way by name is not used when it takes that ID at all. A rejected or changed record leads to the `get`, `read` or `list` beside the refused operation. Otherwise it is the refused operation itself.
-- An unknown key lists up to three near names in `did_you_mean`, mistypings (two edits or fewer) first. It has a `next_operation` only when one name is the single closest mistyping.
+- An unknown key lists up to three near names in `did_you_mean`, mistypings (two edits or fewer) first. It has a `next_operation` only when one name is the single closest mistyping. A key over 255 bytes gets no near names, only the advice to call `search`.
 - **As an owner,** refuse with `invalid(field, message)` on the field the caller sent. Return a bare `Error::Invalid` only when no field is at fault: the platform can then only list what was sent. When another operation has to run first, write its key in the sentence.
 
 A refused or failed call leaves one `agent_api.refused` action in Base Audit, with the keys and the error class (`refusal::record`, [the audit contract](../audit/README.md#refused-actions)). The door calls it, because it holds the caller's scope and answer: `/mcp`'s tool dispatcher for every tool, `/api/v1` for every signed-in call it answers. A dry run that answers `valid: false` is a refusal too. A new door that answers agents calls it.
