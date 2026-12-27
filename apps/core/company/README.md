@@ -52,7 +52,9 @@ extends `tenant_owner` (all) and `staff` (view, list, update), and defines the b
 | Operational records a workplace owns | `authorize_work_target` | Companies where the person has a desk |
 
 - **Sales** holds the customer key and **Supply chain** the vendor key, each with the company, address and contact permissions to add and keep a partner. Neither key is part of Staff. To add more to either role, contribute `RoleDefinition::extension(bilibi_company::SALES_ROLE, &[..])` or `SUPPLY_CHAIN_ROLE`.
-- A prospect counts as a customer. A company linked as both, or as neither, opens with either key. Neither key opens one of the organisation's own companies, which are the ones [Tenant setup](#tenant-setup-from-the-operator-console) lists. [ADR 19](../../../docs/architecture/decisions/19-company-work-access-and-page-scope.md#company-records) has the rule, its reasons and the case of a group company without a desk.
+- A prospect counts as a customer. Only a current link whose source is one of the organisation's own companies makes a company a customer, prospect or vendor for the two partner rights. A company linked as both, or as neither, opens with either key. Neither key opens one of the organisation's own companies, which are the ones [Tenant setup](#tenant-setup-from-the-operator-console) lists. [ADR 19](../../../docs/architecture/decisions/19-company-work-access-and-page-scope.md#company-records) has the rule, its reasons and the case of a group company without a desk.
+- Assigning, changing dates on, ending or unlinking a `customer` or `prospect` link also requires `admin.company.customer.manage` (or `admin.company.tenant-wide.manage`), and a `vendor` link requires `admin.company.vendor.manage` (or `admin.company.tenant-wide.manage`). Other relationship roles keep the ordinary company-update rule, and system principals keep their existing behaviour.
+- Creating a company under one of the organisation's own companies, or changing a company's parent when the company, its current parent or its new parent is one of the organisation's own companies, requires `admin.company.tenant-wide.manage` (or a system principal). Creating and moving companies wholly outside the organisation's own group stays open to the partner rights under `authorize_record_target`.
 - Staff read every company but neither add nor delete: `admin.company.create` comes with the two roles, so nobody adds a company they cannot finish, and `admin.company.delete` stays with Tenant Owner or a role somebody assigns. To give every staff member a key, add it and `CREATE` to `STAFF` in `src/contributions.rs`.
 - A tenant that already has its own role named Sales or Supply chain, or with that code, keeps it unchanged and does not get the built-in one ([Base Authz](../../base/authz/README.md)). Its owner ticks **Edit customers** or **Edit vendors** on that role instead, with the company, address and contact permissions the built-in role holds: the two rights say which companies a person reaches, not what they may do there.
 - A page asks `may_change_record` whether to offer a change and shows `record_refusal`, which names the permission to ask for, when it may not. A plan step on a company the same plan creates asks `authorize_new_record`, and the commit checks the real company.
@@ -425,7 +427,13 @@ start); different roles may overlap for one pair and one role may have
 separate dated intervals. `update` replaces the inclusive dates, `end` sets
 the last day, `unlink` sets `unlinked_at`: every row stays as history and
 `list_for_company`/`list_for_person` show it with `history`. Either company
-of a link may administer it; a person target confers nothing.
+of a link may administer it; a person target confers nothing. Assigning,
+updating, ending or unlinking a `customer` or `prospect` link also requires
+`admin.company.customer.manage` (or `admin.company.tenant-wide.manage`), and a
+`vendor` link requires `admin.company.vendor.manage` (or
+`admin.company.tenant-wide.manage`); other relationship roles keep the
+ordinary company-update rule, and system principals keep their existing
+behaviour.
 Each entry carries the link, its direction from the listed party, the other
 party's name and the label from that party's side (`name` outgoing,
 `inverse_name` incoming). Both lists read one page (`Window`, at most
@@ -506,9 +514,11 @@ UI (`core/company.relationship_pages`):
   the choice; no list of every company or person is loaded. Edit changes only the dates, so
   ending a link is setting its last day; Unlink confirms and keeps the row
   as history. Every opening and write asks `bilibi_company::authorize_record_target`
-  and `require_writable` again; a denial, an archived company (either
-  side), a stale version and an already unlinked link are flash messages,
-  never a fatal error.
+  and `require_writable` again, and enforces the partner-role right for
+  `customer`, `prospect` and `vendor` links; role choices and row actions the
+  actor lacks the right for are hidden, and a denial, an archived company
+  (either side), a stale version and an already unlinked link are flash
+  messages, never a fatal error.
 - Embed `company.relationships` (slot `record.relationships`, operation
   `panel`, `admin.company.view`): the Relationships card of a record page
   (`ShowLive` section 6), mounted as a panel with path
@@ -690,7 +700,7 @@ A queued create preview enforces the override requirement using the matches it j
 
 Edit **Parent Company** in place. The clear icon removes the parent, and Escape or clicking outside cancels. The detail picker opens with up to 20 active companies from Base Records and searches under the same permissions. The create form uses the shared `RecordPicker`.
 
-The record page and AI Connect use the reviewed `core.company.company.change_parent` operation. In AI Connect, read the current version with `core.company.get` and use `parent_id: null` to remove the parent. The operation keeps your selected desk. Preview requires Company view permission. The caller needs update access to the company, any chosen parent and the parent it leaves. Commit takes the tenant lock, then locks the company rows in ID order and rechecks update access, writability and the version. The mutation history records the old and new parent IDs. See [Agent operations](#agent-operations) for changes that need separate plans.
+The record page and AI Connect use the reviewed `core.company.company.change_parent` operation. In AI Connect, read the current version with `core.company.get` and use `parent_id: null` to remove the parent. The operation keeps your selected desk. Preview requires Company view permission. The caller needs update access to the company, any chosen parent and the parent it leaves, plus `admin.company.tenant-wide.manage` (or a system principal) whenever the company, its current parent or its new parent is one of the organisation's own companies; creating a company under one of the organisation's own companies likewise requires tenant-wide reach, while creating and moving companies wholly outside the organisation's own group keeps working for the partner rights. Commit takes the tenant lock, then locks the company rows in ID order and rechecks update access, writability and the version. The mutation history records the old and new parent IDs. See [Agent operations](#agent-operations) for changes that need separate plans.
 
 Every ordinary create with a parent and every parent edit shares the tenant lock and the same hierarchy checks. A loop returns `Parent company cannot be one of its own subsidiaries.` The new parent's chain depth plus the moving company's subtree height must fit the limit. The default refusal is `Parent company would make the company tree deeper than 10 levels.` Existing deep trees can remain or become shallower; a move is refused only if it increases depth beyond the limit. The operation returns these field refusals in review and repeats them under the owner lock at commit. On the record page, a refusal closes the picker and clears the search.
 

@@ -12,15 +12,15 @@
 //! artifact reference naming another subject is refused.
 use crate::{
     contributions::{DELETE, UPDATE, VIEW},
-    organisation::{reaches_record, Directory},
+    organisation::{authorize_record_read, authorize_record_target, require_writable},
+    WriteError,
 };
 use bilibi_artifacts::{Operation, Owner, Reference};
-use bilibi_authz::authorize_proof;
 use bilibi_database::{Error, Result};
 use bilibi_media::{Subject, SubjectAction, SubjectOwner, SUBJECTS};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_party_ids::OrganisationId;
-use bilibi_tenancy::{OrganisationDirectory, ProofClient, ProofFuture, Scope};
+use bilibi_tenancy::{ProofClient, ProofFuture, Scope};
 
 /// The Media subject kind whose ids are company ids.
 pub const ATTACHMENT_SUBJECT: &str = "core.company";
@@ -47,25 +47,17 @@ pub(crate) async fn authorize(
     write: bool,
 ) -> Result<()> {
     if !write {
-        authorize_proof(client, scope, capability).await?;
-        return Directory
-            .lookup(client, scope, id)
-            .await?
-            .map(|_| ())
-            .ok_or(Error::NotFound);
+        authorize_record_read(client, scope, id.get(), capability).await?;
+        return Ok(());
     }
-    authorize_proof(client, scope, capability).await?;
-    let company = Directory
-        .lookup(client, scope, id)
-        .await?
-        .ok_or(Error::NotFound)?;
-    if !reaches_record(client, scope, id.get()).await? {
-        return Err(Error::Forbidden);
+    authorize_record_target(client, scope, id.get(), capability).await?;
+    match require_writable(client, scope, id.get(), false).await {
+        Ok(_) => Ok(()),
+        Err(WriteError::NotFound) => Err(Error::NotFound),
+        Err(WriteError::Archived) => Err(Error::Forbidden),
+        Err(WriteError::Access(error)) => Err(error),
+        Err(_) => Err(Error::Internal),
     }
-    if company.archived {
-        return Err(Error::Forbidden);
-    }
-    Ok(())
 }
 
 impl SubjectOwner for CompanyFiles {

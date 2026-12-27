@@ -166,6 +166,39 @@ pub async fn by_code(
         .transpose()
 }
 
+/// Active (unretired) relationship role codes for the tenant, used by UI
+/// pages to decide whether the signed-in actor may add any link without
+/// requiring the catalog list capability.
+pub(crate) async fn active_codes(
+    client: &impl GenericClient,
+    scope: &Scope,
+) -> Result<Vec<String>> {
+    Ok(client
+        .query(
+            "SELECT code FROM company_relationship_roles WHERE tenant_id=$1 AND retired_on IS NULL",
+            &[&scope.tenant()],
+        )
+        .await?
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect())
+}
+
+/// The code of a tenant's relationship role by id.
+pub(crate) async fn code_by_id(
+    client: &impl GenericClient,
+    tenant: i64,
+    id: RelationshipRoleId,
+) -> Result<Option<String>> {
+    Ok(client
+        .query_opt(
+            "SELECT code FROM company_relationship_roles WHERE tenant_id=$1 AND id=$2",
+            &[&tenant, &id.get()],
+        )
+        .await?
+        .map(|row| row.get(0)))
+}
+
 /// A role an assignment may use, locked `FOR SHARE` on the write's
 /// transaction so a concurrent retirement waits for the assignment.
 pub(crate) async fn assignable(

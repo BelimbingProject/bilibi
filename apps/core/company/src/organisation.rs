@@ -3,7 +3,7 @@
 //! `core/party`'s `OWNERSHIP`: the `OrganisationId` of a company is its row id,
 //! so every existing id and `/companies/{id}` URL is kept.
 use crate::{
-    contributions::{CREATE, CUSTOMERS, TENANT_WIDE, VENDORS},
+    contributions::{CREATE, CUSTOMERS, TENANT_WIDE, VENDORS, VIEW},
     Company, FieldError, WriteError, MASK,
 };
 use bilibi_authz::{authorize_key, authorize_proof, decide_proof, holds_proof, restrictions};
@@ -177,6 +177,32 @@ pub async fn require_writable_in(
     Ok(id)
 }
 
+/// Authorizes reading one company's own record: `capability` now, a live
+/// company in the actor's tenant, and tenant-setup admission (ADR 36).
+pub(crate) async fn authorize_record_read(
+    client: &dyn ProofClient,
+    scope: &Scope,
+    id: i64,
+    capability: &str,
+) -> Result<i64> {
+    authorize_proof(client, scope, capability).await?;
+    if id <= 0 {
+        return Err(Error::NotFound);
+    }
+    if client
+        .query_opt(
+            "SELECT id FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL",
+            &[&scope.tenant(), &id],
+        )
+        .await?
+        .is_none()
+    {
+        return Err(Error::NotFound);
+    }
+    crate::setup::admit(client, scope, id).await?;
+    Ok(id)
+}
+
 /// Authorizes one live company as the target of an operation: the capability now, and either the company
 /// the actor is currently working in or `admin.company.tenant-wide.manage` for any
 /// other company of the tenant. Missing and cross-tenant ids are `NotFound`.
@@ -189,9 +215,7 @@ pub async fn authorize_target(
     id: i64,
     capability: &str,
 ) -> Result<i64> {
-    authorize_key(client, scope, capability).await?;
-    require_live(client, scope, id).await?;
-    crate::setup::admit(client, scope, id).await?;
+    authorize_record_read(client, scope, id, capability).await?;
     if !reaches(client, scope, id).await? {
         return Err(Error::Forbidden);
     }
@@ -205,14 +229,12 @@ pub async fn authorize_target(
 /// (`admin.company.customer.manage` or `admin.company.vendor.manage`, ADR 19).
 /// Desks, sign-in, settings and the primary company use [`authorize_target`].
 pub async fn authorize_record_target(
-    client: &(impl GenericClient + Sync),
+    client: &dyn ProofClient,
     scope: &Scope,
     id: i64,
     capability: &str,
 ) -> Result<i64> {
-    authorize_key(client, scope, capability).await?;
-    require_live(client, scope, id).await?;
-    crate::setup::admit(client, scope, id).await?;
+    authorize_record_read(client, scope, id, capability).await?;
     if !reaches_record(client, scope, id).await? {
         return Err(Error::Forbidden);
     }
@@ -240,6 +262,23 @@ pub async fn may_change_record(client: &dyn ProofClient, scope: &Scope, id: i64)
         || holds_proof(client, scope, TENANT_WIDE).await?
         || partner_right(client, scope, id).await?.is_some())
 }
+/// Plain-English permission label named when a company-reach check refuses.
+pub(crate) fn permission_label(capability: &str) -> &str {
+    match capability {
+        CUSTOMERS => "Edit customers",
+        VENDORS => "Edit vendors",
+        TENANT_WIDE => "tenant-wide company management",
+        _ => capability,
+    }
+}
+/// Refusal wording naming both the action and the permission to ask an
+/// administrator for.
+pub(crate) fn forbidden_without_permission(action: &str, capability: &str) -> String {
+    format!(
+        "You do not have permission to {action}. Ask an administrator for the {} permission.",
+        permission_label(capability)
+    )
+}
 /// What a person who may not change this company's record is told, naming the
 /// permission to ask for: a tenant's own Sales role may not hold it.
 pub async fn record_refusal(
@@ -249,7 +288,7 @@ pub async fn record_refusal(
 ) -> Result<&'static str> {
     if crate::setup::tenant_own(client, scope).await?.contains(&id) {
         let desk = match OrganisationId::new(id) {
-            Ok(company) => crate::work_access::reaches(client, scope, company).await?,
+            Ok(company) => reachable(client, scope, company).await?,
             Err(_) => false,
         };
         return Ok(if desk {
@@ -373,6 +412,11 @@ pub async fn reachable(
 /// reach, or a granted system principal), read without logging a decision.
 pub(crate) async fn reaches_tenant(client: &dyn ProofClient, scope: &Scope) -> Result<bool> {
     Ok(scope.principal().is_some() || holds_proof(client, scope, TENANT_WIDE).await?)
+}
+
+/// Proves tenant-wide company reach, logging the decision for non-system scopes.
+pub(crate) async fn reaches_tenant_proof(client: &dyn ProofClient, scope: &Scope) -> Result<bool> {
+    Ok(scope.principal().is_some() || decide_proof(client, scope, TENANT_WIDE).await?.allowed)
 }
 
 /// The current desk, or the whole tenant with the tenant-wide reach; a granted
@@ -898,7 +942,24 @@ async fn check_create_parent(
     let Some(parent) = parent else {
         return Ok(None);
     };
-    if !reaches_record(client, scope, parent).await? {
+    let in_own = crate::setup::tenant_own(client, scope)
+        .await?
+        .contains(&parent);
+    if in_own {
+        if !reaches_tenant_proof(client, scope).await? {
+            let message = if reaches_without_tenant_wide(scope, parent)
+                || holds_proof(client, scope, VIEW).await?
+            {
+                forbidden_without_permission(
+                    "add a company under one of the organisation's own companies",
+                    TENANT_WIDE,
+                )
+            } else {
+                bilibi_ui::forbidden("add a company under this one")
+            };
+            return Ok(Some(FieldError::new("parent_id", message)));
+        }
+    } else if !reaches_record(client, scope, parent).await? {
         return Ok(Some(FieldError::new(
             "parent_id",
             bilibi_ui::forbidden("add a company under this one"),

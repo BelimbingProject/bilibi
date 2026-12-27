@@ -486,8 +486,24 @@ fn access(error: Error, flash: &mut Flash) -> Result<()> {
             flash.error(super::admin_denied());
             Ok(())
         }
+        Error::Refused(message) => {
+            flash.error(message);
+            Ok(())
+        }
         other => Err(other),
     }
+}
+
+async fn has_assignable_role(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+) -> Result<bool> {
+    for code in crate::relationship_roles::active_codes(client, scope).await? {
+        if crate::relationships::may_manage_role(client, scope, &code).await? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 /// A form's or button's values, without the event name.
 fn values_of(value: &Value) -> Result<HashMap<String, String>> {
@@ -1256,14 +1272,19 @@ struct LinksPage {
 }
 impl LinksPage {
     async fn roles(&self, db: &Db, scope: &Scope) -> Result<Vec<Choice>> {
-        Ok(self
+        let roles = self
             .shared
             .company
             .relationship_roles(db, scope, false)
-            .await?
-            .into_iter()
-            .map(|role| Choice::new(role.name, role.id.get().to_string()).detail(role.code))
-            .collect())
+            .await?;
+        let client = db.get().await?;
+        let mut choices = Vec::new();
+        for role in roles {
+            if crate::relationships::may_manage_role(&**client, scope, &role.code).await? {
+                choices.push(Choice::new(role.name, role.id.get().to_string()).detail(role.code));
+            }
+        }
+        Ok(choices)
     }
     async fn links(&self, db: &Db, scope: &Scope) -> Result<Links> {
         self.shared
@@ -1286,6 +1307,7 @@ impl LinksPage {
         let writable = writable(&**client, scope, self.company.get()).await?;
         let can_view_person = bilibi_authz::holds(&**client, scope, bilibi_person::VIEW).await?;
         let can_update = writable == Writable::Yes;
+        let can_add = can_update && has_assignable_role(&**client, scope).await?;
         // A search the owner refuses (too long, or too many linked people to
         // search by name) shows why in place of the rows.
         let (mut links, refusal) = match self.links(db, scope).await {
@@ -1335,7 +1357,7 @@ impl LinksPage {
             self.history,
             "toggle_history",
         )?;
-        if can_update {
+        if can_add {
             actions.push(&render(&Button {
                 id: "add-rel-btn",
                 event: "new",
@@ -1378,25 +1400,34 @@ impl LinksPage {
         }
         let ids = entries.iter().map(|entry| entry.relationship.id.get());
         LINKS.load(db, scope, &mut self.columns, ids).await?;
-        let rows = entries
-            .iter()
-            .map(|entry| {
-                link_row(
+        let mut rows = Vec::with_capacity(entries.len());
+        let mut has_row_actions = false;
+        {
+            let client = db.get().await?;
+            for entry in entries {
+                let row_editable = can_update
+                    && !entry.relationship.unlinked()
+                    && crate::relationships::may_manage_role(&**client, scope, &entry.role.code)
+                        .await?;
+                if row_editable {
+                    has_row_actions = true;
+                }
+                rows.push(link_row(
                     entry,
                     self.columns.mode(),
                     can_view_person,
                     self.framed,
-                    can_update,
-                )
-            })
-            .collect::<Result<Vec<_>>>()?;
+                    row_editable,
+                )?);
+            }
+        }
         let counts = PageCounts::new(self.list.page, self.list.page_size, links.total as u64);
         body.push(&render(
             &link_table(
                 &self.columns,
                 rows,
                 "Company relationships",
-                can_update,
+                has_row_actions,
                 if !self.list.search.trim().is_empty() {
                     "No relationships match this search."
                 } else if self.history {
@@ -1529,6 +1560,13 @@ impl LinksPage {
                 db.release();
                 match self.find(db, scope, link_id(value)?).await? {
                     Some(entry) => {
+                        let client = db.get().await?;
+                        if let Err(error) =
+                            crate::relationships::authorize_role(&**client, scope, &entry.role.code)
+                                .await
+                        {
+                            return access(error, &mut self.flash);
+                        }
                         let dates = &entry.relationship.dates;
                         let mut values = HashMap::from([
                             (
@@ -1543,7 +1581,6 @@ impl LinksPage {
                             ),
                         ]);
                         if kind == "end" {
-                            let client = db.get().await?;
                             let source = entry.relationship.source_organisation_id;
                             let today =
                                 bilibi_datetime::company_today(&**client, scope, Some(source))
@@ -1762,7 +1799,16 @@ impl LinksPage {
                 }
                 db.release();
                 match self.find(db, scope, link_id(value)?).await? {
-                    Some(entry) => self.pending_unlink = Some(entry),
+                    Some(entry) => {
+                        let client = db.get().await?;
+                        if let Err(error) =
+                            crate::relationships::authorize_role(&**client, scope, &entry.role.code)
+                                .await
+                        {
+                            return access(error, &mut self.flash);
+                        }
+                        self.pending_unlink = Some(entry);
+                    }
                     None => self.flash.error("Relationship not found."),
                 }
             }
@@ -1805,6 +1851,7 @@ impl LinksPage {
     fn write_error(&mut self, error: WriteError, existing: bool) {
         match error {
             WriteError::Access(Error::Forbidden) => self.flash.error(super::admin_denied()),
+            WriteError::Access(Error::Refused(message)) => self.flash.error(message),
             WriteError::Access(_) => self
                 .flash
                 .error("The relationship was not saved. Reload the page and try again."),
@@ -1929,8 +1976,29 @@ impl Panel {
         let editable = match self.party {
             PartyId::Organisation(company) => {
                 let client = db.get().await?;
-                bilibi_authz::holds_proof(&**client, scope, UPDATE).await?
-                    && organisation::may_change_record(&**client, scope, company.get()).await?
+                let can_edit_company = bilibi_authz::holds_proof(&**client, scope, UPDATE).await?
+                    && organisation::may_change_record(&**client, scope, company.get()).await?;
+                if can_edit_company {
+                    let mut any = has_assignable_role(&**client, scope).await?;
+                    if !any {
+                        for entry in entries {
+                            if !entry.relationship.unlinked()
+                                && crate::relationships::may_manage_role(
+                                    &**client,
+                                    scope,
+                                    &entry.role.code,
+                                )
+                                .await?
+                            {
+                                any = true;
+                                break;
+                            }
+                        }
+                    }
+                    any
+                } else {
+                    false
+                }
             }
             PartyId::Person(_) => false,
         };

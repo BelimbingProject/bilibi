@@ -191,6 +191,7 @@ impl OrganisationDirectory for Directory {
                 )
                 .await?
                 .ok_or(Error::NotFound)?;
+            crate::setup::admit(client, scope, id.get()).await?;
             if !reaches(client, scope, id.get()).await? {
                 return Err(Error::Forbidden);
             }

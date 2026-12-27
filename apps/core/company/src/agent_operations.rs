@@ -977,9 +977,11 @@ impl WriteHandler for Parent {
                 .await
                 .map_err(bilibi_database::Error::from)?;
             let before: Option<i64> = row.get(1);
-            crate::page_data::authorize_leaving(sql, scope, before, parent).await?;
             let parent_name = if let Some(parent) = parent {
                 organisation::authorize_record_target(sql, scope, parent, UPDATE).await?;
+                crate::page_data::authorize_parent_change(sql, scope, company_id, before, Some(parent))
+                    .await
+                    .map_err(parent_error)?;
                 organisation::require_writable(sql, scope, parent, false)
                     .await
                     .map_err(parent_error)?;
@@ -1005,6 +1007,9 @@ impl WriteHandler for Parent {
                     .get::<_, String>(0),
                 )
             } else {
+                crate::page_data::authorize_parent_change(sql, scope, company_id, before, None)
+                    .await
+                    .map_err(parent_error)?;
                 None
             };
             reserve_writable_company(client, company_id, "company_id")?;

@@ -292,22 +292,39 @@ pub(crate) async fn save_detail_in(
 
 /// The one owner write for changing or clearing a company's parent.
 ///
-/// A company leaves its parent only with reach over that parent too. The
-/// hierarchy decides which companies are the tenant's own, so detaching the
-/// current desk would otherwise open its former group's records to an account
-/// nobody gave them to ([`organisation::authorize_record_target`]).
-pub(crate) async fn authorize_leaving(
-    client: &(impl tokio_postgres::GenericClient + Sync),
+/// Changing the parent of any company when the company, its current parent or
+/// its new parent belongs to the organisation's own group (`setup::tenant_own`)
+/// requires tenant-wide company management reach (`admin.company.tenant-wide.manage`)
+/// or a system principal. Moves wholly outside the organisation's own group
+/// require reach over the company, its new parent and the parent it leaves.
+pub(crate) async fn authorize_parent_change(
+    client: &dyn bilibi_tenancy::ProofClient,
     scope: &Scope,
+    id: i64,
     before: Option<i64>,
     after: Option<i64>,
-) -> bilibi_database::Result<()> {
+) -> std::result::Result<(), crate::WriteError> {
+    if before != after {
+        let own = crate::setup::tenant_own(client, scope).await?;
+        let touches_own = own.contains(&id)
+            || before.is_some_and(|parent| own.contains(&parent))
+            || after.is_some_and(|parent| own.contains(&parent));
+        if touches_own && !organisation::reaches_tenant_proof(client, scope).await? {
+            return Err(crate::WriteError::Invalid(vec![FieldError::new(
+                "parent_id",
+                organisation::forbidden_without_permission(
+                    "change the parent of one of the organisation's own companies",
+                    crate::TENANT_WIDE,
+                ),
+            )]));
+        }
+    }
     match before {
         Some(old) if after != Some(old) => {
             match organisation::authorize_record_target(client, scope, old, UPDATE).await {
                 // A deleted parent holds no group together.
                 Ok(_) | Err(Error::NotFound) => Ok(()),
-                Err(error) => Err(error),
+                Err(error) => Err(error.into()),
             }
         }
         _ => Ok(()),
@@ -348,7 +365,7 @@ pub(crate) async fn save_parent_in(
     if row.get::<_, i64>(0) != version {
         return Err(Error::Conflict.into());
     }
-    authorize_leaving(tx.sql(), scope, row.get(1), parent).await?;
+    authorize_parent_change(tx.sql(), scope, id, row.get(1), parent).await?;
     if let Some(parent) = parent {
         organisation::require_writable(tx.sql(), scope, parent, false)
             .await

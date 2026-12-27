@@ -187,15 +187,29 @@ pub(super) async fn detail(
         let connection = db.get().await?;
         crate::detail(&**connection, scope, id).await?
     };
-    let (hierarchy, primary, refusal, editable, can_create, settings_allowed, can_target) = {
+    let (
+        hierarchy,
+        primary,
+        refusal,
+        editable,
+        can_create,
+        settings_allowed,
+        can_target,
+        can_change_hierarchy,
+    ) = {
         let connection = db.get().await?;
         let client = &**connection;
-        let can_target = crate::organisation::reaches_without_tenant_wide(scope, id)
-            || crate::organisation::reaches_tenant(client, scope).await?;
+        let can_tenant_wide = crate::organisation::reaches_tenant(client, scope).await?;
+        let can_target =
+            crate::organisation::reaches_without_tenant_wide(scope, id) || can_tenant_wide;
         let can_update = bilibi_authz::holds_proof(client, scope, crate::UPDATE).await?;
         let editable = can_update
             && !company.archived()
             && crate::may_change_record(client, scope, id).await?;
+        let in_tenant_own = crate::setup::tenant_own(client, scope)
+            .await?
+            .contains(&id);
+        let can_change_hierarchy = !in_tenant_own || can_tenant_wide;
         let can_create = bilibi_authz::holds(client, scope, crate::CREATE).await?;
         let hierarchy = crate::hierarchy::hierarchy(client, scope, id).await?;
         let primary = crate::primary::is_primary(client, scope, id).await?;
@@ -214,6 +228,7 @@ pub(super) async fn detail(
             can_create,
             settings_allowed,
             can_target,
+            can_change_hierarchy,
         )
     };
 
@@ -396,6 +411,7 @@ pub(super) async fn detail(
                     masked: &masked,
                     picklists,
                     editable,
+                    parent_editable: editable && can_change_hierarchy,
                     zone_editable: editable && can_target,
                     workspace,
                     display,
@@ -417,7 +433,7 @@ pub(super) async fn detail(
                     scope,
                     &company,
                     &masked,
-                    can_create && editable,
+                    can_create && editable && can_change_hierarchy,
                     workspace,
                     children_columns,
                 )
@@ -510,6 +526,7 @@ struct OverviewContext<'a> {
     masked: &'a std::collections::HashSet<String>,
     picklists: &'a bilibi_picklists::PickLists,
     editable: bool,
+    parent_editable: bool,
     zone_editable: bool,
     workspace: bool,
     display: &'a bilibi_datetime::DisplayContext,
@@ -533,6 +550,7 @@ async fn overview_tab(
         masked,
         picklists,
         editable,
+        parent_editable,
         zone_editable,
         workspace,
         display,
@@ -602,7 +620,7 @@ async fn overview_tab(
     };
     let parent_label = words.get(&fields::PARENT_ID);
     let parent_display = match &current_parent {
-        Some((_, name)) if editable => Html::text(name),
+        Some((_, name)) if parent_editable => Html::text(name),
         Some((parent_id, name)) => render(&parent_pill(*parent_id, name, true, workspace))?,
         None => render(&MutedValue { text: "—" })?,
     };
@@ -615,7 +633,7 @@ async fn overview_tab(
             form_id: "company-parent-form".into(),
             search_name: format!("{PARENT_FORM}[parent_search]"),
             display: parent_display,
-            editable,
+            editable: parent_editable,
             editing: parent.changing,
             query: parent.query.into(),
             placeholder: current_parent

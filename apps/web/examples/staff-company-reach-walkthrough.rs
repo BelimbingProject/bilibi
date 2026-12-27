@@ -151,6 +151,28 @@ impl Proof<'_> {
             }
         }
     }
+    async fn refused_mentioning(
+        &self,
+        db: &mut Db,
+        person: &Person<'_>,
+        what: &str,
+        expected: &str,
+        steps: &[(&str, Value)],
+    ) -> Result<()> {
+        match self.write(db, person, steps).await? {
+            Ok(saved) => Err(format!("{what} was saved: {saved}").into()),
+            Err(refusal) => {
+                let words = refusal.to_lowercase();
+                require(
+                    words.contains("you do not have permission")
+                        && refusal.contains(expected),
+                    format!("{what} refusal did not name “{expected}”: {refusal}"),
+                )?;
+                println!("  refused: {what}");
+                Ok(())
+            }
+        }
+    }
     async fn company(&self, id: i64) -> Result<(i64, String)> {
         let row = self
             .checking
@@ -418,8 +440,14 @@ async fn main() -> Result<()> {
     let customer = proof
         .id("SELECT id FROM company_relationship_roles WHERE tenant_id=1 AND code='customer'")
         .await?;
+    let prospect = proof
+        .id("SELECT id FROM company_relationship_roles WHERE tenant_id=1 AND code='prospect'")
+        .await?;
     let vendor = proof
         .id("SELECT id FROM company_relationship_roles WHERE tenant_id=1 AND code='vendor'")
+        .await?;
+    let partner = proof
+        .id("SELECT id FROM company_relationship_roles WHERE tenant_id=1 AND code='partner'")
         .await?;
     proof
         .checking
@@ -480,19 +508,112 @@ async fn main() -> Result<()> {
             &[("core.company.create", json!({"name": "Half Finished"}))],
         )
         .await?;
+    for (what, role_id, expected) in [
+        ("linking a customer from the desk", customer, "Edit customers"),
+        ("linking a prospect from the desk", prospect, "Edit customers"),
+        ("linking a vendor from the desk", vendor, "Edit vendors"),
+    ] {
+        proof
+            .refused_mentioning(
+                db,
+                &sam,
+                what,
+                expected,
+                &[(
+                    "core.company.relationship.assign",
+                    link(DESK, UNLINKED, role_id),
+                )],
+            )
+            .await?;
+    }
+    let partner_saved = proof
+        .allowed(
+            db,
+            &sam,
+            "linking a non-partner role (partner) from the desk",
+            &[(
+                "core.company.relationship.assign",
+                link(DESK, UNLINKED, partner),
+            )],
+        )
+        .await?;
+    let partner_link_id = partner_saved["results"][0]["result"]["id"]
+        .as_i64()
+        .ok_or("missing partner link id")?;
+    proof
+        .allowed(
+            db,
+            &sam,
+            "unlinking the partner role from the desk",
+            &[(
+                "core.company.relationship.unlink",
+                json!({"relationship_id": partner_link_id, "version": 1}),
+            )],
+        )
+        .await?;
+    // Desk guidance in record_refusal follows reachable() (including all_desks).
+    proof
+        .checking
+        .execute("UPDATE users SET all_desks=true WHERE tenant_id=1 AND id=$1", &[&SAM])
+        .await?;
+    {
+        let scope = sam.scope(db).await?;
+        let client = db.get().await?;
+        let guidance = bilibi_company::record_refusal(&**client, &scope, SUBSIDIARY).await?;
+        require(
+            guidance.contains("Switch to it in the top bar first."),
+            format!("all_desks user should be told to switch desks, got: {guidance}"),
+        )?;
+    }
+    proof
+        .checking
+        .execute("UPDATE users SET all_desks=false WHERE tenant_id=1 AND id=$1", &[&SAM])
+        .await?;
+    {
+        let scope = sam.scope(db).await?;
+        let client = db.get().await?;
+        let guidance = bilibi_company::record_refusal(&**client, &scope, SUBSIDIARY).await?;
+        require(
+            guidance.contains("Ask an administrator for a desk here."),
+            format!("single-desk user should be told to ask for a desk, got: {guidance}"),
+        )?;
+    }
 
-    for (job, role, right, theirs, others, code, other_code) in [
+    let desk_customer_link = proof
+        .id(&format!(
+            "SELECT id FROM company_relationships WHERE tenant_id=1 AND source_organisation_id={DESK} AND target_organisation_id={CUSTOMER} AND role_id={customer} AND unlinked_at IS NULL"
+        ))
+        .await?;
+    let desk_vendor_link = proof
+        .id(&format!(
+            "SELECT id FROM company_relationships WHERE tenant_id=1 AND source_organisation_id={DESK} AND target_organisation_id={VENDOR} AND role_id={vendor} AND unlinked_at IS NULL"
+        ))
+        .await?;
+
+    for (job, role, right, other_right, theirs, others, other_link, code, other_code, other_perm) in [
         (
-            "Sales", sales, customer, CUSTOMER, VENDOR, CUSTOMERS, VENDORS,
+            "Sales",
+            sales,
+            customer,
+            vendor,
+            CUSTOMER,
+            VENDOR,
+            desk_vendor_link,
+            CUSTOMERS,
+            VENDORS,
+            "Edit vendors",
         ),
         (
             "Supply chain",
             supply_chain,
             vendor,
+            customer,
             VENDOR,
             CUSTOMER,
+            desk_customer_link,
             VENDORS,
             CUSTOMERS,
+            "Edit customers",
         ),
     ] {
         println!("== {job} adds and edits its own partners");
@@ -515,6 +636,86 @@ async fn main() -> Result<()> {
         proof.closed(db, &sam, others, right).await?;
         for own in [SISTER, SUBSIDIARY, HOLDING] {
             proof.closed(db, &sam, own, right).await?;
+        }
+        // Only a current link from an own company opens partner reach:
+        // linking from an outside company never opens the other side's partner.
+        let external_saved = proof
+            .allowed(
+                db,
+                &sam,
+                &format!("an external link from {theirs} to {others}"),
+                &[(
+                    "core.company.relationship.assign",
+                    link(theirs, others, right),
+                )],
+            )
+            .await?;
+        let external_id = external_saved["results"][0]["result"]["id"]
+            .as_i64()
+            .ok_or("missing external link id")?;
+        proof.cannot_edit(db, &sam, others).await?;
+        proof
+            .allowed(
+                db,
+                &sam,
+                "unlinking the external link",
+                &[(
+                    "core.company.relationship.unlink",
+                    json!({"relationship_id": external_id, "version": 1}),
+                )],
+            )
+            .await?;
+        // Partner relationship roles require the matching partner right.
+        proof
+            .refused_mentioning(
+                db,
+                &sam,
+                &format!("{job} assigning the other partner role from the desk"),
+                other_perm,
+                &[(
+                    "core.company.relationship.assign",
+                    link(DESK, UNLINKED, other_right),
+                )],
+            )
+            .await?;
+        proof
+            .refused_mentioning(
+                db,
+                &sam,
+                &format!("{job} creating and linking with the other partner role in one plan"),
+                other_perm,
+                &[
+                    (
+                        "core.company.create",
+                        json!({"name": format!("{job} Refused Plan")}),
+                    ),
+                    (
+                        "core.company.relationship.assign",
+                        link(DESK, json!({"$ref": "1.id"}), other_right),
+                    ),
+                ],
+            )
+            .await?;
+        for (what, key, input) in [
+            (
+                "updating dates on the other partner link",
+                "core.company.relationship.update",
+                json!({"relationship_id": other_link, "version": 1, "effective_from": "2026-01-01"}),
+            ),
+            (
+                "ending the other partner link",
+                "core.company.relationship.end",
+                json!({"relationship_id": other_link, "version": 1, "effective_to": "2026-12-31"}),
+            ),
+            (
+                "unlinking the other partner link",
+                "core.company.relationship.unlink",
+                json!({"relationship_id": other_link, "version": 1}),
+            ),
+        ] {
+            proof
+                .refused_mentioning(db, &sam, &format!("{job} {what}"), other_perm, &[(key, input)])
+                .await?;
         }
         // Straight after creating, before anybody links it.
         let name = format!("{job} Partner");
@@ -564,6 +765,7 @@ async fn main() -> Result<()> {
             .await?;
         proof.edits(db, &sam, planned, "+60 3 3333 3333").await?;
 
+        let branch_name = format!("{job} Branch");
         proof
             .allowed(
                 db,
@@ -572,7 +774,7 @@ async fn main() -> Result<()> {
                 &[
                     (
                         "core.company.create",
-                        json!({"name": format!("{job} Branch"), "parent_id": theirs}),
+                        json!({"name": branch_name, "parent_id": theirs}),
                     ),
                     (
                         "core.affiliation.contact.create",
@@ -581,8 +783,37 @@ async fn main() -> Result<()> {
                 ],
             )
             .await?;
+        let branch = proof
+            .id(&format!(
+                "SELECT id FROM companies WHERE tenant_id=1 AND name='{branch_name}'"
+            ))
+            .await?;
+        let (branch_ver, _) = proof.company(branch).await?;
+        proof
+            .allowed(
+                db,
+                &sam,
+                "moving a partner branch to another company outside the organisation",
+                &[(
+                    "core.company.company.change_parent",
+                    json!({"company_id": branch, "version": branch_ver, "parent_id": UNLINKED}),
+                )],
+            )
+            .await?;
+        let (branch_ver, _) = proof.company(branch).await?;
+        proof
+            .allowed(
+                db,
+                &sam,
+                "clearing a partner branch's parent outside the organisation",
+                &[(
+                    "core.company.company.change_parent",
+                    json!({"company_id": branch, "version": branch_ver, "parent_id": null}),
+                )],
+            )
+            .await?;
 
-        println!("== {job} cannot move a company to reach the organisation's own");
+        println!("== {job} cannot change the organisation's own hierarchy");
         let (version, _) = proof.company(DESK).await?;
         proof
             .refused(
@@ -594,6 +825,51 @@ async fn main() -> Result<()> {
                     json!({"company_id": DESK, "version": version, "parent_id": null}),
                 )],
             )
+            .await?;
+        let (theirs_ver, _) = proof.company(theirs).await?;
+        proof
+            .refused(
+                db,
+                &sam,
+                "moving a partner under the desk company",
+                &[(
+                    "core.company.company.change_parent",
+                    json!({"company_id": theirs, "version": theirs_ver, "parent_id": DESK}),
+                )],
+            )
+            .await?;
+        proof
+            .refused(
+                db,
+                &sam,
+                "a new company under the desk company",
+                &[(
+                    "core.company.create",
+                    json!({"name": format!("{job} Desk Subsidiary"), "parent_id": DESK}),
+                )],
+            )
+            .await?;
+        // Even when the desk company has no parent, attaching it under an
+        // outside company requires tenant-wide company management.
+        proof
+            .checking
+            .execute("UPDATE companies SET parent_id=NULL WHERE tenant_id=1 AND id=$1", &[&DESK])
+            .await?;
+        let (desk_root_ver, _) = proof.company(DESK).await?;
+        proof
+            .refused(
+                db,
+                &sam,
+                "setting a partner as parent of the desk company",
+                &[(
+                    "core.company.company.change_parent",
+                    json!({"company_id": DESK, "version": desk_root_ver, "parent_id": theirs}),
+                )],
+            )
+            .await?;
+        proof
+            .checking
+            .execute("UPDATE companies SET parent_id=$2 WHERE tenant_id=1 AND id=$1", &[&DESK, &HOLDING])
             .await?;
         proof
             .refused(
@@ -687,10 +963,92 @@ async fn main() -> Result<()> {
     for id in [SISTER, SUBSIDIARY, HOLDING, CUSTOMER, VENDOR] {
         proof.edits(db, &sam, id, "+60 3 5555 5555").await?;
     }
+    proof
+        .allowed(
+            db,
+            &sam,
+            "creating a subsidiary under the desk company with tenant-wide reach",
+            &[(
+                "core.company.create",
+                json!({"name": "Tenant Wide Subsidiary", "parent_id": DESK}),
+            )],
+        )
+        .await?;
+    let tw_link = proof
+        .allowed(
+            db,
+            &sam,
+            "linking a customer from the desk with tenant-wide reach",
+            &[(
+                "core.company.relationship.assign",
+                link(DESK, UNLINKED, customer),
+            )],
+        )
+        .await?;
+    let tw_link_id = tw_link["results"][0]["result"]["id"]
+        .as_i64()
+        .ok_or("missing tenant-wide link id")?;
+    proof
+        .allowed(
+            db,
+            &sam,
+            "unlinking a customer from the desk with tenant-wide reach",
+            &[(
+                "core.company.relationship.unlink",
+                json!({"relationship_id": tw_link_id, "version": 1}),
+            )],
+        )
+        .await?;
     grants
         .set_direct(db, &manager, SAM, TENANT_WIDE, None)
         .await?;
     proof.cannot_edit(db, &sam, SUBSIDIARY).await?;
+
+    println!("== Tenant-setup operator files stay bounded to the tenant's own companies");
+    {
+        let t2_own = proof
+            .id("SELECT company_id FROM tenant_primary_companies WHERE tenant_id=2")
+            .await?;
+        let t2_partner = proof
+            .id("INSERT INTO companies(tenant_id,name,code,status) VALUES(2,'Tenant 2 Partner','t2_partner','active') RETURNING id")
+            .await?;
+        let client = db.get().await?;
+        let setup = auth.for_tenant_setup(&**client, &manager, 2).await?;
+        bilibi_company::FILES
+            .authorize(
+                &**client,
+                &setup,
+                OrganisationId::new(t2_own)?,
+                FileOperation::Read,
+                None,
+            )
+            .await?;
+        bilibi_company::FILES
+            .authorize(
+                &**client,
+                &setup,
+                OrganisationId::new(t2_own)?,
+                FileOperation::Create,
+                None,
+            )
+            .await?;
+        for op in [FileOperation::Read, FileOperation::Create] {
+            let denied = bilibi_company::FILES
+                .authorize(
+                    &**client,
+                    &setup,
+                    OrganisationId::new(t2_partner)?,
+                    op,
+                    None,
+                )
+                .await;
+            require(
+                matches!(denied, Err(Error::Forbidden)),
+                format!("setup operator {op:?} on outside company was {denied:?}"),
+            )?;
+        }
+        println!("  allowed on tenant 2's own company; refused on its outside company");
+    }
 
     println!(
         "PASS: Staff keeps its desk, Sales customers, Supply chain vendors, and the organisation's other companies need the assigned right"
