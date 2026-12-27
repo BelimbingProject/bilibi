@@ -240,8 +240,9 @@ addEventListener('message', event => {
         return;
       }
       if(stage===21) {
-        const {operations}=params.arguments;
-        reply({structuredContent:{valid:true,instance,results:operations.map((_,index)=>({index,valid:true,preview:{}}))}});
+        const {operations,review_rows}=params.arguments;
+        const submission={rows:review_rows,browser:true,digest:'a'.repeat(64)};
+        reply({structuredContent:{valid:true,instance,submission,results:operations.map((_,index)=>({index,valid:true,preview:{}}))}});
         if(input.name==='First')when('#approve[aria-disabled="false"]', approve => {
           if(objectsEntered) {approve.click();return;}
           objectsEntered=true;
@@ -654,6 +655,9 @@ addEventListener('message', event => {
       reply({structuredContent:{status:'saved',saved_rows:importRows.map((_,i)=>i).filter(i=>i!==1)}});
       next();
     } else if(method==='tools/call' && params.name==='review_outcome' && stage===21) {
+      expect(JSON.stringify(params.arguments.outcome.submission?.rows)==='[0,1]' &&
+        params.arguments.outcome.submission?.digest==='a'.repeat(64),
+        'Recovery must identify the checked submission without resending the inputs.');
       expect(params.arguments.status==='uncertain' &&
         JSON.stringify(params.arguments.outcome.final_rows)==='[0,1,2,3]',
         'The card must ask about its original selection after losing the reply.');

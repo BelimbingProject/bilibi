@@ -17,10 +17,10 @@
 //! non-zero when a check fails.
 use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity};
 use bilibi_authz::grants::Grants;
-use bilibi_core::agent::{AgentAccess, AgentClaims, OAuthError};
 use bilibi_company::{
     CompanyFieldValues, CompanyService, CreateOutcome, NewCompany, SERVICE as COMPANIES,
 };
+use bilibi_core::agent::{AgentAccess, AgentClaims, OAuthError};
 use bilibi_custom_fields::{CustomFields, NewField};
 use bilibi_database::Db;
 use bilibi_database::MutationBoundary;
@@ -56,7 +56,7 @@ impl PlanAuthority for ReviewAuthority<'_> {
         Box::pin(async move {
             let scope = self
                 .access
-                .prove(tx, self.claims, false, "Company privacy walkthrough", None)
+                .prove(tx, self.claims, true, "Company privacy walkthrough", None)
                 .await
                 .map_err(|error| match error {
                     OAuthError::Other(error) => error,

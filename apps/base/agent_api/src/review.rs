@@ -391,6 +391,19 @@ impl Reviews {
             .transaction()
             .await
             .map_err(bilibi_database::Error::from)?;
+        // Lock the credential before the review, in the same order as
+        // connection cleanup. Bound contention with an in-flight write.
+        tx.batch_execute(crate::plans::WORKPLACE_PROOF_BOUNDS)
+            .await
+            .map_err(bilibi_database::Error::from)?;
+        let live = authority.verify(&tx).await?.scope;
+        let holder = live.agent().ok_or(Error::Forbidden)?;
+        if (live.tenant(), live.user(), holder.connection())
+            != (scope.tenant(), scope.user(), connection)
+            || holder.browser_session_fingerprint() != Some(session)
+        {
+            return Err(Error::Forbidden);
+        }
         let existing = tx
             .query_opt(
                 "SELECT status,committed_batches,jsonb_array_length(original_operations),
@@ -401,16 +414,22 @@ impl Reviews {
             .await
             .map_err(bilibi_database::Error::from)?
             .ok_or(Error::Forbidden)?;
-        let live = authority.verify_unheld(&tx).await?.scope;
-        let holder = live.agent().ok_or(Error::Forbidden)?;
-        if (live.tenant(), live.user(), holder.connection())
-            != (scope.tenant(), scope.user(), connection)
-            || holder.browser_session_fingerprint() != Some(session)
-        {
-            return Err(Error::Forbidden);
-        }
         let current: String = existing.get(0);
         let saved = saved_positions(existing.get(3), &existing.get(4))?;
+        if let Some(submission) = outcome.get("submission") {
+            if !crate::receipt::matches_submission(
+                &tx,
+                live.tenant(),
+                id,
+                session,
+                submission,
+                &saved,
+            )
+            .await?
+            {
+                return Ok(json!({"review_id":id,"status":current,"stale_submission":true}));
+            }
+        }
         if !matches!(current.as_str(), "open" | "refused") {
             // A lost acknowledgement can only read back the decision.
             return Ok(json!({"review_id":id,"status":current,"saved_rows":saved}));

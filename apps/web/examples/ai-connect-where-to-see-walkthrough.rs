@@ -488,6 +488,21 @@ async fn main() -> Result<()> {
         premature["result"]["isError"] == true,
         "no saved rows",
     );
+    // Both tabs preview the same position before one wins the write.
+    let mut checked = reviewed_args.clone();
+    checked["name"] = json!("plan");
+    let reviewed_plan = mcp_call(&addr, &auth, "tools/call", checked.clone())
+        .await?
+        .json();
+    checked["arguments"]["operations"][0]["input"]["name"] = json!("Other tab");
+    let other_plan = mcp_call(&addr, &auth, "tools/call", checked).await?.json();
+    let submission = &reviewed_plan["result"]["structuredContent"]["submission"];
+    let other = &other_plan["result"]["structuredContent"]["submission"];
+    run.check(
+        "Different edits to one row have distinct submissions",
+        submission["digest"].is_string() && other["digest"].is_string() && other != submission,
+        "two checked drafts",
+    );
     let reviewed_commit = mcp_call(&addr, &auth, "tools/call", reviewed_args.clone()).await?;
     let again = mcp_call(&addr, &auth, "tools/call", reviewed_args.clone()).await?;
     let acknowledgement = again.json();
@@ -541,7 +556,28 @@ async fn main() -> Result<()> {
     let mut completed = report_saved;
     completed["arguments"]["outcome"]["final_rows"] = json!([0]);
     completed["arguments"]["outcome"]["excluded"] = json!(1);
+    let mut stale = completed.clone();
+    stale["arguments"]["status"] = json!("uncertain");
+    stale["arguments"]["outcome"]["submission"] = other.clone();
+    let rejected = mcp_call(&addr, &auth, "tools/call", stale.clone())
+        .await?
+        .json();
+    let rejected = &rejected["result"]["structuredContent"];
+    run.check(
+        "A stale tab cannot claim or finish another tab's save",
+        rejected["stale_submission"] == true
+            && rejected["status"] == "open"
+            && rejected.get("saved_rows").is_none(),
+        rejected,
+    );
+    completed["arguments"]["outcome"]["submission"] = submission.clone();
     let outcome_reply = mcp_call(&addr, &auth, "tools/call", completed.clone()).await?;
+    let late = mcp_call(&addr, &auth, "tools/call", stale).await?.json();
+    run.check(
+        "A terminal outcome still checks the lost submission",
+        late["result"]["structuredContent"]["stale_submission"] == true,
+        "stale retry",
+    );
     completed["arguments"]["status"] = json!("uncertain");
     completed["arguments"]["outcome"]["final_rows"] = json!([1]);
     let repeated = mcp_call(&addr, &auth, "tools/call", completed)

@@ -281,7 +281,13 @@ function outcome(kind, detail={}, savedMessage) {
   }
   return tool('review_outcome',{review_id:state.data.review_id,status:kind,outcome:detail}).then(async answer=>{
     if(answer.failed)throw new Error('refused');
+    if(answer.body.stale_submission)return staleSubmission();
     const {status:decision,saved_rows:saved}=answer.body;
+    if(kind==='uncertain'&&detail.submission&&['saved','edited_and_saved'].includes(decision)
+      &&detail.submission.rows.every(index=>saved.includes(index))) {
+      savedMessage='The selected entries were saved.';
+      state.uncertain=false;
+    }
     const restored=restoreSaved(saved);
     if(restored)await refreshProgress();
     const complete=savedMessage&&['saved','edited_and_saved'].includes(decision)
@@ -398,7 +404,6 @@ function buttons() {
   const done=terminal(),approval=approveState(),approve=$('approve'),reason=$('approve-reason');
   approve.setAttribute('aria-disabled',String(!approval.ready));approve.disabled=false;
   const tone=approval.ready?'ready':approval.problem?'problem':'blocked';
-  reason.hidden=approval.ready&&state.rows.some(row=>row.state==='done');
   if(reason.textContent!==approval.reason)reason.textContent=approval.reason;
   if(reason.dataset.tone!==tone)reason.dataset.tone=tone;
   $('update').hidden=done||state.planning||!(state.checkStopped||state.checkFailed);$('update').disabled=state.busy;
@@ -1188,7 +1193,8 @@ async function check() {
         if(!await waitUntilRequest(state.nextToolAt,checked,rows.length)){stopped=true;break planning;}
         if(revision!==state.revision){stale=true;break planning;}
         reserveRequest();
-        try {answer=await tool('plan',{operations,review_id:state.data.review_id});}
+        const review=state.data.review_id?{review_id:state.data.review_id,review_rows:group.map(row=>row.index)}:{};
+        try {answer=await tool('plan',{operations,...review});}
         catch(error) {
           if(!rateLimited(error))throw error;
           state.nextToolAt=Date.now()+60_000;
@@ -1220,7 +1226,7 @@ async function check() {
         for(const [key] of labelledChoices(row))if(!row.opened.has(key)&&!row.edited.has(pathKey([key]))){const value=findField(previewFor(row),key);if(typeof value==='boolean')row.opened.set(key,value);}
         if(!result.valid)refused++;
       }
-      if(plan.valid)plans.push({operations,rows:group});
+      if(plan.valid)plans.push({operations,rows:group,submission:plan.submission});
       checked=Math.min(offset+limit,rows.length);$('progress').value=checked;$('progress-label').textContent=rows.length>limit?'Checked '+checked+' / '+rows.length:'';
     }
     if(stale)return;
@@ -1286,6 +1292,13 @@ function markReplaced(outcome) {
   context('Review on '+'Bilibi'+' was replaced by review '+(outcome?.replaced_by||'a newer one')+'.',{summary:reviewSummary()});
   renderEditor();if(!$('reviews').hidden)renderReviews();
 }
+function staleSubmission() {
+  state.finished=true;state.uncertain=false;
+  state.revision++;clearTimeout(state.checkTimer);discardPlans();scrubRows(state.rows);
+  status('Reopen this review to check what another tab saved.','warning');
+  renderEditor();
+  return false;
+}
 function applyProgress(body) {
   const restored=restoreSaved(body.saved_rows||[]);
   const links=new Map((body.links||[]).map(link=>[link.row,link.url]));
@@ -1308,6 +1321,8 @@ async function stillCurrent() {
     const current=answer.body?.status;
     if(answer.failed||!current)return true;
     if(current==='replaced'){markReplaced(answer.body.outcome);return false;}
+    const saved=new Set(answer.body.saved_rows||[]);
+    if(state.rows.some(row=>row.state==='draft'&&saved.has(row.index)))return staleSubmission();
     const restored=applyProgress(answer.body);
     if(restored&&!state.data.linked) {
       // A concurrent card or a host replay supplied no matching selection.
@@ -1371,10 +1386,14 @@ async function approve(stepUpCode) {
         if(state.cancelled)return;
         for(const row of batch.rows)row.state='uncertain';
         scrubRows(state.rows);discardPlans();
-        // Read first while the browser bridge is still open. Never resend a commit.
-        await refreshProgress();
+        // Compare the checked batch to the saved binding before attaching
+        // a result to this tab. Row positions alone do not identify an edit.
         state.uncertain=true;
-        const confirmed=await outcome('uncertain',selection);
+        const confirmed=await outcome('uncertain',{...selection,submission:batch.submission});
+        if(!state.uncertain) {
+          if(confirmed)context('Review complete on Bilibi.',{summary:reviewSummary()});
+          return;
+        }
         if(confirmed)status('Check the remaining entries before starting a new review.','warning');
         context('Check saved rows before proposing another write.',{rows:contextRows(batch.rows,positions),summary:reviewSummary()});
         return;
@@ -1387,7 +1406,8 @@ async function approve(stepUpCode) {
         scrubRows(state.rows);discardPlans();
         status('Not saved: '+errorText(answer.body)+'. Nothing in this '+(state.plans.length>1?'batch':'review')+' was saved'+(state.next>0?'; earlier batches stay saved':'')+'. Your edits are kept: fix the marked fields and try again.','danger');
         context('Review stopped on '+'Bilibi'+'. Earlier saved batches remain saved.',{rows:contextRows(batch.rows,positions),summary:reviewSummary()});
-        await outcome('refused');
+        await outcome('refused',{submission:batch.submission});
+        if(state.finished)return;
         // Check the unchanged draft again, so Approve says exactly what is still needed.
         state.revision++;scheduleCheck(0);return;
       }

@@ -92,6 +92,82 @@ fn mismatch() -> Error {
     )
 }
 
+fn batch_key(
+    id: &str,
+    session: &[u8],
+    rows: Option<&[usize]>,
+    browser: bool,
+    encoded: &str,
+) -> String {
+    let context = json!(["review", id, session, rows, browser]);
+    Sha256::new()
+        .chain_update(context.to_string())
+        .chain_update(if rows.is_none() { encoded } else { "" })
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn batch_hash(key: &str) -> Vec<u8> {
+    Sha256::new()
+        .chain_update(b"review:")
+        .chain_update(key)
+        .finalize()
+        .to_vec()
+}
+
+// Compare against the original retry binding without exposing that binding,
+// copying inputs to the outcome call or storing another digest on the review.
+fn submission_digest(binding: &[u8]) -> String {
+    Sha256::digest(binding)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+pub(crate) fn submission(
+    identity: &PlanIdentity,
+    id: &str,
+    rows: &[usize],
+    browser: bool,
+    encoded: &str,
+) -> Result<Value> {
+    let session = identity
+        .scope
+        .agent()
+        .and_then(|agent| agent.browser_session_fingerprint())
+        .ok_or(Error::Forbidden)?;
+    let key = batch_key(id, session, Some(rows), browser, encoded);
+    let receipt = Receipt::new(&key, identity, encoded)?;
+    Ok(json!({"rows":rows,"browser":browser,"digest":submission_digest(&receipt.binding)}))
+}
+
+pub(crate) async fn matches_submission(
+    tx: &Transaction<'_>,
+    tenant: i64,
+    id: &str,
+    session: &[u8],
+    submission: &Value,
+    saved: &std::collections::BTreeSet<usize>,
+) -> Result<bool> {
+    let rows: Vec<usize> =
+        serde_json::from_value(submission["rows"].clone()).map_err(|_| Error::Forbidden)?;
+    if rows.is_empty() || rows.len() > crate::review::MAX_REVIEW_ENTRIES {
+        return Err(Error::Forbidden);
+    }
+    if !rows.iter().any(|row| saved.contains(row)) {
+        return Ok(true);
+    }
+    let browser = submission["browser"].as_bool().ok_or(Error::Forbidden)?;
+    let key = batch_key(id, session, Some(&rows), browser, "");
+    let row = tx.query_opt(
+        "SELECT binding FROM base_agent_api_commits WHERE tenant_id=$1 AND request_hash=$2 AND answer IS NOT NULL",
+        &[&tenant, &batch_hash(&key)],
+    ).await.map_err(Database::from)?;
+    Ok(row.is_some_and(|row| submission["digest"] == submission_digest(row.get::<_, &[u8]>(0))))
+}
+
 impl Receipt {
     fn new(key: &str, identity: &PlanIdentity, encoded: &str) -> Result<Self> {
         let cipher = Encryption::from_hex(Some(key));
@@ -167,20 +243,13 @@ impl Plans {
             let session = agent
                 .browser_session_fingerprint()
                 .ok_or(Error::Forbidden)?;
-            let context = json!([
-                "review",
+            batch = batch_key(
                 review.id,
                 session,
                 review.rows,
-                review.trusted_card
-            ]);
-            batch = Sha256::new()
-                .chain_update(context.to_string())
-                .chain_update(if review.rows.is_none() { encoded } else { "" })
-                .finalize()
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>();
+                review.trusted_card,
+                encoded,
+            );
             &batch
         } else if let Some(key) = key {
             key
@@ -189,11 +258,7 @@ impl Plans {
         };
         let mut receipt = Receipt::new(key, identity, encoded)?;
         if review.is_some() {
-            receipt.hash = Sha256::new()
-                .chain_update(b"review:")
-                .chain_update(key)
-                .finalize()
-                .to_vec();
+            receipt.hash = batch_hash(key);
         }
         let tenant = identity.scope.tenant();
         if review.is_some() && lock {
@@ -263,9 +328,21 @@ impl Plans {
             .start()
             .await
             .map_err(Database::from)?;
+        let result = self.replay_in(&tx, authority, operations, saved).await;
+        crate::finish_read_transaction(tx, &result).await?;
+        result
+    }
+
+    async fn replay_in(
+        &self,
+        tx: &Transaction<'_>,
+        authority: &dyn PlanAuthority,
+        operations: &[PlannedOperation],
+        saved: Saved,
+    ) -> Result<Value> {
         let live = self
-            .workplace_proof(&tx, async {
-                authority.verify(&tx).await.map_err(Error::from)
+            .workplace_proof(tx, async {
+                authority.verify(tx).await.map_err(Error::from)
             })
             .await?;
         if live.credential_binding != saved.binding {
@@ -281,7 +358,7 @@ impl Plans {
                 .browser_session_fingerprint()
                 .ok_or(Error::Forbidden)?;
             let row = tx.query_opt(
-                "SELECT record_refs FROM base_agent_api_reviews WHERE tenant_id=$1 AND user_id=$2 AND connection_id=$3 AND id=$4 AND browser_session_hash=$5 AND erased_at IS NULL AND (status NOT IN ('cancelled','replaced') OR outcome->>'cancelled_by'='upgrade')",
+                "SELECT record_refs FROM base_agent_api_reviews WHERE tenant_id=$1 AND user_id=$2 AND connection_id=$3 AND id=$4 AND browser_session_hash=$5 AND erased_at IS NULL AND status <> 'replaced'",
                 &[&live.scope.tenant(), &live.scope.user(), &agent.connection(), id, &session],
             ).await.map_err(Database::from)?.ok_or(Error::Forbidden)?;
             let refs: Value = row.get(0);
@@ -297,7 +374,7 @@ impl Plans {
         };
         let (results, links) = if saved.review.is_some() {
             if self
-                .receipt_scope(&tx, &live.scope, workplace)
+                .receipt_scope(tx, &live.scope, workplace)
                 .await
                 .is_some()
             {
@@ -314,13 +391,13 @@ impl Plans {
                 let (workplace, reference) = records.remove(&row)?;
                 Some((index, workplace, reference))
             });
-            self.resolve_review_receipt(&tx, &live.scope, refs).await
+            self.resolve_review_receipt(tx, &live.scope, refs).await
         } else {
             let scope = match self
                 .workplace_proof(
-                    &tx,
+                    tx,
                     self.plan_scope(
-                        &tx,
+                        tx,
                         &live.scope,
                         &live.scope,
                         operations,
@@ -353,11 +430,8 @@ impl Plans {
                     Some((index, reference))
                 })
                 .collect();
-            let resolved = self
-                .resolve_receipt(&tx, &scope, &refs, saved.answer.get("results"))
-                .await?;
-            tx.commit().await.map_err(Database::from)?;
-            resolved
+            self.resolve_receipt(tx, &scope, &refs, saved.answer.get("results"))
+                .await?
         };
         if !results.is_empty() {
             answer["results"] = json!(results);

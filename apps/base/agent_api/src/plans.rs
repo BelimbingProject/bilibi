@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 use std::{future::Future, sync::Arc};
 use tokio_postgres::Transaction;
 
-const WORKPLACE_PROOF_BOUNDS: &str = "SET LOCAL lock_timeout = '150ms'";
+pub(crate) const WORKPLACE_PROOF_BOUNDS: &str = "SET LOCAL lock_timeout = '150ms'";
 
 pub(super) async fn max_operations(settings: &Settings, client: &dyn ReadClient) -> Result<u64> {
     settings
@@ -189,6 +189,17 @@ fn discard_unrecovered<T>(db: &mut Db, result: &Result<T>) {
     ) {
         db.discard();
     }
+}
+
+enum PreviewReceipt<'a> {
+    None,
+    Issue,
+    Batch {
+        id: &'a str,
+        rows: &'a [usize],
+        browser: bool,
+        encoded: String,
+    },
 }
 
 impl Plans {
@@ -576,8 +587,14 @@ impl Plans {
         authority: &dyn PlanAuthority,
         operations: &[PlannedOperation],
     ) -> Result<Value> {
-        self.preview_inner(db, authority, operations, false, WorkplaceSource::Current)
-            .await
+        self.preview_inner(
+            db,
+            authority,
+            operations,
+            PreviewReceipt::None,
+            WorkplaceSource::Current,
+        )
+        .await
     }
 
     /// Agent transports give the caller a key to echo with this exact write.
@@ -587,8 +604,14 @@ impl Plans {
         authority: &dyn PlanAuthority,
         operations: &[PlannedOperation],
     ) -> Result<Value> {
-        self.preview_inner(db, authority, operations, true, WorkplaceSource::Current)
-            .await
+        self.preview_inner(
+            db,
+            authority,
+            operations,
+            PreviewReceipt::Issue,
+            WorkplaceSource::Current,
+        )
+        .await
     }
 
     pub(crate) async fn preview_card(
@@ -597,9 +620,28 @@ impl Plans {
         authority: &dyn PlanAuthority,
         operations: &[PlannedOperation],
         id: &str,
+        rows: Option<&[usize]>,
+        browser: bool,
     ) -> Result<Value> {
-        self.preview_inner(db, authority, operations, false, WorkplaceSource::Card(id))
-            .await
+        // Commit keys cover the submitted operations before preview defaults.
+        let receipt = match rows {
+            None => PreviewReceipt::None,
+            Some(rows) if rows.len() == operations.len() => PreviewReceipt::Batch {
+                id,
+                rows,
+                browser,
+                encoded: canonical(&json!(operations)).to_string(),
+            },
+            Some(_) => return Err(Error::Forbidden),
+        };
+        self.preview_inner(
+            db,
+            authority,
+            operations,
+            receipt,
+            WorkplaceSource::Card(id),
+        )
+        .await
     }
 
     async fn preview_inner(
@@ -607,7 +649,7 @@ impl Plans {
         db: &mut Db,
         authority: &dyn PlanAuthority,
         operations: &[PlannedOperation],
-        issue: bool,
+        receipt: PreviewReceipt<'_>,
         mut source: WorkplaceSource<'_>,
     ) -> Result<Value> {
         let mut operations = operations.to_vec();
@@ -617,14 +659,14 @@ impl Plans {
             .prepare_previews(db, None, authority, operations, None, &mut source)
             .await?;
         // A door issues a receipt. An ordinary page preview only reads.
-        let client = if issue {
+        let client = if matches!(receipt, PreviewReceipt::Issue) {
             db.get_mut().await
         } else {
             db.get_mut_to_read().await
         }
         .map_err(bilibi_database::Error::from)?;
         let result = self
-            .preview_on(client, authority, operations, &prepared, issue, source)
+            .preview_on(client, authority, operations, &prepared, receipt, source)
             .await;
         discard_unrecovered(db, &result);
         result
@@ -674,7 +716,7 @@ impl Plans {
         authority: &dyn PlanAuthority,
         operations: &[PlannedOperation],
         prepared: &[PreviewFacts],
-        issue: bool,
+        receipt: PreviewReceipt<'_>,
         source: WorkplaceSource<'_>,
     ) -> Result<Value> {
         let mut tx = client
@@ -731,9 +773,21 @@ impl Plans {
         )
         .await?;
         let mut response = json!({"valid":valid,"work_company_id":work_company_id,"operations":shown_operations,"results":results,"meta":{"content_notice":CONTENT_NOTICE}});
-        if issue {
-            response["request_key"] =
-                json!(Receipt::issue(&tx, &identity, &encoded, &plan_scope).await?);
+        match receipt {
+            PreviewReceipt::Issue => {
+                response["request_key"] =
+                    json!(Receipt::issue(&tx, &identity, &encoded, &plan_scope).await?)
+            }
+            PreviewReceipt::Batch {
+                id,
+                rows,
+                browser,
+                encoded,
+            } if valid => {
+                response["submission"] =
+                    crate::receipt::submission(&identity, id, rows, browser, &encoded)?;
+            }
+            _ => {}
         }
         if let Some(agent) = plan_scope.agent() {
             response["permission"] = json!(agent.permission().code());
@@ -850,7 +904,7 @@ impl Plans {
         }
         let source = WorkplaceSource::Plan(workplace.ok_or(Error::Forbidden)?);
         let mut plan = self
-            .preview_inner(db, authority, operations, false, source)
+            .preview_inner(db, authority, operations, PreviewReceipt::None, source)
             .await?;
         plan["request_key"] = json!(key);
         Ok(plan)

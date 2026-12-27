@@ -53,7 +53,19 @@ async fn read(
         .start()
         .await
         .map_err(Database::from)?;
-    let identity = plans.verified(&tx, scope, authority).await?;
+    let result = read_in(&tx, scope, id, plans, authority).await;
+    crate::finish_read_transaction(tx, &result).await?;
+    result
+}
+
+async fn read_in(
+    tx: &tokio_postgres::Transaction<'_>,
+    scope: &Scope,
+    id: &str,
+    plans: &Plans,
+    authority: &dyn PlanAuthority,
+) -> Result<Value> {
+    let identity = plans.verified(tx, scope, authority).await?;
     let live = &identity.scope;
     let agent = live.agent().ok_or(Error::Forbidden)?;
     let session = agent
@@ -101,7 +113,7 @@ async fn read(
         .into_iter()
         .flatten()
         .filter_map(crate::receipt::review_record);
-    let (records, links) = plans.resolve_review_receipt(&tx, live, records).await;
+    let (records, links) = plans.resolve_review_receipt(tx, live, records).await;
     if matches!(status.as_str(), "saved" | "edited_and_saved") {
         answer["next"] = json!(crate::result_page::next_instruction(&links));
     }

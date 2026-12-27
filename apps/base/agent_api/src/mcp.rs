@@ -517,7 +517,7 @@ async fn run_tool(
                     .ok_or_else(|| {
                         Invoke::Protocol(
                             -32_602,
-                            "`review_unchanged` must be a bounded array of row positions.".into(),
+                            "`review_unchanged` must list at most 1,000 row positions.".into(),
                         )
                     })
             })
@@ -682,11 +682,23 @@ async fn run_tool(
                 crate::BATCH_LIMIT
             ),
         )),
-        "plan" if tenant.is_none() && args.len() == 2 && args.contains_key("review_id") => {
+        "plan" if tenant.is_none() && args.contains_key("review_id") => {
             let id = string(&args, "review_id").ok_or_else(mismatch)?;
             let operations = operations(args.remove("operations").ok_or_else(mismatch)?)?;
+            let rows = args
+                .remove("review_rows")
+                .map(serde_json::from_value::<Vec<usize>>)
+                .transpose()
+                .map_err(|_| mismatch())?;
             Ok(plans
-                .preview_card(db, session.authority, &operations, &id)
+                .preview_card(
+                    db,
+                    session.authority,
+                    &operations,
+                    &id,
+                    rows.as_deref(),
+                    trusted_card,
+                )
                 .await?)
         }
         "plan" if args.len() == 1 => {
@@ -1189,7 +1201,7 @@ pub fn tools() -> Vec<Value> {
         tool(
             "plan",
             "Validate all proposed operations together before saving. Show the complete preview.",
-            json!({"operations": operations("Required. One or more ordered steps to check; nothing is written."), "review_id":{"type":"string","pattern":"^[0-9a-f]{32}$","description":"The open review whose entries the card is checking."}, "tenant_id": tenant_argument()}),
+            json!({"operations": operations("Required. One or more ordered steps to check; nothing is written."), "review_id":{"type":"string","pattern":"^[0-9a-f]{32}$","description":"The open review whose entries the card is checking."}, "review_rows":{"type":"array","items":{"type":"integer","minimum":0},"description":"Positions in the batch the review card is checking."}, "tenant_id": tenant_argument()}),
             false,
         ),
         tool(
@@ -1236,6 +1248,11 @@ pub fn tools() -> Vec<Value> {
             "review_outcome",
             "Record what the shared review card showed its person.",
             json!({"review_id":{"type":"string","pattern":"^[0-9a-f]{32}$","description":"Required. The review this outcome ends."},"status":{"type":"string","enum":["saved","edited_and_saved","cancelled","refused","uncertain"],"description":"Required. What happened to the review."},"outcome":{"type":"object","additionalProperties":false,"properties":{
+                "submission":{"type":"object","additionalProperties":false,"required":["rows","digest","browser"],"properties":{
+                    "rows":{"type":"array","items":{"type":"integer","minimum":0},"maxItems":crate::review::MAX_REVIEW_ENTRIES},
+                    "digest":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+                    "browser":{"type":"boolean"}
+                }},
                 "final_rows":{"type":"array","items":{"type":"integer","minimum":0}},
                 "total":{"type":"integer","minimum":0},
                 "excluded":{"type":"integer","minimum":0}
