@@ -213,6 +213,7 @@ impl Knowledge {
         target: &UnlinkTarget,
     ) -> Result<RelatedLink> {
         let scope = self.fresh(client, scope, AUTHOR).await?;
+        bilibi_authz::authorize_key(client, &scope, VIEW).await?;
         article_exists(client, scope.tenant(), article_id).await?;
         let (link_id, kind, record_id) = match target {
             UnlinkTarget::LinkId(id) => (Some(id), None, None),
