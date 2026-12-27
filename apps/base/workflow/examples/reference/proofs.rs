@@ -738,6 +738,32 @@ async fn email_delivery(
         &format!("default-off sent {off_new} emails for request {req_off}"),
     )?;
 
+    // Close the subject without advancing its approval, then discard the fixture change.
+    {
+        let client = db.get_mut().await?;
+        let sql = client.transaction().await?;
+        let history = engine
+            .approval_history_on(&sql, &preparer, req_off, 0, 50)
+            .await?;
+        check(
+            history.can_recall,
+            "the preparer can recall the open request",
+        )?;
+        sql.execute(
+            "UPDATE workflow_reference_approval_facts SET closed=true WHERE tenant_id=$1 AND record_id=$2",
+            &[&preparer.tenant(), &history.request.subject_id],
+        ).await?;
+        let drifted = engine
+            .approval_history_on(&sql, &preparer, req_off, 0, 50)
+            .await?;
+        check(
+            drifted.request.state == "awaiting" && !drifted.can_recall,
+            "the preparer can read history but cannot recall a closed subject",
+        )?;
+        sql.rollback().await?;
+    }
+    db.release();
+
     // 2. Enable tenant approval emails and verify Agent API read reports effective=true.
     {
         let client = db.get_mut().await?;

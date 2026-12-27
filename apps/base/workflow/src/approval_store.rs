@@ -1010,6 +1010,7 @@ impl Engine {
                         | Error::Unauthorized
                         | Error::Refused(_),
                     ) => false,
+                    Err(e) if e.is_conflict() => false,
                     Err(e) => return Err(e),
                 });
         Ok(ApprovalHistory {
