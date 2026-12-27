@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 // Bound the request before allocating or scanning it for every candidate.
 const MAX_QUERY_CHARS: usize = 255;
-const MAX_QUERY_WORDS: usize = 32;
+pub const MAX_QUERY_WORDS: usize = 32;
 
 fn words(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| !c.is_alphanumeric())

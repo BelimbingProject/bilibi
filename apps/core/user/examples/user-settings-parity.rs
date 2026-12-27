@@ -475,11 +475,14 @@ async fn alerts(
         .await?;
     let staff = colleague_agent.request(None).scope(db).await?;
     let registry = app.services.get::<Registry>("base/agent_api.registry")?;
+    let long_request = format!("Could you kindly alert me? {}", "a ".repeat(1_000));
     for (query, expected) in [
         ("Alert me", ALERT_ME),
         ("Please alert me", ALERT_ME),
         ("Could you please alert me?", ALERT_ME),
         ("Could you kindly alert me?", ALERT_ME),
+        ("Would you kindly alert me?", ALERT_ME),
+        (long_request.as_str(), ALERT_ME),
         ("Could you please alert me? Thanks.", ALERT_ME),
         ("tell me when", ALERT_ME),
         ("TELL me, when?", ALERT_ME),

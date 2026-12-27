@@ -1179,7 +1179,7 @@ pub fn tools() -> Vec<Value> {
             "search",
             "Find available Bilibi operations, guides, pages and page sections for a task, the best matches first.",
             json!({
-                "query": {"type": "string", "description": "Required. The person's own words for the task, an operation key, a page title or a record kind."},
+                "query": {"type": "string", "description": format!("Required. The person's own words for the task, an operation key, a page title or a record kind. Name the task first: only the first {} words are used.", crate::search::MAX_QUERY_WORDS)},
                 "limit": {"type": "integer", "minimum": 1, "maximum": crate::SEARCH_LIMIT, "description": format!("Most results to return (default {}). Ask for more when none of them fits.", SearchOptions::default().limit)}
             }),
             true,
