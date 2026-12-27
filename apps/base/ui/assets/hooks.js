@@ -1361,12 +1361,16 @@
         clearTimeout(this.timer)
         this.emit(this.el.dataset.searchEvent, {query: this.input.value, passive: true, onReply})
       }
+      const chipValues = () => new Set(this.chips().map(chip => chip.dataset.selectedChip))
+      let pendingAdds = 0
+      let before
       // Adding what was typed empties the box at once, so the next name starts
       // clean. The text comes back if the reply added no chip, so a refused name
       // can be corrected, unless the person has typed again by then.
       this.add = (event, values) => {
         const typed = this.input.value
-        const before = new Set(this.chips().map(chip => chip.dataset.selectedChip))
+        if (pendingAdds === 0) before = chipValues()
+        pendingAdds++
         // The owner gets this search first: one sent after a refusal could clear
         // the message that explains it.
         if (!this.current()) this.search()
@@ -1374,10 +1378,17 @@
         this.input.value = ""
         this.added = true
         const turn = this.turn = (this.turn || 0) + 1
-        this.emit(event, {...values, onReply: () => {
+        this.emit(event, {...values, onReply: reply => {
+          // Replies arrive in order. Even a superseded add can change the
+          // chips that the next reply must be compared against.
+          const after = chipValues()
+          const added = reply.type !== "error" && (values.value !== undefined
+            ? after.has(values.value)
+            : [...after].some(value => !before.has(value)))
+          before = after
+          pendingAdds--
           // Typing or a later add since then owns the box now.
           if (!this.el.isConnected || turn !== this.turn) return
-          const added = this.chips().some(chip => !before.has(chip.dataset.selectedChip))
           this.refused = !added
           this.input.value = added ? "" : typed
           if (added && !this.current()) this.search()
