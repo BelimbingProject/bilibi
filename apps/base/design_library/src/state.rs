@@ -68,6 +68,8 @@ pub struct State {
     pub outcome_kind: String,
     pub picker_query: String,
     pub picker_selected: Vec<u64>,
+    /// Names added through the specimen's create action, on this page only.
+    pub picker_created: Vec<String>,
     pub picker_notice: String,
     pub icon_search: String,
     pub icon_copy: Option<(String, bool)>,
@@ -178,6 +180,7 @@ impl State {
             outcome_kind: String::new(),
             picker_query: String::new(),
             picker_selected: vec![1],
+            picker_created: Vec::new(),
             picker_notice: String::new(),
             icon_search: String::new(),
             icon_copy: None,
@@ -436,7 +439,9 @@ impl State {
                 self.picker_query = values.get("query").cloned().unwrap_or_default();
             }
             "multi-select-pick" | "multi-select-remove" => {
-                if let Some(id) = get("value")
+                if let Some(name) = get("value").as_deref().and_then(|v| v.strip_prefix("new:")) {
+                    self.picker_created.retain(|item| item != name);
+                } else if let Some(id) = get("value")
                     .and_then(|v| v.parse::<u64>().ok())
                     .filter(|id| (1..=120).contains(id) && *id != 3)
                 {
@@ -451,10 +456,14 @@ impl State {
                 let values =
                     bilibi_ui::params::string_values_checked(event, bilibi_ui::params::FIELD_LIMIT)
                         .map_err(Error::refused)?;
-                self.picker_notice = format!(
-                    "Create requested: {}",
-                    values.get("query").map_or("", String::as_str)
-                );
+                let name = values.get("query").map_or("", |query| query.trim());
+                self.picker_notice = format!("Create requested: {name}");
+                if !name.is_empty()
+                    && self.picker_created.len() < 10
+                    && !self.picker_created.iter().any(|item| item == name)
+                {
+                    self.picker_created.push(name.to_owned());
+                }
             }
             "preview-combobox-cancel" => self.notice = "Inline edit cancelled.".into(),
             "edit_field" | "cancel_edit_field" => {}

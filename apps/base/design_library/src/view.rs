@@ -150,6 +150,12 @@ impl View<'_> {
             .picker_selected
             .iter()
             .map(|id| option(state::Company::new(*id)))
+            .chain(
+                self.state
+                    .picker_created
+                    .iter()
+                    .map(|name| bilibi_ui::Choice::new(name, format!("new:{name}"))),
+            )
             .collect();
         let results = (1..=120)
             .map(state::Company::new)

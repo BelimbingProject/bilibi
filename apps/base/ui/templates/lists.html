@@ -31,10 +31,10 @@
 {% if control.is_search() %}<div class="min-w-0 flex-1 basis-52">{% call toolbar_label(id=control.id, label=control.label_text()) %}{% endcall %}<div class="relative">{% call ui::icon(name="search", class="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-ink-faint") %}{% endcall %}{% call forms::input(field=control.field) %}{% endcall %}</div>{% if !control.hint.is_empty() %}<p class="mt-1.5 text-xs text-ink-subtle">{{ control.hint }}</p>{% endif %}</div>
 {% elif let Some(multi) = control.multi() %}<div data-filter-control="{{ control.id }}" class="w-full min-w-0 sm:w-auto sm:min-w-36"><div id="{{ multi.id }}-wrapper" data-hook="MultiSelect" data-filter-multi data-placeholder="{{ multi.placeholder_text() }}" data-selection-label="{{ multi.selection_label }}" class="relative floating-scope mb-0">
 <input type="hidden" name="{{ multi.name }}" value=""{% if multi.disabled() %} disabled{% endif %} />
-<div data-live-expanded class="ui-multi-field ui-field floating-anchor relative rounded-md border border-control-line bg-surface text-ink shadow-xs">
+<div data-live-expanded class="ui-multi-field ui-field floating-anchor relative rounded-md border border-control-line bg-surface text-base leading-5 text-ink shadow-xs">
 <span id="{{ multi.id }}-label" class="sr-only">{{ multi.display_label() }}</span>
 <button id="{{ multi.id }}" type="button" aria-labelledby="{{ multi.id }}-label {{ multi.id }}-summary" aria-expanded="false" aria-controls="{{ multi.id }}-options"{% if multi.disabled() %} disabled{% endif %} class="ui-multi-trigger"></button>
-<span id="{{ multi.id }}-summary" data-filter-summary class="pointer-events-none absolute inset-y-0 left-3 right-9 flex items-center truncate text-sm">{{ multi.filter_summary() }}</span>
+<span class="pointer-events-none absolute inset-y-0 left-3 right-9 flex items-center"><span id="{{ multi.id }}-summary" data-filter-summary class="truncate">{{ multi.filter_summary() }}</span></span>
 <span class="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" aria-hidden="true">{% call ui::icon(name="chevron-down", class="size-4 text-ink-muted") %}{% endcall %}</span>
 </div>
 <div id="{{ multi.id }}-options" tabindex="-1" class="ui-multi-options floating-list z-30 mt-1 max-h-60 min-w-56 overflow-y-auto rounded-xl border border-line bg-surface p-1.5 shadow-lg space-y-0.5 focus:outline-none">
