@@ -953,6 +953,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .find(|link| link.name == "Only me page view")
             .ok_or("missing personal link")?;
         assert_eq!(personal_link.audience, "Only me");
+        let strip = bilibi_ui::Html::render(&modal_columns.flex_table("modal-test", vec![]))?;
+        assert!(
+            strip
+                .to_string()
+                .contains(r#"title="Only me page view (Only me)""#),
+            "the views strip gives a view's whole name and who sees it on hover"
+        );
     }
     // Nobody types a name: the table names the view, and a second save of
     // the same list counts on.
