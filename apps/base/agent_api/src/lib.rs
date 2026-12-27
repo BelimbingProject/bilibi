@@ -1476,13 +1476,14 @@ impl Registry {
             {
                 continue;
             }
-            let score = search::score(&query, op.key, op.title, op.keywords, op.summary, None);
-            if query.is_empty() || score > 0 {
+            if let Some(rank) =
+                search::rank(&query, op.key, op.title, op.keywords, op.summary, None)
+            {
                 let mut entry = json!({"type":"operation","key":op.key,"title":op.title,"summary":op.summary,"kind":op.kind(),"available":available,"disposition":if available {op.disposition()}else{Value::Null},"reason":reason});
                 if let Some(why) = op.without_approval() {
                     entry["without_approval"] = json!(why);
                 }
-                ranked.push((score, op.key, entry));
+                ranked.push((rank, op.key, entry));
             }
         }
         if options.kind.is_none() {
@@ -1492,16 +1493,15 @@ impl Registry {
                 if !available && !options.include_unavailable {
                     continue;
                 }
-                let score = search::score(
+                if let Some(rank) = search::rank(
                     &query,
                     guide.key,
                     guide.title,
                     guide.keywords,
                     guide.summary,
                     Some(guide.body),
-                );
-                if query.is_empty() || score > 0 {
-                    ranked.push((score,guide.key,json!({"type":"guide","key":guide.key,"title":guide.title,"summary":guide.summary,"kind":null,"available":available,"disposition":null,"reason":if available {Value::Null}else{json!("missing_capability")}})));
+                ) {
+                    ranked.push((rank,guide.key,json!({"type":"guide","key":guide.key,"title":guide.title,"summary":guide.summary,"kind":null,"available":available,"disposition":null,"reason":if available {Value::Null}else{json!("missing_capability")}})));
                 }
             }
         }

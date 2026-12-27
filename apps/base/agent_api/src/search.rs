@@ -1,14 +1,26 @@
 use std::collections::BTreeSet;
+
+// Bound the request before allocating or scanning it for every candidate.
+const MAX_QUERY_CHARS: usize = 255;
+pub const MAX_QUERY_WORDS: usize = 32;
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+}
+
 pub fn tokens(text: &str) -> BTreeSet<String> {
-    text.to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
+    stemmed(words(&text.to_lowercase()))
+}
+
+fn stemmed<'a>(words: impl Iterator<Item = &'a str>) -> BTreeSet<String> {
+    words
         .filter(|word| {
-            !word.is_empty()
-                && ![
-                    "a", "an", "the", "of", "for", "to", "in", "on", "and", "or", "by", "with",
-                    "my", "me", "i", "please",
-                ]
-                .contains(word)
+            ![
+                "a", "an", "the", "of", "for", "to", "in", "on", "and", "or", "by", "with", "my",
+                "me", "i", "please",
+            ]
+            .contains(word)
         })
         .map(stem)
         .collect()
@@ -17,20 +29,113 @@ pub fn tokens(text: &str) -> BTreeSet<String> {
 /// drops them: an operation or guide may still hold them.
 const FILLER: &[&str] = &[
     "what", "which", "who", "whom", "whose", "when", "where", "how", "is", "are", "was", "were",
-    "be", "been", "am", "does", "did", "have", "has", "had", "can", "could", "we", "us", "our",
-    "you", "your", "he", "she", "his", "her", "they", "them", "their", "this", "that", "these",
-    "those", "there",
+    "be", "been", "am", "does", "did", "have", "has", "had", "can", "could", "will", "would", "we",
+    "us", "our", "you", "your", "he", "she", "his", "her", "they", "them", "their", "this", "that",
+    "these", "those", "there",
 ];
-/// The words of a request that say what is wanted, or all of them when it holds
-/// nothing but filler.
-pub fn request(text: &str) -> BTreeSet<String> {
-    let mut words = tokens(text);
-    let filler: BTreeSet<String> = FILLER.iter().map(|word| stem(word)).collect();
-    if !words.is_subset(&filler) {
-        words.retain(|word| !filler.contains(word));
-    }
-    words
+
+pub struct Request<'a> {
+    text: &'a str,
+    original: Vec<String>,
+    without_courtesy: Vec<String>,
+    terms: BTreeSet<String>,
 }
+
+pub fn request(text: &str) -> Request<'_> {
+    let lowercase = text
+        .chars()
+        .take(MAX_QUERY_CHARS)
+        .collect::<String>()
+        .to_lowercase();
+    let original: Vec<_> = words(&lowercase).take(MAX_QUERY_WORDS).collect();
+    let phrase = original.strip_prefix(&["please"]).unwrap_or(&original);
+    let phrase = match phrase {
+        ["can" | "could" | "will" | "would", "you", rest @ ..] => rest,
+        _ => phrase,
+    };
+    let phrase = phrase.strip_prefix(&["please"]).unwrap_or(phrase);
+    let phrase = phrase.strip_suffix(&["please"]).unwrap_or(phrase);
+    let without_courtesy = if phrase.len() < original.len() {
+        phrase.iter().copied().map(str::to_owned).collect()
+    } else {
+        Vec::new()
+    };
+    let mut terms = stemmed(original.iter().copied());
+    let filler: BTreeSet<String> = FILLER.iter().map(|word| stem(word)).collect();
+    if !terms.is_subset(&filler) {
+        terms.retain(|word| !filler.contains(word));
+    }
+    Request {
+        text,
+        original: original.into_iter().map(str::to_owned).collect(),
+        without_courtesy,
+        terms,
+    }
+}
+
+/// Higher variants outrank any number of partial word matches.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub enum Match {
+    Partial,
+    Phrase,
+    Title,
+    Key,
+}
+
+pub fn rank(
+    query: &Request<'_>,
+    key: &str,
+    title: &str,
+    keywords: &[&str],
+    summary: &str,
+    body: Option<&str>,
+) -> Option<(Match, u64, bool)> {
+    let exact = |field: &str| {
+        let field = field.to_lowercase();
+        let same_words = |phrase: &[String]| {
+            !phrase.is_empty() && words(&field).eq(phrase.iter().map(String::as_str))
+        };
+        same_words(&query.original) || same_words(&query.without_courtesy)
+    };
+    let kind = if query.text == key {
+        Match::Key
+    } else if exact(title) {
+        Match::Title
+    } else if keywords
+        .iter()
+        .any(|keyword| keyword.contains(char::is_whitespace) && exact(keyword))
+    {
+        Match::Phrase
+    } else {
+        Match::Partial
+    };
+    if query.terms.is_empty() {
+        return Some((kind, 0, false));
+    }
+    let score = score(&query.terms, key, title, keywords, summary, body);
+    if score == 0 {
+        return None;
+    }
+    let contains_phrase = if kind == Match::Partial {
+        let contains = |field: &str| {
+            let field = field.to_lowercase();
+            let phrase: Vec<_> = words(&field).collect();
+            phrase.len() > 1
+                && query
+                    .original
+                    .windows(phrase.len())
+                    .any(|part| part == phrase)
+        };
+        contains(title)
+            || keywords
+                .iter()
+                .any(|keyword| keyword.contains(char::is_whitespace) && contains(keyword))
+    } else {
+        false
+    };
+    Some((kind, score, contains_phrase))
+}
+
 fn stem(word: &str) -> String {
     let mut word = word.to_owned();
     let len = word.chars().count();
@@ -55,10 +160,10 @@ fn stem(word: &str) -> String {
     word
 }
 /// Integer scores avoid float ordering; each field scores a query token once,
-/// preferring exact identity (key/title) and multi-token coverage over loose
+/// preferring exact word matches in the key or title and multi-token coverage over loose
 /// description or single-word repeated matches. A keyword of several words is an
 /// everyday phrase ("take away access") and counts as part of the title.
-pub fn score(
+fn score(
     query: &BTreeSet<String>,
     key: &str,
     title: &str,
@@ -66,9 +171,6 @@ pub fn score(
     summary: &str,
     body: Option<&str>,
 ) -> u64 {
-    if query.is_empty() {
-        return 0;
-    }
     let key_tokens = tokens(key);
     let (phrases, words): (Vec<&str>, Vec<&str>) = keywords
         .iter()
