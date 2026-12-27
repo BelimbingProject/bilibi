@@ -41,6 +41,17 @@ pub(crate) async fn check_all_desks(
                 "Assign at least one desk before turning off All desks.".into(),
             ));
         }
+        // Losing access ends the account's other sessions, which only the
+        // account itself or another person may do.
+        if scope.impersonator().is_some() && scope.user() == user_id {
+            let (lost_operating, lost_companies) =
+                all_desks_revocation_impact(client, scope, user_id).await?;
+            if lost_operating || !lost_companies.is_empty() {
+                return Err(Error::Refused(
+                    "Stop viewing as this person before turning off All desks.".into(),
+                ));
+            }
+        }
     }
     Ok(())
 }

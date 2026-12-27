@@ -357,6 +357,20 @@ pub(crate) enum Chosen<'a> {
     },
 }
 
+/// The live workplaces where the person holds both the Imports pages and the
+/// type's bulk-update capability. A list of keys means any of them, so each is
+/// asked on its own.
+async fn update_companies(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    capability: &str,
+) -> Result<Vec<bilibi_tenancy::NamedOrganisation>> {
+    let mut companies = crate::files::import_companies(client, scope, &[UPDATE_VIEW]).await?;
+    let updating = crate::files::import_companies(client, scope, &[capability]).await?;
+    companies.retain(|company| updating.iter().any(|other| other.id == company.id));
+    Ok(companies)
+}
+
 impl BulkData {
     fn updatable(
         &self,
@@ -436,7 +450,7 @@ impl BulkData {
         let fields = match &definition.bulk_update {
             Some(bulk) => {
                 let allowed = if registered.company_scoped && scope.current_company().is_none() {
-                    crate::files::import_companies(client, scope, &[UPDATE_VIEW, bulk.capability])
+                    update_companies(client, scope, bulk.capability)
                         .await?
                         .len()
                         == 1
@@ -568,8 +582,7 @@ impl BulkData {
                 .get();
             return Ok((company, scope.clone()));
         }
-        let companies =
-            crate::files::import_companies(client, scope, &[UPDATE_VIEW, capability]).await?;
+        let companies = update_companies(client, scope, capability).await?;
         let company = match scope.current_company() {
             Some(current) if companies.iter().any(|c| c.id == current) => current,
             Some(_) => return Err(WriteError::Access),

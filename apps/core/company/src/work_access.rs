@@ -188,11 +188,13 @@ pub async fn authorize_work_target(
     crate::operating::require_operating(
         crate::operating::operating_standing(client, scope, company).await?,
     )?;
+    // The company row before the desk and account rows, as `reachable` and
+    // desk changes lock them.
+    fence(client, scope, company).await?;
     if !desk_admits(client, scope, company).await? {
         return Err(Error::Forbidden);
     }
     enforce_sign_in(client, scope, company).await?;
-    fence(client, scope, company).await?;
     Ok(company)
 }
 

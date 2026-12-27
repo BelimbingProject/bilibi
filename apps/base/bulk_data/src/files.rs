@@ -335,9 +335,14 @@ impl Owner for RunFiles {
                 .ok_or(Error::NotFound)?
                 .get(0);
             if is_company_scoped(&record_type)? && scope.principal().is_none() {
+                // Another desk's file answers as a missing one does.
                 parties
                     .work_target(client, scope, company, capability)
-                    .await?;
+                    .await
+                    .map_err(|error| match error {
+                        Error::Forbidden => Error::NotFound,
+                        other => other,
+                    })?;
             } else {
                 authorize_proof(client, scope, capability).await?;
             }
