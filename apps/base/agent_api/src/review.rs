@@ -366,28 +366,16 @@ impl Reviews {
         &self,
         db: &mut Db,
         scope: &bilibi_tenancy::Scope,
+        authority: &dyn crate::plans::PlanAuthority,
         id: &str,
         status: &str,
         outcome: Value,
     ) -> Result<Value> {
         let agent = scope.agent().ok_or(Error::Forbidden)?;
+        let connection = agent.connection();
         let session = agent
             .browser_session_fingerprint()
             .ok_or(Error::Forbidden)?;
-        self.finish(db, scope, id, agent.connection(), session, status, outcome)
-            .await
-    }
-
-    async fn finish(
-        &self,
-        db: &mut Db,
-        scope: &bilibi_tenancy::Scope,
-        id: &str,
-        connection: i64,
-        session: &[u8],
-        status: &str,
-        outcome: Value,
-    ) -> Result<Value> {
         if !matches!(
             status,
             "saved" | "edited_and_saved" | "cancelled" | "refused" | "uncertain"
@@ -413,6 +401,14 @@ impl Reviews {
             .await
             .map_err(bilibi_database::Error::from)?
             .ok_or(Error::Forbidden)?;
+        let live = authority.verify_unheld(&tx).await?.scope;
+        let holder = live.agent().ok_or(Error::Forbidden)?;
+        if (live.tenant(), live.user(), holder.connection())
+            != (scope.tenant(), scope.user(), connection)
+            || holder.browser_session_fingerprint() != Some(session)
+        {
+            return Err(Error::Forbidden);
+        }
         let current: String = existing.get(0);
         let saved = saved_positions(existing.get(3), &existing.get(4))?;
         if !matches!(current.as_str(), "open" | "refused") {

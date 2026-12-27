@@ -436,7 +436,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     prove(
         "review status reports the saved outcome",
-        status["status"] == "saved",
+        status["status"] == "edited_and_saved",
     )?;
     prove(
         "review status outcome omits both secret values",

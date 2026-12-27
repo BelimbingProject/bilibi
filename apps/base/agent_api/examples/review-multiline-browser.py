@@ -31,7 +31,7 @@ const companyInput = {
 const emptyCompanyInput = {name:'Empty JSON Company',metadata:{},scope_activities:{}};
 const duplicateReason = 'Separate legal entities after review';
 const correctedReason = 'Separate legal entities in different jurisdictions';
-let recoveredFinishClicked = false, concurrentCommitSent = false;
+let recoveredFinishClicked = false, concurrentCommitSent = false, concurrentOutcomeSent = false;
 let frame, stage = -1, corrected = false, objectsEntered = false, jsonRecovered = false, reasonStage = 0, clearing = false, checkedOperations;
 const structuredFields = ['metadata','scope_activities'];
 const importInstance = {...instance,label:'Production',role:'Production',environment:'production'};
@@ -135,7 +135,9 @@ addEventListener('message', event => {
       }}});
     } else if (method === 'tools/call' && params.name === 'review_status' && stage>=19) {
       if(stage===21) {
-        reply({structuredContent:concurrentCommitSent?{status:'edited_and_saved',saved_rows:[4]}:{status:'open',saved_rows:[]}});
+        reply({structuredContent:concurrentOutcomeSent
+          ?{status:'edited_and_saved',saved_rows:[4],links:[{row:4,url:location.origin+'/companies/105'}]}
+          :{status:'open',saved_rows:[]}});
         return;
       }
       reply({structuredContent:{status:'open',saved_rows:stage===19?[0]:[0,1,3],
@@ -655,13 +657,14 @@ addEventListener('message', event => {
       expect(params.arguments.status==='uncertain' &&
         JSON.stringify(params.arguments.outcome.final_rows)==='[0,1,2,3]',
         'The card must ask about its original selection after losing the reply.');
+      concurrentOutcomeSent=true;
       reply({structuredContent:{status:'edited_and_saved',saved_rows:[4]}});
       when('#status[data-tone="warning"]', () => {
         const receipt=frame.contentDocument.querySelector('.receipt');
         expect(receipt.querySelector('p')?.textContent.startsWith('1 of 5') &&
           receipt.querySelector('li:nth-child(1)')?.textContent.includes('Not confirmed') &&
-          receipt.querySelector('li:nth-child(5)')?.textContent.includes('Saved'),
-          'A concurrent decision confirms only the row persisted by the other card.');
+          receipt.querySelector('li:nth-child(5) a')?.pathname==='/companies/105',
+          'A concurrent decision confirms only the saved row and restores its late link.');
         result.textContent='PASS: saved-query, Company JSON and responsive import review';
       });
     } else if(method==='tools/call' && params.name==='review_outcome' && stage>=19) {

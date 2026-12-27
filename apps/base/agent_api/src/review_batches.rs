@@ -281,7 +281,8 @@ pub(crate) async fn record_batch(
     row_indices: &[usize],
 ) -> Result<()> {
     let mut scrubbed = operations.to_vec();
-    for op in &mut scrubbed {
+    let mut input_was_scrubbed = false;
+    for (op, submitted) in scrubbed.iter_mut().zip(operations) {
         let registered = registry
             .operations
             .get(op.key.as_str())
@@ -291,6 +292,7 @@ pub(crate) async fn record_batch(
             return Err(Error::Forbidden);
         };
         owner.scrub_input(&mut op.input);
+        input_was_scrubbed |= op.input != submitted.input;
     }
     // Compare against the original draft while it is locked. Never copy an
     // input, result or returned URL into the durable progress record.
@@ -298,14 +300,14 @@ pub(crate) async fn record_batch(
         "UPDATE base_agent_api_reviews SET
             committed_batches = committed_batches || jsonb_build_object(
                 'rows', $3::jsonb,
-                'edited', EXISTS (
+                'edited', $7 OR EXISTS (
                     SELECT FROM jsonb_array_elements_text($3) WITH ORDINALITY AS r(step,n)
                     WHERE original_operations->(r.step::int) IS DISTINCT FROM $4::jsonb->(r.n::int-1)
                 )),
             record_refs = record_refs || $5::jsonb,
             card = jsonb_set(card, '{review_unchanged}', $6::jsonb)
          WHERE tenant_id=$1 AND id=$2 AND status IN ('open','refused')",
-        &[&scope.tenant(), &claim.id, &json!(row_indices), &json!(scrubbed), &json!(refs), &json!(claim.unchanged)],
+        &[&scope.tenant(), &claim.id, &json!(row_indices), &json!(scrubbed), &json!(refs), &json!(claim.unchanged), &input_was_scrubbed],
     )
     .await
     .map_err(bilibi_database::Error::from)?;

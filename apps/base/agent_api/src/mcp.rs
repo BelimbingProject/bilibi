@@ -508,6 +508,23 @@ async fn run_tool(
     if takes_self_report(registry, name) {
         args.remove(SelfReport::MCP_ARGUMENT);
     }
+    let unchanged = if trusted_card && name == "commit" {
+        args.remove("review_unchanged")
+            .map(|value| {
+                serde_json::from_value::<Vec<usize>>(value)
+                    .ok()
+                    .filter(|rows| rows.len() <= crate::review::MAX_REVIEW_ENTRIES)
+                    .ok_or_else(|| {
+                        Invoke::Protocol(
+                            -32_602,
+                            "`review_unchanged` must be a bounded array of row positions.".into(),
+                        )
+                    })
+            })
+            .transpose()?
+    } else {
+        None
+    };
     // The tool schema is the first contract: name the field and the reason
     // before the per-tool arms decide anything else.
     if let Some(schema) = tool_input_schema(registry, name) {
@@ -729,18 +746,7 @@ async fn run_tool(
                 }
                 Some(_) => return Err(mismatch()),
             };
-            // Only the browser bridge can resume a selection. This hint
-            // never supplies values or authorises a write.
-            let unchanged = if trusted_card && review_rows.is_some() {
-                args.remove("review_unchanged")
-                    .map(serde_json::from_value::<Vec<usize>>)
-                    .transpose()
-                    .map_err(|_| mismatch())?
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            if unchanged.len() > crate::review::MAX_REVIEW_ENTRIES {
+            if unchanged.is_some() && review_rows.is_none() {
                 return Err(mismatch());
             }
             if review_id.is_some() && request_key.is_some() {
@@ -780,7 +786,7 @@ async fn run_tool(
                     reviews: session.reviews,
                     trusted_card,
                     rows: review_rows.as_deref(),
-                    unchanged: &unchanged,
+                    unchanged: unchanged.as_deref().unwrap_or_default(),
                 };
                 return Ok(plans
                     .commit_reviewed_for_door(db, &scope, session.authority, &operations, claim)
@@ -853,7 +859,14 @@ async fn run_tool(
                 .ok_or_else(mismatch)?;
             Ok(session
                 .reviews
-                .finish_agent(db, session.scope, &review_id, &status, outcome)
+                .finish_agent(
+                    db,
+                    session.scope,
+                    session.authority,
+                    &review_id,
+                    &status,
+                    outcome,
+                )
                 .await?)
         }
         "chat_next" => {
