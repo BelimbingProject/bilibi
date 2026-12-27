@@ -61,6 +61,34 @@ pub(super) async fn run(
         "the save message is not shown before a change",
     )?;
     let before_send = mailbox.entries()?.len();
+    let set_work_email = async |db: &Db, address: Option<&str>| -> Result<()> {
+        db.get()
+            .await?
+            .execute(
+                "UPDATE users SET work_email=$3 WHERE tenant_id=$1 AND id=$2",
+                &[&scope.tenant(), &scope.user(), &address],
+            )
+            .await?;
+        Ok(())
+    };
+    set_work_email(db, Some("sam@work.example.test")).await?;
+    let refused = live
+        .update(LiveRequest {
+            db,
+            scope: &scope,
+            credential: &login.token,
+            input: LiveInput::Event(&json!({"type":"send_verification"})),
+        })
+        .await?;
+    ensure(
+        refused
+            .html
+            .contains("The confirmation link could not be sent. Reload the page and try again.")
+            && !refused.html.contains("profile-send-verification")
+            && mailbox.entries()?.len() == before_send,
+        "Profile stops offering a link the account can no longer request",
+    )?;
+    set_work_email(db, None).await?;
     let sent = live
         .update(LiveRequest {
             db,
@@ -290,6 +318,28 @@ pub(super) async fn run(
         refused.status == 403 && !verified().await?,
         "the form belongs to this site",
     )?;
+    let altered = altered_link(&second_url)?;
+    let (_, altered_token) = altered
+        .split_once("/verify-email/")
+        .ok_or("altered confirmation link token")?;
+    let held = bilibi_walkthrough_fixture::Held::open(
+        &app.pool,
+        "SELECT 1 FROM user_identities WHERE lower(email)='sam.staff@example.test' FOR UPDATE",
+    )
+    .await?;
+    let answered = tokio::time::timeout(
+        Duration::from_secs(5),
+        app.user.verify_email(db, altered_token),
+    )
+    .await;
+    held.release().await?;
+    ensure(
+        matches!(
+            answered,
+            Ok(Err(bilibi_user::CredentialError::InvalidOrExpiredToken))
+        ) && !verified().await?,
+        "an altered link is refused while another change holds the sign-in",
+    )?;
     let (one, two) = tokio::try_join!(
         request(&addr, &path, Some("http://localhost:35588")),
         request(&addr, &path, Some("http://localhost:35588"))
@@ -308,10 +358,7 @@ pub(super) async fn run(
         again.body.contains("Email address already confirmed"),
         "opening the confirmation link again reports it is already confirmed",
     )?;
-    let mut tampered = path_of(&second_url);
-    let last = tampered.pop().ok_or("token character")?;
-    tampered.push(if last == '0' { '1' } else { '0' });
-    let refused = request(&addr, &tampered, None).await?;
+    let refused = request(&addr, &path_of(&altered), None).await?;
     ensure(
         refused.body.contains("Link unavailable") && verified().await?,
         "an altered confirmation link is refused and leaves the address verified",
@@ -368,6 +415,13 @@ fn mail_link(message: &bilibi_mail::Parsed) -> Option<String> {
         .lines()
         .find(|line| line.starts_with("http"))
         .map(str::to_owned)
+}
+
+fn altered_link(url: &str) -> Result<String> {
+    let mut altered = url.to_owned();
+    let last = altered.pop().ok_or("token character")?;
+    altered.push(if last == '0' { '1' } else { '0' });
+    Ok(altered)
 }
 
 fn path_of(url: &str) -> String {
