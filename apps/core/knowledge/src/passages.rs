@@ -357,38 +357,42 @@ pub(crate) async fn index_revision_passages(
     .await?;
     let tsconfig = resolved_tsconfig(sql, source.language).await?;
     let passages = build_passages(source.title, source.summary, source.body_markdown);
-    let questions_joined = source.questions.join(" ");
-    for p in &passages {
-        let extra_a = if p.position == 0 {
-            questions_joined.as_str()
-        } else {
-            ""
-        };
-        sql.execute(
-            "INSERT INTO core_knowledge_passages(\
-                tenant_id, article_id, revision_id, position, heading, slug, start_offset, end_offset, body, tsconfig, search_vector\
-             ) VALUES (\
-                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,\
-                setweight(to_tsvector($10::text::regconfig, bilibi_searchable($5)), 'A') ||\
-                setweight(to_tsvector($10::text::regconfig, bilibi_searchable($11)), 'A') ||\
-                setweight(to_tsvector($10::text::regconfig, bilibi_searchable($9)), 'B')\
-             )",
-            &[
-                &tenant_id,
-                &source.article_id,
-                &source.revision_id,
-                &p.position,
-                &p.heading,
-                &p.slug,
-                &p.start,
-                &p.end,
-                &p.body,
-                &tsconfig,
-                &extra_a,
-            ],
-        )
-        .await?;
-    }
+    // Bind each column in passage order so publishing takes one insert even
+    // for a guide with many headings. Only the first passage indexes questions.
+    let positions: Vec<_> = passages.iter().map(|p| p.position).collect();
+    let headings: Vec<_> = passages.iter().map(|p| p.heading.as_str()).collect();
+    let slugs: Vec<_> = passages.iter().map(|p| p.slug.as_str()).collect();
+    let starts: Vec<_> = passages.iter().map(|p| p.start).collect();
+    let ends: Vec<_> = passages.iter().map(|p| p.end).collect();
+    let bodies: Vec<_> = passages.iter().map(|p| p.body.as_str()).collect();
+    sql.execute(
+        "INSERT INTO core_knowledge_passages(
+             tenant_id, article_id, revision_id, position, heading, slug,
+             start_offset, end_offset, body, tsconfig, search_vector
+         )
+         SELECT $1, $2, $3, p.position, p.heading, p.slug, p.start_offset, p.end_offset, p.body, $10,
+                setweight(to_tsvector($10::text::regconfig, bilibi_searchable(p.heading)), 'A') ||
+                CASE WHEN p.position = 0
+                     THEN setweight(to_tsvector($10::text::regconfig, bilibi_searchable($11)), 'A')
+                     ELSE ''::tsvector END ||
+                setweight(to_tsvector($10::text::regconfig, bilibi_searchable(p.body)), 'B')
+         FROM unnest($4::smallint[], $5::text[], $6::text[], $7::integer[], $8::integer[], $9::text[])
+              AS p(position, heading, slug, start_offset, end_offset, body)",
+        &[
+            &tenant_id,
+            &source.article_id,
+            &source.revision_id,
+            &positions,
+            &headings,
+            &slugs,
+            &starts,
+            &ends,
+            &bodies,
+            &tsconfig,
+            &source.questions.join(" "),
+        ],
+    )
+    .await?;
     Ok(passages.len())
 }
 
