@@ -255,6 +255,25 @@ embed!(
     Access::Capability(VIEW)
 );
 embed!(
+    "user.dashboard-missing-desks",
+    "dashboard.missing-desks",
+    EmbedContext::Dashboard,
+    "dashboard_missing_desks",
+    Access::SignedIn
+);
+bilibi_dashboard::contribute!(
+    "core/user",
+    bilibi_dashboard::Widget::new(
+        "missing-desks",
+        "Missing desks",
+        "user.dashboard-missing-desks"
+    )
+    .section()
+    .on_default_home()
+    .requires(DESK_MANAGE)
+    .refresh(15_000)
+);
+embed!(
     "user.dashboard-users",
     "dashboard.users",
     EmbedContext::Dashboard,

@@ -79,6 +79,7 @@ pub(crate) struct Desks {
     framed: bool,
     list: ListState,
     columns: ListColumns,
+    repair: Option<crate::missing_desks::Repairs>,
     notice: Option<(NoticeKind, String)>,
     modal_error: Option<String>,
     pending: Option<PendingRemoval>,
@@ -131,6 +132,7 @@ impl Desks {
             // columns: COMPANIES, USERS
             columns: ListColumns::mount(&table_id, builtins).map_err(|_| Error::Internal)?,
             list: ListState::parse(request.query, SPEC.clone()).map_err(|_| Error::Internal)?,
+            repair: None,
             notice: None,
             modal_error: None,
             pending: None,
@@ -308,7 +310,15 @@ impl Desks {
         };
         let limit = self.list.page_size as i64;
         let offset = self.list.offset() as i64;
-        let mut entries = client
+        // Read the rows and first-desk eligibility from the same snapshot.
+        let tx = db
+            .get_mut_to_read()
+            .await?
+            .build_transaction()
+            .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+            .start()
+            .await?;
+        let mut entries = tx
             .query(
                 &sql,
                 &[&scope.tenant(), &self.id, &limit, &offset, &search_pattern],
@@ -316,7 +326,7 @@ impl Desks {
             .await?;
         if entries.is_empty() && self.list.page > 1 {
             self.list.page = 1;
-            entries = client
+            entries = tx
                 .query(
                     &sql,
                     &[&scope.tenant(), &self.id, &limit, &0_i64, &search_pattern],
@@ -324,6 +334,13 @@ impl Desks {
                 .await?;
         }
         let total = entries.first().map_or(0, |row| row.get::<_, i64>("total")) as u64;
+        self.repair = if !self.company && total == 0 && self.list.search.is_empty() && can_manage {
+            crate::missing_desks::for_user(&*tx, scope, self.id).await?
+        } else {
+            None
+        };
+        tx.commit().await?;
+        let client = db.get().await?;
         let manageable_company_ids: HashSet<i64> = if self.company || !can_manage {
             HashSet::new()
         } else {
@@ -440,11 +457,6 @@ impl Desks {
             id: &heading_id,
             title: "Desks",
             count: Some(total as usize),
-            description: if self.company {
-                "Who can access this company?"
-            } else {
-                "Which companies can this person access?"
-            },
             actions: if can_add {
                 render(&CreateButton {
                     id: &format!("{}-open-add", self.anchor),
@@ -535,7 +547,11 @@ impl Desks {
         table.target = &self.anchor;
         table.event = "desk_grid";
         self.columns.apply_to(&mut table);
-        card_body.push(&render(&table)?);
+        if let Some(repair) = &self.repair {
+            card_body.push(&repair.detail(self.id)?);
+        } else {
+            card_body.push(&render(&table)?);
+        }
 
         let card = render(&Card {
             id: &format!("{}-card", self.anchor),
@@ -633,6 +649,43 @@ impl LiveState<Scope, Error> for Desks {
                 LiveInput::Event(value) => {
                     let key = event(value)?;
                     match key {
+                        "repair_desk" => {
+                            let call = bilibi_agent_api::page::Call {
+                                scope: request.scope,
+                                credential: request.credential,
+                                service: "core/user.pages",
+                                event: key,
+                                contract: "core.user.desk.set",
+                            };
+                            let key = value["key"].as_str().ok_or(Error::Invalid)?;
+                            let Some(repair) = &self.repair else {
+                                self.notice = Some((
+                                    NoticeKind::Error,
+                                    "Check the updated desks before trying again.".into(),
+                                ));
+                                return self.view(request.db, request.scope).await;
+                            };
+                            self.notice = Some(
+                                match repair
+                                    .submit(request.db, &self.pages.contracts, &call, key)
+                                    .await
+                                {
+                                    Ok((message, true)) => {
+                                        return Ok(LiveBody {
+                                            redirect: Some(format!("/users/{}", self.id)),
+                                            flash: Some((bilibi_ui::StatusKind::Success, message)),
+                                            ..LiveBody::default()
+                                        });
+                                    }
+                                    Ok((message, false)) => (NoticeKind::Success, message),
+                                    Err(bilibi_agent_api::Error::Backend(
+                                        error
+                                        @ (Error::Unauthorized | Error::StepUpRequired { .. }),
+                                    )) => return Err(error),
+                                    Err(error) => (NoticeKind::Error, write_refusal(error)),
+                                },
+                            );
+                        }
                         "desk_grid" => match self.columns.handle(
                             &params::string_values_checked(value, params::FIELD_LIMIT)
                                 .map_err(Error::refused)?,

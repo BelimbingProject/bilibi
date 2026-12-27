@@ -297,7 +297,6 @@ pub(super) async fn render_modal(
     render(&Modal {
         id: "users-add-desks-dialog",
         title: "Add desks",
-        description: "Assign desks in an operating company to the selected staff.",
         cancel_event: "close_add_desks",
         close_icon: true,
         body,
@@ -476,7 +475,7 @@ pub(super) async fn handle_event(
     }
 }
 
-fn write_refusal(error: ContractError) -> String {
+pub(super) fn write_refusal(error: ContractError) -> String {
     match error {
         ContractError::InvalidInput(fields) => fields
             .iter()

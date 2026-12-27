@@ -172,6 +172,24 @@ pub async fn standing(client: &dyn ProofClient, tenant: i64, user: i64) -> Resul
 /// authenticated the request. A frozen account is indistinguishable from an
 /// unknown one here; sign-in names the reason before a session exists.
 pub struct AccountVerifier;
+
+pub(crate) async fn lock_staff_person(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    account: i64,
+) -> Result<Option<i64>> {
+    Ok(client
+        .query_opt(
+            "SELECT p.id FROM users u JOIN persons p
+               ON p.tenant_id=u.tenant_id AND p.id=u.person_id
+             WHERE u.tenant_id=$1 AND u.id=$2 AND u.kind='staff'
+             FOR SHARE OF p",
+            &[&tenant, &account],
+        )
+        .await?
+        .map(|row| row.get(0)))
+}
+
 impl ActorVerifier for AccountVerifier {
     fn verify<'a>(
         &'a self,
@@ -235,16 +253,7 @@ impl ActorVerifier for AccountVerifier {
         account: i64,
     ) -> ProofFuture<'a, bool> {
         Box::pin(async move {
-            let person = tx
-                .query_opt(
-                    "SELECT p.id FROM users u JOIN persons p
-                       ON p.tenant_id=u.tenant_id AND p.id=u.person_id
-                     WHERE u.tenant_id=$1 AND u.id=$2 AND u.kind='staff'
-                     FOR SHARE OF p",
-                    &[&tenant, &account],
-                )
-                .await?
-                .map(|row| row.get::<_, i64>(0));
+            let person = lock_staff_person(tx, tenant, account).await?;
             let account_held = tx
                 .query_opt(
                     "SELECT u.id FROM users u

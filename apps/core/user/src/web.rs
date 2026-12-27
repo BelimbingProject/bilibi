@@ -235,6 +235,7 @@ impl Pages {
             "person_accounts" => {
                 Box::new(crate::panels::PersonAccounts::new(self.clone(), request)?)
             }
+            "dashboard_missing_desks" => Box::new(crate::panels::MissingDesks::new(request)?),
             "dashboard_users" => Box::new(crate::panels::Stats::new(self.clone(), request)?),
             "dashboard_people" => Box::new(crate::panels::People::new(self.clone(), request)?),
             _ => return Ok(None),

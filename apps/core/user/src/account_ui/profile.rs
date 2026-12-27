@@ -333,7 +333,7 @@ impl Profile {
             };
             render(&Alert {
                 id: "profile-no-desk-notice",
-                kind: StatusKind::Info,
+                kind: StatusKind::Error,
                 class: "",
                 body,
             })?

@@ -48,6 +48,7 @@ const STATEMENT: &str = "WITH filtered_users AS (
     AND ($2::text IS NULL OR u.name ILIKE $2 OR COALESCE(u.work_email,i.email,v.email) ILIKE $2)
     AND (cardinality($3::bigint[]) = 0 OR EXISTS (
       SELECT 1 FROM effective_principal_roles pr WHERE pr.tenant_id = u.tenant_id AND pr.user_id = u.id AND pr.role_id = ANY($3)))
+    {missing}
     AND ($7::text IS NULL OR u.status=$7)
     AND (NOT $8::bool OR (eligibility.can_reset AND EXISTS(SELECT 1 FROM user_two_factor_reset_requests r WHERE r.tenant_id=u.tenant_id AND r.user_id=u.id AND r.closed_at IS NULL)))
 ), user_total AS (
@@ -84,6 +85,7 @@ pub async fn list(
     scope: &Scope,
     companies: &[i64],
     options: &Options,
+    without_desk: bool,
 ) -> Result<Page> {
     let tenant = scope.tenant();
     let pattern = options
@@ -117,7 +119,16 @@ pub async fn list(
         &owner,
         &administrators,
     ];
+    let missing = if without_desk {
+        format!(
+            "AND u.id IN (SELECT u.id {})",
+            crate::missing_desks::MISSING
+        )
+    } else {
+        String::new()
+    };
     let statement = STATEMENT
+        .replace("{missing}", &missing)
         .replace("{owner_only}", crate::two_factor::recovery::OWNER_ONLY)
         .replacen("{order}", &order(options.sort, options.descending, ""), 1)
         .replacen(

@@ -488,7 +488,7 @@ fn render(
         };
         Html::render(&Alert {
             id: "dashboard-no-desk-notice",
-            kind: StatusKind::Info,
+            kind: StatusKind::Error,
             class: "",
             body,
         })

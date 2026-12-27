@@ -2,10 +2,10 @@
 //! One desk check (`holds_desk`), one activation guarantee (`ensure_desk_in`),
 //! one named-company seat (`ensure_desk_at`), and one operation
 //! (`core.user.desk.set`) serve company, user and agents.
-use crate::identity::{read_account, Account};
+use crate::identity::{lock_staff_person, read_account, Account};
 use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
-use bilibi_party_ids::OrganisationId;
+use bilibi_party_ids::{OrganisationId, PersonId};
 use bilibi_tenancy::{OrganisationDirectory, OrganisationSearch, ProofClient, ProofFuture, Scope};
 use serde_json::{json, Value};
 use tokio_postgres::GenericClient;
@@ -103,6 +103,7 @@ pub(crate) async fn check(
     user_id: i64,
     lock: bool,
     assigned: bool,
+    if_missing: bool,
 ) -> Result<()> {
     bilibi_company::authorize_target(client, scope, company, crate::DESK_MANAGE).await?;
     if assigned {
@@ -118,7 +119,12 @@ pub(crate) async fn check(
             .await?
             .ok_or(Error::Forbidden)?;
     }
-    check_user(client, scope, user_id, lock, assigned).await?;
+    let held_person = if lock && if_missing && assigned {
+        Some(lock_staff_person(client, scope.tenant(), user_id).await?)
+    } else {
+        None
+    };
+    let account = check_user(client, scope, user_id, lock, assigned).await?;
     // A write that changes nothing fails at commit as a bare Invalid, so
     // preview and commit both say why here.
     let held = has_desk(client, scope.tenant(), company, user_id).await?;
@@ -143,6 +149,12 @@ pub(crate) async fn check(
                 "Assign another desk before removing this one.".into(),
             ));
         }
+    }
+    if if_missing {
+        if held_person.is_some_and(|person| person != account.links.person.map(PersonId::get)) {
+            return Err(Error::Conflict);
+        }
+        crate::missing_desks::require_missing(client, scope, user_id, assigned).await?;
     }
     Ok(())
 }
@@ -544,10 +556,32 @@ impl crate::UserService {
         user_id: i64,
         assigned: bool,
     ) -> Result<Value> {
+        self.change_desk_in(tx, scope, company, user_id, assigned, false)
+            .await
+    }
+
+    pub(crate) async fn change_desk_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        user_id: i64,
+        assigned: bool,
+        if_missing: bool,
+    ) -> Result<Value> {
         let target = OrganisationId::new(company).map_err(|_| Error::Invalid)?;
         bilibi_company::lock_work_context_and_target(tx.sql(), scope, target).await?;
         let live = self.authentication.reprove(tx.sql(), scope).await?;
-        check(tx.sql(), &live, company, user_id, true, assigned).await?;
+        check(
+            tx.sql(),
+            &live,
+            company,
+            user_id,
+            true,
+            assigned,
+            if_missing,
+        )
+        .await?;
         let result = if assigned {
             if live.user() == user_id {
                 if let Some(current) = live.current_company() {

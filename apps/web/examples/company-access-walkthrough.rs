@@ -179,8 +179,8 @@ async fn main() -> Result<()> {
     let mut socket = connect(&addr, &host, &token).await?;
     let mounted = mount(&mut socket).await?;
     run.expect(
-        "the company page mounts the Desks panel",
-        html(&mounted).contains("Who can access this company?"),
+        "the mounted Desks panel offers the Add desks action",
+        html(&mounted).contains("data-event=\"desk_open_add\""),
         format!("panel {} bytes", html(&mounted).len()),
     );
 

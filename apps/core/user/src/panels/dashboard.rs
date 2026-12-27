@@ -1,8 +1,6 @@
-//! The dashboard entries (`dashboard.users`, `dashboard.people`):
-//! account counts as a stat strip, and the first five accounts that have a
-//! desk in a company the actor can list, on the shared flexible table. Both
-//! read `summary` once per refresh period the dashboard asks for, under
-//! `admin.user.list`. A missing desk is not a refusal.
+//! The Users stat strip and recent-users table share a desk-scoped summary.
+//! The separate missing-desks panel uses the same tenant-wide population as
+//! the Users repair filter.
 use super::{event, render, summary, verified_badge, Listed, Strong, Summary};
 use crate::{contributions::LIST, web::Pages};
 use askama::Template;
@@ -265,6 +263,94 @@ impl LiveState<Scope, Error> for People {
             Ok(LiveBody {
                 html: render(&View { id: &id, card })?.to_string(),
                 rows: users.len(),
+                ..LiveBody::default()
+            })
+        })
+    }
+}
+
+/// A full-width section can disappear without leaving an empty grid cell.
+pub(crate) struct MissingDesks {
+    args: PanelArgs,
+    cache: bilibi_dashboard::PanelCache,
+}
+
+impl MissingDesks {
+    pub fn new(request: &PageRequest<'_, Scope>) -> Result<Self> {
+        Ok(Self {
+            args: PanelArgs::from_request(request)?,
+            cache: Default::default(),
+        })
+    }
+}
+
+impl LiveState<Scope, Error> for MissingDesks {
+    fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+        Box::pin(async move {
+            if !matches!(request.input, LiveInput::Refresh) {
+                return Err(Error::Invalid);
+            }
+            let id = self.args.id();
+            let client = request.db.get().await?;
+            if !bilibi_authz::holds(&**client, request.scope, LIST).await?
+                || !bilibi_authz::holds(&**client, request.scope, crate::DESK_MANAGE).await?
+            {
+                self.cache = Default::default();
+                return Ok(LiveBody {
+                    html: render(&View {
+                        id: &id,
+                        card: Html::EMPTY,
+                    })?
+                    .to_string(),
+                    ..LiveBody::default()
+                });
+            }
+            if let Some(html) = self.cache.fresh(&self.args) {
+                return Ok(LiveBody {
+                    html: html.to_string(),
+                    ..LiveBody::default()
+                });
+            }
+            let total: i64 = client
+                .query_one(
+                    &format!("SELECT count(*) {}", crate::missing_desks::MISSING),
+                    &[&request.scope.tenant()],
+                )
+                .await?
+                .get(0);
+            let card = if self.args.editing {
+                render(&Card {
+                    body: render(&SectionHeading {
+                        title: "Missing desks",
+                        count: Some(total as usize),
+                        ..Default::default()
+                    })?,
+                    ..Default::default()
+                })?
+            } else if total == 0 {
+                Html::EMPTY
+            } else {
+                let action = render(&bilibi_ui::Button {
+                    href: "/users?resetRequested=without_desk",
+                    body: Html::text("Open Users"),
+                    ..Default::default()
+                })?;
+                render(&bilibi_ui::Alert {
+                    id: "dashboard-missing-desks",
+                    kind: bilibi_ui::StatusKind::Error,
+                    body: render(&bilibi_ui::Cluster {
+                        parts: vec![
+                            Html::text(&crate::missing_desks::count_label(total)),
+                            action,
+                        ],
+                    })?,
+                    ..Default::default()
+                })?
+            };
+            Ok(LiveBody {
+                html: self
+                    .cache
+                    .store(render(&View { id: &id, card })?.to_string()),
                 ..LiveBody::default()
             })
         })

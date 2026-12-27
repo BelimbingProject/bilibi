@@ -72,12 +72,13 @@ pub(super) struct Actions {
 
 #[derive(Template)]
 #[template(
-    source = r#"{{ flash }}{{ header }}{{ toolbar }}{{ card }}{{ dialog }}"#,
+    source = r#"{{ flash }}{{ header }}{{ missing }}{{ toolbar }}{{ card }}{{ dialog }}"#,
     ext = "html"
 )]
 pub(super) struct Body {
     pub flash: Html,
     pub header: Html,
+    pub missing: Html,
     pub toolbar: Html,
     pub card: Html,
     pub dialog: Html,
