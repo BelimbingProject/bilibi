@@ -1005,7 +1005,9 @@ impl Detail {
         } else {
             run.preview
         };
-        if counts.done() > 0 || live_stream {
+        // Rows of either step keep the section: it holds the filter that
+        // switches back from a step with none.
+        if run.preview.done() > 0 || run.run.done() > 0 || live_stream {
             let readable = info.as_ref().filter(|_| own || at.is_some());
             parts.push(
                 self.results(db, scope, &run, readable, pass, &results, total, counts)
@@ -2138,6 +2140,7 @@ impl Detail {
             row.dom_id = Some(format!("import-row-{key}"));
             rows.push(row);
         }
+        let step_has_rows = counts.done() > 0;
         let counts = PageCounts::new(self.state.page, self.state.page_size, total as u64);
         let keys = results.iter().map(|result| {
             let stored = bilibi_table_columns::composite(&[&run.id, &pass.as_str(), &result.row]);
@@ -2157,8 +2160,12 @@ impl Detail {
         if total == 0 {
             table.empty = Some(TableEmpty::Content(Html::text(if run.state.working() {
                 "No rows done yet."
-            } else {
+            } else if step_has_rows {
                 "No rows with this result."
+            } else if preview {
+                "No rows checked."
+            } else {
+                "No rows imported."
             })));
         }
         html.push(&render(Card {
