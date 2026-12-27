@@ -1,13 +1,10 @@
-//! Module-owned file downloads: the owner half of a `Download` contribution
-//! Web establishes access on every
-//! request before calling an owner, and the owner reads through its facade,
-//! which authorizes again. The delivery rules live here, in `FileBody::headers`,
-//! so no route composes its own `Content-Disposition` or cache policy: a file is
-//! never cached, never sniffed, never scripted and never framed by another origin.
+//! Owner services for the Web download contract in `apps/web/README.md`.
+//! Web checks route access before invoking the owner, which authorizes the
+//! requested file through its facade.
 use std::{collections::HashMap, future::Future, pin::Pin, sync::Arc};
 
-pub type DownloadFuture<'a, Error> =
-    Pin<Box<dyn Future<Output = Result<FileBody, Error>> + Send + 'a>>;
+pub type DownloadFuture<'a, Error, Output = FileBody> =
+    Pin<Box<dyn Future<Output = Result<Output, Error>> + Send + 'a>>;
 
 pub struct DownloadRequest<'a, Context> {
     pub operation: &'static str,
@@ -188,8 +185,11 @@ fn percent_encode(value: &str) -> String {
 
 /// The owner's download adapter. `serve` is called only after Web proved the
 /// route's access for this request; the owner still reads through its facade.
-pub trait Download<Context, Error>: Send + Sync {
-    fn serve<'a>(&'a self, request: DownloadRequest<'a, Context>) -> DownloadFuture<'a, Error>;
+pub trait Download<Context, Error, Output = FileBody>: Send + Sync {
+    fn serve<'a>(
+        &'a self,
+        request: DownloadRequest<'a, Context>,
+    ) -> DownloadFuture<'a, Error, Output>;
     /// The link text and address of the way back on the card a browser sees
     /// when `serve` refuses `operation` with a reason (`Error::Refused`), such
     /// as the settings page that offers the download. `None` (the default)
@@ -200,4 +200,8 @@ pub trait Download<Context, Error>: Send + Sync {
 }
 /// Registry service type (Web uses Tenancy Scope and Database Error):
 /// contribute its service ID in `Download.service`.
-pub struct DownloadService<Context, Error>(pub Arc<dyn Download<Context, Error>>);
+/// Generated files use the default body. Stored portal attachments use Media's
+/// `FileStream`, whose reader holds the stream slot for the response lifetime.
+pub struct DownloadService<Context, Error, Output = FileBody>(
+    pub Arc<dyn Download<Context, Error, Output>>,
+);

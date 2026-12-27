@@ -102,10 +102,8 @@ pub(crate) async fn tell_author(
             tx,
             scope,
             &author,
-            &bilibi_notifications::Notice::new(title).url(format!(
-                "/knowledge/articles/{}?revision={}",
-                revision.article_id, revision.id
-            )),
+            &bilibi_notifications::Notice::new(title)
+                .url(crate::web::revision_path(revision.article_id, revision.id)),
         )
         .await
 }

@@ -20,11 +20,13 @@ mod operations_write;
 mod passages;
 mod personal_data;
 mod portal;
+mod portal_web;
 mod publishing;
 mod ratings;
 mod store;
 mod templates;
 mod transitions;
+mod web;
 mod workflow;
 
 use bilibi_search as _;
@@ -35,7 +37,7 @@ pub use categories::{Category, CategoryInput};
 pub use citations::{Citation, Cited, CitedStatus, Traced};
 pub use files::ArticleFile;
 pub use gaps::{normalize_topic, scrub_pii, Gap, GapInput, GapPage, GapQuery};
-pub use links::RelatedLink;
+pub use links::{RelatedLink, UnlinkTarget};
 pub use localizations::{valid_code, Language, Localization, Localizations};
 pub use passages::{extract_sections, outline, replace_section, slugify, SectionOutline};
 pub use portal::{CustomerArticle, CustomerDiscovery, CustomerQuery, PortalVisibilityHook};
@@ -147,22 +149,33 @@ inventory::submit! {
             "base/database",
             "base/datetime",
             "base/grid",
+            "base/locale",
             "base/media",
+            "base/menu",
             "base/module_registry",
             "base/notifications",
             "base/personal_data",
+            "base/principal_directory",
             "base/queue",
             "base/records",
             "base/schedule",
             "base/search",
             "base/settings",
+            "base/table_columns",
             "base/tenancy",
+            "base/ui",
             "base/workflow",
             "core/portal",
         ],
         migrations: &[(
             "core-knowledge-001-knowledge",
             include_str!("../migrations/001-knowledge.sql"),
+        ),(
+            "core-knowledge-002-translation-reviews",
+            include_str!("../migrations/002-translation-reviews.sql"),
+        ),(
+            "core-knowledge-003-help-search",
+            include_str!("../migrations/003-help-search.sql"),
         )],
         services: &[
             Service {
@@ -193,6 +206,38 @@ inventory::submit! {
                             schedule: services.get("base/schedule.store")?,
                         },
                     ))))
+                },
+            },
+            Service {
+                id: web::SERVICE,
+                factory: |services| {
+                    Ok(Arc::new(bilibi_ui::page::PageService::<
+                        Scope,
+                        bilibi_database::Error,
+                    >(Arc::new(web::Pages::new(services)?))))
+                },
+            },
+            Service {
+                id: portal_web::SERVICE,
+                factory: |services| {
+                    Ok(Arc::new(bilibi_ui::page::PageService::<
+                        bilibi_tenancy::PortalScope,
+                        bilibi_database::Error,
+                    >(Arc::new(portal_web::PortalPages(
+                        services.get(SERVICE)?,
+                    )))))
+                },
+            },
+            Service {
+                id: portal_web::FILES_SERVICE,
+                factory: |services| {
+                    Ok(Arc::new(bilibi_ui::download::DownloadService::<
+                        bilibi_tenancy::PortalScope,
+                        bilibi_database::Error,
+                        bilibi_media::FileStream,
+                    >(Arc::new(portal_web::PortalFiles(
+                        services.get(SERVICE)?,
+                    )))))
                 },
             },
         ],

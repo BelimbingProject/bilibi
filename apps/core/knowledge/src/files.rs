@@ -237,6 +237,50 @@ pub(crate) async fn list_for_revision(
 }
 
 impl Knowledge {
+    pub(crate) async fn attachment_readable(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        public_id: &str,
+    ) -> Result<bool> {
+        use bilibi_media::Error as MediaError;
+        match self
+            .media
+            .inspect_readable_attachment(client, scope, public_id)
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err(
+                MediaError::ScanPending
+                | MediaError::Quarantined
+                | MediaError::ScanFailed
+                | MediaError::NotScanned
+                | MediaError::NotFound
+                | MediaError::Database(Error::NotFound | Error::Forbidden),
+            ) => Ok(false),
+            Err(MediaError::Database(error)) => Err(error),
+            Err(_) => Err(Error::Internal),
+        }
+    }
+
+    pub(crate) async fn readable_files(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        revision_id: i64,
+    ) -> Result<Vec<ArticleFile>> {
+        let mut readable = Vec::new();
+        for file in list_for_revision(client, scope.tenant(), revision_id).await? {
+            if self
+                .attachment_readable(client, scope, &file.public_id)
+                .await?
+            {
+                readable.push(file);
+            }
+        }
+        Ok(readable)
+    }
+
     pub(crate) async fn inspect_contract_files(
         &self,
         db: &mut Db,
@@ -318,7 +362,7 @@ impl Knowledge {
         }))
     }
 
-    /// Read a clean private attachment of a knowledge revision (up to 4 MiB)
+    /// Read a readable private attachment of a knowledge revision (up to 4 MiB)
     /// inline for an AI caller (UTF-8 text or standard base64).
     pub async fn read_file(
         &self,
@@ -393,7 +437,7 @@ impl Knowledge {
         )
     }
 
-    /// Open a clean attachment of a current published customer help article for
+    /// Open a readable attachment of a current published customer help article for
     /// a portal customer session.
     pub async fn open_portal_file(
         &self,
@@ -438,7 +482,21 @@ impl Knowledge {
         self.media
             .open_attachment(db, fresh_portal.scope(), public_id)
             .await
-            .map_err(map_media_db_error)
+            .map_err(|err| {
+                use bilibi_media::Error as MediaError;
+                match err {
+                    MediaError::Busy => Error::Busy,
+                    MediaError::Database(error) => error,
+                    MediaError::NotFound
+                    | MediaError::AttachmentUnavailable
+                    | MediaError::ScanPending
+                    | MediaError::Quarantined
+                    | MediaError::ScanFailed
+                    | MediaError::NotScanned
+                    | MediaError::Purged => Error::NotFound,
+                    _ => Error::Internal,
+                }
+            })
     }
 }
 

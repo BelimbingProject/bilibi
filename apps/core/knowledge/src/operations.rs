@@ -10,7 +10,8 @@ use crate::{
         customer_ask_schema, delete_schema, file_read_output, file_read_schema, gap_dismiss_schema,
         gap_list_schema, gap_record_schema, get_schema, link_schema, list_output, obj_output,
         parse_gap_input, parse_id_version, parse_link_input, parse_search, parse_string_list,
-        parse_transition, revision_json, save_schema, search_schema, transition_schema,
+        parse_transition, parse_unlink_input, required_revision_id, revision_json, save_schema,
+        search_schema, transition_schema, unlink_schema,
     },
     operations_write::{CREATE_ARTICLE, SAVE_ARTICLE},
     Knowledge, AUTHOR, CUSTOMER_ASK, DEFAULT_PASSAGES, MANAGE, MAX_CITED, MAX_FLOOR, MAX_PASSAGES,
@@ -166,7 +167,7 @@ impl ReadHandler for ReadOp {
                             .ask_on(sql, scope, &q)
                             .await
                             .map_err(|e| map_err(e, "text"))?;
-                        Ok(answer_json(ans))
+                        Ok(answer_json(ans, false))
                     })
                     .await
                 }
@@ -196,7 +197,7 @@ impl ReadHandler for ReadOp {
                             .ask_customer_on(sql, scope, &q)
                             .await
                             .map_err(|e| map_err(e, "text"))?;
-                        Ok(answer_json(ans))
+                        Ok(answer_json(ans, true))
                     })
                     .await
                 }
@@ -452,7 +453,13 @@ impl WriteHandler for SimpleWrite {
                 Self::Delete => {
                     let (article_id, version) = parse_id_version(input, "article_id")?;
                     let out = owner()?
-                        .delete_revision(tx, scope, article_id, version)
+                        .delete_revision(
+                            tx,
+                            scope,
+                            article_id,
+                            required_revision_id(input)?,
+                            version,
+                        )
                         .await
                         .map_err(|e| map_err(e, "article_id"))?;
                     Ok(out.into())
@@ -466,12 +473,12 @@ impl WriteHandler for SimpleWrite {
                     Ok(json!(link).into())
                 }
                 Self::Unlink => {
-                    let (article_id, target) = parse_link_input(input)?;
-                    owner()?
+                    let (article_id, target) = parse_unlink_input(input)?;
+                    let record = owner()?
                         .unlink_record(tx, scope, article_id, &target)
                         .await
                         .map_err(|e| map_err(e, "record"))?;
-                    Ok(json!({"article_id": article_id, "unlinked": target}).into())
+                    Ok(json!({"article_id": article_id, "unlinked": record}).into())
                 }
                 Self::GapRecord => {
                     let parsed = parse_gap_input(input)?;
@@ -484,7 +491,7 @@ impl WriteHandler for SimpleWrite {
                 Self::GapDismiss => {
                     let (gap_id, version) = parse_id_version(input, "gap_id")?;
                     let gap = owner()?
-                        .dismiss_gap(tx, scope, gap_id, version, "dismissed")
+                        .dismiss_gap(tx, scope, gap_id, version)
                         .await
                         .map_err(|e| map_err(e, "gap_id"))?;
                     Ok(json!(gap).into())
@@ -512,7 +519,13 @@ impl SimpleWrite {
             Self::Delete => {
                 let (article_id, version) = parse_id_version(input, "article_id")?;
                 owner()?
-                    .preview_delete_revision(sql, scope, article_id, version)
+                    .preview_delete_revision(
+                        sql,
+                        scope,
+                        article_id,
+                        required_revision_id(input)?,
+                        version,
+                    )
                     .await
                     .map_err(|e| map_err(e, "article_id"))?
             }
@@ -524,7 +537,7 @@ impl SimpleWrite {
                     .map_err(|e| map_err(e, "record"))?
             }
             Self::Unlink => {
-                let (article_id, target) = parse_link_input(input)?;
+                let (article_id, target) = parse_unlink_input(input)?;
                 let found = owner()?
                     .preview_unlink_record(sql, scope, article_id, &target)
                     .await
@@ -541,7 +554,7 @@ impl SimpleWrite {
             Self::GapDismiss => {
                 let (gap_id, version) = parse_id_version(input, "gap_id")?;
                 let found = owner()?
-                    .preview_dismiss_gap(sql, scope, gap_id, version, "dismissed")
+                    .preview_dismiss_gap(sql, scope, gap_id, version)
                     .await
                     .map_err(|e| map_err(e, "gap_id"))?;
                 json!(found)
@@ -596,13 +609,13 @@ inventory::submit! {
                 Operation { key: "core.knowledge.article.revisions", title: "List article revisions", summary: "List every revision of a knowledge article from newest to oldest.", keywords: KW, capability: VIEW, input: article_id_schema, output: obj_output, handler: Handler::Read(&R_REVISIONS), channels: Channels::Every, step_up: &[] },
                 Operation { key: "core.knowledge.article.search", title: "Search knowledge articles", summary: "Search knowledge articles by text, audience, category, tag or language.", keywords: KW, capability: VIEW, input: search_schema, output: list_output, handler: Handler::Read(&R_SEARCH), channels: Channels::Every, step_up: &[] },
                 Operation { key: "core.knowledge.discover", title: "Browse knowledge articles and facets", summary: "Search knowledge articles alongside matching category counts and top tags.", keywords: KW, capability: VIEW, input: search_schema, output: obj_output, handler: Handler::Read(&R_DISCOVER), channels: Channels::Every, step_up: &[] },
-                Operation { key: "core.knowledge.file.read", title: "Read an article attachment", summary: "Read a clean knowledge revision file inline as UTF-8 text or base64.", keywords: KW, capability: VIEW, input: file_read_schema, output: file_read_output, handler: Handler::Read(&R_FILE_READ), channels: Channels::Every, step_up: &[] },
+                Operation { key: "core.knowledge.file.read", title: "Read an article attachment", summary: "Read a knowledge revision file inline as UTF-8 text or base64.", keywords: KW, capability: VIEW, input: file_read_schema, output: file_read_output, handler: Handler::Read(&R_FILE_READ), channels: Channels::Every, step_up: &[] },
                 Operation { key: "core.knowledge.article.create", title: "Create a knowledge article", summary: "Create a knowledge article with optional files and record links that, with no approval rule, publishes and indexes when due or stays approved until publish_at.", keywords: KW, capability: AUTHOR, input: create_schema, output: obj_output, handler: Handler::SafeWrite(&CREATE_ARTICLE), channels: Channels::Every, step_up: &[] },
                 Operation { key: "core.knowledge.article.save", title: "Save or update a knowledge article", summary: "Update a draft or fork a published article, optionally replacing one section and publishing.", keywords: KW, capability: AUTHOR, input: save_schema, output: obj_output, handler: Handler::SafeWrite(&SAVE_ARTICLE), channels: Channels::Every, step_up: &[] },
                 Operation { key: "core.knowledge.article.transition", title: "Change article publication status", summary: "Publish, submit for review, return to draft or unpublish a knowledge article.", keywords: KW, capability: VIEW, input: transition_schema, output: obj_output, handler: Handler::SafeWrite(&W_TRANSITION), channels: Channels::Every, step_up: &[] },
                 Operation { key: "core.knowledge.article.delete", title: "Delete an article draft", summary: "Delete an unpublished draft or expired revision of a knowledge article.", keywords: KW, capability: AUTHOR, input: delete_schema, output: obj_output, handler: Handler::SafeWrite(&W_DELETE), channels: Channels::Every, step_up: &[] },
                 Operation { key: "core.knowledge.article.link", title: "Link an article to a record", summary: "Relate a knowledge article to a record in any module.", keywords: KW, capability: AUTHOR, input: link_schema, output: obj_output, handler: Handler::SafeWrite(&W_LINK), channels: Channels::Every, step_up: &[] },
-                Operation { key: "core.knowledge.article.unlink", title: "Unlink an article from a record", summary: "Remove the link between a knowledge article and a related record.", keywords: KW, capability: AUTHOR, input: link_schema, output: obj_output, handler: Handler::SafeWrite(&W_UNLINK), channels: Channels::Every, step_up: &[] },
+                Operation { key: "core.knowledge.article.unlink", title: "Unlink an article from a record", summary: "Remove the link between a knowledge article and a related record.", keywords: KW, capability: AUTHOR, input: unlink_schema, output: obj_output, handler: Handler::SafeWrite(&W_UNLINK), channels: Channels::Every, step_up: &[] },
                 Operation { key: "core.knowledge.article.links", title: "List records linked to an article", summary: "List related records linked to a knowledge article that you may view.", keywords: KW, capability: VIEW, input: article_id_schema, output: obj_output, handler: Handler::Read(&R_LINKS), channels: Channels::Every, step_up: &[] },
                 Operation { key: "core.knowledge.gap.record", title: "Record an unanswered question", summary: "Log a redacted unanswered question so authors know which guide to write next.", keywords: KW, capability: VIEW, input: gap_record_schema, output: obj_output, handler: Handler::SafeWrite(&W_GAP_RECORD), channels: Channels::Every, step_up: &[] },
                 Operation { key: "core.knowledge.gap.list", title: "List unanswered questions", summary: "List unanswered questions ordered by how often people asked them.", keywords: KW, capability: VIEW, input: gap_list_schema, output: obj_output, handler: Handler::Read(&R_GAP_LIST), channels: Channels::Every, step_up: &[] },

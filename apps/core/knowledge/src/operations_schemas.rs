@@ -5,7 +5,7 @@ use crate::{
     gaps::GapInput,
     store::Search,
     transitions::TransitionInput,
-    Draft, Reference, Revision,
+    Draft, Reference, Revision, UnlinkTarget,
 };
 use bilibi_agent_api::{inline_file_output, inline_files_schema, invalid};
 use serde_json::{json, Value};
@@ -20,6 +20,7 @@ pub(crate) fn revision_json(rev: &Revision) -> Value {
         "language": rev.language,
         "parent_article_id": rev.parent_article_id,
         "parent_number": rev.parent_number,
+        "certified_source_number": rev.certified_source_number,
         "source": rev.source,
         "title": rev.title,
         "summary": rev.summary,
@@ -43,11 +44,11 @@ pub(crate) fn revision_json(rev: &Revision) -> Value {
         "created_at": rev.created_at,
         "updated_at": rev.updated_at,
         "version": rev.version,
-        "url": format!("/knowledge/articles/{}", rev.article_id),
+        "url": crate::web::revision_path(rev.article_id,rev.id),
     })
 }
 
-pub(crate) fn answer_json(answer: Answer) -> Value {
+pub(crate) fn answer_json(answer: Answer, customer: bool) -> Value {
     match answer {
         Answer::Grounded {
             passages,
@@ -59,7 +60,11 @@ pub(crate) fn answer_json(answer: Answer) -> Value {
                 .into_iter()
                 .map(|p| {
                     let key = p.citation.key();
-                    let url = p.citation.url();
+                    let url = if customer {
+                        crate::portal_web::portal_article_path(p.article_id)
+                    } else {
+                        p.citation.url()
+                    };
                     json!({
                         "article_id": p.article_id,
                         "revision_id": p.revision_id,
@@ -129,6 +134,7 @@ pub(crate) fn parse_search(input: &Value) -> Search {
     Search {
         text: input["text"].as_str().unwrap_or_default().to_owned(),
         audience: input["audience"].as_str().map(str::to_owned),
+        exact_audience: None,
         for_support: input.get("for_support").and_then(Value::as_bool),
         status: input["status"].as_str().map(str::to_owned),
         category_id: input["category_id"].as_i64(),
@@ -189,6 +195,7 @@ pub(crate) fn parse_create_input(input: &Value) -> bilibi_agent_api::Result<Crea
         links,
         closes_gap_id: input["closes_gap_id"].as_i64(),
         publish: input["publish"].as_bool().unwrap_or(false),
+        submit_for_review: input["submit_for_review"].as_bool().unwrap_or(false),
         approver_id: input["approver_id"].as_i64(),
         comment: input["comment"].as_str().map(str::to_owned),
     })
@@ -219,6 +226,7 @@ pub(crate) fn parse_save_input(input: &Value) -> bilibi_agent_api::Result<SaveAr
     };
     Ok(SaveArticleInput {
         article_id,
+        revision_id: required_revision_id(input)?,
         version,
         title: input
             .get("title")
@@ -267,6 +275,7 @@ pub(crate) fn parse_save_input(input: &Value) -> bilibi_agent_api::Result<SaveAr
         remove_files: parse_string_list(input.get("remove_files")),
         closes_gap_id: input["closes_gap_id"].as_i64(),
         publish: input["publish"].as_bool().unwrap_or(false),
+        submit_for_review: input["submit_for_review"].as_bool().unwrap_or(false),
         approver_id: input["approver_id"].as_i64(),
         comment: input["comment"].as_str().map(str::to_owned),
     })
@@ -282,12 +291,30 @@ pub(crate) fn parse_transition(input: &Value) -> bilibi_agent_api::Result<Transi
         .to_owned();
     Ok(TransitionInput {
         article_id,
+        revision_id: required_revision_id(input)?,
         version,
         to,
         approver_id: input["approver_id"].as_i64(),
         comment: input["comment"].as_str().map(str::to_owned),
         recall: input["recall"].as_bool().unwrap_or(false),
     })
+}
+
+pub(crate) fn required_revision_id(input: &Value) -> bilibi_agent_api::Result<i64> {
+    optional_revision_id(input)?
+        .ok_or_else(|| invalid("revision_id", "read the article to obtain the revision ID"))
+}
+
+pub(crate) fn optional_revision_id(input: &Value) -> bilibi_agent_api::Result<Option<i64>> {
+    input
+        .get("revision_id")
+        .map(|value| {
+            value
+                .as_i64()
+                .filter(|id| *id > 0)
+                .ok_or_else(|| invalid("revision_id", "must be a positive whole number"))
+        })
+        .transpose()
 }
 
 pub(crate) fn parse_id_version(
@@ -305,16 +332,39 @@ pub(crate) fn parse_id_version(
     Ok((id, version))
 }
 
-pub(crate) fn parse_link_input(input: &Value) -> bilibi_agent_api::Result<(i64, Reference)> {
-    let article_id = input["article_id"]
+fn link_article_id(input: &Value) -> bilibi_agent_api::Result<i64> {
+    input["article_id"]
         .as_i64()
         .filter(|n| *n > 0)
-        .ok_or_else(|| invalid("article_id", "must be a positive whole number"))?;
+        .ok_or_else(|| invalid("article_id", "must be a positive whole number"))
+}
+
+pub(crate) fn parse_link_input(input: &Value) -> bilibi_agent_api::Result<(i64, Reference)> {
+    let article_id = link_article_id(input)?;
     let record = input
         .get("record")
         .and_then(parse_ref)
         .ok_or_else(|| invalid("record", "must name record kind and id"))?;
     Ok((article_id, record))
+}
+
+pub(crate) fn parse_unlink_input(input: &Value) -> bilibi_agent_api::Result<(i64, UnlinkTarget)> {
+    if let Some(id) = input.get("link_id") {
+        if input.get("record").is_some() {
+            return Err(invalid(
+                "link_id",
+                "supply either a link ID or a stored record reference",
+            ));
+        }
+        let link_id = id
+            .as_i64()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| invalid("link_id", "must be a positive whole number"))?;
+        Ok((link_article_id(input)?, UnlinkTarget::LinkId(link_id)))
+    } else {
+        let (article_id, record) = parse_link_input(input)?;
+        Ok((article_id, UnlinkTarget::Record(record)))
+    }
 }
 
 pub(crate) fn parse_gap_input(input: &Value) -> bilibi_agent_api::Result<GapInput> {
@@ -439,6 +489,7 @@ pub(crate) fn create_schema() -> Value {
             "publish_at": {"type": "string"},
             "expires_at": {"type": "string"},
             "publish": {"type": "boolean", "default": false},
+            "submit_for_review": {"type":"boolean", "default":false, "description":"Require a published approval rule and submit without direct publication."},
             "approver_id": {"type": "integer"},
             "comment": {"type": "string"},
             "closes_gap_id": {"type": "integer"},
@@ -451,10 +502,11 @@ pub(crate) fn create_schema() -> Value {
 pub(crate) fn save_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["article_id", "version"],
+        "required": ["article_id", "revision_id", "version"],
         "properties": {
             "article_id": {"type": "integer"},
             "version": {"type": "integer"},
+            "revision_id": {"type": "integer"},
             "title": {"type": "string", "maxLength": 255},
             "summary": {"type": "string", "maxLength": 500},
             "questions": {"type": "array", "items": {"type": "string", "maxLength": 200}},
@@ -476,6 +528,7 @@ pub(crate) fn save_schema() -> Value {
             "remove_files": {"type": "array", "items": {"type": "string"}},
             "closes_gap_id": {"type": "integer"},
             "publish": {"type": "boolean", "default": false},
+            "submit_for_review": {"type":"boolean", "default":false, "description":"Require a published approval rule and submit without direct publication."},
             "approver_id": {"type": "integer"},
             "comment": {"type": "string"},
             "files": inline_files_schema("Optional files to attach to this revision.")
@@ -485,10 +538,11 @@ pub(crate) fn save_schema() -> Value {
 pub(crate) fn transition_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["article_id", "version", "to"],
+        "required": ["article_id", "revision_id", "version", "to"],
         "properties": {
             "article_id": {"type": "integer"},
             "version": {"type": "integer"},
+            "revision_id": {"type": "integer"},
             "to": {"type": "string", "enum": ["published", "publish", "in_review", "draft", "expired", "unpublish"]},
             "approver_id": {"type": "integer"},
             "comment": {"type": "string"},
@@ -497,7 +551,7 @@ pub(crate) fn transition_schema() -> Value {
     })
 }
 pub(crate) fn delete_schema() -> Value {
-    json!({"type": "object", "required": ["article_id", "version"], "properties": {"article_id": {"type": "integer"}, "version": {"type": "integer"}}})
+    json!({"type": "object", "required": ["article_id", "revision_id", "version"], "properties": {"article_id": {"type": "integer"}, "version": {"type": "integer"}, "revision_id": {"type": "integer"}}})
 }
 pub(crate) fn link_schema() -> Value {
     json!({
@@ -508,6 +562,16 @@ pub(crate) fn link_schema() -> Value {
             "record": {"type": "object", "required": ["kind", "id"], "properties": {"kind": {"type": "string"}, "id": {"type": "string"}}}
         }
     })
+}
+pub(crate) fn unlink_schema() -> Value {
+    let mut schema = link_schema();
+    schema["required"] = json!(["article_id"]);
+    schema["properties"]["link_id"] = json!({"type": "integer", "minimum": 1});
+    schema["properties"]["record"]["description"] =
+        json!("Exact stored record reference. Supply either this reference or link_id.");
+    schema["properties"]["link_id"]["description"] =
+        json!("Stored link ID. Supply either this ID or record.");
+    schema
 }
 pub(crate) fn file_read_schema() -> Value {
     json!({"type": "object", "required": ["revision_id", "public_id"], "properties": {"revision_id": {"type": "integer"}, "public_id": {"type": "string"}}})

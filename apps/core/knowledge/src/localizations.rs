@@ -25,16 +25,37 @@ pub struct Localization {
     pub title: String,
     pub status: String,
     pub revision_number: i32,
+    pub revision_id: i64,
+    pub version: i64,
     pub parent_number: i32,
+    pub certified_source_number: Option<i32>,
     pub outdated: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Localizations {
     pub source_article_id: i64,
-    pub source_language: String,
-    pub source_number: i32,
+    pub source_language: Option<String>,
+    pub source_published: bool,
+    pub source_number: Option<i32>,
+    pub source_revision_id: Option<i64>,
+    pub source_version: Option<i64>,
     pub items: Vec<Localization>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct OutdatedTranslation {
+    pub version: i64,
+    pub revision_id: i64,
+    pub article_id: i64,
+    pub language: String,
+    pub title: String,
+    pub status: String,
+    pub parent_article_id: i64,
+    pub parent_title: String,
+    pub current_parent_number: i32,
+    pub source_revision_id: i64,
+    pub source_version: i64,
 }
 
 /// Check BCP-47 language codes accepted by the schema (`^[a-z]{2,3}(-[A-Z]{2})?$`).
@@ -68,6 +89,39 @@ fn decode_language(row: &Row) -> Language {
         name: row.get(2),
         is_base: row.get(3),
     }
+}
+
+async fn language_name_on(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    code: &str,
+    name: Option<&str>,
+    is_base: bool,
+) -> Result<String> {
+    if !valid_code(code) {
+        return Err(Error::refused(
+            "Use a valid language code such as en, ms, de or zh-CN.",
+        ));
+    }
+    if let Some(name) = name.map(str::trim) {
+        if name.is_empty() || name.chars().count() > 60 || name.contains('\0') {
+            return Err(Error::refused(
+                "Give the language a display name up to 60 characters.",
+            ));
+        }
+        return Ok(name.to_owned());
+    }
+    if !is_base {
+        return Err(Error::refused("Give the language a display name."));
+    }
+    client
+        .query_opt(
+            "SELECT name FROM core_knowledge_languages WHERE tenant_id=$1 AND code=$2",
+            &[&scope.tenant(), &code],
+        )
+        .await?
+        .map(|row| row.get(0))
+        .ok_or(Error::NotFound)
 }
 
 pub(crate) async fn base_language_on(
@@ -118,22 +172,12 @@ impl Knowledge {
         client: &(impl GenericClient + Sync),
         scope: &Scope,
         code: &str,
-        name: &str,
+        name: Option<&str>,
         is_base: bool,
     ) -> Result<Value> {
         let scope = self.fresh(client, scope, MANAGE).await?;
         let code = code.trim();
-        let name = name.trim();
-        if !valid_code(code) {
-            return Err(Error::refused(
-                "Use a valid language code such as en, ms, de or zh-CN.",
-            ));
-        }
-        if name.is_empty() || name.chars().count() > 60 || name.contains('\0') {
-            return Err(Error::refused(
-                "Give the language a display name up to 60 characters.",
-            ));
-        }
+        let name = language_name_on(client, &scope, code, name, is_base).await?;
         let current_base: Option<String> = client
             .query_opt(
                 "SELECT code FROM core_knowledge_languages WHERE tenant_id=$1 AND is_base",
@@ -158,7 +202,7 @@ impl Knowledge {
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
         code: &str,
-        name: &str,
+        name: Option<&str>,
         is_base: bool,
     ) -> Result<Language> {
         if tx.context().tenant != scope.tenant() {
@@ -167,17 +211,7 @@ impl Knowledge {
         let scope = self.fresh(tx.sql(), scope, MANAGE).await?;
         store::lock(tx.sql(), &scope).await?;
         let code = code.trim().to_owned();
-        let name = name.trim().to_owned();
-        if !valid_code(&code) {
-            return Err(Error::refused(
-                "Use a valid language code such as en, ms, de or zh-CN.",
-            ));
-        }
-        if name.is_empty() || name.chars().count() > 60 || name.contains('\0') {
-            return Err(Error::refused(
-                "Give the language a display name up to 60 characters.",
-            ));
-        }
+        let name = language_name_on(tx.sql(), &scope, &code, name, is_base).await?;
         let tenant = scope.tenant();
         tx.mutate(move |sql| {
             Box::pin(async move {
@@ -250,6 +284,7 @@ impl Knowledge {
         client: &(impl GenericClient + Sync),
         scope: &Scope,
         code: &str,
+        expected_id: Option<i64>,
     ) -> Result<Language> {
         let scope = self.fresh(client, scope, MANAGE).await?;
         let code = code.trim();
@@ -259,8 +294,15 @@ impl Knowledge {
                 &[&scope.tenant(), &code],
             )
             .await?
-            .ok_or(Error::NotFound)?;
+            .ok_or(if expected_id.is_some() {
+                Error::Conflict
+            } else {
+                Error::NotFound
+            })?;
         let lang = decode_language(&row);
+        if expected_id.is_some_and(|id| id != lang.id) {
+            return Err(Error::Conflict);
+        }
         if lang.is_base {
             return Err(Error::refused(
                 "Choose another default language before removing the current default.",
@@ -274,19 +316,21 @@ impl Knowledge {
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
         code: &str,
+        expected_id: Option<i64>,
     ) -> Result<()> {
         if tx.context().tenant != scope.tenant() {
             return Err(Error::Forbidden);
         }
-        let lang = self.preview_remove_language(tx.sql(), scope, code).await?;
         store::lock(tx.sql(), scope).await?;
+        let lang = self
+            .preview_remove_language(tx.sql(), scope, code, expected_id)
+            .await?;
         let tenant = scope.tenant();
-        let code_owned = lang.code.clone();
         tx.mutate(move |sql| {
             Box::pin(async move {
                 sql.execute(
-                    "DELETE FROM core_knowledge_languages WHERE tenant_id=$1 AND code=$2 AND NOT is_base",
-                    &[&tenant, &code_owned],
+                    "DELETE FROM core_knowledge_languages WHERE tenant_id=$1 AND id=$2 AND NOT is_base",
+                    &[&tenant, &lang.id],
                 )
                 .await?;
                 Ok((
@@ -331,25 +375,26 @@ impl Knowledge {
             .ok_or(Error::NotFound)?;
         let root_row = client
             .query_opt(
-                "SELECT a.language, r.number \
+                "SELECT a.language, r.number, r.id, r.version, r.status = 'published' AND a.published_revision_id = r.id AND (r.expires_at IS NULL OR r.expires_at>now()) \
                  FROM core_knowledge_articles a \
                  JOIN core_knowledge_revisions r \
                    ON r.tenant_id=a.tenant_id \
                   AND r.id=COALESCE(a.published_revision_id, a.active_revision_id) \
+                  AND r.deleted_at IS NULL \
                  WHERE a.tenant_id=$1 AND a.id=$2 AND a.deleted_at IS NULL",
                 &[&scope.tenant(), &root_id],
             )
-            .await?
-            .ok_or(Error::NotFound)?;
-        let source_language: String = root_row.get(0);
-        let source_number: i32 = root_row.get(1);
+            .await?;
+        let source_language = root_row.as_ref().map(|row| row.get(0));
+        let source_number = root_row.as_ref().map(|row| row.get(1));
+        let source_published = root_row.as_ref().is_some_and(|row| row.get(4));
         let rows = client
             .query(
-                "SELECT a.id, a.language, COALESCE(a.parent_number, 1), r.title, r.status, r.number \
+                "SELECT a.id, a.language, COALESCE(a.parent_number, 1), r.title, r.status, r.number, r.id, r.version, r.certified_source_number \
                  FROM core_knowledge_articles a \
                  JOIN core_knowledge_revisions r \
                    ON r.tenant_id=a.tenant_id \
-                  AND r.id=COALESCE(a.published_revision_id, a.active_revision_id) \
+                  AND r.id=COALESCE(a.active_revision_id, a.published_revision_id) \
                  WHERE a.tenant_id=$1 AND a.parent_article_id=$2 AND a.deleted_at IS NULL \
                  ORDER BY a.language ASC",
                 &[&scope.tenant(), &root_id],
@@ -366,14 +411,20 @@ impl Knowledge {
                     title: r.get(3),
                     status: r.get(4),
                     revision_number: r.get(5),
-                    outdated: parent_number < source_number,
+                    revision_id: r.get(6),
+                    version: r.get(7),
+                    certified_source_number: r.get(8),
+                    outdated: source_published && r.get::<_, Option<i32>>(8) != source_number,
                 }
             })
             .collect();
         Ok(Localizations {
             source_article_id: root_id,
             source_language,
+            source_published,
             source_number,
+            source_revision_id: root_row.as_ref().map(|row| row.get(2)),
+            source_version: root_row.as_ref().map(|row| row.get(3)),
             items,
         })
     }
@@ -550,28 +601,36 @@ impl Knowledge {
         client: &(impl GenericClient + Sync),
         scope: &Scope,
         article_id: i64,
-    ) -> Result<(i64, i32, i32)> {
-        let scope = if bilibi_authz::holds_proof(client, scope, APPROVE).await? {
-            self.fresh(client, scope, APPROVE).await?
-        } else {
-            self.fresh(client, scope, AUTHOR).await?
-        };
+        source_revision_id: i64,
+        source_version: i64,
+        translation: (i64, i64),
+    ) -> Result<(i64, Option<i32>, i32)> {
+        let scope = self.fresh(client, scope, APPROVE).await?;
+        bilibi_authz::authorize_key(client, &scope, VIEW).await?;
         let row = client
             .query_opt(
-                "SELECT a.parent_article_id, a.parent_number, pr.number \
+                "SELECT a.parent_article_id, tr.certified_source_number, pr.number, pr.id, pr.version, tr.id, tr.version \
                  FROM core_knowledge_articles a \
                  JOIN core_knowledge_articles p \
                    ON p.tenant_id=a.tenant_id AND p.id=a.parent_article_id AND p.deleted_at IS NULL \
                  JOIN core_knowledge_revisions pr \
                    ON pr.tenant_id=p.tenant_id \
-                  AND pr.id=COALESCE(p.published_revision_id, p.active_revision_id) \
+                  AND pr.id=p.published_revision_id AND pr.status='published' AND (pr.expires_at IS NULL OR pr.expires_at>now()) AND pr.deleted_at IS NULL \
+                 JOIN core_knowledge_revisions tr ON tr.tenant_id=a.tenant_id \
+                  AND tr.id=COALESCE(a.active_revision_id, a.published_revision_id) AND tr.deleted_at IS NULL \
                  WHERE a.tenant_id=$1 AND a.id=$2 AND a.deleted_at IS NULL",
                 &[&scope.tenant(), &article_id],
             )
             .await?
-            .ok_or_else(|| Error::refused("This article is not a translation of another article."))?;
+            .ok_or_else(|| Error::refused("Publish the source article before reviewing this translation."))?;
+        if source_revision_id != row.get::<_, i64>(3) || source_version != row.get::<_, i64>(4) {
+            return Err(Error::refused("Review the updated source article."));
+        }
+        if translation != (row.get(5), row.get(6)) {
+            return Err(Error::refused("Review the updated translation."));
+        }
         let parent_id: i64 = row.get(0);
-        let old_num: i32 = row.get(1);
+        let old_num: Option<i32> = row.get(1);
         let latest_num: i32 = row.get(2);
         Ok((parent_id, old_num, latest_num))
     }
@@ -581,31 +640,42 @@ impl Knowledge {
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
         article_id: i64,
+        source_revision_id: i64,
+        source_version: i64,
+        translation: (i64, i64),
     ) -> Result<Revision> {
         if tx.context().tenant != scope.tenant() {
             return Err(Error::Forbidden);
         }
         store::lock(tx.sql(), scope).await?;
         let (parent_id, old_num, latest_num) = self
-            .preview_mark_current(tx.sql(), scope, article_id)
+            .preview_mark_current(
+                tx.sql(),
+                scope,
+                article_id,
+                source_revision_id,
+                source_version,
+                translation,
+            )
             .await?;
-        if old_num != latest_num {
+        if old_num != Some(latest_num) {
             let tenant = scope.tenant();
             tx.mutate(move |sql| {
                 Box::pin(async move {
-                    sql.execute(
-                        "UPDATE core_knowledge_articles SET parent_number=$3, updated_at=now() \
-                         WHERE tenant_id=$1 AND id=$2",
-                        &[&tenant, &article_id, &latest_num],
+                    let count = sql.execute(
+                        "UPDATE core_knowledge_revisions SET certified_source_number=$3 \
+                         WHERE tenant_id=$1 AND id=$2 AND version=$4 AND deleted_at IS NULL",
+                        &[&tenant, &translation.0, &latest_num, &translation.1],
                     )
                     .await?;
+                    if count != 1 { return Err(Error::Conflict); }
                     Ok((
                         (),
                         vec![Change {
-                            kind: ARTICLE_RECORD.into(),
-                            id: article_id,
-                            old: json!({"parent_article_id": parent_id, "parent_number": old_num}),
-                            new: json!({"parent_article_id": parent_id, "parent_number": latest_num}),
+                            kind: REVISION_RECORD.into(),
+                            id: translation.0,
+                            old: json!({"parent_article_id":parent_id, "certified_source_number":old_num}),
+                            new: json!({"parent_article_id":parent_id,"certified_source_number":latest_num,"version":translation.1}),
                         }],
                     ))
                 })
@@ -613,5 +683,53 @@ impl Knowledge {
             .await?;
         }
         self.revision_on(tx.sql(), scope, article_id, None).await
+    }
+
+    pub(crate) async fn outdated_translations(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        limit: usize,
+    ) -> Result<Vec<OutdatedTranslation>> {
+        let client = db.get().await?;
+        let scope = self.fresh(&**client, scope, VIEW).await?;
+        let cap = i64::try_from(limit.clamp(1, 100)).unwrap_or(50);
+        let rows = client
+            .query(
+                "SELECT a.id, a.language, r.title, r.status, \
+                        p.id, pr.title, pr.number, pr.id, pr.version, r.id, r.version \
+                 FROM core_knowledge_articles a \
+                 JOIN core_knowledge_revisions r \
+                   ON r.tenant_id=a.tenant_id \
+                  AND r.id=COALESCE(a.active_revision_id, a.published_revision_id) \
+                  AND r.deleted_at IS NULL \
+                 JOIN core_knowledge_articles p \
+                   ON p.tenant_id=a.tenant_id AND p.id=a.parent_article_id AND p.deleted_at IS NULL \
+                 JOIN core_knowledge_revisions pr \
+                   ON pr.tenant_id=p.tenant_id \
+                  AND pr.id=p.published_revision_id AND pr.status='published' AND (pr.expires_at IS NULL OR pr.expires_at>now()) \
+                  AND pr.deleted_at IS NULL \
+                 WHERE a.tenant_id=$1 AND a.deleted_at IS NULL \
+                   AND r.certified_source_number IS DISTINCT FROM pr.number \
+                 ORDER BY a.updated_at DESC, a.id DESC LIMIT $2",
+                &[&scope.tenant(), &cap],
+            )
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| OutdatedTranslation {
+                article_id: r.get(0),
+                language: r.get(1),
+                title: r.get(2),
+                status: r.get(3),
+                parent_article_id: r.get(4),
+                parent_title: r.get(5),
+                current_parent_number: r.get(6),
+                source_revision_id: r.get(7),
+                source_version: r.get(8),
+                revision_id: r.get(9),
+                version: r.get(10),
+            })
+            .collect())
     }
 }

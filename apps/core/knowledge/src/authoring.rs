@@ -33,6 +33,7 @@ pub struct CreateArticleInput {
     pub links: Vec<Reference>,
     pub closes_gap_id: Option<i64>,
     pub publish: bool,
+    pub submit_for_review: bool,
     pub approver_id: Option<i64>,
     pub comment: Option<String>,
 }
@@ -40,6 +41,7 @@ pub struct CreateArticleInput {
 #[derive(Clone, Debug, Default)]
 pub struct SaveArticleInput {
     pub article_id: i64,
+    pub revision_id: i64,
     pub version: i64,
     pub title: Option<String>,
     pub summary: Option<String>,
@@ -58,6 +60,7 @@ pub struct SaveArticleInput {
     pub remove_files: Vec<String>,
     pub closes_gap_id: Option<i64>,
     pub publish: bool,
+    pub submit_for_review: bool,
     pub approver_id: Option<i64>,
     pub comment: Option<String>,
 }
@@ -127,6 +130,7 @@ pub(crate) async fn publish_or_submit_draft_in(
     revision_id: i64,
     approver_id: Option<i64>,
     comment: Option<&str>,
+    review_only: bool,
 ) -> Result<()> {
     let rev = store::revision_by_id(tx.sql(), scope.tenant(), revision_id).await?;
     if let Some((company, policy)) =
@@ -147,6 +151,9 @@ pub(crate) async fn publish_or_submit_draft_in(
         .await?;
         return Ok(());
     }
+    if review_only {
+        return Err(review_rule_changed());
+    }
     let future_publish: bool = tx
         .sql()
         .query_one(
@@ -164,10 +171,15 @@ pub(crate) async fn publish_or_submit_draft_in(
     workflow::direct_transition_without_policy(owner, tx, scope, &rev, target).await
 }
 
+fn review_rule_changed() -> Error {
+    Error::refused("The approval rule changed. Save a draft or choose Publish.")
+}
+
 pub(crate) async fn check_can_publish_or_submit_on(
     owner: &Knowledge,
     client: &(impl GenericClient + Sync),
     scope: &Scope,
+    review_only: bool,
 ) -> Result<&'static str> {
     if let Some(company) = approval::primary_company_on(owner, client, scope).await? {
         let setting_key = format!("workflow.approval.policy.{}", approval::CASE_KEY);
@@ -182,6 +194,9 @@ pub(crate) async fn check_can_publish_or_submit_on(
         if has_rule {
             return Ok("in_review");
         }
+    }
+    if review_only {
+        return Err(review_rule_changed());
     }
     bilibi_authz::authorize_key(client, scope, PUBLISH).await?;
     Ok("published")
@@ -340,7 +355,7 @@ async fn update_revision_sql(
             category_id=$9, tags=$10, publish_on_approve=$11, \
             verified_at=$12::text::timestamptz, review_due_on=$13::text::date, \
             publish_at=$14::text::timestamptz, expires_at=$15::text::timestamptz, \
-            version=version+1 \
+            certified_source_number=NULL, version=version+1 \
          WHERE tenant_id=$1 AND id=$2",
         &[
             &tenant,
@@ -400,8 +415,10 @@ impl Knowledge {
         if let Some(gap_id) = input.closes_gap_id {
             gaps::check_closes_gap(client, scope.tenant(), gap_id).await?;
         }
-        let target_status = if input.publish {
-            let candidate = check_can_publish_or_submit_on(self, client, &scope).await?;
+        let target_status = if input.publish || input.submit_for_review {
+            let candidate =
+                check_can_publish_or_submit_on(self, client, &scope, input.submit_for_review)
+                    .await?;
             preview_publish_status(candidate, &cleaned.publish_at)?
         } else {
             "draft"
@@ -517,7 +534,7 @@ impl Knowledge {
             files::bind_staged_files_in(self, tx, &scope, revision_id, staged, &[]).await?;
         }
 
-        if input.publish {
+        if input.publish || input.submit_for_review {
             publish_or_submit_draft_in(
                 self,
                 tx,
@@ -525,6 +542,7 @@ impl Knowledge {
                 revision_id,
                 input.approver_id,
                 input.comment.as_deref(),
+                input.submit_for_review,
             )
             .await?;
         }
@@ -541,15 +559,14 @@ impl Knowledge {
         let active = self
             .revision_on(client, &scope, input.article_id, None)
             .await?;
-        if active.version != input.version {
-            return Err(Error::stale(active.version));
-        }
+        store::check_revision(&active, input.revision_id, input.version)?;
         if active.status == "in_review" {
             return Err(Error::refused(
                 "This revision is awaiting review. Recall or decide the review before editing.",
             ));
         }
-        let will_fork = matches!(active.status.as_str(), "published" | "expired");
+        let will_fork = matches!(active.status.as_str(), "published" | "expired")
+            || !active.published_at.is_empty();
         if !will_fork
             && active.author_id != scope.user()
             && !holds_proof(client, &scope, MANAGE).await?
@@ -561,8 +578,10 @@ impl Knowledge {
         if let Some(gap_id) = input.closes_gap_id {
             gaps::check_closes_gap(client, scope.tenant(), gap_id).await?;
         }
-        let target_status = if input.publish {
-            let candidate = check_can_publish_or_submit_on(self, client, &scope).await?;
+        let target_status = if input.publish || input.submit_for_review {
+            let candidate =
+                check_can_publish_or_submit_on(self, client, &scope, input.submit_for_review)
+                    .await?;
             preview_publish_status(candidate, &merged.publish_at)?
         } else {
             "draft"
@@ -591,15 +610,14 @@ impl Knowledge {
         let active = self
             .revision_on(tx.sql(), &scope, input.article_id, None)
             .await?;
-        if active.version != input.version {
-            return Err(Error::stale(active.version));
-        }
+        store::check_revision(&active, input.revision_id, input.version)?;
         if active.status == "in_review" {
             return Err(Error::refused(
                 "This revision is awaiting review. Recall or decide the review before editing.",
             ));
         }
-        let will_fork = matches!(active.status.as_str(), "published" | "expired");
+        let will_fork = matches!(active.status.as_str(), "published" | "expired")
+            || !active.published_at.is_empty();
         if !will_fork
             && active.author_id != scope.user()
             && !holds_proof(tx.sql(), &scope, MANAGE).await?
@@ -686,6 +704,7 @@ impl Knowledge {
             let rev_id = current.id;
             let old_title = current.title.clone();
             let old_ver = current.version;
+            let certified = current.certified_source_number;
             tx.mutate(move |sql| {
                 Box::pin(async move {
                     update_revision_sql(sql, tenant, rev_id, &merged).await?;
@@ -697,8 +716,8 @@ impl Knowledge {
                     let mut changes = vec![Change {
                         kind: REVISION_RECORD.into(),
                         id: rev_id,
-                        old: json!({"title": old_title, "version": old_ver}),
-                        new: json!({"title": merged.title, "version": old_ver + 1}),
+                        old: json!({"title": old_title, "version": old_ver, "certified_source_number":certified}),
+                        new: json!({"title": merged.title, "version": old_ver + 1, "certified_source_number":null}),
                     }];
                     if let Some(gid) = gap_to_bind {
                         if let Some(ch) = gaps::bind_gap_to_article(sql, tenant, gid, article_id).await? {
@@ -724,7 +743,7 @@ impl Knowledge {
             .await?;
         }
 
-        if input.publish {
+        if input.publish || input.submit_for_review {
             publish_or_submit_draft_in(
                 self,
                 tx,
@@ -732,6 +751,7 @@ impl Knowledge {
                 target_revision_id,
                 input.approver_id,
                 input.comment.as_deref(),
+                input.submit_for_review,
             )
             .await?;
         }

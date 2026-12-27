@@ -20,6 +20,7 @@ use tokio_postgres::{GenericClient, Transaction};
 #[derive(Clone, Debug)]
 pub struct TransitionInput {
     pub article_id: i64,
+    pub revision_id: i64,
     pub version: i64,
     pub to: String,
     pub approver_id: Option<i64>,
@@ -28,6 +29,32 @@ pub struct TransitionInput {
 }
 
 impl Knowledge {
+    // Unpublish acts on the live text, even when another revision is scheduled.
+    async fn transition_target(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        input: &TransitionInput,
+    ) -> Result<Revision> {
+        let mut rev = self
+            .revision_on(client, scope, input.article_id, None)
+            .await?;
+        if input.to.trim() == "unpublish" {
+            let live = rev.published_revision_id.ok_or(Error::Conflict)?;
+            if input.revision_id != live {
+                return Err(Error::Conflict);
+            }
+            if rev.id != live {
+                rev = store::revision_by_id(client, scope.tenant(), live).await?;
+            }
+            if rev.status != "published" {
+                return Err(Error::Conflict);
+            }
+        }
+        store::check_revision(&rev, input.revision_id, input.version)?;
+        Ok(rev)
+    }
+
     pub async fn preview_transition_article(
         &self,
         client: &(impl GenericClient + Sync),
@@ -35,16 +62,12 @@ impl Knowledge {
         input: &TransitionInput,
     ) -> Result<Value> {
         let scope = self.fresh(client, scope, VIEW).await?;
-        let mut rev = self
-            .revision_on(client, &scope, input.article_id, None)
-            .await?;
-        if rev.version != input.version {
-            return Err(Error::stale(rev.version));
-        }
+        let rev = self.transition_target(client, &scope, input).await?;
         let target = match input.to.trim() {
             "publish" | "published" => {
                 if rev.status == "draft" {
-                    let candidate = check_can_publish_or_submit_on(self, client, &scope).await?;
+                    let candidate =
+                        check_can_publish_or_submit_on(self, client, &scope, false).await?;
                     preview_publish_status(candidate, &rev.draft.publish_at)?
                 } else if rev.status == "approved" {
                     bilibi_authz::authorize_key(client, &scope, PUBLISH).await?;
@@ -63,7 +86,7 @@ impl Knowledge {
                         "Only a draft revision can be sent for review.",
                     ));
                 }
-                "in_review"
+                check_can_publish_or_submit_on(self, client, &scope, true).await?
             }
             "draft" => {
                 bilibi_authz::authorize_key(client, &scope, AUTHOR).await?;
@@ -72,10 +95,6 @@ impl Knowledge {
             "unpublish" | "expired" => {
                 if !holds_proof(client, &scope, APPROVE).await? {
                     bilibi_authz::authorize_key(client, &scope, PUBLISH).await?;
-                }
-                let expire_id = unpublish_revision_id(&rev);
-                if expire_id != rev.id {
-                    rev = store::revision_by_id(client, scope.tenant(), expire_id).await?;
                 }
                 ensure_can_expire(&rev.status)?;
                 "expired"
@@ -105,12 +124,7 @@ impl Knowledge {
         }
         let scope = self.fresh(tx.sql(), scope, VIEW).await?;
         store::lock(tx.sql(), &scope).await?;
-        let rev = self
-            .revision_on(tx.sql(), &scope, input.article_id, None)
-            .await?;
-        if rev.version != input.version {
-            return Err(Error::stale(rev.version));
-        }
+        let rev = self.transition_target(tx.sql(), &scope, input).await?;
 
         match input.to.trim() {
             "publish" | "published" => {
@@ -123,6 +137,7 @@ impl Knowledge {
                         rev.id,
                         input.approver_id,
                         input.comment.as_deref(),
+                        false,
                     )
                     .await?;
                 } else if rev.status == "approved" {
@@ -159,6 +174,21 @@ impl Knowledge {
                 .await?;
             }
             "draft" => {
+                if rev.status == "expired" {
+                    return self
+                        .save_article(
+                            tx,
+                            &scope,
+                            &crate::SaveArticleInput {
+                                article_id: rev.article_id,
+                                revision_id: rev.id,
+                                version: rev.version,
+                                ..Default::default()
+                            },
+                            None,
+                        )
+                        .await;
+                }
                 if rev.status == "in_review" || input.recall {
                     let req_id = approval::pending_request_id(tx.sql(), scope.tenant(), rev.id)
                         .await?
@@ -196,12 +226,7 @@ impl Knowledge {
                 }
             }
             "unpublish" | "expired" => {
-                let expire_id = unpublish_revision_id(&rev);
-                let target = if expire_id == rev.id {
-                    rev.clone()
-                } else {
-                    store::revision_by_id(tx.sql(), scope.tenant(), expire_id).await?
-                };
+                let target = &rev;
                 ensure_can_expire(&target.status)?;
                 self.workflow
                     .transition_in(
@@ -234,13 +259,12 @@ impl Knowledge {
         client: &(impl GenericClient + Sync),
         scope: &Scope,
         article_id: i64,
+        revision_id: i64,
         version: i64,
     ) -> Result<Value> {
         let scope = self.fresh(client, scope, AUTHOR).await?;
         let rev = self.revision_on(client, &scope, article_id, None).await?;
-        if rev.version != version {
-            return Err(Error::stale(rev.version));
-        }
+        store::check_revision(&rev, revision_id, version)?;
         if rev.author_id != scope.user() && !holds_proof(client, &scope, MANAGE).await? {
             return Err(Error::Forbidden);
         }
@@ -262,6 +286,7 @@ impl Knowledge {
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
         article_id: i64,
+        revision_id: i64,
         version: i64,
     ) -> Result<Value> {
         if tx.context().tenant != scope.tenant() {
@@ -270,9 +295,7 @@ impl Knowledge {
         let scope = self.fresh(tx.sql(), scope, AUTHOR).await?;
         store::lock(tx.sql(), &scope).await?;
         let rev = self.revision_on(tx.sql(), &scope, article_id, None).await?;
-        if rev.version != version {
-            return Err(Error::stale(rev.version));
-        }
+        store::check_revision(&rev, revision_id, version)?;
         if rev.author_id != scope.user() && !holds_proof(tx.sql(), &scope, MANAGE).await? {
             return Err(Error::Forbidden);
         }
@@ -376,13 +399,6 @@ impl Knowledge {
         )
         .await
     }
-}
-
-fn unpublish_revision_id(active: &Revision) -> i64 {
-    active
-        .published_revision_id
-        .filter(|id| *id != active.id)
-        .unwrap_or(active.id)
 }
 
 fn ensure_can_expire(status: &str) -> Result<()> {

@@ -61,6 +61,7 @@ pub struct Revision {
     pub language: String,
     pub parent_article_id: Option<i64>,
     pub parent_number: Option<i32>,
+    pub certified_source_number: Option<i32>,
     pub source: Option<Reference>,
     pub active_revision_id: Option<i64>,
     pub published_revision_id: Option<i64>,
@@ -104,6 +105,7 @@ pub struct ArticleView {
 pub struct Search {
     pub text: String,
     pub audience: Option<String>,
+    pub exact_audience: Option<String>,
     pub for_support: Option<bool>,
     pub status: Option<String>,
     pub category_id: Option<i64>,
@@ -119,6 +121,7 @@ impl Default for Search {
         Self {
             text: String::new(),
             audience: None,
+            exact_audience: None,
             for_support: None,
             status: None,
             category_id: None,
@@ -162,7 +165,7 @@ pub struct Publication {
 
 pub(crate) const SELECT_REVISION: &str = "SELECT \
     r.id, a.id AS article_id, a.author_id, a.language, \
-    a.parent_article_id, a.parent_number, a.source_kind, a.source_id, \
+    a.parent_article_id, a.parent_number, r.certified_source_number, a.source_kind, a.source_id, \
     a.active_revision_id, a.published_revision_id, \
     r.number, r.title, r.summary, r.questions, r.body_markdown, r.audience, r.for_support, \
     r.category_id, r.tags, r.status, r.approver_id, r.publish_on_approve, \
@@ -192,6 +195,7 @@ pub(crate) fn decode_revision(row: Row) -> Revision {
         language: row.get("language"),
         parent_article_id: row.get("parent_article_id"),
         parent_number: row.get("parent_number"),
+        certified_source_number: row.get("certified_source_number"),
         source,
         active_revision_id: row.get("active_revision_id"),
         published_revision_id: row.get("published_revision_id"),
@@ -236,6 +240,15 @@ pub(crate) async fn query_revisions(
         .collect())
 }
 
+pub(crate) const MAX_SAMPLE_QUESTION_CHARS: usize = 200;
+
+pub(crate) fn check_revision(revision: &Revision, id: i64, version: i64) -> Result<()> {
+    if revision.version != version || id != revision.id {
+        return Err(Error::stale(revision.version));
+    }
+    Ok(())
+}
+
 /// Per-tenant transactional advisory lock serialising knowledge mutations in
 /// one tenant without blocking any other tenant.
 pub(crate) async fn lock(client: &(impl GenericClient + Sync), scope: &Scope) -> Result<()> {
@@ -276,7 +289,7 @@ pub(crate) fn clean_draft(raw: &Draft) -> Result<Draft> {
         if trimmed.is_empty() {
             continue;
         }
-        if trimmed.chars().count() > 200 || trimmed.contains('\0') {
+        if trimmed.chars().count() > MAX_SAMPLE_QUESTION_CHARS || trimmed.contains('\0') {
             return Err(Error::refused(
                 "Keep each sample question within 200 characters.",
             ));
@@ -493,7 +506,19 @@ impl Knowledge {
         section_slugs: &[String],
     ) -> Result<ArticleView> {
         let scope = self.fresh(client, scope, VIEW).await?;
-        let mut rev = self.revision_on(client, &scope, article_id, number).await?;
+        let rev = self.revision_on(client, &scope, article_id, number).await?;
+        self.article_view_for_revision_on(client, &scope, rev, outline_only, section_slugs)
+            .await
+    }
+
+    pub(crate) async fn article_view_for_revision_on(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        mut rev: Revision,
+        outline_only: bool,
+        section_slugs: &[String],
+    ) -> Result<ArticleView> {
         let full_outline = passages::outline(&rev.draft.body_markdown);
         let selected = if section_slugs.is_empty() {
             Vec::new()
@@ -508,7 +533,7 @@ impl Knowledge {
         }
         let attached = files::list_for_revision(client, scope.tenant(), rev.id).await?;
         let related = self
-            .links_for_article_on(client, &scope, rev.article_id)
+            .links_for_article_on(client, scope, rev.article_id)
             .await?;
         Ok(ArticleView {
             revision: rev,
@@ -564,6 +589,9 @@ impl Knowledge {
         if let Some(aud) = query.audience.as_deref() {
             validate_audience(aud)?;
         }
+        if let Some(aud) = query.exact_audience.as_deref() {
+            validate_audience(aud)?;
+        }
         if let Some(lang) = query.language.as_deref() {
             if !valid_code(lang) {
                 return Err(Error::refused(
@@ -604,7 +632,8 @@ impl Knowledge {
                   AND ($7::text IS NULL OR $7 = ANY(r.tags)) \
                   AND ($8='' OR r.search_vector @@ websearch_to_tsquery('english', $8) \
                        OR r.simple_search_vector @@ websearch_to_tsquery('simple', bilibi_searchable($8))) \
-                  AND ($11::boolean IS NULL OR r.for_support=$11)\
+                  AND ($11::boolean IS NULL OR r.for_support=$11) \
+                  AND ($12::text IS NULL OR r.audience=$12)\
              ) \
              SELECT *, COUNT(*) OVER ()::bigint AS total_rows \
              FROM matched \
@@ -626,6 +655,7 @@ impl Knowledge {
                     &page_size,
                     &offset,
                     &query.for_support,
+                    &query.exact_audience,
                 ],
             )
             .await?;
@@ -735,5 +765,26 @@ impl Knowledge {
             &[&scope.tenant(), &trimmed, &cap],
         )
         .await
+    }
+
+    pub(crate) async fn has_active_approval_rule(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+    ) -> Result<bool> {
+        let fresh = {
+            let client = db.get().await?;
+            if !bilibi_authz::holds_proof(&**client, scope, crate::AUTHOR).await? {
+                return Ok(false);
+            }
+            self.authentication.reprove(&**client, scope).await?
+        };
+        let client = db.get_mut_to_read().await?;
+        let tx = client.transaction().await?;
+        let active = crate::approval::active_submission_policy_in(self, &tx, &fresh)
+            .await?
+            .is_some();
+        tx.commit().await?;
+        Ok(active)
     }
 }

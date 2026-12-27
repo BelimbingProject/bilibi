@@ -555,12 +555,8 @@ impl Knowledge {
         scope: &Scope,
         id: i64,
         version: i64,
-        status: &str,
     ) -> Result<Gap> {
         let scope = self.fresh(client, scope, MANAGE).await?;
-        if !matches!(status, "dismissed" | "open") {
-            return Err(Error::refused("Choose dismissed or open."));
-        }
         let row = client
             .query_opt(
                 &format!("{SELECT_GAP} WHERE tenant_id=$1 AND id=$2"),
@@ -581,19 +577,17 @@ impl Knowledge {
         scope: &Scope,
         id: i64,
         version: i64,
-        status: &str,
     ) -> Result<Gap> {
         let before = self
-            .preview_dismiss_gap(tx.sql(), scope, id, version, status)
+            .preview_dismiss_gap(tx.sql(), scope, id, version)
             .await?;
         let tenant = scope.tenant();
-        let next_status = status.to_owned();
         tx.mutate(move |sql| {
             Box::pin(async move {
                 let row = sql
                     .query_opt(
                         "UPDATE core_knowledge_gaps \
-                         SET status=$4, resolved_at = CASE WHEN $4='open' THEN NULL ELSE now() END, version=version+1 \
+                         SET status='dismissed', resolved_at=now(), version=version+1 \
                          WHERE tenant_id=$1 AND id=$2 AND version=$3 \
                          RETURNING id, audience, language, topic, sample_question, ask_count, \
                             source_kind, source_id, status, article_id, \
@@ -602,7 +596,7 @@ impl Knowledge {
                             COALESCE(to_json(resolved_at)#>>'{}', '') AS resolved_at, \
                             to_json(expires_at)#>>'{}' AS expires_at, \
                             version",
-                        &[&tenant, &id, &version, &next_status],
+                        &[&tenant, &id, &version],
                     )
                     .await?
                     .ok_or(Error::Conflict)?;

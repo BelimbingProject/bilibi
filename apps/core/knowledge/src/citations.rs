@@ -1,12 +1,11 @@
-//! Citation keys (`knowledge:<article>@<revision>#<slug>` and legacy
-//! `#<start>-<end>`), live verification (`check_citations`), and staff trace.
+//! Citation keys, live verification (`check_citations`), and staff trace.
 use crate::{
     ask::audience_allows, passages, store, Knowledge, Revision, AUDIENCES, MAX_CITED, VIEW,
 };
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use tokio_postgres::GenericClient;
 
 /// Citation pointing to an exact section or character span of a published revision.
@@ -22,9 +21,12 @@ pub struct Citation {
 }
 
 impl Citation {
-    /// Stable AI citation key (`knowledge:<article>@<revision>#<slug>`).
+    /// Encode a citation for inclusion in an AI answer.
     pub fn key(&self) -> String {
-        let fragment = if !self.slug.is_empty() {
+        let fragment = if self.slug == passages::INTRO_SLUG && self.start < self.end {
+            // A bare numeric span can also be a real heading slug.
+            format!("introduction:{}-{}", self.start, self.end)
+        } else if !self.slug.is_empty() {
             self.slug.clone()
         } else {
             format!("{}-{}", self.start, self.end)
@@ -35,12 +37,16 @@ impl Citation {
         )
     }
 
-    /// Relative article URL with section anchor when a heading slug exists.
+    /// Exact staff citation trace URL.
     pub fn url(&self) -> String {
-        if self.slug.is_empty() || self.slug == passages::SUMMARY_SLUG {
-            format!("/knowledge/articles/{}", self.article_id)
+        bilibi_ui::params::address(&self.path(), &self.query())
+    }
+
+    pub(crate) fn query(&self) -> HashMap<String, String> {
+        if self.slug.is_empty() {
+            HashMap::new()
         } else {
-            format!("/knowledge/articles/{}#{}", self.article_id, self.slug)
+            HashMap::from([("slug".to_owned(), self.slug.clone())])
         }
     }
 
@@ -52,8 +58,7 @@ impl Citation {
         )
     }
 
-    /// Parse either `knowledge:<article>@<revision>#<slug>` or legacy
-    /// `knowledge:<article>@<revision>#<start>-<end>`.
+    /// Parse current citation keys and accept legacy numeric fragments for resolution.
     pub fn from_key(key: &str) -> Option<Self> {
         let rest = key.trim().strip_prefix("knowledge:")?;
         let (article_str, rest) = rest.split_once('@')?;
@@ -68,6 +73,18 @@ impl Citation {
         let revision_id = parse_pos(revision_str)?;
         if fragment.is_empty() || fragment.chars().count() > 200 {
             return None;
+        }
+        if let Some(span) = fragment.strip_prefix("introduction:") {
+            let (start, end) = digit_span(span)?;
+            return (start < end).then(|| Self {
+                article_id,
+                revision_id,
+                revision_number: 0,
+                position: 0,
+                slug: passages::INTRO_SLUG.into(),
+                start,
+                end,
+            });
         }
         let valid_slug = fragment
             .chars()

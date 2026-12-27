@@ -17,6 +17,11 @@ pub struct RelatedLink {
     pub linked_at: String,
 }
 
+pub enum UnlinkTarget {
+    LinkId(i64),
+    Record(Reference),
+}
+
 pub(crate) async fn article_exists(
     client: &(impl GenericClient + Sync),
     tenant: i64,
@@ -205,39 +210,42 @@ impl Knowledge {
         client: &(impl GenericClient + Sync),
         scope: &Scope,
         article_id: i64,
-        target: &Reference,
+        target: &UnlinkTarget,
     ) -> Result<RelatedLink> {
         let scope = self.fresh(client, scope, AUTHOR).await?;
+        bilibi_authz::authorize_key(client, &scope, VIEW).await?;
         article_exists(client, scope.tenant(), article_id).await?;
-        let canonical = self
-            .records
-            .check(client, &scope, &target.kind, &target.id)
-            .await?
-            .ok()
-            .unwrap_or_else(|| target.clone());
+        let (link_id, kind, record_id) = match target {
+            UnlinkTarget::LinkId(id) => (Some(id), None, None),
+            UnlinkTarget::Record(record) => {
+                (None, Some(record.kind.as_str()), Some(record.id.as_str()))
+            }
+        };
         let row = client
             .query_opt(
                 "SELECT id, article_id, record_kind, record_id, linked_by, to_json(linked_at)#>>'{}' \
                  FROM core_knowledge_links \
-                 WHERE tenant_id=$1 AND article_id=$2 AND record_kind=$3 AND (record_id=$4 OR record_id=$5) \
-                 ORDER BY id DESC LIMIT 1",
-                &[
-                    &scope.tenant(),
-                    &article_id,
-                    &target.kind,
-                    &target.id,
-                    &canonical.id,
-                ],
+                 WHERE tenant_id=$1 AND article_id=$2 AND (id=$3 OR (record_kind=$4 AND record_id=$5))",
+                &[&scope.tenant(), &article_id, &link_id, &kind, &record_id],
             )
             .await?
             .ok_or(Error::NotFound)?;
+        let record = Reference {
+            kind: row.get(2),
+            id: row.get(3),
+        };
+        if self
+            .records
+            .readable_references(client, &scope, std::slice::from_ref(&record))
+            .await?
+            .is_empty()
+        {
+            return Err(Error::NotFound);
+        }
         Ok(RelatedLink {
             id: row.get(0),
             article_id: row.get(1),
-            record: Reference {
-                kind: row.get(2),
-                id: row.get(3),
-            },
+            record,
             linked_by: row.get(4),
             linked_at: row.get(5),
         })
@@ -248,11 +256,12 @@ impl Knowledge {
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
         article_id: i64,
-        target: &Reference,
-    ) -> Result<()> {
+        target: &UnlinkTarget,
+    ) -> Result<Reference> {
         if tx.context().tenant != scope.tenant() {
             return Err(Error::Forbidden);
         }
+        store::lock(tx.sql(), scope).await?;
         let found = self
             .preview_unlink_record(tx.sql(), scope, article_id, target)
             .await?;
@@ -265,7 +274,7 @@ impl Knowledge {
                 )
                 .await?;
                 Ok((
-                    (),
+                    found.record.clone(),
                     vec![Change {
                         kind: LINK_RECORD.into(),
                         id: found.id,
@@ -326,6 +335,20 @@ impl Knowledge {
         scope: &Scope,
         target: &Reference,
     ) -> Result<Vec<Revision>> {
+        Ok(self
+            .record_articles(db, scope, target)
+            .await?
+            .into_iter()
+            .map(|article| article.revision)
+            .collect())
+    }
+
+    pub(crate) async fn record_articles(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        target: &Reference,
+    ) -> Result<Vec<RecordArticle>> {
         let client = db.get_mut_to_read().await?;
         let tx = client
             .build_transaction()
@@ -337,12 +360,12 @@ impl Knowledge {
         Ok(rows)
     }
 
-    pub(crate) async fn articles_for_record_in(
+    async fn articles_for_record_in(
         &self,
         tx: &Transaction<'_>,
         scope: &Scope,
         target: &Reference,
-    ) -> Result<Vec<Revision>> {
+    ) -> Result<Vec<RecordArticle>> {
         tx.batch_execute(bilibi_grid::BOUNDS).await?;
         let scope = self.fresh(tx, scope, VIEW).await?;
         let Some(matched) = self
@@ -355,24 +378,40 @@ impl Knowledge {
         let (tenant, kind, survivor) = matched.parameters();
         let subquery = matched.sql();
         let sql = format!(
-            "{} WHERE r.tenant_id=$1 AND a.deleted_at IS NULL AND r.deleted_at IS NULL \
-             AND r.id=a.active_revision_id \
-             AND (\
-                (a.tenant_id, a.source_kind, a.source_id) IN ({subquery}) \
-                OR EXISTS (\
-                    SELECT 1 FROM core_knowledge_links l \
-                    WHERE l.tenant_id=a.tenant_id AND l.article_id=a.id \
-                      AND (l.tenant_id, l.record_kind, l.record_id) IN ({subquery})\
-                )\
-             ) ORDER BY a.id DESC LIMIT 50",
-            store::SELECT_REVISION
+            "WITH targets AS ({subquery}),
+                  revisions AS ({select_revision} WHERE r.tenant_id=$1
+                     AND a.deleted_at IS NULL AND r.deleted_at IS NULL AND r.id=a.active_revision_id)
+             SELECT * FROM (
+               SELECT revisions.*,
+                 COALESCE(($1, source_kind, source_id) IN (SELECT * FROM targets), false) AS origin,
+                 (
+                    SELECT l.id FROM core_knowledge_links l
+                    WHERE l.tenant_id=$1 AND l.article_id=revisions.article_id
+                      AND (l.tenant_id, l.record_kind, l.record_id) IN (SELECT * FROM targets)
+                    ORDER BY l.id DESC LIMIT 1
+                 ) AS link_id
+               FROM revisions
+             ) related
+             WHERE origin OR link_id IS NOT NULL
+             ORDER BY article_id DESC LIMIT 50",
+            select_revision = store::SELECT_REVISION,
         );
         let rows = tx
             .query(&sql, &[&tenant, &kind, &survivor])
             .await?
             .into_iter()
-            .map(store::decode_revision)
+            .map(|row| RecordArticle {
+                origin: row.get("origin"),
+                link_id: row.get("link_id"),
+                revision: store::decode_revision(row),
+            })
             .collect();
         Ok(rows)
     }
+}
+
+pub(crate) struct RecordArticle {
+    pub revision: Revision,
+    pub origin: bool,
+    pub link_id: Option<i64>,
 }

@@ -36,6 +36,7 @@ use bilibi_workflow::{
     ApprovalSelector, ApprovalStage, Engine as WorkflowEngine,
 };
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -69,6 +70,7 @@ inventory::submit! {
                         APPROVE,
                         MANAGE,
                         bilibi_records::VIEW,
+                        bilibi_search::SEARCH,
                         "companies.view",
                     ],
                 ),
@@ -290,7 +292,7 @@ async fn main() -> Result<(), BoxError> {
     let privacy = app.services.get::<Privacy>(PRIVACY_SERVICE)?;
     let schedule = app.services.get::<Schedule>("base/schedule.store")?;
 
-    let (admin, _admin_tok) = login(db, &app, "admin@example.test").await?;
+    let (admin, admin_tok) = login(db, &app, "admin@example.test").await?;
     let (second, _second_tok) = login(db, &app, "ai@agent.my").await?;
     let (manager, mgr_tok) = login(db, &app, "manager@example.test").await?;
     let (other_tenant_mgr, _other_tok) = login(db, &app, "manager@other.example.test").await?;
@@ -456,11 +458,11 @@ async fn main() -> Result<(), BoxError> {
         json!({
             "title": "Resetting your portal password",
             "summary": "Use the password reset link on the sign-in page to choose a new password.",
-            "questions": ["I forgot my portal password, how do I sign in?"],
+            "questions": ["I forgot my portal password, how do I sign in?", "Can I recover my passphrase?"],
             "body_markdown": "## Request a reset email\n\nSelect Forgot password on the portal sign-in card and check your inbox.\n\n## Choose a new password\n\nEnter at least 12 characters and confirm.",
             "audience": "external",
             "category_id": category_id,
-            "tags": ["portal", "password"],
+            "tags": ["portal", "password", "credentials"],
             "publish": true,
             "files": [{
                 "file_name": "portal-guide.txt",
@@ -671,10 +673,10 @@ async fn main() -> Result<(), BoxError> {
     )?;
 
     // Multilingual stemming (German) and language fallback (`ms` -> `en`).
-    for (code, name, is_base) in [
-        ("en", "English", true),
-        ("de", "Deutsch", false),
-        ("ms", "Bahasa Melayu", false),
+    for (code, name) in [
+        ("en", "English"),
+        ("de", "Deutsch"),
+        ("ms", "Bahasa Melayu"),
     ] {
         write(
             db,
@@ -683,10 +685,24 @@ async fn main() -> Result<(), BoxError> {
             &mgr_tok,
             &manager,
             "core.knowledge.language.save",
-            json!({"code": code, "name": name, "is_base": is_base}),
+            json!({"code": code, "name": name}),
         )
         .await?;
     }
+    let default_language = write(
+        db,
+        &plans,
+        &app,
+        &mgr_tok,
+        &manager,
+        "core.knowledge.language.save",
+        json!({"code": "en", "is_base": true}),
+    )
+    .await?;
+    ensure(
+        default_language["name"] == "English" && default_language["is_base"] == true,
+        "making an existing language the default keeps its configured name",
+    )?;
     write(
         db,
         &plans,
@@ -763,7 +779,12 @@ async fn main() -> Result<(), BoxError> {
     )
     .await?;
     ensure(
-        bot_ext["answer"] == "grounded",
+        bot_ext["answer"] == "grounded"
+            && bot_ext["passages"][0]["url"]
+                == format!(
+                    "/portal/help/articles/{}",
+                    bot_ext["passages"][0]["article_id"]
+                ),
         "bot principal reads external help",
     )?;
 
@@ -877,6 +898,7 @@ async fn main() -> Result<(), BoxError> {
         "core.knowledge.article.save",
         json!({
             "article_id": playbook_id,
+            "revision_id":playbook_rev1_id,
             "version": current_ver,
             "replace_section": {
                 "slug": "reset-two-factor-code",
@@ -892,6 +914,17 @@ async fn main() -> Result<(), BoxError> {
         "save with replace_section + publish:true auto-forks and publishes revision 2",
     )?;
 
+    let stale_save=write(db,&plans,&app,&mgr_tok,&manager,"core.knowledge.article.save",
+        json!({"article_id":playbook_id,"revision_id":playbook_rev1_id,"version":current_ver,"body_markdown":"Old edit","publish":true})).await;
+    ensure(
+        stale_save.is_err()
+            && knowledge
+                .revision(db, &manager, playbook_id, None)
+                .await?
+                .id
+                == playbook_rev2_id,
+        "the first publication wins even when the next revision has the same version",
+    )?;
     let rev2_slug_cite =
         format!("knowledge:{playbook_id}@{playbook_rev2_id}#reset-two-factor-code");
     let rev2_legacy_span = Citation {
@@ -931,6 +964,84 @@ async fn main() -> Result<(), BoxError> {
         "legacy #start-end citation reports current",
     )?;
 
+    let long_body = format!(
+        "{}\n\nStore the opaline compass in the east cabinet.",
+        "Storage details. ".repeat(155)
+    );
+    let guide = write(
+        db,
+        &plans,
+        &app,
+        &mgr_tok,
+        &manager,
+        "core.knowledge.article.create",
+        json!({"title":"Inventory reference","body_markdown":long_body,"publish":true}),
+    )
+    .await?;
+    let answer = read(
+        db,
+        &registry,
+        &manager,
+        "core.knowledge.ask",
+        json!({"text":"opaline compass","audience":"internal","floor":20}),
+    )
+    .await?;
+    let hit = answer["passages"]
+        .as_array()
+        .and_then(|xs| {
+            xs.iter().find(|p| {
+                p["article_id"] == guide["article_id"]
+                    && p["body"]
+                        .as_str()
+                        .is_some_and(|s| s.contains("opaline compass"))
+            })
+        })
+        .ok_or("late introduction hit")?;
+    ensure(
+        hit["citation_key"]
+            .as_str()
+            .is_some_and(|key| key.contains("#introduction:")),
+        "intro spans cannot collide with numeric headings",
+    )?;
+    let cited = json!({"citations":[hit["citation_key"]]});
+    let check = read(
+        db,
+        &registry,
+        &manager,
+        "core.knowledge.citations.check",
+        cited.clone(),
+    )
+    .await?;
+    ensure(
+        check["citations"][0]["text"]
+            .as_str()
+            .is_some_and(|s| s.contains("opaline compass")),
+        "a long introduction retains the cited passage",
+    )?;
+    let expired = write(db,&plans,&app,&mgr_tok,&manager,"core.knowledge.article.transition",
+        json!({"article_id":guide["article_id"],"revision_id":guide["revision_id"],"version":guide["version"],"to":"unpublish"})).await?;
+    let reopened = write(db,&plans,&app,&mgr_tok,&manager,"core.knowledge.article.transition",
+        json!({"article_id":guide["article_id"],"revision_id":expired["revision_id"],"version":expired["version"],"to":"draft"})).await?;
+    ensure(
+        reopened["revision_id"] != guide["revision_id"] && reopened["status"] == "draft",
+        "reopening preserves the original revision",
+    )?;
+    write(db,&plans,&app,&mgr_tok,&manager,"core.knowledge.article.save",
+        json!({"article_id":guide["article_id"],"revision_id":reopened["revision_id"],"version":reopened["version"],"body_markdown":"Use the west cabinet.","publish":true})).await?;
+    let old = read(
+        db,
+        &registry,
+        &manager,
+        "core.knowledge.citations.check",
+        cited,
+    )
+    .await?;
+    ensure(
+        old["citations"][0]["status"] == "superseded"
+            && old["citations"][0]["text"] == check["citations"][0]["text"],
+        "publication leaves old cited words intact",
+    )?;
+
     // Prove duplicate-heading slug disambiguation, digit/Unicode slugs, unmatched slug withdrawal,
     // future publish_at preview ("approved"), and unpublishing a live article while a newer draft exists.
     let slug_edge = write(
@@ -943,7 +1054,7 @@ async fn main() -> Result<(), BoxError> {
         json!({
             "title": "Annual tariff & overtime reference",
             "summary": "Reference bands across fiscal years.",
-            "body_markdown": "## Reset\n\nFirst band.\n\n## Reset 2\n\nSecond band.\n\n## Reset\n\nThird band.\n\n## 2024-2025\n\nFiscal year schedule.\n\n## Überstunden\n\nEvening overtime allowance.",
+            "body_markdown": "Use the latest tariff bands.\n\n## Reset\n\nFirst band.\n\n## Reset 2\n\nSecond band.\n\n## Reset\n\nThird band.\n\n## 2024-2025\n\nFiscal year schedule.\n\n## Überstunden\n\nEvening overtime allowance.",
             "audience": "internal",
             "publish": true
         }),
@@ -979,7 +1090,8 @@ async fn main() -> Result<(), BoxError> {
             "citations": [
                 format!("knowledge:{edge_art_id}@{edge_rev1_id}#2024-2025"),
                 format!("knowledge:{edge_art_id}@{edge_rev1_id}#überstunden"),
-                format!("knowledge:{edge_art_id}@{edge_rev1_id}#missing-section")
+                format!("knowledge:{edge_art_id}@{edge_rev1_id}#missing-section"),
+                format!("knowledge:{edge_art_id}@{edge_rev1_id}#introduction")
             ],
             "audience": "internal"
         }),
@@ -1037,13 +1149,13 @@ async fn main() -> Result<(), BoxError> {
         "core.knowledge.article.save",
         json!({
             "article_id": edge_art_id,
+            "revision_id":edge_rev1_id,
             "version": edge_ver1,
             "summary": "Work-in-progress next year draft.",
             "publish": false
         }),
     )
     .await?;
-    let edge_draft_ver = edge_draft["version"].as_i64().ok_or("edge draft ver")?;
     let unpub = write(
         db,
         &plans,
@@ -1053,7 +1165,7 @@ async fn main() -> Result<(), BoxError> {
         "core.knowledge.article.transition",
         json!({
             "article_id": edge_art_id,
-            "version": edge_draft_ver,
+            "version": edge_ver1, "revision_id": edge_rev1_id,
             "to": "unpublish"
         }),
     )
@@ -1156,6 +1268,33 @@ async fn main() -> Result<(), BoxError> {
         (r.get(0), r.get(1))
     };
     let detail = workflow.approval_detail(db, &manager, request_id).await?;
+    let approval = workflow
+        .approval_history(db, &manager, request_id, 0, 1)
+        .await?;
+    ensure(
+        approval.owner_url
+            == format!("/knowledge/articles/{governed_article_id}?revision={governed_rev_id}"),
+        "the approval points at the submitted revision",
+    )?;
+    let review_pages = app
+        .services
+        .get::<PageService<Scope, bilibi_database::Error>>("core/knowledge.pages")?;
+    let review_page = review_pages
+        .0
+        .render(PageRequest {
+            db,
+            scope: Some(&manager),
+            operation: "article",
+            path: &HashMap::from([("id".into(), governed_article_id.to_string())]),
+            query: &HashMap::from([("revision".into(), governed_rev_id.to_string())]),
+            body: &[],
+            framed: false,
+        })
+        .await?;
+    ensure(
+        review_page.html.contains("Daily meal receipts"),
+        "reviewers can open the text from Approvals",
+    )?;
     let mut vote = ActionRequest::new(
         "core.knowledge.review.decide",
         "knowledge-walkthrough:decide:1",
@@ -1216,6 +1355,60 @@ async fn main() -> Result<(), BoxError> {
     )
     .await?;
 
+    // An author chose review before the rule was withdrawn. None of the
+    // three entry points may silently turn that choice into publication.
+    let pending = json!({"article_id":edge_art_id, "revision_id":edge_draft["revision_id"],"version":edge_draft["version"]});
+    for (operation, mut input) in [
+        (
+            "core.knowledge.article.create",
+            json!({"title":"Pending changes","audience":"external","submit_for_review":true}),
+        ),
+        ("core.knowledge.article.save", pending.clone()),
+        ("core.knowledge.article.transition", pending.clone()),
+    ] {
+        if operation.ends_with(".transition") {
+            input["to"] = json!("in_review");
+        }
+        if operation.ends_with(".save") {
+            input["submit_for_review"] = json!(true);
+            input["summary"] = json!("Needs review");
+        }
+        ensure(
+            write(db, &plans, &app, &mgr_tok, &manager, operation, input)
+                .await
+                .is_err(),
+            "review must require a current rule",
+        )?;
+    }
+    let mut scheduled_input = pending;
+    scheduled_input["publish"] = json!(true);
+    scheduled_input["publish_at"] = json!(future_iso);
+    let scheduled = write(
+        db,
+        &plans,
+        &app,
+        &mgr_tok,
+        &manager,
+        "core.knowledge.article.save",
+        scheduled_input,
+    )
+    .await?;
+    ensure(
+        scheduled["status"] == "approved",
+        "a future revision stays scheduled",
+    )?;
+    let duplicate = write(db,&plans,&app,&mgr_tok,&manager,"core.knowledge.article.transition",
+        json!({"article_id":edge_art_id,"to":"unpublish","revision_id":scheduled["revision_id"],"version":scheduled["version"]})).await;
+    ensure(
+        duplicate.is_err()
+            && knowledge
+                .revision(db, &manager, edge_art_id, None)
+                .await?
+                .status
+                == "approved",
+        "unpublish never cancels the scheduled replacement",
+    )?;
+
     // 5. Related-record links, stranded-draft manager recovery & PortalScope isolation.
     println!("== 5. record links, stranded draft & portal external isolation");
     let linked_articles = knowledge
@@ -1228,6 +1421,157 @@ async fn main() -> Result<(), BoxError> {
     ensure(
         linked_articles.iter().any(|r| r.article_id == warehouse_id),
         "articles_for_record finds article linked in $ref multi-step plan",
+    )?;
+
+    let linked_person = json!({"kind": "person", "id": linked_person_id.to_string()});
+    let original_link = knowledge
+        .links_for_article(db, &manager, warehouse_id)
+        .await?
+        .into_iter()
+        .find(|link| link.record.kind == "person" && link.record.id == linked_person_id.to_string())
+        .ok_or("warehouse person link")?;
+    write(
+        db,
+        &plans,
+        &app,
+        &mgr_tok,
+        &manager,
+        "core.knowledge.article.unlink",
+        json!({"article_id": warehouse_id, "record": linked_person}),
+    )
+    .await?;
+    let replacement = write(
+        db,
+        &plans,
+        &app,
+        &mgr_tok,
+        &manager,
+        "core.knowledge.article.link",
+        json!({"article_id": warehouse_id, "record": linked_person}),
+    )
+    .await?;
+    let stale_unlink = write(
+        db,
+        &plans,
+        &app,
+        &mgr_tok,
+        &manager,
+        "core.knowledge.article.unlink",
+        json!({"article_id": warehouse_id, "link_id": original_link.id}),
+    )
+    .await;
+    let current_links = knowledge
+        .links_for_article(db, &manager, warehouse_id)
+        .await?;
+    ensure(
+        stale_unlink.is_err()
+            && current_links
+                .iter()
+                .any(|link| replacement["id"].as_i64() == Some(link.id)),
+        "a stale unlink leaves the replacement link to the same person in place",
+    )?;
+
+    let product = write(
+        db,
+        &plans,
+        &app,
+        &admin_tok,
+        &admin,
+        "core.product.create",
+        json!({"name": "Walkthrough packing tape", "kind": "goods", "base_unit": "roll"}),
+    )
+    .await?;
+    let product_id = product["id"].as_i64().ok_or("product ID")?;
+    let product_ref = json!({"kind": "product", "id": product_id.to_string()});
+    use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
+
+    let staff_pages = app
+        .services
+        .get::<PageService<Scope, bilibi_database::Error>>("core/knowledge.pages")?;
+    let warehouse_path = std::collections::HashMap::from([("id".into(), warehouse_id.to_string())]);
+    let mut warehouse_page = staff_pages
+        .0
+        .mount(PageRequest {
+            db,
+            scope: Some(&admin),
+            operation: "article",
+            path: &warehouse_path,
+            query: &Default::default(),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or("warehouse page state")?;
+    let search = json!({
+        "type": "search_records",
+        "related[record_search]": "packing tape",
+    });
+    let result = warehouse_page
+        .update(LiveRequest {
+            db,
+            scope: &admin,
+            credential: &admin_tok,
+            input: LiveInput::Event(&search),
+        })
+        .await?;
+    let product_option = format!("product:{product_id}");
+    ensure(
+        result.html.contains("Walkthrough packing tape") && result.html.contains(&product_option),
+        "the active product appears as a related-record picker option",
+    )?;
+
+    let product_link = write(
+        db,
+        &plans,
+        &app,
+        &admin_tok,
+        &admin,
+        "core.knowledge.article.link",
+        json!({"article_id": warehouse_id, "record": product_ref}),
+    )
+    .await?;
+    write(
+        db,
+        &plans,
+        &app,
+        &admin_tok,
+        &admin,
+        "core.product.update",
+        json!({"id": product_id, "version": product["version"], "patch": {"status": "retired"}}),
+    )
+    .await?;
+    let unlinked = write(
+        db,
+        &plans,
+        &app,
+        &admin_tok,
+        &admin,
+        "core.knowledge.article.unlink",
+        json!({"article_id": warehouse_id, "link_id": product_link["id"]}),
+    )
+    .await?;
+    ensure(
+        unlinked["unlinked"] == product_ref
+            && knowledge
+                .links_for_article(db, &admin, warehouse_id)
+                .await?
+                .iter()
+                .all(|link| Some(link.id) != product_link["id"].as_i64()),
+        "a stored link to a readable retired product can be removed by its ID",
+    )?;
+
+    let refreshed = warehouse_page
+        .update(LiveRequest {
+            db,
+            scope: &admin,
+            credential: &admin_tok,
+            input: LiveInput::Refresh,
+        })
+        .await?;
+    ensure(
+        !refreshed.html.contains("Walkthrough packing tape")
+            && !refreshed.html.contains(&product_option),
+        "refresh drops the cached picker label and ID after product retirement",
     )?;
 
     // Two staff colleagues without `core.knowledge.manage` (`staff@example.test` and `contractor@example.test`).
@@ -1257,7 +1601,7 @@ async fn main() -> Result<(), BoxError> {
         &author_b_tok,
         &author_b,
         "core.knowledge.article.delete",
-        json!({"article_id": stranded_id, "version": stranded_ver}),
+        json!({"article_id": stranded_id,"revision_id":stranded["revision_id"], "version": stranded_ver}),
     )
     .await;
     ensure(
@@ -1271,7 +1615,7 @@ async fn main() -> Result<(), BoxError> {
         &mgr_tok,
         &manager,
         "core.knowledge.article.delete",
-        json!({"article_id": stranded_id, "version": stranded_ver}),
+        json!({"article_id": stranded_id,"revision_id":stranded["revision_id"], "version": stranded_ver}),
     )
     .await?;
 
@@ -1341,6 +1685,28 @@ async fn main() -> Result<(), BoxError> {
                 .any(|a| a.article_id == playbook_id || a.article_id == partner_article_id),
         "portal_search exposes external articles only, never internal or partner",
     )?;
+    for (term, visible) in [
+        ("passphrase", false),
+        ("credentials", false),
+        ("inbox", true),
+        ("choose a new password", true),
+        ("inbox -credentials", true),
+    ] {
+        let hits = knowledge
+            .portal_search(
+                db,
+                &portal_customer,
+                &CustomerQuery {
+                    text: term.to_owned(),
+                    ..CustomerQuery::default()
+                },
+            )
+            .await?;
+        ensure(
+            hits.articles.iter().any(|a| a.article_id == external_id) == visible,
+            format!("Help matches only customer article text for {term}"),
+        )?;
+    }
     ensure(
         knowledge
             .portal_article(db, &portal_customer, partner_article_id)
@@ -1360,10 +1726,16 @@ async fn main() -> Result<(), BoxError> {
         )
         .await?;
     knowledge
-        .portal_rate(db, &portal_customer, external_id, Some(true))
+        .portal_rate(
+            db,
+            &portal_customer,
+            external_id,
+            Some(ext_article.revision_id),
+            Some(true),
+        )
         .await?;
     knowledge
-        .portal_record_view(db, &portal_customer, external_id)
+        .portal_record_view(db, &portal_customer, external_id, ext_article.revision_id)
         .await?;
 
     // Turn `knowledge.portal_enabled` off and verify portal reads answer NotFound, then restore it.
@@ -1411,6 +1783,776 @@ async fn main() -> Result<(), BoxError> {
             )
             .await?;
         tx.commit().await?;
+    }
+
+    // 5b. Staff web pages, global `/` search, `PageContracts` file uploads, and signed-in portal help.
+    println!("== 5b. web pages, global search, PageContracts file uploads, and portal help");
+    {
+        use bilibi_agent_api::{
+            page::{Call as PageCall, PageContracts},
+            ContractFileRef,
+        };
+        use bilibi_ui::{
+            download::DownloadService,
+            page::{LiveInput, LiveRequest, PageRequest, PageService},
+        };
+
+        let global_search = app
+            .services
+            .get::<bilibi_search::Search>(bilibi_search::SERVICE)?;
+        let search_found = global_search.suggest(db, &manager, "recovery").await?;
+        let expected_href = format!("/knowledge/articles/{playbook_id}");
+        ensure(
+            search_found
+                .hits
+                .iter()
+                .any(|h| h.kind.id == "core_knowledge_articles" && h.href == expected_href),
+            "global `/` search finds published knowledge articles with /knowledge/articles/{id} link",
+        )?;
+
+        let page_contracts = app
+            .services
+            .get::<PageContracts>(bilibi_agent_api::page::SERVICE)?;
+        let staged_bytes = b"Browser-uploaded attachment via PageContracts\n";
+        let page_call = PageCall {
+            scope: &manager,
+            credential: &mgr_tok,
+            service: "core/knowledge.pages",
+            event: "create_article",
+            contract: "core.knowledge.article.create",
+        };
+        let page_created = page_contracts
+            .submit_with_files(
+                db,
+                &page_call,
+                json!({
+                    "title": "Invoice payment options",
+                    "summary": "Pay invoices by bank transfer or card from your customer account.",
+                    "body_markdown": "## Payment methods\n\nPay online or by bank transfer.",
+                    "audience": "external",
+                    "publish": true
+                }),
+                &[ContractFileRef {
+                    filename: "payment-details.txt",
+                    bytes: staged_bytes,
+                }],
+            )
+            .await?;
+        let page_art_id = page_created["result"]["article_id"]
+            .as_i64()
+            .ok_or("page_created article_id")?;
+
+        let staff_pages = app
+            .services
+            .get::<PageService<Scope, bilibi_database::Error>>("core/knowledge.pages")?;
+        let empty = HashMap::new();
+        let intro_url = edge_cites["citations"][3]["url"]
+            .as_str()
+            .ok_or("introduction citation URL")?;
+        let intro_url = url::Url::parse(&format!("http://localhost{intro_url}"))?;
+        let citation_path = ["article", "revision", "start", "end"]
+            .into_iter()
+            .zip(intro_url.path().split('/').skip(3))
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+            .collect();
+        let intro_query = intro_url.query_pairs().into_owned().collect();
+        let mut citation_page = staff_pages
+            .0
+            .mount(PageRequest {
+                db,
+                scope: Some(&manager),
+                operation: "citation",
+                path: &citation_path,
+                query: &intro_query,
+                body: &[],
+                framed: false,
+            })
+            .await?
+            .ok_or("citation page state")?;
+        for (input, expected_query, passage) in [
+            (
+                LiveInput::Refresh,
+                &intro_query,
+                "Use the latest tariff bands.",
+            ),
+            (
+                LiveInput::Params(&empty),
+                &empty,
+                "Reference bands across fiscal years.",
+            ),
+            (
+                LiveInput::Params(&intro_query),
+                &intro_query,
+                "Use the latest tariff bands.",
+            ),
+        ] {
+            let body = citation_page
+                .update(LiveRequest {
+                    db,
+                    scope: &manager,
+                    credential: &mgr_tok,
+                    input,
+                })
+                .await?;
+            ensure(
+                &body.query == expected_query && body.html.contains(passage),
+                format!("citation live address preserves the passage {passage}"),
+            )?;
+        }
+
+        let tab_question = "How do I redirect a returned parcel?";
+        let template_name = "Return parcel instructions";
+        write(
+            db,
+            &plans,
+            &app,
+            &mgr_tok,
+            &manager,
+            "core.knowledge.gap.record",
+            json!({"question": tab_question, "audience": "internal"}),
+        )
+        .await?;
+        let template = write(
+            db,
+            &plans,
+            &app,
+            &mgr_tok,
+            &manager,
+            "core.knowledge.template.save",
+            json!({"name": template_name, "body_markdown": "## Return steps"}),
+        )
+        .await?;
+        let template_id = template["id"].as_i64().ok_or("template ID")?.to_string();
+        let mut articles = staff_pages
+            .0
+            .mount(PageRequest {
+                db,
+                scope: Some(&manager),
+                operation: "list",
+                path: &empty,
+                query: &empty,
+                body: &[],
+                framed: false,
+            })
+            .await?
+            .ok_or("articles page state")?;
+        let mut article_path = None;
+        for event in [
+            json!({"type": "open_create"}),
+            json!({"type": "draft_article_change", "article[template_id]": template_id}),
+            json!({
+                "type": "create_article",
+                "article[template_id]": template_id,
+                "article[title]": "Return steps without template text",
+                "article[body_markdown]": "",
+                "article[mode]": "draft"
+            }),
+        ] {
+            let body = articles
+                .update(LiveRequest {
+                    db,
+                    scope: &manager,
+                    credential: &mgr_tok,
+                    input: LiveInput::Event(&event),
+                })
+                .await?;
+            article_path = body.redirect;
+        }
+        let draft_id = article_path
+            .as_deref()
+            .and_then(|path| path.strip_prefix("/knowledge/articles/"))
+            .ok_or("created draft address")?
+            .parse::<i64>()?;
+        let draft = knowledge.revision(db, &manager, draft_id, None).await?;
+        ensure(
+            draft.draft.body_markdown.is_empty(),
+            "the saved draft keeps the cleared body",
+        )?;
+
+        let question = "How do I request a refund?\nWhat if the parcel is open?";
+        write(
+            db,
+            &plans,
+            &app,
+            &mgr_tok,
+            &manager,
+            "core.knowledge.article.save",
+            json!({
+                "article_id": draft_id,
+                "revision_id": draft.id,
+                "version": draft.version,
+                "questions": [question],
+                "tags": ["billing, refunds"]
+            }),
+        )
+        .await?;
+        let draft_path = HashMap::from([("id".to_owned(), draft_id.to_string())]);
+        let mut editor = staff_pages
+            .0
+            .mount(PageRequest {
+                db,
+                scope: Some(&manager),
+                operation: "article",
+                path: &draft_path,
+                query: &empty,
+                body: &[],
+                framed: false,
+            })
+            .await?
+            .ok_or("article editor state")?;
+        editor
+            .update(LiveRequest {
+                db,
+                scope: &manager,
+                credential: &mgr_tok,
+                input: LiveInput::Refresh,
+            })
+            .await?;
+        let quoted_question = r#""How do I request a refund?\nWhat if the parcel is open?""#;
+        for (entry, expected) in [
+            (quoted_question.to_owned(), vec![question]),
+            (
+                format!("{quoted_question}\nWhere can I check the status?"),
+                vec![question, "Where can I check the status?"],
+            ),
+        ] {
+            let shown = knowledge.revision(db, &manager, draft_id, None).await?;
+            for event in [
+                json!({"type": "open_edit_body", "key": format!("{}:{}", shown.id, shown.version)}),
+                json!({
+                    "type": "save_article",
+                    "content[body_markdown]": "Keep the receipt.",
+                    "content[questions]": entry
+                }),
+            ] {
+                let reply = editor
+                    .update(LiveRequest {
+                        db,
+                        scope: &manager,
+                        credential: &mgr_tok,
+                        input: LiveInput::Event(&event),
+                    })
+                    .await?;
+                if event["type"] == "open_edit_body" {
+                    ensure(
+                        reply.html.contains(r"refund?\nWhat if"),
+                        "the editor prefills the multiline question on one input line",
+                    )?;
+                }
+            }
+            let saved = knowledge.revision(db, &manager, draft_id, None).await?;
+            ensure(
+                saved.body_markdown == "Keep the receipt." && saved.questions == expected,
+                "browser body and question edits keep an API-authored multiline question intact",
+            )?;
+        }
+        let latest = knowledge.revision(db, &manager, draft_id, None).await?;
+        let tag_edit = json!({
+            "type": "save_field",
+            "field": "tags",
+            "id": latest.id.to_string(),
+            "version": latest.version.to_string(),
+            "value": r#""billing, refunds", parcel"#,
+        });
+        editor
+            .update(LiveRequest {
+                db,
+                scope: &manager,
+                credential: &mgr_tok,
+                input: LiveInput::Event(&tag_edit),
+            })
+            .await?;
+        ensure(
+            knowledge.revision(db, &manager, draft_id, None).await?.tags
+                == ["billing, refunds", "parcel"],
+            "adding a browser tag keeps the API-authored tag with a comma intact",
+        )?;
+
+        let displayed = knowledge.revision(db, &manager, draft_id, None).await?;
+        let publish_key = format!("publish:{}:{}", displayed.id, displayed.version);
+        let open_editor = json!({
+            "type": "open_edit_body",
+            "key": format!("{}:{}", displayed.id, displayed.version)
+        });
+        let before_refresh = editor
+            .update(LiveRequest {
+                db,
+                scope: &manager,
+                credential: &mgr_tok,
+                input: LiveInput::Refresh,
+            })
+            .await?;
+        ensure(
+            before_refresh.html.contains(&publish_key),
+            "the rendered Publish action identifies the draft the reader sees",
+        )?;
+        let revised = write(
+            db,
+            &plans,
+            &app,
+            &mgr_tok,
+            &manager,
+            "core.knowledge.article.save",
+            json!({
+                "article_id": draft_id,
+                "revision_id": displayed.id,
+                "version": displayed.version,
+                "audience": "external",
+                "body_markdown": "Revised return instructions for customers."
+            }),
+        )
+        .await?;
+        let outcome = editor
+            .update(LiveRequest {
+                db,
+                scope: &manager,
+                credential: &mgr_tok,
+                input: LiveInput::Event(&open_editor),
+            })
+            .await?;
+        ensure(
+            outcome
+                .notice
+                .is_some_and(|(kind, _)| kind == bilibi_ui::StatusKind::Error)
+                && !outcome.html.contains("id=\"knowledge-body-form\""),
+            "a queued Edit click cannot open a newer draft version",
+        )?;
+        let newer_key = format!("publish:{}:{}", revised["revision_id"], revised["version"]);
+        let after_refresh = editor
+            .update(LiveRequest {
+                db,
+                scope: &manager,
+                credential: &mgr_tok,
+                input: LiveInput::Refresh,
+            })
+            .await?;
+        ensure(
+            after_refresh.html.contains(&newer_key),
+            "a live refresh renders the newly edited draft",
+        )?;
+        let publish = json!({"type": "transition_article", "key": publish_key});
+        let outcome = editor
+            .update(LiveRequest {
+                db,
+                scope: &manager,
+                credential: &mgr_tok,
+                input: LiveInput::Event(&publish),
+            })
+            .await?;
+        let remaining = knowledge.revision(db, &manager, draft_id, None).await?;
+        ensure(
+            outcome
+                .notice
+                .is_some_and(|(kind, _)| kind == bilibi_ui::StatusKind::Error)
+                && remaining.status == "draft"
+                && remaining.published_revision_id.is_none()
+                && remaining.audience == "external",
+            "a queued Publish click cannot publish a newer external draft after refresh",
+        )?;
+
+        let language = write(
+            db,
+            &plans,
+            &app,
+            &mgr_tok,
+            &manager,
+            "core.knowledge.language.save",
+            json!({"code": "es", "name": "Spanish"}),
+        )
+        .await?;
+        let language_id = language["id"].as_i64().ok_or("language ID")?;
+        let language_tab = HashMap::from([("tab".to_owned(), "languages".to_owned())]);
+        articles
+            .update(LiveRequest {
+                db,
+                scope: &manager,
+                credential: &mgr_tok,
+                input: LiveInput::Params(&language_tab),
+            })
+            .await?;
+        let ask = json!({"type": "ask_remove_language", "language_id": language_id.to_string()});
+        let confirmation = articles
+            .update(LiveRequest {
+                db,
+                scope: &manager,
+                credential: &mgr_tok,
+                input: LiveInput::Event(&ask),
+            })
+            .await?;
+        ensure(
+            confirmation.html.contains("Remove Spanish (es)?"),
+            "the removal dialog names the original language",
+        )?;
+        write(
+            db,
+            &plans,
+            &app,
+            &mgr_tok,
+            &manager,
+            "core.knowledge.language.remove",
+            json!({"code": "es"}),
+        )
+        .await?;
+        let replacement = write(
+            db,
+            &plans,
+            &app,
+            &mgr_tok,
+            &manager,
+            "core.knowledge.language.save",
+            json!({"code": "es", "name": "Español"}),
+        )
+        .await?;
+        let remove = json!({"type": "remove_language"});
+        let outcome = articles
+            .update(LiveRequest {
+                db,
+                scope: &manager,
+                credential: &mgr_tok,
+                input: LiveInput::Event(&remove),
+            })
+            .await?;
+        ensure(
+            outcome
+                .notice
+                .is_some_and(|(kind, _)| matches!(kind, bilibi_ui::StatusKind::Error))
+                && knowledge.languages(db, &manager).await?.iter().any(|lang| {
+                    replacement["id"].as_i64() == Some(lang.id) && lang.name == "Español"
+                }),
+            "confirming a stale language removal keeps the replacement row",
+        )?;
+
+        for (tab_name, expected) in [
+            ("articles", "Invoice payment options"),
+            ("unanswered", tab_question),
+            ("templates", template_name),
+            ("languages", "English"),
+        ] {
+            let q = HashMap::from([("tab".to_string(), tab_name.to_string())]);
+            let rendered = staff_pages
+                .0
+                .render(PageRequest {
+                    db,
+                    scope: Some(&manager),
+                    operation: "list",
+                    path: &empty,
+                    query: &q,
+                    body: &[],
+                    framed: false,
+                })
+                .await?;
+            ensure(
+                rendered.html.contains(expected),
+                format!("/knowledge?tab={tab_name} shows {expected}"),
+            )?;
+        }
+        let art_path = HashMap::from([("id".to_string(), page_art_id.to_string())]);
+        let art_rendered = staff_pages
+            .0
+            .render(PageRequest {
+                db,
+                scope: Some(&manager),
+                operation: "article",
+                path: &art_path,
+                query: &empty,
+                body: &[],
+                framed: false,
+            })
+            .await?;
+        ensure(
+            art_rendered.html.contains("Invoice payment options")
+                && art_rendered.html.contains("payment-details.txt"),
+            "/knowledge/articles/{id} renders inline article and uploaded file",
+        )?;
+
+        let portal_pages = app
+            .services
+            .get::<PageService<PortalScope, bilibi_database::Error>>("core/knowledge.portal")?;
+        let help_list = portal_pages
+            .0
+            .render(PageRequest {
+                db,
+                scope: Some(&portal_customer),
+                operation: "list",
+                path: &empty,
+                query: &empty,
+                body: &[],
+                framed: false,
+            })
+            .await?;
+        ensure(
+            help_list.html.contains("Invoice payment options")
+                && !help_list.html.contains("Parental leave policy")
+                && !help_list.html.contains("Two-factor recovery playbook"),
+            "/portal/help shows external articles and excludes internal articles",
+        )?;
+        let portal_art = portal_pages
+            .0
+            .render(PageRequest {
+                db,
+                scope: Some(&portal_customer),
+                operation: "article",
+                path: &art_path,
+                query: &empty,
+                body: &[],
+                framed: false,
+            })
+            .await?;
+        ensure(
+            portal_art.html.contains("Did this answer your question?"),
+            "/portal/help/articles/{id} renders usefulness prompt",
+        )?;
+        // Exercise the same event permit as the live host. Calling the
+        // facade alone would miss a missing portal page write declaration.
+        let mut help = portal_pages
+            .0
+            .mount(PageRequest {
+                db,
+                scope: Some(&portal_customer),
+                operation: "article",
+                path: &art_path,
+                query: &empty,
+                body: &[],
+                framed: false,
+            })
+            .await?
+            .ok_or("live help article")?;
+        let service = "core/knowledge.portal";
+        let vote_key = portal_art
+            .html
+            .split_once("id=\"portal-help-rate-yes\"")
+            .and_then(|(_, rest)| rest.split_once('>'))
+            .and_then(|(button, _)| button.split_once("data-value-key=\""))
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .map(|(key, _)| key)
+            .ok_or("portal vote revision key")?;
+        let vote = json!({"type": "portal_rate", "key": vote_key, "vote": "yes"});
+        bilibi_database::page_write::during(
+            bilibi_database::page_write::Event {
+                service,
+                name: "portal_rate".into(),
+                permit: page_contracts.permit(service, "portal_rate"),
+            },
+            help.update(LiveRequest {
+                db,
+                scope: &portal_customer,
+                credential: "",
+                input: LiveInput::Event(&vote),
+            }),
+        )
+        .await?;
+        ensure(
+            knowledge
+                .portal_rating(db, &portal_customer, page_art_id)
+                .await?
+                == Some(true),
+            "a signed-in customer can rate a help article through its live page",
+        )?;
+        let old_vote = json!({"type":"portal_rate","key":"9223372036854775807","vote":"no"});
+        let response = bilibi_database::page_write::during(
+            bilibi_database::page_write::Event {
+                service,
+                name: "portal_rate".into(),
+                permit: page_contracts.permit(service, "portal_rate"),
+            },
+            help.update(LiveRequest {
+                db,
+                scope: &portal_customer,
+                credential: "",
+                input: LiveInput::Event(&old_vote),
+            }),
+        )
+        .await?;
+        ensure(
+            response.notice.is_some()
+                && response.html.contains("portal-help-rate-yes")
+                && knowledge
+                    .portal_rating(db, &portal_customer, page_art_id)
+                    .await?
+                    == Some(true),
+            "a stale vote refreshes Help without clearing the saved vote",
+        )?;
+        let p_files = knowledge
+            .portal_article(db, &portal_customer, page_art_id)
+            .await?
+            .files;
+        ensure(
+            p_files.len() == 1,
+            "portal customer sees external article attachment",
+        )?;
+        let portal_downloads = app.services.get::<DownloadService<
+            PortalScope,
+            bilibi_database::Error,
+            bilibi_media::FileStream,
+        >>("core/knowledge.portal_files")?;
+        let dl_path = HashMap::from([
+            ("id".to_string(), page_art_id.to_string()),
+            ("public_id".to_string(), p_files[0].public_id.clone()),
+        ]);
+        let dl = portal_downloads
+            .0
+            .serve(bilibi_ui::download::DownloadRequest {
+                db,
+                scope: &portal_customer,
+                operation: "file",
+                path: &dl_path,
+                query: &empty,
+            })
+            .await?;
+        ensure(
+            dl.filename == "payment-details.txt" && dl.len == staged_bytes.len() as u64,
+            "portal attachment metadata matches the uploaded file",
+        )?;
+        use tokio::io::AsyncReadExt;
+        let mut reader = dl.into_reader();
+        let mut received = vec![0; staged_bytes.len()];
+        reader.read_exact(&mut received).await?;
+        ensure(
+            received.as_slice() == staged_bytes && reader.read(&mut [0]).await? == 0,
+            "the customer receives exactly the uploaded bytes",
+        )?;
+
+        drop(reader);
+        // A rescan can start after the customer loaded the page.
+        let changed = db.get().await?.execute(
+            "UPDATE base_media_assets s SET scan_state='pending',scanner=NULL,scanner_version=NULL,scan_signature=NULL,scan_reason=NULL,scanned_at=NULL \
+             FROM base_media_attachments f WHERE f.tenant_id=$1 AND s.tenant_id=f.tenant_id AND s.id=f.media_asset_id AND f.public_id=$2",
+            &[&manager.tenant(), &p_files[0].public_id]).await?;
+        ensure(
+            changed == 1
+                && matches!(
+                    portal_downloads
+                        .0
+                        .serve(bilibi_ui::download::DownloadRequest {
+                            db,
+                            scope: &portal_customer,
+                            operation: "file",
+                            path: &dl_path,
+                            query: &empty,
+                        })
+                        .await,
+                    Err(bilibi_database::Error::NotFound)
+                ),
+            "a pending rescan hides the attachment from a saved link",
+        )?;
+
+        // A draft with different text must not replace the live search hit.
+        let live = knowledge.revision(db, &manager, page_art_id, None).await?;
+        let translation = write(
+            db, &plans, &app, &mgr_tok, &manager, "core.knowledge.article.localize",
+            json!({"article_id": page_art_id, "language": if live.language == "de" {"en"} else {"de"},
+                "title": "Translated billing guide"}),
+        ).await?;
+        let translation_id = translation["article_id"].as_i64().ok_or("translation id")?;
+        let draft = write(
+            db, &plans, &app, &mgr_tok, &manager, "core.knowledge.article.save",
+            json!({"article_id": page_art_id, "version": live.version, "revision_id": live.id,
+                "title":"Billing draft", "summary":"Review payment dates", "body_markdown":"Check the due date."}),
+        ).await?;
+        let mutable = json!({"article_id":translation_id, "revision_id":draft["revision_id"], "version":draft["version"], "translation_revision_id":translation["revision_id"], "translation_version":translation["version"]});
+        ensure(
+            write(
+                db,
+                &plans,
+                &app,
+                &mgr_tok,
+                &manager,
+                "core.knowledge.localization.mark_current",
+                mutable,
+            )
+            .await
+            .is_err(),
+            "a draft source cannot be certified",
+        )?;
+        let matches = global_search.suggest(db, &manager, "invoice").await?;
+        ensure(
+            matches.hits.iter().any(|hit| {
+                hit.href == format!("/knowledge/articles/{page_art_id}") && hit.title == live.title
+            }),
+            "global search still finds the live invoice guide when its draft has different text",
+        )?;
+        let opened = staff_pages
+            .0
+            .render(PageRequest {
+                db,
+                scope: Some(&manager),
+                operation: "article",
+                path: &art_path,
+                query: &empty,
+                body: &[],
+                framed: false,
+            })
+            .await?;
+        ensure(
+            opened.title.as_deref() == Some(live.title.as_str())
+                && opened.html.contains("Pay online or by bank transfer."),
+            "the global result opens the published text",
+        )?;
+
+        let updated = write(db, &plans, &app, &mgr_tok, &manager, "core.knowledge.article.transition",
+            json!({"article_id":page_art_id, "version":draft["version"], "revision_id":draft["revision_id"], "to":"published"})).await?;
+        let mark = json!({"article_id": translation_id, "revision_id": updated["revision_id"], "version":updated["version"], "translation_revision_id":translation["revision_id"],"translation_version":translation["version"]});
+        let operation = "core.knowledge.localization.mark_current";
+        ensure(
+            write(
+                db,
+                &plans,
+                &app,
+                &author_a_tok,
+                &author_a,
+                operation,
+                mark.clone(),
+            )
+            .await
+            .is_err(),
+            "a staff author cannot certify a translation",
+        )?;
+        let mut stale = mark.clone();
+        stale["version"] = json!(updated["version"].as_i64().ok_or("published version")? + 1);
+        ensure(
+            write(db, &plans, &app, &mgr_tok, &manager, operation, stale)
+                .await
+                .is_err(),
+            "an approver must have reviewed the same source version",
+        )?;
+        let mut changed = mark.clone();
+        changed["translation_version"] = json!(
+            translation["version"]
+                .as_i64()
+                .ok_or("translation version")?
+                + 1
+        );
+        ensure(
+            write(db, &plans, &app, &mgr_tok, &manager, operation, changed)
+                .await
+                .is_err(),
+            "a changed translation requires a new review",
+        )?;
+        let certified = write(db, &plans, &app, &mgr_tok, &manager, operation, mark).await?;
+        ensure(
+            certified["certified_source_number"] == updated["number"]
+                && certified["certified_source_number"].as_i64() == Some(2),
+            "an approver can certify the translation against the displayed source",
+        )?;
+        let edited = write(db,&plans,&app,&mgr_tok,&manager,"core.knowledge.article.save",
+            json!({"article_id":translation_id,"revision_id":certified["revision_id"],"version":certified["version"],"body_markdown":"Revised billing instructions."})).await?;
+        let languages = read(
+            db,
+            &registry,
+            &manager,
+            "core.knowledge.localization.list",
+            json!({"article_id":page_art_id}),
+        )
+        .await?;
+        ensure(
+            edited["certified_source_number"].is_null()
+                && languages["items"].as_array().is_some_and(|rows| {
+                    rows.iter().any(|item| {
+                        item["article_id"] == translation_id && item["outdated"] == true
+                    })
+                }),
+            "editing a translation clears review of the previous text",
+        )?;
     }
 
     // 6. Unanswered questions (`without_approval`, PII scrubbing, dedup, auto-close on publish & scheduled sweeps).
@@ -1654,6 +2796,14 @@ async fn main() -> Result<(), BoxError> {
     ensure(
         remaining_passages == 0,
         "scheduled expiry deleted all indexed passage rows for expired revision",
+    )?;
+    let renewed = write(db,&plans,&app,&mgr_tok,&manager,"core.knowledge.article.save",
+        json!({"article_id":expiring_art_id,"revision_id":after_exp.id,"version":after_exp.version,"expires_at":"","publish":true})).await?;
+    ensure(
+        renewed["status"] == "published"
+            && renewed["expires_at"] == ""
+            && renewed["revision_id"] != expiring_rev_id,
+        "clearing expiry republishes a fresh revision and preserves the expired one",
     )?;
     let remaining_old_gap: i64 = db
         .get()

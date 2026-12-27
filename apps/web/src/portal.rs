@@ -823,30 +823,35 @@ pub async fn download(
         // page that links to it.
         Admission::StepUp => return Err(Error::Forbidden.into()),
     }
-    let file = bound
-        .service
-        .0
-        .serve(DownloadRequest {
-            db,
-            operation: bound.download.operation,
-            scope: &portal,
-            path: &path,
-            query: &query,
-        })
-        .await?;
+    let request = DownloadRequest {
+        db,
+        operation: bound.download.operation,
+        scope: &portal,
+        path: &path,
+        query: &query,
+    };
+    let mut response = match bound.service {
+        routes::PortalFile::Stored(owner) => {
+            crate::media::portal_attachment(owner.0.serve(request).await?)
+        }
+        routes::PortalFile::Generated(owner) => {
+            let file = owner.0.serve(request).await?;
+            let delivery = file.headers();
+            let mut response = (StatusCode::OK, file.bytes).into_response();
+            for (name, value) in delivery {
+                let value = HeaderValue::from_str(&value).map_err(|_| Error::Internal)?;
+                response
+                    .headers_mut()
+                    .insert(HeaderName::from_static(name), value);
+            }
+            response
+        }
+    };
     let client = db.get().await.map_err(Error::from)?;
     app.security
         .sessions
         .touch(&**client, &credential, portal.scope())
         .await?;
-    let delivery = file.headers();
-    let mut response = (StatusCode::OK, file.bytes).into_response();
-    for (name, value) in delivery {
-        let value = HeaderValue::from_str(&value).map_err(|_| Error::Internal)?;
-        response
-            .headers_mut()
-            .insert(HeaderName::from_static(name), value);
-    }
     crate::perf::mark_signed_in(&mut response);
     Ok(response)
 }

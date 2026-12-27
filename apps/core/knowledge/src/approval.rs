@@ -269,10 +269,7 @@ fn routed_subject(round: &ReviewRound, article_id: i64) -> ApprovalSubject {
         preparers,
         beneficiaries: Default::default(),
         label: round.title.clone(),
-        url: format!(
-            "/knowledge/articles/{article_id}?revision={}",
-            round.revision
-        ),
+        url: crate::web::revision_path(article_id, round.revision),
         summary: vec![ApprovalSummary {
             label: "Article".into(),
             value: round.title.clone(),

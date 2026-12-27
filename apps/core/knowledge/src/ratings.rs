@@ -51,6 +51,25 @@ async fn refresh_vote_counts(
     Ok((row.get(0), row.get(1), row.get(2)))
 }
 
+fn check_vote_revision(expected: Option<i64>, current: i64) -> Result<()> {
+    if expected.is_some_and(|id| id != current) {
+        return Err(Error::refused("Open the updated article to vote."));
+    }
+    Ok(())
+}
+
+// Call only with a revision from the same authorized portal read.
+pub(crate) async fn customer_vote(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    portal: &PortalScope,
+    revision_id: i64,
+) -> Result<Option<bool>> {
+    Ok(client.query_opt(
+        "SELECT useful FROM core_knowledge_votes WHERE tenant_id=$1 AND revision_id=$2 AND voter_kind='customer' AND voter_id=$3",
+        &[&portal.scope().tenant(), &revision_id, &portal.person().get()],
+    ).await?.map(|r| r.get(0)))
+}
+
 impl Knowledge {
     pub async fn rating(
         &self,
@@ -101,9 +120,11 @@ impl Knowledge {
         client: &(impl GenericClient + Sync),
         scope: &Scope,
         article_id: i64,
+        revision_id: Option<i64>,
         useful: Option<bool>,
     ) -> Result<Value> {
         let current = self.rating_on(client, scope, article_id).await?;
+        check_vote_revision(revision_id, current.revision_id)?;
         Ok(json!({
             "article_id": current.article_id,
             "revision_id": current.revision_id,
@@ -117,13 +138,16 @@ impl Knowledge {
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
         article_id: i64,
+        revision_id: Option<i64>,
         useful: Option<bool>,
     ) -> Result<RatingSummary> {
         if tx.context().tenant != scope.tenant() {
             return Err(Error::Forbidden);
         }
         let scope = self.fresh(tx.sql(), scope, VIEW).await?;
+        store::lock(tx.sql(), &scope).await?;
         let current = self.rating_on(tx.sql(), &scope, article_id).await?;
+        check_vote_revision(revision_id, current.revision_id)?;
         let (tenant, voter) = (scope.tenant(), scope.user());
         let rev_id = current.revision_id;
         let art_id = current.article_id;
@@ -260,18 +284,10 @@ impl Knowledge {
                 .await?,
         )?;
         authorize_portal(&**client, &fresh, PORTAL_VIEW).await?;
-        let article = self
-            .portal_article_on(&**client, &fresh, article_id)
+        let rev_id = self
+            .portal_revision_id(&**client, &fresh, article_id)
             .await?;
-        let voter = fresh.person().get();
-        Ok(client
-            .query_opt(
-                "SELECT useful FROM core_knowledge_votes \
-                 WHERE tenant_id=$1 AND revision_id=$2 AND voter_kind='customer' AND voter_id=$3",
-                &[&fresh.scope().tenant(), &article.revision_id, &voter],
-            )
-            .await?
-            .map(|r| r.get(0)))
+        customer_vote(&**client, &fresh, rev_id).await
     }
 
     pub async fn portal_rate(
@@ -279,6 +295,7 @@ impl Knowledge {
         db: &mut Db,
         portal: &PortalScope,
         article_id: i64,
+        revision_id: Option<i64>,
         useful: Option<bool>,
     ) -> Result<Option<bool>> {
         let client = db.get_mut().await?;
@@ -288,16 +305,17 @@ impl Knowledge {
                 .await?,
         )?;
         authorize_portal(&**client, &fresh, PORTAL_VIEW).await?;
-        let article = self
-            .portal_article_on(&**client, &fresh, article_id)
-            .await?;
         let mut tx = self
             .boundary
             .begin(client, fresh.mutation_context("portal.knowledge.rated"))
             .await?;
+        store::lock(tx.sql(), fresh.scope()).await?;
+        let rev_id = self
+            .portal_revision_id(tx.sql(), &fresh, article_id)
+            .await?;
+        check_vote_revision(revision_id, rev_id)?;
         let tenant = fresh.scope().tenant();
         let voter = fresh.person().get();
-        let rev_id = article.revision_id;
         let prev = tx
             .sql()
             .query_opt(
@@ -356,6 +374,7 @@ impl Knowledge {
         db: &mut Db,
         portal: &PortalScope,
         article_id: i64,
+        revision_id: i64,
     ) -> Result<()> {
         let client = db.get_mut().await?;
         let fresh = PortalScope::seal(
@@ -364,16 +383,18 @@ impl Knowledge {
                 .await?,
         )?;
         authorize_portal(&**client, &fresh, PORTAL_VIEW).await?;
-        let article = self
-            .portal_article_on(&**client, &fresh, article_id)
+        let rev_id = self
+            .portal_revision_id(&**client, &fresh, article_id)
             .await?;
+        if rev_id != revision_id {
+            return Ok(());
+        }
         let mut tx = self
             .boundary
             .begin(client, fresh.mutation_context("portal.knowledge.viewed"))
             .await?;
         let tenant = fresh.scope().tenant();
         let viewer = fresh.person().get();
-        let rev_id = article.revision_id;
         let today = bilibi_datetime::company_today(tx.sql(), fresh.scope(), None)
             .await?
             .to_string();

@@ -5,7 +5,7 @@
 //! partner accounts from customer accounts.
 use crate::{
     categories::{self, Category},
-    files::{self, ArticleFile},
+    files::ArticleFile,
     Knowledge, PORTAL_ENABLED, PORTAL_HOOKS, PORTAL_VIEW,
 };
 use bilibi_authz::authorize_portal;
@@ -19,9 +19,7 @@ use tokio_postgres::{GenericClient, Row};
 
 static INSTALLED_PORTAL_HOOKS: OnceLock<Vec<&'static PortalVisibilityHook>> = OnceLock::new();
 
-/// Optional consumer hook (`core/knowledge.portal_hooks`) allowing an installed
-/// Domain to gate portal help visibility on additional tenant state without Core
-/// naming or depending on the Domain.
+/// Optional consumer hook allowing an installed Domain to gate portal Help.
 pub struct PortalVisibilityHook {
     pub check: fn(&dyn ProofClient, &PortalScope) -> ProofFuture<'static, bool>,
 }
@@ -203,6 +201,29 @@ impl Knowledge {
         portal: &PortalScope,
         article_id: i64,
     ) -> Result<CustomerArticle> {
+        let (fresh, row) = self.portal_row(client, portal, article_id).await?;
+        let attached = self
+            .readable_files(client, fresh.scope(), row.get(1))
+            .await?;
+        Ok(decode_customer_article(&row, attached))
+    }
+
+    pub(crate) async fn portal_revision_id(
+        &self,
+        client: &(impl GenericClient + Sync),
+        portal: &PortalScope,
+        article_id: i64,
+    ) -> Result<i64> {
+        let (_, row) = self.portal_row(client, portal, article_id).await?;
+        Ok(row.get(1))
+    }
+
+    async fn portal_row(
+        &self,
+        client: &(impl GenericClient + Sync),
+        portal: &PortalScope,
+        article_id: i64,
+    ) -> Result<(PortalScope, Row)> {
         let fresh = self.check_portal_access(client, portal).await?;
         if article_id <= 0 {
             return Err(Error::NotFound);
@@ -223,9 +244,7 @@ impl Knowledge {
             )
             .await?
             .ok_or(Error::NotFound)?;
-        let rev_id: i64 = row.get(1);
-        let attached = files::list_for_revision(client, fresh.scope().tenant(), rev_id).await?;
-        Ok(decode_customer_article(&row, attached))
+        Ok((fresh, row))
     }
 
     pub async fn portal_categories(
@@ -243,6 +262,16 @@ impl Knowledge {
         db: &mut Db,
         portal: &PortalScope,
         query: &CustomerQuery,
+    ) -> Result<CustomerDiscovery> {
+        self.search_portal(db, portal, query, true).await
+    }
+
+    pub(crate) async fn search_portal(
+        &self,
+        db: &mut Db,
+        portal: &PortalScope,
+        query: &CustomerQuery,
+        details: bool,
     ) -> Result<CustomerDiscovery> {
         let client = db.get().await?;
         let fresh = self.check_portal_access(&**client, portal).await?;
@@ -264,7 +293,7 @@ impl Knowledge {
 
         let rows = client
             .query(
-                "SELECT a.id, r.id, a.language, r.title, r.summary, r.body_markdown, \
+                "SELECT a.id, r.id, a.language, r.title, r.summary, CASE WHEN $7 THEN r.body_markdown ELSE '' END, \
                     r.category_id, r.tags, \
                     COALESCE(to_json(r.published_at)#>>'{}', ''), \
                     COALESCE(to_json(r.verified_at)#>>'{}', COALESCE(to_json(r.published_at)#>>'{}', '')), \
@@ -277,11 +306,14 @@ impl Knowledge {
                    AND (r.expires_at IS NULL OR r.expires_at > now()) \
                    AND ($2::bigint IS NULL OR r.category_id=$2) \
                    AND ($3::text IS NULL OR a.language=$3) \
-                   AND ($4='' OR r.search_vector @@ websearch_to_tsquery('english', $4) \
-                        OR r.simple_search_vector @@ websearch_to_tsquery('simple', bilibi_searchable($4))) \
+                   AND ($4='' OR core_knowledge_search_terms('english', r.title, '', r.summary, r.body_markdown, '') \
+                                @@ websearch_to_tsquery('english', $4) \
+                        OR core_knowledge_search_terms('simple', bilibi_searchable(r.title), '', \
+                                bilibi_searchable(r.summary), bilibi_searchable(r.body_markdown), '') \
+                                @@ websearch_to_tsquery('simple', bilibi_searchable($4))) \
                  ORDER BY r.useful_count DESC, r.published_at DESC, a.id DESC \
                  LIMIT $5 OFFSET $6",
-                &[&tenant, &query.category_id, &lang, &text, &size, &offset],
+                &[&tenant, &query.category_id, &lang, &text, &size, &offset, &details],
             )
             .await?;
 
@@ -289,7 +321,12 @@ impl Knowledge {
         let mut articles = Vec::with_capacity(rows.len());
         for row in &rows {
             let rev_id: i64 = row.get(1);
-            let attached = files::list_for_revision(&**client, tenant, rev_id).await?;
+            let attached = if details {
+                self.readable_files(&**client, fresh.scope(), rev_id)
+                    .await?
+            } else {
+                Vec::new()
+            };
             articles.push(decode_customer_article(row, attached));
         }
         Ok(CustomerDiscovery {
@@ -297,5 +334,44 @@ impl Knowledge {
             articles,
             total,
         })
+    }
+
+    /// Whether `/portal/help` is visible to
+    /// `portal` right now (`knowledge.portal_enabled` and every installed
+    /// `PortalVisibilityHook::check`).
+    pub async fn portal_visible(&self, db: &Db, portal: &PortalScope) -> Result<bool> {
+        let client = db.get().await?;
+        match self.check_portal_access(&**client, portal).await {
+            Ok(_) => Ok(true),
+            Err(Error::NotFound | Error::Forbidden) => Ok(false),
+            Err(other) => Err(other),
+        }
+    }
+
+    /// Distinct languages with at least one current published `external`
+    /// article in this tenant.
+    pub async fn portal_languages(
+        &self,
+        db: &mut Db,
+        portal: &PortalScope,
+    ) -> Result<Vec<(String, String)>> {
+        let client = db.get().await?;
+        let fresh = self.check_portal_access(&**client, portal).await?;
+        let rows = client
+            .query(
+                "SELECT DISTINCT a.language, COALESCE(l.name, a.language) \
+                 FROM core_knowledge_articles a \
+                 JOIN core_knowledge_revisions r \
+                   ON r.tenant_id=a.tenant_id AND r.id=a.published_revision_id AND r.deleted_at IS NULL \
+                 LEFT JOIN core_knowledge_languages l \
+                   ON l.tenant_id=a.tenant_id AND l.code=a.language \
+                 WHERE a.tenant_id=$1 AND a.deleted_at IS NULL \
+                   AND r.status='published' AND r.audience='external' \
+                   AND (r.expires_at IS NULL OR r.expires_at > now()) \
+                 ORDER BY 1 ASC",
+                &[&fresh.scope().tenant()],
+            )
+            .await?;
+        Ok(rows.into_iter().map(|r| (r.get(0), r.get(1))).collect())
     }
 }

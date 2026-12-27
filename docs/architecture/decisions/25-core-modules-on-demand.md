@@ -26,24 +26,9 @@ Every module already names the Core modules it uses, twice: as a Cargo dependenc
 - **The Platform alone links all of Core.** With nothing mounted, the Platform's own build composes every Core module, so Platform CI and Platform development compile, lint and run all of them. The committed composition is that unmounted form.
 - **Undeclared use is refused before Cargo runs.** A Core, host, Domain or Extension crate whose `src/` names a Core module outside its own declared closure stops the build with one line naming the file, the module and the dependency to add. "Names" means a service ID (`"core/<module>.<service>"`), a descriptor dependency, a `bilibi_core::<module>` path or the module's own crate. A mounted module may not depend on `bilibi-core`: that crate holds the computed result, so depending on it declares nothing.
 - **Optional couplings stay optional.** A bare `"core/<module>"` record kind or slot owner (Documents' panel on Company pages) is not a use: the embed simply has nothing to fill when either side is absent. Calls into a Core module that may be absent go through `base/ports`, as for an unmounted Domain.
-- `python3 scripts/discover-modules.py --explain` prints each Core module with who declares it.
-
 ### What the host resolves to
 
-The host declares `address`, `agent`, `company`, `geonames`, `portal`, `tenant` and `user`. Their closure adds `affiliation`, `party` and `person`. Every application therefore links these ten:
-
-`address`, `affiliation`, `agent`, `company`, `geonames`, `party`, `person`, `portal`, `tenant`, `user`
-
-`activity`, `currency`, `document`, `product` and `work_calendar` come only with a module that declares them. Measured with each catalogue Domain mounted alone:
-
-| Application | Extra Core modules |
-| --- | --- |
-| People, People connector, Supply Chain | none |
-| Finance | `currency` |
-| Factory | `currency`, `product` |
-| Commerce | `currency`, `product` |
-
-Geonames is in every application because Company and Address depend on it. A new Core module (Consent, later) needs no entry anywhere: it is linked when something declares it, as Activities ([ADR 24](24-shared-activities-in-core.md)) already is.
+The host's direct requirements are in [`apps/web/Cargo.toml`](../../../apps/web/Cargo.toml). Run `python3 scripts/discover-modules.py --explain` to see which Core modules the current composition links and who declares each one.
 
 ## Consequences
 
