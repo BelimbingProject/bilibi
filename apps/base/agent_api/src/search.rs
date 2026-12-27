@@ -1,14 +1,18 @@
 use std::collections::BTreeSet;
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+}
+
 pub fn tokens(text: &str) -> BTreeSet<String> {
-    text.to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
+    words(&text.to_lowercase())
         .filter(|word| {
-            !word.is_empty()
-                && ![
-                    "a", "an", "the", "of", "for", "to", "in", "on", "and", "or", "by", "with",
-                    "my", "me", "i", "please",
-                ]
-                .contains(word)
+            ![
+                "a", "an", "the", "of", "for", "to", "in", "on", "and", "or", "by", "with", "my",
+                "me", "i", "please",
+            ]
+            .contains(word)
         })
         .map(stem)
         .collect()
@@ -21,16 +25,65 @@ const FILLER: &[&str] = &[
     "you", "your", "he", "she", "his", "her", "they", "them", "their", "this", "that", "these",
     "those", "there",
 ];
-/// The words of a request that say what is wanted, or all of them when it holds
-/// nothing but filler.
-pub fn request(text: &str) -> BTreeSet<String> {
+
+pub struct Request {
+    // Dropping “me” before comparing titles would turn “Alert me” into “alert”.
+    lowercase: String,
+    terms: BTreeSet<String>,
+}
+
+pub fn request(text: &str) -> Request {
     let mut words = tokens(text);
     let filler: BTreeSet<String> = FILLER.iter().map(|word| stem(word)).collect();
     if !words.is_subset(&filler) {
         words.retain(|word| !filler.contains(word));
     }
-    words
+    Request {
+        lowercase: text.to_lowercase(),
+        terms: words,
+    }
 }
+
+/// Higher variants outrank any number of partial word matches.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub enum Match {
+    Partial,
+    Phrase,
+    Title,
+    Key,
+}
+
+pub fn rank(
+    query: &Request,
+    key: &str,
+    title: &str,
+    keywords: &[&str],
+    summary: &str,
+    body: Option<&str>,
+) -> Option<(Match, u64)> {
+    if query.terms.is_empty() {
+        return Some((Match::Partial, 0));
+    }
+    let score = score(&query.terms, key, title, keywords, summary, body);
+    if score == 0 {
+        return None;
+    }
+    let exact = |field: &str| words(&query.lowercase).eq(words(&field.to_lowercase()));
+    let kind = if exact(key) {
+        Match::Key
+    } else if exact(title) {
+        Match::Title
+    } else if keywords
+        .iter()
+        .any(|keyword| keyword.contains(char::is_whitespace) && exact(keyword))
+    {
+        Match::Phrase
+    } else {
+        Match::Partial
+    };
+    Some((kind, score))
+}
+
 fn stem(word: &str) -> String {
     let mut word = word.to_owned();
     let len = word.chars().count();
@@ -58,7 +111,7 @@ fn stem(word: &str) -> String {
 /// preferring exact identity (key/title) and multi-token coverage over loose
 /// description or single-word repeated matches. A keyword of several words is an
 /// everyday phrase ("take away access") and counts as part of the title.
-pub fn score(
+fn score(
     query: &BTreeSet<String>,
     key: &str,
     title: &str,
@@ -66,9 +119,6 @@ pub fn score(
     summary: &str,
     body: Option<&str>,
 ) -> u64 {
-    if query.is_empty() {
-        return 0;
-    }
     let key_tokens = tokens(key);
     let (phrases, words): (Vec<&str>, Vec<&str>) = keywords
         .iter()

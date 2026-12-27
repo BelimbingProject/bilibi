@@ -4,6 +4,7 @@
 use bilibi_agent_api::{
     page::{Call, PageContracts},
     plans::{CommitReview, PlanAuthority, PlanIdentity, PlannedOperation, Plans},
+    Registry, SearchOptions,
 };
 use bilibi_core::agent::{AgentAccess, AgentClaims, Decision, OAuthError, CLIENT_ID};
 use bilibi_database::{Db, Error};
@@ -473,6 +474,30 @@ async fn alerts(
         )
         .await?;
     let staff = colleague_agent.request(None).scope(db).await?;
+    let registry = app.services.get::<Registry>("base/agent_api.registry")?;
+    for (query, expected) in [
+        ("Alert me", ALERT_ME),
+        ("tell me when", ALERT_ME),
+        ("TELL me, when?", ALERT_ME),
+        ("Alert a colleague", ALERT_COLLEAGUE),
+        (ALERT_ME, ALERT_ME),
+    ] {
+        let hits = registry
+            .search(
+                &**db.get().await?,
+                &staff,
+                query,
+                SearchOptions {
+                    limit: 1,
+                    ..Default::default()
+                },
+            )
+            .await?;
+        ensure(
+            hits.first().is_some_and(|hit| hit["key"] == expected),
+            &format!("search for {query:?} puts {expected} first"),
+        )?;
+    }
     let found = contracts
         .read(db, &staff, COLLEAGUES, &json!({"name":"profile"}))
         .await?;
@@ -639,6 +664,18 @@ async fn alerts(
         )
         .await?;
     let staff = colleague_agent.request(None).scope(db).await?;
+    let hits = registry
+        .search(
+            &**db.get().await?,
+            &staff,
+            ALERT_COLLEAGUE,
+            SearchOptions::default(),
+        )
+        .await?;
+    ensure(
+        hits.iter().all(|hit| hit["key"] != ALERT_COLLEAGUE),
+        "even an exact key cannot surface a denied colleague alert",
+    )?;
     ensure(
         contracts
             .read(db, &staff, COLLEAGUES, &json!({}))

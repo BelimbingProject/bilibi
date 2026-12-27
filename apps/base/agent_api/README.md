@@ -70,7 +70,9 @@ break "the agent acts as its person" in the audit trail, so it is never agent
 reach and no agent operation may declare it. Sensitive writes ask the person
 for a code through Base Step-up instead. Search defaults
 to ten results and takes a `limit` up to `SEARCH_LIMIT` (50) at every door. The HTTP door and the command line also take a read/write filter and can include
-unavailable entries. Rankings follow token stemming, exact and prefix field weights, multi-token coverage (preferring entries whose key or title matches every query word), and key tie breaker. Words that say nothing ("we", "which", "is") are ignored in a request. Describe and guide reads also check fresh reach.
+unavailable entries. Describe and guide reads also check fresh reach.
+
+Search ranks an exact key first, then an exact title, then an exact multi-word keyword. It ignores case and treats punctuation as word breaks. This keeps “Alert me” ahead of “Alert a colleague”. Within each group and for other matches, search scores word stems, prefixes and coverage across fields, then breaks ties by key. Only this scoring step drops filler words.
 
 Read dispatch validates the declared input, caps `page_size` at 100, asks normal
 logged Authz authorization, then calls the owner handler. Owners continue to
