@@ -516,7 +516,7 @@
     if (entry.asked) showUnconfirmedNote = false;
     if (meta.guard && pendingPress.has(meta.guard)) return;
     if (meta.sensitive && socket?.readyState !== WebSocket.OPEN) {
-      showError('Wait for the connection, then enter your current password and try again.');
+      showError('Wait for the connection, then try again.');
       return;
     }
     entry.id = ++sequence;
@@ -539,6 +539,7 @@
     if (entry.source) busy(entry.source);
     queued.push(entry);
     flush();
+    return true;
   }
 
   function encode(entry) {
@@ -1577,22 +1578,22 @@
     if (!form.dataset.event) return;
     event.preventDefault();
     if (form.hasAttribute('data-change') && !form.dataset.submitEvent) return sendChange(form, true, true);
-    const values = formValues(form, event.submitter, true);
-    let sensitive = false;
-    for (const el of form.elements) {
-      if (!submitPassword(el)) continue;
-      if (el.value) sensitive = true;
-      el.value = '';
-    }
     const target = ownerTarget(form);
     const source = event.submitter || form;
     const type = form.dataset.submitEvent || form.dataset.event;
     if (type === 'params') {
-      enqueue({type: 'params', params: values}, {source, form, loading: true, pressed: true, sensitive});
+      const values = formValues(form, event.submitter);
+      enqueue({type: 'params', params: values}, {source, form, loading: true, pressed: true});
     } else if (type === 'save') {
-      enqueue({type: 'event', target, payload: {type, edit: {...values, id: Number(values.id), version: Number(values.version)}}}, {source, form, guard: form, asked: true, pressed: true, sensitive});
+      const values = formValues(form, event.submitter);
+      enqueue({type: 'event', target, payload: {type, edit: {...values, id: Number(values.id), version: Number(values.version)}}}, {source, form, guard: form, asked: true, pressed: true});
     } else {
-      enqueue({type: 'event', target, payload: {type, ...values}}, {source, form, guard: form, asked: true, pressed: true, sensitive});
+      const values = formValues(form, event.submitter, true);
+      const passwords = [...form.elements].filter(submitPassword);
+      const sensitive = passwords.some((el) => el.value);
+      if (enqueue({type: 'event', target, payload: {type, ...values}}, {source, form, guard: form, asked: true, pressed: true, sensitive})) {
+        for (const el of passwords) el.value = '';
+      }
     }
   });
 

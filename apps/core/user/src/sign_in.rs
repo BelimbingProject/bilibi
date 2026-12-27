@@ -949,6 +949,7 @@ impl crate::reset::ResetMail {
         tenant: i64,
         user: i64,
         limits: Limits,
+        identity_already_locked: bool,
     ) -> Result<()> {
         let client = db.get_mut().await?;
         let mut tx = self
@@ -958,6 +959,14 @@ impl crate::reset::ResetMail {
                 Context::system(tenant, PRINCIPAL, "user.sign_in.failed"),
             )
             .await?;
+        if !identity_already_locked
+            && tx.sql().query_opt(
+                "SELECT i.id FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.id=$2 FOR NO KEY UPDATE OF i",
+                &[&tenant, &user],
+            ).await?.is_none()
+        {
+            return tx.rollback().await;
+        }
         let counted = tx
             .mutate(move |sql| {
                 Box::pin(async move {
@@ -981,17 +990,9 @@ impl crate::reset::ResetMail {
             Err(Error::Conflict) => return tx.rollback().await,
             Err(error) => return Err(error),
         };
-        tx.commit().await?;
         if failures < limits.max_failures {
-            return Ok(());
+            return tx.commit().await;
         }
-        let mut tx = self
-            .mutations
-            .begin(
-                &mut *client,
-                Context::system(tenant, PRINCIPAL, "user.sign_in.locked"),
-            )
-            .await?;
         let lock = tx
             .mutate(move |sql| {
                 Box::pin(async move {
@@ -1006,7 +1007,8 @@ impl crate::reset::ResetMail {
                 })
             })
             .await?;
-        tx.commit().await?;
+        tx.commit_operations(&["user.sign_in.failed", "user.sign_in.locked"])
+            .await?;
         if lock.locks == 1 {
             self.notify_sign_in_lock(tenant, user, lock.minutes);
         }

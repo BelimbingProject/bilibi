@@ -157,7 +157,31 @@ pub(super) async fn run(
         failures == 1,
         "only the wrong password counts toward sign-in lockout",
     )?;
+    let set_lock = async |db: &Db, active: bool| -> Result<()> {
+        db.get()
+            .await?
+            .execute(
+                "UPDATE user_credential_attempts a SET locked_until=CASE WHEN $3 THEN now()+interval '1 minute' END FROM users u WHERE u.tenant_id=$1 AND u.id=$2 AND a.identity_id=u.identity_id AND a.kind='sign_in'",
+                &[&scope.tenant(), &scope.user(), &active],
+            )
+            .await?;
+        Ok(())
+    };
+    set_lock(db, true).await?;
     edit["profile[current_password]"] = json!(bilibi_walkthrough_fixture::PASSWORD);
+    let locked = live
+        .update(LiveRequest {
+            db,
+            scope: &scope,
+            credential: &login.token,
+            input: LiveInput::Event(&edit),
+        })
+        .await?;
+    ensure(
+        locked.html.contains("Sign-in is locked.") && mailbox.entries()?.len() == before_change,
+        "an active sign-in lock refuses an email change with the correct password",
+    )?;
+    set_lock(db, false).await?;
     let saved = live
         .update(LiveRequest {
             db,
