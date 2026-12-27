@@ -1440,6 +1440,7 @@ impl Plans {
                 crate::review_batches::record_batch(
                     tx.sql(),
                     &self.registry,
+                    &work_scope,
                     claim.id,
                     operations,
                     &committed,
@@ -1472,14 +1473,11 @@ impl Plans {
             }
         }
         if let Some(receipt) = receipt {
-            if let Err(error) = receipt
-                .save(
-                    tx.sql(),
-                    &work_scope,
-                    &self.stored_answer(operations, &answer),
-                )
-                .await
-            {
+            let stored = match claimed {
+                Some(batch) => json!({"review_rows":batch.row_indices}),
+                None => self.stored_answer(operations, &answer),
+            };
+            if let Err(error) = receipt.save(tx.sql(), &work_scope, &stored).await {
                 tx.rollback().await?;
                 return Err(error.into());
             }

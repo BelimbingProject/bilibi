@@ -1700,7 +1700,10 @@ async fn main() -> Result<(), Error> {
             && replace_refused["result"]["structuredContent"]["fields"]["replaces"].is_array()
             && batch_status == "open"
             && committed_batches.as_array().is_some_and(|b| b.len() == 1 && b[0]["rows"] == json!([0]))
-            && record_refs == json!([{"step":0,"kind":"company","id":batch_0_id}]),
+            && record_refs[0]["step"] == 0 && record_refs[0]["kind"] == "company"
+            && record_refs[0]["id"] == batch_0_id && record_refs[0]["workplace"]["tenant"] == tenant
+            && committed_batches[0].get("results").is_none()
+            && committed_batches[0].get("operations").is_none(),
         (replace_refused, batch_status, committed_batches, record_refs),
     );
     let replay_batch_0 = tool(

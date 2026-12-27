@@ -32,9 +32,33 @@ pub(crate) struct Receipt {
 }
 
 pub(crate) struct Saved {
+    review: Option<String>,
     workplace: Option<Workplace>,
     answer: Value,
     binding: String,
+}
+
+/// A review link must identify the write itself. A returned page may
+/// instead point at a different record or an arbitrary destination.
+pub(crate) fn written_record(entry: &Value) -> Option<(&str, i64)> {
+    let output = &entry["result"]["result"];
+    let (kind, id) = if entry["key"] == "core.company.update" {
+        ("company", output.get("company_id")?)
+    } else {
+        (
+            entry["created"]["kind"].as_str()?,
+            output.pointer(entry["created"]["id_pointer"].as_str()?)?,
+        )
+    };
+    Some((kind, id.as_i64().filter(|id| *id > 0)?))
+}
+
+pub(crate) fn review_record(item: &Value) -> Option<(usize, Workplace, Value)> {
+    let workplace = Workplace::load(item.get("workplace").cloned()).ok()?;
+    let index = usize::try_from(item["step"].as_u64()?).ok()?;
+    let kind = item["kind"].as_str()?;
+    let id = item["id"].as_i64()?;
+    Some((index, workplace, json!({"kind":kind,"id":id.to_string()})))
 }
 
 fn record_reference(authority: &dyn PlanAuthority, entry: &Value) -> Option<Value> {
@@ -107,8 +131,8 @@ impl Receipt {
         answer: &Value,
     ) -> Result<()> {
         let sealed = self.cipher.encrypt(answer, &self.binding)?;
-        let rows = tx.execute("UPDATE base_agent_api_commits SET answer=$4,answered_at=clock_timestamp() WHERE tenant_id=$1 AND request_hash=$2 AND binding=$3 AND answer IS NULL",
-            &[&scope.tenant(), &self.hash, &self.binding, &sealed]).await.map_err(Database::from)?;
+        let rows = tx.execute("UPDATE base_agent_api_commits SET answer=$4,workplace=$5,answered_at=clock_timestamp() WHERE tenant_id=$1 AND request_hash=$2 AND binding=$3 AND answer IS NULL",
+            &[&scope.tenant(), &self.hash, &self.binding, &sealed, &json!(Workplace::capture(scope))]).await.map_err(Database::from)?;
         if rows != 1 {
             return Err(Database::Conflict.into());
         }
@@ -201,21 +225,14 @@ impl Plans {
             }
             return Ok((Some(receipt), None));
         };
-        let workplace = if let Some(review) = review {
-            let agent = scope.agent().ok_or(Error::Forbidden)?;
-            tx.query_opt("SELECT card->'workplace' FROM base_agent_api_reviews WHERE tenant_id=$1 AND user_id=$2 AND connection_id=$3 AND id=$4 AND browser_session_hash=$5 AND erased_at IS NULL AND (status NOT IN ('cancelled','replaced') OR outcome->>'cancelled_by'='upgrade')",
-                &[&tenant,&scope.user(),&agent.connection(),&review.id,&agent.browser_session_fingerprint()])
-                .await.map_err(Database::from)?.ok_or(Error::Forbidden)?.get(0)
-        } else {
-            row.get(3)
-        };
         let answer = receipt.cipher.decrypt(&sealed, &receipt.binding)?;
-        let workplace = Workplace::load(workplace)
+        let workplace = Workplace::load(row.get(3))
             .ok()
             .filter(|w| w.tenant == row.get::<_, i64>(0));
         Ok((
             None,
             Some(Saved {
+                review: review.map(|r| r.id.to_owned()),
                 workplace,
                 answer,
                 binding: identity.credential_binding.clone(),
@@ -246,6 +263,30 @@ impl Plans {
         if live.credential_binding != saved.binding {
             return Err(Error::Forbidden);
         }
+        // Use the live holder in the same snapshot as the record reads.
+        // The encrypted retry receipt names positions, never a second copy
+        // of the records which could outlive erasure of the review.
+        let mut records = std::collections::BTreeMap::new();
+        if let Some(id) = &saved.review {
+            let agent = live.scope.agent().ok_or(Error::Forbidden)?;
+            let session = agent
+                .browser_session_fingerprint()
+                .ok_or(Error::Forbidden)?;
+            let row = tx.query_opt(
+                "SELECT record_refs FROM base_agent_api_reviews WHERE tenant_id=$1 AND user_id=$2 AND connection_id=$3 AND id=$4 AND browser_session_hash=$5 AND erased_at IS NULL AND (status NOT IN ('cancelled','replaced') OR outcome->>'cancelled_by'='upgrade')",
+                &[&live.scope.tenant(), &live.scope.user(), &agent.connection(), id, &session],
+            ).await.map_err(Database::from)?.ok_or(Error::Forbidden)?;
+            let refs: Value = row.get(0);
+            for item in refs.as_array().into_iter().flatten() {
+                if let Some((index, workplace, reference)) = review_record(item) {
+                    if saved.workplace.is_some_and(|w| {
+                        w.tenant == workplace.tenant && w.company == workplace.company
+                    }) {
+                        records.insert(index, reference);
+                    }
+                }
+            }
+        }
         let mut answer = json!({"replayed": true});
         let Some(workplace) = saved.workplace.filter(|w| w.tenant == live.scope.tenant()) else {
             return Ok(answer);
@@ -264,18 +305,11 @@ impl Plans {
             .await
         {
             Ok(scope) if scope.current_company() == workplace.company => scope,
-            Ok(_)
-            | Err(
-                Error::Forbidden
-                | Error::InvalidInput(_)
-                | Error::Backend(Database::Forbidden | Database::Unauthorized),
-            ) => return Ok(answer),
-            Err(error) => return Err(error),
+            _ => return Ok(answer),
         };
         answer["tenant_id"] = json!(workplace.tenant);
         answer["work_company_id"] = json!(workplace.company);
-        let mut results = Vec::new();
-        let mut links = Vec::new();
+
         let refs: Vec<_> = operations
             .iter()
             .enumerate()
@@ -285,33 +319,49 @@ impl Plans {
                 {
                     return None;
                 }
+                if saved.review.is_some() {
+                    let step = saved.answer["review_rows"][index].as_u64()?;
+                    return Some((index, records.get(&(step as usize))?.clone()));
+                }
                 let entry = &saved.answer["results"][index];
                 let reference = record_reference(authority, entry)?;
                 Some((index, reference))
             })
             .collect();
-        if !refs.is_empty() {
-            let input = json!({"references": refs.iter().map(|(_, r)| r).collect::<Vec<_>>()});
-            let read = match self
+        // Optional record reads cannot undo an authenticated confirmation.
+        let original = saved.answer.get("results");
+        if let Ok((results, links)) = self.resolve_receipt(&tx, &scope, &refs, original).await {
+            if !results.is_empty() {
+                answer["results"] = json!(results);
+            }
+            if !links.is_empty() {
+                answer["links"] = json!(links);
+            }
+        }
+        Ok(answer)
+    }
+
+    /// Resolve only the exact saved record. A merge can redirect a reference
+    /// to a different ID. Ordinary plan receipts also pin the original page.
+    pub(crate) async fn resolve_receipt(
+        &self,
+        tx: &Transaction<'_>,
+        scope: &Scope,
+        refs: &[(usize, Value)],
+        original: Option<&Value>,
+    ) -> Result<(Vec<Value>, Vec<Value>)> {
+        let mut results = Vec::new();
+        let mut links = Vec::new();
+        for group in refs.chunks(100) {
+            let input = json!({"references": group.iter().map(|(_, r)| r).collect::<Vec<_>>()});
+            let read = self
                 .registry
-                .call_in(&tx, &scope, "base.records.resolve", &input)
-                .await
-            {
-                Ok(read) => Some(read),
-                Err(
-                    Error::Forbidden
-                    | Error::UnknownOperation
-                    | Error::ChannelNotAllowed
-                    | Error::Backend(Database::Forbidden),
-                ) => None,
-                Err(error) => return Err(error),
-            };
-            for ((index, reference), record) in refs.iter().zip(
-                read.as_ref()
-                    .and_then(|read| read["result"]["references"].as_array())
-                    .into_iter()
-                    .flatten(),
-            ) {
+                .call_in(tx, scope, "base.records.resolve", &input)
+                .await?;
+            let records = read["result"]["references"]
+                .as_array()
+                .ok_or(Error::Forbidden)?;
+            for ((index, reference), record) in group.iter().zip(records) {
                 if !record["label"].is_string()
                     || record["id"] != reference["id"]
                     || record["kind"] != reference["kind"]
@@ -320,7 +370,7 @@ impl Plans {
                 }
                 let mut result = json!({"index":index,"kind":record["kind"],"id":record["id"]});
                 if record["path"].is_string()
-                    && record["path"] == saved.answer["results"][*index]["path"]
+                    && original.is_none_or(|items| record["path"] == items[*index]["path"])
                 {
                     result["path"] = record["path"].clone();
                 }
@@ -328,18 +378,13 @@ impl Plans {
             }
         }
         if !results.is_empty() {
-            let origin = bilibi_system_instance::Instance::resolve(&self.settings, &tx)
+            let origin = bilibi_system_instance::Instance::resolve(&self.settings, tx)
                 .await?
                 .origin;
-            crate::result_page::receipt_links(&tx, self, &scope, &origin, &mut results, &mut links)
+            crate::result_page::receipt_links(tx, self, scope, &origin, &mut results, &mut links)
                 .await?;
-            answer["results"] = json!(results);
-            if !links.is_empty() {
-                answer["links"] = json!(links);
-            }
         }
-        tx.commit().await.map_err(Database::from)?;
-        Ok(answer)
+        Ok((results, links))
     }
 
     pub(crate) fn stored_answer(&self, operations: &[PlannedOperation], answer: &Value) -> Value {

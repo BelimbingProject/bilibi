@@ -818,7 +818,13 @@ async fn run_tool(
             })?;
             Ok(session
                 .reviews
-                .status(db, session.scope, &review_id, wait_seconds)
+                .status_with(
+                    db,
+                    session.scope,
+                    &review_id,
+                    wait_seconds,
+                    Some((plans, session.authority)),
+                )
                 .await?)
         }
         "review_outcome" if args.len() == 3 => {
@@ -1173,7 +1179,7 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "review_status",
-            "Learn the outcome of a review_entries card or browser review without asking the person to retype it. Wait at most 25 seconds, then call again while status is open. When status is saved or edited_and_saved, immediately tell the person what was saved and include the returned Bilibi links (`links`) in your reply without waiting to be asked.",
+            "Check a review without repeating a write. saved_rows lists confirmed zero-based rows even before finalisation. Read the records for values. Wait at most 25 seconds, then call again while status is open. When status is saved or edited_and_saved, immediately tell the person what was saved and include the returned Bilibi links (`links`) in your reply without waiting to be asked.",
             json!({"review_id": {"type":"string","pattern":"^[0-9a-f]{32}$","description":"Required. The review_id returned by review_entries."}, "wait_seconds":{"type":"integer","minimum":0,"maximum":25,"description":"Wait up to 25 seconds for the review to change before answering."}}),
             true,
         ),
@@ -1200,7 +1206,7 @@ pub fn tools() -> Vec<Value> {
         app_tool(
             "review_outcome",
             "Record what the shared review card showed its person.",
-            json!({"review_id":{"type":"string","pattern":"^[0-9a-f]{32}$","description":"Required. The review this outcome ends."},"status":{"type":"string","enum":["saved","edited_and_saved","cancelled","refused","uncertain"],"description":"Required. What happened to the review."},"outcome":{"type":"object","additionalProperties":true,"description":"Required. What the card showed its person: summary, final operations, results and links."}}),
+            json!({"review_id":{"type":"string","pattern":"^[0-9a-f]{32}$","description":"Required. The review this outcome ends."},"status":{"type":"string","enum":["saved","edited_and_saved","cancelled","refused","uncertain"],"description":"Required. What happened to the review."},"outcome":{"type":"object","additionalProperties":true,"description":"Required. Include final_rows and summary for an edited selection. Only committed rows count as saved."}}),
         ),
     ]
 }

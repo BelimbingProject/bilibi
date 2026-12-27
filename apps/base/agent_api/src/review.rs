@@ -7,7 +7,7 @@ use crate::{
 use bilibi_database::Db;
 use bilibi_module_registry::{Contribution, Provenance};
 use serde_json::{json, Value};
-use std::time::Duration;
+
 use tokio::sync::broadcast;
 
 const MAX_REVIEW_ENTRIES: usize = 1_000;
@@ -315,11 +315,24 @@ impl Reviews {
         ).await.map_err(bilibi_database::Error::from)?.ok_or(Error::Forbidden)?;
         let mut card: Value = row.get(3);
         let committed_batches: Value = row.get(7);
-        if committed_batches
-            .as_array()
-            .is_some_and(|items| !items.is_empty())
-        {
-            card["committed_batches"] = committed_batches;
+        // Older batches can contain complete owner answers. Restore only
+        // row positions, and never hydrate a saved row with draft values.
+        let mut progress = Vec::new();
+        for batch in committed_batches.as_array().into_iter().flatten() {
+            let rows: Vec<usize> =
+                serde_json::from_value(batch["rows"].clone()).map_err(|_| Error::Forbidden)?;
+            for &index in &rows {
+                if let Some(input) = card["entries"].get_mut(index) {
+                    *input = json!({});
+                }
+                if let Some(op) = card["operations"].get_mut(index) {
+                    op["input"] = json!({});
+                }
+            }
+            progress.push(json!({"rows":rows}));
+        }
+        if !progress.is_empty() {
+            card["committed_batches"] = json!(progress);
         }
         Ok(BrowserReview {
             id: id.to_owned(),
@@ -359,7 +372,7 @@ impl Reviews {
         connection: i64,
         session: &[u8],
         status: &str,
-        mut outcome: Value,
+        outcome: Value,
     ) -> Result<String> {
         if !matches!(
             status,
@@ -371,11 +384,6 @@ impl Reviews {
                 vec!["must be a terminal review outcome".into()],
             )])));
         }
-        // System cancellation markers are written only by Bilibi, never accepted from callers.
-        if let Some(map) = outcome.as_object_mut() {
-            map.remove("cancelled_by");
-        }
-        let terminal = status != "refused";
         let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
         let tx = client
             .transaction()
@@ -383,25 +391,37 @@ impl Reviews {
             .map_err(bilibi_database::Error::from)?;
         let existing = tx
             .query_opt(
-                "SELECT committed_batches FROM base_agent_api_reviews WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND browser_session_hash=$5 AND status IN ('open','refused') FOR UPDATE",
+                "SELECT status,committed_batches,jsonb_array_length(original_operations) FROM base_agent_api_reviews WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND browser_session_hash=$5 AND erased_at IS NULL FOR UPDATE",
                 &[&id, &scope.tenant(), &scope.user(), &connection, &session],
             )
             .await
             .map_err(bilibi_database::Error::from)?
             .ok_or(Error::Forbidden)?;
-        let committed_batches: Value = existing.get(0);
-        crate::review_batches::normalize_outcome_rows(&mut outcome, &committed_batches);
-        let row = tx
-            .query_one(
-                "UPDATE base_agent_api_reviews SET status=CASE WHEN $6 IN ('saved','edited_and_saved') THEN CASE WHEN original_operations=($7::jsonb)->'final_operations' THEN 'saved' ELSE 'edited_and_saved' END ELSE $6 END,outcome=$7,ended_at=CASE WHEN $8 THEN clock_timestamp() END,card=CASE WHEN $8 THEN '{}'::jsonb ELSE card END,original_operations=CASE WHEN $8 THEN '[]'::jsonb ELSE original_operations END,committed_batches=CASE WHEN $8 THEN '[]'::jsonb ELSE committed_batches END WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND browser_session_hash=$5 AND status IN ('open','refused') RETURNING status",
-                &[&id, &scope.tenant(), &scope.user(), &connection, &session, &status, &outcome, &terminal],
-            )
-            .await
-            .map_err(bilibi_database::Error::from)?;
+        let current: String = existing.get(0);
+        if !matches!(current.as_str(), "open" | "refused") {
+            // A lost acknowledgement can only read back the decision.
+            return Ok(current);
+        }
+        let status = crate::review_batches::finish_status(
+            status,
+            &outcome,
+            existing.get(1),
+            existing.get::<_, i32>(2) as usize,
+        )?;
+        let terminal = status != "refused";
+        tx.execute(
+            "UPDATE base_agent_api_reviews SET status=$6,outcome='{}'::jsonb,
+                ended_at=CASE WHEN $7 THEN clock_timestamp() END,
+                card=CASE WHEN $7 THEN '{}'::jsonb ELSE card END,
+                original_operations=CASE WHEN $7 THEN '[]'::jsonb ELSE original_operations END,
+                committed_batches=CASE WHEN $7 THEN '[]'::jsonb ELSE committed_batches END
+             WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND browser_session_hash=$5",
+            &[&id, &scope.tenant(), &scope.user(), &connection, &session, &status, &terminal],
+        ).await.map_err(bilibi_database::Error::from)?;
         tx.commit().await.map_err(bilibi_database::Error::from)?;
         let _ = self.changed.send(id.to_owned());
         self.wake_page(scope.tenant(), scope.user());
-        Ok(row.get(0))
+        Ok(status.to_owned())
     }
 
     /// End reviews when the connection switch moves away from the session
@@ -453,142 +473,12 @@ impl Reviews {
             let _ = self.changed.send(id);
         }
     }
-
-    pub async fn status(
-        &self,
-        db: &mut Db,
-        scope: &bilibi_tenancy::Scope,
-        id: &str,
-        wait_seconds: u64,
-    ) -> Result<Value> {
-        let agent = scope.agent().ok_or(Error::Forbidden)?;
-        let session = agent
-            .browser_session_fingerprint()
-            .ok_or(Error::Forbidden)?;
-        async fn read(
-            db: &Db,
-            scope: &bilibi_tenancy::Scope,
-            id: &str,
-            connection: i64,
-            session: &[u8],
-        ) -> Result<Value> {
-            let client = db.get().await.map_err(bilibi_database::Error::from)?;
-            let row = client.query_opt(
-                "SELECT status,outcome,browser_session_hash=$5 FROM base_agent_api_reviews WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4",
-                &[&id, &scope.tenant(), &scope.user(), &connection, &session],
-            ).await.map_err(bilibi_database::Error::from)?.ok_or(Error::NotFound)?;
-            if !row.get::<_, bool>(2) {
-                return Err(Error::Forbidden);
-            }
-            let status: String = row.get(0);
-            let outcome: Option<Value> = row.get(1);
-            let mut answer = json!({"review_id": id, "status": status, "outcome": outcome});
-            if matches!(status.as_str(), "saved" | "edited_and_saved") {
-                let origin = std::env::var("APP_ORIGIN")
-                    .unwrap_or_default()
-                    .trim_end_matches('/')
-                    .to_owned();
-                let links = outcome_links(answer.get("outcome"), &origin);
-                answer["next"] = json!(crate::result_page::next_instruction(&links));
-                if !links.is_empty() {
-                    answer["links"] = json!(links);
-                }
-            }
-            Ok::<Value, Error>(answer)
-        }
-        let mut receiver = self.changed.subscribe();
-        let first = read(db, scope, id, agent.connection(), session).await?;
-        if !matches!(first["status"].as_str(), Some("open" | "refused")) || wait_seconds == 0 {
-            return Ok(first);
-        }
-        db.release();
-        let wait = Duration::from_secs(wait_seconds.min(25));
-        let _ = tokio::time::timeout(wait, async {
-            loop {
-                if receiver.recv().await.ok().as_deref() == Some(id) {
-                    break;
-                }
-            }
-        })
-        .await;
-        read(db, scope, id, agent.connection(), session).await
-    }
 }
 
 impl Default for Reviews {
     fn default() -> Self {
         Self::new()
     }
-}
-
-fn outcome_links(outcome: Option<&Value>, origin: &str) -> Vec<Value> {
-    fn one(
-        item: &Value,
-        operation: Option<&str>,
-        origin: &str,
-        seen: &mut std::collections::BTreeSet<String>,
-        links: &mut Vec<Value>,
-    ) {
-        let path = item
-            .get("path")
-            .and_then(Value::as_str)
-            .filter(|path| !path.trim().is_empty());
-        let url = item
-            .get("url")
-            .and_then(Value::as_str)
-            .filter(|url| !url.trim().is_empty())
-            .map(str::to_owned)
-            // The operation returned where the record is; make the link.
-            .or_else(|| {
-                path.filter(|path| {
-                    !origin.is_empty() && path.starts_with('/') && !path.starts_with("//")
-                })
-                .map(|path| format!("{origin}{path}"))
-            });
-        let Some(url) = url else {
-            return;
-        };
-        if !seen.insert(url.clone()) {
-            return;
-        }
-        let mut entry = json!({"url": url});
-        if let Some(path) = path {
-            entry["path"] = json!(path);
-        }
-        if let Some(key) = operation.or_else(|| {
-            item.get("operation")
-                .and_then(Value::as_str)
-                .filter(|key| !key.is_empty())
-        }) {
-            entry["operation"] = json!(key);
-        }
-        links.push(entry);
-    }
-    let Some(outcome) = outcome else {
-        return Vec::new();
-    };
-    let mut seen = std::collections::BTreeSet::new();
-    let mut links = Vec::new();
-    if let Some(items) = outcome.get("links").and_then(Value::as_array) {
-        for item in items {
-            one(item, None, origin, &mut seen, &mut links);
-        }
-        if !links.is_empty() {
-            return links;
-        }
-    }
-    let ops = outcome.get("final_operations").and_then(Value::as_array);
-    let Some(results) = outcome.get("results").and_then(Value::as_array) else {
-        return links;
-    };
-    for (index, item) in results.iter().enumerate() {
-        let operation = ops
-            .and_then(|list| list.get(index))
-            .and_then(|op| op.get("key"))
-            .and_then(Value::as_str);
-        one(item, operation, origin, &mut seen, &mut links);
-    }
-    links
 }
 
 pub(crate) fn valid_review_id(id: &str) -> bool {

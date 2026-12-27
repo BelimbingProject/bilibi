@@ -537,7 +537,8 @@ async fn main() -> Result<()> {
             review_a_saved_no_results,
             "saved",
             json!({
-                "summary": {"total": 2, "states": {"excluded": 1, "saved": 1}},
+                "summary": {"total": 2, "states": {"excluded": 1, "done": 1}},
+                "final_rows": [1],
                 "final_operations": [a_op]
             }),
         )
@@ -835,19 +836,16 @@ async fn main() -> Result<()> {
         review_a_uncertain_server_committed,
         review_a_saved_no_results,
     ] {
-        let finished_outcome = client
+        let finished = client
             .query_one(
-                "SELECT outcome FROM base_agent_api_reviews WHERE tenant_id=1 AND id=$1",
+                "SELECT status,outcome FROM base_agent_api_reviews WHERE tenant_id=1 AND id=$1",
                 &[&id],
             )
-            .await?
-            .get::<_, Value>(0);
+            .await?;
         ensure(
-            finished_outcome["final_operations"][0]["input"]["name"] == "[erased]"
-                && finished_outcome["final_operations"][0]["input"]["metadata"] == "[erased]"
-                && finished_outcome["final_operations"][0]["input"]["scope_activities"]
-                    == "[erased]",
-            &format!("sole-proprietorship review {id} scrubs final_operations even when outcome results are null or omitted"),
+            finished.get::<_, String>(0) == "edited_and_saved"
+                && finished.get::<_, Value>(1) == json!({}),
+            &format!("review {id} confirms the included row without retaining its values"),
         )?;
     }
     let role_row = client
