@@ -961,7 +961,7 @@ impl State {
                             actions.push(button(&reject_label, "rejection", "seat", seat)?);
                         }
                     }
-                    if request.state == "awaiting" && request.initiator == scope.user() {
+                    if history.can_recall {
                         actions.push(button("Recall", "recall", "", " ")?);
                     }
                     if !actions.is_empty() {

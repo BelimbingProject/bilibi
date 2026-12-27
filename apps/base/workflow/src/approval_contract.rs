@@ -190,8 +190,7 @@ impl WriteHandler for ApprovalContract {
                         .approval_history_on(sql, scope, number(input, "request")?, 0, 1)
                         .await?;
                     if history.request.case != self.case
-                        || history.request.state != "awaiting"
-                        || history.request.initiator != scope.user()
+                        || !history.can_recall
                         || history.request.version != number(input, "version")?
                     {
                         return Err(Error::Conflict.into());

@@ -646,6 +646,42 @@ fn identity_digest(ids: &ApprovalIdentities) -> String {
         .map(|b| format!("{b:02x}"))
         .collect()
 }
+// Never infer the initiator's original person from today's account links.
+// An impersonator may also have been captured as a participant, so only
+// accept an unambiguous person recorded at submission.
+async fn recall_actor(
+    sql: &Transaction<'_>,
+    scope: &Scope,
+    saved: &ApprovalRequest,
+    adapter: &dyn ApprovalAdapter,
+) -> Result<bool> {
+    if saved.initiator == scope.user() {
+        return Ok(true);
+    }
+    if !adapter.recall_by_person(&saved.case) || scope.impersonator().is_some() {
+        return Ok(false);
+    }
+    let Some(person) = scope.actor().person() else {
+        return Ok(false);
+    };
+    let rows = sql
+        .query(
+            "SELECT kind, identity_id FROM base_workflow_approval_participants
+         WHERE tenant_id=$1 AND request_id=$2 AND role='initiator'",
+            &[&scope.tenant(), &saved.id],
+        )
+        .await?;
+    Ok(rows.len() == 2
+        && rows.iter().all(|r| {
+            let id = r.get::<_, i64>(1);
+            match r.get::<_, &str>(0) {
+                "person" => id == person.get(),
+                "account" => id == saved.initiator,
+                _ => false,
+            }
+        }))
+}
+
 async fn participants(
     sql: &Transaction<'_>,
     scope: &Scope,
@@ -722,6 +758,8 @@ pub struct ApprovalPage {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ApprovalHistory {
+    #[serde(skip)]
+    pub can_recall: bool,
     pub policy: ApprovalPolicy,
     pub policy_version: i64,
     pub policy_digest: String,
@@ -958,7 +996,15 @@ impl Engine {
             None
         };
         let policy=sql.query_one("SELECT policy,version,digest,reason FROM base_workflow_approval_policies WHERE tenant_id=$1 AND id=$2",&[&scope.tenant(),&saved.policy_id]).await?;
+        let can_recall = saved.state == "awaiting"
+            && recall_actor(sql, &scope, &saved, adapter.as_ref()).await?
+            && (!adapter.recall_by_person(&saved.case)
+                || adapter
+                    .inspect(sql, &scope, &subject, ApprovalAccess::Recall)
+                    .await
+                    .is_ok());
         Ok(ApprovalHistory {
+            can_recall,
             policy: serde_json::from_value(policy.get(0)).map_err(|_| Error::Invalid)?,
             policy_version: policy.get(1),
             policy_digest: policy.get(2),
@@ -992,7 +1038,7 @@ impl Engine {
             Self::policy_lock(tx.sql(),&scope,candidate.company,case.key,false).await?;
             let row=tx.sql().query_one("SELECT * FROM base_workflow_approval_requests WHERE tenant_id=$1 AND id=$2 FOR UPDATE",&[&scope.tenant(),&id]).await?;
             let saved=request(&row)?;
-            if saved.state!="awaiting" || saved.version!=version || saved.initiator!=scope.user() || saved.revision!=facts.revision || saved.company!=facts.company {return Err(Error::Conflict);}
+            if saved.state!="awaiting" || saved.version!=version || !recall_actor(tx.sql(),&scope,&saved,adapter.as_ref()).await? || saved.revision!=facts.revision || saved.company!=facts.company {return Err(Error::Conflict);}
             engine.lock_approval_run(tx.sql(),&scope,&saved).await?;
             adapter.apply_in(tx,&scope,&subject,ApprovalOutcome::Recalled,&reason,&json!({})).await?;
             let recall_scope=scope.clone();

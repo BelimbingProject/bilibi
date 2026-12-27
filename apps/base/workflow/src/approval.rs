@@ -118,6 +118,12 @@ pub trait ApprovalAdapter: Send + Sync {
         false
     }
 
+    /// Allow the initiating person to recall through a replacement account.
+    /// Only opt in when the owner re-proves current ownership on recall.
+    fn recall_by_person(&self, _case: &str) -> bool {
+        false
+    }
+
     /// Only an amount safe to show every routed recipient on To do.
     /// Never infer it from private policy facts or a formatted summary.
     fn todo_amount(&self, _subject: &ApprovalSubject) -> Option<bilibi_notifications::TodoAmount> {
