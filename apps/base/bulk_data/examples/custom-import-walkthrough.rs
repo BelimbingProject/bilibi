@@ -543,8 +543,8 @@ async fn main() -> Result<(), Failure> {
             .await?
             == json!([]),
     )?;
-    // Choosing the import step after a check used to remove the results with
-    // their filter, which left no way back to the checked rows.
+    // The results hold the filter, so a step with no rows must keep them:
+    // without it, seeing the checked rows again takes another check.
     let mut page = manager.page(db, id).await?;
     for (step, rows) in [("run", 0), ("preview", 2)] {
         let html = manager
