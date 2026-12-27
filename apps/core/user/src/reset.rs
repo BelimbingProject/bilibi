@@ -358,12 +358,25 @@ impl ResetMail {
         }
     }
 
+    pub(crate) fn notify_sign_in_lock(&self, tenant: i64, user: i64, minutes: i64) {
+        let mail = self.clone();
+        self.background
+            .spawn("the sign-in lock notice", move |mut db| async move {
+                if let Err(error) = mail.mail_lock_notice(&mut db, tenant, user, minutes).await {
+                    bilibi_module_registry::server_log!(
+                        Warning,
+                        "mail: sign-in lock notice for user {user} failed: {error}"
+                    );
+                }
+            });
+    }
+
     /// Tells the account its sign-in is locked for about `minutes`, with a
     /// reset link appended when a token can be issued now (a request within
     /// the last minute already holds one; the mail then points to "Forgot
     /// your password?"). A failed delivery releases the token, as for a
     /// requested reset.
-    pub(crate) async fn mail_lock_notice(
+    async fn mail_lock_notice(
         &self,
         db: &mut Db,
         tenant: i64,

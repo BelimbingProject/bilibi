@@ -296,11 +296,18 @@
       const sent = [...inflight.values()].filter((entry) => entry.ownerForm === form).map((entry) => entry.id);
       preserve(form, Math.max(0, ...sent));
     }
+    for (let index = queued.length - 1; index >= 0; index--) {
+      const entry = queued[index];
+      if (!entry.sensitive) continue;
+      queued.splice(index, 1);
+      settle(entry);
+      unconfirmed = true;
+    }
     const hasDraft = stepUpDraft || drafts.length || [...inflight.values()].some((entry) => entry.form)
       || [...holders].some((holds) => holds());
     for (const entry of inflight.values()) {
       if (entry.guard) {
-        unansweredActions.set(entry.guard, {id: entry.requestId, intent: entry.intent});
+        unansweredActions.set(entry.guard, {id: entry.requestId, intent: entry.sensitive ? null : entry.intent});
       }
       settle(entry);
       entry.onReply?.({type: 'error', message: 'The connection dropped before this change was confirmed. The draft is kept; check the stored value before retrying.'});
@@ -508,13 +515,21 @@
     // A new click replaces the note about the one the drop ate.
     if (entry.asked) showUnconfirmedNote = false;
     if (meta.guard && pendingPress.has(meta.guard)) return;
+    if (meta.sensitive && socket?.readyState !== WebSocket.OPEN) {
+      showError('Wait for the connection, then try again.');
+      return;
+    }
     entry.id = ++sequence;
     entry.requestId = entry.id;
     const last = meta.guard && unansweredActions.get(meta.guard);
-    if (last && JSON.stringify(intent) === JSON.stringify(last.intent)) {
+    if (!meta.sensitive && last?.intent && JSON.stringify(intent) === JSON.stringify(last.intent)) {
       entry.requestId = last.id;
     }
     if (!entry.prepareOriginal && !encode(entry)) return;
+    if (meta.sensitive) {
+      entry.sensitive = true;
+      entry.intent = {type: intent.type, target: intent.target};
+    }
     if (meta.guard) {
       // Keep a retry associated with the original action until it is answered.
       if (entry.requestId === entry.id) unansweredActions.delete(meta.guard);
@@ -524,6 +539,7 @@
     if (entry.source) busy(entry.source);
     queued.push(entry);
     flush();
+    return true;
   }
 
   function encode(entry) {
@@ -558,7 +574,11 @@
         }
       }
       inflight.set(entry.requestId, entry);
-      socket.send(entry.wire);
+      try {
+        socket.send(entry.wire);
+      } finally {
+        if (entry.sensitive) delete entry.wire;
+      }
     }
     loading();
   }
@@ -1165,6 +1185,7 @@
   function sweep(form) {
     const at = ++sequence;
     for (const el of form.elements) {
+      if (submitPassword(el)) continue;
       const now = state(el);
       if (seen.get(el) === now) continue;
       seen.set(el, now);
@@ -1173,13 +1194,20 @@
   }
   function record() {
     for (const form of document.querySelectorAll('form[data-change]')) {
-      for (const el of form.elements) seen.set(el, state(el));
+      for (const el of form.elements) {
+        if (!submitPassword(el)) seen.set(el, state(el));
+      }
     }
+  }
+  // A current password on a validating form belongs only to the submit
+  // event. Keep it in the browser while other fields are being corrected.
+  function submitPassword(el) {
+    return el?.autocomplete === 'current-password' && !!el.form?.dataset.submitEvent;
   }
   function following(el) {
     return ['INPUT', 'SELECT', 'TEXTAREA'].includes(el.tagName) && !!el.form
       && el.form.hasAttribute('data-change') && !preservedForms.has(el.form)
-      && !unanswered(el) && el !== document.activeElement;
+      && !submitPassword(el) && !unanswered(el) && el !== document.activeElement;
   }
 
   function follow(el) {
@@ -1518,11 +1546,12 @@
   // the upload stream (upload.js), never inside an intent. A named submit
   // button adds its value, as a native submission does.
   const editedMarkers = new WeakMap();
-  function formValues(form, submitter) {
+  function formValues(form, submitter, submitting = false) {
     sweep(form);
     const values = {};
     for (const [key, value] of new FormData(form, submitter)) {
       if (value instanceof File) continue;
+      if (!submitting && submitPassword(form.elements.namedItem(key))) continue;
       // The no-JS post carries these. The socket event is the same shape as before.
       if (key === "csrf" || key === "_event") continue;
       if (key.endsWith('[]')) (values[key] ||= []).push(value);
@@ -1549,16 +1578,22 @@
     if (!form.dataset.event) return;
     event.preventDefault();
     if (form.hasAttribute('data-change') && !form.dataset.submitEvent) return sendChange(form, true, true);
-    const values = formValues(form, event.submitter);
     const target = ownerTarget(form);
     const source = event.submitter || form;
     const type = form.dataset.submitEvent || form.dataset.event;
     if (type === 'params') {
+      const values = formValues(form, event.submitter);
       enqueue({type: 'params', params: values}, {source, form, loading: true, pressed: true});
     } else if (type === 'save') {
+      const values = formValues(form, event.submitter);
       enqueue({type: 'event', target, payload: {type, edit: {...values, id: Number(values.id), version: Number(values.version)}}}, {source, form, guard: form, asked: true, pressed: true});
     } else {
-      enqueue({type: 'event', target, payload: {type, ...values}}, {source, form, guard: form, asked: true, pressed: true});
+      const values = formValues(form, event.submitter, true);
+      const passwords = [...form.elements].filter(submitPassword);
+      const sensitive = passwords.some((el) => el.value);
+      if (enqueue({type: 'event', target, payload: {type, ...values}}, {source, form, guard: form, asked: true, pressed: true, sensitive})) {
+        for (const el of passwords) el.value = '';
+      }
     }
   });
 
@@ -1724,6 +1759,7 @@
       unansweredActions.delete(form);
       if (control.type === 'file') return;
       clearFieldErrors(control);
+      if (submitPassword(control)) return;
       if (kind === 'input' && control.dataset.editedMarker) {
         if (!editedMarkers.has(form)) editedMarkers.set(form, new Set());
         editedMarkers.get(form).add(control.dataset.editedMarker);

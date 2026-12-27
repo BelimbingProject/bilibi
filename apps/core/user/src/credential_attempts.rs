@@ -14,7 +14,7 @@ use tokio_postgres::GenericClient;
 /// What is being checked.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Kind {
-    /// A password on the sign-in form.
+    /// The shared sign-in password budget.
     SignIn,
     /// A two-factor check: password re-entry or an authenticator code.
     StepUp,

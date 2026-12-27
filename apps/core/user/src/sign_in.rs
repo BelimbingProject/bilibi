@@ -943,12 +943,16 @@ impl crate::reset::ResetMail {
     /// Nothing is counted while locked. The sign-in form runs this after it
     /// answers (`password_sign_in::password_identity`), so a wrong password on a
     /// real address takes no longer than one on an unknown address.
+    /// Pass `identity_already_locked` only while the caller holds the identity
+    /// lock through this call. Profile uses a separate transaction here so a
+    /// refused save cannot roll back the failed attempt.
     pub(crate) async fn sign_in_failed(
         &self,
         db: &mut Db,
         tenant: i64,
         user: i64,
         limits: Limits,
+        identity_already_locked: bool,
     ) -> Result<()> {
         let client = db.get_mut().await?;
         let mut tx = self
@@ -958,6 +962,14 @@ impl crate::reset::ResetMail {
                 Context::system(tenant, PRINCIPAL, "user.sign_in.failed"),
             )
             .await?;
+        if !identity_already_locked
+            && tx.sql().query_opt(
+                "SELECT i.id FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.id=$2 FOR NO KEY UPDATE OF i",
+                &[&tenant, &user],
+            ).await?.is_none()
+        {
+            return tx.rollback().await;
+        }
         let counted = tx
             .mutate(move |sql| {
                 Box::pin(async move {
@@ -981,17 +993,9 @@ impl crate::reset::ResetMail {
             Err(Error::Conflict) => return tx.rollback().await,
             Err(error) => return Err(error),
         };
-        tx.commit().await?;
         if failures < limits.max_failures {
-            return Ok(());
+            return tx.commit().await;
         }
-        let mut tx = self
-            .mutations
-            .begin(
-                &mut *client,
-                Context::system(tenant, PRINCIPAL, "user.sign_in.locked"),
-            )
-            .await?;
         let lock = tx
             .mutate(move |sql| {
                 Box::pin(async move {
@@ -1006,11 +1010,11 @@ impl crate::reset::ResetMail {
                 })
             })
             .await?;
-        tx.commit().await?;
-        db.release();
-        if lock.locks > 1 {
-            return Ok(());
+        tx.commit_operations(&["user.sign_in.failed", "user.sign_in.locked"])
+            .await?;
+        if lock.locks == 1 {
+            self.notify_sign_in_lock(tenant, user, lock.minutes);
         }
-        self.mail_lock_notice(db, tenant, user, lock.minutes).await
+        Ok(())
     }
 }

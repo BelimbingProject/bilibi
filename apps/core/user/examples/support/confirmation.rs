@@ -118,19 +118,91 @@ pub(super) async fn run(
             .ok_or_else(|| format!("{name} in the profile form").into())
     };
     let before_change = mailbox.entries()?.len();
+    let mut edit = json!({
+        "type":"save_profile",
+        "profile[name]":"Sam Staff",
+        "profile[email]":"viewer@example.test",
+        "profile[landing_menu_id]":"",
+        "profile[version]":hidden(&sent.html, "version")?,
+        "profile[landing_version]":hidden(&sent.html, "landing_version")?,
+    });
+    for (password, error) in [
+        ("", "Enter your current password."),
+        ("wrong", "Current password is incorrect."),
+    ] {
+        edit["profile[current_password]"] = json!(password);
+        let refused = live
+            .update(LiveRequest {
+                db,
+                scope: &scope,
+                credential: &login.token,
+                input: LiveInput::Event(&edit),
+            })
+            .await?;
+        ensure(
+            refused.html.contains(error) && mailbox.entries()?.len() == before_change,
+            "the password field explains a refused save without sending mail",
+        )?;
+    }
+    let failures: i32 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT a.failures FROM user_credential_attempts a JOIN users u ON u.identity_id=a.identity_id WHERE u.tenant_id=$1 AND u.id=$2 AND a.kind='sign_in'",
+            &[&scope.tenant(), &scope.user()],
+        )
+        .await?
+        .get(0);
+    ensure(
+        failures == 1,
+        "only the wrong password counts toward sign-in lockout",
+    )?;
+    let set_lock = async |db: &Db, active: bool| -> Result<()> {
+        db.get()
+            .await?
+            .execute(
+                "UPDATE user_credential_attempts a SET locked_until=CASE WHEN $3 THEN now()+interval '1 minute' END FROM users u WHERE u.tenant_id=$1 AND u.id=$2 AND a.identity_id=u.identity_id AND a.kind='sign_in'",
+                &[&scope.tenant(), &scope.user(), &active],
+            )
+            .await?;
+        Ok(())
+    };
+    set_lock(db, true).await?;
+    edit["profile[current_password]"] = json!(bilibi_walkthrough_fixture::PASSWORD);
+    let locked = live
+        .update(LiveRequest {
+            db,
+            scope: &scope,
+            credential: &login.token,
+            input: LiveInput::Event(&edit),
+        })
+        .await?;
+    ensure(
+        locked.html.contains("Sign-in is locked.") && mailbox.entries()?.len() == before_change,
+        "an active sign-in lock refuses an email change with the correct password",
+    )?;
+    set_lock(db, false).await?;
+    let unavailable = live
+        .update(LiveRequest {
+            db,
+            scope: &scope,
+            credential: &login.token,
+            input: LiveInput::Event(&edit),
+        })
+        .await?;
+    ensure(
+        unavailable
+            .html
+            .contains("This email address is already in use."),
+        "the confirmed edit asks for another address",
+    )?;
+    edit["profile[email]"] = json!("sam.staff@example.test");
     let saved = live
         .update(LiveRequest {
             db,
             scope: &scope,
             credential: &login.token,
-            input: LiveInput::Event(&json!({
-                "type":"save_profile",
-                "profile[name]":"Sam Staff",
-                "profile[email]":"sam.staff@example.test",
-                "profile[landing_menu_id]":"",
-                "profile[version]":hidden(&sent.html, "version")?,
-                "profile[landing_version]":hidden(&sent.html, "landing_version")?,
-            })),
+            input: LiveInput::Event(&edit),
         })
         .await?;
     if !saved
@@ -143,7 +215,31 @@ pub(super) async fn run(
         saved.html.contains("profile-send-verification"),
         "Profile still offers another confirmation link after the change",
     )?;
-    let second = wait_mail(mailbox, before_change).await?;
+    // Both deliveries run after commit and can arrive in either order.
+    wait_mail(mailbox, before_change + 1).await?;
+    let entries = mailbox.entries()?;
+    let parse = |index: usize| -> Result<bilibi_mail::Parsed> {
+        Ok(bilibi_mail::parse(
+            mailbox.read(&entries[index].id)?.as_bytes(),
+            &bilibi_mail::ParseLimits::default(),
+        )?)
+    };
+    let (mut second, mut notice) = (parse(0)?, parse(1)?);
+    if mail_link(&second).is_none() {
+        std::mem::swap(&mut second, &mut notice);
+    }
+    ensure(
+        notice.to.len() == 1
+            && notice.to[0].name.is_none()
+            && notice.to[0].email == "staff@example.test"
+            && notice.from.len() == 1
+            && notice.from[0].name.is_none()
+            && notice.html.is_none()
+            && notice.subject.as_deref() == Some("Your Bilibi sign-in email was changed")
+            && notice.text.as_deref().map(str::trim)
+                == Some("If you didn’t change your sign-in email, contact your administrator immediately."),
+        "only a plain notice goes to the previous sign-in address",
+    )?;
     let second_url = mail_link(&second).ok_or("confirmation link after the email change")?;
     ensure(
         second_url.contains("/verify-email/")
@@ -240,6 +336,7 @@ pub(super) async fn run(
             &login.csrf,
             "Sam Staff",
             "staff@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
         )
         .await?;
     ensure(restored.email_changed, "the original address is restored")?;

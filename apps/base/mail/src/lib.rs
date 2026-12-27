@@ -337,6 +337,12 @@ impl Mailer {
         let rendered = self.render(db, message).await?;
         self.deliver_rendered(db, rendered).await
     }
+
+    pub async fn deliver_unbranded(&self, db: &mut Db, message: &Message) -> Result<Sent> {
+        let from = Address::new(None, &self.sender.email)?;
+        let rendered = render(message, &from, self.limits(db).await?)?;
+        self.deliver_rendered(db, rendered).await
+    }
     /// Sends a workspace's own mail: when the message names no sender, From
     /// carries that workspace's `mail.sender_name` at the installation
     /// address. `tenant` is one the caller proved from its own record or

@@ -77,7 +77,7 @@ Base Records kind `user` names and links staff accounts through the same tenant,
 | `link_person(scope, user, person)` / `unlink(scope, user)` | Assign or clear the account's Person. See [Account administration](#account-administration-k16-srcaccountsrs-srcaccount_ui) |
 | `update_account` / `remove_membership` | Rename a member or remove their membership. See [Account administration](#account-administration-k16-srcaccountsrs-srcaccount_ui) |
 | `invite_member` / `pending_member_invitation` / `revoke_member_invitation` / `member_invitation` / `accept_member_invitation` / `accept_new_member_invitation` / `accept_new_member_invitation_with_return` | Prepare or revoke a tenant account, read the safe facts for its emailed page and accept it with an existing or new sign-in. See "Membership invitations" |
-| `update_profile(token, csrf, name, email)` / `landing_pages` / `landing_choice` / `landing_route` | The signed-in account's own profile and landing page; no capability |
+| `update_profile(token, csrf, name, email, current_password)` / `landing_pages` / `landing_choice` / `landing_route` | The signed-in account's own profile and landing page; no capability |
 | `send_email_verification(token, csrf)` / `email_verification_status(link)` / `verify_email(link)` | Send, inspect or confirm a [sign-in email link](#token-storage). |
 
 Refusals are `CredentialError` variants a page maps to a field error or flash (`IncorrectPassword`, `Policy`, `InvalidOrExpiredToken`, ...). Unknown, frozen, expired, reused and wrong-email password reset tokens are one indistinguishable `InvalidOrExpiredToken`.
@@ -243,7 +243,11 @@ Use `StaffInlinePicker { .. }.inline()` for a record owner. Supply the selected 
 
 `/settings/profile` (`src/account_ui/profile.rs`) shows the signed-in account's name, email and landing page. To change the name through AI Connect, use `core.user.profile.read` and send the returned version and current email with the new name to `core.user.profile.update`. The same operation saves the browser form. Bilibi checks the version against the current membership and sign-in email before saving.
 
-To change the shared sign-in email, open Profile in your own portable browser session so Bilibi can prove you hold that sign-in. Bilibi normalizes the email and checks its format and availability. The new address takes effect immediately as unconfirmed and ends outstanding password reset links for the sign-in. When confirmation is configured and a send is available, the save queues a confirmation email to the new sign-in mailbox only (`confirmation_queued` in the save result).
+To change the shared sign-in email, open **My settings → Profile** in your own portable browser session. Enter the new address, then fill in **Current password** when the field appears and save. Company-managed accounts and sessions without portable authority show a read-only email. The browser passes the password to the save separately from the operation input, so an AI Connect operation cannot change the address. See [Sign-in attempt limits](#sign-in-attempt-limits) for wrong passwords and active locks.
+
+Bilibi normalizes the new address and checks its format. When you save, Bilibi checks whether the address is already in use after verifying your current password. A saved address takes effect immediately as unconfirmed and ends outstanding password reset links for the sign-in. When confirmation is configured and a send is available, the save queues a confirmation email to the new mailbox (`confirmation_queued` in the save result).
+
+After the save commits, Bilibi makes a best-effort attempt to send a plain notice to the previous sign-in address, even if it was unconfirmed. The notice contains no links, workspace or person names, or new address. A delivery failure leaves the change in place.
 
 In Profile, **Send confirmation link** is available for an unconfirmed sign-in email in the holder's portable browser session when confirmation is configured. Use it to confirm an existing address or to request another link after the [send interval](#token-storage). You can still correct your address during the interval. Open the link and select **Confirm my email address**. If Profile asks you to set up confirmation, contact your administrator. Company sign-in recovery uses the [address verified by the provider](sso.md#recovering-a-company-account). SCIM `userName` is tenant-local provisioning data.
 
@@ -449,15 +453,15 @@ Two limits, both operator settings (Settings › Session), with these defaults:
 
 | Limit | Default | Setting |
 |---|---|---|
-| Wrong passwords per account before a lock | 5 within 15 minutes | `user.sign_in.max_failures`, `user.sign_in.window_minutes` |
+| Wrong passwords per sign-in before a lock | 5 within 15 minutes | `user.sign_in.max_failures`, `user.sign_in.window_minutes` |
 | Lock length | 1 minute, doubling with each lock in a row, up to 15 | `user.sign_in.lock_minutes` |
 | Attempts per sender address, any account | 10 per minute | `user.sign_in.per_sender_per_minute` |
 
-- **One counter:** wrong passwords share `user_credential_attempts` with two-factor (migration `018-credential-attempts.sql`), kind `sign_in`, counted apart from kind `step_up` so guessing at the form never blocks the owner's own 2FA checks. One window/lock rule: `src/credential_attempts.rs`; sign-in side: the password step in `src/password_sign_in.rs` (`password_identity`) and the limit in `src/sign_in.rs`, before any second-factor challenge.
+- **One password counter:** password sign-in and [sign-in email changes in Profile](#pages) use the same `sign_in` counter for the shared identity (`src/credential_attempts.rs`). Two-factor re-entry uses the separate `step_up` counter. Profile records a wrong current password in a separate transaction so the refused save cannot roll back the count. An active sign-in lock blocks an email change even with the correct password.
 - **A stranger cannot keep it locked:** a wrong password while locked is not counted and never extends the lock.
 - **Hidden from strangers:** a locked account gets the same answer as a wrong password, even with the right one; unknown addresses are not counted per account (the per-sender limit covers them). Over the per-sender limit the form says "Too many sign-in attempts", naming no account.
-- **Visible to the owner:** failures and locks are audited (`user.sign_in.failed`, `user.sign_in.locked`, actor the system principal `sign-in`); the owner is emailed a reset link when the first lock of a run starts (later locks of the same run mail nothing, so a stranger cannot flood the inbox). A customer administrator cannot inspect or clear the shared credential lock.
-- **Same answer time:** a wrong password is counted after the form answers, so a real address answers no slower than an unknown one.
+- **Visible to the owner:** failures and locks are audited (`user.sign_in.failed`, `user.sign_in.locked`, actor the system principal `sign-in`). After the first lock of a run commits, Bilibi starts a background task to send a notice. The notice includes a reset link when Bilibi can issue one. Later locks in the same run send no notice. A customer administrator cannot inspect or clear the shared credential lock.
+- **Same answer time on the sign-in form:** a wrong password is counted in the background, so recording the failure adds no delay to the reply.
 - **Ends:** when the lock expires or after the holder's password reset. A successful sign-in forgets the count and the run of locks.
 
 ## Personal data
