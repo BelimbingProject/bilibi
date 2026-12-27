@@ -9,11 +9,23 @@ pub(crate) struct Hierarchy;
 impl AccessQuestion for Hierarchy {
     type Answer = Vec<i64>;
 }
+/// The tenant's own companies ([`crate::setup::tenant_own`]).
+#[derive(Eq, Hash, PartialEq)]
+pub(crate) struct Own;
+impl AccessQuestion for Own {
+    type Answer = Vec<i64>;
+}
 /// The companies the tenant trades with.
 #[derive(Eq, Hash, PartialEq)]
 pub(crate) struct Trading;
 impl AccessQuestion for Trading {
     type Answer = Vec<i64>;
+}
+/// Which of them are customers and which are vendors.
+#[derive(Eq, Hash, PartialEq)]
+pub(crate) struct Partners;
+impl AccessQuestion for Partners {
+    type Answer = crate::operating::PartnerLinks;
 }
 /// Every company the tenant operates.
 #[derive(Eq, Hash, PartialEq)]

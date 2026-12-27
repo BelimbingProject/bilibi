@@ -161,7 +161,8 @@ pub async fn create(
     let input = validate(input, None)?;
     let masked = fields(tx.sql(), scope).await?;
     restricted_input(&input, &masked)?;
-    bilibi_company::authorize_target(tx.sql(), scope, input.organisation_id.get(), CREATE).await?;
+    bilibi_company::authorize_record_target(tx.sql(), scope, input.organisation_id.get(), CREATE)
+        .await?;
     lock_owners(tx, scope, &input).await?;
     let tenant = scope.tenant();
     let affiliation = insert(tx, tenant, input).await?;
@@ -176,7 +177,7 @@ async fn lock_existing(
 ) -> Result<Affiliation> {
     // Endpoints never change, so this unlocked lookup only chooses lock targets.
     let identity = raw(tx.sql(), scope, id, false).await?;
-    bilibi_company::authorize_target(
+    bilibi_company::authorize_record_target(
         tx.sql(),
         scope,
         identity.affiliation.organisation_id.get(),
@@ -509,7 +510,8 @@ pub async fn preview_contact(
 ) -> Result<ContactFacts> {
     authorize_key(client, scope, CREATE).await?;
     let facts = facts.validate(None)?;
-    bilibi_company::authorize_target(client, scope, facts.organisation_id.get(), CREATE).await?;
+    bilibi_company::authorize_record_target(client, scope, facts.organisation_id.get(), CREATE)
+        .await?;
     preview_work(
         client,
         scope,
@@ -533,7 +535,7 @@ pub async fn preview_write(
 ) -> Result<Affiliation> {
     authorize_key(client, scope, capability).await?;
     let current = raw(client, scope, id, false).await?;
-    bilibi_company::authorize_target(
+    bilibi_company::authorize_record_target(
         client,
         scope,
         current.affiliation.organisation_id.get(),

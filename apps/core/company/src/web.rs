@@ -1611,8 +1611,13 @@ impl CompanyPage {
                     _ => return Err(Error::Invalid),
                 };
                 if get("type") == "request_remove_activity" {
-                    crate::organisation::authorize_target(&**client, scope, id, crate::UPDATE)
-                        .await?;
+                    crate::organisation::authorize_record_target(
+                        &**client,
+                        scope,
+                        id,
+                        crate::UPDATE,
+                    )
+                    .await?;
                     let index: usize = get("index").parse().map_err(|_| Error::Invalid)?;
                     let activity = activities
                         .get(index)

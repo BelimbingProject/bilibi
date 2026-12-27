@@ -32,7 +32,7 @@ use bilibi_ui::{
 };
 use serde_json::{json, Value};
 use std::{
-    collections::{hash_map, BTreeMap, HashMap},
+    collections::{btree_map, hash_map, BTreeMap, HashMap},
     sync::{Arc, LazyLock},
 };
 
@@ -384,9 +384,10 @@ impl Panel {
                 Err(error) => return Err(error),
             },
             Host::Organisation(id) => {
-                bilibi_company::require_writable(&**client, scope, id.get(), false)
-                    .await
-                    .is_ok()
+                bilibi_company::may_change_record(&**client, scope, id.get()).await?
+                    && bilibi_company::require_writable(&**client, scope, id.get(), false)
+                        .await
+                        .is_ok()
             }
         })
     }
@@ -747,6 +748,15 @@ impl Panel {
         let total_pages = total.div_ceil(self.list.page_size);
         self.list.clamp_to_last_page(total_pages, true);
         let page = self.list.paginate(&entries);
+        // A contact at a company the reader may not change has no controls.
+        let mut changeable = BTreeMap::new();
+        for entry in page.entries {
+            let company = entry.affiliation.affiliation.organisation_id.get();
+            if let btree_map::Entry::Vacant(slot) = changeable.entry(company) {
+                let may = bilibi_company::may_change_record(&**client, scope, company).await?;
+                slot.insert(may);
+            }
+        }
         let counts = page.counts;
         if self.rows_changed {
             self.columns.load(page.entries, Entry::key);
@@ -756,7 +766,8 @@ impl Panel {
         let mut rows = Vec::with_capacity(page.entries.len());
         for entry in page.entries {
             let key = entry.key();
-            let linked = entry.affiliation.unlinked_at.is_none();
+            let linked = entry.affiliation.unlinked_at.is_none()
+                && changeable[&entry.affiliation.affiliation.organisation_id.get()];
             let (kind, href) = match self.host {
                 Host::Person(_) => ("core/company", format!("/companies/{}", entry.party_id)),
                 Host::Organisation(_) => ("core/person", format!("/contacts/{}", entry.party_id)),
@@ -1336,7 +1347,17 @@ impl Panel {
                         Err(
                             ContractError::Forbidden | ContractError::Backend(Error::Forbidden),
                         ) => {
-                            self.form_notice = if company {
+                            let client = db.get().await?;
+                            let id = input.organisation_id.get();
+                            self.form_notice = if !bilibi_company::may_change_record(
+                                &**client, scope, id,
+                            )
+                            .await?
+                            {
+                                bilibi_company::record_refusal(&**client, scope, id)
+                                    .await?
+                                    .into()
+                            } else if company {
                                 "The contact was not added: you may not add it, a work contact is hidden from you, or the company or contact refuses new links.".into()
                             } else {
                                 "The affiliation was not added: you may not add it, a work contact is hidden from you, or the company or person refuses new links.".into()

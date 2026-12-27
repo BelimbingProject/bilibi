@@ -425,7 +425,7 @@ async fn writable(
     scope: &Scope,
     company: i64,
 ) -> Result<Writable> {
-    match organisation::authorize_target(client, scope, company, UPDATE).await {
+    match organisation::authorize_record_target(client, scope, company, UPDATE).await {
         Ok(_) => {}
         Err(Error::Forbidden) => return Ok(Writable::Forbidden),
         Err(e) => return Err(e),
@@ -1885,8 +1885,8 @@ impl LiveState<Scope, Error> for LinksPage {
 }
 
 /// The Relationships card of a record page:
-/// the party's current links, read-only, with Manage leading a company's
-/// readers to its administration page.
+/// the party's current links, read-only, with a link to a company's
+/// relationships page: Manage for those who may change it, View for others.
 struct Panel {
     shared: Arc<Shared>,
     framed: bool,
@@ -1926,14 +1926,26 @@ impl Panel {
         let heading = format!("{}-heading", self.id);
         let card = format!("{}-card", self.id);
         let manage_id = format!("{}-manage", self.id);
+        let editable = match self.party {
+            PartyId::Organisation(company) => {
+                let client = db.get().await?;
+                bilibi_authz::holds_proof(&**client, scope, UPDATE).await?
+                    && organisation::may_change_record(&**client, scope, company.get()).await?
+            }
+            PartyId::Person(_) => false,
+        };
         let (actions, description) = match self.party {
             PartyId::Organisation(company) => (
                 render(&ActionLink {
                     id: &manage_id,
-                    icon: "manage",
-                    title: "Manage relationships",
+                    icon: if editable { "manage" } else { "" },
+                    title: if editable {
+                        "Manage relationships"
+                    } else {
+                        "View relationships"
+                    },
                     href: &format!("/companies/{}/relationships", company.get()),
-                    body: Html::text("Manage"),
+                    body: Html::text(if editable { "Manage" } else { "View" }),
                     ..ActionLink::default()
                 })?,
                 "Related companies and people, such as customers, vendors and partners.",

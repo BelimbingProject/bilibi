@@ -6,14 +6,13 @@
 //! One rule serves both, the same the company pages follow: a read needs
 //! `admin.company.view` now and a company live in the actor's own tenant
 //! (the detail page's rule); a write needs `admin.company.update` (purge,
-//! `.delete`), the actor's company-administration reach (current company, or any with
-//! `admin.company.tenant-wide.manage`) and an unarchived company. Missing and
+//! `.delete`), the actor's reach over the record (`authorize_record_target`) and an unarchived company. Missing and
 //! cross-tenant companies are `NotFound`; a denied or archived one is
 //! `Forbidden`. A company's documents are filed under the company itself: an
 //! artifact reference naming another subject is refused.
 use crate::{
     contributions::{DELETE, UPDATE, VIEW},
-    organisation::Directory,
+    organisation::{reaches_record, Directory},
 };
 use bilibi_artifacts::{Operation, Owner, Reference};
 use bilibi_authz::authorize_proof;
@@ -55,7 +54,14 @@ pub(crate) async fn authorize(
             .map(|_| ())
             .ok_or(Error::NotFound);
     }
-    let company = Directory.target(client, scope, id, capability).await?;
+    authorize_proof(client, scope, capability).await?;
+    let company = Directory
+        .lookup(client, scope, id)
+        .await?
+        .ok_or(Error::NotFound)?;
+    if !reaches_record(client, scope, id.get()).await? {
+        return Err(Error::Forbidden);
+    }
     if company.archived {
         return Err(Error::Forbidden);
     }

@@ -44,7 +44,10 @@ pub use work_access::{
     authorize_work_target, bind_work_access, reaches_work, work_companies, work_keys, WorkAccess,
 };
 
-pub use contributions::{CAPABILITIES, CREATE, DELETE, LIST, TENANT_WIDE, UPDATE, VIEW};
+pub use contributions::{
+    CAPABILITIES, CREATE, CUSTOMERS, DELETE, LIST, SALES_ROLE, SUPPLY_CHAIN_ROLE, TENANT_WIDE,
+    UPDATE, VENDORS, VIEW,
+};
 pub use duplicates::{
     create_matches, duplicates, CreateAnyway, CreateMatches, DuplicateCandidate, DuplicateQuery,
 };
@@ -73,9 +76,10 @@ pub use lifecycle::{
 };
 // A company as another owner reads, authorizes or writes into it.
 pub use organisation::{
-    authorize_target, create, identity, list_tenant_company_ids, preview_create,
-    preview_create_with_fields, reachable, require_live, require_writable, require_writable_in,
-    search, CreateOutcome, CreatePreview, Directory, Entry as SearchEntry, Identity, NewCompany,
+    authorize_new_record, authorize_record_target, authorize_target, create, identity,
+    list_tenant_company_ids, may_change_record, preview_create, preview_create_with_fields,
+    reachable, record_refusal, require_live, require_writable, require_writable_in, search,
+    CreateOutcome, CreatePreview, Directory, Entry as SearchEntry, Identity, NewCompany,
     SearchPage, SearchQuery, ValidCompany, RESTRICTABLE,
 };
 pub use primary::{
@@ -473,7 +477,7 @@ pub(crate) async fn edit_in(
 ) -> Result<()> {
     edit.validate()?;
     let scope = scope.clone();
-    organisation::authorize_target(tx.sql(), &scope, edit.id, UPDATE).await?;
+    organisation::authorize_record_target(tx.sql(), &scope, edit.id, UPDATE).await?;
     if restrictions(tx.sql(), &scope).await?.contains(&edit.field) {
         return Err(Error::Forbidden);
     }

@@ -32,6 +32,31 @@ pub(crate) async fn trading_targets(client: &dyn ProofClient, scope: &Scope) -> 
     scope.remembered(answers::Trading, ask).await
 }
 
+/// The companies a current link names as a customer or prospect, and those one
+/// names as a vendor. A company may be in both.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PartnerLinks {
+    pub(crate) customers: Vec<i64>,
+    pub(crate) vendors: Vec<i64>,
+}
+pub(crate) async fn partner_links(client: &dyn ProofClient, scope: &Scope) -> Result<PartnerLinks> {
+    let ask = async {
+        let mut links = PartnerLinks::default();
+        for (codes, ids) in [
+            (&["customer", "prospect"][..], &mut links.customers),
+            (&["vendor"][..], &mut links.vendors),
+        ] {
+            *ids = client
+                .query_opt(TRADING_SQL, &[&scope.tenant(), &codes])
+                .await?
+                .ok_or(Error::Internal)?
+                .get(0);
+        }
+        Ok(links)
+    };
+    scope.remembered(answers::Partners, ask).await
+}
+
 /// `Operating` is a company the tenant trades as. `Trading` is a customer,
 /// vendor or prospect. `Missing` is deleted, another tenant, or not a company.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

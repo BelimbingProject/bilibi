@@ -161,8 +161,7 @@ impl Departments {
     async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
         let client = db.get().await?;
         let (company, _) = crate::detail(&**client, scope, self.company_id).await?;
-        let can_target = bilibi_authz::holds(&**client, scope, crate::TENANT_WIDE).await?
-            || crate::organisation::reaches_without_tenant_wide(scope, self.company_id);
+        let can_target = crate::may_change_record(&**client, scope, self.company_id).await?;
         let can_update = bilibi_authz::holds(&**client, scope, crate::UPDATE).await?
             && can_target
             && !company.archived();

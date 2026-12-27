@@ -10,6 +10,8 @@ pub const CREATE: &str = "admin.address.create";
 pub const UPDATE: &str = "admin.address.update";
 pub const DELETE: &str = "admin.address.delete";
 const CAPS: &[&str] = &[VIEW, LIST, CREATE, UPDATE, DELETE];
+/// What Sales and Supply chain need to keep a company's addresses.
+const EDITOR: &[&str] = &[VIEW, LIST, CREATE, UPDATE];
 const fn role(
     code: &'static str,
     name: &'static str,
@@ -26,7 +28,7 @@ const fn role(
 inventory::submit! { Contribution::new(VOCABULARY, "core/address", Provenance { module: "core/address", source: file!(), line: line!() }, &VocabularyContribution {
     domains: &[], verbs: &[],
     capabilities: &[C::tenant(VIEW), C::tenant(LIST), C::tenant(CREATE), C::tenant(UPDATE), C::tenant(DELETE)],
-    roles: &[role("tenant_owner", "Tenant Owner", CAPS), RoleDefinition::staff(CAPS)],
+    roles: &[role("tenant_owner", "Tenant Owner", CAPS), RoleDefinition::staff(CAPS), RoleDefinition::extension(bilibi_company::SALES_ROLE, EDITOR), RoleDefinition::extension(bilibi_company::SUPPLY_CHAIN_ROLE, EDITOR)],
     system_principals: &[],
 }) }
 

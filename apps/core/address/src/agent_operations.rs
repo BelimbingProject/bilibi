@@ -317,13 +317,7 @@ impl AddressService {
                     bilibi_authz::authorize_key(client, &scope, capability).await?;
                     review["owner"] = match kind {
                         OwnerKind::Company => {
-                            // A company created earlier in this plan cannot be the current desk.
-                            bilibi_authz::authorize_key(
-                                client,
-                                &scope,
-                                bilibi_company::TENANT_WIDE,
-                            )
-                            .await?;
+                            bilibi_company::authorize_new_record(client, &scope).await?;
                             input["company_id"].clone()
                         }
                         OwnerKind::Person => input["person_id"].clone(),

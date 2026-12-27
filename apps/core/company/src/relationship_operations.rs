@@ -464,10 +464,9 @@ impl WriteHandler for Write {
             let client = plan.transaction().ok_or(Error::Internal)?;
             let dates = dates(input)?;
             if references.contains("source_organisation_id") {
-                bilibi_authz::authorize_key(client, scope, "admin.company.tenant-wide.manage")
-                    .await?;
+                crate::authorize_new_record(client, scope).await?;
             } else {
-                crate::authorize_target(
+                crate::authorize_record_target(
                     client,
                     scope,
                     positive(input, "source_organisation_id")?,

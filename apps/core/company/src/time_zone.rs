@@ -58,6 +58,10 @@ impl WriteHandler for Set {
         Box::pin(async move {
             let (company, zone) = input(scope, value)?;
             super::agent_operations::authorize_update_target(client, scope, company).await?;
+            // The zone is a company setting: the current desk or the tenant-wide reach.
+            if !crate::organisation::reaches(client, scope, company).await? {
+                return Err(Error::Forbidden.into());
+            }
             super::agent_operations::reserve_writable_company(client, company, "company_id")?;
             Ok(json!({"company_id": company, "time_zone": zone, "inherits_tenant": zone.is_none()}).into())
         })

@@ -209,7 +209,7 @@ pub(crate) async fn save_detail_in(
     } else {
         field
     };
-    organisation::authorize_target(tx.sql(), scope, id, UPDATE).await?;
+    organisation::authorize_record_target(tx.sql(), scope, id, UPDATE).await?;
     organisation::require_writable(tx.sql(), scope, id, true).await?;
     let row = tx
         .sql()
@@ -292,6 +292,28 @@ pub(crate) async fn save_detail_in(
 
 /// The one owner write for changing or clearing a company's parent.
 ///
+/// A company leaves its parent only with reach over that parent too. The
+/// hierarchy decides which companies are the tenant's own, so detaching the
+/// current desk would otherwise open its former group's records to an account
+/// nobody gave them to ([`organisation::authorize_record_target`]).
+pub(crate) async fn authorize_leaving(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    before: Option<i64>,
+    after: Option<i64>,
+) -> bilibi_database::Result<()> {
+    match before {
+        Some(old) if after != Some(old) => {
+            match organisation::authorize_record_target(client, scope, old, UPDATE).await {
+                // A deleted parent holds no group together.
+                Ok(_) | Err(Error::NotFound) => Ok(()),
+                Err(error) => Err(error),
+            }
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The caller supplies the reviewed mutation transaction. Parent changes
 /// serialize on the tenant before either company row, so concurrent moves
 /// cannot both approve a cycle against uncommitted snapshots.
@@ -307,11 +329,11 @@ pub(crate) async fn save_parent_in(
     let mut companies = vec![id];
     companies.extend(parent);
     for &company in &companies {
-        organisation::authorize_target(tx.sql(), scope, company, UPDATE).await?;
+        organisation::authorize_record_target(tx.sql(), scope, company, UPDATE).await?;
     }
     crate::eligibility::lock_company_rows(tx.sql(), scope, &companies).await?;
     for company in companies {
-        organisation::authorize_target(tx.sql(), scope, company, UPDATE).await?;
+        organisation::authorize_record_target(tx.sql(), scope, company, UPDATE).await?;
     }
     organisation::require_writable(tx.sql(), scope, id, false)
         .await
@@ -319,13 +341,14 @@ pub(crate) async fn save_parent_in(
     let row = tx
         .sql()
         .query_one(
-            "SELECT version FROM companies WHERE tenant_id=$1 AND id=$2",
+            "SELECT version,parent_id FROM companies WHERE tenant_id=$1 AND id=$2",
             &[&scope.tenant(), &id],
         )
         .await?;
     if row.get::<_, i64>(0) != version {
         return Err(Error::Conflict.into());
     }
+    authorize_leaving(tx.sql(), scope, row.get(1), parent).await?;
     if let Some(parent) = parent {
         organisation::require_writable(tx.sql(), scope, parent, false)
             .await

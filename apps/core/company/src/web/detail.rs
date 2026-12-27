@@ -187,20 +187,29 @@ pub(super) async fn detail(
         let connection = db.get().await?;
         crate::detail(&**connection, scope, id).await?
     };
-    let (hierarchy, primary, editable, can_create, settings_allowed, can_target) = {
+    let (hierarchy, primary, refusal, editable, can_create, settings_allowed, can_target) = {
         let connection = db.get().await?;
         let client = &**connection;
         let can_target = crate::organisation::reaches_without_tenant_wide(scope, id)
             || crate::organisation::reaches_tenant(client, scope).await?;
         let can_update = bilibi_authz::holds_proof(client, scope, crate::UPDATE).await?;
-        let editable = can_update && !company.archived() && can_target;
+        let editable = can_update
+            && !company.archived()
+            && crate::may_change_record(client, scope, id).await?;
         let can_create = bilibi_authz::holds(client, scope, crate::CREATE).await?;
         let hierarchy = crate::hierarchy::hierarchy(client, scope, id).await?;
         let primary = crate::primary::is_primary(client, scope, id).await?;
         let settings_allowed = can_open_settings(service, client, scope, id, can_target).await?;
+        // Someone who edits companies is told why this one is read-only.
+        let refusal = if can_update && !editable && !company.archived() {
+            Some(crate::record_refusal(client, scope, id).await?)
+        } else {
+            None
+        };
         (
             hierarchy,
             primary,
+            refusal,
             editable,
             can_create,
             settings_allowed,
@@ -292,6 +301,14 @@ pub(super) async fn detail(
             body: Html::text("This company is archived and read-only. Archiving is final."),
         })?);
     }
+    if let Some(refusal) = refusal {
+        sections.push(render(&Alert {
+            kind: StatusKind::Info,
+            id: "company-read-only-notice",
+            class: "",
+            body: Html::text(refusal),
+        })?);
+    }
     if !hierarchy.ancestors.is_empty() {
         sections.push(parent_chain(&hierarchy)?);
     }
@@ -379,6 +396,7 @@ pub(super) async fn detail(
                     masked: &masked,
                     picklists,
                     editable,
+                    zone_editable: editable && can_target,
                     workspace,
                     display,
                     statuses,
@@ -399,13 +417,13 @@ pub(super) async fn detail(
                     scope,
                     &company,
                     &masked,
-                    can_create && !company.archived(),
+                    can_create && editable,
                     workspace,
                     children_columns,
                 )
                 .await?,
             );
-            sections.push(departments_card(db, scope, id, departments_columns).await?);
+            sections.push(departments_card(db, scope, id, editable, departments_columns).await?);
             let rel = relationships_spec(id);
             sections.push(render(&LivePanelAnchor { id: &rel.id })?);
             mounted_panels.push(rel);
@@ -492,6 +510,7 @@ struct OverviewContext<'a> {
     masked: &'a std::collections::HashSet<String>,
     picklists: &'a bilibi_picklists::PickLists,
     editable: bool,
+    zone_editable: bool,
     workspace: bool,
     display: &'a bilibi_datetime::DisplayContext,
     statuses: &'a CommitStates,
@@ -514,6 +533,7 @@ async fn overview_tab(
         masked,
         picklists,
         editable,
+        zone_editable,
         workspace,
         display,
         statuses,
@@ -682,7 +702,7 @@ async fn overview_tab(
     contact_facts.push(Fact {
         title: "Time zone",
         id: "detail-time-zone",
-        value: time_zone_fact(zone, editable, statuses.get("time_zone"))?,
+        value: time_zone_fact(zone, zone_editable, statuses.get("time_zone"))?,
     });
     for (name, value) in [
         ("email", company.email.as_str()),

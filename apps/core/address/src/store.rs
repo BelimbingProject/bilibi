@@ -427,9 +427,14 @@ async fn lock_owner(
 ) -> WriteResult<()> {
     match owner {
         PartyId::Organisation(id) => {
-            bilibi_company::authorize_target(tx.sql(), scope, id.get(), bilibi_company::UPDATE)
-                .await
-                .map_err(not_found)?;
+            bilibi_company::authorize_record_target(
+                tx.sql(),
+                scope,
+                id.get(),
+                bilibi_company::UPDATE,
+            )
+            .await
+            .map_err(not_found)?;
             bilibi_company::lock_account_company(tx.sql(), scope, id)
                 .await
                 .map_err(company_error)?;
@@ -828,9 +833,14 @@ pub(crate) async fn preview_owner(
 ) -> WriteResult<Value> {
     match owner {
         PartyId::Organisation(id) => {
-            bilibi_company::authorize_target(client, scope, id.get(), bilibi_company::UPDATE)
-                .await
-                .map_err(not_found)?;
+            bilibi_company::authorize_record_target(
+                client,
+                scope,
+                id.get(),
+                bilibi_company::UPDATE,
+            )
+            .await
+            .map_err(not_found)?;
             bilibi_company::require_writable(client, scope, id.get(), false)
                 .await
                 .map_err(company_error)?;

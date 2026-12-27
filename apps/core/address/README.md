@@ -63,7 +63,7 @@ Several owners may share one address.
   Persons' addresses stay readable; `detail` flags those owners `read_only`.
 - Writes: `attach`, `create_and_attach` (a `manual`, `unverified` address
   starting today unless dated), `update_attachment` and `detach`. They are
-  writes to the owner. Company links use `bilibi_company::authorize_target` with `admin.company.update` for the current desk or tenant-wide management. Person links require `admin.person.update`. The owner lock refuses
+  writes to the owner. Company links use `bilibi_company::authorize_record_target` with `admin.company.update`: the current desk, a customer or vendor with the right that covers it, or any company with the tenant-wide permission. Person links require `admin.person.update`. The owner lock refuses
   archived companies (`Archived`) and retired or system Persons
   (`OwnerReadOnly`). Attaching twice is `AlreadyAttached`.
 - `update` of an address any archived company uses is refused (`Archived`).

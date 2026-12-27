@@ -122,7 +122,7 @@ async fn check_transition(
     operation: Operation,
     expected_version: Option<i64>,
 ) -> Result<Transition, LifecycleError> {
-    organisation::authorize_target(client, scope, id, UPDATE).await?;
+    organisation::authorize_record_target(client, scope, id, UPDATE).await?;
     let row = client
         .query_opt(
             "SELECT name,status,version FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL",
@@ -185,7 +185,7 @@ pub async fn apply(
     expected_version: Option<i64>,
 ) -> Result<Company, LifecycleError> {
     let reason = normalize_reason(reason)?.map(str::to_owned);
-    organisation::authorize_target(tx.sql(), scope, id, UPDATE).await?;
+    organisation::authorize_record_target(tx.sql(), scope, id, UPDATE).await?;
     lock_transition(tx.sql(), scope, id, operation).await?;
     crate::eligibility::lock_company_rows(tx.sql(), scope, &[id]).await?;
     let before = check_transition(tx.sql(), scope, id, operation, expected_version).await?;

@@ -13,7 +13,7 @@
 use crate::{
     contributions::{UPDATE, VIEW},
     eligibility::lock_account_company,
-    organisation::{self, authorize_target},
+    organisation::{self, authorize_record_target},
     reference_types::Outcome,
     relationship_roles::{self, RelationshipRole},
     FieldError, WriteError,
@@ -691,7 +691,7 @@ async fn check_assign(
     lock: bool,
 ) -> std::result::Result<Outcome<Assignable>, WriteError> {
     let source = input.source_organisation_id;
-    authorize_target(client, scope, source.get(), UPDATE).await?;
+    authorize_record_target(client, scope, source.get(), UPDATE).await?;
     let mut errors = Vec::new();
     match input.target {
         PartyId::Organisation(target) if target == source => {
@@ -774,7 +774,7 @@ pub async fn assign(
     input: &RelationshipInput,
 ) -> std::result::Result<Outcome<Relationship>, WriteError> {
     crate::setup::refuse(scope)?;
-    authorize_target(tx.sql(), scope, input.source_organisation_id.get(), UPDATE).await?;
+    authorize_record_target(tx.sql(), scope, input.source_organisation_id.get(), UPDATE).await?;
     let target_organisation = match input.target {
         PartyId::Organisation(target) if target != input.source_organisation_id => Some(target),
         _ => None,
@@ -868,12 +868,14 @@ async fn authorize_either_side(
     scope: &Scope,
     link: &Relationship,
 ) -> Result<()> {
-    match authorize_target(client, scope, link.source_organisation_id.get(), UPDATE).await {
+    match authorize_record_target(client, scope, link.source_organisation_id.get(), UPDATE).await {
         Ok(_) => Ok(()),
         Err(Error::Forbidden) => match link.target {
-            PartyId::Organisation(target) => authorize_target(client, scope, target.get(), UPDATE)
-                .await
-                .map(|_| ()),
+            PartyId::Organisation(target) => {
+                authorize_record_target(client, scope, target.get(), UPDATE)
+                    .await
+                    .map(|_| ())
+            }
             PartyId::Person(_) => Err(Error::Forbidden),
         },
         Err(error) => Err(error),

@@ -3,7 +3,7 @@
 //! `core/party`'s `OWNERSHIP`: the `OrganisationId` of a company is its row id,
 //! so every existing id and `/companies/{id}` URL is kept.
 use crate::{
-    contributions::{CREATE, TENANT_WIDE},
+    contributions::{CREATE, CUSTOMERS, TENANT_WIDE, VENDORS},
     Company, FieldError, WriteError, MASK,
 };
 use bilibi_authz::{authorize_key, authorize_proof, decide_proof, holds_proof, restrictions};
@@ -196,6 +196,113 @@ pub async fn authorize_target(
         return Err(Error::Forbidden);
     }
     Ok(id)
+}
+
+/// Authorizes a change to one company's own record: its details, status,
+/// departments, addresses, contacts, relationships and attachments. As
+/// [`authorize_target`], and also a company outside the tenant's own
+/// ([`crate::setup::tenant_own`]) with the right that covers it
+/// (`admin.company.customer.manage` or `admin.company.vendor.manage`, ADR 19).
+/// Desks, sign-in, settings and the primary company use [`authorize_target`].
+pub async fn authorize_record_target(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    id: i64,
+    capability: &str,
+) -> Result<i64> {
+    authorize_key(client, scope, capability).await?;
+    require_live(client, scope, id).await?;
+    crate::setup::admit(client, scope, id).await?;
+    if !reaches_record(client, scope, id).await? {
+        return Err(Error::Forbidden);
+    }
+    Ok(id)
+}
+/// The reach [`authorize_record_target`] proves. The decision it logs is the
+/// customer or vendor right that opens the company, or the tenant-wide one.
+pub(crate) async fn reaches_record(
+    client: &dyn ProofClient,
+    scope: &Scope,
+    id: i64,
+) -> Result<bool> {
+    if reaches_without_tenant_wide(scope, id) {
+        return Ok(true);
+    }
+    let key = partner_right(client, scope, id)
+        .await?
+        .unwrap_or(TENANT_WIDE);
+    Ok(decide_proof(client, scope, key).await?.allowed)
+}
+/// Whether a page may offer changes to this company's record, without logging
+/// a decision. The write proves it again with [`authorize_record_target`].
+pub async fn may_change_record(client: &dyn ProofClient, scope: &Scope, id: i64) -> Result<bool> {
+    Ok(reaches_without_tenant_wide(scope, id)
+        || holds_proof(client, scope, TENANT_WIDE).await?
+        || partner_right(client, scope, id).await?.is_some())
+}
+/// What a person who may not change this company's record is told, naming the
+/// permission to ask for: a tenant's own Sales role may not hold it.
+pub async fn record_refusal(
+    client: &dyn ProofClient,
+    scope: &Scope,
+    id: i64,
+) -> Result<&'static str> {
+    if crate::setup::tenant_own(client, scope).await?.contains(&id) {
+        let desk = match OrganisationId::new(id) {
+            Ok(company) => crate::work_access::reaches(client, scope, company).await?,
+            Err(_) => false,
+        };
+        return Ok(if desk {
+            "You can read this company but not edit it. Switch to it in the top bar first."
+        } else {
+            "You can read this company but not edit it. Ask an administrator for a desk here."
+        });
+    }
+    let linked = crate::operating::partner_links(client, scope).await?;
+    Ok(match (linked.customers.contains(&id), linked.vendors.contains(&id)) {
+        (true, false) => "You can read this customer but not edit it. Ask an administrator for the Edit customers permission.",
+        (false, true) => "You can read this vendor but not edit it. Ask an administrator for the Edit vendors permission.",
+        _ => "You can read this company but not edit it. Ask an administrator for the Edit customers or Edit vendors permission.",
+    })
+}
+/// Reviews a change to a company an earlier step of the same plan creates. It
+/// has no desk and no link yet, so either partner right or the tenant-wide
+/// reach reviews it; the commit proves the real company with
+/// [`authorize_record_target`], which refuses one created inside the tenant's
+/// own group.
+pub async fn authorize_new_record(client: &dyn ProofClient, scope: &Scope) -> Result<()> {
+    if scope.principal().is_some()
+        || holds_proof(client, scope, CUSTOMERS).await?
+        || holds_proof(client, scope, VENDORS).await?
+    {
+        return Ok(());
+    }
+    authorize_proof(client, scope, TENANT_WIDE).await
+}
+/// The customer or vendor right that opens a company outside the tenant's own.
+/// A company linked as only one of the two needs that right; one linked as
+/// both, or not linked yet, opens with either, so nobody is stuck between
+/// adding a company and linking it.
+async fn partner_right(
+    client: &dyn ProofClient,
+    scope: &Scope,
+    id: i64,
+) -> Result<Option<&'static str>> {
+    let customers = holds_proof(client, scope, CUSTOMERS).await?;
+    let vendors = holds_proof(client, scope, VENDORS).await?;
+    if !(customers || vendors) || crate::setup::tenant_own(client, scope).await?.contains(&id) {
+        return Ok(None);
+    }
+    let linked = crate::operating::partner_links(client, scope).await?;
+    let customer = linked.customers.contains(&id);
+    let vendor = linked.vendors.contains(&id);
+    Ok(if customers && (customer || !vendor) {
+        Some(CUSTOMERS)
+    } else if vendors && (vendor || !customer) {
+        Some(VENDORS)
+    } else {
+        None
+    })
 }
 
 /// The Tenancy proof provider bound at boot (`PartyProofs::bind_organisations`):
@@ -791,8 +898,11 @@ async fn check_create_parent(
     let Some(parent) = parent else {
         return Ok(None);
     };
-    if !reaches(client, scope, parent).await? {
-        return Ok(Some(FieldError::new("parent_id", "is outside your desks")));
+    if !reaches_record(client, scope, parent).await? {
+        return Ok(Some(FieldError::new(
+            "parent_id",
+            bilibi_ui::forbidden("add a company under this one"),
+        )));
     }
     match require_writable(client, scope, parent, lock).await {
         Ok(_) => Ok(None),
