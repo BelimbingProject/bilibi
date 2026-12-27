@@ -431,12 +431,12 @@ async fn main() -> Result<()> {
         &addr,
         &origin,
         "/login",
-        "bilibi_return=%2Fsystem%2Finstance",
+        "bilibi_return=%2Fsystem%2Fsettings",
         "login%5Bemail%5D=viewer%40example.test&login%5Bpassword%5D=bilibi-dev",
     )
     .await;
     run.expect(
-        "the instance page needs a Core Administrator, not only its capability",
+        "system settings need settings access, not only instance management",
         viewer.status == 303 && location(&viewer) == "/dashboard",
         location(&viewer),
     );
