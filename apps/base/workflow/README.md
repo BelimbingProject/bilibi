@@ -736,7 +736,7 @@ On **Approval cover**, enter **From** and **Until** in the zone shown on those f
 
 When no active approval type allows cover, the page shows no form, only an empty state saying cover is not available.
 
-Recall is available only while waiting, to the initiating person when the owner permits it. It calls the owner's close handler in the same transaction. Correct a completed effect through the owner's reversal or cancellation operation.
+Recall is available only while waiting, to the initiating account when the owner permits it. An owner that verifies current ownership under lock can opt into `ApprovalAdapter::recall_by_person`. A replacement account must represent the sole initiating person recorded at submission. Impersonation and missing or ambiguous identities never qualify for this exception. It calls the owner's close handler in the same transaction. Correct a completed effect through the owner's reversal or cancellation operation.
 
 ### Deciding with 2FA
 
