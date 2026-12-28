@@ -261,15 +261,12 @@ impl Knowledge {
             kind: row.get(2),
             id: row.get(3),
         };
-        if self
+        let survivor = self
             .records
-            .readable_references(client, &scope, std::slice::from_ref(&record))
+            .readable_target(client, &scope, &record.kind, &record.id)
             .await?
-            .is_empty()
-        {
-            return Err(Error::NotFound);
-        }
-        self.authorize_link_write(client, &scope, &record).await?;
+            .ok_or(Error::NotFound)?;
+        self.authorize_link_write(client, &scope, &survivor).await?;
         Ok(RelatedLink {
             id: row.get(0),
             article_id: row.get(1),

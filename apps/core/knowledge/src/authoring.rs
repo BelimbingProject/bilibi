@@ -97,13 +97,7 @@ async fn check_references(
     links_in: &[Reference],
 ) -> Result<(Option<Reference>, Vec<Reference>)> {
     let checked_source = match source {
-        Some(r) => Some(
-            owner
-                .records
-                .check(client, scope, &r.kind, &r.id)
-                .await?
-                .map_err(|e| Error::refused(e.message()))?,
-        ),
+        Some(record) => Some(owner.check_link_target(client, scope, record).await?),
         None => None,
     };
     if links_in.len() > 25 {

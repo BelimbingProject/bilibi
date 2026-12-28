@@ -1,7 +1,7 @@
 //! Survivor-equivalent membership for a holder's own SQL reads.
 use crate::{Access, Records, Reference};
 use bilibi_database::{Error, Result};
-use bilibi_tenancy::Scope;
+use bilibi_tenancy::{ReadClient, Scope};
 use tokio_postgres::Transaction;
 
 // Redirects collapse on write (`redirect` runs only at READ COMMITTED), so the
@@ -83,22 +83,35 @@ impl Records {
         if !matches!(isolation.as_str(), "repeatable read" | "serializable") {
             return Err(Error::Invalid);
         }
+        Ok(self
+            .readable_target(tx, scope, kind, id)
+            .await?
+            .map(|reference| ReferenceMatch {
+                tenant: scope.tenant(),
+                reference,
+            }))
+    }
+
+    pub async fn readable_target(
+        &self,
+        client: &dyn ReadClient,
+        scope: &Scope,
+        kind: &str,
+        id: &str,
+    ) -> Result<Option<Reference>> {
         let Some(record) = self.kind(kind) else {
             return Ok(None);
         };
         let Some(id) = Self::canonical(record, id) else {
             return Ok(None);
         };
-        let id = Self::redirected(tx, scope.tenant(), kind, std::slice::from_ref(&id))
+        let id = Self::redirected(client, scope.tenant(), kind, std::slice::from_ref(&id))
             .await?
             .remove(&id)
             .unwrap_or(id);
-        if record.owner.authorize(tx, scope, &id).await? != Access::Readable {
+        if record.owner.authorize(client, scope, &id).await? != Access::Readable {
             return Ok(None);
         }
-        Ok(Some(ReferenceMatch {
-            tenant: scope.tenant(),
-            reference: Reference::new(kind, id),
-        }))
+        Ok(Some(Reference::new(kind, id)))
     }
 }

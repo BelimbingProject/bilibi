@@ -44,7 +44,7 @@ Set `core_knowledge_files.staff_only = true` on every restricted binding in the 
 
 Register a `bilibi_knowledge::LinkWriteGuard` with `Contribution::new` under `bilibi_knowledge::LINK_WRITE_GUARDS`, using the exact Base Records kind as the contribution ID. Duplicate or unknown kinds fail at startup. Kinds without a guard keep the usual article and record checks.
 
-The guard receives the caller’s proof client, fresh scope and checked record reference. Use that client to check write access. Only `Ok(true)` permits the change. Preview and commit both check inline links on creation, standalone links and unlinking by ID or reference. Linking checks the resolved record. Unlinking checks the stored reference. See the [walkthrough](examples/knowledge-walkthrough.rs) for a registration.
+The guard receives the caller’s proof client, fresh scope and resolved record reference. Use that client to check write access. Only `Ok(true)` permits the change. Preview and commit both check source records and inline links on creation, standalone links and unlinking by ID or reference. After a merge, unlinking checks access to the surviving record and removes the exact stored link selected by the caller. See the [walkthrough](examples/knowledge-walkthrough.rs) for a registration.
 
 ## AI-first operations
 

@@ -1652,6 +1652,97 @@ async fn main() -> Result<(), BoxError> {
             ),
             "record guard denies inline links, link and unlink on transaction-local revocation",
         )?;
+        let create_from_record = CreateArticleInput {
+            source: Some(record.clone()),
+            links: Vec::new(),
+            ..create
+        };
+        ensure(
+            matches!(
+                knowledge
+                    .preview_create_article(tx.sql(), &manager, &create_from_record)
+                    .await,
+                Err(Forbidden)
+            ) && matches!(
+                knowledge
+                    .draft_from(
+                        &mut tx,
+                        &manager,
+                        record.clone(),
+                        "Receiving instructions",
+                        "Instructions",
+                    )
+                    .await,
+                Err(Forbidden)
+            ),
+            "record guard denies source-only creation in preview and commit",
+        )?;
+
+        let survivor_id: i64 = tx
+            .sql()
+            .query_one(
+                "INSERT INTO persons(tenant_id, code, name, kind) \
+                 VALUES ($1, 'receiving_contact', 'Receiving Contact', 'human') RETURNING id",
+                &[&manager.tenant()],
+            )
+            .await?
+            .get(0);
+        let survivor = Reference::new("person", survivor_id.to_string());
+        let records = app
+            .services
+            .get::<bilibi_base::records::Records>(bilibi_base::records::SERVICE)?;
+        records
+            .redirect(&mut tx, &manager, &record.kind, &record.id, &survivor.id)
+            .await?;
+        tx.sql()
+            .execute(
+                "INSERT INTO walkthrough_link_writers(tenant_id,person_id,user_id) VALUES ($1,$2,$3)",
+                &[&manager.tenant(), &survivor_id, &manager.user()],
+            )
+            .await?;
+        let created = knowledge
+            .draft_from(
+                &mut tx,
+                &manager,
+                record.clone(),
+                "Receiving instructions",
+                "Instructions",
+            )
+            .await?;
+        ensure(
+            created.source.as_ref() == Some(&survivor),
+            "creating from a merged source stores its writable survivor",
+        )?;
+        let survivor_link = knowledge
+            .link_record(&mut tx, &manager, warehouse_id, &survivor)
+            .await?;
+        let stored_target = UnlinkTarget::Record(record.clone());
+        let preview = knowledge
+            .preview_unlink_record(tx.sql(), &manager, warehouse_id, &stored_target)
+            .await?;
+        let removed = knowledge
+            .unlink_record(&mut tx, &manager, warehouse_id, &target)
+            .await?;
+        ensure(
+            preview.id == original_link.id
+                && removed == *record
+                && matches!(
+                    knowledge
+                        .preview_unlink_record(tx.sql(), &manager, warehouse_id, &stored_target)
+                        .await,
+                    Err(bilibi_database::Error::NotFound)
+                )
+                && knowledge
+                    .preview_unlink_record(
+                        tx.sql(),
+                        &manager,
+                        warehouse_id,
+                        &UnlinkTarget::LinkId(survivor_link.id),
+                    )
+                    .await?
+                    .record == survivor,
+            "unlink checks the writable survivor and removes only the predecessor link",
+        )?;
         tx.rollback().await?;
     }
     write(
