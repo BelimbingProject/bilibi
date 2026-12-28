@@ -6,7 +6,7 @@ pub(crate) mod ui;
 pub(crate) use operations::{CREATE, DELETE, RESTORE, UPDATE};
 pub(crate) use sweep::{Sweep, SERVICE};
 
-use crate::{contributions::CHAT_VIEW, working::PROVIDER_CLIENT, AgentAccess};
+use crate::{contributions::CHAT_VIEW, AgentAccess};
 use bilibi_agent_api::{self as api, invalid};
 use bilibi_database::{Change, Error, MutationTransaction};
 use bilibi_party_ids::OrganisationId;
@@ -29,16 +29,21 @@ pub(crate) async fn list(
     client: &impl GenericClient,
     scope: &Scope,
     deleted: bool,
+    id: Option<i64>,
+    page: Option<&bilibi_ui::ListState>,
 ) -> api::Result<Vec<Value>> {
     authorize(client, scope).await?;
+    let limit = page.map(|p| p.page_size as i64);
+    let offset = page.map(|p| p.offset() as i64);
     let rows = client
         .query("SELECT r.id,r.version,r.connection_id,r.company_id,r.request_text,r.frequency,r.at_minute,
                 r.weekday,r.monthday,r.timezone,r.paused,r.next_run_at,r.last_run_at,
                 CASE WHEN r.last_result='queued' THEN COALESCE(m.status, 'expired') ELSE r.last_result END,
-                r.conversation_id,m.status,COALESCE(c.display_label,c.agent_id)
+                r.conversation_id,m.status,COALESCE(c.display_label,c.agent_id),co.name
          FROM core_agent_standing_requests r JOIN core_agent_connections c ON c.id=r.connection_id
+         LEFT JOIN companies co ON co.tenant_id=r.tenant_id AND co.id=r.company_id AND co.deleted_at IS NULL
          LEFT JOIN core_agent_chat_messages m ON m.id=r.message_id AND m.tenant_id=r.tenant_id
-         WHERE r.tenant_id=$1 AND r.user_id=$2 AND (r.deleted_at IS NOT NULL)=$3 ORDER BY r.id", &[&scope.tenant(), &scope.user(), &deleted])
+         WHERE r.tenant_id=$1 AND r.user_id=$2 AND (r.deleted_at IS NOT NULL)=$3 AND ($4::bigint IS NULL OR r.id=$4) ORDER BY r.id LIMIT $5 OFFSET $6", &[&scope.tenant(), &scope.user(), &deleted, &id,&limit,&offset])
         .await
         .map_err(Error::from)?;
     Ok(rows.iter().map(|r| {
@@ -50,8 +55,17 @@ pub(crate) async fn list(
             "timezone":r.get::<_,String>(9),"paused":r.get::<_,bool>(10),
             "next_run_at":at(11),"last_run_at":at(12),"last_result":r.get::<_,Option<String>>(13),
             "conversation_id":r.get::<_,Option<String>>(14),"message_status":r.get::<_,Option<String>>(15),
-            "app":r.get::<_,String>(16)})
+            "app":r.get::<_,String>(16),"company_name":r.get::<_,Option<String>>(17)})
     }).collect())
+}
+
+pub(crate) fn eligible(app: &crate::ConnectionSummary, company: Option<i64>) -> bool {
+    app.enabled
+        && app.revoked_at.is_none()
+        && app.working_available
+        && app.working_tenant_ai_enabled
+        && app.working_in.is_none()
+        && app.pinned_company.is_none_or(|id| Some(id) == company)
 }
 
 struct Request {
@@ -76,11 +90,17 @@ impl Request {
         let previous = if action == operations::Action::Create {
             None
         } else {
-            let old = list(client, scope, action == operations::Action::Restore)
-                .await?
-                .into_iter()
-                .find(|r| r["id"] == input["id"])
-                .ok_or(api::Error::NotFound)?;
+            let id = input["id"].as_i64().ok_or(api::Error::NotFound)?;
+            let old = list(
+                client,
+                scope,
+                action == operations::Action::Restore,
+                Some(id),
+                None,
+            )
+            .await?
+            .pop()
+            .ok_or(api::Error::NotFound)?;
             if api::version(input)? != old["version"] {
                 return Err(api::record_changed(old["version"].clone()));
             }
@@ -110,39 +130,15 @@ impl Request {
             if !crate::tenant_switch::is_enabled(client, &access.settings, scope.tenant()).await? {
                 return Err(api::Error::TenantOff);
             }
-            let here = access
-                .list_connections_on(client, scope)
-                .await
-                .map_err(|_| api::Error::Forbidden)?
-                .into_iter()
-                .any(|c| {
-                    c.id == connection
-                        && c.enabled
-                        && c.revoked_at.is_none()
-                        && c.working_available
-                        && c.working_in.is_none()
-                });
-            if !here {
-                return Err(invalid(
-                    "connection_id",
-                    "Choose an AI app working in this tenant.",
-                ));
-            }
-            let target = access
-                .connection(client, connection, false)
+            let app = access
+                .live_connection_summary_on(client, scope, connection)
                 .await
                 .map_err(|_| api::Error::Forbidden)?;
-            if target.client_id == PROVIDER_CLIENT {
-                let works = access
-                    .working_for_connection(client, &target)
-                    .await
-                    .map_err(|_| api::Error::Forbidden)?;
-                if works.current_company().map(|c| c.get()) != company {
-                    return Err(invalid(
-                        "connection_id",
-                        "This company sign-in app works only in its own company. Switch to that company and save again, or choose another app.",
-                    ));
-                }
+            if !eligible(&app, company) {
+                return Err(invalid(
+                    "connection_id",
+                    "Connect an AI app in the saved company and tenant.",
+                ));
             }
         }
         let text = field("text").as_str().unwrap_or_default().trim().to_owned();
@@ -256,7 +252,7 @@ impl Request {
                             "UPDATE core_agent_standing_requests
                              SET deleted_at=CASE WHEN $4 THEN now() END, next_run_at=$5, version=version+1,
                                  uncollected_at=NULL, missed_at=NULL,
-                                 last_result=CASE WHEN last_result IN ('away','queued')
+                                 last_result=CASE WHEN last_result IN ('away','queued','company_unavailable')
                                      THEN NULL ELSE last_result END
                              WHERE tenant_id=$1 AND user_id=$2 AND id=$3",
                             &[&tenant, &user, &id, &delete, &next],
@@ -267,7 +263,7 @@ impl Request {
                              SET request_text=$4, frequency=$5, at_minute=$6, weekday=$7, monthday=$8,
                                  timezone=$9, paused=$10, next_run_at=$11, version=version+1, uncollected_at=NULL,
                                  missed_at=NULL,
-                                 last_result=CASE WHEN last_result IN ('away','queued') OR (NOT $10 AND last_result IN
+                                 last_result=CASE WHEN last_result IN ('away','queued','company_unavailable') OR (NOT $10 AND last_result IN
                                      ('access_lost','connection_off','conversation_limit'))
                                      THEN NULL ELSE last_result END
                              WHERE tenant_id=$1 AND user_id=$2 AND id=$3",

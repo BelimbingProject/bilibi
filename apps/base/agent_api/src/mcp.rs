@@ -434,7 +434,7 @@ async fn guided(
             error @ (E::Unauthorized | E::UnrecoveredTransaction(_)),
         ))) => return Err(Invoke::Failed(Error::Backend(error))),
         Err(Invoke::Failed(Error::Backend(error))) if storage(&error) => {
-            return Err(Invoke::Failed(Error::Backend(error)))
+            return Err(Invoke::Failed(Error::Backend(error)));
         }
         Err(Invoke::Failed(error)) => failure(error),
         other => return other,
@@ -687,6 +687,31 @@ async fn run_tool(
                 crate::BATCH_LIMIT
             ),
         )),
+        "plan" if args.contains_key("request_key") => {
+            if args.len() != 2 {
+                return Err(mismatch());
+            }
+            let key = string(&args, "request_key")
+                .filter(|k| !k.is_empty())
+                .ok_or_else(mismatch)?;
+            let operations = operations(args.remove("operations").ok_or_else(mismatch)?)?;
+            Ok(match tenant {
+                Some(tenant) => {
+                    let scope = plans
+                        .seal_tenant_setup_for_door(db, session.scope, tenant)
+                        .await?;
+                    let authority = plans.tenant_setup(session.authority, tenant);
+                    plans
+                        .recheck(db, &scope, &authority, &operations, &key)
+                        .await?
+                }
+                None => {
+                    plans
+                        .recheck(db, session.scope, session.authority, &operations, &key)
+                        .await?
+                }
+            })
+        }
         "plan" if tenant.is_none() && args.contains_key("review_id") => {
             let id = string(&args, "review_id").ok_or_else(mismatch)?;
             let operations = operations(args.remove("operations").ok_or_else(mismatch)?)?;
@@ -1209,8 +1234,8 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "plan",
-            "Validate all proposed operations together before saving. Show the complete preview.",
-            json!({"operations": operations("Required. One or more ordered steps to check; nothing is written."), "review_id":{"type":"string","pattern":"^[0-9a-f]{32}$","description":"The open review whose entries the card is checking."}, "review_rows":{"type":"array","items":{"type":"integer","minimum":0},"description":"Positions in the batch the review card is checking."}, "tenant_id": tenant_argument()}),
+            "Validate changes together. If may_skip_review is false, show the complete preview and get explicit approval before saving.",
+            json!({"operations": operations("Required. One or more ordered steps to check; nothing is written."), "request_key":{"type":"string","description":"Recheck the original operations after an uncertain commit. A saved result appears under committed. A preview alone does not confirm a save. Never retry automatically. Omit for review cards."}, "review_id":{"type":"string","pattern":"^[0-9a-f]{32}$","description":"The open review whose entries the card is checking."}, "review_rows":{"type":"array","items":{"type":"integer","minimum":0},"description":"Positions in the batch the review card is checking."}, "tenant_id": tenant_argument()}),
             false,
         ),
         tool(

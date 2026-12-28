@@ -1279,6 +1279,7 @@ struct ConnectionsView<'a> {
     role_cap_modal: Html,
     tenant_admin: Html,
     /// Impersonation and an agent facet see the table's refusal, not the prompt.
+    can_manage_tenant_switch: bool,
     show_setup: bool,
     /// The paste-ready text, shown whole so the person sees what the agent is told.
     prompt_text: String,
@@ -1425,18 +1426,14 @@ impl ConnectionsPage {
                 crate::contributions::CHAT_VIEW,
             )
             .await?;
+        let company = scope.current_company().map(|id| id.get());
         let apps = rows
             .iter()
-            .filter(|app| {
-                can_save
-                    && app.enabled
-                    && app.working_available
-                    && app.working_in.is_none()
-                    && app.revoked_at.is_none()
-            })
+            .filter(|app| can_save && crate::standing::eligible(app, company))
             .collect::<Vec<_>>();
         let connected = !apps.is_empty();
         let needs_timer = apps.iter().any(|app| !app.chat_push_configured);
+        let context = crate::standing::ui::job_context(db, scope).await?;
         let jobs = self
             .pages
             .registry
@@ -1446,7 +1443,7 @@ impl ConnectionsPage {
             .map(|(index, (key, job))| {
                 Ok((
                     job.title,
-                    job.prompt(),
+                    format!("{}\n{context}", job.prompt()),
                     crate::standing::ui::save_control(key, index, &apps)?,
                 ))
             })
@@ -1792,6 +1789,7 @@ impl ConnectionsPage {
             chat_push_modal,
             role_cap_modal,
             tenant_admin,
+            can_manage_tenant_switch,
             show_setup,
             prompt_text: prompt.unwrap_or_default(),
             local_help: setup.as_ref().is_some_and(|setup| setup.local_only),

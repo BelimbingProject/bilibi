@@ -348,7 +348,7 @@ impl AiStatus {
             }
             None => Html::EMPTY,
         };
-        let prompt = own_account.then(|| setup_prompt::prompt(&instance));
+        let prompt = (own_account && tenant_ai_enabled).then(|| setup_prompt::prompt(&instance));
         let address = setup_prompt::address(&instance);
         let render = |rendered: askama::Result<Html>| rendered.map_err(|_| Error::Internal);
         html(AiStatusView {

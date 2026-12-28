@@ -40,7 +40,7 @@ impl Cli {
                             raw.insert("hello".into(), hello);
                             help.push("Run `bilibi-axi search <words>` to find operations, guides and pages".to_owned());
                             help.push("Run `bilibi-axi read <key> [field=value ...]` to call a read operation".to_owned());
-                            help.push("Run `bilibi-axi plan <key> [field=value ...]` to check a write before the person approves it".to_owned());
+                            help.push("Run `bilibi-axi plan <key> [field=value ...]` to check a write and see whether it needs approval".to_owned());
                             "signed in"
                         }
                         Err(problem) => {
@@ -101,7 +101,11 @@ impl Cli {
             "today",
             "weekday",
             "user_name",
+            "work_company_id",
             "work_company_name",
+            "suggested_company_id",
+            "suggested_company_name",
+            "company_left_out",
             "currency",
             "modules",
         ] {
@@ -210,7 +214,9 @@ impl Cli {
             .and_then(Value::as_str)
             .unwrap_or_default();
         let next = if kind == "write" {
-            format!("Run `bilibi-axi plan {key} [field=value ...]` to check this write before the person approves it")
+            format!(
+                "Run `bilibi-axi plan {key} [field=value ...]` to check this write and see whether it needs approval"
+            )
         } else {
             format!("Run `bilibi-axi read {key} [field=value ...]` to call it")
         };
@@ -394,7 +400,7 @@ impl Cli {
                 return Err(match first {
                     Some(key) if single => self.with_inputs(&key, problem).await,
                     _ => problem,
-                })
+                });
             }
         };
         let valid = preview
@@ -410,10 +416,18 @@ impl Cli {
             let name = self.name().ok_or_else(Self::not_signed_in)?;
             let mut unsaved = Vec::new();
             withheld(&operations, &preview["operations"], "", &mut unsaved);
-            let commit = if unsaved.is_empty() {
-                "`bilibi-axi commit <ref>`"
+            let direct = preview["may_skip_review"] == true;
+            let command = if direct {
+                "`bilibi-axi commit <ref> --without-review`"
             } else {
-                "`bilibi-axi commit <ref>` followed by the same operation arguments you gave `plan`, because secret values and file contents are not saved"
+                "`bilibi-axi commit <ref>`"
+            };
+            let commit = if unsaved.is_empty() {
+                command.to_owned()
+            } else {
+                format!(
+                    "{command} followed by the same operation arguments you gave `plan`, because secret values and file contents are not saved"
+                )
             };
             self.store.save_plan(
                 &name,
@@ -424,14 +438,16 @@ impl Cli {
             )?;
             raw["ref"] = json!(reference);
             doc = doc.put("ref", reference);
-            let approval = if preview.get("without_approval").is_some() {
+            let approval = if direct {
                 "This needs no approval: do not ask the person first"
             } else {
                 "Show the person this whole review, naming the instance, and wait for their explicit approval"
             };
             vec![
                 approval.to_owned(),
-                format!("Then run {commit}. It is refused as a stale ref if the sign-in or what Bilibi would write has changed since"),
+                format!(
+                    "Then run {commit}. It is refused as a stale ref if the sign-in or what Bilibi would write has changed since"
+                ),
             ]
         } else {
             vec![
@@ -476,7 +492,7 @@ impl Cli {
                 "STALE_REF",
                 "This is not what was reviewed under that ref: there is no such plan here, or the sign-in or what Bilibi would now write has changed. Nothing was written",
             )
-            .help("Run `bilibi-axi plan`, show the person the new review, and commit with the ref it prints")
+            .help("Run `bilibi-axi plan`, follow the approval instructions and use the new ref")
         };
         let name = self.name().ok_or_else(Self::not_signed_in)?;
         let mut plan = self.store.load_plan(&name, &reference)?.ok_or_else(stale)?;
@@ -533,7 +549,7 @@ impl Cli {
                 "results",
                 review.get("results").cloned().unwrap_or_default(),
             )
-            .help("Run `bilibi-axi plan` again and show the person the new review"));
+            .help("Run `bilibi-axi plan` again and follow the approval instructions"));
         }
         if plan_ref(&address, &sign_in, &operations, &review)? != reference {
             self.store.forget_plan(&name, &reference);

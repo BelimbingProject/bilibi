@@ -234,7 +234,7 @@ pub(crate) async fn resolve_work_company_id(
     }
 }
 
-/// The `work_company_id` shown by `hello`: the proved desk on `scope` when
+/// The company used for the day and currency in `hello`: the proved desk on `scope` when
 /// present, else for a deskless agent connection the sole active operating
 /// company its role reaches across registered operation capabilities (never
 /// mutating `Scope::current_company` and never failing on missing grants).

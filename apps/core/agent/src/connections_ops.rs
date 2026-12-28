@@ -657,6 +657,7 @@ inventory::submit! {
                 (CONFIRM_REVOKE_EVENT, REVOKE_CONNECTION),
                 ("save_request", crate::standing::CREATE),
                 ("pause_request", crate::standing::UPDATE),
+                ("update_schedule", crate::standing::UPDATE),
                 ("delete_request", crate::standing::DELETE),
                 ("undo_delete", crate::standing::RESTORE),
                 (SWITCH_OFF_EVENT, SWITCH_OFF_CONNECTION),

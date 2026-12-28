@@ -734,9 +734,9 @@ async fn alerts(
         input: json!({"title":"One too many"}),
     }];
     let preview = plans.preview(db, &request, &operations).await?;
-    println!("at the limit: {}", preview["results"][0]);
+    let reason = preview["results"][0]["error"]["reason"].to_string();
     ensure(
-        preview["valid"] == false && preview.to_string().contains("60 alerts in the last hour"),
+        preview["valid"] == false && reason.contains("60 alerts") && reason.contains("minutes"),
         "the hourly limit refuses the next alert and says when it can go",
     )?;
     let committing = request.scope(db).await?;

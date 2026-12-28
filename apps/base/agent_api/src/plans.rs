@@ -794,6 +794,8 @@ impl Plans {
             _ => {}
         }
         if let Some(agent) = plan_scope.agent() {
+            response["may_skip_review"] =
+                json!(valid && self.may_skip_review(&plan_scope, operations));
             response["permission"] = json!(agent.permission().code());
             response["permission_label"] = json!(agent.permission().label());
             response["permission_cap"] = json!(agent.permission_cap().code());

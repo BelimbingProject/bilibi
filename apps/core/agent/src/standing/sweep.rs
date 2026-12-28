@@ -133,7 +133,7 @@ impl Sweep {
                 OR (r.uncollected_at IS NOT NULL AND m.delivered_at IS NOT NULL)
                 OR (r.missed_at IS NULL AND r.uncollected_at<=now()-make_interval(hours=>$2)
                     AND m.delivered_at IS NULL))
-             ORDER BY (r.next_run_at<=now()) DESC, r.next_run_at,r.id LIMIT 100",
+             ORDER BY LEAST(r.next_run_at, CASE WHEN r.missed_at IS NULL THEN r.uncollected_at + make_interval(hours=>$2) END),r.id LIMIT 100",
                 &[&tenant, &hours, &REASON_TENANT_MOVED],
             )
             .await?;
@@ -330,11 +330,13 @@ impl Sweep {
                         Err(_) => false,
                     }
                 };
-                if retry && !ready && !paused && !alert && !settle {
+                if retry && !here && !paused && !alert && !settle {
                     return tx.rollback().await;
                 }
                 if !ready && !paused {
-                    result = Some("away".into());
+                    // A company check can fail even in the right tenant. Try again
+                    // at the next scheduled run, without taking a slot on every sweep.
+                    result = Some(if here { "company_unavailable" } else { "away" }.into());
                 }
                 if ready {
                     let target = Destination {
@@ -461,7 +463,7 @@ impl Sweep {
         if collected {
             uncollected = None;
         }
-        if run || (retry && result.as_deref() == Some("queued")) {
+        if (run || retry) && result.as_deref() == Some("queued") {
             uncollected = uncollected.or(if run { Some(due) } else { last_run });
         }
         tx.mutate(move |sql| {

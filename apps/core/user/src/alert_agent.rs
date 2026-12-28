@@ -1,7 +1,6 @@
-//! Alerts an AI bot sends for its person: to that person, or to a colleague
-//! with [`SEND`]. An alert is a notification, so it reaches the bell and every
-//! channel its recipient turned on (`crate::alerts`). The hourly limit counts
-//! what the person's bots have sent, whoever received it.
+//! Notifications and AI apps share the sender's hourly alert limit.
+//! A successful write confirms the inbox entry. Delivery depends on the
+//! recipient's choices and whether the entry has already been read.
 use crate::{alerts::own, notification_agent::users, staff_choices, UserService};
 use bilibi_agent_api::{
     invalid, Channels, Definitions, Handler, Operation, OperationClient, OperationFuture,
@@ -22,14 +21,14 @@ const PER_HOUR: &str = "core.user.alerts_per_hour";
 const PER_HOUR_DEFAULT: i64 = 60;
 const KIND: &str = "core.user.alert";
 /// Leaves room for the sender's name within a notification's 255.
-const TITLE_MAX: usize = 160;
+pub(crate) const TITLE_MAX: usize = 160;
 const SENDER_MAX: usize = 80;
-const DETAILS_MAX: usize = 1000;
+pub(crate) const DETAILS_MAX: usize = 1000;
 
 inventory::submit! { Contribution::new(bilibi_settings::DEFINITIONS, PER_HOUR, Provenance { module: "core/user", source: file!(), line: line!() }, &Setting::Definition(Definition {
     value_type: ValueType::Integer, scopes: &[ScopeKind::Global, ScopeKind::Tenant], default: || json!(PER_HOUR_DEFAULT),
     nullable: false, encrypted: false, minimum: Some(1.0), maximum: Some(1000.0), validator: None,
-    editor: Some(Editor { group: "Notifications", label: "AI bot alerts per person an hour", help: "The most alerts one person's AI bots may send in an hour, to that person and to colleagues together.", capability: None, reveal_duration_ms: 5_000 }),
+    editor: Some(Editor { group: "Notifications", label: "Alerts per person per hour", help: "Includes alerts from AI apps and Notifications.", capability: None, reveal_duration_ms: 5_000 }),
 })) }
 
 struct Alert {
@@ -143,7 +142,7 @@ impl UserService {
             .map_err(Error::from)?;
         match wait {
             Some(row) => Err(Error::Refused(format!(
-                "Your AI bots have sent {limit} alerts in the last hour, the most allowed here. The next one can go in {} minutes. An administrator can change the limit in Settings.",
+                "Try again in {} minutes when the hourly limit of {limit} alerts resets.",
                 row.get::<_, i64>(0)
             ))
             .into()),
@@ -212,7 +211,7 @@ impl WriteHandler for Send {
                 .notifications
                 .send_in(tx, scope, alert.recipient, &alert.notice)
                 .await?;
-            Ok(json!({"sent":true,"to":alert.colleague,"title":alert.notice.title}).into())
+            Ok(json!({"added":true,"to":alert.colleague,"title":alert.notice.title}).into())
         })
     }
 }
@@ -242,7 +241,7 @@ impl ReadHandler for Colleagues {
 }
 
 fn fields(mut properties: Value, required: &[&str]) -> Value {
-    properties["title"] = json!({"type":"string","maxLength":TITLE_MAX,"description":"What it is about, in one line. Email and other channels show this and the link."});
+    properties["title"] = json!({"type":"string","maxLength":TITLE_MAX,"description":"What it is about, in one line. Email and other channels may show this and the link."});
     properties["details"] = json!({"type":"string","maxLength":DETAILS_MAX,"description":"More to read in Bilibi. Never sent to email or other channels."});
     properties["path"] = json!({"type":"string","maxLength":2048,"description":"The Bilibi page to open, such as /activities/12."});
     json!({"type":"object","required":required,"properties":properties})
@@ -256,8 +255,8 @@ fn colleague_schema() -> Value {
         &["user_id", "title"],
     )
 }
-fn sent_output() -> Value {
-    json!({"type":"object","properties":{"sent":{"type":"boolean"},"to":{"type":"string","nullable":true},"title":{"type":"string"}}})
+fn alert_output() -> Value {
+    json!({"type":"object","properties":{"added":{"type":"boolean","description":"Added to notifications. Delivery by email or other channels is not confirmed."},"to":{"type":"string","nullable":true},"title":{"type":"string"}}})
 }
 fn name_schema() -> Value {
     json!({"type":"object","properties":{"name":{"type":"string","maxLength":staff_choices::STAFF_SEARCH_MAX,"description":"The start of any word in their name. Leave out to list the first 20."}}})
@@ -266,12 +265,12 @@ fn colleagues_output() -> Value {
     json!({"type":"object","properties":{"colleagues":{"type":"array","items":{"type":"object","properties":{"user_id":{"type":"integer"},"name":{"type":"string"}}}}}})
 }
 
-const ALERT_COLLEAGUE: &str = "core.user.notification.alert_colleague";
+pub(crate) const ALERT_COLLEAGUE: &str = "core.user.notification.alert_colleague";
 const COLLEAGUES: &str = "core.user.notification.colleague.list";
 inventory::submit! { Contribution::new(DEFINITIONS,"core/user.alerts",Provenance{module:"core/user",source:file!(),line:line!()},&Definitions{
     operations:&[
-        Operation{key:"core.user.notification.alert_me",title:"Alert me",summary:"Send your person an alert, for example when something you watch for them happens. It reaches the bell and every channel they turned on. It needs no approval, so do not ask them first. The number an hour is limited.",keywords:&["alert","notify","notification","remind","tell","message","watch", "let me know", "tell me when", "send me a message"],capability:SIGNED_IN,input:me_schema,output:sent_output,handler:Handler::SafeWrite(&Send{to_colleague:false}),channels:Channels::Every,step_up:&[]},
-        Operation{key:ALERT_COLLEAGUE,title:"Alert a colleague",summary:"Send one colleague an alert. It starts with your person's name, and reaches the colleague's bell and every channel they turned on. The number an hour is limited.",keywords:&["alert","notify","notification","colleague","tell","message", "let someone know", "send a colleague a message"],capability:SEND,input:colleague_schema,output:sent_output,handler:Handler::SafeWrite(&Send{to_colleague:true}),channels:Channels::Every,step_up:&[]},
+        Operation{key:"core.user.notification.alert_me",title:"Alert me",summary:"Send your person an alert, for example when something you watch for them happens. Confirm only that the alert was added to notifications. It needs no approval, so do not ask them first. The number an hour is limited.",keywords:&["alert","notify","notification","remind","tell","message","watch", "let me know", "tell me when", "send me a message"],capability:SIGNED_IN,input:me_schema,output:alert_output,handler:Handler::SafeWrite(&Send{to_colleague:false}),channels:Channels::Every,step_up:&[]},
+        Operation{key:ALERT_COLLEAGUE,title:"Alert a colleague",summary:"Send one colleague an alert. The title starts with your person's name. Confirm only that the alert was added to notifications. The number an hour is limited.",keywords:&["alert","notify","notification","colleague","tell","message", "let someone know", "send a colleague a message"],capability:SEND,input:colleague_schema,output:alert_output,handler:Handler::SafeWrite(&Send{to_colleague:true}),channels:Channels::Every,step_up:&[]},
         Operation{key:COLLEAGUES,title:"Find a colleague to alert",summary:"Search active colleagues by name and read the user_id that core.user.notification.alert_colleague takes.",keywords:&["colleague","staff","person","find","alert","notify"],capability:SEND,input:name_schema,output:colleagues_output,handler:Handler::Read(&Colleagues),channels:Channels::Every,step_up:&[]},
     ],guides:&[],
 })}

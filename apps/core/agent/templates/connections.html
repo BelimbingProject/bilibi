@@ -1,3 +1,4 @@
+{%- import "connect_steps.html" as connect -%}
 {% import "components.html" as ui %}
 {% import "settings.html" as settings %}
 {% import "feedback.html" as feedback %}
@@ -5,6 +6,7 @@
 {% macro ready_jobs() %}
 {% if tenant_ai_enabled && !jobs.is_empty() %}
 {% call ui::card(id="ready-jobs", title="Ready-made jobs", in_section=true, inner_class="ui-surface") %}
+{% if !connected %}Connect an app in this company to save a job here.{% endif %}
 {% if needs_timer %}For apps marked “Checks in”, set one timer in the app to check AI Chat for saved requests.{% endif %}
 {% for (title, prompt, save) in jobs %}
 {% let job_id = "ready-job-{}"|format(loop.index) %}
@@ -18,7 +20,8 @@
 {% call ui::page(id="ai-connections-page", variant=bilibi_ui::PageVariant::List) %}
 {% call settings::layout(header=header, current=bilibi_ui::SettingsTab::AiConnections, show_ownership=show_ownership, heading="AI Connect") %}
 {% if !tenant_ai_enabled %}
-{% call feedback::alert(kind=bilibi_ui::StatusKind::Info, id="ai-tenant-off-notice") %}An administrator turned AI Connect off in this tenant.{% endcall %}
+{% call feedback::alert(kind=bilibi_ui::StatusKind::Info, id="ai-tenant-off-notice") %}{% if can_manage_tenant_switch %}Turn on AI Connect below.{% else %}Ask your administrator to turn on AI Connect.{% endif %}{% endcall %}
+{{ tenant_admin }}
 {% endif %}
 {{ table }}
 {{ history }}
@@ -31,17 +34,12 @@
 {{ auto_save_modal }}
 {{ chat_push_modal }}
 {{ role_cap_modal }}
-{% if show_setup %}
+{% if show_setup && tenant_ai_enabled %}
 <div id="ai-setup" class="ui-before ui-surface" data-hook="ClipboardCopy">
 {% if connected %}{% call ready_jobs() %}{% endcall %}{% endif %}
 {% call ui::card(id="ai-connect", title="How to connect your AI bot to Bilibi", in_section=true) %}
 <div class="ui-surface">
-<p class="text-ink-muted">Give this prompt to your AI bot, then open any link it gives you.</p>
-{% call ui::copy_box(id="ai-prompt", label="Connection prompt", text=prompt_text, copy_label="Copy prompt") %}{% endcall %}
-<div class="space-y-1">
-<p class="text-ink-muted">Apps that ask for a connector or MCP address take this one:</p>
-<div class="flex flex-wrap items-center gap-1"><code id="ai-address" class="min-w-0 break-all rounded-sm bg-surface-muted px-1.5 py-0.5 text-ink">{{ address }}</code>{% call ui::copy_button(id="ai-copy-address", text=address, label="Copy address") %}{% endcall %}</div>
-</div>
+{% call connect::steps("ai", prompt_text, address) %}{% endcall %}
 <div class="space-y-1">
 <p class="text-ink-muted">If your app gives you a code without a link:</p>
 <div>{% call ui::button(id="ai-device", href=device_href, variant=bilibi_ui::ButtonVariant::Primary) %}Enter a code{% endcall %}</div>
@@ -57,7 +55,7 @@
 <li>Codex: <code id="ai-manual-codex" class="break-all">codex mcp add {{ server_name }} --url {{ address }}</code>. Run <code>codex mcp login {{ server_name }}</code> to sign in.</li>
 </ul>
 {% if local_help %}
-<p>Private installations need a reachable app or tunnel for AI bots.</p>
+<p>Use an app that can reach this address.</p>
 <p>If Claude Code in WSL does not trust the certificate, run <code id="ai-local-help-command" class="break-all">export NODE_EXTRA_CA_CERTS="$(mkcert -CAROOT)/rootCA.pem"</code> and add it to your shell startup file.</p>
 {% endif %}
 {% if plugin %}
@@ -68,6 +66,6 @@
 {% endcall %}
 </div>
 {% endif %}
-{{ tenant_admin }}
+{% if tenant_ai_enabled %}{{ tenant_admin }}{% endif %}
 {% endcall %}
 {% endcall %}
