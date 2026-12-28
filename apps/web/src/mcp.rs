@@ -232,7 +232,7 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
     } else if operation == "mcp.commit" {
         outcome = step_up_confirm_link(db, &app, &scope, &message, outcome).await;
     }
-    let receipt = operation == "mcp.commit"
+    let receipt = matches!(operation.as_str(), "mcp.commit" | "mcp.plan")
         && matches!(
             &outcome,
             Outcome::Reply(reply) if reply.pointer("/result/structuredContent").is_some_and(api::is_receipt)

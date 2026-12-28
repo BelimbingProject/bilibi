@@ -77,6 +77,7 @@ struct ChatListView {
 }
 
 pub(crate) struct ChatListPage {
+    editing_schedule: Option<i64>,
     requests: bilibi_ui::ListState,
     deleted_request: Option<serde_json::Value>,
     pages: Pages,
@@ -96,6 +97,7 @@ impl ChatListPage {
         _framed: bool,
     ) -> Result<Self> {
         Ok(Self {
+            editing_schedule: None,
             requests: crate::standing::ui::state(query)?,
             deleted_request: None,
             pages,
@@ -108,7 +110,7 @@ impl ChatListPage {
         })
     }
 
-    pub(crate) async fn view(&self, db: &mut Db, scope: &Scope) -> Result<String> {
+    pub(crate) async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let (display, tenant_ai_enabled) = {
             let client = db.get().await?;
             let display = self.pages.display(&**client, scope).await?;
@@ -209,7 +211,8 @@ impl ChatListPage {
                 db,
                 scope,
                 &display,
-                &self.requests,
+                &mut self.requests,
+                self.editing_schedule,
                 self.deleted_request.is_some(),
             )
             .await?,
@@ -254,6 +257,7 @@ impl LiveState<Scope, Error> for ChatListPage {
             match request.input {
                 LiveInput::Params(params) => {
                     self.before_seq = parse_before_seq(params);
+                    self.requests = crate::standing::ui::state(params)?;
                 }
                 LiveInput::Event(payload) => match payload
                     .get("type")
@@ -263,7 +267,20 @@ impl LiveState<Scope, Error> for ChatListPage {
                     "clear-flash" | "dismiss_flash" => {
                         self.flash = None;
                     }
-                    "pause_request" | "delete_request" | "undo_delete" => {
+                    "edit_schedule" => {
+                        self.editing_schedule = params::positive_id(payload["id"].as_str())
+                    }
+                    "cancel_schedule" => self.editing_schedule = None,
+                    "requests_page" => self.requests.put_page(payload["page"].as_str()),
+                    "requests_size" => self.requests.apply_filters(
+                        &params::form_values_checked(
+                            payload,
+                            bilibi_ui::list_state::FILTERS_FORM,
+                            params::FIELD_LIMIT,
+                        )
+                        .map_err(Error::refused)?,
+                    ),
+                    "update_schedule" | "pause_request" | "delete_request" | "undo_delete" => {
                         let outcome = if payload["type"] == "undo_delete" {
                             let input = self.deleted_request.clone().ok_or(Error::Invalid)?;
                             crate::standing::ui::restore(
@@ -294,10 +311,13 @@ impl LiveState<Scope, Error> for ChatListPage {
                             })
                         };
                         self.flash = match outcome {
-                            Ok(message) => message.map(|message| LocalFlash {
-                                kind: StatusKind::Success,
-                                message,
-                            }),
+                            Ok(message) => {
+                                self.editing_schedule = None;
+                                message.map(|message| LocalFlash {
+                                    kind: StatusKind::Success,
+                                    message,
+                                })
+                            }
                             Err(Error::Conflict | Error::NotFound) => Some(LocalFlash {
                                 kind: StatusKind::Error,
                                 message: "The request changed. Reload and try again.",
@@ -394,6 +414,13 @@ impl LiveState<Scope, Error> for ChatListPage {
             let html = self.view(request.db, request.scope).await?;
             Ok(LiveBody {
                 html,
+                query: {
+                    let mut params = self.requests.to_params();
+                    if let Some(before) = self.before_seq {
+                        params.insert("before".into(), before.to_string());
+                    }
+                    params
+                },
                 events,
                 ..LiveBody::default()
             })

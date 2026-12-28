@@ -82,6 +82,7 @@ fn contract_error(error: ContractError) -> Error {
 // ---- Bell -------------------------------------------------------------------
 
 mod bell;
+mod compose;
 use bell::bell_html;
 
 pub(crate) async fn render_bell(db: &mut Db, pages: &Pages, scope: &Scope) -> Result<PageBody> {
@@ -223,6 +224,7 @@ struct InboxView<'a> {
     header: Html,
     tabs: Html,
     table: Html,
+    compose: Html,
 }
 
 /// The list at `base`: `/notifications` for staff, [`PORTAL_PATH`] for a
@@ -234,7 +236,7 @@ async fn render_inbox(
     base: &str,
     list: &mut ListState,
     columns: &mut ListColumns,
-    flash: FlashMap<'_>,
+    feedback: (FlashMap<'_>, Html),
 ) -> Result<String> {
     let client = db.get().await?;
     let client = &**client;
@@ -329,6 +331,17 @@ async fn render_inbox(
         }))?);
     }
     if base == STAFF_PATH {
+        if crate::alerts::own(scope).is_ok()
+            && bilibi_authz::holds_proof(client, scope, crate::alert_agent::SEND).await?
+        {
+            actions.push(&fragment(Html::render(&Button {
+                id: "compose-alert",
+                button_type: "button",
+                event: "open_alert",
+                body: Html::text("Alert"),
+                ..Default::default()
+            }))?);
+        }
         actions.push(&fragment(Html::render(&Button {
             id: "notification-settings-btn",
             href: crate::alerts::SETTINGS_PATH,
@@ -390,7 +403,8 @@ async fn render_inbox(
         EmptyState::missing("No notifications", "").id("notifications-empty"),
     ));
     InboxView {
-        flash,
+        compose: feedback.1,
+        flash: feedback.0,
         header,
         tabs: fragment(Html::render(&tabs))?,
         table: fragment(Html::render(&table))?,
@@ -418,7 +432,7 @@ pub(crate) async fn render_page(
             STAFF_PATH,
             &mut list,
             &mut inbox_columns()?,
-            FlashMap::default(),
+            (FlashMap::default(), Html::EMPTY),
         )
         .await?,
         live: true,
@@ -436,6 +450,8 @@ pub(crate) fn mount_page(
         list: parse(query)?,
         columns: inbox_columns()?,
         all_read: false,
+        compose: None,
+        sent: false,
     }))
 }
 
@@ -453,6 +469,8 @@ struct Inbox {
     columns: ListColumns,
     /// The "all marked as read" flash, shown until dismissed.
     all_read: bool,
+    compose: Option<compose::Compose>,
+    sent: bool,
 }
 
 impl Inbox {
@@ -513,6 +531,37 @@ impl Inbox {
     ) -> Result<Option<String>> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
         match get("type").ok_or(Error::Invalid)? {
+            "cancel_recipient" if self.compose.as_ref().is_some_and(|c| !c.has_recipient()) => {
+                self.compose = None
+            }
+            "open_alert" | "choose_recipient" | "cancel_recipient" | "search_recipient"
+            | "pick_recipient" | "send_alert" => {
+                let Door::Staff(contracts) = &self.door else {
+                    return Err(Error::Forbidden);
+                };
+                if get("type") == Some("open_alert") {
+                    crate::alerts::own(scope)?;
+                    bilibi_authz::authorize_key(
+                        &**db.get().await?,
+                        scope,
+                        crate::alert_agent::SEND,
+                    )
+                    .await?;
+                    self.compose = Some(compose::Compose::open());
+                    self.sent = false;
+                    self.all_read = false;
+                } else if self
+                    .compose
+                    .as_mut()
+                    .ok_or(Error::Invalid)?
+                    .event(contracts, db, scope, credential, value)
+                    .await?
+                {
+                    self.compose = None;
+                    self.sent = true;
+                }
+            }
+            "close_alert" => self.compose = None,
             "mark_read" => {
                 let id = notification_id(get("id").ok_or(Error::Invalid)?)?;
                 self.mark_read(db, scope, credential, "mark_read", id)
@@ -565,7 +614,10 @@ impl Inbox {
                         .map_err(Error::refused)?,
                 );
             }
-            "clear-flash" => self.all_read = false,
+            "clear-flash" => {
+                self.all_read = false;
+                self.sent = false;
+            }
             _ => return Err(Error::Invalid),
         }
         Ok(None)
@@ -587,8 +639,18 @@ impl LiveState<Scope, Error> for Inbox {
                 }
             }
             let flash = FlashMap {
-                success: if self.all_read { ALL_READ } else { "" },
+                success: if self.all_read {
+                    ALL_READ
+                } else if self.sent {
+                    "Added to their notifications."
+                } else {
+                    ""
+                },
                 ..FlashMap::default()
+            };
+            let compose = match &self.compose {
+                Some(c) => c.render(request.db, request.scope).await?,
+                None => Html::EMPTY,
             };
             let html = render_inbox(
                 request.db,
@@ -600,7 +662,7 @@ impl LiveState<Scope, Error> for Inbox {
                 },
                 &mut self.list,
                 &mut self.columns,
-                flash,
+                (flash, compose),
             )
             .await?;
             Ok(LiveBody {
@@ -635,6 +697,8 @@ impl PortalNotifications {
             list: parse(query)?,
             columns: inbox_columns()?,
             all_read: false,
+            compose: None,
+            sent: false,
         }))
     }
     /// How many notifications the customer has not read, for the portal home.

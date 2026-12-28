@@ -34,7 +34,7 @@ impl ReadHandler for List {
         _: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let requests = list(client.sql_client().await?, scope, false).await?;
+            let requests = list(client.sql_client().await?, scope, false, None, None).await?;
             Ok(Output::from(json!({"requests":requests})))
         })
     }

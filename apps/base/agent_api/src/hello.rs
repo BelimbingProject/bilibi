@@ -10,8 +10,7 @@ pub const HELLO_MESSAGE_LIMIT: usize = 200;
 /// What `hello` answers at every agent door (`/mcp` tool, `GET
 /// /api/v1/hello`, the CLI): the caller's message, which Bilibi this is,
 /// the active working context (`tenant_id`, `tenant_name`, and `work_company_id` when a
-/// working company is active on the scope or resolved for a deskless agent
-/// connection), and for an agent connection the live AI Connect permission
+/// working company is active on the scope), and for an agent connection the live AI Connect permission
 /// and role cap, and the installation's operation limit per plan
 /// (`plan_max_operations`), so a caller can chunk a batch before sending it.
 /// [`crate::plans::Plans::hello`] adds the day, the person's name, the installed
@@ -89,8 +88,7 @@ impl crate::plans::Plans {
         } else {
             None
         };
-        let Some(mut body) = with_work_company(&instance, Some(scope), work_company_id, message)
-        else {
+        let Some(mut body) = hello(&instance, Some(scope), message) else {
             return Ok(None);
         };
         let client = db.get().await.map_err(bilibi_database::Error::from)?;
@@ -101,8 +99,14 @@ impl crate::plans::Plans {
         body["user_name"] = json!(scope.user_name);
         body["modules"] = json!(self.registry.modules);
         if let Some(id) = company {
+            let name_field = if scope.current_company().is_some() {
+                "work_company_name"
+            } else {
+                body["suggested_company_id"] = json!(id.get());
+                "suggested_company_name"
+            };
             if let Some(named) = self.parties.organisation_name(&**client, scope, id).await? {
-                body["work_company_name"] = json!(named.name);
+                body[name_field] = json!(named.name);
             }
             if self.registry.modules.contains(&"core/currency") {
                 body["currency"] = self

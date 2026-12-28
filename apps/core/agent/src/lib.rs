@@ -428,6 +428,7 @@ pub struct ConnectionSummary {
     /// Highest permission allowed by the account's live roles in the working tenant and company.
     pub permission_cap: bilibi_tenancy::AgentPermission,
     pub working_available: bool,
+    pub(crate) pinned_company: Option<i64>,
     /// Whether AI Connect is currently enabled in this connection's working tenant.
     pub working_tenant_ai_enabled: bool,
     pub revoked_at: Option<SystemTime>,

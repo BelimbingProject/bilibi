@@ -45,9 +45,9 @@ Base Records kind `user` names and links staff accounts through the same tenant,
 
 `examples/notification-channels-walkthrough.rs` shows all of this with a stand-in messaging Extension.
 
-## Alerts from an AI bot
+## Alerts from Notifications and AI bots
 
-**An AI bot can alert its person, or a colleague, and the alert goes wherever that recipient chose.** An alert is a notification of kind `core.user.alert`, so everything above applies to it (`src/alert_agent.rs`).
+**Choose **Alert** on Notifications to alert a colleague. The page and AI bots use the same operation, recipient search and hourly limit. Success confirms only that the alert was added to notifications.** An alert is a notification of kind `core.user.alert`, so everything above applies to it (`src/alert_agent.rs`).
 
 | Part | Rule |
 | --- | --- |

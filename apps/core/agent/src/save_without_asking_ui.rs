@@ -47,9 +47,11 @@ pub(crate) enum ConfirmOutcome {
 
 pub(crate) fn consequence(level: AgentPermission) -> &'static str {
     match level {
-        AgentPermission::Review => "AI prepares each change for you to review before saving. An alert to you is sent without asking.",
-        AgentPermission::SkipReview => "AI saves changes directly. Separate AI Connect 2FA prompts still apply.",
-        AgentPermission::Full => "AI saves changes directly and does not add AI Connect 2FA prompts. Actions that require 2FA in Bilibi still require it through AI.",
+        AgentPermission::Review => "Review each change except alerts to yourself.",
+        AgentPermission::SkipReview => "AI saves directly with AI Connect 2FA checks.",
+        AgentPermission::Full => {
+            "AI saves directly with only the 2FA checks required by the action."
+        }
     }
 }
 
@@ -103,7 +105,13 @@ pub(crate) fn render_modal(prefix: &str, pending: &PendingPermission) -> Result<
         button_type: "submit",
         variant: ButtonVariant::Primary,
         working: "Saving…",
-        body: Html::text("Continue"),
+        body: Html::text(
+            if pending.stored > AgentPermission::Review || max_choice <= pending.stored {
+                "Save"
+            } else {
+                "Continue"
+            },
+        ),
         ..Button::default()
     })
     .map_err(|_| Error::Internal)?;
@@ -120,18 +128,18 @@ pub(crate) fn render_modal(prefix: &str, pending: &PendingPermission) -> Result<
     let id = format!("{prefix}-dialog");
     let form_id = format!("{prefix}-form");
     let description = if !pending.enabled {
-        "AI cannot act while this connection is off. You can lower the stored permission now; switch the connection on before raising it.".to_owned()
+        "Turn on this connection to raise permissions.".to_owned()
     } else if !pending.working_tenant_ai_enabled {
-        "AI Connect is off in this connection's working tenant. You can lower the stored permission now; ask your administrator to turn AI Connect back on before raising it.".to_owned()
+        "Ask your administrator to turn on AI Connect in the tenant where this app works."
+            .to_owned()
     } else if !pending.working_available {
         UNAVAILABLE.to_owned()
     } else if pending.cap < AgentPermission::Full {
-        format!(
-            "Your role allows up to {}. Raising the level opens a Bilibi page where you confirm it.",
-            pending.cap.label()
-        )
+        format!("Your role allows up to {}.", pending.cap.label())
+    } else if max_choice <= pending.stored {
+        String::new()
     } else {
-        "Raising the level opens a Bilibi page where you confirm it. Actions that always need 2FA still ask for it.".to_owned()
+        "Confirm higher permissions on the next page.".to_owned()
     };
     Html::render(&ModalView {
         id: &id,

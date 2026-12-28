@@ -1,0 +1,9 @@
+{% import "components.html" as ui %}
+{% macro steps(id_prefix, prompt_text, address) %}
+<p class="text-ink-muted">Open only the sign-in link for {{ address.trim_end_matches("/mcp") }}.</p>
+{% call ui::copy_box(id="{}-prompt"|format(id_prefix), label="Prompt for your AI app", text=prompt_text, copy_label="Copy prompt") %}{% endcall %}
+<div class="space-y-1">
+<p class="text-ink-muted">MCP address</p>
+<div class="flex flex-wrap items-center gap-1"><code id="{{ id_prefix }}-address" class="min-w-0 break-all rounded-sm bg-surface-muted px-1.5 py-0.5 text-ink">{{ address }}</code>{% call ui::copy_button(id="{}-copy-address"|format(id_prefix), text=address, label="Copy address") %}{% endcall %}</div>
+</div>
+{% endmacro %}
