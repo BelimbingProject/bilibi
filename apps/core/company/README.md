@@ -73,7 +73,7 @@ company reach. The generic field editor never accepts `status`.
 **The platform operator's tenant-setup scope (`Scope::setup_operator`, [ADR 36](../../../docs/architecture/decisions/36-operator-runs-tenant-setup-not-business-data.md)) reaches only the tenant's own companies, never its trade.**
 
 - Own companies are the tenant's workplaces: the primary company, the companies in its hierarchy (the primary company's parent chain and descendants) and the companies where any of its staff has an explicit desk assignment (`WorkAccess::staffed`, answered by Core User).
-- For such a scope `authorize_record_target`, `authorize_target`, `detail`, `require_writable` and the directory admit only own companies, and `core.company.list` lists only them (`src/setup.rs`). Their own fields are setup; addresses stay with the tenant.
+- For such a scope `authorize_record_target`, `authorize_target`, `detail`, `require_writable` and the directory admit only own companies, and `list`, `list_by_name` and `core.company.list` list only them (`src/setup.rs`). Their own fields are setup; addresses stay with the tenant.
 - Customers, vendors, prospects and partners, company relationships, relationship roles, duplicate matches and hierarchies are the tenant's business data: their facades refuse a setup scope outright.
 
 ## The current company
@@ -240,9 +240,9 @@ Use separate plans when changing the same company's status and parent, repeating
 - **Own** is [`tenant_own`](#tenant-setup-from-the-operator-console): the primary company, its hierarchy and every company where staff hold a desk. The **Own companies** filter keeps those, **Other companies** keeps the rest.
 - **Relationship** keeps companies that a current link from an own company gives that role (`customer`, `vendor`, `prospect`, `partner` or a role the tenant added). An ended, unlinked or not yet started link does not count, nor does a link from a company that is not an own company. This is the rule the [partner rights](#capabilities-and-reach) use.
 - The **Relationship** column is on by default and in the table tab. It shows **Own company** and each role by name, or `—`. It is not sortable, because a company can hold several roles.
-- Both filters and the column need `admin.company.view`; a reader with only `admin.company.list` sees the list as before, with no filter, no column and no `own` or `relationships` in the answer. A tenant-setup scope keeps only the own filter, because relationships stay closed to it. The filters only narrow: no company becomes visible that the list did not already show. An address that carries `own` or `relationship` for a reader without that right drops them.
+- Both filters and the column need `admin.company.view`; a reader with only `admin.company.list` sees the list as before, with no filter, no column and no `own` or `relationships` in the answer. A tenant-setup scope keeps only `own` (filter and field) and omits `relationships`, because relationships stay closed to it. The filters only narrow: no company becomes visible that the list did not already show. An address that carries `own` or `relationship` for a reader without that right, or an unknown role code, drops it.
 - The address keeps them as `own=own|other` and `relationship=<role code>`; saved views carry them with the other filters.
-- `core.company.list` takes `own` (boolean) and `relationship` (a role code) and returns `own` and `relationships` (`code` and `name`) on each company. A filter the caller may not use is refused.
+- `core.company.list` takes `own` (boolean) and `relationship` (a role code) and returns `own` and, when roles are readable, `relationships` (`code` and `name`) on each company. A filter the caller may not use is refused.
 - In Rust, `Params` and `SearchQuery` gain `own: Option<bool>` and `relationship: String`, and `Page` and `Entry` gain `standing`. A caller that builds them field by field adds the new fields or uses `..Default::default()`.
 - Proof: `BILIBI_COMPANY_DEMO=disposable cargo run -p bilibi-company --example own-vs-partners-walkthrough --locked` (20,000 partners).
 
@@ -614,13 +614,7 @@ The walkthrough uses an authenticated AI Connect connection and a browser sessio
 
 ## Company pages (K3)
 
-The list composes shared `FilterToolbar`, `Pagination` and Grid `PageColumns`:
-Name, Code, Parent, Status and unrestricted Jurisdiction are built-ins. Search
-matches only readable name/code/legal-name/email/jurisdiction fields. Search,
-status, sort, page and `per_page` live in the URL; the supported sizes are
-25/50/100/300. `q` and `size` remain accepted for old links. Column/lens/
-zoom URL parameters override the account's saved arrangement; resetting forgets
-it through Grid's `PageViews` service.
+The list composes shared `FilterToolbar`, `Pagination` and Grid `PageColumns`: Name, Code, Parent, Status, Relationship (when the reader holds `admin.company.view`) and unrestricted Jurisdiction are built-ins. Search matches only readable name/code/legal-name/email/jurisdiction fields. Search, status, `own`, `relationship` ([Own companies and relationship roles in the list](#own-companies-and-relationship-roles-in-the-list)), sort, page and `per_page` live in the URL; the supported sizes are 25/50/100/300. `q` and `size` remain accepted for old links. Column/lens/zoom URL parameters override the account's saved arrangement; resetting forgets it through Grid's `PageViews` service.
 
 Create uses K1 validation (pre-filling `parent_id` when opened from a parent company's **Add subsidiary** action) and records optional business context on the same audited transaction. Detail (`/companies/{id}`) shows the status badge and a **Primary** pill (`dot: false`) in the header alongside Back and the [record History disclosure](../../base/audit_views/README.md#record-history-recordhistory-embed) when available, with the legal entity type as its subtitle rather than the code (no subtitle when it has none), keeps the archive warning banner, parent hierarchy breadcrumb and `RecordFacts` strip above addressable `Tab::patch` tabs (`Overview`, `Structure`, `Access`, `Activity and documents`, and `Administration`), and mounts only the active tab's record panels by their `company.*` slot. **Overview** opens with `company.affiliations` (**Contacts**, where a new contact can be created in place) and holds `Details` (identity, registration and contact facts including `Phone`, searchable `Combobox` choices for legal entity type and jurisdiction, `InlinePicker` for parent company, the shared `TimeZoneField` for time zone, contributed fields, and business activities you can add in place or remove after confirmation), `Custom fields` when active definitions exist, `company.addresses`, and any extra contributed `core/company` record panels. **Structure** holds `Subsidiaries`, `Departments`, and `company.relationships`. **Access** holds `company.desks` (**Desks**). **Activity and documents** holds `company.activities` and `company.documents`. **Administration** holds `Settings` (`/system/settings?company={id}` when the viewer may open company settings), `company.administration.sso` (**Sign-in and provisioning**), and `Status` (when editable) lifecycle transitions (`operations_from`, version-fenced and confirmed in a modal with an optional reason; archive remains final). Record pins use the shell's existing account pin API, with a resolved record label and URL.
 
@@ -668,7 +662,7 @@ the archived company, the missing person and the other tenant. In the running
 app, Administration → System → Settings offers the company picker and
 Administration → Security → Access → Roles → Create asks for the owning company.
 
-Company scalar facts share a record-field schema with Grid. Optional columns include Legal Entity Type, Parent Company, Website and the other visible scalar facts. Related columns project readable names; business activities remain on the record and programmatic `metadata` stays API-only. Default column order is unchanged.
+Company scalar facts share a record-field schema with Grid. Optional columns include Legal Entity Type, Parent Company, Website and the other visible scalar facts. Related columns project readable names; business activities remain on the record and programmatic `metadata` stays API-only.
 
 ## Companies in a newly created tenant
 

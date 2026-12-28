@@ -488,9 +488,7 @@ async fn main() -> Result<(), Error> {
     );
     let viewer_setup = {
         let conn = db.get().await?;
-        authentication
-            .for_tenant_setup(&**conn, &viewer, 2)
-            .await?
+        authentication.for_tenant_setup(&**conn, &viewer, 2).await?
     };
     let viewer_setup_list = bilibi_company::list(client, &viewer_setup, &read(None, "")).await;
     checks.check(
