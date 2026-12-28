@@ -1864,11 +1864,13 @@ impl Store<'_> {
             return Ok(before);
         }
         let tenant = scope.tenant();
-        let (before_expiry, before_name, before_activity) = (
-            before.expires_on,
-            before.name.clone(),
-            before.expiry_activity_id,
-        );
+        let before_activity = before.expiry_activity_id;
+        // A rename must not replace another person's private task. An explicit
+        // repeat of the date can retry a task that was never created.
+        let refresh = after.expires_on != before.expires_on
+            || (patch.expires_on.is_some()
+                && after.expires_on.is_some()
+                && before_activity.is_none());
         let updated = tx.mutate(move |sql| {
             Box::pin(async move {
                 let row = sql
@@ -1893,9 +1895,7 @@ impl Store<'_> {
             self.extend_expiry_retention(tx, scope, updated.company_id, artifacts, target)
                 .await?;
         }
-        if updated.expires_on != before_expiry
-            || (updated.expires_on.is_some() && updated.name != before_name)
-        {
+        if refresh {
             return self
                 .refresh_reminder(tx, scope, &updated, before_activity)
                 .await;
