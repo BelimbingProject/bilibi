@@ -1740,7 +1740,8 @@ async fn main() -> Result<(), BoxError> {
                         &UnlinkTarget::LinkId(survivor_link.id),
                     )
                     .await?
-                    .record == survivor,
+                    .record
+                    == survivor,
             "unlink checks the writable survivor and removes only the predecessor link",
         )?;
         tx.rollback().await?;

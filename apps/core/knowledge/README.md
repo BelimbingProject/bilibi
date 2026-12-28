@@ -28,7 +28,7 @@ Audiences form a three-rung visibility ladder (`internal`, `partner`, `external`
 | Reader | Scope and capability | May read | Never sees |
 | --- | --- | --- | --- |
 | Staff and a staff person's AI | `Scope` + `core.knowledge.view` (`knowledge_editor`, `knowledge_publisher`, `tenant_owner`) | All published unexpired articles (`internal`, `partner`, `external`), drafts, revision history, passages, citations and gaps | Other tenants; restricted fields on linked records |
-| Portal account | `PortalScope` + `portal.knowledge.view` (`portal_customer`, while `knowledge.portal_enabled` is on) | Current published, unexpired `external` articles and non-staff attachments allowed by Media; own usefulness vote | `internal` and `partner` articles, drafts, expired revisions, staff names, total vote/view counts, linked records |
+| Portal account | `PortalScope` + `portal.knowledge.view` (`portal_customer`, while `knowledge.portal_enabled` is on) | Current published, unexpired `external` articles and [eligible attachments](#importing-restricted-attachments), plus own usefulness vote | `internal` and `partner` articles, drafts, expired revisions, staff names, total vote/view counts, linked records |
 | Domain bot AI | System `Scope` + `core.knowledge.customer.view` only | Current published, unexpired `external` passages via `Knowledge::ask_customer` | `internal` and `partner` articles, drafts, revision history, or writes beyond `Knowledge::record_gap_in` |
 
 - `core.knowledge.author` (`knowledge_editor`, `tenant_owner`): create and edit drafts, auto-fork revisions, attach files, link records and create translations.
@@ -38,13 +38,13 @@ Audiences form a three-rung visibility ladder (`internal`, `partner`, `external`
 
 ### Importing restricted attachments
 
-Set `core_knowledge_files.staff_only = true` on every restricted binding in the import migration. Existing rows and new uploads default to `false`. Forking a revision and changing its file list preserve the flag on retained files. Portal lists, article downloads and Media checks exclude restricted bindings. Use a separate Media attachment ID for a staff copy if another published external article shares the same file publicly.
+Set `core_knowledge_files.staff_only = true` on every restricted binding in the import migration. Existing rows and new uploads default to `false`. Forking a revision and changing its file list preserve the flag on retained files. Portal article and search responses omit restricted bindings, and the article download route refuses them. Eligible files still need Media clearance. A direct Media read can use another eligible binding to the same attachment ID on a current published external article. Use a separate attachment ID for the staff copy in that case.
 
 ### Restricting related-record writes
 
 Register a `bilibi_knowledge::LinkWriteGuard` with `Contribution::new` under `bilibi_knowledge::LINK_WRITE_GUARDS`, using the exact Base Records kind as the contribution ID. Duplicate or unknown kinds fail at startup. Kinds without a guard keep the usual article and record checks.
 
-The guard receives the caller’s proof client, fresh scope and resolved record reference. Use that client to check write access. Only `Ok(true)` permits the change. Preview and commit both check source records and inline links on creation, standalone links and unlinking by ID or reference. After a merge, unlinking checks access to the surviving record and removes the exact stored link selected by the caller. See the [walkthrough](examples/knowledge-walkthrough.rs) for a registration.
+The guard receives the caller’s proof client, fresh scope and resolved record reference. Use that client to check write access. Only `Ok(true)` permits the change. Preview and commit both check source records and inline links on creation, standalone links and unlinking by ID or reference. After a merge, new associations use the surviving reference, and unlinking applies the guard to the survivor. See the [walkthrough](examples/knowledge-walkthrough.rs) for a registration.
 
 ## AI-first operations
 
