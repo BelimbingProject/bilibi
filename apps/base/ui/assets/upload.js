@@ -159,8 +159,13 @@
       window.dispatchEvent(new CustomEvent('bilibi:upload-chosen', {detail: {id}}));
     },
 
-    forget() {
-      for (const id of this.kept) chosenFiles.delete(id);
+    forget(id) {
+      if (id != null) {
+        this.kept.delete(id);
+        chosenFiles.delete(id);
+        return;
+      }
+      for (const kept of this.kept) chosenFiles.delete(kept);
       this.kept.clear();
     },
 
@@ -214,6 +219,8 @@
         onReply: (reply) => {
           if (generation === this.generation) this.announced = Math.max(0, this.announced - 1);
           if (reply.type !== 'upload') { this.settle(); return; }
+          const single = Number(this.el.dataset.maxEntries) === 1;
+          if (single && generation === this.generation) this.forget();
           for (const registration of reply.entries || []) {
             if (registration.id == null) continue;
             const chosenFile = held.get(registration.ref);
@@ -224,6 +231,7 @@
               continue;
             }
             if (!chosenFile) continue;
+            if (single) this.forget();
             this.keep(registration.id, chosenFile.file);
             if (this.el.hasAttribute('data-change-file')) {
               const choose = this.wrapper.querySelector('button[name="upload-choose"]');
@@ -265,6 +273,7 @@
         this.autoSubmit = false;
         this.pending.delete(id);
         this.files.delete(id);
+        this.forget(id);
         this.pump();
         this.settle();
       });
@@ -277,6 +286,7 @@
         this.autoSubmit = false;
         this.pending.delete(detail.id);
         this.files.delete(detail.id);
+        this.forget(detail.id);
       } else {
         entry.offset = detail.received;
         entry.inflight = false;
@@ -299,12 +309,14 @@
       if (button.dataset.event) {
         this.pending.clear();
         this.files.clear();
+        this.forget();
         this.carried = [];
         this.resume = null;
         this.form?.removeAttribute('aria-busy');
       } else {
         this.pending.delete(id);
         this.files.delete(id);
+        this.forget(id);
         window.BilibiLive.send({type: 'upload_cancel', target: ownerTarget(this.el), id}, {source: button});
       }
       this.pump();
@@ -351,6 +363,7 @@
       const listed = this.listed();
       if (listed.length) this.carried = listed;
       this.files.clear();
+      this.forget();
       this.generation += 1;
       this.autoSubmit = false;
       this.pending.clear();
@@ -375,14 +388,15 @@
   // the type the browser claims, because the preview shares the page's origin
   // and markup must never be drawn there.
   async function previewType(file) {
-    const head = new Uint8Array(await file.slice(0, 1024).arrayBuffer());
+    const head = new Uint8Array(await file.slice(0, 12).arrayBuffer());
     const at = (offset, text) => [...text].every((char, i) => head[offset + i] === char.charCodeAt(0));
+    const digit = (byte) => byte >= 0x30 && byte <= 0x39;
     if (at(0, '\x89PNG\r\n\x1a\n')) return 'image/png';
     if (at(0, '\xff\xd8\xff')) return 'image/jpeg';
-    if (at(0, 'GIF8')) return 'image/gif';
+    if (at(0, 'GIF87a') || at(0, 'GIF89a')) return 'image/gif';
     if (at(0, 'RIFF') && at(8, 'WEBP')) return 'image/webp';
-    // Readers accept a PDF whose header starts anywhere in its first 1024 bytes.
-    for (let i = 0; i + 5 <= head.length; i += 1) if (at(i, '%PDF-')) return 'application/pdf';
+    const pdf = at(0, '\xef\xbb\xbf') ? 3 : 0;
+    if (at(pdf, '%PDF-') && digit(head[pdf + 5]) && head[pdf + 6] === 0x2e && digit(head[pdf + 7])) return 'application/pdf';
     return null;
   }
 
@@ -413,8 +427,15 @@
     destroyed() {
       window.removeEventListener('bilibi:upload-chosen', this.onChosen);
       this.wide.removeEventListener('change', this.onWidth);
-      if (this.url) URL.revokeObjectURL(this.url);
+      this.clearUrl();
       this.file = null;
+    },
+
+    clearUrl() {
+      if (this.url) URL.revokeObjectURL(this.url);
+      this.url = null;
+      this.link.hidden = true;
+      this.link.removeAttribute('href');
     },
 
     id() { return Number(this.el.dataset.uploadFile); },
@@ -425,11 +446,13 @@
       this.file = file;
       const type = await previewType(file).catch(() => null);
       if (this.file !== file) return;
-      if (this.url) URL.revokeObjectURL(this.url);
+      this.clearUrl();
       this.type = type;
-      this.url = type ? URL.createObjectURL(file.slice(0, file.size, type)) : null;
-      this.link.hidden = !this.url;
-      if (this.url) this.link.href = this.url;
+      if (type) {
+        this.url = URL.createObjectURL(file.slice(0, file.size, type));
+        this.link.href = this.url;
+        this.link.hidden = false;
+      }
       this.drawn = false;
       this.draw();
     },
@@ -451,11 +474,16 @@
         this.body.replaceChildren(frame);
         return;
       }
+      const url = this.url;
       const image = document.createElement('img');
       image.alt = label;
       image.className = 'block w-full';
-      image.addEventListener('error', () => this.say('This file has no preview.'));
-      image.src = this.url;
+      image.addEventListener('error', () => {
+        if (this.url !== url) return;
+        this.clearUrl();
+        this.say('This file has no preview.');
+      });
+      image.src = url;
       this.body.replaceChildren(image);
     },
 

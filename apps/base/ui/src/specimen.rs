@@ -6,11 +6,11 @@
 use crate::inline_specimen::InlineSamples;
 use crate::section::sections;
 use crate::{
-    choices, error_sentence, ActionLink, AddMore, BadgeKind, Button, ButtonVariant, Card, Choice,
-    Chrome, ClientEntry, CodeInput, Combobox, DayKind, DayMonth, DayTile, ErrorSummary,
-    ExpandableCard, Field, FileInput, Html, IconButton, IconContext, IconKind, InputKind,
-    LocationAction, MultiSelect, PageVariant, RadioGroup, Restricted, RestrictedField, SecretInput,
-    StatItem, UploadSpec, Uploads,
+    choices, error_sentence, ActionLink, AddMore, BadgeKind, BesideUpload, Button, ButtonVariant,
+    Card, Choice, Chrome, ClientEntry, CodeInput, Combobox, DayKind, DayMonth, DayTile,
+    ErrorSummary, ExpandableCard, Field, FileInput, Html, IconButton, IconContext, IconKind,
+    InputKind, LocationAction, MultiSelect, PageVariant, RadioGroup, Restricted, RestrictedField,
+    SecretInput, StatItem, UploadSpec, Uploads,
 };
 use crate::{FilePreview, MailFrame};
 use askama::Template;
@@ -968,6 +968,26 @@ impl ComponentsSpecimen {
             .label("Locked record")
             .hint("A final record accepts no more files.")
             .disabled()
+    }
+    fn beside_upload(&self) -> askama::Result<Html> {
+        let mut fields = Html::render(
+            &Field::named("specimen_beside_reference")
+                .label("Reference")
+                .value("INV-2026-0918"),
+        )?;
+        fields.push(&Html::render(
+            &Field::named("specimen_beside_amount")
+                .label("Amount")
+                .value("1,250.00")
+                .wrapper_class("mb-0"),
+        )?);
+        Html::render(&BesideUpload {
+            id: "specimen-beside-upload",
+            preview: self
+                .uploads
+                .preview("documents", "specimen-beside-upload-preview"),
+            body: fields,
+        })
     }
 }
 
