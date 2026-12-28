@@ -7,10 +7,19 @@
 //!
 //!     BILIBI_TENANT_ADMIN_DEMO=disposable cargo run -p bilibi-web --example tenant-admin-role-walkthrough
 //!
-//! Use only a disposable migrated database.
-use bilibi_authz::{self as authz, grants::Grants, Reach, Vocabulary};
+//! Use a disposable database and set BILIBI_MAIL_DIR to an empty directory.
+//! Leave MAIL_HOST unset so recovery reaches only the development mailbox.
+use bilibi_agent_api::page::{Call, PageContracts};
+use bilibi_authz::{
+    self as authz,
+    grants::{Direct, Grants},
+    Reach, Vocabulary,
+};
 use bilibi_base::tenancy::Authentication;
-use bilibi_database::{migrate, Error};
+use bilibi_database::{migrate, Db, Error};
+use bilibi_tenancy::Scope;
+use bilibi_user::{AccountError, AccountField, LinkError};
+use serde_json::json;
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
@@ -92,6 +101,9 @@ async fn snapshot(
 async fn main() -> Result<()> {
     if std::env::var("BILIBI_TENANT_ADMIN_DEMO").as_deref() != Ok("disposable") {
         return Err("use a disposable database and set BILIBI_TENANT_ADMIN_DEMO=disposable".into());
+    }
+    if std::env::var_os("MAIL_HOST").is_some() {
+        return Err("unset MAIL_HOST to use the development mailbox".into());
     }
     let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
     let mut unit = pool.open();
@@ -288,13 +300,8 @@ async fn main() -> Result<()> {
             &[&owner_role],
         )
         .await?;
-    let staff: i64 = checking
-        .query_one(
-            "SELECT id FROM users WHERE tenant_id=1 AND id NOT IN (2,3) ORDER BY id LIMIT 1",
-            &[],
-        )
-        .await?
-        .get(0);
+    // The fixture's manager has a linked Person with a different email.
+    let staff = 1_i64;
     let staff_role: i64 = checking
         .query_one(
             "SELECT id FROM roles WHERE tenant_id=1 AND code='staff' AND is_system",
@@ -308,12 +315,18 @@ async fn main() -> Result<()> {
             &[&staff],
         )
         .await?;
-    checking
-        .execute(
-            "INSERT INTO principal_roles(tenant_id,user_id,role_id) VALUES(1,$1,$2)",
-            &[&staff, &staff_role],
-        )
+    let core_login = app
+        .user
+        .login(db, "ai@agent.my", bilibi_walkthrough_fixture::PASSWORD)
         .await?;
+    let core = app.security.guard(db, &core_login.token).await?;
+    grants
+        .assign_role(db, &core, staff, staff_role, true)
+        .await?;
+    require(
+        authz::has_effective_role(&**checking, &core, staff_role, staff).await?,
+        "Core Administrator did not assign Staff",
+    )?;
     let owner_account = app.user.account(db, &scope, 2).await?;
     match app
         .user
@@ -349,6 +362,8 @@ async fn main() -> Result<()> {
     app.user.unlink(db, &scope, staff).await?;
     println!("  unlinked the Person of staff account {staff}");
 
+    job_accounts(db, &app, &core, staff, custom).await?;
+
     println!("== It cannot read another tenant");
     match app.user.account(db, &scope, 5).await {
         Err(Error::Forbidden | Error::NotFound) => println!("  refused: another tenant's account"),
@@ -380,5 +395,310 @@ async fn main() -> Result<()> {
     println!(
         "PASS: Tenant Admin runs desks and people, and cannot own the tenant, edit its own role, or read another tenant"
     );
+    Ok(())
+}
+
+async fn rename(
+    db: &mut Db,
+    app: &bilibi_web::App,
+    actor: &Scope,
+    user: i64,
+    name: &str,
+) -> std::result::Result<bilibi_user::Account, AccountError> {
+    let account = app.user.account(db, actor, user).await?;
+    app.user
+        .update_account(db, actor, user, account.version, AccountField::Name, name)
+        .await
+}
+
+async fn protected(
+    db: &mut Db,
+    app: &bilibi_web::App,
+    recovery: &Call<'_>,
+    user: i64,
+    job: &str,
+) -> Result<()> {
+    let actor = recovery.scope;
+    let before = app.user.account(db, actor, user).await?;
+    require(
+        matches!(
+            rename(db, app, actor, user, "Wrong name").await,
+            Err(AccountError::Outranked)
+        ),
+        format!("a user manager without {job} could rename its holder"),
+    )?;
+    require(
+        matches!(app.user.unlink(db, actor, user).await,
+            Err(LinkError::Access(Error::Refused(reason))) if reason == AccountError::Outranked.to_string()),
+        format!("a user manager without {job} could change the holder's Person"),
+    )?;
+    let pages = app
+        .services
+        .get::<PageContracts>(bilibi_agent_api::page::SERVICE)?;
+    require(
+        matches!(pages.submit(db, recovery, json!({"user_id": user})).await,
+            Err(bilibi_agent_api::Error::Backend(Error::Refused(reason))) if reason == AccountError::Outranked.to_string()),
+        format!("a user manager without {job} could request recovery for its holder"),
+    )?;
+    require(
+        app.user.account(db, actor, user).await?.version == before.version,
+        "refused edits changed the account",
+    )?;
+    println!("  account edits and recovery stayed protected for {job}");
+    Ok(())
+}
+
+async fn job_accounts(
+    db: &mut Db,
+    app: &bilibi_web::App,
+    core: &Scope,
+    staff: i64,
+    custom: i64,
+) -> Result<()> {
+    let grants = app.services.get::<Grants>("base/authz.grants")?;
+    let pages = app
+        .services
+        .get::<PageContracts>(bilibi_agent_api::page::SERVICE)?;
+    let checking = bilibi_walkthrough_fixture::checking().await?;
+    let roles: std::collections::BTreeMap<String, i64> = checking
+        .query(
+            "SELECT code,id FROM roles WHERE tenant_id=1 AND is_system AND code IS NOT NULL",
+            &[],
+        )
+        .await?
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect();
+    let admin_login = app
+        .user
+        .login(
+            db,
+            "staff@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await?;
+    let admin = app.security.guard(db, &admin_login.token).await?;
+    let recovery = Call {
+        service: "core/user.pages",
+        event: "send_recovery",
+        contract: "core.user.recovery.send",
+        scope: &admin,
+        credential: &admin_login.token,
+    };
+    require(
+        authz::has_effective_role(&**checking, core, roles["core_admin"], core.user()).await?,
+        "expected Core Administrator",
+    )?;
+    // Give the second account manager User Editor alone.
+    grants
+        .assign_role(db, core, 7, roles["clerk"], false)
+        .await?;
+    grants
+        .assign_role(db, core, 7, roles["user_editor"], true)
+        .await?;
+    let editor_login = app
+        .user
+        .login(
+            db,
+            "contractor@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await?;
+    let editor = app.security.guard(db, &editor_login.token).await?;
+    for actor in [&admin, &editor] {
+        require(
+            matches!(
+                grants
+                    .assign_role(db, actor, staff, roles["sales"], true)
+                    .await,
+                Err(Error::Forbidden)
+            ),
+            "account maintenance must not give role assignment",
+        )?;
+    }
+    grants
+        .assign_role(db, core, staff, roles["sales"], true)
+        .await?;
+    require(
+        authz::has_effective_role(&**checking, core, roles["sales"], staff).await?,
+        "Core Administrator did not assign Sales",
+    )?;
+    require(
+        !authz::holds_everything_of(&**checking, &admin, staff).await?,
+        "Tenant Admin unexpectedly covers Sales for impersonation",
+    )?;
+    require(
+        matches!(
+            app.user.remove_membership(db, &editor, staff).await,
+            Err(AccountError::Outranked)
+        ),
+        "User Editor could remove a membership with unmatched Sales rights",
+    )?;
+
+    // The Person has a different email. Recovery must still reach only the verified sign-in.
+    checking.execute("UPDATE user_identities SET email_verified_at=now() WHERE id=(SELECT identity_id FROM users WHERE tenant_id=1 AND id=$1)", &[&staff]).await?;
+    let sales = rename(db, app, core, staff, "Ada Sales").await?;
+    require(
+        sales.name == "Ada Sales",
+        "Core Administrator could not manage Sales",
+    )?;
+    let updated = rename(db, app, &editor, staff, "  Ada  Sales  ").await?;
+    require(
+        updated.name == "Ada  Sales",
+        "User Editor did not rename the Sales account",
+    )?;
+    pages
+        .submit(
+            db,
+            &Call {
+                event: "save_field",
+                contract: "core.user.account.update",
+                ..recovery
+            },
+            json!({"user_id":staff,"version":updated.version,"name":"Ada O'Neil"}),
+        )
+        .await?;
+    let person = bilibi_person::PersonId::new(1)?;
+    app.user.link_person(db, &admin, staff, person).await?;
+    let linked = app.user.account(db, &admin, staff).await?;
+    require(
+        linked.name == "Ada O'Neil"
+            && linked.links.person == Some(person)
+            && linked.email == "manager@example.test",
+        "Tenant Admin edits did not preserve the account's sign-in",
+    )?;
+    let mailbox = bilibi_mail::Mailbox::new(std::env::var("BILIBI_MAIL_DIR")?.into(), 100);
+    let before = mailbox.entries()?.len();
+    let editor_recovery = Call {
+        scope: &editor,
+        credential: &editor_login.token,
+        ..recovery
+    };
+    for (index, call) in [&recovery, &editor_recovery].into_iter().enumerate() {
+        pages.submit(db, call, json!({"user_id":staff})).await?;
+        for _ in 0..50 {
+            if mailbox.entries()?.len() > before + index {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let mail = mailbox.entries()?;
+        require(
+            mail.len() == before + index + 1,
+            "expected one message per recovery request",
+        )?;
+        let wire = mailbox.read(&mail[0].id)?;
+        let message = bilibi_mail::parse(wire.as_bytes(), &bilibi_mail::ParseLimits::default())?;
+        require(
+            message.to.len() == 1
+                && message.to[0].email == linked.email
+                && message.subject.as_deref() == Some("Recover your sign-in"),
+            "the recovery message went to the wrong mailbox",
+        )?;
+        // The second request is subject to the normal one-minute throttle.
+        if index == 0 {
+            require(
+                message
+                    .text
+                    .as_deref()
+                    .is_some_and(|body| body.contains("/reset-password/")),
+                "the verified sign-in did not receive the recovery link",
+            )?;
+        }
+    }
+    // User Editor can change the link too, but choosing a contact still
+    // requires the directory read that Tenant Admin already holds.
+    app.user.unlink(db, &editor, staff).await?;
+    require(
+        matches!(
+            app.user.link_person(db, &editor, staff, person).await,
+            Err(LinkError::Access(Error::Forbidden))
+        ),
+        "User Editor looked up a contact without directory access",
+    )?;
+    grants
+        .set_direct(
+            db,
+            core,
+            editor.user(),
+            bilibi_person::LIST,
+            Some(Direct::Allow(Reach::All)),
+        )
+        .await?;
+    let relinked = app.user.link_person(db, &editor, staff, person).await?;
+    require(
+        relinked.person == Some(person),
+        "User Editor could not link an available Person",
+    )?;
+    println!("  Tenant Admin and User Editor managed Sales, recovery reached the verified sign-in");
+
+    // The same key via a direct grant or a custom copy is still protected.
+    grants
+        .set_direct(
+            db,
+            core,
+            staff,
+            "products.view",
+            Some(Direct::Allow(Reach::All)),
+        )
+        .await?;
+    protected(db, app, &recovery, staff, "a direct grant alongside Sales").await?;
+    grants
+        .set_direct(db, core, staff, "products.view", None)
+        .await?;
+    grants
+        .assign_role(db, core, staff, roles["hr"], true)
+        .await?;
+    protected(db, app, &recovery, staff, "Sales and HR").await?;
+    grants
+        .assign_role(db, core, staff, roles["sales"], false)
+        .await?;
+    protected(db, app, &recovery, staff, "HR").await?;
+    require(
+        matches!(
+            rename(db, app, &editor, staff, "Wrong name").await,
+            Err(AccountError::Outranked)
+        ),
+        "User Editor could rename an HR account",
+    )?;
+    let hr = rename(db, app, core, staff, "Ada HR").await?;
+    require(
+        hr.name == "Ada HR",
+        "Core Administrator could not manage HR",
+    )?;
+    grants
+        .assign_role(db, core, staff, roles["hr"], false)
+        .await?;
+    grants
+        .set_role_capability(db, core, custom, "products.view", Some(Reach::All))
+        .await?;
+    grants.assign_role(db, core, staff, custom, true).await?;
+    protected(
+        db,
+        app,
+        &recovery,
+        staff,
+        "a custom role with a Sales permission",
+    )
+    .await?;
+    require(
+        mailbox.entries()?.len() == before + 2,
+        "a protected account received unexpected mail",
+    )?;
+    grants.assign_role(db, core, staff, custom, false).await?;
+    grants
+        .assign_role(db, core, staff, roles["supply_chain"], true)
+        .await?;
+    app.user.unlink(db, &admin, staff).await?;
+    require(
+        app.user
+            .account(db, &admin, staff)
+            .await?
+            .links
+            .person
+            .is_none(),
+        "Tenant Admin could not unlink the Person from Supply chain",
+    )?;
+    println!("  Core Administrator assigned Staff and job roles and managed Sales and HR");
     Ok(())
 }

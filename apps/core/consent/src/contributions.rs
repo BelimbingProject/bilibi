@@ -53,6 +53,9 @@ inventory::submit! { Contribution::new(VOCABULARY, MODULE, provenance!(), &Vocab
         RoleDefinition::extension("portal_customer", &[PORTAL_MANAGE])],
     system_principals: &[],
 }) }
+inventory::submit! { Contribution::new(bilibi_authz::ORDINARY_JOBS, MODULE, provenance!(),
+    &bilibi_authz::OrdinaryJobs(&["consent_handler"]),
+) }
 
 bilibi_picklists::declare!(
     "core/consent",

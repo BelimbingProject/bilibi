@@ -31,6 +31,9 @@ inventory::submit! { Contribution::new(VOCABULARY, "core/address", Provenance { 
     roles: &[role("tenant_owner", "Tenant Owner", CAPS), RoleDefinition::extension("hr", EDITOR), RoleDefinition::extension(bilibi_company::SALES_ROLE, EDITOR), RoleDefinition::extension(bilibi_company::SUPPLY_CHAIN_ROLE, EDITOR)],
     system_principals: &[],
 }) }
+inventory::submit! { Contribution::new(bilibi_authz::ORDINARY_JOBS, "core/address", Provenance { module: "core/address", source: file!(), line: line!() },
+    &bilibi_authz::OrdinaryJobs(&[bilibi_company::SALES_ROLE, bilibi_company::SUPPLY_CHAIN_ROLE]),
+) }
 
 // Addresses with their country, and the links
 // from owners to addresses. Address owns the attachments, so it declares the

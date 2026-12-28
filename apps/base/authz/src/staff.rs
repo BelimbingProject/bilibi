@@ -1,10 +1,75 @@
 //! Reference and Staff-role boot rules (`Vocabulary::validate_references`):
 //! every route/menu/setting capability reference exists with the right
 //! audience, and Staff opens no page under Administration.
-use crate::vocabulary::{invalid, Audience, Vocabulary, STAFF_ROLE};
-use bilibi_module_registry::{Entry, Result};
+use crate::vocabulary::{invalid, Audience, Vocabulary, VocabularyContribution, STAFF_ROLE};
+use bilibi_module_registry::{Consumer, Entry, Result};
+use std::collections::BTreeSet;
+
+pub const ORDINARY_JOBS: &str = "base/authz.ordinary_jobs";
+
+/// Mark only the ordinary job definitions and extensions in the vocabulary
+/// contribution with the same module and ID. One unmarked source protects the
+/// whole job. This affects account maintenance only, never granting the role.
+pub struct OrdinaryJobs(pub &'static [&'static str]);
+
+inventory::submit! { Consumer::new::<OrdinaryJobs>(ORDINARY_JOBS, "base/authz", |entries| {
+    entries.iter().try_for_each(|entry| entry.get::<OrdinaryJobs>().map(|_| ()))
+}) }
 
 impl Vocabulary {
+    pub(crate) fn collect_ordinary_jobs(
+        &mut self,
+        entries: &[Entry],
+        marks: &[Entry],
+    ) -> Result<()> {
+        let mut marked = BTreeSet::new();
+        for mark in marks {
+            let source = entries
+                .iter()
+                .find(|entry| {
+                    entry.id == mark.id && entry.provenance.module == mark.provenance.module
+                })
+                .ok_or_else(|| {
+                    invalid(format!(
+                        "no matching vocabulary for ordinary jobs {}",
+                        mark.id
+                    ))
+                })?;
+            let roles = source.get::<VocabularyContribution>()?.roles;
+            for &code in mark.get::<OrdinaryJobs>()?.0 {
+                if !roles.iter().any(|role| role.code == code) || !marked.insert((mark.id, code)) {
+                    return Err(invalid(format!(
+                        "invalid or duplicate ordinary job {code} in {}",
+                        mark.id
+                    )));
+                }
+            }
+        }
+        // An extension alone never defines a role. Check every contribution,
+        // including a second definition, regardless of catalogue order.
+        let mut protected = BTreeSet::new();
+        for entry in entries {
+            for role in entry.get::<VocabularyContribution>()?.roles {
+                if !marked.contains(&(entry.id, role.code)) {
+                    protected.insert(role.code);
+                }
+            }
+        }
+        for (&code, role) in &self.roles {
+            if !protected.contains(code)
+                && code != STAFF_ROLE
+                && !role.definition.grant_all
+                && role
+                    .capabilities
+                    .iter()
+                    .all(|key| self.capabilities[key].definition.audience == Audience::Tenant)
+            {
+                self.ordinary_jobs.insert(code);
+            }
+        }
+        Ok(())
+    }
+
     /// Validate capability references without importing their owners. A typo in
     /// navigation/route/settings metadata must fail at boot, not hide a page.
     pub fn validate_references(&self, catalog: &bilibi_module_registry::Catalog) -> Result<()> {

@@ -50,7 +50,7 @@ inventory::submit! { Contribution::new(VOCABULARY, "core/user", Provenance { mod
         RoleDefinition::job("user_editor", "User Editor", "Read-write access to user management.", ALL),
         RoleDefinition::job("tenant_owner", "Tenant Owner", "Contributed system role; reconciled explicitly", ALL),
         // Runs the tenant's people and desks without owning it: list and read
-        // accounts, update Staff-only accounts and their Person links (the
+        // accounts, update ordinary staff accounts and their Person links (the
         // picker is admin.person.list), and give or take a desk. No account
         // creation, invitation, deletion or credential key.
         RoleDefinition::extension("tenant_admin", &[LIST, VIEW, UPDATE, DESK_MANAGE, crate::alert_agent::SEND]),
@@ -58,6 +58,9 @@ inventory::submit! { Contribution::new(VOCABULARY, "core/user", Provenance { mod
     ],
     system_principals: &[bilibi_authz::SystemPrincipalDefinition { name: crate::alerts::PRINCIPAL, capabilities: &[crate::alerts::DELIVER, crate::alerts::EMAIL_DELIVER] }],
 }) }
+inventory::submit! { Contribution::new(bilibi_authz::ORDINARY_JOBS, "core/user", Provenance { module: "core/user", source: file!(), line: line!() },
+    &bilibi_authz::OrdinaryJobs(&["alert_sender"]),
+) }
 inventory::submit! { Contribution::new(CREDENTIAL_PATHS, "core/user.reset-password", Provenance { module: "core/user", source: file!(), line: line!() }, &CredentialPath { path: "/reset-password/{token}" }) }
 inventory::submit! { Contribution::new(CREDENTIAL_PATHS, "core/user.verify-email", Provenance { module: "core/user", source: file!(), line: line!() }, &CredentialPath { path: "/verify-email/{token}" }) }
 inventory::submit! { Contribution::new(CREDENTIAL_PATHS, "core/user.accept-invitation", Provenance { module: "core/user", source: file!(), line: line!() }, &CredentialPath { path: "/accept/{token}" }) }

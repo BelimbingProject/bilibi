@@ -904,6 +904,60 @@ pub async fn holds_everything_of(
     scope: &Scope,
     target: i64,
 ) -> Result<bool> {
+    covers_account(client, scope, target, &BTreeSet::new()).await
+}
+
+/// Name, Person and recovery edits need no matching job rights when every
+/// assignment is Staff or an explicitly ordinary system job. Otherwise keep
+/// the full comparison outside Staff, including company and record reach.
+pub async fn holds_owner_authority(
+    client: &impl GenericClient,
+    scope: &Scope,
+    target: i64,
+) -> Result<bool> {
+    let vocabulary = crate::vocabulary()?;
+    let mut staff = BTreeSet::new();
+    let mut ordinary = true;
+    // Check actual grant sources, never a global union of ordinary keys.
+    // Include Staff for the existing baseline even if the target lacks it.
+    // Direct allows and custom copies must not inherit a job's exemption.
+    for row in client
+        .query(
+            "SELECT r.code, r.is_system AND NOT r.grant_all,
+                ARRAY(SELECT c.capability FROM role_capabilities c
+                      WHERE c.tenant_id=r.tenant_id AND c.role_id=r.id)
+         FROM roles r WHERE r.tenant_id=$1 AND
+            ((r.is_system AND r.code=$3) OR r.id IN
+                (SELECT role_id FROM effective_principal_roles WHERE tenant_id=$1 AND user_id=$2))
+         UNION ALL
+         SELECT NULL, false, ARRAY[capability] FROM principal_capabilities
+         WHERE tenant_id=$1 AND user_id=$2 AND is_allowed",
+            &[&scope.tenant(), &target, &crate::STAFF_ROLE],
+        )
+        .await?
+    {
+        let code: Option<&str> = row.get(0);
+        let system: bool = row.get(1);
+        let keys: Vec<String> = row.get(2);
+        match code {
+            Some(crate::STAFF_ROLE) if system => staff.extend(keys),
+            Some(job) if system && vocabulary.ordinary_jobs.contains(job) => {
+                // A skipped reconciliation can leave obsolete grants installed.
+                let declared = &vocabulary.roles[job].capabilities;
+                ordinary &= keys.iter().all(|key| declared.contains(key.as_str()));
+            }
+            _ => ordinary = false,
+        }
+    }
+    Ok(!ordinary && !covers_account(client, scope, target, &staff).await?)
+}
+
+async fn covers_account(
+    client: &impl GenericClient,
+    scope: &Scope,
+    target: i64,
+    exempt: &BTreeSet<String>,
+) -> Result<bool> {
     let mut companies: BTreeSet<Option<i64>> = BTreeSet::new();
     companies.insert(None);
     companies.insert(scope.current_company().map(|id| id.get()));
@@ -933,66 +987,12 @@ pub async fn holds_everything_of(
             || !held
                 .allowed
                 .iter()
-                .all(|key| actor.reach_of(key) == Some(Reach::All))
+                .all(|key| exempt.contains(*key) || actor.reach_of(key) == Some(Reach::All))
         {
             return Ok(false);
         }
     }
     Ok(true)
-}
-
-/// Whether `target` holds authority beyond the tenant's Staff role that the
-/// actor lacks: a full-access role the actor does not have, or a key outside
-/// Staff that the actor does not reach in full. Refused for name/Person edits
-/// and password recovery, so Staff-only accounts stay editable by Tenant Admin
-/// or User Editor, while job-role holders need full matching rights or Tenant
-/// Owner. Compared as in [`holds_everything_of`]. A read: nothing is logged.
-pub async fn holds_owner_authority(
-    client: &impl GenericClient,
-    scope: &Scope,
-    target: i64,
-) -> Result<bool> {
-    let everyday: BTreeSet<String> = client
-        .query(
-            "SELECT rc.capability FROM roles r JOIN role_capabilities rc ON rc.tenant_id=r.tenant_id AND rc.role_id=r.id WHERE r.tenant_id=$1 AND r.is_system AND r.code=$2",
-            &[&scope.tenant(), &crate::STAFF_ROLE],
-        )
-        .await?
-        .iter()
-        .map(|row| row.get::<_, String>(0))
-        .collect();
-    let mut companies: BTreeSet<Option<i64>> = BTreeSet::new();
-    companies.insert(None);
-    companies.insert(scope.current_company().map(|id| id.get()));
-    for row in client
-        .query(
-            "SELECT DISTINCT company_id FROM effective_principal_roles WHERE tenant_id=$1 AND user_id=$2 AND company_id IS NOT NULL",
-            &[&scope.tenant(), &target],
-        )
-        .await?
-    {
-        companies.insert(Some(row.get::<_, i64>(0)));
-    }
-    let principal = match scope.principal() {
-        Some(principal) => Some(effective_system(client, scope.tenant(), principal).await?),
-        None => None,
-    };
-    for company in companies {
-        let held = effective_capabilities_in_company(client, scope, target, company).await?;
-        let actor = match &principal {
-            Some(grants) => grants.clone(),
-            None => effective_capabilities_in_company(client, scope, scope.user(), company).await?,
-        };
-        if (held.grant_all && !actor.grant_all)
-            || held
-                .allowed
-                .iter()
-                .any(|key| !everyday.contains(*key) && actor.reach_of(key) != Some(Reach::All))
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 /// Live named-role eligibility, including provider-managed effective roles.

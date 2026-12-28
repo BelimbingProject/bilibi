@@ -13,6 +13,24 @@ use bilibi_authz::{RoleDefinition, Vocabulary, VocabularyContribution, STAFF_ROL
 use bilibi_module_registry::{contributions::Catalog, Consumer, Contribution, Provenance};
 use std::{collections::BTreeMap, process::ExitCode};
 
+/// Even an extension that repeats an existing grant must opt in itself.
+static UNMARKED_EXTENSION: Contribution = Contribution::new(
+    VOCABULARY,
+    "staff-role.unmarked",
+    Provenance {
+        module: "base/authz",
+        source: file!(),
+        line: line!(),
+    },
+    &VocabularyContribution {
+        domains: &[],
+        verbs: &[],
+        capabilities: &[],
+        roles: &[RoleDefinition::extension("sales", &["products.view"])],
+        system_principals: &[],
+    },
+);
+
 /// A module that puts a Roles key in Staff: Roles is under Administration.
 static ADMIN_KEY: Contribution = Contribution::new(
     VOCABULARY,
@@ -114,6 +132,34 @@ const OWNER_GIVES: &[&str] = &[
 /// their own keys, so check for the required grants on each job.
 fn jobs(vocabulary: &Vocabulary) -> bool {
     let mut ok = true;
+    println!(
+        "Ordinary jobs in this composition: {:?}",
+        vocabulary.ordinary_jobs
+    );
+    for (&code, role) in &vocabulary.roles {
+        let ordinary = vocabulary.ordinary_jobs.contains(code);
+        if ordinary {
+            println!("  {code}: {:?}", role.capabilities);
+        }
+        // A mounted module can protect a Platform job by extending it.
+        let platform_only = role
+            .sources
+            .iter()
+            .all(|source| source.module.starts_with("core/") || source.module.starts_with("base/"));
+        let expected = matches!(
+            code,
+            "sales"
+                | "supply_chain"
+                | "product_maintainer"
+                | "pricing_lead"
+                | "consent_handler"
+                | "alert_sender"
+        );
+        if platform_only && ordinary != expected {
+            println!("Unexpected account protection for {code}");
+            ok = false;
+        }
+    }
     for (code, expected) in [
         (
             "sales",
@@ -262,6 +308,15 @@ fn main() -> ExitCode {
             false
         }
     };
+    match boot(Some(&UNMARKED_EXTENSION)) {
+        Ok(vocabulary) if !vocabulary.ordinary_jobs.contains("sales") => {
+            println!("An unmarked extension keeps Sales protected");
+        }
+        _ => {
+            println!("Expected Sales to remain installed and protected with an unmarked extension");
+            ok = false;
+        }
+    }
     for (label, extra, expected) in [
         (
             "a Staff key that opens Roles",

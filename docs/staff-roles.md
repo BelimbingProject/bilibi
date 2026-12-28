@@ -9,6 +9,22 @@ Keep Staff for personal work. Assign additional roles to the people who do each 
 3. The production upgrade runs `bilibi-web seed-production`. It updates built-in roles in place. Existing assignments, custom copies, direct grants and denies stay in place. Check the reconciliation output for a matching tenant role name or code. A collision leaves that role unchanged. Review its permissions and add the needed ones or use a distinct custom role.
 4. In **Users**, assign the agreed jobs as soon as the roles are available. For narrower duties, prepare custom roles in **Roles** before upgrading. Check the results as each person at each desk. Keep tenant permissions separate from company-limited assignments.
 
+For each Domain or Extension, review every job it defines or extends. Mark ordinary jobs in the [Authz vocabulary](../apps/base/authz/README.md#ordinary-jobs). An unmarked contribution keeps the whole job protected. The `staff-role` walkthrough prints the ordinary jobs and their permissions in the installed composition.
+
+## Who can help a staff member
+
+A **Tenant Admin** or **User Editor** can rename an account and send password recovery when the person holds Staff, ordinary jobs or both. To link a Person in Users, the editor also needs permission to list Contacts. Tenant Admin includes this permission. Recovery goes to the verified mailbox for the sign-in. Changing the account name or linked Person leaves that mailbox unchanged.
+
+| Ordinary Platform jobs | Work they cover |
+| --- | --- |
+| Sales and Supply chain | Customer and vendor records, contacts, addresses and affiliations |
+| Product maintainer and Pricing lead | Product details and selling prices |
+| Consent handler and Alert sender | Contact preferences and individual alerts to colleagues |
+
+One protected role keeps the account protected, even alongside Sales. Examples include Finance, Payroll, HR, People manager and administration roles. Custom roles, including copies of ordinary jobs, and direct permissions keep the existing checks. Ask a **Tenant Owner** or **Core Administrator** who holds the required permissions to manage these accounts.
+
+**Core Administrator** can assign staff roles. Tenant Admin and User Editor gain no right to assign roles, remove memberships or act as another person.
+
 ## What Staff keeps
 
 The Platform contributes ten permissions. A desk selects a workplace. It grants no company record permissions.
@@ -31,7 +47,7 @@ Personal settings, sign-in security, personal notifications and desk switching r
 | Maintain contacts and addresses, record affiliations and prove employment links | **HR** (`hr`). Includes company list and view. |
 | Maintain the company at the current desk | A custom role with `admin.company.list`, `admin.company.view` and `admin.company.update`. Reserve `admin.company.tenant-wide.manage` for people who need reach across the tenant. |
 | Delete companies or addresses, retire contacts, or unlink affiliations outside Sales and Supply chain | Keep with Tenant Owner or assign the specific `admin.company.delete`, `admin.address.delete`, `admin.person.retire` or `admin.affiliation.unlink` permission to a steward alongside the necessary reads and company reach. |
-| Manage tenant accounts and desks | **Tenant Admin** for viewing users, managing desks and editing Staff-only accounts. An account holding a job role can be managed (renamed, linked to a person or sent password recovery) only by someone who also holds those rights in full or by the **Tenant Owner**. For desk assignment alone see [Desks](../apps/core/user/README.md#desks). New members get a desk and can hold more. |
+| Manage tenant accounts and desks | **Tenant Admin** for Users, desks and [routine account changes](#who-can-help-a-staff-member). See [Desks](../apps/core/user/README.md#desks) for desk assignment alone. |
 | Maintain teams or handle contact preferences | **Team manager** (`team_manager`) or **Consent handler** (`consent_handler`) respectively. Grant contact reads separately for the Consent panel. |
 | Change product details or set selling prices | **Product maintainer** (`product_maintainer`) for details and **Pricing lead** (`pricing_lead`) for prices. Both include `products.view`, which includes selling prices. |
 | Draft or publish knowledge articles | **Knowledge editor** (`knowledge_editor`) for drafts and **Knowledge publisher** (`knowledge_publisher`) for publication. Both can read drafts. Assign both for a person who writes and publishes. |

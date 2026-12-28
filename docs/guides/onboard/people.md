@@ -11,7 +11,7 @@ The copy belongs to your tenant and does not automatically gain permissions when
 
 ## Tenant Admin
 
-Give **Tenant Admin** to someone who looks after the workspace's people and desks without owning the workspace. They can open Users, view accounts, and give or remove desks in any company of the workspace. For accounts that hold only **Staff**, they can also update the account name, link or unlink a person, and send password recovery; an account holding a job role can be managed only by someone who also holds those rights in full or by the **Tenant Owner**.
+Give **Tenant Admin** to someone who looks after the workspace's people and desks without owning the workspace. They can open Users, view accounts, and give or remove desks in any company of the workspace. They can also rename accounts, link or unlink a person and send password recovery for **Staff** and [ordinary jobs](../../staff-roles.md#who-can-help-a-staff-member) such as **Sales**. For someone who also holds a protected role such as **HR**, ask a **Tenant Owner** or **Core Administrator** with the required permissions.
 
 They cannot change the workspace's owners or roles, rename or delete it, see another workspace, set up single sign-on (SSO), or see billing. For role administration, use **Tenant Owner**.
 
