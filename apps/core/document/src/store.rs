@@ -8,8 +8,8 @@ use crate::files::{self, TakenFile};
 use crate::model::{self, Custom, Draft, FieldError, Patch, RevisionInput, ScanStatus, Source};
 use crate::retention::FileRetention;
 use crate::{
-    contributions::ACTIVE, AccessGrant, Deleted, Document, Filter, Link, Page, Reference, Revision,
-    ShareInput, Sort, WriteError, WriteResult, LINK_RECORD, LIST_CATEGORY, LIST_STATUS,
+    AccessGrant, Deleted, Document, Filter, Link, Page, Reference, Revision, ShareInput, Sort,
+    WriteError, WriteResult, ACTIVE, EXPIRED, LINK_RECORD, LIST_CATEGORY, LIST_STATUS,
     LIST_SUB_CATEGORY, LIST_TYPE, MANAGE, RECORD, REVISION_RECORD, VIEW,
 };
 use bilibi_activity::Activities;
@@ -1773,7 +1773,21 @@ impl Store<'_> {
             &before.document_type,
             model::CODE_MAX,
         );
+        let expires_on = patch.expires_on.unwrap_or(before.expires_on);
         let status = match &patch.status {
+            // Reverse the sweep only for a changed expiry. An explicit status wins.
+            None if before.status == EXPIRED && expires_on != before.expires_on => {
+                let expired = match expires_on {
+                    None => false,
+                    Some(day) => {
+                        let company =
+                            OrganisationId::new(before.company_id).map_err(|_| Error::Internal)?;
+                        day < bilibi_datetime::company_today(on.client(), scope, Some(company))
+                            .await?
+                    }
+                };
+                if expired { EXPIRED } else { ACTIVE }.into()
+            }
             None => before.status.clone(),
             Some(status) => model::text(&mut errors, "status", Some(status), model::CODE_MAX)
                 .unwrap_or_else(|| {
@@ -1808,7 +1822,7 @@ impl Store<'_> {
             sub_category,
             document_type,
             status,
-            expires_on: patch.expires_on.unwrap_or(before.expires_on),
+            expires_on,
             custom: match &stored {
                 Ok(stored) => custom::merge(&before.custom, stored),
                 Err(_) => before.custom.clone(),

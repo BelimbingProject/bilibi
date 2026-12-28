@@ -3,7 +3,7 @@
 //! in-place Preview of a latest file. Both go through the same authority as
 //! the record page: `core.document.delete` per document, and the download's
 //! own route for the bytes.
-use super::Index;
+use super::{Index, Notice};
 use crate::web::{file_path, preview_path, render};
 use crate::{Document, Filter};
 use bilibi_database::Db;
@@ -97,7 +97,7 @@ impl Index {
                 })
             }
             _ => {
-                self.flash = Some((
+                self.flash = Some(Notice::Message(
                     StatusKind::Error,
                     "This document has no file you may preview.".into(),
                 ));
@@ -115,7 +115,10 @@ impl Index {
         value: &Value,
     ) -> Result<()> {
         if !self.pages.documents.may_manage(db, scope).await? {
-            self.flash = Some((StatusKind::Error, bilibi_ui::forbidden("delete documents")));
+            self.flash = Some(Notice::Message(
+                StatusKind::Error,
+                bilibi_ui::forbidden("delete documents"),
+            ));
             return Ok(());
         }
         let one = value["id"]
@@ -125,14 +128,17 @@ impl Index {
         self.confirm = match one {
             Some(id) => Some(Deletion::One(id)),
             None if self.selection.count() == 0 => {
-                self.flash = Some((
+                self.flash = Some(Notice::Message(
                     StatusKind::Info,
                     "Tick the documents to delete first.".into(),
                 ));
                 None
             }
             None if self.selection.count() > MAX_DELETE as u64 => {
-                self.flash = Some((StatusKind::Error, too_many(self.selection.count())));
+                self.flash = Some(Notice::Message(
+                    StatusKind::Error,
+                    too_many(self.selection.count()),
+                ));
                 None
             }
             None => Some(Deletion::Selected),
@@ -203,13 +209,16 @@ impl Index {
             return Ok(());
         };
         if !self.pages.documents.may_manage(db, scope).await? {
-            self.flash = Some((StatusKind::Error, bilibi_ui::forbidden("delete documents")));
+            self.flash = Some(Notice::Message(
+                StatusKind::Error,
+                bilibi_ui::forbidden("delete documents"),
+            ));
             return Ok(());
         }
         let ids = match self.targets(db, scope, &what).await? {
             Ok(ids) => ids,
             Err(message) => {
-                self.flash = Some((StatusKind::Error, message));
+                self.flash = Some(Notice::Message(StatusKind::Error, message));
                 return Ok(());
             }
         };
@@ -265,11 +274,14 @@ impl Index {
         self.selection.clear();
         match (&what, outcome.removed, outcome.refused.is_empty()) {
             (Deletion::One(_), 1, true) => {
-                self.flash = Some((StatusKind::Success, "Document deleted.".into()));
+                self.flash = Some(Notice::Message(
+                    StatusKind::Success,
+                    "Document deleted.".into(),
+                ));
             }
             (Deletion::One(_), _, false) => {
                 if let Some((_, why)) = outcome.refused.first() {
-                    self.flash = Some((StatusKind::Error, why.clone()));
+                    self.flash = Some(Notice::Message(StatusKind::Error, why.clone()));
                 }
             }
             _ => self.outcome = Some(outcome),

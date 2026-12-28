@@ -339,7 +339,7 @@ impl Panel {
             }
         }
         if let Some(quick) = &mut self.quick {
-            if quick.event(name, value)? {
+            if quick.event(db, &self.pages, scope, name, value).await? {
                 return Ok(());
             }
         }

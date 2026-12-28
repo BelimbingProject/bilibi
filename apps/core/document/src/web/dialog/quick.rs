@@ -1,6 +1,6 @@
 //! The Add document dialog: a child of the dialogs, which it shares `State`,
 //! the pick-list options and the details form with.
-use super::{details_form, select, NewDocument, Options, State, UPLOAD};
+use super::{details_form, select, NewDocument, Options, Related, State, UPLOAD};
 use crate::web::{render, Pages};
 use crate::{Source, LIST_CATEGORY, LIST_TYPE};
 use bilibi_database::Db;
@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 
 /// The document a quick add filed.
 pub(crate) struct Added {
+    pub id: i64,
     pub name: String,
     /// Other documents the reader may see that hold the same file.
     pub duplicates: usize,
@@ -20,12 +21,10 @@ pub(crate) struct Added {
 /// A quick add: one form and one Save. The chosen file is received, kept and
 /// filed in the same step, with the name taken from the file and the
 /// category and type from the pick-lists' defaults, all changeable here. The
-/// New document dialog stays the place for a date, status, sub-category or
-/// a record to relate.
+/// New document dialog offers a publish date, status and sub-category.
 pub(crate) struct QuickDocument {
     state: State,
-    /// The record the document relates to, when the page is about one.
-    fixed: Option<Resolved>,
+    related: Related,
     options: Options,
 }
 impl QuickDocument {
@@ -54,7 +53,7 @@ impl QuickDocument {
         };
         Ok(Self {
             state,
-            fixed,
+            related: Related::new(fixed),
             options,
         })
     }
@@ -63,18 +62,33 @@ impl QuickDocument {
     }
 
     /// The dialog's own events; `false` for an event it does not own.
-    pub fn event(&mut self, name: &str, value: &Value) -> Result<bool> {
+    pub async fn event(
+        &mut self,
+        db: &mut Db,
+        pages: &Pages,
+        scope: &Scope,
+        name: &str,
+        value: &Value,
+    ) -> Result<bool> {
         match name {
-            "document_change" => self.state.read(
-                value,
-                &[
-                    "name",
-                    "source",
-                    "external_url",
-                    "category",
-                    "document_type",
-                ],
-            )?,
+            "document_change" => {
+                self.state.read(
+                    value,
+                    &[
+                        "name",
+                        "expires_on",
+                        "source",
+                        "external_url",
+                        "category",
+                        "document_type",
+                    ],
+                )?;
+                self.related.search(db, pages, scope, value).await?;
+            }
+            "pick_related" | "clear_related" => {
+                self.related.event(db, pages, scope, name, value).await?;
+                self.state.errors.remove("related");
+            }
             _ => return Ok(false),
         }
         Ok(true)
@@ -83,7 +97,7 @@ impl QuickDocument {
     /// The create contract's input from what the dialog holds.
     fn input(&self) -> Value {
         let mut input = json!({"source": self.state.value("source")});
-        for key in ["name", "category", "document_type"] {
+        for key in ["name", "expires_on", "category", "document_type"] {
             let value = self.state.value(key).trim();
             if !value.is_empty() {
                 input[key] = json!(value);
@@ -97,9 +111,7 @@ impl QuickDocument {
             }
             Source::External => input["external_url"] = json!(self.state.value("external_url")),
         }
-        if let Some(related) = &self.fixed {
-            input["related"] = json!([{"kind": related.reference.kind, "id": related.id}]);
-        }
+        self.related.put(&mut input);
         input
     }
 
@@ -113,15 +125,17 @@ impl QuickDocument {
         uploads: &mut Uploads,
         value: &Value,
     ) -> Result<NewDocument> {
-        self.event("document_change", value)?;
+        self.event(db, pages, scope, "document_change", value)
+            .await?;
         self.state.notice.clear();
-        let mut dialog = NewDocument::new(db, pages, scope, self.fixed.clone()).await?;
+        let mut dialog = NewDocument::new(db, pages, scope, None).await?;
         if self.source() == Source::Internal {
             if let Some(file) = uploads.consume(UPLOAD).into_iter().next() {
                 self.state.keep(db, pages, scope, file).await?;
             }
         }
         let state = std::mem::take(&mut self.state);
+        dialog.related = std::mem::take(&mut self.related);
         dialog.state.values.extend(state.values);
         dialog.state.stored = state.stored;
         dialog.state.duplicates = state.duplicates;
@@ -146,7 +160,8 @@ impl QuickDocument {
             self.state.change_file(db, pages, scope, uploads).await;
             return Ok(None);
         }
-        self.event("document_change", value)?;
+        self.event(db, pages, scope, "document_change", value)
+            .await?;
         self.state.submitted = true;
         self.state.errors.clear();
         self.state.notice.clear();
@@ -167,6 +182,9 @@ impl QuickDocument {
         let call = pages.call(scope, credential, "create", "core.document.create");
         match pages.contracts.submit(db, &call, self.input()).await {
             Ok(result) => Ok(Some(Added {
+                id: result["result"]["id"]
+                    .as_i64()
+                    .ok_or(bilibi_database::Error::Internal)?,
                 name: result["result"]["name"]
                     .as_str()
                     .unwrap_or_default()
@@ -205,14 +223,8 @@ impl QuickDocument {
                     .hint("An https:// address."),
             )?),
         }
+        details.push(&state.filing_fields(words, prefix, self.source(), &self.related, framed)?);
         for field in [
-            state
-                .field(words, "documents", prefix, "name", "Name")
-                .attr("maxlength", "255")
-                .hint(match self.source() {
-                    Source::Internal => "The file's name when left blank.",
-                    Source::External => "Required for a link.",
-                }),
             select(
                 state.field(words, "documents", prefix, "category", "Category"),
                 self.options.categories.clone(),
@@ -225,12 +237,6 @@ impl QuickDocument {
             ),
         ] {
             details.push(&render(field)?);
-        }
-        if let Some(fixed) = &self.fixed {
-            details.push(&Html::text("Related to "));
-            details.push(&render(
-                fixed.pill(format!("{prefix}-related-pill"), framed),
-            )?);
         }
         let mut body = state.feedback(words, words, prefix)?;
         body.push(&details_form(
