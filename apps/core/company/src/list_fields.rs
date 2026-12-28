@@ -375,6 +375,8 @@ async fn read_page(
         expressions.insert(field.id.clone(), join.expression);
     }
 
+    let reach = crate::standing::reach(tx, scope).await?;
+    crate::standing::check_filters(&reach, params.own, &params.relationship)?;
     let mut args: Vec<Box<dyn ToSql + Sync + Send>> = vec![
         Box::new(scope.tenant()),
         Box::new(scope.user()),
@@ -400,13 +402,25 @@ async fn read_page(
     } else {
         searchable
     };
-    let mut narrowed = !params.q.is_empty();
+    let mut narrowed =
+        !params.q.is_empty() || params.own.is_some() || !params.relationship.is_empty();
     let mut predicates = vec![
         "r.tenant_id=$1".into(),
         "r.deleted_at IS NULL".into(),
         "($4='' OR r.status=$4)".into(),
         format!("({search})"),
     ];
+    let own_ids = reach
+        .as_ref()
+        .map(|reach| reach.own.as_slice())
+        .unwrap_or_default();
+    predicates.extend(crate::standing::conditions(
+        "r",
+        params.own,
+        &params.relationship,
+        own_ids,
+        &mut args,
+    ));
     for filter in &params.field_filters {
         // A newly added row is an editable draft, not a missing-field query.
         if filter.field.is_empty() {
@@ -552,10 +566,12 @@ async fn read_page(
             tx.query_one(count.as_ref(), &binds).await?.get(0)
         }
     };
-    let rows = rows
+    let rows: Vec<Company> = rows
         .iter()
         .map(|row| Company::from_row(row, masked))
         .collect();
+    let ids: Vec<i64> = rows.iter().map(|company| company.id).collect();
+    let standing = crate::standing::of(tx, scope, &reach, &ids).await?;
     Ok(Page {
         rows,
         total,
@@ -563,6 +579,7 @@ async fn read_page(
         notice,
         sort,
         limited: false,
+        standing,
     })
 }
 

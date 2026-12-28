@@ -233,6 +233,19 @@ Use separate plans when changing the same company's status and parent, repeating
 
 `core.company.list` reads the search text as Base Search does for a normalized kind (`bilibi_search::normalized_terms`, [accents and punctuation](../../base/search/README.md#what-a-search-does)): each word as a prefix of a word in the name, code or legal name, all words required, `"a phrase"` in order and `-word` excluded, and a plain lookup also as PostgreSQL parses the whole text, so `Amazon.com` or `PO-2024-001` typed in full is found. It matches through the indexed `search_vector` (`core-company-015-search-normalize`); email and jurisdiction are not searched. It reads in one read-only transaction under Grid's `BOUNDS` (2 s per statement, 500 ms lock wait), so a search the server cannot finish in time is refused as temporarily unavailable instead of holding a pooled connection. `bilibi_company::search` is the same read on the caller's connection, which sets its own bounds.
 
+## Own companies and relationship roles in the list
+
+**One list, three ways to narrow it: own companies, relationship role, and the Relationship column.** A group with thousands of customers and vendors finds its own companies in one step; no second page or menu item exists for them.
+
+- **Own** is [`tenant_own`](#tenant-setup-from-the-operator-console): the primary company, its hierarchy and every company where staff hold a desk. The **Own companies** filter keeps those, **Other companies** keeps the rest.
+- **Relationship** keeps companies that a current link from an own company gives that role (`customer`, `vendor`, `prospect`, `partner` or a role the tenant added). An ended, unlinked or not yet started link does not count, nor does a link from a company that is not an own company. This is the rule the [partner rights](#capabilities-and-reach) use.
+- The **Relationship** column is on by default and in the table tab. It shows **Own company** and each role by name, or `—`. It is not sortable, because a company can hold several roles.
+- Both filters and the column need `admin.company.view`; a reader with only `admin.company.list` sees the list as before, with no filter, no column and no `own` or `relationships` in the answer. A tenant-setup scope keeps only the own filter, because relationships stay closed to it. The filters only narrow: no company becomes visible that the list did not already show. An address that carries `own` or `relationship` for a reader without that right drops them.
+- The address keeps them as `own=own|other` and `relationship=<role code>`; saved views carry them with the other filters.
+- `core.company.list` takes `own` (boolean) and `relationship` (a role code) and returns `own` and `relationships` (`code` and `name`) on each company. A filter the caller may not use is refused.
+- In Rust, `Params` and `SearchQuery` gain `own: Option<bool>` and `relationship: String`, and `Page` and `Entry` gain `standing`. A caller that builds them field by field adds the new fields or uses `..Default::default()`.
+- Proof: `BILIBI_COMPANY_DEMO=disposable cargo run -p bilibi-company --example own-vs-partners-walkthrough --locked` (20,000 partners).
+
 ## Static Extension-owned fields
 
 Company accepts build-time `CompanyFieldContribution` entries on

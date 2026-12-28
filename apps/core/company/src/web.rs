@@ -305,10 +305,14 @@ static LIST_SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
             sort_dir: "dir".into(),
             ..Default::default()
         },
-        filters: BTreeMap::from([(
-            "status".into(),
-            Filter::one_of(&["", "active", "suspended", "pending", "archived"], ""),
-        )]),
+        filters: BTreeMap::from([
+            (
+                "status".into(),
+                Filter::one_of(&["", "active", "suspended", "pending", "archived"], ""),
+            ),
+            ("own".into(), Filter::one_of(&["", "own", "other"], "")),
+            ("relationship".into(), Filter::string("")),
+        ]),
         omit_defaults: true,
         ..ListSpec::default()
     };
@@ -332,6 +336,16 @@ fn list_state(values: &HashMap<String, String>, custom_sorts: &[String]) -> Resu
     if !values.contains_key("status") {
         if let Some(status) = values.get("status_filter").cloned() {
             values.insert("status".into(), status);
+        }
+    }
+    for (alias, name) in [
+        ("own_filter", "own"),
+        ("relationship_filter", "relationship"),
+    ] {
+        if !values.contains_key(name) {
+            if let Some(value) = values.get(alias).cloned() {
+                values.insert(name.into(), value);
+            }
         }
     }
     let spec = if custom_sorts.is_empty() {
@@ -423,6 +437,16 @@ fn query_params(state: &ListState) -> Params {
         dir: state.sort_dir.unwrap_or_default().key().into(),
         q: state.search.clone(),
         status: state.filters.get("status").cloned().unwrap_or_default(),
+        own: match state.filters.get("own").map(String::as_str) {
+            Some("own") => Some(true),
+            Some("other") => Some(false),
+            _ => None,
+        },
+        relationship: state
+            .filters
+            .get("relationship")
+            .cloned()
+            .unwrap_or_default(),
         field_filters: Vec::new(),
     }
 }
@@ -911,6 +935,21 @@ impl CompanyPage {
         let masked = crate::field_contributions::effective_restrictions(&**client, scope).await?;
         let html = match self.operation {
             "list" => {
+                // Whoever may not see how companies relate gets neither the
+                // filters nor the column, even from an old link.
+                let reach = crate::standing::reach(&**client, scope).await?;
+                if reach.is_none() {
+                    self.params.filters.remove("own");
+                }
+                if !reach.as_ref().is_some_and(|reach| reach.roles) {
+                    self.params.filters.remove("relationship");
+                }
+                let roles = crate::standing::role_choices(&**client, scope, &reach).await?;
+                let offers_own = reach.is_some();
+                let mut masked = masked;
+                if reach.is_none() {
+                    masked.insert("relationship".into());
+                }
                 let mut query = query_params(&self.params);
                 query.field_filters = self.field_filters.clone();
                 let mut listed =
@@ -1018,6 +1057,8 @@ impl CompanyPage {
                         filters: &self.field_filters,
                         available: &available,
                         filter_notice: &self.filter_notice,
+                        roles: &roles,
+                        offers_own,
                     },
                     &add_to,
                 )
@@ -1291,6 +1332,8 @@ impl CompanyPage {
                 for (key, field) in [
                     ("filters[search]", "search"),
                     ("filters[status_filter]", "status"),
+                    ("filters[own_filter]", "own"),
+                    ("filters[relationship_filter]", "relationship"),
                     ("filters[perPage]", "perPage"),
                 ] {
                     if let Some(value) = value.get(key).and_then(Value::as_str) {
@@ -1349,6 +1392,8 @@ impl CompanyPage {
                 self.params.apply_filters(&HashMap::from([
                     ("search".into(), "".into()),
                     ("status".into(), "".into()),
+                    ("own".into(), "".into()),
+                    ("relationship".into(), "".into()),
                 ]))
             }
             "save_field" | "save_contributed_field" if self.operation == "detail" => {
