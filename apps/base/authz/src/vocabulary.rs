@@ -267,6 +267,8 @@ pub struct Vocabulary {
     pub roles: BTreeMap<&'static str, SystemRole>,
     pub system_principals: BTreeMap<&'static str, SystemPrincipalDefinition>,
     pub engagement_roles: BTreeSet<&'static str>,
+    /// Jobs whose definition and every extension opted into routine account edits.
+    pub ordinary_jobs: BTreeSet<&'static str>,
     /// The module that declared each principal.
     principal_modules: BTreeMap<&'static str, &'static str>,
 }
@@ -465,8 +467,12 @@ impl Vocabulary {
         Ok(())
     }
     pub fn from_catalog(catalog: &bilibi_module_registry::Catalog) -> Result<Self> {
-        let mut vocabulary =
-            Self::from_entries(catalog.entries::<VocabularyContribution>(VOCABULARY)?)?;
+        let entries = catalog.entries::<VocabularyContribution>(VOCABULARY)?;
+        let mut vocabulary = Self::from_entries(entries)?;
+        vocabulary.collect_ordinary_jobs(
+            entries,
+            catalog.entries::<crate::OrdinaryJobs>(crate::ORDINARY_JOBS)?,
+        )?;
         vocabulary.add_optional(
             catalog,
             catalog.entries::<OptionalCapabilities>(OPTIONAL_CAPABILITIES)?,

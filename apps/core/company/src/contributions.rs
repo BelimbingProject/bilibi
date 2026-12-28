@@ -78,6 +78,9 @@ inventory::submit! { Contribution::new(VOCABULARY, "core/company", provenance!()
         RoleDefinition::job(SUPPLY_CHAIN_ROLE, "Supply chain", "Adds and edits vendors, with their addresses, contacts, links and files.", &[VIEW, LIST, CREATE, UPDATE, VENDORS, bilibi_person::LIST, bilibi_person::VIEW, bilibi_person::CREATE, bilibi_person::UPDATE])],
     system_principals: &[],
 }) }
+inventory::submit! { Contribution::new(bilibi_authz::ORDINARY_JOBS, "core/company", provenance!(),
+    &bilibi_authz::OrdinaryJobs(&[SALES_ROLE, SUPPLY_CHAIN_ROLE]),
+) }
 
 inventory::submit! {
     Contribution::new(ROUTES, "core/company.list", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,

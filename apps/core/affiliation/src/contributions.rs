@@ -34,6 +34,9 @@ inventory::submit! { Contribution::new(VOCABULARY, "core/affiliation", Provenanc
     roles: &[role("tenant_owner", "Tenant Owner", CAPS), RoleDefinition::extension("hr", &[LIST, VIEW, CREATE, UPDATE, PROVE]), RoleDefinition::extension(bilibi_company::SALES_ROLE, EDITOR), RoleDefinition::extension(bilibi_company::SUPPLY_CHAIN_ROLE, EDITOR)],
     system_principals: &[],
 }) }
+inventory::submit! { Contribution::new(bilibi_authz::ORDINARY_JOBS, "core/affiliation", Provenance { module: "core/affiliation", source: file!(), line: line!() },
+    &bilibi_authz::OrdinaryJobs(&[bilibi_company::SALES_ROLE, bilibi_company::SUPPLY_CHAIN_ROLE]),
+) }
 
 // Affiliations import from CSV through `core.affiliation.create` (issue 133).
 // The contact is a row of an earlier contacts import, by its source key, or

@@ -70,6 +70,9 @@ impl WriteHandler for Send {
             bilibi_authz::authorize_key(sql, scope, UPDATE).await?;
             let id = user(input)?;
             let account = users()?.account_on(sql, scope, id).await?;
+            if bilibi_authz::holds_owner_authority(sql, scope, id).await? {
+                return Err(account_error(AccountError::Outranked));
+            }
             if !account.recoverable() {
                 return Err(Error::Invalid.into());
             }

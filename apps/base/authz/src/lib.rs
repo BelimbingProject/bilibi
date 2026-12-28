@@ -17,6 +17,7 @@ mod roles_web;
 mod setup;
 mod staff;
 mod staff_roles;
+pub use staff::{OrdinaryJobs, ORDINARY_JOBS};
 mod step_up;
 mod step_up_web;
 pub mod vocabulary;

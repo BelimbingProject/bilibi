@@ -36,7 +36,12 @@ Boot refuses (`Vocabulary::validate_references`) a Staff key that an item under 
 
 **Tenant Owner** (`tenant_owner`) administers the roles of its own tenant: it holds `admin.authz.role.*` and `admin.authz.capability.list`. A customer tenant's owner therefore opens Roles, gives any role whose every permission they hold (Staff always, by the boot rule above), makes a custom role or a copy, and finds Staff selected on the Invite User form.
 
-**Tenant Admin** (`tenant_admin`) runs a tenant's people and desks without owning it. It holds `tenancy.tenant.view` to read its own tenant's details; `admin.user.list`, `admin.user.view`, `admin.user.update` and `admin.user.desk.manage` to open `/users`, read and update Staff-only accounts, link a Person and give or take a desk; `admin.person.list` to find the Person to link; and `admin.company.view` and `admin.company.tenant-wide.manage` to open a company's Access panel and manage workplace assignments, including [All desks](../../core/user/README.md#desks). An account that holds a job role (any permission outside Staff) can be renamed, linked or unlinked to a Person, or sent password recovery only by someone who also holds those rights in full or by the Tenant Owner (`holds_owner_authority`), while desk assignment still works without those rights. It edits and publishes the tenant's workflows ([Base Workflow](../workflow/README.md#tenant-definitions)). Desk assignment proves the desk key itself on the target company, so a Tenant Admin manages desks without `admin.company.update` and cannot edit the records of the companies it reaches. It holds no role administration, so it can neither give Tenant Owner nor change the role it holds: giving a role still needs every permission it grants. It holds no ownership or deletion of the tenant, owner changes, billing or plan settings, impersonation, SCIM or SSO configuration, or credential and secret settings. Each module contributes its keys with `RoleDefinition::extension("tenant_admin", &[..])`.
+**Tenant Admin** (`tenant_admin`) runs the tenant's people and desks. Each module contributes its permissions with `RoleDefinition::extension("tenant_admin", &[..])`.
+
+- `tenancy.tenant.view` opens the tenant's own details.
+- `admin.user.list`, `admin.user.view`, `admin.user.update` and `admin.person.list` open Users, allow [account maintenance](#administering-another-account) and let the administrator find a Person to link.
+- `admin.user.desk.manage`, `admin.company.view` and `admin.company.tenant-wide.manage` open the Access panel and manage [desks](../../core/user/README.md#desks) independently of the account edit check. Desk assignment checks the desk permission on the target company. It does not require or grant `admin.company.update`.
+- Tenant Admin can edit and publish [workflows](../workflow/README.md#tenant-definitions). It cannot administer roles, change ownership, delete the tenant, change billing or plans, impersonate users, configure SCIM or SSO, or manage credentials and secrets.
 
 The launcher updates built-in roles after a successful build and migration. Server installation and upgrades update them through `bilibi-web seed-production`. Both report the result before the new program serves. For an explicit repair with the installed program, run `bilibi-web authz-reconcile`.
 
@@ -202,14 +207,31 @@ It uses real grants, desks and Company authorization for two people with desks i
 - An owner whose records are partly setup bounds the scope itself: Core Company admits only the tenant's own companies ([Core Company](../../core/company/README.md#tenant-setup-from-the-operator-console)).
 - Mark only what configures who works in the tenant and how it is set up; never a capability that reads or changes business records.
 
+## Ordinary jobs
+
+A job is ordinary for account maintenance only when its definition and **every** extension explicitly agree. Leave Finance, Payroll, HR, People manager, administration and roles that grant access, handle pay, bank or personal identity data, publish or export in bulk unmarked.
+
+1. Review the permissions of the job in your `VOCABULARY` contribution. Add an `ORDINARY_JOBS` contribution with the same module and contribution ID. List only the ordinary role codes that this entry defines or extends.
+2. Repeat for each contribution that adds permissions to the job. Recheck the classification whenever you change those permissions.
+3. Run `cargo run -p bilibi-web --example staff-role` with the deployment's modules mounted. Check the resulting list against [Staff and job roles](../../../docs/staff-roles.md).
+
+```rust
+inventory::submit! { Contribution::new(bilibi_authz::ORDINARY_JOBS, "core/company", provenance!(),
+    &bilibi_authz::OrdinaryJobs(&[SALES_ROLE, SUPPLY_CHAIN_ROLE]),
+) }
+```
+
+Boot rejects an unmatched declaration or an unknown or repeated code in that contribution. An extension of an absent role stays inert. Full access and roles with non-tenant permissions never qualify. The marker grants no permissions and needs no database change.
+
 ## Administering another account
 
-`holds_everything_of(client, scope, target)` answers whether the actor holds everything `target` holds: tenant-wide, in the actor's current company and in each company where `target` has a company role. A target with a full-access role needs an actor with one; a named system principal compares its own grants and never covers a full-access account. It logs nothing.
+`holds_owner_authority(client, scope, target)` protects account names, Person links and password recovery. Tenant Admin and User Editor hold `admin.user.update`. They may maintain accounts whose active roles are all Staff or ordinary system jobs, including jobs held through groups or sign-in providers. A Person lookup still needs its own permission.
 
-`holds_owner_authority(client, scope, target)` answers whether `target` holds authority beyond the tenant's Staff role that the actor lacks: a full-access role the actor does not have, or a key outside Staff that the actor does not reach in full, compared in the same companies. Editing an account's name or Person link and sending it password recovery refuse such a target (`AccountError::Outranked`), so an account holding only Staff can be managed by a Tenant Admin or User Editor, whereas an account holding a job role or higher permissions can be managed only by someone who also holds those rights in full or by the Tenant Owner. Removing a membership and impersonation keep the stricter `holds_everything_of`. It logs nothing.
+A protected role, a custom copy, a direct allow or an unexpected stored job permission keeps the existing comparison for the whole account. The actor must hold every effective permission outside the tenant's Staff baseline with full reach in the same companies. A full-access target also requires a full-access actor. Core User returns `AccountError::Outranked` when the actor falls short.
 
-- It is the subset rule `Grants::validate_assignment` applies when giving a role.
-- Call it from any write that lets one account set another's password or sign-in address, delete it or act as it. Otherwise the account is the way around the role rule. Core User's account writes and impersonation use it (`apps/core/user/README.md`, "Who may change whose account").
+`holds_everything_of(client, scope, target)` checks every permission, including Staff and ordinary jobs, tenant-wide, in the actor's current company and in each company where the target has a company role. Use this stricter check for removal, impersonation and any operation that would give control of another sign-in. Named system principals compare their own grants and never cover a full-access account. Neither comparison logs a decision.
+
+Role assignment still uses `Grants::validate_assignment`. Core Administrator can give staff roles. Tenant Admin and User Editor have no role administration permission. The [tenant admin walkthrough](../../web/examples/tenant-admin-role-walkthrough.rs) exercises both comparisons and the verified recovery mailbox.
 
 ## Step-up on grant changes
 
