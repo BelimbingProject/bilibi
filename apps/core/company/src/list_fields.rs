@@ -375,6 +375,7 @@ async fn read_page(
         expressions.insert(field.id.clone(), join.expression);
     }
 
+    let own = crate::setup::own_companies(tx, scope).await?;
     let reach = crate::standing::reach(tx, scope).await?;
     crate::standing::check_filters(&reach, params.own, &params.relationship)?;
     let mut args: Vec<Box<dyn ToSql + Sync + Send>> = vec![
@@ -410,6 +411,10 @@ async fn read_page(
         "($4='' OR r.status=$4)".into(),
         format!("({search})"),
     ];
+    if let Some(own) = own {
+        args.push(Box::new(own));
+        predicates.push(format!("r.id = ANY(${}::bigint[])", args.len()));
+    }
     let own_ids = reach
         .as_ref()
         .map(|reach| reach.own.as_slice())

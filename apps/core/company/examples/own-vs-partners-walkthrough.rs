@@ -12,8 +12,8 @@
 use bilibi_agent_api::Registry;
 use bilibi_company::{Params, SearchQuery};
 use bilibi_database::Db;
-use bilibi_tenancy::Scope;
-use bilibi_ui::page::{LiveInput, LiveRequest, LiveState, PageRequest, PageService};
+use bilibi_tenancy::{Authentication, Scope};
+use bilibi_ui::page::{LiveBody, LiveInput, LiveRequest, LiveState, PageRequest, PageService};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
@@ -47,19 +47,19 @@ async fn login(db: &mut Db, app: &bilibi_web::App, email: &str) -> Result<Scope,
     Ok(app.security.guard(db, &login.token).await?)
 }
 
-/// The list page as a person opens it from an address.
-async fn page(
+/// Mounts the list page from an address.
+async fn mount(
     db: &mut Db,
     pages: &Pages,
     scope: &Scope,
     query: &[(&str, &str)],
-) -> Result<String, Error> {
+) -> Result<Box<dyn LiveState<Scope, bilibi_database::Error>>, Error> {
     let path = HashMap::new();
     let query: HashMap<String, String> = query
         .iter()
         .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
         .collect();
-    let mut state: Box<dyn LiveState<Scope, bilibi_database::Error>> = pages
+    Ok(pages
         .0
         .mount(PageRequest {
             db,
@@ -71,16 +71,34 @@ async fn page(
             framed: false,
         })
         .await?
-        .ok_or("the list page did not mount")?;
-    let body = state
+        .ok_or("the list page did not mount")?)
+}
+
+/// The list page as a person opens it from an address.
+async fn page_body(
+    db: &mut Db,
+    pages: &Pages,
+    scope: &Scope,
+    query: &[(&str, &str)],
+) -> Result<LiveBody, Error> {
+    let mut state = mount(db, pages, scope, query).await?;
+    Ok(state
         .update(LiveRequest {
             db,
             scope,
             credential: "",
             input: LiveInput::Refresh,
         })
-        .await?;
-    Ok(body.html)
+        .await?)
+}
+
+async fn page(
+    db: &mut Db,
+    pages: &Pages,
+    scope: &Scope,
+    query: &[(&str, &str)],
+) -> Result<String, Error> {
+    Ok(page_body(db, pages, scope, query).await?.html)
 }
 
 /// 20,006 as the page writes a count.
@@ -372,11 +390,120 @@ async fn main() -> Result<(), Error> {
         hidden.contains(&format!("of {all}")) || hidden.contains(&thousands(all)),
         thousands(all),
     );
+    let staff_fields = registry
+        .read(
+            db,
+            &staff,
+            "base.grid.view.fields",
+            &json!({"page": "companies"}),
+        )
+        .await?;
+    let staff_has_relationship = staff_fields["result"]["columns"]
+        .as_array()
+        .is_some_and(|cols| cols.iter().any(|col| col["spec"] == "relationship"));
+    checks.check(
+        "base.grid.view.fields hides the relationship column without company view",
+        !staff_has_relationship,
+        &staff_fields["result"]["columns"],
+    );
+    let manager_fields = registry
+        .read(
+            db,
+            &manager,
+            "base.grid.view.fields",
+            &json!({"page": "companies"}),
+        )
+        .await?;
+    let manager_has_relationship = manager_fields["result"]["columns"]
+        .as_array()
+        .is_some_and(|cols| cols.iter().any(|col| col["spec"] == "relationship"));
+    checks.check(
+        "base.grid.view.fields offers the relationship column with company view",
+        manager_has_relationship,
+        &manager_fields["result"]["columns"],
+    );
     sql.execute(
         "DELETE FROM principal_capabilities WHERE tenant_id=$1 AND user_id=3 AND capability='admin.company.view'",
         &[&tenant],
     )
     .await?;
+
+    println!("== tenant-setup scope stays bounded to own companies");
+    sql.execute(
+        "INSERT INTO companies(id,tenant_id,name,code,status) VALUES(5000001,2,'Tenant Two Partner','ownvs_t2_partner','active')",
+        &[],
+    )
+    .await?;
+    let operator = login(db, &app, "admin@example.test").await?;
+    let authentication = app
+        .services
+        .get::<Authentication>("base/tenancy.authentication")?;
+    let setup = {
+        let conn = db.get().await?;
+        authentication
+            .for_tenant_setup(&**conn, &operator, 2)
+            .await?
+    };
+    let setup_list = bilibi_company::list(client, &setup, &read(None, "")).await?;
+    checks.check(
+        "setup_operator list returns only the tenant's own companies",
+        setup_list.total == 1 && setup_list.rows.iter().all(|row| row.id == 100),
+        (
+            setup_list.total,
+            setup_list.rows.iter().map(|r| r.id).collect::<Vec<_>>(),
+        ),
+    );
+    let setup_other = bilibi_company::list(client, &setup, &read(Some(false), "")).await?;
+    checks.check(
+        "setup_operator list with own=false never discloses partner companies",
+        setup_other.total == 0 && setup_other.rows.is_empty(),
+        setup_other.total,
+    );
+    let setup_role = bilibi_company::list(client, &setup, &read(None, "customer")).await;
+    checks.check(
+        "setup_operator list refuses a relationship filter",
+        setup_role.is_err(),
+        setup_role.map(|p| p.total),
+    );
+    let setup_agent = ask(db, &setup, json!({"page_size": 25})).await?;
+    checks.check(
+        "core.company.list omits relationships for setup_operator and returns only own companies",
+        total(&setup_agent) == Some(1)
+            && setup_agent["result"].as_array().is_some_and(|rows| {
+                rows.len() == 1
+                    && rows[0]["id"] == 100
+                    && rows[0]["own"] == true
+                    && rows[0].get("relationships").is_none()
+            }),
+        &setup_agent["result"],
+    );
+    let setup_page = page(db, &pages, &setup, &[]).await?;
+    checks.check(
+        "setup_operator page lists only own companies, offers Own filter and hides Relationship filter",
+        setup_page.contains("Private other-tenant company")
+            && !setup_page.contains("Tenant Two Partner")
+            && setup_page.contains("companies-own-filter")
+            && !setup_page.contains("companies-relationship-filter"),
+        (),
+    );
+    let viewer_setup = {
+        let conn = db.get().await?;
+        authentication
+            .for_tenant_setup(&**conn, &viewer, 2)
+            .await?
+    };
+    let viewer_setup_list = bilibi_company::list(client, &viewer_setup, &read(None, "")).await;
+    checks.check(
+        "a setup scope without admin.tenancy.tenant.setup.manage is refused on list",
+        viewer_setup_list.is_err(),
+        viewer_setup_list.map(|p| p.total),
+    );
+    let viewer_setup_page = page(db, &pages, &viewer_setup, &[]).await;
+    checks.check(
+        "a setup scope without admin.tenancy.tenant.setup.manage is refused on the page",
+        viewer_setup_page.is_err(),
+        viewer_setup_page.is_ok(),
+    );
 
     println!("== the page");
     let html = page(db, &pages, &manager, &[]).await?;
@@ -401,6 +528,95 @@ async fn main() -> Result<(), Error> {
         "a relationship link opens on its customers",
         html.contains(&format!("of {customers}")) || html.contains(&thousands(customers as i64)),
         (),
+    );
+    let ignored_aliases = page_body(
+        db,
+        &pages,
+        &manager,
+        &[("own_filter", "own"), ("relationship_filter", "customer")],
+    )
+    .await?;
+    checks.check(
+        "own_filter and relationship_filter URL aliases are ignored",
+        (ignored_aliases.html.contains(&format!("of {all}"))
+            || ignored_aliases.html.contains(&thousands(all)))
+            && !ignored_aliases.query.contains_key("own")
+            && !ignored_aliases.query.contains_key("relationship"),
+        &ignored_aliases.query,
+    );
+    let mut live = mount(db, &pages, &manager, &[]).await?;
+    let live_own = live
+        .update(LiveRequest {
+            db,
+            scope: &manager,
+            credential: "",
+            input: LiveInput::Event(&json!({
+                "type": "filters",
+                "filters[own_filter]": "own"
+            })),
+        })
+        .await?;
+    checks.check(
+        "live filters[own_filter] narrows the list to own companies",
+        live_own.html.contains("Own company")
+            && live_own.html.contains(&format!("of {}", own.len()))
+            && live_own.query.get("own").map(String::as_str) == Some("own"),
+        &live_own.query,
+    );
+    let live_rel = live
+        .update(LiveRequest {
+            db,
+            scope: &manager,
+            credential: "",
+            input: LiveInput::Event(&json!({
+                "type": "filters",
+                "filters[own_filter]": "",
+                "filters[relationship_filter]": "customer"
+            })),
+        })
+        .await?;
+    checks.check(
+        "live filters[relationship_filter] narrows the list to customers",
+        (live_rel.html.contains(&format!("of {customers}"))
+            || live_rel.html.contains(&thousands(customers as i64)))
+            && !live_rel.query.contains_key("own")
+            && live_rel.query.get("relationship").map(String::as_str) == Some("customer"),
+        &live_rel.query,
+    );
+    let long_role = "r".repeat(80);
+    let long_param = page_body(db, &pages, &manager, &[("relationship", &long_role)]).await?;
+    checks.check(
+        "an overlong relationship query param falls back cleanly instead of failing",
+        (long_param.html.contains(&format!("of {all}"))
+            || long_param.html.contains(&thousands(all)))
+            && !long_param.query.contains_key("relationship"),
+        &long_param.query,
+    );
+    let unknown_param = page_body(db, &pages, &manager, &[("relationship", "nonesuch")]).await?;
+    checks.check(
+        "an unknown relationship query param drops cleanly so select and table stay in sync",
+        (unknown_param.html.contains(&format!("of {all}"))
+            || unknown_param.html.contains(&thousands(all)))
+            && !unknown_param.query.contains_key("relationship"),
+        &unknown_param.query,
+    );
+    let live_long_rel = live
+        .update(LiveRequest {
+            db,
+            scope: &manager,
+            credential: "",
+            input: LiveInput::Event(&json!({
+                "type": "filters",
+                "filters[relationship_filter]": long_role
+            })),
+        })
+        .await?;
+    checks.check(
+        "an overlong live filters[relationship_filter] drops cleanly",
+        (live_long_rel.html.contains(&format!("of {all}"))
+            || live_long_rel.html.contains(&thousands(all)))
+            && !live_long_rel.query.contains_key("relationship"),
+        &live_long_rel.query,
     );
 
     println!("{} check(s) failed", checks.failed);

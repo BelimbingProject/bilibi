@@ -37,18 +37,28 @@ pub(crate) struct Reach {
     pub roles: bool,
 }
 
+/// Whether the reader may see company standing (`admin.company.view`).
+pub(crate) async fn readable(client: &dyn ProofClient, scope: &Scope) -> Result<bool> {
+    bilibi_authz::holds_proof(client, scope, crate::VIEW).await
+}
+
+/// Whether relationship roles are readable for this scope (closed to a
+/// tenant-setup scope, whose reach stops at the own companies).
+pub(crate) fn reads_roles(scope: &Scope) -> bool {
+    scope.setup_operator().is_none()
+}
+
 /// `None` when the reader holds no company view, so nothing is offered, shown
 /// or filtered by it.
 pub(crate) async fn reach(client: &dyn ProofClient, scope: &Scope) -> Result<Option<Reach>> {
-    if scope.setup_operator().is_some() {
-        let own = crate::setup::tenant_own(client, scope).await?;
-        return Ok(Some(Reach { own, roles: false }));
-    }
-    if !bilibi_authz::holds_proof(client, scope, crate::VIEW).await? {
+    if !readable(client, scope).await? {
         return Ok(None);
     }
     let own = crate::setup::tenant_own(client, scope).await?;
-    Ok(Some(Reach { own, roles: true }))
+    Ok(Some(Reach {
+        own,
+        roles: reads_roles(scope),
+    }))
 }
 
 /// A relationship that counts: linked, and current on the tenant's day. `$1`

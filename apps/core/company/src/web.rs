@@ -124,7 +124,7 @@ impl Pages {
             _ => return Err(Error::NotFound),
         };
         let client = db.get().await?;
-        let masked = crate::field_contributions::effective_restrictions(&**client, scope).await?;
+        let masked = list_masked(client, scope).await?;
         let custom = crate::field_contributions::custom_fields()?
             .active(
                 &**client,
@@ -336,16 +336,6 @@ fn list_state(values: &HashMap<String, String>, custom_sorts: &[String]) -> Resu
     if !values.contains_key("status") {
         if let Some(status) = values.get("status_filter").cloned() {
             values.insert("status".into(), status);
-        }
-    }
-    for (alias, name) in [
-        ("own_filter", "own"),
-        ("relationship_filter", "relationship"),
-    ] {
-        if !values.contains_key(name) {
-            if let Some(value) = values.get(alias).cloned() {
-                values.insert(name.into(), value);
-            }
         }
     }
     let spec = if custom_sorts.is_empty() {
@@ -932,7 +922,7 @@ impl CompanyPage {
             }
         }
         let client = db.get_mut_to_read().await?;
-        let masked = crate::field_contributions::effective_restrictions(&**client, scope).await?;
+        let masked = list_masked(client, scope).await?;
         let html = match self.operation {
             "list" => {
                 // Whoever may not see how companies relate gets neither the
@@ -941,15 +931,16 @@ impl CompanyPage {
                 if reach.is_none() {
                     self.params.filters.remove("own");
                 }
-                if !reach.as_ref().is_some_and(|reach| reach.roles) {
+                let roles = crate::standing::role_choices(&**client, scope, &reach).await?;
+                if self
+                    .params
+                    .filters
+                    .get("relationship")
+                    .is_some_and(|code| !roles.iter().any(|role| role.code == *code))
+                {
                     self.params.filters.remove("relationship");
                 }
-                let roles = crate::standing::role_choices(&**client, scope, &reach).await?;
                 let offers_own = reach.is_some();
-                let mut masked = masked;
-                if reach.is_none() {
-                    masked.insert("relationship".into());
-                }
                 let mut query = query_params(&self.params);
                 query.field_filters = self.field_filters.clone();
                 let mut listed =
@@ -2190,13 +2181,24 @@ fn agent_filter_details<'a>(
     })
 }
 
+async fn list_masked(
+    client: &tokio_postgres::Client,
+    scope: &Scope,
+) -> Result<std::collections::HashSet<String>> {
+    let mut masked = crate::field_contributions::effective_restrictions(client, scope).await?;
+    if !crate::standing::readable(client, scope).await? {
+        masked.insert("relationship".into());
+    }
+    Ok(masked)
+}
+
 fn agent_columns<'a>(
     client: &'a tokio_postgres::Client,
     scope: &'a Scope,
     views: Arc<bilibi_grid::PageViews>,
 ) -> bilibi_grid::PageColumnsFuture<'a> {
     Box::pin(async move {
-        let masked = crate::field_contributions::effective_restrictions(client, scope).await?;
+        let masked = list_masked(client, scope).await?;
         let custom = crate::field_contributions::custom_fields()?
             .active(
                 client,

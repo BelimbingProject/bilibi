@@ -216,7 +216,9 @@ impl ReadHandler for List {
                         });
                     if let Some(standing) = &entry.standing {
                         company_value["own"] = json!(standing.own);
-                        company_value["relationships"] = json!(standing.roles.iter().map(|role| json!({"code": role.code, "name": role.name})).collect::<Vec<_>>());
+                        if crate::standing::reads_roles(scope) {
+                            company_value["relationships"] = json!(standing.roles.iter().map(|role| json!({"code": role.code, "name": role.name})).collect::<Vec<_>>());
+                        }
                     }
                     if let Some(fields) = extension_values.get(&company.id) {
                         for (field, field_value) in fields { value_map_insert(&mut company_value, field, field_value.clone()); }
