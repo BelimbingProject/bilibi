@@ -221,9 +221,9 @@ fn refusal<T>(result: bilibi_agent_api::Result<T>) -> Result<Option<String>> {
     match result {
         Ok(_) => Ok(None),
         Err(ContractError::Backend(Error::Refused(message))) => Ok(Some(message)),
-        Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-            Ok(Some("You may not share views.".into()))
-        }
+        Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => Ok(Some(
+            bilibi_ui::forbidden_without_permission("share list views", "Share list views"),
+        )),
         Err(ContractError::Backend(Error::NotFound)) => {
             Ok(Some("That view is already gone.".into()))
         }

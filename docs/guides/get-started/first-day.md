@@ -59,11 +59,11 @@ Commerce adds quotations, sales orders and delivery orders. Finance adds books, 
 
 1. Open **Users** in Administration and choose **+ User**.
 2. Enter the name and email of the person.
-3. Choose roles. **Staff** gives everyday work, without the Administration menu.
-4. If the tenant has more than one company, give the person a desk in each company where they work. With one company, Bilibi gives the desk in that company.
+3. Choose **Staff** for personal work and shared records. Add job roles such as **Sales** or **Supply chain**.
+4. Each person gets a desk when they join. Add desks for any other companies where they work.
 5. Send the invitation. The person chooses a password from the email.
 
-For a narrower role, copy **Staff** and remove the permissions the person does not need. [People and roles](../onboard/people.md) has the steps.
+For a narrower role, copy the closest job role and remove the permissions the person does not need. [People and roles](../onboard/people.md) has the steps.
 
 ## 6. Connect your AI bot
 

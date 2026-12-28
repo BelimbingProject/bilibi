@@ -49,7 +49,7 @@ inventory::submit! { Contribution::new(VOCABULARY, MODULE, provenance!(), &Vocab
     roles: &[RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: CAPABILITIES },
         // The Suppressions page (`suppressions.view`) is Administration;
         // `manage` lifts suppressions and edits the Consent setting.
-        RoleDefinition::staff(&[VIEW, RECORD, CHECK]),
+        RoleDefinition::job("consent_handler", "Consent handler", "Checks and records permission to contact people.", &[VIEW, RECORD, CHECK]),
         RoleDefinition::extension("portal_customer", &[PORTAL_MANAGE])],
     system_principals: &[],
 }) }

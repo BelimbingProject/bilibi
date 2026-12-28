@@ -36,7 +36,7 @@ A notification reached the bell and nothing else, so a person had to be in Bilib
 | Question | Answer |
 | --- | --- |
 | To its own person? | Any AI connection may, with no approval at any level. It is telling its person something, not acting on anyone else, and waiting for that person's approval would hold back the alert meant to reach them while they are away. |
-| To a colleague? | With `core.user.notification.send`. The Staff role holds it, because telling a colleague something is everyday work; an administrator can deny it to a person. The title starts with the sender's name, so nobody can pose as someone else. |
+| To a colleague? | With `core.user.notification.send`. Assign Alert sender for this duty because an alert reaches another person through their chosen channels. The title starts with the sender’s name. |
 | How many? | A tenant setting, 60 an hour for each sender by default, so a bot in a loop cannot flood anyone. |
 | Whose data is a sent alert? | A sent alert is the recipient's record, so it is exported, kept and erased with the recipient's notifications, not the sender's. |
 | What can an AI read? | Its own person's notifications. A title and link are given only for one about a record the connection may open, checked by the record's owner. The longer message stays on the page, as it does for every channel. |

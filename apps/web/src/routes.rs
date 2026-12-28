@@ -742,10 +742,7 @@ async fn dispatch(
     let mut unit = app.pool.open();
     let db = &mut unit;
     let credential = token(&headers).ok();
-    let framed = matches!(
-        headers.get("sec-fetch-dest").and_then(|h| h.to_str().ok()),
-        Some("iframe" | "frame")
-    );
+    let framed = crate::page_outcome::is_framed(&headers);
     if framed && !bound.route.framed {
         return Err(Error::Forbidden.into());
     }
@@ -778,7 +775,7 @@ async fn dispatch(
                 &headers,
                 &uri,
                 false,
-                framed,
+                None,
                 Error::Forbidden,
             )
             .await
@@ -786,21 +783,14 @@ async fn dispatch(
         }
         Ok(Admission::Admitted(scope)) => scope,
         Err(error) => {
-            // The refusal dropped the scope. A still-valid session draws the
-            // same card inside the shell; a signed-out visitor stays bare.
-            let signed_in = match credential.as_deref() {
-                Some(credential) => app.security.guard(db, credential).await.ok(),
-                None => None,
-            };
-            return crate::page_outcome::recover(
+            return crate::page_outcome::admission_error(
                 db,
                 &app,
-                signed_in.as_ref(),
                 credential.as_deref(),
                 &headers,
                 &uri,
                 bound.route.method == Method::Get,
-                framed,
+                bound.route.access,
                 error,
             )
             .await
@@ -817,7 +807,7 @@ async fn dispatch(
                 &headers,
                 &uri,
                 false,
-                framed,
+                None,
                 error,
             )
             .await
@@ -835,7 +825,7 @@ async fn dispatch(
                     &headers,
                     &uri,
                     false,
-                    framed,
+                    None,
                     Error::Forbidden,
                 )
                 .await
@@ -912,7 +902,7 @@ async fn dispatch(
                             &headers,
                             &uri,
                             true,
-                            framed,
+                            None,
                             Error::NotFound,
                         )
                         .await
@@ -929,7 +919,7 @@ async fn dispatch(
                         &headers,
                         &uri,
                         true,
-                        framed,
+                        None,
                         error,
                     )
                     .await
@@ -996,7 +986,7 @@ async fn dispatch(
                     &headers,
                     &uri,
                     false,
-                    framed,
+                    None,
                     error,
                 )
                 .await
@@ -1129,6 +1119,20 @@ async fn download(
         }
         Ok(Admission::StepUp(scope)) => return Ok(step_up_redirect(&app, &scope, &uri).await?),
         Ok(Admission::Admitted(scope)) => scope,
+        Err(Error::Forbidden) if matches!(bound.download.access.base(), Access::Capability(_)) => {
+            return crate::page_outcome::admission_error(
+                db,
+                &app,
+                credential.as_deref(),
+                &headers,
+                &uri,
+                true,
+                bound.download.access,
+                Error::Forbidden,
+            )
+            .await
+            .map_err(Into::into);
+        }
         Err(error) => return Err(error.into()),
     };
     // Registration refuses a public download; a scope is always proven here.

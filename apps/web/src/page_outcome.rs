@@ -15,9 +15,51 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use bilibi_database::{Db, Error, Result};
+use bilibi_module_registry::contributions::Access;
 use bilibi_security::Scope;
 use bilibi_ui::page::PageChrome;
 use bilibi_ui::{ErrorCopy, Html, Page, PageVariant};
+
+pub(crate) fn is_framed(headers: &HeaderMap) -> bool {
+    matches!(
+        headers.get("sec-fetch-dest").and_then(|h| h.to_str().ok()),
+        Some("iframe" | "frame")
+    )
+}
+
+/// Admission dropped the scope. A still-valid session draws the same
+/// card for a page or a download. A signed-out visitor stays bare.
+pub(crate) async fn admission_error(
+    db: &mut Db,
+    app: &App,
+    credential: Option<&str>,
+    headers: &HeaderMap,
+    uri: &Uri,
+    is_get: bool,
+    access: Access,
+    error: Error,
+) -> Result<Response> {
+    let signed_in = match credential {
+        Some(credential) => app.security.guard(db, credential).await.ok(),
+        None => None,
+    };
+    let key = match access.base() {
+        Access::Capability(key) => Some(key),
+        _ => None,
+    };
+    recover(
+        db,
+        app,
+        signed_in.as_ref(),
+        credential,
+        headers,
+        uri,
+        is_get,
+        key,
+        error,
+    )
+    .await
+}
 
 /// The error card inside the shell when `scope` is signed in and the request
 /// asked for HTML. Anything else, including a server error in a debug build,
@@ -34,12 +76,13 @@ pub(crate) async fn recover(
     headers: &HeaderMap,
     uri: &Uri,
     is_get: bool,
-    framed: bool,
+    denied_route_key: Option<&str>,
     error: Error,
 ) -> Result<Response> {
     let Some(scope) = scope else {
         return Err(error);
     };
+    let framed = is_framed(headers);
     if matches!(error, Error::Unauthorized) {
         let active = match credential {
             Some(token) => app.security.guard(db, token).await.ok(),
@@ -84,6 +127,23 @@ pub(crate) async fn recover(
         return Err(error);
     }
     let mut copy = bilibi_ui::copy_for(status.as_u16());
+    // Name only the permission that refused admission. Once inside the page,
+    // an owner's refusal can be about a particular record or workplace.
+    if let (Error::Forbidden, Some(key), Ok(vocabulary)) =
+        (&error, denied_route_key, bilibi_authz::vocabulary())
+    {
+        if vocabulary
+            .capabilities
+            .get(key)
+            .is_some_and(|c| c.definition.audience == bilibi_authz::Audience::Tenant)
+        {
+            copy.message = bilibi_ui::forbidden_without_permission(
+                "open this page",
+                &vocabulary.capability_name(key),
+            )
+            .into();
+        }
+    }
     if busy {
         copy = errors::busy_copy(copy);
     }
@@ -140,10 +200,7 @@ pub(crate) async fn refused_download(
     if !errors::accepts_html(headers) {
         return Err(Error::Refused(message));
     }
-    let framed = matches!(
-        headers.get("sec-fetch-dest").and_then(|h| h.to_str().ok()),
-        Some("iframe" | "frame")
-    );
+    let framed = is_framed(headers);
     let copy = match way_back {
         Some((action, href)) => bilibi_ui::download_refused_copy_to(message.clone(), action, href),
         None => bilibi_ui::download_refused_copy(message.clone()),
@@ -221,10 +278,7 @@ async fn not_found_in_shell(
     let Ok(scope) = app.security.guard(db, &credential).await else {
         return not_found;
     };
-    let framed = matches!(
-        headers.get("sec-fetch-dest").and_then(|h| h.to_str().ok()),
-        Some("iframe" | "frame")
-    );
+    let framed = is_framed(headers);
     card(
         db,
         app,

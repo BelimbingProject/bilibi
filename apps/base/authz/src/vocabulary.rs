@@ -157,10 +157,26 @@ pub struct RoleDefinition {
     pub grant_all: bool,
     pub capabilities: &'static [&'static str],
 }
-/// The code of the contributed Staff role: everyday work in every installed
-/// Domain and the shared business records, and nothing under Administration.
+/// Personal work and material already shared with the reader.
 pub const STAFF_ROLE: &str = "staff";
 impl RoleDefinition {
+    /// Defines a built-in job that an administrator can assign. Other modules
+    /// add their own permissions with `extension`.
+    pub const fn job(
+        code: &'static str,
+        name: &'static str,
+        description: &'static str,
+        capabilities: &'static [&'static str],
+    ) -> Self {
+        Self {
+            code,
+            name,
+            description,
+            grant_all: false,
+            capabilities,
+        }
+    }
+
     pub const fn extension(code: &'static str, capabilities: &'static [&'static str]) -> Self {
         Self {
             code,
@@ -171,7 +187,7 @@ impl RoleDefinition {
         }
     }
 
-    /// Extends the Staff role with a module's everyday capabilities. A key
+    /// Extends the Staff role with a module's self-service capabilities. A key
     /// that opens a page under Administration refuses boot
     /// (`Vocabulary::validate_references`).
     pub const fn staff(capabilities: &'static [&'static str]) -> Self {
@@ -703,7 +719,7 @@ inventory::submit! { Contribution::new(VOCABULARY,"authz.builtin",Provenance {mo
             ..role("system_viewer", "System Viewer", false, &[])
         },
         RoleDefinition {
-            description: "Everyday work in every installed Domain and the shared business records. Nothing under Administration.",
+            description: "Personal activities, bot chats, approvals, search and shared reports and documents.",
             ..RoleDefinition::staff(&[])
         }],
     system_principals:&[],

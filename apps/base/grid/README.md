@@ -417,7 +417,7 @@ while restricted.
 
 ## Saved and shared list views (#686, #1651)
 
-A person saves the list they see as a named view (columns, lenses, row height, change-since date, and the page's own sort, search and filters) for themselves (**Only me**, the default) or — with sharing permission — for everyone or a staff role. The primary table that restores `PageColumns::from_params` gets the strip of views above its table and the save form in the table tab's View section: **Visible to**, then **Save view**. Do not build a second saved-filters feature.
+A person saves the list they see as a named view (columns, lenses, row height, change-since date, and the page's own sort, search and filters) for themselves (**Only me**, the default) or — with `grid.views.share` from List curator, Tenant Owner or an explicit grant — for everyone or a staff role. The primary table that restores `PageColumns::from_params` gets the strip of views above its table and the save form in the table tab's View section: **Visible to**, then **Save view**. Do not build a second saved-filters feature.
 
 - **The system names the view** from the list's filters and then its sort ("Bug · By Submitted ↓"), cut to 80 characters, with 2, 3 … after a name another shared view or the person's own already has. The page passes its filters in words with `table.filtered(toolbar.words())`; without them the name is the sort alone, or "All records". The `base.grid.view.save` contract still takes a `name` from other callers.
 

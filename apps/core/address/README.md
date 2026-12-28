@@ -82,7 +82,7 @@ the stored value is kept. Mutations (`address`, `address_attachment`) and the
 action commit in one `MutationTransaction`. `subscribe()` publishes the tenant,
 address and affected owners after commit only. Grid links: `addresses.country`,
 `companies.addresses`, `companies.primary_address` and `persons.addresses`.
-Tenant Owner and Staff have every Address capability. The walkthrough fixture's manager gets all, its clerk all but delete and its viewer view and list.
+Tenant Owner has every Address permission. HR, Sales and Supply chain can list, view, create and update addresses within the company rules above. The walkthrough fixture's manager gets all, its clerk all but delete and its viewer view and list.
 
 ## Billing address in another module's transaction
 

@@ -329,7 +329,7 @@ Person erasure replaces `person_id` and `related.id` with `[erased]` after deliv
 ## Contributions
 
 - Events: `core/document.linked` (version 1).
-- Capabilities: `core.document.view`, `core.document.download`, `core.document.manage` and `core.document.merge`, all four held by the `tenant_owner` and `staff` roles; the portal capability `portal.document.view`, added to Core Portal's `portal_customer` role.
+- Capabilities: `core.document.view`, `core.document.download`, `core.document.manage` and `core.document.merge`, all four held by Tenant Owner and Document steward. Staff holds the first three. Each document still needs a personal grant. Portal access uses `portal.document.view`, added to Core Portal's `portal_customer` role.
 - Pick-lists: `core.document.category`, `core.document.sub_category`, `core.document.type`, and `core.document.status`; category, type and status each start with a default (`other`, `other`, `active`), the category starts with legal, sales, marketing, support, quotation, invoice, purchase order and contract, and `active` and `expired` on `core.document.status` are locked codes.
 - Schedules: `core/document.expiry` (worker `core/document-expiry`, `Reach::EachTenant`).
 - Settings: `core.document.max_upload_bytes`, `core.document.upload_link_minutes`, `core.document.allowed_types`, `core.document.expiry_reminder_days`, and the [retention settings](#tenant-retention-and-due-documents).

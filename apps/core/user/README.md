@@ -53,7 +53,7 @@ Base Records kind `user` names and links staff accounts through the same tenant,
 | --- | --- |
 | To its own person | `core.user.notification.alert_me`. Needs no permission, and no approval at any level ([ADR 37](../../../docs/architecture/decisions/37-save-without-asking-on-ai-connections.md)). |
 | Approval | An alert to a colleague, or a plan that also holds any other write, is approved as usual at Ask before saving. |
-| To a colleague | `core.user.notification.alert_colleague`, with `core.user.notification.send`. The Staff, Tenant Owner, tenant administrator and User Editor roles hold it; a direct deny takes it away. The title starts with the sender's name. |
+| To a colleague | `core.user.notification.alert_colleague`, with `core.user.notification.send`. Alert sender, Tenant Owner, Tenant Admin and User Editor hold it. A direct deny takes it away. The title starts with the sender's name. |
 | Finding a colleague | `core.user.notification.colleague.list`, with the same permission: up to 20 active staff by name, with no email address. |
 | Content | A one-line `title`, optional `details` that stay in Bilibi, and an optional `path` to a Bilibi page. |
 | Limit | `core.user.alerts_per_hour`, 60 for each sender by default, to themselves and colleagues together. An administrator changes it in Settings. A refusal says when the next alert can go. |

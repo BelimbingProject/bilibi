@@ -149,9 +149,9 @@ async fn main() -> Result<()> {
         .get::<Grants>("base/authz.grants")?
         .reconcile(db)
         .await?;
-    // The organizer holds only the contributed Staff role.
+    // The organizer holds Staff and the assigned Consent handler role.
     db.get().await?.batch_execute("DELETE FROM principal_roles WHERE tenant_id=1 AND user_id=7; \
-        INSERT INTO principal_roles(tenant_id,user_id,role_id) SELECT 1,7,id FROM roles WHERE tenant_id=1 AND code='staff'; \
+        INSERT INTO principal_roles(tenant_id,user_id,role_id) SELECT 1,7,id FROM roles WHERE tenant_id=1 AND code IN ('staff','consent_handler') AND is_system; \
         INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(2,5,'core.consent.check') ON CONFLICT DO NOTHING").await?;
     async fn login(db: &mut Db, app: &bilibi_web::App, email: &str) -> Result<Scope> {
         let login = app
@@ -172,7 +172,7 @@ async fn main() -> Result<()> {
         boundary: &boundary,
     };
 
-    println!("== The organizer: Staff, without the Suppressions page");
+    println!("== The organizer: Consent handler, without the Suppressions page");
     ensure(
         consent.may(db, &organizer, CHECK).await?
             && !consent.may(db, &organizer, SUPPRESSIONS_VIEW).await?,

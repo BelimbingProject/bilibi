@@ -28,7 +28,6 @@ use serde_json::json;
 use std::collections::BTreeSet;
 
 const OWNER_CAPABILITIES: &[&str] = &[VIEW, AUTHOR, PUBLISH, APPROVE, MANAGE];
-const STAFF_CAPABILITIES: &[&str] = &[VIEW, AUTHOR, PUBLISH];
 
 macro_rules! provenance {
     () => {
@@ -74,7 +73,8 @@ inventory::submit! {
                     grant_all: false,
                     capabilities: OWNER_CAPABILITIES,
                 },
-                RoleDefinition::staff(STAFF_CAPABILITIES),
+                RoleDefinition::job("knowledge_editor", "Knowledge editor", "Reads and edits draft articles.", &[VIEW, AUTHOR]),
+                RoleDefinition::job("knowledge_publisher", "Knowledge publisher", "Reviews drafts and publishes articles.", &[VIEW, PUBLISH]),
                 RoleDefinition::extension(bilibi_portal::PORTAL_ROLE, &[PORTAL_VIEW]),
             ],
             system_principals: &[SystemPrincipalDefinition {

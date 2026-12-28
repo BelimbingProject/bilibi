@@ -1,5 +1,5 @@
 //! Running proof of who may change which company (ADR 19, "Company records").
-//! Staff keep the company at their desk. The built-in Sales role adds and
+//! A desk alone grants no company edit. The built-in Sales role adds and
 //! edits customers, the built-in Supply chain role vendors, and neither ever
 //! reaches one of the organisation's own companies, which need
 //! `admin.company.tenant-wide.manage`. An address follows every company that
@@ -9,6 +9,9 @@
 //!     BILIBI_STAFF_REACH_DEMO=disposable cargo run -p bilibi-web --example staff-company-reach-walkthrough
 //!
 //! Use only a disposable database.
+#[path = "support/staff_access.rs"]
+mod staff_access;
+
 use bilibi_address::{AddressId, AddressInput, AddressService, Update, WriteError};
 use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans};
 use bilibi_authz::{
@@ -613,7 +616,7 @@ async fn main() -> Result<()> {
 
     println!("== An upgrade changes the built-in roles and no other");
     // Before this version: Staff and a tenant's own copy of it hold the
-    // tenant-wide permission and add and delete companies, and tenant 2 already runs a
+    // tenant-wide permission and add, edit and delete companies, and tenant 2 already runs a
     // Sales role of its own.
     let own_sales = proof
         .id("INSERT INTO roles(tenant_id,name,code,is_system,grant_all) VALUES(2,'Sales','sales',false,false) RETURNING id")
@@ -628,18 +631,18 @@ async fn main() -> Result<()> {
     proof
         .checking
         .execute(
-            "INSERT INTO role_capabilities(tenant_id,role_id,capability) SELECT 1,r,k FROM unnest(ARRAY[$1::bigint,$2]) r, unnest(ARRAY[$3::text,$4,$5]) k",
-            &[&staff, &copy, &TENANT_WIDE, &CREATE, &DELETE],
+            "INSERT INTO role_capabilities(tenant_id,role_id,capability) SELECT 1,r,k FROM unnest(ARRAY[$1::bigint,$2]) r, unnest(ARRAY[$3::text,$4,$5,$6]) k",
+            &[&staff, &copy, &TENANT_WIDE, &CREATE, &DELETE, &UPDATE],
         )
         .await?;
     let (_, skipped) = grants.reconcile(db).await?;
     let row = proof
         .checking
         .query_one(
-            "SELECT (SELECT count(*) FROM role_capabilities WHERE tenant_id=1 AND role_id=$1 AND capability=ANY(ARRAY[$3::text,$4,$5])),
-                    (SELECT count(*) FROM role_capabilities WHERE tenant_id=1 AND role_id=$2 AND capability=ANY(ARRAY[$3::text,$4,$5])),
-                    EXISTS(SELECT 1 FROM base_audit_actions WHERE tenant_id=1 AND event='authz.system_role.reconciled' AND payload->>'code'='staff' AND payload->'removed' ?& ARRAY[$3::text,$4,$5])",
-            &[&staff, &copy, &TENANT_WIDE, &CREATE, &DELETE],
+            "SELECT (SELECT count(*) FROM role_capabilities WHERE tenant_id=1 AND role_id=$1 AND capability=ANY(ARRAY[$3::text,$4,$5,$6])),
+                    (SELECT count(*) FROM role_capabilities WHERE tenant_id=1 AND role_id=$2 AND capability=ANY(ARRAY[$3::text,$4,$5,$6])),
+                    EXISTS(SELECT 1 FROM base_audit_actions WHERE tenant_id=1 AND event='authz.system_role.reconciled' AND payload->>'code'='staff' AND payload->'removed' ?& ARRAY[$3::text,$4,$5,$6])",
+            &[&staff, &copy, &TENANT_WIDE, &CREATE, &DELETE, &UPDATE],
         )
         .await?;
     require(
@@ -647,11 +650,11 @@ async fn main() -> Result<()> {
         "Staff kept a permission it should lose",
     )?;
     require(
-        row.get::<_, i64>(1) == 3,
+        row.get::<_, i64>(1) == 4,
         "the upgrade changed a custom role",
     )?;
     require(row.get(2), "the removal is not in the audit log")?;
-    println!("  Staff lost all three with an audit entry; the custom copy kept them");
+    println!("  Staff lost all four with an audit entry; the custom copy kept them");
     require(
         skipped.iter().any(|line| {
             line.contains("(sales) in tenant 2") && line.contains(&own_sales.to_string())
@@ -731,7 +734,13 @@ async fn main() -> Result<()> {
         "a role code changed",
     )?;
 
-    println!("== Staff alone keeps the company at the desk and reads the rest");
+    staff_access::check(db, &proof, &sam).await?;
+
+    println!("== An assigned records clerk keeps the company at the desk and reads the rest");
+    let clerk = proof
+        .id("SELECT id FROM roles WHERE tenant_id=1 AND code='clerk' AND is_system")
+        .await?;
+    grants.assign_role(db, &manager, SAM, clerk, true).await?;
     proof.edits(db, &sam, DESK, "+60 3 1111 1111").await?;
     for id in [
         SISTER, SUBSIDIARY, HOLDING, CUSTOMER, VENDOR, BOTH, UNLINKED,
@@ -968,6 +977,7 @@ async fn main() -> Result<()> {
         ))
         .await?;
 
+    grants.assign_role(db, &manager, SAM, clerk, false).await?;
     for (job, role, right, other_right, theirs, others, other_link, code, other_code, other_perm) in [
         (
             "Sales",
@@ -1380,8 +1390,8 @@ async fn main() -> Result<()> {
     for id in [SISTER, SUBSIDIARY, HOLDING, CUSTOMER, VENDOR] {
         proof.edits(db, &sam, id, "+60 3 5555 5555").await?;
     }
-    // This person's own role keeps companies, not addresses; Staff adds those.
-    grants.assign_role(db, &manager, SAM, staff, true).await?;
+    // This person's own role keeps companies, not addresses. The clerk role adds those.
+    grants.assign_role(db, &manager, SAM, clerk, true).await?;
     proof
         .address_open(db, &sam, &[DESK, SISTER, HOLDING, CUSTOMER, VENDOR])
         .await?;
@@ -1394,7 +1404,7 @@ async fn main() -> Result<()> {
             "archived vendor with tenant-wide reach",
         )
         .await?;
-    grants.assign_role(db, &manager, SAM, staff, false).await?;
+    grants.assign_role(db, &manager, SAM, clerk, false).await?;
     proof
         .allowed(
             db,
@@ -1483,7 +1493,7 @@ async fn main() -> Result<()> {
     }
 
     println!(
-        "PASS: Staff keeps its desk, Sales customers, Supply chain vendors, and the organisation's other companies need the assigned right"
+        "PASS: Staff keeps personal work, Sales customers, Supply chain vendors, and the organisation's other companies need the assigned right"
     );
     Ok(())
 }

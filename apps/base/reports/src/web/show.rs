@@ -1596,10 +1596,12 @@ impl Show {
         let editable = report.owned && can.author;
         let mut out = Html::EMPTY;
         if !editable {
-            let message = if report.owned {
-                "You can no longer change reports. Ask your administrator for permission to build reports."
+            let message = if can.author {
+                "Only the author can change this report. Duplicate it to make your own version."
+            } else if report.owned {
+                "Ask an administrator for the Report author role to edit this report."
             } else {
-                "Only its author can change this report. Duplicate it to make your own version."
+                "Ask an administrator for the Report author role to make your own copy."
             };
             out.push(&alert(
                 "report-definition-readonly",

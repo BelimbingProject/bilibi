@@ -27,8 +27,8 @@ const fn role(
 }
 inventory::submit! { Contribution::new(VOCABULARY, "core/address", Provenance { module: "core/address", source: file!(), line: line!() }, &VocabularyContribution {
     domains: &[], verbs: &[],
-    capabilities: &[C::tenant(VIEW), C::tenant(LIST), C::tenant(CREATE), C::tenant(UPDATE), C::tenant(DELETE)],
-    roles: &[role("tenant_owner", "Tenant Owner", CAPS), RoleDefinition::staff(CAPS), RoleDefinition::extension(bilibi_company::SALES_ROLE, EDITOR), RoleDefinition::extension(bilibi_company::SUPPLY_CHAIN_ROLE, EDITOR)],
+    capabilities: &[C::tenant(VIEW), C::tenant(LIST).describe("List addresses"), C::tenant(CREATE), C::tenant(UPDATE), C::tenant(DELETE)],
+    roles: &[role("tenant_owner", "Tenant Owner", CAPS), RoleDefinition::extension("hr", EDITOR), RoleDefinition::extension(bilibi_company::SALES_ROLE, EDITOR), RoleDefinition::extension(bilibi_company::SUPPLY_CHAIN_ROLE, EDITOR)],
     system_principals: &[],
 }) }
 
