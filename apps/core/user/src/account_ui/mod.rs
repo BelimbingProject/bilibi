@@ -24,6 +24,13 @@ use jiff::Timestamp;
 use serde_json::Value;
 use std::{collections::HashMap, time::SystemTime};
 
+/// How many Contacts one search of the Person picker offers; typing narrows
+/// them, so any Contact can be found by name or email.
+pub(crate) const PERSON_CHOICE_MAX: i64 = 20;
+
+/// The longest text the Person picker searches by.
+pub(crate) const PERSON_SEARCH_MAX: usize = 100;
+
 pub(crate) struct PersonChoice {
     pub(crate) id: bilibi_party_ids::PersonId,
     pub(crate) label: String,
@@ -165,15 +172,18 @@ pub(crate) fn record_id(values: &HashMap<String, String>) -> Result<i64> {
 }
 
 impl Pages {
-    /// The live, non-system Persons the actor may list, by name; `None` when
-    /// the actor may not list people at all.
+    /// Up to [`PERSON_CHOICE_MAX`] live, non-system Persons the actor may list
+    /// whose name or email matches `text` (all by name when it is empty).
+    /// `None` when the actor may not list people at all.
     pub(crate) async fn person_choices(
         &self,
         db: &Db,
         scope: &Scope,
+        text: &str,
     ) -> Result<Option<Vec<PersonChoice>>> {
         let query = bilibi_person::Search {
-            page_size: 300,
+            search: text.trim().to_owned(),
+            page_size: PERSON_CHOICE_MAX,
             ..bilibi_person::Search::default()
         };
         match self.users.persons.search(db, scope, &query).await {
