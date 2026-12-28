@@ -187,24 +187,53 @@ pub(super) async fn detail(
         let connection = db.get().await?;
         crate::detail(&**connection, scope, id).await?
     };
-    let (hierarchy, primary, editable, can_create, settings_allowed, can_target) = {
+    let (
+        hierarchy,
+        primary,
+        refusal,
+        editable,
+        can_create,
+        settings_allowed,
+        can_target,
+        can_change_parent,
+        can_add_subsidiary,
+    ) = {
         let connection = db.get().await?;
         let client = &**connection;
-        let can_target = crate::organisation::reaches_without_tenant_wide(scope, id)
-            || crate::organisation::reaches_tenant(client, scope).await?;
+        let can_tenant_wide = crate::organisation::reaches_tenant(client, scope).await?;
+        let can_target =
+            crate::organisation::reaches_without_tenant_wide(scope, id) || can_tenant_wide;
         let can_update = bilibi_authz::holds_proof(client, scope, crate::UPDATE).await?;
-        let editable = can_update && !company.archived() && can_target;
+        let editable = can_update
+            && !company.archived()
+            && crate::may_change_record(client, scope, id).await?;
+        let own = crate::setup::tenant_own(client, scope).await?;
+        let in_tenant_own = own.contains(&id);
+        let parent_in_tenant_own = company
+            .parent_id
+            .is_some_and(|parent| own.contains(&parent));
+        let can_change_parent = (!in_tenant_own && !parent_in_tenant_own) || can_tenant_wide;
+        let can_add_subsidiary = !in_tenant_own || can_tenant_wide;
         let can_create = bilibi_authz::holds(client, scope, crate::CREATE).await?;
         let hierarchy = crate::hierarchy::hierarchy(client, scope, id).await?;
         let primary = crate::primary::is_primary(client, scope, id).await?;
         let settings_allowed = can_open_settings(service, client, scope, id, can_target).await?;
+        // Someone who edits companies is told why this one is read-only.
+        let refusal = if can_update && !editable && !company.archived() {
+            Some(crate::record_refusal(client, scope, id).await?)
+        } else {
+            None
+        };
         (
             hierarchy,
             primary,
+            refusal,
             editable,
             can_create,
             settings_allowed,
             can_target,
+            can_change_parent,
+            can_add_subsidiary,
         )
     };
 
@@ -290,6 +319,14 @@ pub(super) async fn detail(
             id: "company-archive-notice",
             class: "",
             body: Html::text("This company is archived and read-only. Archiving is final."),
+        })?);
+    }
+    if let Some(refusal) = refusal {
+        sections.push(render(&Alert {
+            kind: StatusKind::Info,
+            id: "company-read-only-notice",
+            class: "",
+            body: Html::text(refusal),
         })?);
     }
     if !hierarchy.ancestors.is_empty() {
@@ -379,6 +416,8 @@ pub(super) async fn detail(
                     masked: &masked,
                     picklists,
                     editable,
+                    parent_editable: editable && can_change_parent,
+                    zone_editable: editable && can_target,
                     workspace,
                     display,
                     statuses,
@@ -399,13 +438,13 @@ pub(super) async fn detail(
                     scope,
                     &company,
                     &masked,
-                    can_create && !company.archived(),
+                    can_create && editable && can_add_subsidiary,
                     workspace,
                     children_columns,
                 )
                 .await?,
             );
-            sections.push(departments_card(db, scope, id, departments_columns).await?);
+            sections.push(departments_card(db, scope, id, editable, departments_columns).await?);
             let rel = relationships_spec(id);
             sections.push(render(&LivePanelAnchor { id: &rel.id })?);
             mounted_panels.push(rel);
@@ -492,6 +531,8 @@ struct OverviewContext<'a> {
     masked: &'a std::collections::HashSet<String>,
     picklists: &'a bilibi_picklists::PickLists,
     editable: bool,
+    parent_editable: bool,
+    zone_editable: bool,
     workspace: bool,
     display: &'a bilibi_datetime::DisplayContext,
     statuses: &'a CommitStates,
@@ -514,6 +555,8 @@ async fn overview_tab(
         masked,
         picklists,
         editable,
+        parent_editable,
+        zone_editable,
         workspace,
         display,
         statuses,
@@ -582,7 +625,7 @@ async fn overview_tab(
     };
     let parent_label = words.get(&fields::PARENT_ID);
     let parent_display = match &current_parent {
-        Some((_, name)) if editable => Html::text(name),
+        Some((_, name)) if parent_editable => Html::text(name),
         Some((parent_id, name)) => render(&parent_pill(*parent_id, name, true, workspace))?,
         None => render(&MutedValue { text: "—" })?,
     };
@@ -595,7 +638,7 @@ async fn overview_tab(
             form_id: "company-parent-form".into(),
             search_name: format!("{PARENT_FORM}[parent_search]"),
             display: parent_display,
-            editable,
+            editable: parent_editable,
             editing: parent.changing,
             query: parent.query.into(),
             placeholder: current_parent
@@ -682,7 +725,7 @@ async fn overview_tab(
     contact_facts.push(Fact {
         title: "Time zone",
         id: "detail-time-zone",
-        value: time_zone_fact(zone, editable, statuses.get("time_zone"))?,
+        value: time_zone_fact(zone, zone_editable, statuses.get("time_zone"))?,
     });
     for (name, value) in [
         ("email", company.email.as_str()),

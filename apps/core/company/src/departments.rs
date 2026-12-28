@@ -2,7 +2,7 @@
 //! row per department type a company has. Reads need the company to be live
 //! in the scope's tenant; writes begin with `organisation::require_writable`,
 //! so an archived company's departments are read-only, and are authorized
-//! against the company (`authorize_target` with `admin.company.update`).
+//! against the company (`authorize_record_target` with `admin.company.update`).
 //! A department's head is an affiliation with the company. Company cannot
 //! name one across the module boundary (Affiliation depends on Company), so
 //! the affiliation owner binds a [`HeadDirectory`] at boot and `update_head`
@@ -12,7 +12,7 @@
 //! writes refuse a status the actor may not see.
 use crate::{
     contributions::{UPDATE, VIEW},
-    organisation::{authorize_target, require_live, require_writable},
+    organisation::{authorize_record_target, require_live, require_writable},
     FieldError, WriteError,
 };
 use bilibi_database::{Change, Error, MutationTransaction, Result};
@@ -216,7 +216,7 @@ async fn authorize_add(
     lock: bool,
 ) -> std::result::Result<(), WriteError> {
     bilibi_authz::authorize_key(client, scope, VIEW).await?;
-    authorize_target(client, scope, company_id, UPDATE).await?;
+    authorize_record_target(client, scope, company_id, UPDATE).await?;
     require_writable(client, scope, company_id, lock).await?;
     Ok(())
 }
@@ -343,7 +343,7 @@ pub async fn update_status(
     status: &str,
     version: i64,
 ) -> std::result::Result<Outcome, WriteError> {
-    authorize_target(tx.sql(), scope, company_id, UPDATE).await?;
+    authorize_record_target(tx.sql(), scope, company_id, UPDATE).await?;
     require_writable(tx.sql(), scope, company_id, true).await?;
     let before = lock(tx.sql(), scope, company_id, department_id).await?;
     if before.version != version {
@@ -385,7 +385,7 @@ pub async fn delete(
     department_id: i64,
     version: i64,
 ) -> std::result::Result<(), WriteError> {
-    authorize_target(tx.sql(), scope, company_id, UPDATE).await?;
+    authorize_record_target(tx.sql(), scope, company_id, UPDATE).await?;
     require_writable(tx.sql(), scope, company_id, true).await?;
     let before = lock(tx.sql(), scope, company_id, department_id).await?;
     if before.version != version {
@@ -514,7 +514,7 @@ pub async fn update_head(
     head_affiliation_id: Option<i64>,
     version: i64,
 ) -> std::result::Result<Outcome, WriteError> {
-    authorize_target(tx.sql(), scope, company_id, UPDATE).await?;
+    authorize_record_target(tx.sql(), scope, company_id, UPDATE).await?;
     require_writable(tx.sql(), scope, company_id, true).await?;
     let before = lock(tx.sql(), scope, company_id, department_id).await?;
     if before.version != version {

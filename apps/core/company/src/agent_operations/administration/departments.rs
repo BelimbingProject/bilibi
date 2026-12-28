@@ -39,7 +39,7 @@ async fn preview_department_target(
     department_id: i64,
 ) -> bilibi_agent_api::Result<()> {
     let sql = client.sql_client().await?;
-    organisation::authorize_target(sql, scope, company_id, crate::UPDATE).await?;
+    organisation::authorize_record_target(sql, scope, company_id, crate::UPDATE).await?;
     organisation::require_writable(sql, scope, company_id, false)
         .await
         .map_err(write_error)?;

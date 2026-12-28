@@ -2,15 +2,16 @@
 
 **Document Type:** Architecture Decision Record
 **Status:** Accepted. Writes, imports, exports, bulk updates and operating-company page reach follow it (see [What is built](#what-is-built)).
-**Agents:** codex/gpt-6 (author), grok-build/grok-4.7-high (revision, implementation), claude-code/opus-5.5-high (accepted revision), antigravity/gemini-4-neon-high (bulk export and bulk update amendment; desk-is-access enforcement)
+**Agents:** codex/gpt-6 (author), grok-build/grok-4.7-high (revision, implementation), claude-code/opus-5.5-high (accepted revision), antigravity/gemini-4-neon-high (bulk export and bulk update amendment; desk-is-access enforcement), claude-code/opus-5.6 (company records amendment)
 **Scope:** Assignment to a company's work, the company switcher, page scope and the company captured by background jobs
-**Last Updated:** 2026-12-27
+**Last Updated:** 2026-12-28
 
 The owner agreed this design on 2026-10-31 and directed its revision on 2026-12-05 and 2026-12-08. Amended 2026-11-08: an archived company stays readable to the people with desks there (see [Archived workplaces stay readable](#archived-workplaces-stay-readable)).
 Amended 2026-12-11: the owner asked that staff always get a desk, so no staff member is left without one.
 Amended 2026-12-26: the owner decided that an active staff account without a desk is a misconfiguration. Administrators see it as an error, with a button that adds the desk.
 Amended 2026-12-27: desks belong to users (`user_desks` is keyed by `user_id`), not contacts. Assigning a desk does not create a contact. SSO and SCIM still provision a Person with a new account; that Person is not the desk key.
 Amended 2026-12-27 (desk is access): the owner decided that a desk is the access gate for company-scoped work, not a default only. A person works only in the desks they are given, with their role; all desks is an explicit grant (`users.all_desks`, default `false`, no backfill); a different role on one desk stays possible ([ADR 20](./20-company-role-assignments.md)); this applies across screens, links, API and AI; contacts and trading companies stay shared tenant-wide; a single-company tenant sees no change; a complete wall is a separate tenant.
+Amended 2026-12-28 (company records): the owner decided that a desk is what a user has by default, and that managing the organisation's companies, customers and vendors each comes from a right somebody assigns. The built-in Sales and Supply chain roles hold the customer and vendor rights. See [Company records](#company-records).
 
 ## Desk is the access gate for company-scoped work
 
@@ -71,7 +72,36 @@ A company's existing record page has a Staff section (`Access` tab) listing staf
 
 The switcher follows the account’s effective desk access and [omits trading partners](#desk-is-the-access-gate-for-company-scoped-work).
 
-Work assignment does not create company-specific roles or decide whether a membership can use a tenant-wide operation. Company-record administration retains its current reach rules; permission to edit a record does not itself assign the editor to work there.
+Work assignment does not create company-specific roles or decide whether a membership can use a tenant-wide operation. [Company records](#company-records) have their own reach rule; permission to edit a record does not itself assign the editor to work there.
+
+### Company records
+
+Amended 2026-12-28. **Your desk opens your own company. Customers, vendors and the organisation's other companies each need a right somebody assigns.** `bilibi_company::authorize_record_target` decides who may change a company's own record: its details, status, departments, addresses, contacts, links and attachments. The person needs the operation's permission, and one of:
+
+| Company | What opens it |
+| --- | --- |
+| The company at the current desk | The desk |
+| A customer or prospect | `admin.company.customer.manage` (Edit customers) |
+| A vendor | `admin.company.vendor.manage` (Edit vendors) |
+| Both a customer and a vendor | Either right |
+| Outside the organisation and linked as neither | Either right |
+| Any company of the tenant | `admin.company.tenant-wide.manage` |
+
+- **The organisation's own companies never open with the customer or vendor right**, even when someone links one as a customer or vendor. They are the ones [ADR 36](./36-operator-runs-tenant-setup-not-business-data.md) names: the primary company, its hierarchy, and every company where staff have an explicit desk.
+- **Roles are named by job.** The built-in **Sales** role (`sales`) edits customers and **Supply chain** (`supply_chain`) edits vendors. Each also holds the company, address and contact permissions the work needs. A Domain adds its own rights with `RoleDefinition::extension(bilibi_company::SALES_ROLE, &[..])`.
+- **Staff hold neither right, nor the tenant-wide one, nor `admin.company.create` and `admin.company.delete`.** Adding comes with Sales or Supply chain, because someone who could add a company but not its address would be stuck halfway. Deleting stays with Tenant Owner or an assigned right.
+- **A company nobody has linked opens with either right**, so the person who adds one can finish it. Its links from the organisation's own companies decide after that.
+- **Only links from the organisation's own companies count for partner reach.** A company counts as a customer, prospect or vendor for `admin.company.customer.manage` and `admin.company.vendor.manage` only when a current link with that role starts at one of the organisation's own companies (the primary company, its hierarchy, or a company with an explicit staff desk).
+- **Managing customer, prospect and vendor links requires the matching right.** Assigning, changing dates on, ending or unlinking a `customer` or `prospect` link requires `admin.company.customer.manage` (or `admin.company.tenant-wide.manage`), and a `vendor` link requires `admin.company.vendor.manage` (or `admin.company.tenant-wide.manage`), on top of company update reach. If an edit changes the role, both the old and the new role need the matching right. Other relationship roles follow the ordinary company-update rule, and system principals keep their existing behaviour. Pages hide or disable controls and role choices a person lacks the right for.
+- **Changing the organisation's own hierarchy requires `admin.company.tenant-wide.manage`.** Creating a company under one of the organisation's own companies, or changing a company's parent when the company itself, its current parent or its new parent is one of the organisation's own companies, requires tenant-wide reach (or a system principal). Creating and moving companies wholly outside the organisation's own group stays open to the partner rights under `authorize_record_target`.
+- **Setting a company up keeps the narrower rule.** Desks, sign-in, settings (the time zone included) and the primary company use `authorize_target`: the current desk or the tenant-wide permission.
+- **A group company without a desk counts as outside until it gets one.** This applies to a company of the group that is not in the primary company's hierarchy and where nobody has an explicit desk; **All desks** does not count. Give it a parent in the hierarchy or a desk, and it is the organisation's own.
+
+Rejected:
+
+- Letting the existing company permissions open every outside company: custom roles and direct grants would silently reach more.
+- One right for customers and vendors: sales and purchasing are different jobs, often kept apart.
+- Requiring a link first: a person who adds a company would be locked out of it until someone links it.
 
 ### Offer only assigned companies
 

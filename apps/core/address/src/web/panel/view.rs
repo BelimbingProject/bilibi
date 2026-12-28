@@ -183,8 +183,6 @@ impl Panel {
                 self.profile.empty_read_only
             } else if self.can_manage {
                 self.profile.empty_manage
-            } else if self.on_other_desk {
-                "Switch to this company to attach one."
             } else {
                 self.profile.empty_read
             };

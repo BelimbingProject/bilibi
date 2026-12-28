@@ -6,22 +6,21 @@
 //! One rule serves both, the same the company pages follow: a read needs
 //! `admin.company.view` now and a company live in the actor's own tenant
 //! (the detail page's rule); a write needs `admin.company.update` (purge,
-//! `.delete`), the actor's company-administration reach (current company, or any with
-//! `admin.company.tenant-wide.manage`) and an unarchived company. Missing and
+//! `.delete`), the actor's reach over the record (`authorize_record_target`) and an unarchived company. Missing and
 //! cross-tenant companies are `NotFound`; a denied or archived one is
 //! `Forbidden`. A company's documents are filed under the company itself: an
 //! artifact reference naming another subject is refused.
 use crate::{
     contributions::{DELETE, UPDATE, VIEW},
-    organisation::Directory,
+    organisation::{authorize_record_read, authorize_record_target, require_writable},
+    WriteError,
 };
 use bilibi_artifacts::{Operation, Owner, Reference};
-use bilibi_authz::authorize_proof;
 use bilibi_database::{Error, Result};
 use bilibi_media::{Subject, SubjectAction, SubjectOwner, SUBJECTS};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_party_ids::OrganisationId;
-use bilibi_tenancy::{OrganisationDirectory, ProofClient, ProofFuture, Scope};
+use bilibi_tenancy::{ProofClient, ProofFuture, Scope};
 
 /// The Media subject kind whose ids are company ids.
 pub const ATTACHMENT_SUBJECT: &str = "core.company";
@@ -48,18 +47,17 @@ pub(crate) async fn authorize(
     write: bool,
 ) -> Result<()> {
     if !write {
-        authorize_proof(client, scope, capability).await?;
-        return Directory
-            .lookup(client, scope, id)
-            .await?
-            .map(|_| ())
-            .ok_or(Error::NotFound);
+        authorize_record_read(client, scope, id.get(), capability).await?;
+        return Ok(());
     }
-    let company = Directory.target(client, scope, id, capability).await?;
-    if company.archived {
-        return Err(Error::Forbidden);
+    authorize_record_target(client, scope, id.get(), capability).await?;
+    match require_writable(client, scope, id.get(), false).await {
+        Ok(_) => Ok(()),
+        Err(WriteError::NotFound) => Err(Error::NotFound),
+        Err(WriteError::Archived) => Err(Error::Forbidden),
+        Err(WriteError::Access(error)) => Err(error),
+        Err(_) => Err(Error::Internal),
     }
-    Ok(())
 }
 
 impl SubjectOwner for CompanyFiles {

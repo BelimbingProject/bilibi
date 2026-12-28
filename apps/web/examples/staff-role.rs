@@ -69,6 +69,10 @@ fn boot(extra: Option<&'static Contribution>) -> bilibi_module_registry::Result<
 /// `admin.user.desk.manage` gives or takes a desk. `reports.manage` edits the
 /// Reports settings. `core.activity.all.view` reads other people's private
 /// activities (Core Activity's README: no contributed role holds it).
+/// `admin.company.tenant-wide.manage` administers the organisation's other
+/// companies, and the customer and vendor rights open those; somebody assigns
+/// each (ADR 19). `admin.company.create` comes with the latter two, so nobody
+/// adds a company they cannot finish, and `admin.company.delete` with neither.
 const WITHHELD: &[&str] = &[
     "admin.user.list",
     "admin.user.update",
@@ -77,12 +81,16 @@ const WITHHELD: &[&str] = &[
     "core.consent.suppressions.view",
     "reports.manage",
     "core.activity.all.view",
+    "admin.company.tenant-wide.manage",
+    "admin.company.customer.manage",
+    "admin.company.vendor.manage",
+    "admin.company.create",
+    "admin.company.delete",
 ];
 /// Work outside Administration that Staff is for: reading and keeping the
 /// shared business records, deleting included.
 const EVERYDAY: &[&str] = &[
     "admin.company.list",
-    "admin.company.delete",
     "admin.person.retire",
     "core.consent.view",
     "products.view",

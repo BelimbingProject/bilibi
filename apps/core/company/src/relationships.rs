@@ -11,21 +11,21 @@
 //! row, so an archive on either side serializes with it; a person target is
 //! proven live through Tenancy's sealed `PartyProofs`, never by its number.
 use crate::{
-    contributions::{UPDATE, VIEW},
+    contributions::{CUSTOMERS, TENANT_WIDE, UPDATE, VENDORS, VIEW},
     eligibility::lock_account_company,
-    organisation::{self, authorize_target},
+    organisation::{self, authorize_record_target},
     reference_types::Outcome,
     relationship_roles::{self, RelationshipRole},
     FieldError, WriteError,
 };
-use bilibi_authz::authorize_key;
+use bilibi_authz::{authorize_key, decide_proof, holds_proof};
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_party::{
     CalendarDate, EffectiveDates, OrganisationId, PartyId, PersonId, RelationshipId,
     RelationshipInput, RelationshipRoleId,
 };
 use bilibi_principal_directory::{PrincipalDirectory, PrincipalKind, PrincipalRef, Query};
-use bilibi_tenancy::{PartyProofs, Scope};
+use bilibi_tenancy::{PartyProofs, ProofClient, Scope};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{collections::HashMap, time::SystemTime};
@@ -677,6 +677,59 @@ async fn prove_person(
         Err(error) => Err(error),
     }
 }
+/// The partner right a relationship role requires on top of company update
+/// reach, or `None` for roles outside customer, prospect and vendor standing.
+pub(crate) fn role_partner_right(code: &str) -> Option<&'static str> {
+    match code {
+        "customer" | "prospect" => Some(CUSTOMERS),
+        "vendor" => Some(VENDORS),
+        _ => None,
+    }
+}
+
+/// Whether `scope` may assign, change, end or unlink a link with this
+/// relationship role code, without logging a decision (for page controls).
+pub(crate) async fn may_manage_role(
+    client: &dyn ProofClient,
+    scope: &Scope,
+    role_code: &str,
+) -> Result<bool> {
+    let Some(right) = role_partner_right(role_code) else {
+        return Ok(true);
+    };
+    Ok(scope.principal().is_some()
+        || holds_proof(client, scope, TENANT_WIDE).await?
+        || holds_proof(client, scope, right).await?)
+}
+
+/// Enforces the matching partner right (or tenant-wide reach) for `customer`,
+/// `prospect` and `vendor` relationship writes (ADR 19). System principals and
+/// all other relationship roles keep their existing rule.
+pub(crate) async fn authorize_role(
+    client: &dyn ProofClient,
+    scope: &Scope,
+    role_code: &str,
+) -> Result<()> {
+    let Some(right) = role_partner_right(role_code) else {
+        return Ok(());
+    };
+    if scope.principal().is_some() {
+        return Ok(());
+    }
+    if holds_proof(client, scope, TENANT_WIDE).await?
+        && decide_proof(client, scope, TENANT_WIDE).await?.allowed
+    {
+        return Ok(());
+    }
+    if decide_proof(client, scope, right).await?.allowed {
+        return Ok(());
+    }
+    Err(Error::Refused(bilibi_ui::forbidden_without_permission(
+        &format!("manage {role_code} relationships"),
+        organisation::permission_label(right),
+    )))
+}
+
 /// What `assign` and its preview agree on before the row exists.
 #[derive(Clone, Debug)]
 pub struct Assignable {
@@ -691,8 +744,19 @@ async fn check_assign(
     lock: bool,
 ) -> std::result::Result<Outcome<Assignable>, WriteError> {
     let source = input.source_organisation_id;
-    authorize_target(client, scope, source.get(), UPDATE).await?;
+    authorize_record_target(client, scope, source.get(), UPDATE).await?;
     let mut errors = Vec::new();
+    let role =
+        match relationship_roles::assignable(client, scope.tenant(), input.role_id, lock).await? {
+            Ok(role) => {
+                authorize_role(client, scope, &role.code).await?;
+                Some(role)
+            }
+            Err(error) => {
+                errors.push(error);
+                None
+            }
+        };
     match input.target {
         PartyId::Organisation(target) if target == source => {
             errors.push(FieldError::new("target", "cannot be the source company"));
@@ -715,14 +779,6 @@ async fn check_assign(
             errors.extend(prove_person(client, scope, proofs, person).await?)
         }
     }
-    let role =
-        match relationship_roles::assignable(client, scope.tenant(), input.role_id, lock).await? {
-            Ok(role) => Some(role),
-            Err(error) => {
-                errors.push(error);
-                None
-            }
-        };
     if !errors.is_empty() {
         return Ok(Outcome::Refused(errors));
     }
@@ -774,7 +830,7 @@ pub async fn assign(
     input: &RelationshipInput,
 ) -> std::result::Result<Outcome<Relationship>, WriteError> {
     crate::setup::refuse(scope)?;
-    authorize_target(tx.sql(), scope, input.source_organisation_id.get(), UPDATE).await?;
+    authorize_record_target(tx.sql(), scope, input.source_organisation_id.get(), UPDATE).await?;
     let target_organisation = match input.target {
         PartyId::Organisation(target) if target != input.source_organisation_id => Some(target),
         _ => None,
@@ -835,7 +891,7 @@ async fn lock_for_write(
     let before = raw(tx.sql(), scope.tenant(), id, false)
         .await?
         .ok_or(WriteError::NotFound)?;
-    authorize_either_side(tx.sql(), scope, &before).await?;
+    authorize_link_write(tx.sql(), scope, &before).await?;
     let target_organisation = match before.target {
         PartyId::Organisation(target) => Some(target),
         PartyId::Person(_) => None,
@@ -863,21 +919,27 @@ async fn lock_for_write(
     Ok(before)
 }
 /// Either company of a link may administer it; a person target confers nothing.
-async fn authorize_either_side(
+/// Customer, prospect and vendor links also require the matching partner right
+/// or tenant-wide reach.
+async fn authorize_link_write(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
     link: &Relationship,
 ) -> Result<()> {
-    match authorize_target(client, scope, link.source_organisation_id.get(), UPDATE).await {
-        Ok(_) => Ok(()),
+    match authorize_record_target(client, scope, link.source_organisation_id.get(), UPDATE).await {
+        Ok(_) => {}
         Err(Error::Forbidden) => match link.target {
-            PartyId::Organisation(target) => authorize_target(client, scope, target.get(), UPDATE)
-                .await
-                .map(|_| ()),
-            PartyId::Person(_) => Err(Error::Forbidden),
+            PartyId::Organisation(target) => {
+                authorize_record_target(client, scope, target.get(), UPDATE).await?;
+            }
+            PartyId::Person(_) => return Err(Error::Forbidden),
         },
-        Err(error) => Err(error),
+        Err(error) => return Err(error),
     }
+    let role_code = relationship_roles::code_by_id(client, scope.tenant(), link.role_id)
+        .await?
+        .ok_or(Error::Internal)?;
+    authorize_role(client, scope, &role_code).await
 }
 /// The link as an update, end or unlink will find it (the agent previews):
 /// authorized, linked and at the expected version, without locks.
@@ -891,7 +953,7 @@ pub async fn preview_write(
     let before = raw(client, scope.tenant(), id, false)
         .await?
         .ok_or(WriteError::NotFound)?;
-    authorize_either_side(client, scope, &before).await?;
+    authorize_link_write(client, scope, &before).await?;
     if before.unlinked() {
         return Err(WriteError::NotFound);
     }

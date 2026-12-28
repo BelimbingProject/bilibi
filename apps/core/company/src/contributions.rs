@@ -18,7 +18,49 @@ pub const DELETE: &str = "admin.company.delete";
 /// Reach beyond the actor's current company to any company of the tenant. It
 /// never authorizes an operation by itself.
 pub const TENANT_WIDE: &str = "admin.company.tenant-wide.manage";
-pub const CAPABILITIES: [&str; 6] = [VIEW, LIST, CREATE, UPDATE, DELETE, TENANT_WIDE];
+/// Reach over customers and prospects, and over an outside company nobody has
+/// linked as a vendor. Like [`TENANT_WIDE`] it never authorizes an operation
+/// by itself, and it never reaches one of the tenant's own companies.
+pub const CUSTOMERS: &str = "admin.company.customer.manage";
+/// The same reach over vendors, and over an outside company nobody has linked
+/// as a customer or prospect.
+pub const VENDORS: &str = "admin.company.vendor.manage";
+pub const CAPABILITIES: [&str; 8] = [
+    VIEW,
+    LIST,
+    CREATE,
+    UPDATE,
+    DELETE,
+    TENANT_WIDE,
+    CUSTOMERS,
+    VENDORS,
+];
+/// What Staff hold. Someone who adds companies must also be able to finish
+/// them, so `CREATE` comes with Sales and Supply chain and not with
+/// Staff. To give every staff member either right, add its key and `CREATE`.
+/// `DELETE` stays with the tenant owner or a role somebody assigns.
+const STAFF: [&str; 3] = [VIEW, LIST, UPDATE];
+
+/// The built-in Sales role: it adds and edits customers. A module gives it more
+/// with `RoleDefinition::extension(bilibi_company::SALES_ROLE, &[..])`.
+pub const SALES_ROLE: &str = "sales";
+/// The built-in Supply chain role: it adds and edits vendors, and is extended
+/// the same way.
+pub const SUPPLY_CHAIN_ROLE: &str = "supply_chain";
+const fn job(
+    code: &'static str,
+    name: &'static str,
+    description: &'static str,
+    capabilities: &'static [&'static str],
+) -> RoleDefinition {
+    RoleDefinition {
+        code,
+        name,
+        description,
+        grant_all: false,
+        capabilities,
+    }
+}
 
 macro_rules! provenance {
     () => {
@@ -47,12 +89,16 @@ inventory::submit! { Contribution::new(VOCABULARY, "core/company", provenance!()
     domains: &[], verbs: &[],
     // A company record and its own fields are tenant setup (ADR 36); the
     // business records that belong to a company are not.
-    capabilities: &[C::tenant(VIEW).setup(), C::tenant(LIST).setup().describe("List companies"), C::tenant(CREATE), C::tenant(UPDATE).setup(), C::tenant(DELETE), C::tenant(TENANT_WIDE).setup()],
-    // Staff keep the companies they trade with, in every company of the
-    // tenant. Giving a desk there is Core User's and asks more.
+    capabilities: &[C::tenant(VIEW).setup(), C::tenant(LIST).setup().describe("List companies"), C::tenant(CREATE), C::tenant(UPDATE).setup(), C::tenant(DELETE), C::tenant(TENANT_WIDE).setup(), C::tenant(CUSTOMERS).describe("Edit customers"), C::tenant(VENDORS).describe("Edit vendors")],
+    // Staff keep the company at their desk. Customers, vendors and the tenant's
+    // other companies are rights someone assigns (`authorize_record_target`).
+    // Address and Affiliation add their own keys to Sales and Supply chain;
+    // Person cannot name Company, so its keys are here.
     // Tenant Admin opens the Access panel and reaches every company, but the
     // desk key proves the target, so it never edits company records.
-    roles: &[role("tenant_owner", "Tenant Owner", &CAPABILITIES), RoleDefinition::staff(&CAPABILITIES), RoleDefinition::extension("tenant_admin", &[VIEW, TENANT_WIDE])],
+    roles: &[role("tenant_owner", "Tenant Owner", &CAPABILITIES), RoleDefinition::staff(&STAFF), RoleDefinition::extension("tenant_admin", &[VIEW, TENANT_WIDE]),
+        job(SALES_ROLE, "Sales", "Adds and edits customers and prospects, with their addresses, contacts, links and files.", &[VIEW, LIST, CREATE, UPDATE, CUSTOMERS, bilibi_person::LIST, bilibi_person::VIEW, bilibi_person::CREATE, bilibi_person::UPDATE]),
+        job(SUPPLY_CHAIN_ROLE, "Supply chain", "Adds and edits vendors, with their addresses, contacts, links and files.", &[VIEW, LIST, CREATE, UPDATE, VENDORS, bilibi_person::LIST, bilibi_person::VIEW, bilibi_person::CREATE, bilibi_person::UPDATE])],
     system_principals: &[],
 }) }
 

@@ -308,7 +308,7 @@ async fn main() -> Result<(), Error> {
             plan["valid"] == false
                 && plan["results"][0]["error"]
                     == json!({
-                        "code":"invalid_input","fields":{"parent_id":["is outside your desks"]}
+                        "code":"invalid_input","fields":{"parent_id":[bilibi_ui::forbidden("add a company under this one")]}
                     })
         }),
         (&hidden_parent, &absent_parent),
@@ -325,7 +325,10 @@ async fn main() -> Result<(), Error> {
         "losing parent reach keeps the create draft open with a parent error",
         refused_parent.redirect.is_none()
             && refused_parent.html.as_str().contains("Keep this draft")
-            && refused_parent.html.as_str().contains("outside your desks"),
+            && refused_parent
+                .html
+                .as_str()
+                .contains("You do not have permission to add a company under this one."),
         refused_parent.redirect,
     );
     client

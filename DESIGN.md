@@ -439,7 +439,7 @@ The rest of the standard:
 - **True words.** Fact-check every word against what this page does for this reader: "Manage" on a read-only page is false; "Add the first rate" is false once a rate exists.
 - **No product notes.** Notes for builders ("Draft, awaiting accountant review" on a template) never show to users.
 - **2FA.** Say "2FA", not "two-factor" or "MFA".
-- **Permission refusals.** Use `bilibi_ui::forbidden("...")` (`You do not have permission to {action}. Ask your administrator if you need access.`) or `EmptyState::forbidden("...")` for tenant-level refusals, and `bilibi_ui::forbidden_server_owner("...")` only for server-wide settings such as software updates. Say "Ask your administrator", never "operator", "tenant owner", "session manager" or "your admin".
+- **Permission refusals.** Use `bilibi_ui::forbidden("...")` (`You do not have permission to {action}. Ask your administrator if you need access.`), `bilibi_ui::forbidden_without_permission("...", "...")` (`You do not have permission to {action}. Ask an administrator for the {permission} permission.`) when naming the specific permission to ask for, or `EmptyState::forbidden("...")` for tenant-level refusals, and `bilibi_ui::forbidden_server_owner("...")` only for server-wide settings such as software updates. Say "Ask your administrator" (or "Ask an administrator" in `forbidden_without_permission`), never "operator", "tenant owner", "session manager" or "your admin".
 - **Stale records.** Use `bilibi_ui::stale_record()` (`Someone else changed this. Reload and try again.`) when another edit changed the record first.
 
 | Before | After |

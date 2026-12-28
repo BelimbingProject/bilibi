@@ -562,6 +562,16 @@ pub fn forbidden(action: &str) -> String {
     format!("{} {ASK_ADMINISTRATOR}", forbidden_sentence(action))
 }
 
+/// Format the permission refusal for `action` naming the `permission` to ask an administrator for.
+///
+/// Shared helper: `bilibi_ui::forbidden_without_permission("manage customer relationships", "Edit customers")`
+pub fn forbidden_without_permission(action: &str, permission: &str) -> String {
+    format!(
+        "{} Ask an administrator for the {permission} permission.",
+        forbidden_sentence(action)
+    )
+}
+
 /// Format a server-wide permission refusal for `action` with the server owner next step.
 ///
 /// Shared helper: `bilibi_ui::forbidden_server_owner("change the software")`

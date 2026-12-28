@@ -209,7 +209,7 @@ pub(crate) async fn save_detail_in(
     } else {
         field
     };
-    organisation::authorize_target(tx.sql(), scope, id, UPDATE).await?;
+    organisation::authorize_record_target(tx.sql(), scope, id, UPDATE).await?;
     organisation::require_writable(tx.sql(), scope, id, true).await?;
     let row = tx
         .sql()
@@ -290,8 +290,48 @@ pub(crate) async fn save_detail_in(
     Ok(version + 1)
 }
 
-/// The one owner write for changing or clearing a company's parent.
+/// Authorizes changing or clearing a company's parent.
 ///
+/// Changing the parent of any company when the company, its current parent or
+/// its new parent belongs to the organisation's own group (`setup::tenant_own`)
+/// requires tenant-wide company management reach (`admin.company.tenant-wide.manage`)
+/// or a system principal. Moves wholly outside the organisation's own group
+/// require reach over the company, its new parent and the parent it leaves.
+pub(crate) async fn authorize_parent_change(
+    client: &dyn bilibi_tenancy::ProofClient,
+    scope: &Scope,
+    id: i64,
+    before: Option<i64>,
+    after: Option<i64>,
+) -> std::result::Result<(), crate::WriteError> {
+    if before != after {
+        let own = crate::setup::tenant_own(client, scope).await?;
+        let touches_own = own.contains(&id)
+            || before.is_some_and(|parent| own.contains(&parent))
+            || after.is_some_and(|parent| own.contains(&parent));
+        if touches_own && !organisation::reaches_tenant_proof(client, scope).await? {
+            return Err(crate::WriteError::Invalid(vec![FieldError::new(
+                "parent_id",
+                bilibi_ui::forbidden_without_permission(
+                    "change the parent of one of the organisation's own companies",
+                    organisation::permission_label(crate::TENANT_WIDE),
+                ),
+            )]));
+        }
+    }
+    match before {
+        Some(old) if after != Some(old) => {
+            match organisation::authorize_record_target(client, scope, old, UPDATE).await {
+                // A deleted parent holds no group together.
+                Ok(_) | Err(Error::NotFound) => Ok(()),
+                Err(error) => Err(error.into()),
+            }
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The one owner write for changing or clearing a company's parent.
 /// The caller supplies the reviewed mutation transaction. Parent changes
 /// serialize on the tenant before either company row, so concurrent moves
 /// cannot both approve a cycle against uncommitted snapshots.
@@ -307,11 +347,11 @@ pub(crate) async fn save_parent_in(
     let mut companies = vec![id];
     companies.extend(parent);
     for &company in &companies {
-        organisation::authorize_target(tx.sql(), scope, company, UPDATE).await?;
+        organisation::authorize_record_target(tx.sql(), scope, company, UPDATE).await?;
     }
     crate::eligibility::lock_company_rows(tx.sql(), scope, &companies).await?;
     for company in companies {
-        organisation::authorize_target(tx.sql(), scope, company, UPDATE).await?;
+        organisation::authorize_record_target(tx.sql(), scope, company, UPDATE).await?;
     }
     organisation::require_writable(tx.sql(), scope, id, false)
         .await
@@ -319,13 +359,14 @@ pub(crate) async fn save_parent_in(
     let row = tx
         .sql()
         .query_one(
-            "SELECT version FROM companies WHERE tenant_id=$1 AND id=$2",
+            "SELECT version,parent_id FROM companies WHERE tenant_id=$1 AND id=$2",
             &[&scope.tenant(), &id],
         )
         .await?;
     if row.get::<_, i64>(0) != version {
         return Err(Error::Conflict.into());
     }
+    authorize_parent_change(tx.sql(), scope, id, row.get(1), parent).await?;
     if let Some(parent) = parent {
         organisation::require_writable(tx.sql(), scope, parent, false)
             .await

@@ -6,7 +6,7 @@
 primary company and the provisioning commands. The public API is the
 `core/company.companies` service (`CompanyService`) and what the crate root
 exports: the functions other owners call on their own connection or
-transaction (`authorize_target`, `require_writable`, `lock_account_company`,
+transaction (`authorize_record_target`, `authorize_target`, `require_writable`, `lock_account_company`,
 `create`, `create_department`, `apply_lifecycle`, `assign_relationship`, the primary-company
 functions, ...) and the types they take and return. Every module is private, so
 table layout and SQL stay private too. The module-owned pages (`web.rs`, `web/views.rs`) serve
@@ -38,17 +38,32 @@ The production seed `company-legal-entity-types-v1` inserts Belimbing's eleven c
 ## Capabilities and reach
 
 `contributions.rs` declares Belimbing's keys: `admin.company.view`, `.list`,
-`.create`, `.update`, `.delete` and `admin.company.tenant-wide.manage`, and
-extends `tenant_owner` and `staff` (both all, so staff keep every customer and supplier company; giving a desk asks `admin.user.desk.manage` too, which Staff lacks). The walkthrough fixture grants its `manager`
-(all), `clerk` (view, list, update) and `viewer` (view, list) the same keys. A write to a company
-record is authorized with `bilibi_company::authorize_target`: the capability
-now, and either `Scope::current_company()` or the tenant-wide reach for any
-other company of the tenant. Operational records owned by a workplace use
-`authorize_work_target` instead. Extra desks do not widen Company-record
-administration. A named system principal's scope
+`.create`, `.update`, `.delete` and `admin.company.tenant-wide.manage`, with
+`admin.company.customer.manage` and `admin.company.vendor.manage` beside them. It
+extends `tenant_owner` (all) and `staff` (view, list, update), and defines the built-in **Sales** (`sales`) and **Supply chain** (`supply_chain`) roles. The walkthrough fixture grants its `manager`
+(view, list, create, update, delete and `admin.company.tenant-wide.manage`), `clerk` (view, list, update) and `viewer` (view, list) from the same keys.
+
+**Pick the check by what changes:**
+
+| What changes | Check | Reaches |
+| --- | --- | --- |
+| A company's own record: details, status, departments, addresses, contacts, relationships, attachments | `authorize_record_target` | The current desk, customers with `admin.company.customer.manage`, vendors with `admin.company.vendor.manage`, and any company with the tenant-wide key |
+| Setting a company up: desks, sign-in, settings, time zone, primary company | `authorize_target` | The current desk, and any company with the tenant-wide key |
+| Operational records a workplace owns | `authorize_work_target` | Companies where the person has a desk |
+
+- **Sales** holds the customer key and **Supply chain** the vendor key, each with the company, address and contact permissions to add and keep a partner. Neither key is part of Staff. To add more to either role, contribute `RoleDefinition::extension(bilibi_company::SALES_ROLE, &[..])` or `SUPPLY_CHAIN_ROLE`.
+- A prospect counts as a customer. Only a current link whose source is one of the organisation's own companies makes a company a customer, prospect or vendor for the two partner rights. A company linked as both, or as neither, opens with either key. Neither key opens one of the organisation's own companies, which are the ones [Tenant setup](#tenant-setup-from-the-operator-console) lists. [ADR 19](../../../docs/architecture/decisions/19-company-work-access-and-page-scope.md#company-records) has the rule, its reasons and the case of a group company without a desk.
+- Assigning, changing dates on, ending or unlinking a `customer` or `prospect` link also requires `admin.company.customer.manage` (or `admin.company.tenant-wide.manage`), and a `vendor` link requires `admin.company.vendor.manage` (or `admin.company.tenant-wide.manage`). Other relationship roles keep the ordinary company-update rule, and system principals keep their existing behaviour.
+- Creating a company under one of the organisation's own companies, or changing a company's parent when the company, its current parent or its new parent is one of the organisation's own companies, requires `admin.company.tenant-wide.manage` (or a system principal). Creating and moving companies wholly outside the organisation's own group stays open to the partner rights under `authorize_record_target`.
+- Staff read every company but neither add nor delete: `admin.company.create` comes with the two roles, so nobody adds a company they cannot finish, and `admin.company.delete` stays with Tenant Owner or a role somebody assigns. To give every staff member a key, add it and `CREATE` to `STAFF` in `src/contributions.rs`.
+- A tenant that already has its own role named Sales or Supply chain, or with that code, keeps it unchanged and does not get the built-in one ([Base Authz](../../base/authz/README.md)). Its owner ticks **Edit customers** or **Edit vendors** on that role instead, with the company, address and contact permissions the built-in role holds: the two rights say which companies a person reaches, not what they may do there.
+- A page asks `may_change_record` whether to offer a change and shows `record_refusal`, which names the permission to ask for, when it may not. A plan step on a company the same plan creates asks `authorize_new_record`, and the commit checks the real company.
+- Proof: `cargo run -p bilibi-web --example staff-company-reach-walkthrough`.
+
+Extra desks do not widen either record check. A named system principal's scope
 (`Scope::principal()`, SP1) is affiliated with no company: once granted the
 capability in the tenant it reaches every live company of that tenant, in
-`authorize_target`, `Directory::selectable` and `Directory::target` alike;
+`authorize_record_target`, `authorize_target`, `Directory::selectable` and `Directory::target` alike;
 `require_writable` is the same archived check for it. The pages and Grid catalog ask these same durable keys. List and detail use
 `.list` and `.view`; field saves and lifecycle commands use `.update` plus
 company reach. The generic field editor never accepts `status`.
@@ -58,14 +73,14 @@ company reach. The generic field editor never accepts `status`.
 **The platform operator's tenant-setup scope (`Scope::setup_operator`, [ADR 36](../../../docs/architecture/decisions/36-operator-runs-tenant-setup-not-business-data.md)) reaches only the tenant's own companies, never its trade.**
 
 - Own companies are the tenant's workplaces: the primary company, the companies in its hierarchy (the primary company's parent chain and descendants) and the companies where any of its staff has an explicit desk assignment (`WorkAccess::staffed`, answered by Core User).
-- For such a scope `authorize_target`, `detail`, `require_writable` and the directory admit only own companies, and `core.company.list` lists only them (`src/setup.rs`). Their own fields are setup; addresses stay with the tenant.
+- For such a scope `authorize_record_target`, `authorize_target`, `detail`, `require_writable` and the directory admit only own companies, and `core.company.list` lists only them (`src/setup.rs`). Their own fields are setup; addresses stay with the tenant.
 - Customers, vendors, prospects and partners, company relationships, relationship roles, duplicate matches and hierarchies are the tenant's business data: their facades refuse a setup scope outright.
 
 ## The current company
 
 **Contacts you trade with, workplaces you work in.** The top bar’s **Switch desk** lists reachable operating companies. Core User owns [staff desk assignments](../user/README.md#desks) and their audit. Workplace access grants no action capabilities.
 
-`Scope::current_company()` is the chosen desk while the user still reaches it, else their remembered or first valid desk, or none. It is the default company on a create form and a list filter. Tenant-wide management still permits managing company records but adds no desks. Use `authorize_target` for company-record administration, and `authorize_work_target` plus the owner's capability for company-owned operational records. `authorize_work_target` implements the [work-access rules in ADR 19](../../../docs/architecture/decisions/19-company-work-access-and-page-scope.md). It accepts the caller’s object-safe `ProofClient`, so owner transactions and proof callbacks keep the same connection. Use `work_companies`, `reaches_work` and `work_keys` to check role grants across the eligible workplaces.
+`Scope::current_company()` is the chosen desk while the user still reaches it, else their remembered or first valid desk, or none. It is the default company on a create form and a list filter. Tenant-wide management still permits managing company records but adds no desks. Use the record and setup checks in [Capabilities and reach](#capabilities-and-reach) for a company itself, and `authorize_work_target` plus the owner's capability for company-owned operational records. `authorize_work_target` implements the [work-access rules in ADR 19](../../../docs/architecture/decisions/19-company-work-access-and-page-scope.md). It accepts the caller’s object-safe `ProofClient`, so owner transactions and proof callbacks keep the same connection. Use `work_companies`, `reaches_work` and `work_keys` to check role grants across the eligible workplaces.
 
 | Piece | Owner | Contract |
 | --- | --- | --- |
@@ -403,7 +418,7 @@ assignment holding the role `FOR SHARE`.
 
 `relationships`: `source → target: vendor` means the target supplies the
 source. `assign` needs `admin.company.update` with reach over the source
-(`bilibi_company::authorize_target`), locks the source and an organisation
+(`bilibi_company::authorize_record_target`), locks the source and an organisation
 target ascending through `bilibi_company::lock_account_company` (so an archive
 on either side serializes with it), proves a person target live and
 unretired, locks the role unretired, and refuses a self link, an archived or
@@ -412,7 +427,13 @@ start); different roles may overlap for one pair and one role may have
 separate dated intervals. `update` replaces the inclusive dates, `end` sets
 the last day, `unlink` sets `unlinked_at`: every row stays as history and
 `list_for_company`/`list_for_person` show it with `history`. Either company
-of a link may administer it; a person target confers nothing.
+of a link may administer it; a person target confers nothing. Assigning,
+updating, ending or unlinking a `customer` or `prospect` link also requires
+`admin.company.customer.manage` (or `admin.company.tenant-wide.manage`), and a
+`vendor` link requires `admin.company.vendor.manage` (or
+`admin.company.tenant-wide.manage`); other relationship roles keep the
+ordinary company-update rule, and system principals keep their existing
+behaviour.
 Each entry carries the link, its direction from the listed party, the other
 party's name and the label from that party's side (`name` outgoing,
 `inverse_name` incoming). Both lists read one page (`Window`, at most
@@ -492,10 +513,12 @@ UI (`core/company.relationship_pages`):
   unretired role and optional dates. The radio switches the kind and clears
   the choice; no list of every company or person is loaded. Edit changes only the dates, so
   ending a link is setting its last day; Unlink confirms and keeps the row
-  as history. Every opening and write asks `bilibi_company::authorize_target`
-  and `require_writable` again; a denial, an archived company (either
-  side), a stale version and an already unlinked link are flash messages,
-  never a fatal error.
+  as history. Every opening and write asks `bilibi_company::authorize_record_target`
+  and `require_writable` again, and enforces the partner-role right for
+  `customer`, `prospect` and `vendor` links; role choices and row actions the
+  actor lacks the right for are hidden, and a denial, an archived company
+  (either side), a stale version and an already unlinked link are flash
+  messages, never a fatal error.
 - Embed `company.relationships` (slot `record.relationships`, operation
   `panel`, `admin.company.view`): the Relationships card of a record page
   (`ShowLive` section 6), mounted as a panel with path
@@ -532,8 +555,8 @@ active → suspend → suspended; suspended → reactivate → active. Archive
 accepts pending/active/suspended and is final. Creation still accepts only
 pending/active. No generic field edit accepts `status`.
 
-Each command requires `admin.company.update` and, for a company other than
-`Scope::current_company()`, `admin.company.tenant-wide.manage`.
+Each command requires `admin.company.update` with reach over the record
+(`authorize_record_target`).
 An explicit operator identity or admin grant does not bypass tenant scope,
 standing checks, field restrictions, or the final archive state. Archive
 and suspend refuse the tenant's primary company and the current company.
@@ -677,7 +700,7 @@ A queued create preview enforces the override requirement using the matches it j
 
 Edit **Parent Company** in place. The clear icon removes the parent, and Escape or clicking outside cancels. The detail picker opens with up to 20 active companies from Base Records and searches under the same permissions. The create form uses the shared `RecordPicker`.
 
-The record page and AI Connect use the reviewed `core.company.company.change_parent` operation. In AI Connect, read the current version with `core.company.get` and use `parent_id: null` to remove the parent. The operation keeps your selected desk. Preview requires Company view permission. The caller needs update access to the company and any chosen parent. Commit takes the tenant lock, then locks the company rows in ID order and rechecks update access, writability and the version. The mutation history records the old and new parent IDs. See [Agent operations](#agent-operations) for changes that need separate plans.
+The record page and AI Connect use the reviewed `core.company.company.change_parent` operation. In AI Connect, read the current version with `core.company.get` and use `parent_id: null` to remove the parent. The operation keeps your selected desk. Preview requires Company view permission. The caller needs update access to the company, any chosen parent and the parent it leaves, plus `admin.company.tenant-wide.manage` (or a system principal) whenever the company, its current parent or its new parent is one of the organisation's own companies; creating a company under one of the organisation's own companies likewise requires tenant-wide reach, while creating and moving companies wholly outside the organisation's own group keeps working for the partner rights. Commit takes the tenant lock, then locks the company rows in ID order and rechecks update access, writability and the version. The mutation history records the old and new parent IDs. See [Agent operations](#agent-operations) for changes that need separate plans.
 
 Every ordinary create with a parent and every parent edit shares the tenant lock and the same hierarchy checks. A loop returns `Parent company cannot be one of its own subsidiaries.` The new parent's chain depth plus the moving company's subtree height must fit the limit. The default refusal is `Parent company would make the company tree deeper than 10 levels.` Existing deep trees can remain or become shallower; a move is refused only if it increases depth beyond the limit. The operation returns these field refusals in review and repeats them under the owner lock at commit. On the record page, a refusal closes the picker and clears the search.
 

@@ -169,7 +169,11 @@ pub(super) async fn subsidiaries_card(
     if empty {
         table.empty = Some(TableEmpty::State(EmptyState::missing(
             "No subsidiaries.",
-            "Set this company as the parent on another company.",
+            if can_add_subsidiary {
+                "Set this company as the parent on another company."
+            } else {
+                ""
+            },
         )));
     }
     body.push(&render(&table)?);
@@ -186,6 +190,7 @@ pub(super) async fn departments_card(
     db: &mut Db,
     scope: &Scope,
     id: i64,
+    editable: bool,
     columns: &mut ListColumns,
 ) -> Result<Html> {
     let connection = db.get().await?;
@@ -206,10 +211,14 @@ pub(super) async fn departments_card(
         count: Some(departments.len()),
         actions: render(&ActionLink {
             id: "company-departments-manage",
-            icon: "manage",
-            title: "Manage departments",
+            icon: if editable { "manage" } else { "" },
+            title: if editable {
+                "Manage departments"
+            } else {
+                "View departments"
+            },
             href: &href,
-            body: Html::text("Manage"),
+            body: Html::text(if editable { "Manage" } else { "View" }),
             ..ActionLink::default()
         })?,
         ..SectionHeading::default()

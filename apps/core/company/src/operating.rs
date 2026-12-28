@@ -20,6 +20,15 @@ const TRADING_SQL: &str = "SELECT COALESCE(ARRAY(SELECT DISTINCT r.target_organi
  AND (r.effective_to IS NULL OR r.effective_to>=(SELECT base_company_today($1,NULL))) \
  AND role.code = ANY($2::text[])), '{}')";
 
+const PARTNER_LINKS_SQL: &str = "SELECT COALESCE(ARRAY(SELECT DISTINCT r.target_organisation_id \
+ FROM company_relationships r \
+ JOIN company_relationship_roles role ON role.tenant_id=r.tenant_id AND role.id=r.role_id \
+ WHERE r.tenant_id=$1 AND r.source_organisation_id = ANY($2::bigint[]) \
+ AND r.target_organisation_id IS NOT NULL AND r.unlinked_at IS NULL \
+ AND (r.effective_from IS NULL OR r.effective_from<=(SELECT base_company_today($1,NULL))) \
+ AND (r.effective_to IS NULL OR r.effective_to>=(SELECT base_company_today($1,NULL))) \
+ AND role.code = ANY($3::text[])), '{}')";
+
 /// Companies a current customer, vendor or prospect relationship points at.
 pub(crate) async fn trading_targets(client: &dyn ProofClient, scope: &Scope) -> Result<Vec<i64>> {
     let ask = async {
@@ -30,6 +39,36 @@ pub(crate) async fn trading_targets(client: &dyn ProofClient, scope: &Scope) -> 
         Ok(row.get(0))
     };
     scope.remembered(answers::Trading, ask).await
+}
+
+/// Companies a current link from one of the organisation's own companies names
+/// as a customer or prospect, and those one names as a vendor. A company may
+/// be in both.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PartnerLinks {
+    pub(crate) customers: Vec<i64>,
+    pub(crate) vendors: Vec<i64>,
+}
+pub(crate) async fn partner_links(client: &dyn ProofClient, scope: &Scope) -> Result<PartnerLinks> {
+    let ask = async {
+        let own = crate::setup::tenant_own(client, scope).await?;
+        if own.is_empty() {
+            return Ok(PartnerLinks::default());
+        }
+        let mut links = PartnerLinks::default();
+        for (codes, ids) in [
+            (&["customer", "prospect"][..], &mut links.customers),
+            (&["vendor"][..], &mut links.vendors),
+        ] {
+            *ids = client
+                .query_opt(PARTNER_LINKS_SQL, &[&scope.tenant(), &own, &codes])
+                .await?
+                .ok_or(Error::Internal)?
+                .get(0);
+        }
+        Ok(links)
+    };
+    scope.remembered(answers::Partners, ask).await
 }
 
 /// `Operating` is a company the tenant trades as. `Trading` is a customer,

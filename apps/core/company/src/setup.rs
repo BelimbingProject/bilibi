@@ -48,16 +48,27 @@ pub(crate) async fn own_companies(
     if scope.setup_operator().is_none() {
         return Ok(None);
     }
-    let staffed: Vec<i64> = crate::work_access::staffed(client, scope)
-        .await?
-        .into_iter()
-        .map(|id| id.get())
-        .collect();
-    let row = client
-        .query_opt(OWN_SQL, &[&scope.tenant(), &staffed])
-        .await?
-        .ok_or(Error::Internal)?;
-    Ok(Some(row.get(0)))
+    Ok(Some(tenant_own(client, scope).await?))
+}
+
+/// The tenant's own companies, sorted: the primary company, its hierarchy and
+/// every company where staff have an explicit desk. Every other company is an
+/// outside one: a customer, vendor or contact
+/// ([`crate::authorize_record_target`]).
+pub(crate) async fn tenant_own(client: &dyn ProofClient, scope: &Scope) -> Result<Vec<i64>> {
+    let ask = async {
+        let staffed: Vec<i64> = crate::work_access::staffed(client, scope)
+            .await?
+            .into_iter()
+            .map(|id| id.get())
+            .collect();
+        let row = client
+            .query_opt(OWN_SQL, &[&scope.tenant(), &staffed])
+            .await?
+            .ok_or(Error::Internal)?;
+        Ok(row.get(0))
+    };
+    scope.remembered(crate::answers::Own, ask).await
 }
 
 /// Refuses a tenant-setup scope a company that is not one of the tenant's

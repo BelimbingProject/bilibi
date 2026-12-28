@@ -515,9 +515,7 @@ impl WriteHandler for Write {
                     .unwrap_or("company_id");
                 bilibi_company::preview_writable_company(plan, organisation(input)?.get(), field)?;
             } else {
-                // A newly created company cannot be the actor's existing company.
-                bilibi_authz::authorize_key(client, scope, "admin.company.tenant-wide.manage")
-                    .await?;
+                bilibi_company::authorize_new_record(client, scope).await?;
             }
             let person = if matches!(self, Self::Contact) {
                 Some(

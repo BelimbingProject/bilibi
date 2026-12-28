@@ -228,7 +228,7 @@ async fn main() -> Result<(), Failure> {
             matches!(
                 preview_create(tx.sql(), &viewer_job, &proposed).await,
                 Ok(Err(errors)) if errors.iter().any(|error| error.field == "parent_id"
-                    && error.message == "is outside your desks")
+                    && error.message == bilibi_ui::forbidden("add a company under this one"))
             ),
         )?;
     }

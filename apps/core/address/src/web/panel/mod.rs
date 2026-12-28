@@ -106,7 +106,6 @@ pub(super) struct Panel {
     attached: Vec<AttachedAddress>,
     countries: Vec<Choice>,
     can_manage: bool,
-    on_other_desk: bool,
     read_only: bool,
     notice: Option<(NoticeKind, String)>,
     attach: Option<AttachDraft>,
@@ -150,7 +149,6 @@ impl Panel {
             attached: Vec::new(),
             countries: Vec::new(),
             can_manage: false,
-            on_other_desk: false,
             read_only: false,
             notice: None,
             attach: None,
@@ -184,15 +182,13 @@ impl Panel {
             let keys = effective_capabilities(&**client, scope).await?;
             let here = match self.owner {
                 PartyId::Organisation(id) => {
-                    scope.current_company() == Some(id)
-                        || keys.contains(bilibi_company::TENANT_WIDE)
+                    bilibi_company::may_change_record(&**client, scope, id.get()).await?
                 }
                 PartyId::Person(_) => true,
             };
             (keys.contains(self.profile.capability), here)
         };
         self.can_manage = !self.read_only && holds && here;
-        self.on_other_desk = holds && !here;
         self.attached = self.pages.addresses.attached(db, scope, self.owner).await?;
         sort(&mut self.attached, &self.sort_by, self.sort_dir);
         self.columns
