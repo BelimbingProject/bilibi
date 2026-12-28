@@ -5,6 +5,6 @@
 <div class="grid gap-x-3 sm:grid-cols-2">{% call form::file_input(input=self.file_empty()) %}{% endcall %}{% call form::file_input(input=self.file_arriving()) %}{% endcall %}{% call form::file_input(input=self.file_refused()) %}{% endcall %}{% call form::file_input(input=self.file_disabled()) %}{% endcall %}{% call form::file_input(input=self.file_immediate()) %}{% endcall %}</div>
 {% endcall %}
 {% call ui::card(id="specimen-beside-upload-card", title="Chosen file beside its form", class="lg:col-span-2", inner_class="p-4 lg:col-span-2", in_section=true) %}
-<p class="mb-3 text-xs text-ink-muted">Shows a just-chosen file beside its form from 1024 px and folded to one sticky line above it on narrower screens, drawn from the browser's own copy before anything is saved.</p>
+<p class="mb-3 text-xs text-ink-muted">Shows a chosen file beside the form from 1024 px, or as one sticky line above the form on narrower screens, before saving.</p>
 {{ self.beside_upload()? }}
 {% endcall %}
