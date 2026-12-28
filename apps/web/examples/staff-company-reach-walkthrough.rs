@@ -809,7 +809,7 @@ async fn main() -> Result<()> {
     proof
         .checking
         .execute(
-            "WITH people AS (INSERT INTO persons(tenant_id,name,kind) SELECT 1,'Crowded Contact ' || i,'human' FROM generate_series(1,505) i RETURNING id) INSERT INTO address_attachments(tenant_id,address_id,person_id) SELECT 1,$1,id FROM people",
+            "WITH people AS (INSERT INTO persons(tenant_id,name,code,kind) SELECT 1,'Crowded Contact ' || i,'crowded_contact_' || i,'human' FROM generate_series(1,505) i RETURNING id) INSERT INTO address_attachments(tenant_id,address_id,person_id) SELECT 1,$1,id FROM people",
             &[&crowded_vendor.0],
         )
         .await?;

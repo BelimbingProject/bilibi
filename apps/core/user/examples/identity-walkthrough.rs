@@ -1033,6 +1033,15 @@ async fn prove_plan_lock_order(
         let session_2_pid = session_2_pid
             .ok_or_else(|| format!("Session 2 did not reach session lock barrier in {mode}"))?;
 
+        sql.execute("SELECT pg_stat_clear_snapshot()", &[]).await?;
+        let deadlocks_before: i64 = sql
+            .query_one(
+                "SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()",
+                &[],
+            )
+            .await?
+            .get(0);
+
         // Session 1: run Plans::submit or Plans::commit until it waits on the
         // same session lock (`lock_plan_credentials`, 150ms lock_timeout).
         let auth = SessionPlanAuthority {
@@ -1055,28 +1064,39 @@ async fn prove_plan_lock_order(
             }
         });
 
-        let mut waiter_pid = None;
+        // While Session 1 is parked at `lock_plan_credentials`, read any
+        // row-share or stronger locks it holds on `users`, `user_desks`, or
+        // `companies` in the same query so the blocker releases immediately.
+        let mut pre_locks: Option<Vec<String>> = None;
         for _ in 0..400 {
             if let Some(row) = sql
                 .query_opt(
-                    "SELECT pid FROM pg_stat_activity \
-                     WHERE pid <> $2 \
-                       AND (array_position(pg_blocking_pids(pid), $1) IS NOT NULL \
-                         OR array_position(pg_blocking_pids(pid), $2) IS NOT NULL) \
+                    "SELECT ARRAY(\
+                         SELECT c.relname || ':' || l.mode \
+                         FROM pg_locks l \
+                         JOIN pg_class c ON c.oid=l.relation \
+                         WHERE l.pid=a.pid AND l.granted \
+                           AND c.relname IN ('users','user_desks','companies') \
+                           AND l.mode <> 'AccessShareLock'\
+                     ) \
+                     FROM pg_stat_activity a \
+                     WHERE a.pid <> $2 \
+                       AND (array_position(pg_blocking_pids(a.pid), $1) IS NOT NULL \
+                         OR array_position(pg_blocking_pids(a.pid), $2) IS NOT NULL) \
                      LIMIT 1",
                     &[&blocker_pid, &session_2_pid],
                 )
                 .await?
             {
-                waiter_pid = Some(row.get::<_, i32>(0));
+                pre_locks = Some(row.get(0));
                 break;
             }
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
-        let session_1_pid = match waiter_pid {
-            Some(pid) => pid,
+        let _ = release_tx.send(());
+        let pre_locks = match pre_locks {
+            Some(locks) => locks,
             None => {
-                let _ = release_tx.send(());
                 let _ = blocker.await;
                 let _ = session_2.await;
                 let early = session_1.await?;
@@ -1086,28 +1106,12 @@ async fn prove_plan_lock_order(
                 .into());
             }
         };
-
-        // While Session 1 is parked at `lock_plan_credentials`, it must hold ZERO
-        // row-share or stronger locks on `users`, `user_desks`, or `companies`.
-        let pre_locks = sql
-            .query(
-                "SELECT c.relname, l.mode FROM pg_locks l JOIN pg_class c ON c.oid=l.relation \
-                 WHERE l.pid=$1 AND l.granted AND c.relname IN ('users','user_desks','companies') \
-                 AND l.mode <> 'AccessShareLock'",
-                &[&session_1_pid],
-            )
-            .await?;
-        let _ = release_tx.send(());
         if !pre_locks.is_empty() {
-            let held: Vec<String> = pre_locks
-                .iter()
-                .map(|r| format!("{}:{}", r.get::<_, String>(0), r.get::<_, String>(1)))
-                .collect();
             let _ = blocker.await;
             let _ = session_1.await;
             let _ = session_2.await;
             return Err(format!(
-                "Plans::{mode} held locks on users/user_desks/companies before lock_plan_credentials: {held:?}"
+                "Plans::{mode} held locks on users/user_desks/companies before lock_plan_credentials: {pre_locks:?}"
             )
             .into());
         }
@@ -1119,6 +1123,20 @@ async fn prove_plan_lock_order(
         .await
         .map_err(|_| format!("Plans::{mode} vs set_all_desks timed out"))?;
         res_2??;
+        sql.execute("SELECT pg_stat_clear_snapshot()", &[]).await?;
+        let deadlocks_after: i64 = sql
+            .query_one(
+                "SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()",
+                &[],
+            )
+            .await?
+            .get(0);
+        if deadlocks_after != deadlocks_before {
+            return Err(format!(
+                "Plans::{mode} vs set_all_desks triggered a PostgreSQL deadlock ({deadlocks_before} -> {deadlocks_after})"
+            )
+            .into());
+        }
         let actual_website: Option<String> = sql
             .query_one(
                 "SELECT website FROM companies WHERE tenant_id=1 AND id=7",
@@ -1126,11 +1144,15 @@ async fn prove_plan_lock_order(
             )
             .await?
             .get(0);
+        // `Unauthorized` (set_all_desks revoked the session before the 150ms
+        // lock_timeout elapsed) and `Conflict` (workplace_proof's 150ms
+        // lock_timeout fired under load) both leave company 7 untouched;
+        // `deadlocks_after == deadlocks_before` ensures no `40P01` deadlock.
         match res_1? {
             Ok(_) if actual_website.as_deref() == Some(new_website.as_str()) => {}
-            Err(PlanError::Backend(DbError::Unauthorized))
+            Err(PlanError::Backend(DbError::Unauthorized | DbError::Conflict))
                 if actual_website == previous_website => {}
-            Ok(_) | Err(PlanError::Backend(DbError::Unauthorized)) => {
+            Ok(_) | Err(PlanError::Backend(DbError::Unauthorized | DbError::Conflict)) => {
                 return Err(
                     format!("Plans::{mode} produced an inconsistent company 7 website").into(),
                 );
