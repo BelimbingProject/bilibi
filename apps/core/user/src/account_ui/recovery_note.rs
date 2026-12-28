@@ -1,7 +1,9 @@
 //! What to do when a company account cannot be sent a recovery email.
 use super::render;
 use crate::Account;
-use bilibi_database::Result;
+use crate::AccountError;
+use bilibi_agent_api::Error as ContractError;
+use bilibi_database::{Error, Result};
 use bilibi_security::Scope;
 use bilibi_ui::{Alert, Html, StatusKind};
 
@@ -39,4 +41,31 @@ pub(super) fn prepend(
     let mut noted = render(&note)?;
     noted.push(&details);
     Ok(noted)
+}
+
+/// Why a refused recovery request was refused and what to do next, from what
+/// the reader already sees: the account's name and their own access. It never
+/// states what the account holds, so the same words serve every reader.
+pub(super) fn refusal(name: &str, error: &ContractError) -> String {
+    let cause = match error {
+        ContractError::Forbidden | ContractError::Backend(Error::Forbidden) => {
+            return bilibi_ui::forbidden("send recovery emails");
+        }
+        ContractError::Backend(Error::Refused(reason))
+            if *reason == AccountError::Outranked.to_string() =>
+        {
+            "Your access does not cover this account. Ask an owner of this workspace to send it."
+        }
+        ContractError::Backend(Error::Refused(reason))
+            if *reason == AccountError::Impersonating.to_string() =>
+        {
+            "You are viewing as someone else. Stop viewing as them, then try again."
+        }
+        ContractError::InvalidInput(_)
+        | ContractError::Backend(Error::Invalid | Error::NotFound | Error::Conflict) => {
+            "Their account cannot receive one right now. Reload the page to see its current state."
+        }
+        _ => "Try again in a moment. If it keeps failing, ask your administrator.",
+    };
+    format!("Recovery email was not sent to {name}. {cause}")
 }

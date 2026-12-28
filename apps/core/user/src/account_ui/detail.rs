@@ -1,9 +1,12 @@
 //! `/users/{id}`: the account
 //! as read-first facts. Name commits in place through the shared inline
-//! editor; email is an installation-owned identity fact. The Person is a choice fact over the owner's list, written
-//! through the account binder's commands, which prove and lock the target.
+//! editor; email is an installation-owned identity fact. The Person is a
+//! searched fact over the owner's list, written through the account binder's
+//! commands, which prove and lock the target.
 //! Desks are managed through the shared panel. Every write asks Authz and the
 //! owners again; the mount-time flags only decide what renders.
+mod person;
+
 use super::recovery_note;
 use super::*;
 use crate::account_agent::{LINK_SELF, UNLINK_SELF, UPDATE_ACCOUNT};
@@ -27,7 +30,8 @@ use bilibi_ui::{
     ActionLink, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Choice,
     CommitStates, CommitStatus, ConfirmDialog, CreateButton, Fact, Facts, Field, FilterToolbar,
     FlashGroup, FlexRow, FlexTable, Header, IconButton, InlineChoice, InlineEdit, InlineField,
-    InputKind, ListColumns, MultiSelect, PageVariant, SectionHeading, TableEmpty, ToolbarControl,
+    InlinePicker, InputKind, ListColumns, MultiSelect, PageVariant, PickerHit, SectionHeading,
+    TableEmpty, ToolbarControl,
 };
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -87,16 +91,6 @@ struct Stamp {
 #[template(path = "account_danger.html")]
 struct Danger {
     button: Html,
-}
-#[derive(Template)]
-#[template(
-    source = r#"<form id="user-{{ field }}-form">{{ select }}</form>{{ note }}"#,
-    ext = "html"
-)]
-struct ChoiceEditor {
-    field: &'static str,
-    select: Html,
-    note: Html,
 }
 
 /// The Roles & Permissions card.
@@ -270,6 +264,9 @@ pub(crate) struct Detail {
     assignment_columns: ListColumns,
     history: bool,
     show_desks: bool,
+    /// The Person picker is open: the typed search, and the account version
+    /// it opened on, so a pick saves against what the reader saw.
+    person_search: Option<(String, i64)>,
 }
 
 impl Detail {
@@ -297,6 +294,7 @@ impl Detail {
             .map_err(|_| Error::Internal)?,
             history: false,
             show_desks: false,
+            person_search: None,
         })
     }
 
@@ -317,7 +315,16 @@ impl Detail {
                 },
             ),
         };
-        let persons = self.pages.person_choices(db, scope).await?;
+        // Only an open picker reads the hits; otherwise one row proves the
+        // reader may list people.
+        let persons = self
+            .pages
+            .person_choices(
+                db,
+                scope,
+                self.person_search.as_ref().map(|(text, _)| text.as_str()),
+            )
+            .await?;
         Ok(Loaded {
             account,
             can_manage,
@@ -344,78 +351,7 @@ impl Detail {
         let words = bilibi_grid::RecordWords::load(&**client, scope, "users").await?;
         let display = self.pages.display(db, scope).await?;
         let account = &loaded.account;
-        let editable = loaded.can_edit();
-        // The Person choice: the owner's list decides what is offered.
-        let person_value = account
-            .links
-            .person
-            .map(|id| id.get().to_string())
-            .unwrap_or_default();
-        // As a company fact: a link only when the fact is read-only,
-        // since an editable fact's display is the editor's trigger.
-        let person_editable = editable && loaded.persons.is_some();
-        let person_display = match (&loaded.person, account.links.person) {
-            (Some((name, retired)), Some(id)) => {
-                let mut html = if person_editable {
-                    Html::text(name)
-                } else {
-                    render(&RecordLink {
-                        workspace: self.framed,
-                        kind: "core/person",
-                        record_id: &id.get().to_string(),
-                        href: &format!("/contacts/{}", id.get()),
-                        class: "text-link hover:underline",
-                        body: Html::text(name),
-                    })?
-                };
-                if *retired {
-                    html.push(&render(&Muted { text: " (retired)" })?);
-                }
-                html
-            }
-            _ => render(&Muted { text: "None" })?,
-        };
-        let mut person_field = self.inline(
-            loaded,
-            "person",
-            words.get(&crate::record_fields::PERSON_ID),
-            &person_value,
-        );
-        person_field = person_field.allow_empty();
-        if scope.user() == self.id {
-            person_field.save_event = LINK_SELF.into();
-        }
-        let person_editor = match &loaded.persons {
-            Some(persons) if person_editable => {
-                let mut options: Vec<Choice> = persons
-                    .iter()
-                    .map(|p| Choice::new(&p.label, p.id.get().to_string()))
-                    .collect();
-                if let (Some(id), Some((name, _))) = (account.links.person, &loaded.person) {
-                    if !options.iter().any(|o| o.value == id.get().to_string()) {
-                        options.insert(0, Choice::new(name, id.get().to_string()));
-                    }
-                }
-                render(&ChoiceEditor {
-                    field: "person",
-                    select: render(
-                        &Field::named("person")
-                            .id("user-person-select")
-                            .kind(InputKind::Select)
-                            .value(&person_value)
-                            .prompt("None")
-                            .options(options)
-                            .aria_label(words.get(&crate::record_fields::PERSON_ID))
-                            .wrapper_class("mb-0"),
-                    )?,
-                    note: Html::EMPTY,
-                })?
-            }
-            _ => {
-                person_field = person_field.readonly();
-                Html::EMPTY
-            }
-        };
+        let person_fact = self.person_fact(scope, loaded, &words)?;
         let verified = match account.email_verified_at {
             Some(at) => render(&Badge {
                 kind: BadgeKind::Success,
@@ -452,11 +388,7 @@ impl Detail {
             Fact {
                 title: words.get(&crate::record_fields::PERSON_ID),
                 id: "user-view-person",
-                value: render(&InlineChoice {
-                    field: person_field,
-                    display: person_display,
-                    editor: person_editor,
-                })?,
+                value: person_fact,
             },
             Fact {
                 title: words.get(&crate::record_fields::EMAIL_VERIFIED_AT),
@@ -1246,55 +1178,8 @@ impl Detail {
                     .await;
                 self.fact_outcome(&field, "Name", &submitted, result)
             }
-            "person" => {
-                let person = if submitted.trim().is_empty() {
-                    None
-                } else {
-                    let id = submitted.trim().parse().map_err(|_| Error::Invalid)?;
-                    Some(bilibi_party_ids::PersonId::new(id).map_err(|_| Error::Invalid)?)
-                };
-                if let Some(original) = value.get("original").and_then(Value::as_str) {
-                    let current = self
-                        .pages
-                        .users
-                        .account(db, scope, self.id)
-                        .await?
-                        .links
-                        .person
-                        .map(|id| id.get().to_string())
-                        .unwrap_or_default();
-                    if current != original {
-                        let label = self.choice_label(db, scope, "person", &submitted).await;
-                        return self.fact_outcome(
-                            "person",
-                            "Person",
-                            &label,
-                            Err(ContractError::Backend(Error::Conflict)),
-                        );
-                    }
-                }
-                let result = self
-                    .pages
-                    .submit_person_link(db, &call, self.id, version, person)
-                    .await;
-                let label = self.choice_label(db, scope, "person", &submitted).await;
-                self.fact_outcome("person", "Person", &label, result)
-            }
             _ => Err(Error::Invalid),
         }
-    }
-
-    /// What the operator chose, as a refusal names it: the option's label when
-    /// the owner lists it, and the raw value for anything else.
-    async fn choice_label(&self, db: &Db, scope: &Scope, field: &str, submitted: &str) -> String {
-        if field == "person" {
-            if let Ok(Some(persons)) = self.pages.person_choices(db, scope).await {
-                if let Some(choice) = persons.iter().find(|p| p.id.get().to_string() == submitted) {
-                    return choice.label.clone();
-                }
-            }
-        }
-        submitted.to_owned()
     }
 
     async fn set_role(
@@ -1492,7 +1377,10 @@ impl Detail {
         value: &Value,
     ) -> Result<()> {
         match event(value)? {
-            "save_field" | LINK_SELF => self.save_field(db, scope, credential, value).await?,
+            "save_field" => self.save_field(db, scope, credential, value).await?,
+            "pick_person" | LINK_SELF | "open_person" | "search_person" | "cancel_person" => {
+                self.person_event(db, scope, credential, value).await?
+            }
             "clear-flash" => self.flash.dismiss(value.get("key").and_then(Value::as_str)),
             "send_recovery" => {
                 let call = Call {
@@ -1512,7 +1400,10 @@ impl Detail {
                     Err(ContractError::Backend(Error::Unauthorized)) => {
                         return Err(Error::Unauthorized);
                     }
-                    Err(_) => self.flash.error("Recovery email could not be requested."),
+                    Err(error) => {
+                        let name = self.load(db, scope).await?.account.name;
+                        self.flash.error(recovery_note::refusal(&name, &error));
+                    }
                 }
             }
             "request_delete" => {
@@ -1577,6 +1468,7 @@ impl Detail {
                 }
             }
             "request_unlink" => {
+                self.person_search = None;
                 if self.guard_write(db, scope, UPDATE, FORBIDDEN).await? {
                     let loaded = self.load(db, scope).await?;
                     if let Some((person, _)) = loaded.person {
