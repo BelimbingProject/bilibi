@@ -56,6 +56,19 @@ inventory::submit! { Contribution::new(bilibi_bulk_data::RECORD_TYPES, "core/per
 
 Adopters: Core Person (`core/person.contacts`, matched on email or phone; its optional Company column takes a name or registration number and affiliates the contact a row creates or updates (once per company), and a skipped row says the company was not applied; exported from the Contacts list with `admin.person.export`; kind set in bulk with `admin.person.bulk-update`), Core Affiliation (`core/affiliation.affiliations`, the contact by source key of a contacts import or by email; the organisation as Company ID, a column of ids or one fixed value, or as Company, a name or registration number) and Core Company (`core.company.create`, matched on registration number or name, ignoring case, punctuation and how Sdn Bhd is spelled).
 
+### Keeping the starter's desk
+
+Tenant-wide jobs normally run without a desk. If the owner needs the selected desk for a company-specific lookup or write, contribute `KeepDesk` under the explicit `RecordType` key or the discovered operation key. Company does this for its administration checks.
+
+```rust
+inventory::submit! { Contribution::new(bilibi_bulk_data::KEEP_DESK, "core.company.create", provenance!(), &bilibi_bulk_data::KeepDesk) }
+```
+
+- Boot accepts only a tenant-wide type owned by the contributor. Each key has its own declaration.
+- The job gets the desk selected when the person queues it. With no desk selected, `Scope::current_company()` stays empty. The company that stores the file supplies no authority.
+- [Queue](../queue/README.md) checks access to that desk on every attempt and before writes. A desk switch leaves queued work in place. Losing access stops the job. The owner still checks its own permissions for each operation.
+- The records, run history and files keep their tenant-wide access rules. Company-scoped types always capture their authorised target company.
+
 ## Upgrade notes for agents
 
 Move each `Import.id` to `RecordType.id` and wrap each explicit import declaration in `Some(...)`. See [the `import` field](#universal-discovery-and-opting-in) for types that only configure export or bulk update.
@@ -219,6 +232,8 @@ Not pruned yet: the rows of ended runs, exports and updates stay until a retenti
 Settings (operator UI, group Bulk data): `bulk_data.import_max_bytes`, `bulk_data.import_max_rows`, `bulk_data.import_undo_days`, `bulk_data.export_max_rows`, `bulk_data.update_max_records` and `bulk_data.file_days`. The uploaded file (kind `import-source`) and the exported file (kind `export`, subject `export:{id}`) are private artifacts of owner `base.bulk_data` that expire after `bulk_data.file_days`.
 
 ## Walkthrough
+
+`scripts/run-walkthroughs.sh bulk-deskless-adr19` exercises a contributed tenant-wide Do not contact import. It checks a registration with a read grant held only at the selected desk, verifies that a deskless reader can open the run and removes a second desk before execution to prove that job stops before processing a row.
 
 On a disposable database, set `DATABASE_URL`, `BILIBI_BULK_DATA_DEMO=disposable`, `BILIBI_SETTINGS_KEY` and `BILIBI_USER_SIGNING_KEY`, then run `cargo run -p bilibi-bulk-data --example import-walkthrough` from a scratch directory: an unseeded database names no private document folder, so it keeps uploads under `./data/artifacts`. It migrates, installs the walkthrough fixture and, as its manager (`manager@example.test`, whose fixture role holds the import capabilities), imports 1,000 contacts through the contracts and a real Queue executor: a saved mapping reused, a dry run that reports errors and duplicates without importing records, the three duplicate policies and a row matching two contacts, affiliations finding their contacts by source key, a skipped duplicate keeping no source key so its child still finds one row, a revoked grant, a worker stopped mid-run, a file refused for each reason, tenant isolation, the audit trail under the run's trace ID, an undo that removes untouched creates but lists an edited contact, an expired undo that is refused, a check cancelled and started again with another mapping, whose results must all come from the second (it fails otherwise), and a run page past its last page showing the last page.
 

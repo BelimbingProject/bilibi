@@ -141,6 +141,9 @@ inventory::submit! {
     })
 }
 
+// Company administration checks the starter's reach from the selected desk.
+inventory::submit! { Contribution::new(bilibi_bulk_data::KEEP_DESK, "core.company.create", provenance!(), &bilibi_bulk_data::KeepDesk) }
+
 // The tax ID is masked wherever the company's recorded changes are shown.
 inventory::submit! { Contribution::new(bilibi_audit::SENSITIVE_FIELDS, "core/company.company", provenance!(), &bilibi_audit::SensitiveFields {
     kind: "company", fields: &["tax_id"],

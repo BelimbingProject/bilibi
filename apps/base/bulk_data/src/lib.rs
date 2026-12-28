@@ -38,8 +38,8 @@ pub use files::{RunFiles, ARTIFACT_OWNER, FILES};
 pub use load::{LoadRequest, LoadSource, UploadOptions};
 pub use mapping::{FieldMap, Mapping, Policy};
 pub use record::{
-    BulkUpdate, Duplicates, Export, Field, Import, Kind, Lookup, RecordType, Reference, Structure,
-    RECORD_TYPES,
+    BulkUpdate, Duplicates, Export, Field, Import, KeepDesk, Kind, Lookup, RecordType, Reference,
+    Structure, KEEP_DESK, RECORD_TYPES,
 };
 pub use record::{
     DuplicateConflictCheck, ImportDuplicateConflict, ImportMatching, IMPORT_DUPLICATE_CONFLICTS,
@@ -322,9 +322,7 @@ impl BulkData {
         worker: &str,
         args: Value,
     ) -> Result<bilibi_queue::JobRef> {
-        if registered.company_scoped
-            || (registered.owner_module == "core/company" && registered.table == Some("companies"))
-        {
+        if registered.company_scoped || registered.keep_desk {
             self.queue.enqueue_for(tx, scope, worker, args).await
         } else {
             self.queue

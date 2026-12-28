@@ -1,0 +1,166 @@
+//! A shared Do not contact list whose owner checks a registration at the
+//! starter's desk. The walkthrough staff role can read registrations only at Y.
+use super::{
+    create_input, obj_output, plan_commit, require, settle_import, BulkData, Change, Channels,
+    Contribution, Db, Definitions, Error, Failure, Field, FieldType, GridContribution, Handler,
+    Import, MutationTransaction, Operation, OperationClient, OperationFuture, Plans, Provenance,
+    RecordType, Scope, Source, TableDecl, WriteHandler, DEFINITIONS, MODULE, RECORD_TYPES,
+    VIEW_CAP,
+};
+use bilibi_bulk_data::{KeepDesk, RunState, KEEP_DESK};
+use serde_json::{json, Value};
+
+const TYPE: &str = "reference/deskless_adr19.suppressions";
+pub(super) const IMPORT: &str = "reference.suppression.import";
+const CREATE: &str = "reference.deskless_adr19.suppress";
+
+bilibi_grid::contribute!(
+    "reference/deskless_adr19",
+    "reference.deskless_adr19.suppressions",
+    &GridContribution {
+        record_fields: &[],
+        tables: &[TableDecl::new(
+            "reference_suppressions",
+            "Do not contact",
+            IMPORT,
+            Source::tenant("SELECT id,registration FROM reference_suppressions WHERE tenant_id=$1"),
+            "id",
+            &[
+                Field::new("id", "ID", FieldType::Integer).non_personal(),
+                Field::new("registration", "Registration", FieldType::String).non_personal(),
+            ],
+        )
+        .label_field("registration")],
+        links: &[],
+    }
+);
+
+inventory::submit! { Contribution::new(RECORD_TYPES, TYPE, fixture_provenance!(), &RecordType {
+    label: "Do not contact", table: "reference_suppressions", path: None, id: "id",
+    import: Some(Import { capability: IMPORT, create: CREATE, duplicates: None, references: &[] }),
+    export: None, bulk_update: None,
+}) }
+inventory::submit! { Contribution::new(KEEP_DESK, TYPE, fixture_provenance!(), &KeepDesk) }
+
+inventory::submit! { Contribution::new(DEFINITIONS, "reference/deskless_adr19.suppress", fixture_provenance!(), &Definitions {
+    operations: &[Operation {
+        key: CREATE, title: "Stop contact", summary: "Add a registration to Do not contact.",
+        keywords: &["registration"], capability: IMPORT, input: create_input, output: obj_output,
+        handler: Handler::SafeWrite(&Suppress), channels: Channels::Every, step_up: &[],
+    }],
+    guides: &[],
+}) }
+
+struct Suppress;
+impl WriteHandler for Suppress {
+    fn owner(&self) -> &'static str {
+        MODULE
+    }
+
+    fn preview<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            bilibi_authz::authorize_proof(client, scope, VIEW_CAP).await?;
+            let desk = scope.current_company().ok_or(Error::Forbidden)?.get();
+            Ok(json!({"desk":desk,"registration":input["code"]}).into())
+        })
+    }
+
+    fn commit<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            bilibi_authz::authorize_key(tx.sql(), scope, IMPORT).await?;
+            bilibi_authz::authorize_key(tx.sql(), scope, VIEW_CAP).await?;
+            let desk = scope.current_company().ok_or(Error::Forbidden)?.get();
+            let tenant = scope.tenant();
+            let code = input["code"].as_str().ok_or(Error::Invalid)?.to_owned();
+            let id = tx
+                .mutate(move |sql| {
+                    Box::pin(async move {
+                        let id: i64 = sql
+                            .query_opt(
+                                "INSERT INTO reference_suppressions(tenant_id,desk,registration)
+                                 SELECT tenant_id,company_id,code FROM reference_deskless_items
+                                 WHERE tenant_id=$1 AND company_id=$2 AND code=$3 RETURNING id",
+                                &[&tenant, &desk, &code],
+                            )
+                            .await?
+                            .ok_or(Error::NotFound)?
+                            .get(0);
+                        Ok((
+                            id,
+                            vec![Change {
+                                kind: "reference/deskless_adr19.suppression".into(),
+                                id,
+                                old: Value::Null,
+                                new: json!({"desk":desk,"registration":code}),
+                            }],
+                        ))
+                    })
+                })
+                .await?;
+            Ok(json!({"id":id}).into())
+        })
+    }
+}
+
+pub(super) async fn queue(
+    plans: &Plans,
+    db: &mut Db,
+    scope: &Scope,
+    binding: &str,
+    code: &str,
+) -> Result<i64, Failure> {
+    let result = plan_commit(
+        plans,
+        db,
+        scope,
+        binding,
+        "base.bulk_data.import.load",
+        json!({"record_type":TYPE,"columns":["code"],"rows":[[code]]}),
+    )
+    .await
+    .map_err(|err| format!("Do not contact import refused: {err}"))?;
+    result["id"]
+        .as_i64()
+        .ok_or_else(|| "missing import id".into())
+}
+
+pub(super) async fn check(
+    db: &Db,
+    bulk: &BulkData,
+    deskless: &Scope,
+    allowed: i64,
+    revoked: i64,
+) -> Result<(), Failure> {
+    let run = settle_import(db, bulk, deskless, allowed).await?;
+    require(
+        run.state == RunState::Completed && run.run.create == 1,
+        "deskless reader sees the completed tenant-wide import",
+    )?;
+    let stopped = settle_import(db, bulk, deskless, revoked).await?;
+    require(
+        stopped.stopped && stopped.run.done() == 0,
+        "losing desk X stopped the shared import before any row ran",
+    )?;
+    let rows = db
+        .get()
+        .await?
+        .query(
+            "SELECT desk,registration FROM reference_suppressions WHERE tenant_id=$1",
+            &[&deskless.tenant()],
+        )
+        .await?;
+    require(
+        rows.len() == 1 && rows[0].get::<_, i64>(0) == 2 && rows[0].get::<_, String>(1) == "ITEM-Y",
+        "the shared import used desk Y for its restricted lookup",
+    )
+}

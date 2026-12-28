@@ -2,9 +2,9 @@
 
 **Document Type:** Architecture Decision Record
 **Status:** Accepted. Writes, imports, exports, bulk updates and operating-company page reach follow it (see [What is built](#what-is-built)).
-**Agents:** codex/gpt-6 (author), grok-build/grok-4.7-high (revision, implementation), claude-code/opus-5.5-high (accepted revision), antigravity/gemini-4-neon-high (bulk export and bulk update amendment; desk-is-access enforcement), claude-code/opus-5.6 (company records amendment)
+**Agents:** codex/gpt-6 (author), grok-build/grok-4.7-high (revision, implementation), claude-code/opus-5.5-high (accepted revision), antigravity/gemini-4-neon-high (bulk export and bulk update amendment; desk-is-access enforcement), claude-code/opus-5.6 (company records amendment), codex (Bulk Data desk declaration)
 **Scope:** Assignment to a company's work, the company switcher, page scope and the company captured by background jobs
-**Last Updated:** 2026-12-28
+**Last Updated:** 2026-12-29
 
 The owner agreed this design on 2026-10-31 and directed its revision on 2026-12-05 and 2026-12-08. Amended 2026-11-08: an archived company stays readable to the people with desks there (see [Archived workplaces stay readable](#archived-workplaces-stay-readable)).
 Amended 2026-12-11: the owner asked that staff always get a desk, so no staff member is left without one.
@@ -28,7 +28,7 @@ A person works only in the operating companies they hold a desk in (or every ope
 - **Create defaults and filters:** the current desk (`Scope::current_company()`) defaults the company field on a create form and the list filter when reachable; when a record names no company, a write defaults to the current desk or to the sole operating company the person holds a desk and role in, and refuses in words when several apply or none do.
 - **An archived operating company stays readable** strictly to people who already hold an explicit desk there (access only narrows; turning on `all_desks` never opens an already-archived company), while every write still holds `require_writable`. The host never invents a Person or desk to open a page.
 
-A queued job captures the target company for company-scoped work. Company record jobs preserve the submitter's selected desk when present so existing Company administration reach rules still apply. Other tenant-wide work captures no company. Every attempt re-proves the actor's tenant, role and desk (or all-desks) for the captured company; losing that desk stops the job rather than running it in another company. The job does not need a browser session to satisfy SSO.
+A queued job captures the target company for company-scoped work. A tenant-wide [Bulk Data type](../../../apps/base/bulk_data/README.md#keeping-the-starters-desk) can declare that its jobs keep the starter's selected desk when present. This lets the owner check company-specific rights, as Company does for administration, while the records stay shared. Other tenant-wide work captures no company. Every attempt re-proves the actor's tenant, role and desk (or all-desks) for the captured company; losing that desk stops the job rather than running it in another company. The job does not need a browser session to satisfy SSO.
 
 Rejected:
 

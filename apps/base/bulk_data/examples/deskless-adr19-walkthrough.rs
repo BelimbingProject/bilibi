@@ -51,6 +51,9 @@ macro_rules! fixture_provenance {
     };
 }
 
+#[path = "support/keep_desk.rs"]
+mod keep_desk;
+
 inventory::submit! { Module {
     id: MODULE,
     layer: Layer::Extensions,
@@ -58,6 +61,9 @@ inventory::submit! { Module {
     migrations: &[(
         "reference-deskless-adr19-001-items",
         "CREATE TABLE reference_deskless_items(id bigserial PRIMARY KEY, tenant_id bigint NOT NULL, company_id bigint NOT NULL, code text NOT NULL, UNIQUE(tenant_id, company_id, code));",
+    ), (
+        "reference-deskless-adr19-002-suppressions",
+        "CREATE TABLE reference_suppressions(id bigserial PRIMARY KEY, tenant_id bigint NOT NULL, desk bigint NOT NULL, registration text NOT NULL);",
     )],
     services: &[],
 } }
@@ -65,7 +71,7 @@ inventory::submit! { Module {
 inventory::submit! { Contribution::new(VOCABULARY, MODULE, fixture_provenance!(), &VocabularyContribution {
     domains: &["reference"],
     verbs: &[],
-    capabilities: &[C::company(IMPORT_CAP), C::company(EXPORT_CAP), C::company(VIEW_CAP)],
+    capabilities: &[C::company(IMPORT_CAP), C::company(EXPORT_CAP), C::company(VIEW_CAP), C::tenant(keep_desk::IMPORT)],
     roles: &[],
     system_principals: &[],
 }) }
@@ -388,17 +394,16 @@ async fn settle_update(db: &Db, bulk: &BulkData, scope: &Scope, id: i64) -> Resu
     Err(format!("update {id} did not settle").into())
 }
 
-async fn settle_import(db: &Db, bulk: &BulkData, scope: &Scope, id: i64) -> Result<(), Failure> {
+async fn settle_import(
+    db: &Db,
+    bulk: &BulkData,
+    scope: &Scope,
+    id: i64,
+) -> Result<bilibi_bulk_data::Run, Failure> {
     for _ in 0..300 {
         let run = bulk.run(&**db.get().await?, scope, id).await?;
         if !run.state.working() || run.stopped {
-            return require(
-                run.state == RunState::Completed,
-                &format!(
-                    "import {id} completed (state={:?}, created={})",
-                    run.state, run.run.create
-                ),
-            );
+            return Ok(run);
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -483,7 +488,7 @@ async fn main() -> Result<(), Failure> {
              DELETE FROM user_desks WHERE tenant_id=1 AND user_id=3;
              INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,3,1),(1,3,2);
              INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES
-               (1,3,'admin.import.view'),(1,3,'admin.import.create'),(1,3,'admin.export.view') ON CONFLICT DO NOTHING;",
+               (1,3,'admin.import.view'),(1,3,'admin.import.create'),(1,3,'admin.export.view'),(1,3,'reference.suppression.import') ON CONFLICT DO NOTHING;",
         )
         .await?;
         let role_y: i64 = sql
@@ -557,7 +562,28 @@ async fn main() -> Result<(), Failure> {
         .token;
     let viewer_scope = app.security.guard(db, &viewer_token).await?;
 
+    let staff_at_y = auth
+        .reprove_work_company(&**db.get().await?, &staff_at_x, OrganisationId::new(2)?)
+        .await?;
+    let binding = format!("browser:{staff_token}");
+    let allowed = keep_desk::queue(&plans, db, &staff_at_y, &binding, "ITEM-Y").await?;
+    let revoked = keep_desk::queue(&plans, db, &staff_at_x, &binding, "ITEM-X").await?;
+    db.get()
+        .await?
+        .execute(
+            "DELETE FROM user_desks WHERE tenant_id=1 AND user_id=3 AND company_id=1",
+            &[],
+        )
+        .await?;
     let (stop, worker) = start_worker(&pool, &app)?;
+    keep_desk::check(db, &bulk, &nodesk_scope, allowed, revoked).await?;
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,3,1)",
+            &[],
+        )
+        .await?;
 
     // =========================================================================
     // 1. Deskless caller with tenant-wide role runs export + bulk update + UI.
@@ -756,7 +782,11 @@ async fn main() -> Result<(), Failure> {
     .await
     .map_err(|err| format!("company Y import from desk X refused: {err}"))?;
     let import_y_id = import_y["id"].as_i64().ok_or("missing import id")?;
-    settle_import(db, &bulk, &staff_at_x, import_y_id).await?;
+    let imported = settle_import(db, &bulk, &staff_at_x, import_y_id).await?;
+    require(
+        imported.state == RunState::Completed,
+        "company Y import completed",
+    )?;
     let imported_in_y: bool = db
         .get()
         .await?

@@ -141,6 +141,7 @@ pub(super) fn register(
                     table.source().company_scoped
                 }),
                 definition: None,
+                keep_desk: false,
                 import: Some(ImportSpec {
                     capability: contract.capability,
                     create: contract.key,
