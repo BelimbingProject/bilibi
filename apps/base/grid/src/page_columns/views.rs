@@ -36,7 +36,10 @@ impl PageColumns {
         if !self.named_views {
             return Ok(());
         }
-        self.saved.shared = self.views.shared(db, scope, &self.table).await?;
+        self.saved.shared = self
+            .views
+            .shared_for_page(db, scope, &self.page, &self.table)
+            .await?;
         self.saved.roles = self.views.share_roles(db, scope).await?;
         let confirming = self.saved.confirming;
         if !self
@@ -140,7 +143,7 @@ impl PageColumns {
                 let query = crate::shared_views::clean_params(&caller.query.into_iter().collect())?;
                 let name = self
                     .views
-                    .free_name(db, scope, &self.table, get("name").trim())
+                    .free_name(db, scope, &self.page, get("name").trim())
                     .await?;
                 let result = caller
                     .contracts
@@ -154,7 +157,7 @@ impl PageColumns {
                             contract: "base.grid.view.save",
                         },
                         json!({
-                            "page": self.table,
+                            "page": self.page,
                             "view": self.view.to_json().to_string(),
                             "params": serde_json::to_string(&query).map_err(|_| Error::Invalid)?,
                             "name": name,

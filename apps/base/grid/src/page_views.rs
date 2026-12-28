@@ -12,11 +12,13 @@
 //!           "zoom": 18, "since": null}}
 //! ```
 //!
-//! A page is named by the catalog table its rows come from. A view that is
-//! the page's own, with nothing arranged, is not kept: its entry is removed,
-//! so the setting holds only what differs from a default. Every write goes
-//! through the shared mutation boundary and is audited like any other, and an
-//! arrangement equal to the one stored writes nothing.
+//! A page is named by its page key (by default the catalog table its rows
+//! come from; secondary pages over the same table supply a distinct key via
+//! [`crate::PageColumns::for_page`]). A view that is the page's own, with
+//! nothing arranged, is not kept: its entry is removed, so the setting holds
+//! only what differs from a default. Every write goes through the shared
+//! mutation boundary and is audited like any other, and an arrangement equal
+//! to the one stored writes nothing.
 use crate::{page_metadata::authorize_table_page, view::View};
 use bilibi_database::{Db, MutationBoundary, MutationTransaction, Result};
 use bilibi_module_registry::{Contribution, Provenance};
@@ -45,37 +47,64 @@ impl PageViews {
         Self { settings, boundary }
     }
 
-    /// The view this account last arranged on `page`, if it arranged one.
+    /// The view this account last arranged on `page` (whose catalog table is
+    /// also `page`), if it arranged one.
     pub async fn fetch(&self, db: &Db, scope: &Scope, page: &str) -> Result<Option<View>> {
-        let client = db.get().await?;
-        self.stored(&**client, scope, page).await
+        self.fetch_for_page(db, scope, page, page).await
     }
 
-    /// The view stored for `page` on this connection, if the account arranged one.
-    pub(crate) async fn stored(
+    /// The view this account last arranged on `page`, authorized and decoded
+    /// against catalog `table`.
+    pub async fn fetch_for_page(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        page: &str,
+        table: &str,
+    ) -> Result<Option<View>> {
+        let client = db.get().await?;
+        self.stored_for_page(&**client, scope, page, table).await
+    }
+
+    /// The view stored for `page` on this connection, authorized and decoded
+    /// against catalog `table`.
+    pub(crate) async fn stored_for_page(
         &self,
         client: &(impl tokio_postgres::GenericClient + Sync),
         scope: &Scope,
         page: &str,
+        table: &str,
     ) -> Result<Option<View>> {
-        authorize_table_page(client, scope, page).await?;
+        authorize_table_page(client, scope, table).await?;
         Ok(self
             .read(client, scope)
             .await?
             .iter()
             .find(|entry| entry.get("page").and_then(Value::as_str) == Some(page))
             .and_then(|entry| entry.get("view"))
-            .map(|view| View::from_json(view, page)))
+            .map(|view| View::from_json(view, table)))
     }
 
     /// Keeps `view` as the account's arrangement of its page (`view.table`),
     /// or forgets the page when the view is the page's own. A self-service
     /// write to the signed-in account's own preference.
     pub async fn remember(&self, db: &mut Db, scope: &Scope, view: &View) -> Result<()> {
+        self.remember_for_page(db, scope, &view.table, view).await
+    }
+
+    /// Keeps `view` as the account's arrangement of `page` (validated against
+    /// `view.table`), or forgets `page` when the view is the page's own.
+    pub async fn remember_for_page(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        page: &str,
+        view: &View,
+    ) -> Result<()> {
         let client = db.get_mut().await?;
         authorize_table_page(&**client, scope, &view.table).await?;
         let entries = self.read(&**client, scope).await?;
-        if next_entries(&entries, view) == entries {
+        if next_entries(&entries, page, view) == entries {
             return Ok(());
         }
         let mut tx = self
@@ -83,22 +112,24 @@ impl PageViews {
             // A person's list columns are view state, not business data.
             .begin_view_state(&mut *client, scope.mutation_context("grid.page_columns"))
             .await?;
-        self.keep(&mut tx, scope, view).await?;
+        self.keep_for_page(&mut tx, scope, page, view).await?;
         tx.commit().await
     }
 
-    /// Writes the account's arrangement on the caller's transaction, or
-    /// forgets a default view. The list page and `base.grid.page_columns.remember`
-    /// both use this. An unchanged arrangement writes nothing.
-    pub(crate) async fn keep(
+    /// Writes the account's arrangement for `page` on the caller's transaction,
+    /// or forgets a default view. The list page and
+    /// `base.grid.page_columns.remember` both use this. An unchanged
+    /// arrangement writes nothing.
+    pub(crate) async fn keep_for_page(
         &self,
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
+        page: &str,
         view: &View,
     ) -> Result<()> {
         authorize_table_page(tx.sql(), scope, &view.table).await?;
         let entries = self.read(tx.sql(), scope).await?;
-        let updated = next_entries(&entries, view);
+        let updated = next_entries(&entries, page, view);
         if updated == entries {
             return Ok(());
         }
@@ -129,14 +160,14 @@ impl PageViews {
     }
 }
 
-fn next_entries(entries: &[Value], view: &View) -> Vec<Value> {
+fn next_entries(entries: &[Value], page: &str, view: &View) -> Vec<Value> {
     let mut updated: Vec<Value> = entries
         .iter()
-        .filter(|entry| entry.get("page").and_then(Value::as_str) != Some(view.table.as_str()))
+        .filter(|entry| entry.get("page").and_then(Value::as_str) != Some(page))
         .cloned()
         .collect();
     if !view.is_default() {
-        updated.push(json!({"page": view.table, "view": view.to_json()}));
+        updated.push(json!({"page": page, "view": view.to_json()}));
     }
     updated
 }

@@ -140,11 +140,13 @@ struct Index {
 
 impl Index {
     fn new(pages: Pages, query: &HashMap<String, String>, framed: bool) -> Result<Self> {
+        // columns: LABELS
+        let mut columns = ListColumns::mount("labels", columns()).map_err(|_| Error::Internal)?;
+        columns.from_params(query);
         Ok(Self {
             pages,
             state: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
-            // columns: LABELS
-            columns: ListColumns::mount("labels", columns()).map_err(|_| Error::Internal)?,
+            columns,
             rows_changed: true,
             shown: 0,
             framed,
@@ -313,18 +315,18 @@ impl Index {
             (edits, Labels::stored(&**client, scope).await?)
         };
         let kind = Kind::from_key(self.state.filters.get("kind").map_or("", String::as_str));
-        let search = self.state.search.to_lowercase();
         let subjects: Vec<Subject> = labels
             .subjects()?
             .into_iter()
             .filter(|subject| kind.is_none_or(|kind| kind == subject.kind))
             .filter(|subject| {
-                search.is_empty()
-                    || subject.default.to_lowercase().contains(&search)
-                    || subject.id.contains(&search)
-                    || stored
-                        .get(&(subject.kind, subject.id.clone()))
-                        .is_some_and(|stored| stored.label.to_lowercase().contains(&search))
+                let custom = stored
+                    .get(&(subject.kind, subject.id.clone()))
+                    .map_or("", |stored| stored.label.as_str());
+                bilibi_ui::matches_search(
+                    &self.state.search,
+                    &[&subject.default, &subject.id, custom],
+                )
             })
             .collect();
         let page = self.state.paginate(&subjects);
@@ -467,7 +469,8 @@ impl LiveState<Scope, Error> for Index {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => {
                     self.state =
-                        ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?
+                        ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?;
+                    self.columns.from_params(values);
                 }
                 LiveInput::Event(value) => {
                     self.event(request.db, request.scope, request.credential, value)
@@ -475,9 +478,11 @@ impl LiveState<Scope, Error> for Index {
                 }
             }
             let html = self.render(request.db, request.scope).await?;
+            let mut query = self.state.to_params();
+            query.extend(self.columns.to_params());
             Ok(LiveBody {
                 html,
-                query: self.state.to_params(),
+                query,
                 rows: self.shown,
                 notice: self.notice.take(),
                 ..LiveBody::default()

@@ -265,10 +265,10 @@ impl Modules {
             })
             .filter(|entry| kind_filter.is_empty() || kind_filter == entry.kind)
             .filter(|entry| {
-                search.is_empty()
-                    || [&entry.name, &entry.id, &entry.description]
-                        .iter()
-                        .any(|field| field.to_lowercase().contains(&search))
+                bilibi_ui::matches_search(
+                    &self.list.search,
+                    &[&entry.name, &entry.id, &entry.description],
+                )
             })
             .collect();
         let page = self.list.paginate(&all);

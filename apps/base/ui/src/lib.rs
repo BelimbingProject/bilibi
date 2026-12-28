@@ -149,7 +149,9 @@ pub use inline::{
 };
 pub use inline_specimen::{inline_specimen_values, InlineSpecimen};
 pub use list_columns::{BuiltinColumn, ColumnsOutcome, ListColumns};
-pub use list_state::{Filter, ListSpec, ListState, PageCounts, SortDir};
+pub use list_state::{
+    matches_search, Filter, ListSpec, ListState, PageCounts, PageWindow, SortDir,
+};
 pub use lists::{
     Column, EmptyState, FilterToolbar, Pagination, RecordLink, Row, SortView, Table, TableEmpty,
     ToolbarControl,

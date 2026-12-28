@@ -288,13 +288,15 @@ fn outcome(
 
 impl Values {
     fn new(pages: Pages, list: ListInfo, query: &HashMap<String, String>) -> Result<Self> {
+        // columns: STORED
+        let mut columns = ListColumns::mount("picklist-values", values_columns(&list))
+            .map_err(|_| Error::Internal)?;
+        columns.from_params(query);
         Ok(Self {
             pages,
             list: list.clone(),
             state: ListState::parse(query, VALUES_SPEC.clone()).map_err(|_| Error::Internal)?,
-            // columns: STORED
-            columns: ListColumns::mount("picklist-values", values_columns(&list))
-                .map_err(|_| Error::Internal)?,
+            columns,
             rows_changed: true,
             values: Vec::new(),
             shown: 0,
@@ -705,15 +707,12 @@ impl Values {
         self.reload(db, scope).await?;
         let language = self.language().map(str::to_owned);
         let all_status = self.state.filters.get("status").is_some_and(|s| s == "all");
-        let search = self.state.search.to_lowercase();
         let shown: Vec<PickValue> = self
             .values
             .iter()
             .filter(|value| all_status || !value.retired())
             .filter(|value| {
-                search.is_empty()
-                    || value.code.contains(&search)
-                    || value.label.to_lowercase().contains(&search)
+                bilibi_ui::matches_search(&self.state.search, &[&value.code, &value.label])
             })
             .cloned()
             .collect();
@@ -917,12 +916,13 @@ impl Values {
         table.framed = false;
         table.actions = edits;
         if counts.total_entries == 0 {
+            let empty_search = self.state.search.trim().is_empty();
             table.empty = Some(TableEmpty::Content(Html::text(
-                if search.is_empty() && self.values.is_empty() && edits {
+                if empty_search && self.values.is_empty() && edits {
                     "No values yet. Use + Value to add the first."
-                } else if search.is_empty() && (all_status || self.values.is_empty()) {
+                } else if empty_search && (all_status || self.values.is_empty()) {
                     "This list has no values."
-                } else if search.is_empty() {
+                } else if empty_search {
                     "No active values. Include retired values to see them."
                 } else {
                     "No value matches this search."
@@ -1210,7 +1210,8 @@ impl LiveState<Scope, Error> for Values {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => {
                     self.state = ListState::parse(values, VALUES_SPEC.clone())
-                        .map_err(|_| Error::Internal)?
+                        .map_err(|_| Error::Internal)?;
+                    self.columns.from_params(values);
                 }
                 LiveInput::Event(value) => {
                     self.event(request.db, request.scope, request.credential, value)
@@ -1218,9 +1219,11 @@ impl LiveState<Scope, Error> for Values {
                 }
             }
             let html = self.render(request.db, request.scope).await?;
+            let mut query = self.state.to_params();
+            query.extend(self.columns.to_params());
             Ok(LiveBody {
                 html,
-                query: self.state.to_params(),
+                query,
                 rows: self.shown,
                 notice: self.notice.take(),
                 ..LiveBody::default()

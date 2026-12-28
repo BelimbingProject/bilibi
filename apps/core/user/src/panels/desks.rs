@@ -94,12 +94,6 @@ pub(crate) struct Desks {
     selected: Vec<PickedItem>,
 }
 
-pub(crate) fn escape_like(text: &str) -> String {
-    text.replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_")
-}
-
 impl Desks {
     pub fn new(pages: Pages, request: &PageRequest<'_, Scope>) -> Result<Self> {
         let anchor = request.path.get("panel").cloned().ok_or(Error::Invalid)?;

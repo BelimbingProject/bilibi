@@ -360,7 +360,7 @@ Do not host walked columns through `ListColumns` plus your own projection:
 
 The page holds one `PageColumns` in its live state and:
 
-1. builds it at mount with `PageColumns::mount(views, table, builtins)`, where `views` is the `base/grid.page_views` service (`PAGE_VIEWS`) and `table` is the catalog table its rows come from (the page's name in memory); optionally chain `.with_defaults(&["name", "group.name"])` when related columns should appear by default;
+1. builds it at mount with `PageColumns::mount(views, table, builtins)`, where `views` is the `base/grid.page_views` service (`PAGE_VIEWS`) and `table` is the catalog table its rows come from (the default page key in memory); chain `.for_page("other-page")?` when a second page reads the same catalog table so each page keeps its own remembered columns and saved views, and optionally `.with_defaults(&["name", "group.name"])` when related columns should appear by default;
 2. calls `from_params(scope, query)` on render, mount and every params
    update, and merges `params()` into the query it returns as
    `LiveBody.query`, so the address carries what is shown;

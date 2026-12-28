@@ -259,19 +259,17 @@ impl ReadHandler for Read {
             }
             let labels = &bound()?.labels;
             let wanted = input["kind"].as_str().and_then(Kind::from_key);
-            let search = input["search"].as_str().unwrap_or_default().to_lowercase();
+            let search = input["search"].as_str().unwrap_or_default();
             let stored = Labels::stored(client, scope).await?;
             let rows: Vec<Value> = labels
                 .subjects()?
                 .into_iter()
                 .filter(|s| wanted.is_none_or(|kind| kind == s.kind))
                 .filter(|s| {
-                    search.is_empty()
-                        || s.default.to_lowercase().contains(&search)
-                        || s.id.contains(&search)
-                        || stored
-                            .get(&(s.kind, s.id.clone()))
-                            .is_some_and(|stored| stored.label.to_lowercase().contains(&search))
+                    let custom = stored
+                        .get(&(s.kind, s.id.clone()))
+                        .map_or("", |stored| stored.label.as_str());
+                    bilibi_ui::matches_search(search, &[&s.default, &s.id, custom])
                 })
                 .map(|s| {
                     let own = stored.get(&(s.kind, s.id.clone()));

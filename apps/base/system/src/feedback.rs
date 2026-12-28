@@ -151,14 +151,7 @@ pub async fn list(
     offset: i64,
 ) -> Result<(Vec<FeedbackEntry>, u64)> {
     let client = db.get().await?;
-    let query = format!(
-        "%{}%",
-        search
-            .trim()
-            .replace('\\', "\\\\")
-            .replace('%', "\\%")
-            .replace('_', "\\_")
-    );
+    let query = bilibi_database::like_contains(search.trim());
     let total: i64 = client
         .query_one(
             "SELECT COUNT(*) FROM base_feedback \

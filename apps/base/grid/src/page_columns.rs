@@ -83,6 +83,7 @@ enum Kept {
 
 pub struct PageColumns {
     views: Arc<PageViews>,
+    page: String,
     table: String,
     builtins: Vec<BuiltinColumn>,
     mounted: usize,
@@ -149,6 +150,7 @@ impl PageColumns {
         }
         Ok(Self {
             views,
+            page: table.into(),
             table: table.into(),
             view: View::new(table),
             defaults: builtins.iter().map(|b| b.id.clone()).collect(),
@@ -171,6 +173,25 @@ impl PageColumns {
             offers: None,
             under: Vec::new(),
         })
+    }
+
+    /// Remember this list's columns and saved views under `page` instead of
+    /// its catalog table name, so two pages over the same catalog table keep
+    /// separate arrangements.
+    pub fn for_page(mut self, page: &str) -> std::result::Result<Self, SpecError> {
+        if !crate::shared_views::valid_page(page) {
+            return Err(SpecError("page key must be a valid bounded identifier"));
+        }
+        self.page = page.into();
+        Ok(self)
+    }
+
+    pub fn page(&self) -> &str {
+        &self.page
+    }
+
+    pub fn table(&self) -> &str {
+        &self.table
     }
 
     /// Page-owned defaults may include discovered paths. Catalog pruning still
@@ -367,7 +388,7 @@ impl PageColumns {
             View::from_params(params, &self.table)
         } else {
             self.views
-                .fetch(db, scope, &self.table)
+                .fetch_for_page(db, scope, &self.page, &self.table)
                 .await?
                 .unwrap_or_else(|| View::new(&self.table))
         };
@@ -855,7 +876,10 @@ impl PageColumns {
         self.suggestions.clear();
         // Kept or not, the page goes on to show what was arranged; a write
         // the store refused costs the memory of it, not the arrangement.
-        let _ = self.views.remember(db, scope, &self.view).await;
+        let _ = self
+            .views
+            .remember_for_page(db, scope, &self.page, &self.view)
+            .await;
         Ok(Outcome::Patch)
     }
 

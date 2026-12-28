@@ -2646,12 +2646,7 @@ impl Retention {
             .contains(RETENTION_MANAGE);
         let (company, mut all) = pages.privacy.retention_classes(client, scope, None).await?;
         let evidence = pages.privacy.last_evidence_sweep(client, scope).await?;
-        let search = self.state.search.trim().to_lowercase();
-        if !search.is_empty() {
-            all.retain(|c| {
-                c.label.to_lowercase().contains(&search) || c.key.to_lowercase().contains(&search)
-            });
-        }
+        all.retain(|c| bilibi_ui::matches_search(&self.state.search, &[c.label, c.key]));
         let page = self.state.paginate(&all);
         let counts = page.counts;
         self.rows = page.entries.to_vec();
@@ -2754,11 +2749,13 @@ impl Retention {
         table.caption = "Record classes";
         table.framed = false;
         if counts.total_entries == 0 {
-            table.empty = Some(TableEmpty::Content(Html::text(if search.is_empty() {
-                "No records here have a retention period."
-            } else {
-                "No record classes match this search."
-            })));
+            table.empty = Some(TableEmpty::Content(Html::text(
+                if self.state.search.trim().is_empty() {
+                    "No records here have a retention period."
+                } else {
+                    "No record classes match this search."
+                },
+            )));
         }
         body.push(&render(Card {
             id: "privacy-retention-card",

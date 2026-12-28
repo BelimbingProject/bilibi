@@ -204,11 +204,14 @@ struct Index {
 
 impl Index {
     fn new(pages: Pages, query: &HashMap<String, String>) -> Result<Self> {
+        // columns: FIELDS
+        let mut columns =
+            ListColumns::mount("custom-fields", columns()).map_err(|_| Error::Internal)?;
+        columns.from_params(query);
         Ok(Self {
             pages,
             state: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
-            // columns: FIELDS
-            columns: ListColumns::mount("custom-fields", columns()).map_err(|_| Error::Internal)?,
+            columns,
             rows_changed: true,
             definitions: Vec::new(),
             shown: 0,
@@ -541,16 +544,13 @@ impl Index {
             .get("record_type")
             .cloned()
             .unwrap_or_default();
-        let search = self.state.search.to_lowercase();
         let shown: Vec<Definition> = self
             .definitions
             .iter()
             .filter(|definition| all_status || !definition.archived())
             .filter(|definition| record_type.is_empty() || definition.record_type == *record_type)
             .filter(|definition| {
-                search.is_empty()
-                    || definition.key.contains(&search)
-                    || definition.label.to_lowercase().contains(&search)
+                bilibi_ui::matches_search(&self.state.search, &[&definition.key, &definition.label])
             })
             .cloned()
             .collect();
@@ -724,7 +724,7 @@ impl Index {
                     })?;
                 }
                 TableEmpty::State(empty)
-            } else if search.is_empty() && record_type.is_empty() && !all_status {
+            } else if self.state.search.trim().is_empty() && record_type.is_empty() && !all_status {
                 // Fields exist and none is active, so every one is archived.
                 TableEmpty::Content(Html::text(
                     "No active custom fields. Include archived fields to see them.",
@@ -993,7 +993,8 @@ impl LiveState<Scope, Error> for Index {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => {
                     self.state =
-                        ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?
+                        ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?;
+                    self.columns.from_params(values);
                 }
                 LiveInput::Event(value) => {
                     self.event(request.db, request.scope, request.credential, value)
@@ -1001,9 +1002,11 @@ impl LiveState<Scope, Error> for Index {
                 }
             }
             let html = self.render(request.db, request.scope).await?;
+            let mut query = self.state.to_params();
+            query.extend(self.columns.to_params());
             Ok(LiveBody {
                 html,
-                query: self.state.to_params(),
+                query,
                 rows: self.shown,
                 notice: self.notice.take(),
                 ..LiveBody::default()

@@ -114,16 +114,12 @@ pub(crate) fn clean_params(params: &BTreeMap<String, String>) -> Result<BTreeMap
     Ok(kept)
 }
 
-fn valid_key(key: &str) -> bool {
-    let mut chars = key.chars();
+/// A page key: lowercase ASCII start, bounded to 90 characters.
+pub(crate) fn valid_page(page: &str) -> bool {
+    let mut chars = page.chars();
     chars.next().is_some_and(|c| c.is_ascii_lowercase())
-        && key.len() <= 40
+        && page.len() <= 90
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "_.-".contains(c))
-}
-
-/// A page is named by the catalog table its rows come from.
-fn valid_page(page: &str) -> bool {
-    valid_key(page) && page.len() <= 90
 }
 
 fn refused(message: &str) -> Error {
@@ -193,8 +189,20 @@ impl PageViews {
     /// The views of `page` this reader may open: their own, those shared with
     /// everyone and those shared with a role they hold, by name.
     pub async fn shared(&self, db: &Db, scope: &Scope, page: &str) -> Result<Vec<SharedView>> {
+        self.shared_for_page(db, scope, page, page).await
+    }
+
+    /// The views of `page` this reader may open, authorized against catalog
+    /// `table`.
+    pub async fn shared_for_page(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        page: &str,
+        table: &str,
+    ) -> Result<Vec<SharedView>> {
         let client = db.get().await?;
-        authorize_table_page(&**client, scope, page).await?;
+        authorize_table_page(&**client, scope, table).await?;
         self.shared_on(&**client, scope, page, None).await
     }
 
@@ -317,12 +325,27 @@ impl PageViews {
         name: &str,
         audience: &Audience,
     ) -> Result<i64> {
-        let (stored, roles) = prepare_shared(view, params, name, audience)?;
+        self.save_shared_for_page(tx, scope, &view.table, view, params, name, audience)
+            .await
+    }
+
+    /// Saves `view` and `params` under `page` (authorized against `view.table`).
+    pub async fn save_shared_for_page(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        page: &str,
+        view: &View,
+        params: &BTreeMap<String, String>,
+        name: &str,
+        audience: &Audience,
+    ) -> Result<i64> {
+        let (stored, roles) = prepare_shared(page, view, params, name, audience)?;
         let name = name.trim();
         let personal = *audience == Audience::OnlyMe;
         let everyone = *audience == Audience::Everyone;
-        let (tenant, owner, page) = (scope.tenant(), scope.user(), view.table.clone());
-        authorize_table_page(tx.sql(), scope, &page).await?;
+        let (tenant, owner, page) = (scope.tenant(), scope.user(), page.to_owned());
+        authorize_table_page(tx.sql(), scope, &view.table).await?;
         if !personal {
             bilibi_authz::authorize_key(tx.sql(), scope, SHARE).await?;
         }
@@ -455,6 +478,7 @@ impl PageViews {
 }
 
 pub(crate) fn prepare_shared(
+    page: &str,
     view: &View,
     params: &BTreeMap<String, String>,
     name: &str,
@@ -464,7 +488,7 @@ pub(crate) fn prepare_shared(
     if name.is_empty() || name.chars().count() > MAX_NAME || name.chars().any(char::is_control) {
         return Err(refused("Give the view a name of up to 80 characters."));
     }
-    if !valid_page(&view.table) {
+    if !valid_page(page) {
         return Err(Error::Invalid);
     }
     let mut roles = match audience {

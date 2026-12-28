@@ -1276,17 +1276,36 @@ impl Reports {
                     bounds,
                     timezone: timezone.clone(),
                 };
-                let page = listing
+                let mut page_index = input.page;
+                let mut page = listing
                     .page(
                         db,
                         self,
                         scope,
-                        input.page.saturating_mul(page_size),
+                        page_index.saturating_mul(page_size),
                         page_size,
                         &measures,
                         file_cap,
                     )
                     .await?;
+                let total_pages = (page.total.max(0) as usize).div_ceil(page_size);
+                let clamped = total_pages.saturating_sub(1);
+                if page_index > clamped {
+                    page_index = clamped;
+                    if total_pages > 0 {
+                        page = listing
+                            .page(
+                                db,
+                                self,
+                                scope,
+                                page_index.saturating_mul(page_size),
+                                page_size,
+                                &measures,
+                                file_cap,
+                            )
+                            .await?;
+                    }
+                }
                 reference_names = page.reference_names;
                 let rows = page.rows;
                 // A file holds no links: the reader opens records from the page.
@@ -1317,7 +1336,7 @@ impl Reports {
                     rows,
                     pages,
                     total: page.total,
-                    page: input.page,
+                    page: page_index,
                     page_size,
                     totals,
                 }

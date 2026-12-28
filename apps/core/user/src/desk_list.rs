@@ -1,11 +1,11 @@
 //! The tenant's staff and their desks, one row per desk and one for each staff
 //! account without one. `core.user.desk.list` reads this query.
-use crate::{contributions::VIEW, desks::LIVE_DESKS, panels::escape_like};
+use crate::{contributions::VIEW, desks::LIVE_DESKS};
 use bilibi_agent_api::{
     json::{Data, Output, Page},
     OperationClient, OperationFuture, ReadHandler,
 };
-use bilibi_database::{Error, Result};
+use bilibi_database::{escape_like, Error, Result};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use tokio_postgres::GenericClient;

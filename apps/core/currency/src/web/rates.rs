@@ -20,7 +20,7 @@ use bilibi_ui::{
     error_sentence, params, Attrs, BuiltinColumn, Button, ButtonVariant, Card, ColumnsOutcome,
     CommitStates, ConfirmDialog, CreateButton, ErrorSummary, Field, FlexRow, FlexTable, Form, Html,
     IconButton, InlineEdit, InlineField, InputKind, ListColumns, ListSpec, ListState, Modal,
-    PageCounts, Pagination, SectionHeading, StatusKind, TableEmpty,
+    Pagination, SectionHeading, StatusKind, TableEmpty,
 };
 use jiff::civil::Date;
 use rust_decimal::Decimal;
@@ -156,6 +156,7 @@ impl Rates {
     pub(super) fn query(&self) -> HashMap<String, String> {
         let mut query = self.state.to_params();
         query.remove("search");
+        query.extend(self.columns.to_params());
         query
     }
     pub(super) fn flash(&self) -> &Option<(StatusKind, String)> {
@@ -173,16 +174,19 @@ impl Rates {
     pub(super) fn params(&mut self, values: &HashMap<String, String>) -> Result<()> {
         self.rows_changed = true;
         self.state = ListState::parse(values, RATES_SPEC.clone()).map_err(|_| Error::Internal)?;
+        self.columns.from_params(values);
         Ok(())
     }
 
     pub(super) fn new(pages: Pages, query: &HashMap<String, String>) -> Result<Self> {
+        // columns: RATES
+        let mut columns =
+            ListColumns::mount("currency-rates", rate_columns()).map_err(|_| Error::Internal)?;
+        columns.from_params(query);
         Ok(Self {
             pages,
             state: ListState::parse(query, RATES_SPEC.clone()).map_err(|_| Error::Internal)?,
-            // columns: RATES
-            columns: ListColumns::mount("currency-rates", rate_columns())
-                .map_err(|_| Error::Internal)?,
+            columns,
             rows_changed: true,
             shown: 0,
             rates: Vec::new(),
@@ -580,19 +584,25 @@ impl Rates {
         let client = db.get().await?;
         let capabilities = effective_capabilities(&**client, scope).await?;
         let edits = capabilities.contains(RATES_MANAGE);
-        let (limit, offset) = (self.state.page_size as i64, self.state.offset() as i64);
-        let (rates, total) = pages
-            .currencies
-            .rates(
-                &**client,
-                scope,
-                &RateQuery {
-                    code: None,
-                    limit,
-                    offset,
-                },
-            )
+        let currencies = &pages.currencies;
+        let (rates, counts) = self
+            .state
+            .load(|window| async move {
+                let (rates, total) = currencies
+                    .rates(
+                        &**client,
+                        scope,
+                        &RateQuery {
+                            code: None,
+                            limit: window.page_size as i64,
+                            offset: window.offset as i64,
+                        },
+                    )
+                    .await?;
+                Ok::<_, Error>((rates, total as u64))
+            })
             .await?;
+        let total = counts.total_entries;
         let current = pages.currencies.current(&**client, scope).await?;
         let today = bilibi_datetime::company_today(&**client, scope, None).await?;
         let max_age = pages
@@ -607,7 +617,6 @@ impl Rates {
         if self.rows_changed {
             self.columns.load(&self.rates, |rate| rate.id.to_string());
         }
-        let counts = PageCounts::new(self.state.page, self.state.page_size, total as u64);
         let actions = if edits {
             render(CreateButton {
                 noun: "Rate",

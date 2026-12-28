@@ -313,15 +313,10 @@ impl Index {
 
     async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let display = self.pages.display(db, scope).await?;
-        let search = self.state.search.trim().to_lowercase();
         let rows: Vec<DefinitionSummary> = self
             .rows
             .iter()
-            .filter(|row| {
-                search.is_empty()
-                    || title(row).to_lowercase().contains(&search)
-                    || row.key.to_lowercase().contains(&search)
-            })
+            .filter(|row| bilibi_ui::matches_search(&self.state.search, &[title(row), &row.key]))
             .cloned()
             .collect();
         let page = self.state.paginate(&rows);
@@ -409,11 +404,13 @@ impl Index {
         table.framed = false;
         table.actions = self.may_copy;
         if counts.total_entries == 0 {
-            table.empty = Some(TableEmpty::Content(Html::text(if search.is_empty() {
-                "No installed module has a process you can edit yet."
-            } else {
-                "No process matches your search."
-            })));
+            table.empty = Some(TableEmpty::Content(Html::text(
+                if self.state.search.trim().is_empty() {
+                    "No installed module has a process you can edit yet."
+                } else {
+                    "No process matches your search."
+                },
+            )));
         }
         let card = render(Card {
             id: "workflow-definitions-card",

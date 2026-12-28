@@ -252,7 +252,7 @@ impl Watchers {
         offset: i64,
     ) -> Result<(Vec<WatcherSummary>, u64)> {
         bilibi_authz::authorize_key(client, scope, VIEW).await?;
-        let pattern = format!("%{}%", search.replace(['%', '_', '\\'], ""));
+        let pattern = bilibi_database::like_contains(search.trim());
         let total: i64 = client
             .query_one(
                 "SELECT count(*) FROM base_watchers WHERE tenant_id=$1 AND name ILIKE $2",

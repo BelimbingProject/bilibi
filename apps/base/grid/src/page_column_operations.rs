@@ -121,9 +121,14 @@ impl ReadHandler for Read {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let page = page_name(input)?;
-            let metadata = page_for_reader(client, scope, page).await?;
+            let (metadata, cols) = page_for_reader(client, scope, page).await?;
             let stored = views()?
-                .stored(client.sql_client().await?, scope, metadata.page)
+                .stored_for_page(
+                    client.sql_client().await?,
+                    scope,
+                    metadata.page,
+                    cols.table(),
+                )
                 .await?;
             Ok(arrangement(metadata.page, stored.as_ref()).into())
         })
@@ -155,10 +160,15 @@ impl WriteHandler for Write {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let page = page_name(input)?;
-            let metadata = page_for_reader(client, scope, page).await?;
-            let view = arranged(metadata.page, input)?;
+            let (metadata, cols) = page_for_reader(client, scope, page).await?;
+            let view = arranged(cols.table(), input)?;
             let before = views()?
-                .stored(client.sql_client().await?, scope, metadata.page)
+                .stored_for_page(
+                    client.sql_client().await?,
+                    scope,
+                    metadata.page,
+                    cols.table(),
+                )
                 .await?;
             Ok(json!({
                 "page": metadata.page,
@@ -176,9 +186,11 @@ impl WriteHandler for Write {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let page = page_name(input)?;
-            let metadata = page_for_commit(tx.sql(), scope, page).await?;
-            let view = arranged(metadata.page, input)?;
-            views()?.keep(tx, scope, &view).await?;
+            let (metadata, cols) = page_for_commit(tx.sql(), scope, page).await?;
+            let view = arranged(cols.table(), input)?;
+            views()?
+                .keep_for_page(tx, scope, metadata.page, &view)
+                .await?;
             Ok(arrangement(metadata.page, (!view.is_default()).then_some(&view)).into())
         })
     }
