@@ -245,6 +245,19 @@ async fn main() -> Result<()> {
             },
         )
         .await?);
+    // A saved expiry date need not have a task. Retry after access returns.
+    let registry = app
+        .services
+        .get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed)
+         VALUES($1,$2,'core.activity.manage',false)
+         ON CONFLICT(tenant_id,user_id,capability) DO UPDATE SET is_allowed=false",
+            &[&scope_c1.tenant(), &scope_c1.user()],
+        )
+        .await?;
     let doc_d = write!(db, app, scope_c1, "core.document.create", |tx| documents
         .create(
             &mut tx,
@@ -259,6 +272,52 @@ async fn main() -> Result<()> {
             },
         )
         .await?);
+
+    let read = registry
+        .read(db, &scope_c1, "core.document.get", &json!({"id":doc_d.id}))
+        .await?;
+    assert_eq!(
+        read["result"]["expiry_reminder"],
+        json!({"status":"missing"})
+    );
+    db.get().await?.execute(
+        "UPDATE principal_capabilities SET is_allowed=true WHERE tenant_id=$1 AND user_id=$2 AND capability='core.activity.manage'",
+        &[&scope_c1.tenant(), &scope_c1.user()],
+    ).await?;
+    let retried = write!(db, app, scope_c1, "core.document.update", |tx| documents
+        .update(
+            &mut tx,
+            &scope_c1,
+            doc_d.id,
+            doc_d.version,
+            &Patch {
+                expires_on: Some(Some(tomorrow)),
+                ..Patch::default()
+            }
+        )
+        .await?);
+    let task = retried.expiry_activity_id.ok_or("no task after retry")?;
+    let renamed = write!(db, app, scope_c1, "core.document.update", |tx| documents
+        .update(
+            &mut tx,
+            &scope_c1,
+            doc_d.id,
+            retried.version,
+            &Patch {
+                name: Some("Future expiry renamed".into()),
+                ..Patch::default()
+            }
+        )
+        .await?);
+    assert_eq!(renamed.expiry_activity_id, Some(task));
+    let read = registry
+        .read(db, &scope_c1, "core.document.get", &json!({"id":doc_d.id}))
+        .await?;
+    let reminder = &read["result"]["expiry_reminder"];
+    assert_eq!(reminder["status"], "open");
+    assert_eq!(reminder["activity_id"], task);
+    assert_eq!(reminder["assignee_user_id"], scope_c1.user());
+    assert!(reminder["due_at"].is_string());
 
     // Switch session to Company 2 in tenant 1 to file Doc B there.
     app.security

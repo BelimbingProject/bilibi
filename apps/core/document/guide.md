@@ -35,7 +35,11 @@ Use `core.document.customer_share` to let a customer see a document that keeps a
 
 ## Expiry and custom fields
 
-Set `expires_on` in `core.document.create` or `core.document.update` (an empty string clears it): you get a reminder task through Core Activity, due the tenant's lead time before, and the list filters `expiry` (`expired` or `soon`). Tenant-defined custom fields travel as `custom` pairs on create and in `patch`: `{key, value}` with text (null clears), or `{key, values}` with the codes of a several-choices field (an empty list clears). A record field's value is the record's ID, found with `base.records.search`. `core.document.get` returns them with labels, types and, for a record field, its `target` kind; it never names the record, so use `base.records.resolve`.
+Set `expires_on` in `core.document.create` or `core.document.update`. An empty string clears the date and reminder. Filter the list by `expiry` (`expired` or `soon`).
+
+Check `expiry_reminder` in the saved result or `core.document.get`. A date alone does not guarantee a task. For `open` or `closed`, check `assignee_user_id` and `due_at`. Use `activity_id` with `core.activity.get` for details. A task is not proof of notification. If the status is `unavailable`, ask the person who set the date to check. If it is `missing`, someone who can create tasks can retry a skipped reminder by updating the same date. Check the result again.
+
+Tenant-defined custom fields travel as `custom` pairs on create and in `patch`: `{key, value}` with text (null clears), or `{key, values}` with the codes of a several-choices field (an empty list clears). A record field's value is the record's ID, found with `base.records.search`. `core.document.get` returns them with labels, types and, for a record field, its `target` kind; it never names the record, so use `base.records.resolve`.
 
 ## Delete
 

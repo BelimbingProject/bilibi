@@ -393,6 +393,55 @@ pub(crate) fn record(d: &Document) -> Value {
         "path": crate::web::path(d.id),
     })
 }
+// A stored task ID alone cannot tell us whether the task is still open or
+// who now owns it. Only resolve it on single records, never in a list or plan.
+async fn with_reminder(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    document: &Document,
+) -> bilibi_agent_api::Result<Value> {
+    let mut value = record(document);
+    value["expiry_reminder"] = match (document.expires_on, document.expiry_activity_id) {
+        (None, _) => Value::Null,
+        (Some(_), None) => json!({"status":"missing"}),
+        (_, Some(id)) => {
+            let restricted = bilibi_authz::fields::restricted_read(client, scope).await?;
+            let hidden = bilibi_authz::fields::for_table("activities", &restricted)?;
+            let withheld = [
+                "id",
+                "kind",
+                "related_kind",
+                "related_id",
+                "closed_at",
+                "due_at",
+                "assignee_user_id",
+            ]
+            .iter()
+            .any(|key| hidden.contains(*key));
+            match owner()?.activities.get_on(client, scope, id).await {
+                Err(Error::Forbidden) => json!({"status":"unavailable"}),
+                Err(Error::NotFound) => json!({"status":"missing"}),
+                Err(error) => return Err(error.into()),
+                Ok(_) if withheld => json!({"status":"unavailable"}),
+                Ok(task)
+                    if task.shape() == bilibi_activity::Shape::Task
+                        && task.related
+                            == Some(Reference::new(crate::RECORD, document.id.to_string())) =>
+                {
+                    json!({
+                        "status": if task.is_closed() { "closed" } else { "open" },
+                        "activity_id": id,
+                        "assignee_user_id": task.assignee_user_id,
+                        "due_at": task.due_at.map(|time| time.to_string()),
+                    })
+                }
+                Ok(_) => json!({"status":"missing"}),
+            }
+        }
+    };
+    Ok(value)
+}
+
 fn marks_record(marks: Marks) -> Value {
     json!({"favourite": marks.favourite, "following": marks.following})
 }
@@ -433,6 +482,7 @@ fn revision_record(document: i64, r: &Revision) -> Value {
 fn draft_record(d: &Draft) -> Value {
     json!({
         "name": d.name,
+        "expires_on": d.expires_on.map(|date| date.to_string()),
         "publish_date": d.publish_date.map_or(json!("today"), |d| json!(d.to_string())),
         "source": d.source.code(),
         "artifact_id": d.artifact_id,
@@ -605,7 +655,7 @@ impl ReadHandler for Get {
                 None
             };
             let mut value = with_marks(
-                record(&document),
+                with_reminder(&**db.get().await.map_err(Error::from)?, scope, &document).await?,
                 marks.get(&id).copied().unwrap_or_default(),
             );
             value["custom"] = json!(definitions
@@ -950,7 +1000,7 @@ impl WriteHandler for Create {
                 None => owner()?.create(tx, scope, &draft).await,
             }
             .map_err(|e| invalid(e, "", "related"))?;
-            Ok(record(&document).into())
+            Ok(with_reminder(tx.sql(), scope, &document).await?.into())
         })
     }
 }
@@ -993,7 +1043,7 @@ impl WriteHandler for Update {
                 .update(tx, scope, id, version, &patch)
                 .await
                 .map_err(|e| invalid(e, "patch", "patch"))?;
-            Ok(record(&document).into())
+            Ok(with_reminder(tx.sql(), scope, &document).await?.into())
         })
     }
 }
@@ -1554,7 +1604,7 @@ fn create_schema() -> Value {
         "sub_category":{"type":"string","maxLength":64,"x-bilibi-picklist":crate::LIST_SUB_CATEGORY,"description":"A code of core.document.sub_category under the category."},
         "document_type":{"type":"string","maxLength":64,"x-bilibi-picklist":crate::LIST_TYPE,"description":"A code of core.document.type."},
         "status":{"type":"string","maxLength":64,"x-bilibi-picklist":crate::LIST_STATUS,"description":"A code of core.document.status; the list's default when omitted."},
-        "expires_on":{"type":"string","format":"date","description":"When the document expires. A reminder task is created for you, due the tenant's lead time before."},
+        "expires_on":{"type":"string","format":"date","description":"When the document expires. Check expiry_reminder after saving to see whether you have a task."},
         "custom":custom_schema(),
         "sync_id":{"type":"string","maxLength":255,"description":"Optional external integration identifier, unique within this tenant."},
         "related_document_id":{"type":"integer","minimum":1,"maximum":i64::MAX,"description":"A document you may view."},
@@ -1576,7 +1626,7 @@ fn update_schema() -> Value {
             "sub_category":{"type":"string","maxLength":64},
             "document_type":{"type":"string","maxLength":64},
             "status":{"type":"string","maxLength":64},
-            "expires_on":{"type":"string","maxLength":10,"description":"A date such as 2026-12-31. An empty string clears the expiry date and removes the reminder."},
+            "expires_on":{"type":"string","maxLength":10,"description":"A date such as 2026-12-31. An empty string clears the date and reminder. Check expiry_reminder after saving."},
             "custom":custom_schema(),
             "sync_id":{"type":"string","maxLength":255,"description":"Empty clears it; unique within this tenant."},
             "related_document_id":{"type":"integer","minimum":1,"maximum":i64::MAX,"nullable":true,"description":"Null clears the whole relation. Changing the document without specifying a revision clears the old revision."},
@@ -1685,7 +1735,7 @@ fn list_schema() -> Value {
     }})
 }
 fn document_output() -> Value {
-    json!({"type":"object","description":"A document: id, name, publish_date, source, external_url, category, sub_category, document_type, status, expires_on, sync_id, related_document_id, related_revision_id, relation, revision, last_revision_at, company_id, created_by, created_by_principal (set when a system principal filed it; created_by is then 0), created_at, updated_at, version and path. get adds revisions (newest first, each with scan_status; download_path for browser download on clean files, and manager-visible Base retention state; use core.document.read_file to read a clean file inline) and related records {kind, id, label, path}."})
+    json!({"type":"object","description":"A document: id, name, publish_date, source, external_url, category, sub_category, document_type, status, expires_on, sync_id, related_document_id, related_revision_id, relation, revision, last_revision_at, company_id, created_by, created_by_principal (set when a system principal filed it; created_by is then 0), created_at, updated_at, version and path. expiry_reminder is null without a date, otherwise its status is missing, unavailable, open or closed. Visible tasks include activity_id, assignee_user_id and due_at. get adds revisions (newest first, each with scan_status; download_path for browser download on clean files, and manager-visible Base retention state; use core.document.read_file to read a clean file inline) and related records {kind, id, label, path}."})
 }
 fn list_output() -> Value {
     json!({"type":"object","description":"documents (each with latest_scan_status and, when due, retention_due_at), total, page and page_size."})
