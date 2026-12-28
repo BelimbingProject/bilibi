@@ -208,7 +208,10 @@ impl Engine {
         company: i64,
     ) -> Result<Option<(i64, ApprovalPolicy)>> {
         let scope = self.live(sql, scope).await?;
-        self.approval_identities(sql, &scope).await?;
+        // A job may check the rule for its user. Submitting still requires approval_identities.
+        if scope.user() <= 0 || scope.principal().is_some() {
+            return Err(Error::Forbidden);
+        }
         let declaration = self.approval_case(case)?;
         let adapter = self.adapter(case)?;
         adapter

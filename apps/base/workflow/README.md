@@ -691,8 +691,8 @@ New requests use the published routing. Pending requests keep their routing snap
 An owner can let a company complete new work without a published rule by returning `true` from `ApprovalAdapter::optional_approval` for the case key. Only opt in when a person with submission rights may finish new work without a second decision.
 
 1. Lock the owner record, authorise the action and check that this is new work. Resume an existing request by its saved ID. Never take the direct path for a pending request or repeat a completed effect.
-2. Call `Engine::optional_approval_submission_policy_on(tx.sql(), scope, case, company)` on that transaction. It checks the person and company and holds the shared lock through commit.
-3. On `Some((id, policy))`, submit through `submit_approval_in`. On `None`, finish through the owner's normal mutation, recording who finished from the sealed scope. Return an audited owner change. No approval or vote took place.
+2. Call `Engine::optional_approval_submission_policy_on(tx.sql(), scope, case, company)` on that transaction. It checks the live user account (including a job acting for that user, never a system principal) and company submission permission, and holds the shared lock through commit.
+3. On `Some((id, policy))`, submit through `submit_approval_in` (which still requires a person, not a job). On `None`, finish through the owner's normal mutation, recording who finished from the sealed scope. Return an audited owner change. No approval or vote took place.
 4. Propagate every error, including `NotFound`. Only an absent setting returns `None`. A broken or misdirected reference fails closed. The mandatory lookup still requires a published rule.
 
 In **Approval rules**, select the company and approval type. Turn off **Require approval for new requests**, give a reason and choose **Turn off approval** to withdraw the published rule. While approval is off, the editor starts from the case defaults. Edit the rule, turn the switch on to review it, then give a reason and choose **Publish** to create a new version.
@@ -776,7 +776,7 @@ Assigned approvers can also be notified by email through `base/mail` when a stag
 
 ### Reference proof
 
-After `init` on a fresh disposable database, run `cargo run -p bilibi-workflow --example owner -- proof-optional 4` once before `approval-init`. It installs the upgrade rule, submits work, withdraws through the shared operation, finishes a new record directly and decides the waiting request. It also checks a dangling reference and a mandatory case.
+After `init` on a fresh disposable database, run `cargo run -p bilibi-workflow --example owner -- proof-optional 4` once before `approval-init`. It checks that a job sees the same rule as the person who started it and can finish new work after withdrawal. It verifies that jobs cannot submit through a rule, recall a request or vote. The walkthrough also checks submission permission, system principals, removed accounts, a dangling reference and a mandatory case.
 
 Use the disposable setup described above, then initialize and submit the approval reference:
 
@@ -794,6 +794,8 @@ To check revision fencing, submit a request, change its reference fact `revision
 The reference adds no real owner. Its facts and failure controls live in `workflow_reference_approval_facts`; use them only in the disposable database. Run `apps/web/examples/w7-workflow-reference.rs` at a private `BIND_ADDR` and matching `APP_ORIGIN` to exercise the shared pages in a browser — including starting signed out, following the exact `/workflow/approvals/{id}` link from the development mailbox, signing in to land directly on the request, changing the email preference on `/workflow/approvals`, and deciding the request.
 
 ### Upgrade notes for agents
+
+A job acting for a named user can now read the company’s submission rule with `optional_approval_submission_policy_on` or `approval_submission_policy_on`. No caller changes are required. Keep the owner’s submission checks and finish directly only when the optional lookup returns `None`. A published rule still requires a person to submit. Jobs cannot approve, reject or recall a request.
 
 Workflow's implementation modules are private. Move type imports under `definitions`, `engine`, `pending`, `process` and `runs` to their existing `bilibi_workflow` crate-root exports. Import the remaining public types directly: `outbox::{Listener, TransitionListener, TransitionEvent, DeliveryOutcome, DeliverySummary}` moves to the crate root, `history::Fact` becomes `HistoryFact`, and `history::Page` becomes `HistoryPage`. Existing root imports remain unchanged. `OwnedSubject`, `DependencyDefinition` and `MaintenanceSummary` are root public types. Use `SERVICE` for the Engine service ID. No existing business owner is converted to shared approval by this change.
 
