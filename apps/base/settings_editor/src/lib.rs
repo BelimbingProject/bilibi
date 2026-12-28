@@ -37,8 +37,6 @@ use std::sync::Arc;
 pub const GLOBAL_MANAGE: &str = "base.settings.global.manage";
 /// Offers the company picker; a company target is still proved per action.
 pub const COMPANY_MANAGE: &str = "base.settings.company.manage";
-pub const USER_MANAGE: &str = "base.settings.user.manage";
-pub const SUPPORT_OVERRIDE_MANAGE: &str = "base.settings.support-override.manage";
 /// Opens the delegated-setting list operation, which also feeds the Company
 /// settings rows of the Company customisations page.
 pub const TENANT_VIEW: &str = "base.settings.tenant.view";
@@ -158,8 +156,6 @@ inventory::submit! { Contribution::new(VOCABULARY, "base/settings_editor", prove
     capabilities: &[
         CapabilityDefinition::platform(GLOBAL_MANAGE),
         CapabilityDefinition::tenant(COMPANY_MANAGE),
-        CapabilityDefinition::tenant(USER_MANAGE),
-        CapabilityDefinition::tenant(SUPPORT_OVERRIDE_MANAGE),
         // The tenant's own settings are tenant setup (ADR 36).
         CapabilityDefinition::tenant(TENANT_VIEW).setup(),
         CapabilityDefinition::tenant(TENANT_MANAGE).setup(),
