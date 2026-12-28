@@ -506,8 +506,55 @@ async fn owner_companies(
     Ok(companies)
 }
 
-/// An address an archived company uses is part of that company's record and
-/// stays as it is. Persons do not freeze it: a
+/// The words for the first of `companies` whose record this scope may not
+/// change, naming the company and the permission to ask for. For a page; the
+/// write proves it with [`authorize_companies`].
+pub(crate) async fn change_refusal(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    companies: &[OrganisationId],
+) -> Result<Option<String>> {
+    for company in companies {
+        if !bilibi_company::may_change_record(client, scope, company.get()).await? {
+            return Ok(Some(company_refusal(client, scope, *company).await?));
+        }
+    }
+    Ok(None)
+}
+async fn company_refusal(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company: OrganisationId,
+) -> Result<String> {
+    let name = bilibi_company::identity(client, scope, company.get())
+        .await?
+        .ok_or(Error::NotFound)?
+        .display_name;
+    let next = bilibi_company::record_refusal(client, scope, company.get()).await?;
+    Ok(format!("{name} uses this address. {next}"))
+}
+/// An address is part of the record of every company that uses it, so a change
+/// to it needs the reach over each of them (ADR 19).
+pub(crate) async fn authorize_companies(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    companies: &[OrganisationId],
+) -> WriteResult<()> {
+    for company in companies {
+        match bilibi_company::authorize_record_target(client, scope, company.get(), UPDATE).await {
+            Ok(_) => {}
+            Err(Error::Forbidden) => {
+                return Err(Error::Refused(company_refusal(client, scope, *company).await?).into())
+            }
+            Err(error) => return Err(not_found(error)),
+        }
+    }
+    Ok(())
+}
+
+/// An address is part of the record of every company that uses it: the actor
+/// must reach each one ([`authorize_companies`]), and an archived one keeps it
+/// as it is. Persons do not freeze it: a
 /// Person has no employer in the party model, and an address can be shared.
 /// `keep_phone` keeps the stored phone whatever `input` holds: the
 /// `core.address.update` contract when its input leaves the phone out.
@@ -526,6 +573,7 @@ pub async fn update(
     restricted_input(&input, &masked)?;
     // Unlocked read only picks the companies to lock before the address.
     let companies = owner_companies(tx.sql(), scope, id).await?;
+    authorize_companies(tx.sql(), scope, &companies).await?;
     if companies.len() > 1 {
         bilibi_company::lock_company_writes(tx.sql(), scope).await?;
     }

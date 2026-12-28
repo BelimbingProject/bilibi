@@ -2,12 +2,14 @@
 //! Staff keep the company at their desk. The built-in Sales role adds and
 //! edits customers, the built-in Supply chain role vendors, and neither ever
 //! reaches one of the organisation's own companies, which need
-//! `admin.company.tenant-wide.manage`. An upgrade changes the built-in roles
+//! `admin.company.tenant-wide.manage`. An address follows every company that
+//! uses it. An upgrade changes the built-in roles
 //! and leaves a tenant's own roles alone, one named Sales included.
 //!
 //!     BILIBI_STAFF_REACH_DEMO=disposable cargo run -p bilibi-web --example staff-company-reach-walkthrough
 //!
 //! Use only a disposable database.
+use bilibi_address::{AddressId, AddressInput, AddressService, Update, WriteError};
 use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans};
 use bilibi_authz::{
     grants::{CreatedRole, Direct, Grants},
@@ -86,6 +88,7 @@ impl PlanAuthority for Person<'_> {
 struct Proof<'a> {
     app: &'a bilibi_web::App,
     plans: &'a Plans,
+    addresses: &'a AddressService,
     checking: bilibi_walkthrough_fixture::Checking,
 }
 impl Proof<'_> {
@@ -248,6 +251,12 @@ impl Proof<'_> {
 fn address(company: impl Into<Value>) -> Value {
     json!({"company_id": company.into(), "address": {"label": "Office", "line1": "1 Harbour Road"}, "attachment": {"kinds": ["billing"]}})
 }
+fn new_line(address: (i64, i64, String), line: &str) -> (&'static str, Value) {
+    (
+        "core.address.update",
+        json!({"address_id": address.0, "version": address.1, "address": {"label": "Office", "line1": line}}),
+    )
+}
 fn contact(company: impl Into<Value>, name: &str) -> Value {
     json!({"company_id": company.into(), "name": name})
 }
@@ -263,6 +272,118 @@ impl Proof<'_> {
             .await
             .map_err(|error| format!("{sql}: {error}"))?
             .get(0))
+    }
+    /// A saved address used by `companies`, as id, version and first line.
+    async fn office(&self, companies: &[i64]) -> Result<(i64, i64, String)> {
+        let id: i64 = self
+            .checking
+            .query_one(
+                "INSERT INTO addresses(tenant_id,label,line1) VALUES(1,'Office','1 Harbour Road') RETURNING id",
+                &[],
+            )
+            .await?
+            .get(0);
+        for company in companies {
+            self.checking
+                .execute(
+                    "INSERT INTO address_attachments(tenant_id,address_id,organisation_id) VALUES(1,$1,$2)",
+                    &[&id, company],
+                )
+                .await?;
+        }
+        self.saved_address(id).await
+    }
+    async fn saved_address(&self, id: i64) -> Result<(i64, i64, String)> {
+        let row = self
+            .checking
+            .query_one(
+                "SELECT version,line1 FROM addresses WHERE tenant_id=1 AND id=$1",
+                &[&id],
+            )
+            .await?;
+        Ok((id, row.get(0), row.get(1)))
+    }
+    /// The facade's own answer, with no review before it.
+    async fn move_address(
+        &self,
+        db: &mut Db,
+        person: &Person<'_>,
+        address: &(i64, i64, String),
+        line: &str,
+    ) -> Result<bilibi_address::WriteResult<()>> {
+        let scope = person.scope(db).await?;
+        let update = Update {
+            version: address.1,
+            address: AddressInput {
+                label: Some("Office".into()),
+                line1: Some(line.into()),
+                ..AddressInput::default()
+            },
+        };
+        Ok(self
+            .addresses
+            .update(db, &scope, AddressId::new(address.0)?, &update)
+            .await
+            .map(|_| ()))
+    }
+    /// An address used by `companies` is refused as a reviewed operation and
+    /// by the facade, says `expected`, and stays as it was.
+    async fn address_closed(
+        &self,
+        db: &mut Db,
+        person: &Person<'_>,
+        companies: &[i64],
+        expected: &str,
+    ) -> Result<()> {
+        let before = self.office(companies).await?;
+        match self
+            .write(db, person, &[new_line(before.clone(), "2 Hill Road")])
+            .await?
+        {
+            Err(words) if words.contains("uses this address") && words.contains(expected) => {}
+            other => {
+                return Err(format!("the address of {companies:?} answered {other:?}").into());
+            }
+        }
+        match self
+            .move_address(db, person, &before, "2 Hill Road")
+            .await?
+        {
+            Err(WriteError::Access(Error::Refused(words))) if words.contains(expected) => {}
+            other => {
+                return Err(format!("the facade answered {other:?} for {companies:?}").into());
+            }
+        }
+        require(
+            self.saved_address(before.0).await? == before,
+            format!("a refused change moved the address of {companies:?}"),
+        )?;
+        println!("  refused: changing the address of company {companies:?} ({expected})");
+        Ok(())
+    }
+    async fn address_open(
+        &self,
+        db: &mut Db,
+        person: &Person<'_>,
+        companies: &[i64],
+    ) -> Result<()> {
+        let before = self.office(companies).await?;
+        self.write(db, person, &[new_line(before.clone(), "2 Hill Road")])
+            .await?
+            .map_err(|words| format!("the address of {companies:?} was refused: {words}"))?;
+        let reviewed = self.saved_address(before.0).await?;
+        require(
+            reviewed.2 == "2 Hill Road",
+            "the reviewed change was not saved",
+        )?;
+        self.move_address(db, person, &reviewed, "3 Hill Road")
+            .await??;
+        require(
+            self.saved_address(before.0).await?.2 == "3 Hill Road",
+            "the facade's change was not saved",
+        )?;
+        println!("  saved:   changing the address of company {companies:?}");
+        Ok(())
     }
     /// Every change to a company's own record that someone without reach is
     /// refused, and the record they still read.
@@ -304,6 +425,8 @@ impl Proof<'_> {
             )
             .await?;
         }
+        self.address_closed(db, person, &[id], "not edit it")
+            .await?;
         let answer = self.files(db, person, id, FileOperation::Create).await?;
         require(
             matches!(answer, Err(Error::Forbidden)),
@@ -335,6 +458,7 @@ impl Proof<'_> {
             ],
         )
         .await?;
+        self.address_open(db, person, &[id]).await?;
         self.files(db, person, id, FileOperation::Create).await??;
         println!("  allowed: adding a file to company {id}");
         Ok(())
@@ -358,6 +482,9 @@ async fn main() -> Result<()> {
         .get::<Authentication>("base/tenancy.authentication")?;
     let grants = app.services.get::<Grants>("base/authz.grants")?;
     let plans = app.services.get::<Plans>("base/agent_api.plans")?;
+    let addresses = app
+        .services
+        .get::<AddressService>(bilibi_address::SERVICE)?;
     let sam = Person {
         auth: &auth,
         user: SAM,
@@ -369,6 +496,7 @@ async fn main() -> Result<()> {
     let proof = Proof {
         app: &app,
         plans: &plans,
+        addresses: &addresses,
         checking: bilibi_walkthrough_fixture::checking().await?,
     };
 
@@ -499,6 +627,16 @@ async fn main() -> Result<()> {
     ] {
         proof.closed(db, &sam, id, customer).await?;
     }
+    // An address belongs to every company that uses it, and to nobody's
+    // record while no company does.
+    proof.address_open(db, &sam, &[DESK]).await?;
+    proof.address_open(db, &sam, &[]).await?;
+    proof
+        .address_closed(db, &sam, &[DESK, CUSTOMER], "Edit customers")
+        .await?;
+    proof
+        .address_closed(db, &sam, &[DESK, VENDOR], "Edit vendors")
+        .await?;
     proof
         .refused(
             db,
@@ -647,6 +785,33 @@ async fn main() -> Result<()> {
             proof.open(db, &sam, id).await?;
         }
         proof.closed(db, &sam, others, right).await?;
+        proof.address_open(db, &sam, &[DESK, theirs]).await?;
+        proof.address_open(db, &sam, &[theirs, BOTH]).await?;
+        proof
+            .address_closed(db, &sam, &[theirs, others], other_perm)
+            .await?;
+        // One plan is one decision: a step out of reach saves none of it.
+        let (mine, not_mine) = (
+            proof.office(&[theirs]).await?,
+            proof.office(&[others]).await?,
+        );
+        let mixed = proof
+            .write(
+                db,
+                &sam,
+                &[
+                    new_line(mine.clone(), "4 Hill Road"),
+                    new_line(not_mine.clone(), "4 Hill Road"),
+                ],
+            )
+            .await?;
+        require(
+            matches!(&mixed, Err(words) if words.contains(other_perm))
+                && proof.saved_address(mine.0).await? == mine
+                && proof.saved_address(not_mine.0).await? == not_mine,
+            format!("a plan with both addresses answered {mixed:?}"),
+        )?;
+        println!("  refused: one plan that changes {theirs}'s and {others}'s addresses");
         for own in [SISTER, SUBSIDIARY, HOLDING] {
             proof.closed(db, &sam, own, right).await?;
         }
@@ -988,6 +1153,12 @@ async fn main() -> Result<()> {
     for id in [SISTER, SUBSIDIARY, HOLDING, CUSTOMER, VENDOR] {
         proof.edits(db, &sam, id, "+60 3 5555 5555").await?;
     }
+    // This person's own role keeps companies, not addresses; Staff adds those.
+    grants.assign_role(db, &manager, SAM, staff, true).await?;
+    proof
+        .address_open(db, &sam, &[DESK, SISTER, HOLDING, CUSTOMER, VENDOR])
+        .await?;
+    grants.assign_role(db, &manager, SAM, staff, false).await?;
     proof
         .allowed(
             db,
