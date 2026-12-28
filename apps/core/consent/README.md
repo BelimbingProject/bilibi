@@ -97,8 +97,8 @@ All tables carry `tenant_id` and `company_id`. A subject is either one Core pers
 - Input: `SuppressionCheck { company_id, contact, channel, reasons }`. The contact is a person, an address, or both; the channel is the one the message goes on (not `any`); at least one reason.
 - Matches: the person, the normalised address, or the address's keyed hash after an erasure, in that company and tenant, on that channel, still active. Consent decisions and purposes are not read.
 - Private: no suppression row, id or evidence comes back, and nothing is logged.
-- Access: `core.consent.check` and work in the company, proved again on the caller's connection or transaction, which it reads (no second pooled connection). The Suppressions list key `core.consent.suppressions.view` is not needed, so an Activity organizer (Staff) can ask.
-- Runtime proof: `cargo run -p bilibi-consent --example suppression-check-proof --locked` (`seed` first, `BILIBI_DISPOSABLE_CONSENT_DEMO=yes`) on a disposable database, or `scripts/run-walkthroughs.sh consent-suppression-check`. A Staff organizer without the list key is refused the list, passes an unsuppressed guest, and is stopped at hard-bounced and complained-about addresses and people; an unrequested reason, another channel, another company, a lifted suppression and tenant 2's rows stop nothing; no desk, another tenant's company, invalid input and a revoked role are refused.
+- Access: `core.consent.check` and work in the company, proved again on the caller's connection or transaction, which it reads (no second pooled connection). The Suppressions list key `core.consent.suppressions.view` is not needed, so an organiser with Consent handler can ask.
+- Runtime proof: `cargo run -p bilibi-consent --example suppression-check-proof --locked` (`seed` first, `BILIBI_DISPOSABLE_CONSENT_DEMO=yes`) on a disposable database, or `scripts/run-walkthroughs.sh consent-suppression-check`. A Consent handler without the list key is refused the list, passes an unsuppressed guest, and is stopped at hard-bounced and complained-about addresses and people; an unrequested reason, another channel, another company, a lifted suppression and tenant 2's rows stop nothing; no desk, another tenant's company, invalid input and a revoked role are refused.
 
 ## Facade
 
@@ -123,7 +123,7 @@ The crate root exports `Consent`, its inputs and its result types. Every method 
 
 The public capability keys:
 
-| Key | Opens | `tenant_owner` | `staff` |
+| Key | Opens | `tenant_owner` | `consent_handler` |
 | --- | --- | --- | --- |
 | `core.consent.view` | The Consent panel on a contact: `for_person`, `history`, `preview`, the purposes | Yes | Yes |
 | `core.consent.record` | Recording a grant or withdrawal | Yes | Yes |

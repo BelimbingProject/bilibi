@@ -400,7 +400,7 @@ const ALERT_COLLEAGUE: &str = "core.user.notification.alert_colleague";
 const COLLEAGUES: &str = "core.user.notification.colleague.list";
 
 /// Alerts an AI connection sends: to its person, to a colleague, and what
-/// stops one. The staff colleague holds the permission through the Staff role.
+/// stops one. The staff colleague holds the permission through the Alert sender role.
 async fn alerts(
     db: &mut Db,
     app: &bilibi_web::App,
@@ -458,7 +458,7 @@ async fn alerts(
         "and goes to the email channel that person turned on",
     )?;
 
-    // A colleague, found by name by someone in the Staff role, not before.
+    // A colleague, found by name only after the Alert sender role is assigned.
     let without = colleague_agent.request(None).scope(db).await?;
     ensure(
         contracts
@@ -469,7 +469,7 @@ async fn alerts(
     )?;
     checker
         .execute(
-            "INSERT INTO principal_roles(tenant_id,user_id,role_id) SELECT 1,$1,id FROM roles WHERE tenant_id=1 AND is_system AND code='staff'",
+            "INSERT INTO principal_roles(tenant_id,user_id,role_id) SELECT 1,$1,id FROM roles WHERE tenant_id=1 AND is_system AND code='alert_sender'",
             &[&colleague.scope.user()],
         )
         .await?;

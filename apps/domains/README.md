@@ -16,9 +16,9 @@ The top bar retains the selected desk on every staff page. Tenant-wide pages sho
 
 ## Staff role
 
-Add your everyday keys to the contributed Staff role, and the same keys to `tenant_owner`.
+Use `RoleDefinition::staff(&[..])` for self-service and records already shared with the reader. Include those permissions in `tenant_owner` too.
 
-- In each module's vocabulary contribution, list `RoleDefinition::staff(&[..])` beside its `tenant_owner` role. Staff is how an invited person works in every installed Domain, so list every tenant permission your pages outside Administration use, deleting included. Leave out only keys of an Administration page, keys that oversee other people's private records and keys only a system principal uses; a tenant narrows a copy of Staff for a department.
+- Add business operations to the relevant job with `RoleDefinition::extension`, or declare a job with `RoleDefinition::job` in its owning module. Include the permissions that other modules check when called by the acting person.
 - Never give Staff a key that opens a page under Administration (a connection, an integration or a system page): boot refuses it, and also a Staff key `tenant_owner` lacks ([Authz](../base/authz/README.md)).
 - Check with `cargo run -p bilibi-web --example staff-role` while your Domain is mounted.
 

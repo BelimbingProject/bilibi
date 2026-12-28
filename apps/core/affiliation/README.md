@@ -47,9 +47,7 @@ catalog restrictions cover audit evidence. Mutations and actions commit in one
 `MutationTransaction`; failure rolls back both and publishes nothing.
 `subscribe()` publishes tenant, Affiliation, Person and Organisation IDs only
 after commit. Consumers filter by tenant and reauthorize; fan-out is in process.
-Tenant Owner and the fixture's manager receive all
-commands, Staff all but import (see [Bulk Data](../../base/bulk_data/README.md#administration--bulk-data) for Imports), the fixture's clerk create/update, viewer read/list. Roles never follow from a
-business affiliation.
+Tenant Owner and the fixture's manager receive all commands. Sales and Supply chain can list, read, create, update and unlink affiliations. HR can list, read, create, update and prove employment links. Assign [imports](../../base/bulk_data/README.md#administration--bulk-data) (and unlinking for other roles) separately. The fixture's clerk can create and update, and its viewer can list and read. A business affiliation never assigns a role.
 
 ## Contact directory columns
 

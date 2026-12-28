@@ -63,7 +63,7 @@ inventory::submit! {Module{
 }}
 inventory::submit! {Contribution::new(VOCABULARY,"core/team",provenance!(),&VocabularyContribution{
     domains:&["teams"],verbs:&["view","manage"],capabilities:&[C::tenant(VIEW),C::tenant(MANAGE)],
-    roles:&[RoleDefinition{code:"tenant_owner",name:"Tenant Owner",description:"Contributed system role; reconciled explicitly",grant_all:false,capabilities:&[VIEW,MANAGE]},RoleDefinition::staff(&[VIEW,MANAGE])],system_principals:&[],
+    roles:&[RoleDefinition{code:"tenant_owner",name:"Tenant Owner",description:"Contributed system role; reconciled explicitly",grant_all:false,capabilities:&[VIEW,MANAGE]},RoleDefinition::job("team_manager", "Team manager", "Maintains teams and their members.", &[VIEW, MANAGE])],system_principals:&[],
 })}
 // `teams.manage` is the authority to choose staff for a team.
 bilibi_user::declare_staff_assignment!("core/team", bilibi_user::StaffAssignment::new(MANAGE));

@@ -289,6 +289,9 @@ async fn preview_update_on(
     let scope = users()?.fresh(sql, scope).await?;
     reject_impersonation(&scope).map_err(account_error)?;
     bilibi_authz::authorize_key(sql, &scope, UPDATE).await?;
+    if matches!(&change, Change::Person(Some(_))) {
+        crate::identity::authorize_person_link(sql, &scope).await?;
+    }
     if matches!(&change, Change::Person(_)) {
         reject_self_binding(&scope, user)?;
     }
@@ -306,7 +309,6 @@ async fn preview_update_on(
         return Err(bilibi_agent_api::record_changed(account.version));
     }
     if let Change::Person(Some(person)) = &change {
-        crate::identity::authorize_person_link(sql, &scope).await?;
         bilibi_person::check_account_binding(sql, &scope, *person)
             .await
             .map_err(|error| match error {

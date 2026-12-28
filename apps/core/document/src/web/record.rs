@@ -782,7 +782,11 @@ impl Detail {
         let mut body = render(SectionHeading {
             id: "document-duplicates-heading",
             title: "Possible duplicates",
-            description: "Documents you may see with the same file, link or name.",
+            description: if may_merge {
+                "Documents with the same file, link or name."
+            } else {
+                "To merge documents, ask an administrator for merge permission and the owner for full access to both documents."
+            },
             ..SectionHeading::default()
         })?;
         let mut ids = Vec::with_capacity(duplicates.len());

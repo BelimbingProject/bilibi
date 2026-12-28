@@ -1,9 +1,10 @@
-//! Running proof of the contributed Staff role (`bilibi_authz::STAFF_ROLE`):
-//! the composed catalog boots, its Staff holds the named everyday keys and
-//! none of the named withheld keys, Tenant Owner holds the role keys that
-//! giving Staff needs, and boot refuses a Staff key that opens an
-//! Administration page or that Tenant Owner lacks. Needs no
-//! database; exits non-zero on any unexpected outcome.
+//! Running proof of the contributed Staff role (`bilibi_authz::STAFF_ROLE`)
+//! and built-in job roles: the composed catalog boots, Staff holds only the
+//! named Platform self-service keys and none of the named withheld keys, each
+//! built-in job role holds its expected keys, Tenant Owner holds the role keys
+//! that giving Staff needs, and boot refuses a Staff key that opens an
+//! Administration page or that Tenant Owner lacks. Needs no database; exits
+//! non-zero on any unexpected outcome.
 //!
 //!     cargo run -p bilibi-web --example staff-role
 //!
@@ -87,16 +88,18 @@ const WITHHELD: &[&str] = &[
     "admin.company.create",
     "admin.company.delete",
 ];
-/// Work outside Administration that Staff is for: reading and keeping the
-/// shared business records, deleting included.
+/// Only personal work and material the reader may already open.
 const EVERYDAY: &[&str] = &[
-    "admin.company.list",
-    "admin.person.retire",
-    "core.consent.view",
-    "products.view",
-    "products.prices.manage",
-    "teams.manage",
-    "reports.share",
+    "base.records.view",
+    "base.search.records.list",
+    "reports.view",
+    "workflow.approvals.view",
+    "agent.chat.view",
+    "core.activity.view",
+    "core.activity.manage",
+    "core.document.view",
+    "core.document.download",
+    "core.document.manage",
 ];
 /// What a customer tenant's owner needs to give Staff: open Roles, read and
 /// copy a role, and assign one (Authz's README, Tenant Owner).
@@ -106,6 +109,85 @@ const OWNER_GIVES: &[&str] = &[
     "admin.authz.role.create",
     "admin.authz.role.update",
 ];
+
+/// Each job carries what it needs for its own work. Mounted modules can add
+/// their own keys, so check for the required grants on each job.
+fn jobs(vocabulary: &Vocabulary) -> bool {
+    let mut ok = true;
+    for (code, expected) in [
+        (
+            "sales",
+            &[
+                "admin.company.customer.manage",
+                "admin.company.update",
+                "admin.affiliation.unlink",
+                "products.view",
+            ][..],
+        ),
+        (
+            "supply_chain",
+            &[
+                "admin.company.vendor.manage",
+                "admin.company.update",
+                "admin.affiliation.unlink",
+            ],
+        ),
+        (
+            "hr",
+            &[
+                "admin.person.update",
+                "admin.company.view",
+                "admin.affiliation.prove",
+                "admin.address.update",
+            ],
+        ),
+        (
+            "consent_handler",
+            &[
+                "core.consent.view",
+                "core.consent.record",
+                "core.consent.check",
+            ],
+        ),
+        ("team_manager", &["teams.view", "teams.manage"]),
+        ("product_maintainer", &["products.view", "products.manage"]),
+        ("pricing_lead", &["products.view", "products.prices.manage"]),
+        (
+            "knowledge_editor",
+            &["core.knowledge.view", "core.knowledge.author"],
+        ),
+        (
+            "knowledge_publisher",
+            &["core.knowledge.view", "core.knowledge.publish"],
+        ),
+        ("document_steward", &["core.document.merge"]),
+        ("alert_sender", &["core.user.notification.send"]),
+        (
+            "report_author",
+            &["reports.view", "reports.author", "reports.share"],
+        ),
+        (
+            "report_exporter",
+            &["reports.view", "reports.export", "reports.schedule"],
+        ),
+        ("list_curator", &["grid.views.share"]),
+    ] {
+        let role = &vocabulary.roles[code];
+        for key in expected {
+            if role.definition.grant_all || !role.capabilities.contains(key) {
+                println!("Unexpected grant set for {code}, expected {key}");
+                ok = false;
+            }
+        }
+        if !matches!(code, "sales" | "supply_chain")
+            && role.capabilities.contains("admin.affiliation.unlink")
+        {
+            println!("Unexpected admin.affiliation.unlink grant on {code}");
+            ok = false;
+        }
+    }
+    ok
+}
 
 /// Prints what the composed Staff holds, by contributing module, and checks
 /// it and Tenant Owner against the lists above, which name keys from the
@@ -132,6 +214,15 @@ fn report(vocabulary: &Vocabulary) -> bool {
         .filter(|key| !staff.capabilities.contains(*key))
         .collect();
     println!("Withheld keys Staff holds: {held:?}; everyday keys Staff lacks: {missing:?}");
+    let extra: Vec<_> = staff
+        .capabilities
+        .iter()
+        .filter(|key| {
+            let module = vocabulary.capabilities[*key].provenance.module;
+            (module.starts_with("base/") || module.starts_with("core/")) && !EVERYDAY.contains(key)
+        })
+        .collect();
+    println!("Unexpected Platform keys: {extra:?}");
     let owner = &vocabulary.roles["tenant_owner"];
     let cannot: Vec<_> = OWNER_GIVES
         .iter()
@@ -153,7 +244,9 @@ fn report(vocabulary: &Vocabulary) -> bool {
     println!(
         "Desk setup={desk_setup}, user.update non-setup={update_not_setup}, owner+editor hold desk={desk_roles}"
     );
-    held.is_empty()
+    jobs(vocabulary)
+        && held.is_empty()
+        && extra.is_empty()
         && missing.is_empty()
         && cannot.is_empty()
         && desk_setup

@@ -49,7 +49,11 @@ inventory::submit! {Module{
 }}
 inventory::submit! {Contribution::new(VOCABULARY,"core/product",provenance!(),&VocabularyContribution{
     domains:&["products"],verbs:&["view","manage"],capabilities:&[C::tenant(VIEW),C::tenant(MANAGE),C::company(PRICES_MANAGE)],
-    roles:&[RoleDefinition{code:"tenant_owner",name:"Tenant Owner",description:"Contributed system role; reconciled explicitly",grant_all:false,capabilities:&[VIEW,MANAGE,PRICES_MANAGE]},RoleDefinition::staff(&[VIEW,MANAGE,PRICES_MANAGE])],system_principals:&[],
+    roles:&[RoleDefinition{code:"tenant_owner",name:"Tenant Owner",description:"Contributed system role; reconciled explicitly",grant_all:false,capabilities:&[VIEW,MANAGE,PRICES_MANAGE]},
+        RoleDefinition::extension(bilibi_company::SALES_ROLE, &[VIEW]),
+        RoleDefinition::job("product_maintainer", "Product maintainer", "Maintains shared product details.", &[VIEW, MANAGE]),
+        RoleDefinition::job("pricing_lead", "Pricing lead", "Sets selling prices for products.", &[VIEW, PRICES_MANAGE]),
+    ],system_principals:&[],
 })}
 macro_rules! route{($id:literal,$path:literal,$operation:literal,$scope:expr)=>{inventory::submit!{Contribution::new(ROUTES,$id,provenance!(),&Route{company_scope:$scope,method:Method::Get,path:$path,service:PAGES,operation:$operation,access:Access::Capability(VIEW),framed:true})}};}
 route!(

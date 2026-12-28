@@ -941,12 +941,12 @@ pub async fn holds_everything_of(
     Ok(true)
 }
 
-/// Whether `target` holds authority beyond everyday work that the actor lacks:
-/// a full-access role the actor does not have, or a key outside the tenant's
-/// Staff role that the actor does not reach in full. Editing a name or a
-/// Person link on such an account is refused, so a desk administrator cannot
-/// change an owner, while an ordinary Staff account stays editable. Compared
-/// in the same companies as [`holds_everything_of`]. A read: nothing is logged.
+/// Whether `target` holds authority beyond the tenant's Staff role that the
+/// actor lacks: a full-access role the actor does not have, or a key outside
+/// Staff that the actor does not reach in full. Refused for name/Person edits
+/// and password recovery, so Staff-only accounts stay editable by Tenant Admin
+/// or User Editor, while job-role holders need full matching rights or Tenant
+/// Owner. Compared as in [`holds_everything_of`]. A read: nothing is logged.
 pub async fn holds_owner_authority(
     client: &impl GenericClient,
     scope: &Scope,

@@ -31,7 +31,7 @@ inventory::submit! { Contribution::new(VOCABULARY, "core/affiliation", Provenanc
     domains: &[], verbs: &["unlink", "prove"],
     capabilities: &[C::tenant(LIST), C::tenant(VIEW), C::tenant(CREATE), C::tenant(UPDATE), C::tenant(UNLINK), C::tenant(PROVE), C::tenant(IMPORT)],
     // Imports are under Administration.
-    roles: &[role("tenant_owner", "Tenant Owner", CAPS), RoleDefinition::staff(&[LIST, VIEW, CREATE, UPDATE, UNLINK, PROVE]), RoleDefinition::extension(bilibi_company::SALES_ROLE, EDITOR), RoleDefinition::extension(bilibi_company::SUPPLY_CHAIN_ROLE, EDITOR)],
+    roles: &[role("tenant_owner", "Tenant Owner", CAPS), RoleDefinition::extension("hr", &[LIST, VIEW, CREATE, UPDATE, PROVE]), RoleDefinition::extension(bilibi_company::SALES_ROLE, EDITOR), RoleDefinition::extension(bilibi_company::SUPPLY_CHAIN_ROLE, EDITOR)],
     system_principals: &[],
 }) }
 

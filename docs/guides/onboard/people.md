@@ -3,15 +3,15 @@
 Invite each person and give them the access they need for their work.
 
 1. Open **Users** in Administration and choose **+ User**. Enter the person's details and select their roles. The form offers **Staff** by default when you may give it.
-2. **Staff** gives access to everyday work across installed Domains and shared business records (on companies, only the person's current desk), without the Administration menu. Add **Sales** for someone who adds or edits customers and prospects, or **Supply chain** for someone who adds or edits vendors. Check that the chosen roles fit before sending the invitation.
-3. Give the person a desk at each company where they need to work, or turn on **All desks** on their user record if they work across every company. A desk lets them work in that company; their roles determine what they can do there.
-4. For a narrower role, open **Administration → Security → Access → Roles**, open **Staff**, and choose **Copy**. Give the copy a label such as Sales Manager, remove permissions the person does not need, and save it. Assign the copy instead of Staff.
+2. **Staff** lets people manage personal activities, chat with their bots and open shared documents, reports and approvals. Add **Sales** for customers and prospects, **Supply chain** for vendors and **HR** for employee contacts. A person can hold several roles.
+3. Each person gets a desk when they join. Give them additional desks where they work. To let them edit the company at their desk, assign the permissions to list, view and update companies.
+4. For a narrower job, open **Administration → Security → Access → Roles**, open the closest job role and choose **Copy**. Name the copy, remove permissions the person does not need and save. Assign the copy alongside Staff.
 
-The copy belongs to your tenant and does not automatically gain permissions when Staff changes. Review it when installed features change.
+The copy belongs to your tenant and does not automatically gain permissions when the original changes. Review it when installed features change.
 
 ## Tenant Admin
 
-Give **Tenant Admin** to someone who looks after the workspace's people and desks without owning the workspace. They can open Users, give and remove desks in any of its companies, read and update staff accounts (including sending password recovery), and link a person to an account.
+Give **Tenant Admin** to someone who looks after the workspace's people and desks without owning the workspace. They can open Users, view accounts, and give or remove desks in any company of the workspace. For accounts that hold only **Staff**, they can also update the account name, link or unlink a person, and send password recovery; an account holding a job role can be managed only by someone who also holds those rights in full or by the **Tenant Owner**.
 
 They cannot change the workspace's owners or roles, rename or delete it, see another workspace, set up single sign-on (SSO), or see billing. For role administration, use **Tenant Owner**.
 

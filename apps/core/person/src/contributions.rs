@@ -43,9 +43,9 @@ const fn role(
 }
 inventory::submit! { Contribution::new(VOCABULARY, "core/person", Provenance { module: "core/person", source: file!(), line: line!() }, &VocabularyContribution {
     domains: &["core"], verbs: &["retire"],
-    capabilities: &[C::portal(crate::PORTAL), C::tenant(LIST), C::tenant(VIEW), C::tenant(CREATE), C::tenant(UPDATE), C::tenant(RETIRE), C::platform(SYSTEM_MANAGE), C::tenant(IMPORT), C::tenant(EXPORT), C::tenant(BULK_UPDATE)],
+    capabilities: &[C::portal(crate::PORTAL), C::tenant(LIST).describe("List contacts"), C::tenant(VIEW).describe("View contacts"), C::tenant(CREATE), C::tenant(UPDATE), C::tenant(RETIRE), C::platform(SYSTEM_MANAGE), C::tenant(IMPORT), C::tenant(EXPORT), C::tenant(BULK_UPDATE)],
     // Imports, exports and bulk updates are under Administration.
-    roles: &[role("tenant_owner", "Tenant Owner", CAPS), RoleDefinition::staff(&[LIST, VIEW, CREATE, UPDATE, RETIRE]), RoleDefinition::extension("tenant_admin", &[LIST])],
+    roles: &[role("tenant_owner", "Tenant Owner", CAPS), RoleDefinition::job("hr", "HR", "Keeps contacts, addresses and employment links.", &[LIST, VIEW, CREATE, UPDATE]), RoleDefinition::extension("tenant_admin", &[LIST])],
     system_principals: &[],
 }) }
 

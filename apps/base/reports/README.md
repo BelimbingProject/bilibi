@@ -35,7 +35,7 @@ Prepared files retain a deduplicated set of the reference ids and optional label
 
 ## Facade
 
-`Reports` (service `base/reports.reports`). Reads use the caller's unit of work; writes take the caller's `MutationTransaction`. The `tenant_owner` and `staff` roles hold `reports.view`, `.author`, `.share`, `.export` and `.schedule`; `tenant_owner` also holds `reports.manage`, which edits the Reports settings.
+`Reports` (service `base/reports.reports`). Reads use the caller's unit of work; writes take the caller's `MutationTransaction`. Staff holds `reports.view`. Report author adds `reports.author` and `reports.share`. Report exporter adds `reports.export` and `reports.schedule`. Tenant Owner holds all five plus `reports.manage` for settings.
 
 | Call | Needs | Does |
 |---|---|---|

@@ -19,7 +19,7 @@ to 1–100, can exclude an existing ID and includes retired identities. It propo
 candidates without choosing, merging or linking them.
 
 Every public read and write gates on contributed `admin.person.*` capabilities, except the customer's own portal door, which asks for the portal capability `core.person.portal.manage` (see [The customer's own details on the portal](#the-customers-own-details-on-the-portal)).
-The tenant-owner role receives all Person commands; Staff receives list, view, create, update and retire (see [Bulk Data](../../base/bulk_data/README.md#administration--bulk-data) for the separate import, export and bulk update pages). The walkthrough fixture's
+Tenant Owner receives all Person commands. HR, Sales and Supply chain can list, view, create and update contacts. Assign retirement separately (see [Bulk Data](../../base/bulk_data/README.md#administration--bulk-data) for the separate import, export and bulk update pages). The walkthrough fixture's
 manager receives all too, its clerk can create and edit and its viewer can read/list. The walkthrough reconciles its disposable fixture before making calls.
 `admin.person.system.manage` additionally requires the explicit platform operator.
 No Person identity, agent kind or role declaration grants capabilities itself.

@@ -46,7 +46,7 @@ Domains contribute a Module Registry `Embed` with `EmbedContext::Record { kind: 
 | `core.product.create`, `core.product.update` | `products.manage` |
 | `core.product.price.add` | `products.prices.manage` |
 
-All writes are reviewed operation contracts. The browser calls those same contracts through `PageContracts`. The tenant owner and Staff roles receive these capabilities; grants and direct denials follow Authz.
+All writes are reviewed operation contracts. The browser calls those same contracts through `PageContracts`. Tenant Owner receives all three permissions. Sales can read products and prices. Product maintainer can also edit product details. Pricing lead can read products and set selling prices.
 
 ## Where to go next
 

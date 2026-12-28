@@ -44,10 +44,10 @@ Provenance { module: "base/grid", source: file!(), line: line!() },
 &VocabularyContribution {
     domains: &["grid"],
     verbs: &["share"],
-    capabilities: &[CapabilityDefinition::tenant(SHARE)],
+    capabilities: &[CapabilityDefinition::tenant(SHARE).describe("Share list views")],
     roles: &[
         RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &[SHARE] },
-        RoleDefinition::staff(&[SHARE]),
+        RoleDefinition::job("list_curator", "List curator", "Shares saved list views with roles or everyone.", &[SHARE]),
     ],
     system_principals: &[],
 }) }

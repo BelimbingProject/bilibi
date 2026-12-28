@@ -27,12 +27,12 @@ Audiences form a three-rung visibility ladder (`internal`, `partner`, `external`
 
 | Reader | Scope and capability | May read | Never sees |
 | --- | --- | --- | --- |
-| Staff and a staff person's AI | `Scope` + `core.knowledge.view` (`staff`, `tenant_owner`) | All published unexpired articles (`internal`, `partner`, `external`), drafts, revision history, passages, citations and gaps | Other tenants; restricted fields on linked records |
+| Staff and a staff person's AI | `Scope` + `core.knowledge.view` (`knowledge_editor`, `knowledge_publisher`, `tenant_owner`) | All published unexpired articles (`internal`, `partner`, `external`), drafts, revision history, passages, citations and gaps | Other tenants; restricted fields on linked records |
 | Portal account | `PortalScope` + `portal.knowledge.view` (`portal_customer`, while `knowledge.portal_enabled` is on) | Current published, unexpired `external` articles and attachments allowed by Media; own usefulness vote | `internal` and `partner` articles, drafts, expired revisions, staff names, total vote/view counts, linked records |
 | Domain bot AI | System `Scope` + `core.knowledge.customer.view` only | Current published, unexpired `external` passages via `Knowledge::ask_customer` | `internal` and `partner` articles, drafts, revision history, or writes beyond `Knowledge::record_gap_in` |
 
-- `core.knowledge.author` (`staff`, `tenant_owner`): create and edit drafts, auto-fork revisions, attach files, link records and create translations.
-- `core.knowledge.publish` (`staff`, `tenant_owner`): publish directly when no company approval rule is active, publish approved revisions, and execute scheduled due publication and expiry (`core-knowledge-publishing`).
+- `core.knowledge.author` (`knowledge_editor`, `tenant_owner`): create and edit drafts, auto-fork revisions, attach files, link records and create translations.
+- `core.knowledge.publish` (`knowledge_publisher`, `tenant_owner`): publish directly when no company approval rule is active, publish approved revisions, and execute scheduled due publication and expiry (`core-knowledge-publishing`).
 - `core.knowledge.approve` (`tenant_owner`): decide submitted reviews, unpublish live revisions and mark translations up to date.
 - `core.knowledge.manage` (`tenant_owner`): manage categories, templates, languages, approval rules, unlocked drafts authored by other staff, gap dismissal and tenant knowledge settings.
 
