@@ -49,10 +49,10 @@ inventory::submit! { Contribution::new(VOCABULARY, "core/user", Provenance { mod
         RoleDefinition::job("user_viewer", "User Viewer", "Read-only access to user management.", READ),
         RoleDefinition::job("user_editor", "User Editor", "Read-write access to user management.", ALL),
         RoleDefinition::job("tenant_owner", "Tenant Owner", "Contributed system role; reconciled explicitly", ALL),
-        // Runs the tenant's people and desks without owning it: list, read and
-        // update staff accounts, link a Person (the picker is admin.person.list)
-        // and give or take a desk. No account creation, invitation, deletion or
-        // credential key.
+        // Runs the tenant's people and desks without owning it: list and read
+        // accounts, update Staff-only accounts and their Person links (the
+        // picker is admin.person.list), and give or take a desk. No account
+        // creation, invitation, deletion or credential key.
         RoleDefinition::extension("tenant_admin", &[LIST, VIEW, UPDATE, DESK_MANAGE, crate::alert_agent::SEND]),
         RoleDefinition::job("alert_sender", "Alert sender", "Sends alerts to colleagues through an AI connection.", &[crate::alert_agent::SEND]),
     ],

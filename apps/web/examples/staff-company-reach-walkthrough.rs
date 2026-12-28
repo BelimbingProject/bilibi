@@ -1405,7 +1405,10 @@ async fn main() -> Result<()> {
             db,
             &sam,
             "an HR contact at the desk",
-            &[("core.affiliation.contact.create", contact(DESK, "HR Contact"))],
+            &[(
+                "core.affiliation.contact.create",
+                contact(DESK, "HR Contact"),
+            )],
         )
         .await?;
     let hr_affiliation_id = hr_contact["results"][0]["result"]["result"]["affiliation"]["id"]

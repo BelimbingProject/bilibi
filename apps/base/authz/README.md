@@ -85,7 +85,7 @@ inside an owner transaction follow that transaction's commit/rollback.
 
 On **Create role**, select the **Company** the role is for and enter a **Label**, such as Sales Manager. The **Code** follows the label, for example `sales_manager`, until you edit it. Use lowercase letters, digits and underscores for the code. Both the label and the code must be unique across companies in the tenant. You can add a description and select permissions before saving. Search filters the permission list and keeps your selections.
 
-The copy icon on a role's page (custom or system, for someone who may create roles) opens Create role at `/authz/roles/create?copy=<id>` with that role's permissions selected and the label empty. Saving is the same create, so the copy is an editable custom role that reconciliation never changes: copy Staff into Finance Staff or Sales HOD, then adjust each. Like every created role, the copy grants each permission with `all` reach.
+The copy icon on a role's page (custom or system, for someone who may create roles) opens Create role at `/authz/roles/create?copy=<id>` with that role's permissions selected and the label empty. Saving is the same create, so the copy is an editable custom role that reconciliation never changes: copy a built-in job role such as Sales into Sales HOD, then adjust it. Like every created role, the copy grants each permission with `all` reach.
 
 - **No copy icon** on a full-access role or a role holding a portal permission (Portal customer): Create role makes neither.
 - **What is selected:** only the permissions the picker offers you, which are the ones you hold with `all` reach. The rest of the source role is left out, so everything selected is visible and can be unticked.

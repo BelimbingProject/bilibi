@@ -1,9 +1,10 @@
-//! Running proof of the contributed Staff role (`bilibi_authz::STAFF_ROLE`):
-//! the composed catalog boots, its Staff holds the named everyday keys and
-//! none of the named withheld keys, Tenant Owner holds the role keys that
-//! giving Staff needs, and boot refuses a Staff key that opens an
-//! Administration page or that Tenant Owner lacks. Needs no
-//! database; exits non-zero on any unexpected outcome.
+//! Running proof of the contributed Staff role (`bilibi_authz::STAFF_ROLE`)
+//! and built-in job roles: the composed catalog boots, Staff holds only the
+//! named Platform self-service keys and none of the named withheld keys, each
+//! built-in job role holds its expected keys, Tenant Owner holds the role keys
+//! that giving Staff needs, and boot refuses a Staff key that opens an
+//! Administration page or that Tenant Owner lacks. Needs no database; exits
+//! non-zero on any unexpected outcome.
 //!
 //!     cargo run -p bilibi-web --example staff-role
 //!
