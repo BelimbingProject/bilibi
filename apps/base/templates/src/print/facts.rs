@@ -28,6 +28,7 @@ pub enum PrintValue<'a> {
         currency: &'a str,
         places: u32,
     },
+    /// Printed as "6 Nov 2026" in the layout's language.
     Date(Date),
     Boolean(bool),
     Address(&'a [&'a str]),

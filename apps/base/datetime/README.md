@@ -47,6 +47,10 @@ definitions and the request-scoped display context presentation renders with.
   writes the same shape, and the shared date input (`forms::input` with
   `InputKind::Date`) reads and shows it. Do not format a date or an instant by
   hand in a template.
+- `date_in(language, date)` and `utc_in(language, at)` write the date of a
+  printed document, which has a language of its own and no reader: `20 May 2026`
+  in English, `20 Mei 2026` in Malay. A print layout calls them through
+  `CompiledPrint` (`base/templates`).
 - `Period` parses `period/from/to`, with inclusive days and the Last 30 days
   default. `bounds(zone)` converts to a half-open UTC range under the zone's
   real rules (23/25-hour days; a midnight gap starts at the first valid
