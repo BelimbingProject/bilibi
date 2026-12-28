@@ -299,12 +299,12 @@ Shared password, sign-in email and 2FA writes are not customer-administrator ope
 | Write | Also needs | Refusal |
 |---|---|---|
 | Remove a membership | The target is another member and the actor holds every permission that member holds | `AccountError::OwnAccount` or `AccountError::Outranked` |
-| Rename, link or unlink a Person, or send recovery email | The target holds no owner authority the actor lacks (`bilibi_authz::holds_owner_authority`) | `AccountError::Outranked` |
+| Rename, link or unlink a Person, or send recovery email | The target holds no full-access role or permission beyond Staff that the actor lacks in full (`bilibi_authz::holds_owner_authority`) | `AccountError::Outranked` |
 | Rename, link or unlink a Person, remove a membership, invite a member, or send recovery email | A session that is not impersonating | The owner refuses the write. |
 
 - "Holds everything" is `bilibi_authz::holds_everything_of`: every capability the account holds tenant-wide, in the actor's current company and in each company where it has a company role, and a full-access role only for an actor with one. It is the rule Authz already applies to giving a role (`apps/base/authz/README.md`).
-- A User Editor manages ordinary memberships but cannot delete an administrator's membership or write anyone's shared credentials.
-- Renaming another account needs `admin.user.update` and a target without owner authority the actor lacks, so a Tenant Admin can edit Staff accounts but not a Tenant Owner's.
+- A User Editor manages Staff-only memberships but cannot delete an account holding permissions it lacks or write anyone's shared credentials.
+- Renaming another account, linking or unlinking a Person, or sending recovery email needs `admin.user.update` and a target that passes `bilibi_authz::holds_owner_authority`: a Tenant Admin or User Editor can edit Staff-only accounts, whereas an account holding a job role can be managed only by someone who also holds those rights in full or by the Tenant Owner.
 - Proof: `identity-walkthrough` (`BILIBI_IDENTITY_DEMO=disposable`, on a freshly migrated database) runs the membership and impersonation refusals. `account-administration-parity` (`BILIBI_USER_DEMO=disposable`) proves the shared browser and AI Connect contracts.
 
 
