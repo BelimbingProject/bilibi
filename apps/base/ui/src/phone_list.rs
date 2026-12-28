@@ -5,7 +5,9 @@
 //! [`FlexTable::phone_columns`](crate::flex_table::FlexTable::phone_columns),
 //! then each column the person added to the page's own. An empty declaration
 //! picks the column that links to the record (or the first column), a status
-//! column, then up to two further columns.
+//! column, then up to two further columns. Any column whose cells hold row
+//! buttons or forms stays visible on the card's bottom actions row instead of
+//! being hidden.
 //!
 //! Figures you compare stay a compact table on a phone instead
 //! ([`FlexTable::phone_table`](crate::flex_table::FlexTable::phone_table)):
@@ -14,7 +16,8 @@
 
 use crate::flex_table::{ColumnType, FlexColumn, FlexRow, FlexTable};
 use crate::markup::{
-    find_tag_end, has_connection_status, opens_record as cell_opens_record, RowActions,
+    find_tag_end, has_action_control, has_action_link, has_connection_status, has_switch_control,
+    opens_record as cell_opens_record, RowActions,
 };
 use crate::Html;
 
@@ -24,6 +27,7 @@ pub enum PhoneRole {
     Name,
     Status,
     Field,
+    Actions,
 }
 
 impl PhoneRole {
@@ -32,11 +36,16 @@ impl PhoneRole {
             Self::Name => "name",
             Self::Status => "status",
             Self::Field => "field",
+            Self::Actions => "actions",
         }
     }
 
     pub fn is_field(self) -> bool {
         matches!(self, Self::Field)
+    }
+
+    pub fn is_actions(self) -> bool {
+        matches!(self, Self::Actions)
     }
 }
 
@@ -108,6 +117,55 @@ fn slot_has(rows: &[FlexRow], column: &FlexColumn, marker: &str) -> bool {
         row.slots
             .get(&column.id)
             .is_some_and(|html| html.as_str().contains(marker))
+    })
+}
+
+fn is_actions_name(column: &FlexColumn) -> bool {
+    let leaf = leaf(&column.spec);
+    leaf.eq_ignore_ascii_case("action")
+        || leaf.eq_ignore_ascii_case("actions")
+        || column.short_label.eq_ignore_ascii_case("action")
+        || column.short_label.eq_ignore_ascii_case("actions")
+}
+
+fn cell_has_actions(column: &FlexColumn, slot: &Html) -> bool {
+    let html = slot.as_str();
+    has_action_control(html) || (is_actions_name(column) && has_action_link(html))
+}
+
+fn has_visible_text(html: &str) -> bool {
+    let mut in_tag = false;
+    for byte in html.bytes() {
+        match byte {
+            b'<' => in_tag = true,
+            b'>' => in_tag = false,
+            _ if !in_tag && !byte.is_ascii_whitespace() => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+fn has_actions(rows: &[FlexRow], column: &FlexColumn) -> bool {
+    let mut any_slot = false;
+    let mut any_text = false;
+    for row in rows {
+        if let Some(html) = row.slots.get(&column.id) {
+            any_slot = true;
+            if cell_has_actions(column, html) {
+                return true;
+            }
+            any_text |= has_visible_text(html.as_str());
+        }
+    }
+    is_actions_name(column) && any_slot && !any_text
+}
+
+fn has_switch(rows: &[FlexRow], column: &FlexColumn) -> bool {
+    rows.iter().any(|row| {
+        row.slots
+            .get(&column.id)
+            .is_some_and(|html| has_switch_control(html.as_str()))
     })
 }
 
@@ -234,7 +292,7 @@ fn find_column(columns: &[FlexColumn], spec: &str) -> Option<usize> {
         .position(|column| column.spec == spec || column.id == spec)
 }
 
-fn layout(table: &FlexTable<'_>) -> Option<Layout> {
+fn layout(table: &FlexTable<'_>, actions: &[bool]) -> Option<Layout> {
     if table.columns.is_empty() {
         return None;
     }
@@ -244,7 +302,7 @@ fn layout(table: &FlexTable<'_>) -> Option<Layout> {
         .filter_map(|spec| find_column(&table.columns, spec))
         .collect();
     if declared.is_empty() {
-        return Some(default_layout(table));
+        return Some(default_layout(table, actions));
     }
     let name = declared[0];
     let mut status = None;
@@ -256,9 +314,12 @@ fn layout(table: &FlexTable<'_>) -> Option<Layout> {
         }
         if status.is_none()
             && (is_status(&table.columns[index])
-                || has_status_badge(&table.rows, &table.columns[index]))
+                || (!actions[index] && has_status_badge(&table.rows, &table.columns[index])))
         {
             status = Some(index);
+            continue;
+        }
+        if actions[index] {
             continue;
         }
         if count < EXPLICIT_MAX_FIELDS {
@@ -274,12 +335,21 @@ fn layout(table: &FlexTable<'_>) -> Option<Layout> {
 }
 
 /// Picked from the page's own columns: one the person added comes after them,
-/// so it never pushes a key field off the card.
-fn default_layout(table: &FlexTable<'_>) -> Layout {
+/// so it never pushes a key field off the card. Columns holding row buttons or
+/// forms are kept out of the field slots so they render on the bottom actions
+/// row without displacing key fields.
+fn default_layout(table: &FlexTable<'_>, actions: &[bool]) -> Layout {
     let name = table
         .columns
         .iter()
         .position(|column| opens_record(&table.rows, column))
+        .or_else(|| {
+            table
+                .columns
+                .iter()
+                .enumerate()
+                .position(|(index, column)| !column.added && !actions[index])
+        })
         .or_else(|| table.columns.iter().position(|column| !column.added))
         .unwrap_or(0);
     let status = table
@@ -289,14 +359,17 @@ fn default_layout(table: &FlexTable<'_>) -> Layout {
         .find(|(index, column)| *index != name && !column.added && is_status(column))
         .or_else(|| {
             table.columns.iter().enumerate().find(|(index, column)| {
-                *index != name && !column.added && has_status_badge(&table.rows, column)
+                *index != name
+                    && !column.added
+                    && !actions[*index]
+                    && has_status_badge(&table.rows, column)
             })
         })
         .map(|(index, _)| index);
     let mut fields = [None; EXPLICIT_MAX_FIELDS];
     let mut count = 0;
     for (index, column) in table.columns.iter().enumerate() {
-        if index == name || status == Some(index) || column.added {
+        if index == name || status == Some(index) || column.added || actions[index] {
             continue;
         }
         if count < DEFAULT_MAX_FIELDS {
@@ -378,21 +451,52 @@ impl<'a> FlexTable<'a> {
                 })
                 .collect();
         }
-        let Some(layout) = layout(self) else {
+        let actions: Vec<bool> = self
+            .columns
+            .iter()
+            .map(|column| has_actions(&self.rows, column))
+            .collect();
+        let Some(layout) = layout(self, &actions) else {
             return Vec::new();
         };
+        let column_count = self.columns.len();
         self.columns
             .iter()
             .enumerate()
-            .map(|(index, column)| PhoneColumn {
-                rank: layout.rank(index),
-                role: layout
-                    .role(index)
-                    .or(column.added.then_some(PhoneRole::Field)),
-                hidden: false,
-                sticky: false,
+            .map(|(index, column)| {
+                let role = layout.role(index).or_else(|| {
+                    if actions[index] {
+                        Some(PhoneRole::Actions)
+                    } else if column.added || has_switch(&self.rows, column) {
+                        Some(PhoneRole::Field)
+                    } else {
+                        None
+                    }
+                });
+                let rank = if role == Some(PhoneRole::Actions) {
+                    2 + EXPLICIT_MAX_FIELDS + column_count + index
+                } else {
+                    layout.rank(index)
+                };
+                PhoneColumn {
+                    rank,
+                    role,
+                    hidden: false,
+                    sticky: false,
+                }
             })
             .collect()
+    }
+
+    /// Where a promoted action column sits on a phone card for this row:
+    /// `below` when the cell holds a control, or `none` so rows with no action
+    /// stay clean without an orphan dash or blank row.
+    pub fn phone_cell_actions(&self, column: &FlexColumn, slot: &Html) -> &'static str {
+        if cell_has_actions(column, slot) {
+            RowActions::Below.as_str()
+        } else {
+            RowActions::None.as_str()
+        }
     }
 
     /// What a row's phone card holds, as the words its grid is styled by:

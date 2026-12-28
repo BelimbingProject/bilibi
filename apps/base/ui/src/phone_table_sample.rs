@@ -298,3 +298,92 @@ pub(crate) fn aged_receivables(id: &str, event: &str, framed: bool) -> askama::R
     table.caption = "Aged receivables figures";
     Html::render(&table)
 }
+
+/// Specimen 5-column table with no `phone_columns` declaration whose last
+/// ordinary column holds row forms and buttons, proving phone cards keep those
+/// controls on the bottom row while hiding empty decided rows.
+pub(crate) fn column_actions(id: &str, event: &str, framed: bool) -> askama::Result<Html> {
+    let columns = vec![
+        FlexColumn::new("employee", "employee", "Employee").unsortable(),
+        FlexColumn::new("event", "event", "Event").unsortable(),
+        FlexColumn::new("reason", "reason", "Reason").unsortable(),
+        FlexColumn::new("status", "status", "Status").unsortable(),
+        FlexColumn::new("actions", "actions", "Actions").unsortable(),
+    ];
+    let mut form_actions = Html::render(&crate::Button {
+        id: &format!("{id}-approve-1"),
+        button_type: "submit",
+        variant: crate::ButtonVariant::Primary,
+        body: Html::text("Approve"),
+        ..crate::Button::default()
+    })?;
+    form_actions.push(&Html::render(&crate::Button {
+        id: &format!("{id}-reject-1"),
+        button_type: "button",
+        variant: crate::ButtonVariant::Danger,
+        body: Html::text("Reject"),
+        ..crate::Button::default()
+    })?);
+    let decision_form = Html::render(&crate::Form {
+        id: &format!("{id}-form-1"),
+        event: "decide",
+        body: Html::render(
+            &crate::Field::named("note")
+                .id(format!("{id}-note-1"))
+                .label("Decision note")
+                .placeholder("Optional note"),
+        )?,
+        actions: form_actions,
+        ..crate::Form::default()
+    })?;
+    let link_and_button = Html::render(&crate::Cluster {
+        parts: vec![
+            Html::render(&crate::Button {
+                id: &format!("{id}-open-2"),
+                href: "#sample-notice-48",
+                body: Html::text("Open notice"),
+                ..crate::Button::default()
+            })?,
+            Html::render(&crate::Button {
+                id: &format!("{id}-cancel-2"),
+                button_type: "button",
+                body: Html::text("Cancel"),
+                ..crate::Button::default()
+            })?,
+        ],
+    })?;
+    let rows = vec![
+        FlexRow::new("1")
+            .cell("employee", Cell::text("Amina Lim"))
+            .cell("event", Cell::text("Clock in · 08:42"))
+            .cell("reason", Cell::text("Missed badge scan at gate"))
+            .slot(
+                "status",
+                crate::status_badge(crate::BadgeKind::Warning, "Pending"),
+            )
+            .slot("actions", decision_form),
+        FlexRow::new("2")
+            .cell("employee", Cell::text("Daniel Tan"))
+            .cell("event", Cell::text("Delivery notice #48"))
+            .cell("reason", Cell::text("Partial shipment"))
+            .slot(
+                "status",
+                crate::status_badge(crate::BadgeKind::Warning, "Open"),
+            )
+            .slot("actions", link_and_button),
+        FlexRow::new("3")
+            .cell("employee", Cell::text("Siti Rahman"))
+            .cell("event", Cell::text("Clock out · 17:35"))
+            .cell("reason", Cell::text("Clinic visit"))
+            .slot(
+                "status",
+                crate::status_badge(crate::BadgeKind::Success, "Approved"),
+            )
+            .slot("actions", Html::text("—")),
+    ];
+    let mut table = FlexTable::new(id, columns, rows);
+    table.event = event;
+    table.framed = framed;
+    table.caption = "Requests with column actions";
+    Html::render(&table)
+}

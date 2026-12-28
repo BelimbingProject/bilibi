@@ -236,7 +236,7 @@ function measurePage() {
   const minimum = el => {
     if (el.matches('input[type="checkbox"], input[type="radio"]')) return null;
     const headerIcon = el.matches('[data-page-header-actions] :is(.ui-icon-button, .nav-icon-button)') && el.querySelector('[data-icon-label]');
-    const rowLink = el.matches('.flex-table [data-viewport] > table > tbody > tr > td :is(a[href], [data-record-select])');
+    const rowLink = el.matches('.flex-table [data-viewport] > table > tbody > tr > td :is(a[href]:not(.ui-button), [data-record-select])');
     if ((coarse || narrow) && (headerIcon || rowLink)) return [44, 44];
     if (!coarse) {
       if (el.matches('.ui-button, .ui-icon-button, .ui-touch-target, .ui-choice-target')) return [24, 24];
