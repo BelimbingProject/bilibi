@@ -2516,6 +2516,7 @@ async fn main() -> Result<(), BoxError> {
             search_count(db, &portal_customer).await? == 3,
             "language changes, pagination and refreshes record no activity",
         )?;
+        let before_open = knowledge.rating(db, &manager, page_art_id).await?;
         let mut open = async || {
             portal_pages
                 .0
@@ -2598,8 +2599,11 @@ async fn main() -> Result<(), BoxError> {
             .await?
             .get(0);
         ensure(
-            opens == 2 && rating.view_count == 1,
-            "two article opens count as one daily view, and mounting and voting add no opens",
+            opens == 2 && rating.view_count == before_open.view_count + 1,
+            format!(
+                "expected two customer opens and one new daily view, got {opens} opens and {} new views",
+                rating.view_count - before_open.view_count
+            ),
         )?;
         let old_vote = json!({"type":"portal_rate","key":"9223372036854775807","vote":"no"});
         let response = bilibi_database::page_write::during(
