@@ -30,7 +30,7 @@ Personal settings, sign-in security, personal notifications and desk switching r
 | Add and edit vendors, their contacts and addresses | **Supply chain** (`supply_chain`) |
 | Maintain contacts and addresses, record affiliations and prove employment links | **HR** (`hr`). Includes company list and view. |
 | Maintain the company at the current desk | A custom role with `admin.company.list`, `admin.company.view` and `admin.company.update`. Reserve `admin.company.tenant-wide.manage` for people who need reach across the tenant. |
-| Delete companies or addresses, retire contacts or unlink affiliations | Keep with Tenant Owner or assign the specific `admin.company.delete`, `admin.address.delete`, `admin.person.retire` or `admin.affiliation.unlink` permission to a steward alongside the necessary reads and company reach. |
+| Delete companies or addresses, retire contacts, or unlink affiliations outside Sales and Supply chain | Keep with Tenant Owner or assign the specific `admin.company.delete`, `admin.address.delete`, `admin.person.retire` or `admin.affiliation.unlink` permission to a steward alongside the necessary reads and company reach. |
 | Manage tenant accounts and desks | **Tenant Admin**. For desk assignment alone see [Desks](../apps/core/user/README.md#desks). New members get a desk and can hold more. |
 | Maintain teams or handle contact preferences | **Team manager** (`team_manager`) or **Consent handler** (`consent_handler`) respectively. Grant contact reads separately for the Consent panel. |
 | Change product details or set selling prices | **Product maintainer** (`product_maintainer`) for details and **Pricing lead** (`pricing_lead`) for prices. Both include `products.view`, which includes selling prices. |

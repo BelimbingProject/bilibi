@@ -1599,9 +1599,9 @@ impl Show {
             let message = if can.author {
                 "Only the author can change this report. Duplicate it to make your own version."
             } else if report.owned {
-                "Ask an administrator for the Report author role to edit this report."
+                "Ask an administrator for the Author reports permission to edit this report."
             } else {
-                "Ask an administrator for the Report author role to make your own copy."
+                "Ask an administrator for the Author reports permission to make your own copy."
             };
             out.push(&alert(
                 "report-definition-readonly",
@@ -1623,9 +1623,9 @@ impl Show {
     async fn sharing(&mut self, db: &Db, scope: &Scope, report: &Report, can: Can) -> Result<Html> {
         if !can.share {
             let message = if report.shared_with_everyone {
-                "Shared with everyone who can run reports. Ask your administrator for permission to change who it is shared with."
+                "Shared with everyone who can run reports. Ask an administrator for the Share reports permission to change who it is shared with."
             } else {
-                "Ask your administrator for permission to share reports."
+                "Ask an administrator for the Share reports permission."
             };
             return render(Card {
                 id: "report-sharing",

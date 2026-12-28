@@ -499,11 +499,22 @@ impl Proof<'_> {
         println!("  saved:   changing the address of company {companies:?}");
         Ok(())
     }
+    async fn affiliation(&self, company: i64) -> Result<i64> {
+        Ok(self
+            .checking
+            .query_one(
+                "INSERT INTO person_affiliations(tenant_id,person_id,organisation_id) VALUES(1,(SELECT id FROM persons WHERE tenant_id=1 AND kind='human' AND retired_at IS NULL ORDER BY id LIMIT 1),$1) RETURNING id",
+                &[&company],
+            )
+            .await?
+            .get(0))
+    }
     /// Every change to a company's own record that someone without reach is
     /// refused, and the record they still read.
     async fn closed(&self, db: &mut Db, person: &Person<'_>, id: i64, role: i64) -> Result<()> {
         self.cannot_edit(db, person, id).await?;
         let (version, _) = self.company(id).await?;
+        let affiliation_id = self.affiliation(id).await?;
         for (what, key, input) in [
             (
                 "suspend",
@@ -524,6 +535,11 @@ impl Proof<'_> {
                 "a contact",
                 "core.affiliation.contact.create",
                 contact(id, "Nora Contact"),
+            ),
+            (
+                "unlinking a contact",
+                "core.affiliation.unlink",
+                json!({"affiliation_id": affiliation_id, "version": 1}),
             ),
             (
                 "a link",
@@ -559,17 +575,31 @@ impl Proof<'_> {
     async fn open(&self, db: &mut Db, person: &Person<'_>, id: i64) -> Result<()> {
         self.edits(db, person, id, &format!("+60 3 2000 {id:04}"))
             .await?;
+        let created = self
+            .allowed(
+                db,
+                person,
+                &format!("an address and a contact for company {id}"),
+                &[
+                    ("core.address.company.create_and_attach", address(id)),
+                    (
+                        "core.affiliation.contact.create",
+                        contact(id, &format!("Contact {id} {}", person.user)),
+                    ),
+                ],
+            )
+            .await?;
+        let affiliation_id = created["results"][1]["result"]["result"]["affiliation"]["id"]
+            .as_i64()
+            .ok_or("missing affiliation id")?;
         self.allowed(
             db,
             person,
-            &format!("an address and a contact for company {id}"),
-            &[
-                ("core.address.company.create_and_attach", address(id)),
-                (
-                    "core.affiliation.contact.create",
-                    contact(id, &format!("Contact {id} {}", person.user)),
-                ),
-            ],
+            &format!("unlinking a contact for company {id}"),
+            &[(
+                "core.affiliation.unlink",
+                json!({"affiliation_id": affiliation_id, "version": 1}),
+            )],
         )
         .await?;
         self.address_open(db, person, &[id]).await?;
@@ -1013,9 +1043,12 @@ async fn main() -> Result<()> {
             let client = db.get().await?;
             require(
                 bilibi_authz::holds(&**client, &scope, code).await?
+                    && bilibi_authz::holds(&**client, &scope, "admin.affiliation.unlink").await?
                     && !bilibi_authz::holds(&**client, &scope, DELETE).await?
                     && !bilibi_authz::holds(&**client, &scope, other_code).await?,
-                format!("{job} should hold {code} and neither {other_code} nor {DELETE}"),
+                format!(
+                    "{job} should hold {code} and admin.affiliation.unlink, and neither {other_code} nor {DELETE}"
+                ),
             )?;
         }
         for id in [theirs, BOTH, UNLINKED] {
@@ -1349,6 +1382,48 @@ async fn main() -> Result<()> {
         grants.assign_role(db, &manager, SAM, staff, true).await?;
         proof.cannot_edit(db, &sam, theirs).await?;
     }
+
+    println!("== HR creates desk contacts without unlinking affiliations");
+    let hr = proof
+        .id("SELECT id FROM roles WHERE tenant_id=1 AND code='hr' AND is_system")
+        .await?;
+    grants.assign_role(db, &manager, SAM, staff, false).await?;
+    grants.assign_role(db, &manager, SAM, hr, true).await?;
+    {
+        let scope = sam.scope(db).await?;
+        let client = db.get().await?;
+        require(
+            bilibi_authz::holds(&**client, &scope, "admin.affiliation.create").await?
+                && bilibi_authz::holds(&**client, &scope, "admin.affiliation.update").await?
+                && bilibi_authz::holds(&**client, &scope, "admin.affiliation.prove").await?
+                && !bilibi_authz::holds(&**client, &scope, "admin.affiliation.unlink").await?,
+            "HR should hold create/update/prove on affiliations and not admin.affiliation.unlink",
+        )?;
+    }
+    let hr_contact = proof
+        .allowed(
+            db,
+            &sam,
+            "an HR contact at the desk",
+            &[("core.affiliation.contact.create", contact(DESK, "HR Contact"))],
+        )
+        .await?;
+    let hr_affiliation_id = hr_contact["results"][0]["result"]["result"]["affiliation"]["id"]
+        .as_i64()
+        .ok_or("missing HR affiliation id")?;
+    proof
+        .refused(
+            db,
+            &sam,
+            "HR unlinking a desk affiliation",
+            &[(
+                "core.affiliation.unlink",
+                json!({"affiliation_id": hr_affiliation_id, "version": 1}),
+            )],
+        )
+        .await?;
+    grants.assign_role(db, &manager, SAM, hr, false).await?;
+    grants.assign_role(db, &manager, SAM, staff, true).await?;
 
     println!("== The company permissions alone reach what they did before");
     let created = grants

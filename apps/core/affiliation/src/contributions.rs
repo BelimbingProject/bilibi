@@ -13,7 +13,7 @@ pub const PROVE: &str = "admin.affiliation.prove";
 pub const IMPORT: &str = "admin.affiliation.import";
 pub const CAPS: &[&str] = &[LIST, VIEW, CREATE, UPDATE, UNLINK, PROVE, IMPORT];
 /// What Sales and Supply chain need to keep a company's contacts.
-const EDITOR: &[&str] = &[LIST, VIEW, CREATE, UPDATE];
+const EDITOR: &[&str] = &[LIST, VIEW, CREATE, UPDATE, UNLINK];
 const fn role(
     code: &'static str,
     name: &'static str,

@@ -119,12 +119,17 @@ fn jobs(vocabulary: &Vocabulary) -> bool {
             &[
                 "admin.company.customer.manage",
                 "admin.company.update",
+                "admin.affiliation.unlink",
                 "products.view",
             ][..],
         ),
         (
             "supply_chain",
-            &["admin.company.vendor.manage", "admin.company.update"],
+            &[
+                "admin.company.vendor.manage",
+                "admin.company.update",
+                "admin.affiliation.unlink",
+            ],
         ),
         (
             "hr",
@@ -172,6 +177,12 @@ fn jobs(vocabulary: &Vocabulary) -> bool {
                 println!("Unexpected grant set for {code}, expected {key}");
                 ok = false;
             }
+        }
+        if !matches!(code, "sales" | "supply_chain")
+            && role.capabilities.contains("admin.affiliation.unlink")
+        {
+            println!("Unexpected admin.affiliation.unlink grant on {code}");
+            ok = false;
         }
     }
     ok
