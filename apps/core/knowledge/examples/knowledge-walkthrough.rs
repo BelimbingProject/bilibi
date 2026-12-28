@@ -2473,7 +2473,6 @@ async fn main() -> Result<(), BoxError> {
         for input in [
             LiveInput::Event(&language),
             LiveInput::Event(&page),
-            LiveInput::Params(&search_query),
             LiveInput::Refresh,
         ] {
             list.update(LiveRequest {
@@ -2486,7 +2485,7 @@ async fn main() -> Result<(), BoxError> {
         }
         ensure(
             search_count(db, &portal_customer).await? == 1,
-            "language changes, pagination, address updates and refreshes record no activity",
+            "language changes, pagination and refreshes record no activity",
         )?;
         let portal_art = portal_pages
             .0

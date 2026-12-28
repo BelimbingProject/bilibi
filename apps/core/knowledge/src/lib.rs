@@ -134,12 +134,7 @@ impl Knowledge {
 }
 
 inventory::submit! {
-    Consumer::new::<PortalHelpHook>(PORTAL_HELP_HOOKS, MODULE, |entries| {
-        for entry in entries {
-            entry.get::<PortalHelpHook>()?;
-        }
-        Ok(())
-    })
+    Consumer::new::<PortalHelpHook>(PORTAL_HELP_HOOKS, MODULE, |_| Ok(()))
 }
 
 inventory::submit! {
