@@ -300,23 +300,30 @@ impl PortalPage {
         let client = db.get().await?;
         self.pages.access.site(&**client, scope).await
     }
-    async fn invitations(&self, db: &Db, scope: &Scope) -> Result<(Vec<Invitation>, u64)> {
+    async fn invitations(
+        &mut self,
+        db: &Db,
+        scope: &Scope,
+    ) -> Result<(Vec<Invitation>, PageCounts)> {
         let client = db.get().await?;
-        let (rows, total) = self
-            .pages
-            .access
-            .invitations(
-                &**client,
-                scope,
-                self.list.page as i64,
-                self.list.page_size as i64,
-            )
-            .await?;
-        Ok((rows, total as u64))
+        let access = &self.pages.access;
+        self.list
+            .load(|window| async move {
+                let (rows, total) = access
+                    .invitations(
+                        &**client,
+                        scope,
+                        window.page as i64,
+                        window.page_size as i64,
+                    )
+                    .await?;
+                Ok::<_, Error>((rows, total as u64))
+            })
+            .await
     }
 
     async fn table(&mut self, db: &mut Db, scope: &Scope, can_manage: bool) -> Result<Html> {
-        let (rows, total) = self.invitations(db, scope).await?;
+        let (rows, counts) = self.invitations(db, scope).await?;
         let companies = self
             .pages
             .company_names(db, scope, rows.iter().filter_map(|row| row.organisation))
@@ -385,7 +392,6 @@ impl PortalPage {
             }
             flex_rows.push(flex);
         }
-        let counts = PageCounts::new(self.list.page, self.list.page_size, total);
         INVITATIONS
             .load(db, scope, &mut self.columns, rows.iter().map(|row| row.id))
             .await?;
@@ -419,15 +425,22 @@ impl PortalPage {
     ) -> Result<Html> {
         let (mut rows, mut total) = {
             let client = db.get().await?;
-            self.pages
-                .access
-                .accounts(
-                    &**client,
-                    scope,
-                    self.accounts.page as i64,
-                    self.accounts.page_size as i64,
-                )
-                .await?
+            let access = &self.pages.access;
+            let (rows, counts) = self
+                .accounts
+                .load(|window| async move {
+                    let (rows, total) = access
+                        .accounts(
+                            &**client,
+                            scope,
+                            window.page as i64,
+                            window.page_size as i64,
+                        )
+                        .await?;
+                    Ok::<_, Error>((rows, total as u64))
+                })
+                .await?;
+            (rows, counts.total_entries as i64)
         };
         let reset_requests = {
             let client = db.get().await?;
@@ -611,16 +624,21 @@ impl PortalPage {
         scope: &Scope,
         can_manage: bool,
     ) -> Result<Html> {
-        let (rows, total) = {
+        let (rows, counts) = {
             let client = db.get().await?;
-            self.pages
-                .access
-                .registrations(
-                    &**client,
-                    scope,
-                    self.requests.page as i64,
-                    self.requests.page_size as i64,
-                )
+            let access = &self.pages.access;
+            self.requests
+                .load(|window| async move {
+                    let (rows, total) = access
+                        .registrations(
+                            &**client,
+                            scope,
+                            window.page as i64,
+                            window.page_size as i64,
+                        )
+                        .await?;
+                    Ok::<_, Error>((rows, total as u64))
+                })
                 .await?
         };
         self.request_columns.load(&rows, |row| row.id.to_string());
@@ -671,7 +689,6 @@ impl PortalPage {
             }
             flex_rows.push(flex);
         }
-        let counts = PageCounts::new(self.requests.page, self.requests.page_size, total as u64);
         let mut pagination = Pagination::new("customer-requests-pagination", counts, &PAGE_SIZES);
         pagination.page_event = "requests_page";
         pagination.filters_event = "requests_filters";

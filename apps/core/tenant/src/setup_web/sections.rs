@@ -165,9 +165,14 @@ impl SetupPage {
     pub(super) async fn members_section(&mut self, db: &mut Db, setup: &Scope) -> Result<Html> {
         const ID: &str = "tenant-setup-members";
         const ABOUT: &str = "People who have joined this tenant or been invited to join.";
-        let page = self
+        let mut page = self
             .members(db, setup, Vec::new(), self.members.page)
             .await?;
+        if self.members.clamp_total(page.total_entries) {
+            page = self
+                .members(db, setup, Vec::new(), self.members.page)
+                .await?;
+        }
         let mut rows = Vec::with_capacity(page.entries.len());
         for entry in &page.entries {
             let actions = match entry.invitation {
@@ -307,7 +312,7 @@ impl SetupPage {
     ) -> Result<Html> {
         const ID: &str = "tenant-setup-companies";
         const ABOUT: &str = "People can work in a company once you give them a desk there.";
-        let listed = self
+        let mut listed = self
             .pages
             .contracts
             .read(
@@ -318,7 +323,21 @@ impl SetupPage {
             )
             .await
             .map_err(crate::web::contract_error)?;
-        let total = listed["meta"]["page"]["total"].as_u64().unwrap_or(0);
+        let mut total = listed["meta"]["page"]["total"].as_u64().unwrap_or(0);
+        if self.companies.clamp_total(total) {
+            listed = self
+                .pages
+                .contracts
+                .read(
+                    db,
+                    setup,
+                    COMPANY_LIST,
+                    &json!({"page":self.companies.page,"page_size":PAGE_SIZE}),
+                )
+                .await
+                .map_err(crate::web::contract_error)?;
+            total = listed["meta"]["page"]["total"].as_u64().unwrap_or(0);
+        }
         let ids: Vec<i64> = listed["result"]
             .as_array()
             .into_iter()

@@ -645,10 +645,7 @@ impl AgentAccess {
     ) -> std::result::Result<(Vec<ConversationSummary>, i64), OAuthError> {
         self_service(scope)?;
         let client = db.get().await?;
-        let pattern = format!(
-            "%{}%",
-            search.trim().replace('%', "\\%").replace('_', "\\_")
-        );
+        let pattern = bilibi_database::like_contains(search.trim());
         let total: i64 = client
             .query_one(
                 "SELECT count(*) FROM core_agent_chat_conversations \

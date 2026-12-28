@@ -606,19 +606,17 @@ impl StepUpPolicy {
 
     async fn actions_tab(&mut self, scope: &Scope, owner: bool) -> Result<Html> {
         let rules = self.pages.step_up.rules(scope).await?;
-        let search = self.state.search.to_lowercase();
         let mut shown: Vec<&Rule<'_>> = rules
             .iter()
             .filter(|rule| {
-                search.is_empty()
-                    || rule
-                        .declared
-                        .operation
-                        .label
-                        .to_lowercase()
-                        .contains(&search)
-                    || rule.declared.operation.key.contains(&search)
-                    || rule.declared.module.contains(&search)
+                bilibi_ui::matches_search(
+                    &self.state.search,
+                    &[
+                        rule.declared.operation.label,
+                        rule.declared.operation.key,
+                        rule.declared.module,
+                    ],
+                )
             })
             .collect();
         if self.state.sort_by.as_deref() == Some("operation") {
@@ -645,11 +643,13 @@ impl StepUpPolicy {
         table.actions = true;
         table.caption = "Actions that can require 2FA";
         if page.counts.total_entries == 0 {
-            table.empty = Some(TableEmpty::Content(Html::text(if search.is_empty() {
-                "No actions can require 2FA yet."
-            } else {
-                "No actions match this search."
-            })));
+            table.empty = Some(TableEmpty::Content(Html::text(
+                if self.state.search.trim().is_empty() {
+                    "No actions can require 2FA yet."
+                } else {
+                    "No actions match this search."
+                },
+            )));
         }
         let form = self.state.filters_form();
         let mut html = render(FilterToolbar::new(

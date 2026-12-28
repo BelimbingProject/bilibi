@@ -72,12 +72,14 @@ pub(super) struct Index {
 }
 impl Index {
     pub(super) fn new(pages: Pages, query: &HashMap<String, String>, framed: bool) -> Result<Self> {
+        // columns: LISTS
+        let mut columns =
+            ListColumns::mount("picklists", index_columns()).map_err(|_| Error::Internal)?;
+        columns.from_params(query);
         Ok(Self {
             pages,
             state: ListState::parse(query, LISTS_SPEC.clone()).map_err(|_| Error::Internal)?,
-            // columns: LISTS
-            columns: ListColumns::mount("picklists", index_columns())
-                .map_err(|_| Error::Internal)?,
+            columns,
             rows_changed: true,
             framed,
             rows: 0,
@@ -163,7 +165,6 @@ impl Index {
         let pages = self.pages.clone();
         let client = db.get().await?;
         let standing = Standing::load(&**client, scope).await?;
-        let search = self.state.search.to_lowercase();
         let mut all = Vec::new();
         let lists = pages.lists.available(&**client, scope).await?;
         let shown: Vec<_> = lists
@@ -173,10 +174,7 @@ impl Index {
             .collect();
         let counts = pages.lists.value_counts(&**client, scope, &shown).await?;
         for list in &shown {
-            if !(search.is_empty()
-                || list.label.to_lowercase().contains(&search)
-                || list.key.contains(&search))
-            {
+            if !bilibi_ui::matches_search(&self.state.search, &[&list.label, &list.key]) {
                 continue;
             }
             let (active, retired) = counts.get(&list.key).copied().unwrap_or_default();
@@ -278,11 +276,13 @@ impl Index {
         table.caption = "Pick-lists";
         table.framed = false;
         if counts.total_entries == 0 {
-            table.empty = Some(TableEmpty::Content(Html::text(if search.is_empty() {
-                "No pick-lists yet."
-            } else {
-                "No pick-list matches this search."
-            })));
+            table.empty = Some(TableEmpty::Content(Html::text(
+                if self.state.search.trim().is_empty() {
+                    "No pick-lists yet."
+                } else {
+                    "No pick-list matches this search."
+                },
+            )));
         }
         let card = render(Card {
             id: "picklists-card",
@@ -379,8 +379,9 @@ impl LiveState<Scope, Error> for Index {
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => {
-                    self.state =
-                        ListState::parse(values, LISTS_SPEC.clone()).map_err(|_| Error::Internal)?
+                    self.state = ListState::parse(values, LISTS_SPEC.clone())
+                        .map_err(|_| Error::Internal)?;
+                    self.columns.from_params(values);
                 }
                 LiveInput::Event(value) => {
                     if let Some(url) = self
@@ -396,9 +397,11 @@ impl LiveState<Scope, Error> for Index {
                 }
             }
             let html = self.render(request.db, request.scope).await?;
+            let mut query = self.state.to_params();
+            query.extend(self.columns.to_params());
             Ok(LiveBody {
                 html,
-                query: self.state.to_params(),
+                query,
                 rows: self.rows,
                 ..LiveBody::default()
             })

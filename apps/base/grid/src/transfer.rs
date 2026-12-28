@@ -71,9 +71,9 @@ impl PageViews {
             return Ok(None);
         };
         bilibi_authz::authorize_key(tx, scope, page.capability).await?;
-        crate::page_metadata::authorize_table_page(tx, scope, page.page).await?;
         let client = tokio_postgres::GenericClient::client(tx);
         let mut columns = (page.columns)(client, scope, self.clone()).await?;
+        crate::page_metadata::authorize_table_page(tx, scope, columns.table()).await?;
         columns.refresh_offers(client, scope).await?;
         Ok(Some((page, columns)))
     }
@@ -150,8 +150,9 @@ impl PageViews {
             )));
         };
         portable_params(page, &setup.params)?;
+        let table = columns.table().to_owned();
         let arrangement =
-            crate::shared_views::canonical_arrangement(&View::from_json(&setup.view, &setup.page));
+            crate::shared_views::canonical_arrangement(&View::from_json(&setup.view, &table));
         if arrangement.to_json() != setup.view {
             return Err(Error::Refused(
                 "Supply a canonical Grid arrangement.".into(),
@@ -200,7 +201,13 @@ impl PageViews {
         } else {
             Audience::Roles(roles)
         };
-        crate::shared_views::prepare_shared(&arrangement, &setup.params, &setup.name, &audience)?;
+        crate::shared_views::prepare_shared(
+            &setup.page,
+            &arrangement,
+            &setup.params,
+            &setup.name,
+            &audience,
+        )?;
         if preview.lock {
             lock_page(tx, scope, &setup.page).await?;
         }
@@ -216,7 +223,7 @@ impl PageViews {
             &[&scope.tenant(), &setup.page, &setup.name.trim()],
         ).await?;
         if let Some(row) = current {
-            let current = as_view(&row, &setup.page, scope.user());
+            let current = as_view(&row, &table, scope.user());
             let visible = current.owned
                 || match &current.audience {
                     Audience::OnlyMe => false,
@@ -254,13 +261,15 @@ impl PageViews {
         setup: &ViewSetup,
         audience: &Audience,
     ) -> Result<()> {
-        self.transfer_page(tx.sql(), scope, &setup.page)
+        let (_, columns) = self
+            .transfer_page(tx.sql(), scope, &setup.page)
             .await?
             .ok_or(Error::NotFound)?;
-        self.save_shared(
+        self.save_shared_for_page(
             tx,
             scope,
-            &View::from_json(&setup.view, &setup.page),
+            &setup.page,
+            &View::from_json(&setup.view, columns.table()),
             &setup.params,
             &setup.name,
             audience,

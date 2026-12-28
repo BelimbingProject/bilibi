@@ -372,6 +372,14 @@ impl ListState {
     pub fn offset(&self) -> u64 {
         self.page.saturating_sub(1).saturating_mul(self.page_size)
     }
+    /// The current page, page size and row offset for one list query.
+    pub fn window(&self) -> PageWindow {
+        PageWindow {
+            page: self.page,
+            page_size: self.page_size,
+            offset: self.offset(),
+        }
+    }
     /// Returns whether the owner should requery/patch the corrected page.
     pub fn clamp_to_last_page(&mut self, total_pages: u64, reset_empty: bool) -> bool {
         let old = self.page;
@@ -381,6 +389,26 @@ impl ListState {
             self.page = 1;
         }
         old != self.page
+    }
+    /// Clamp `self.page` to the last page of `total` rows (resetting to 1 when
+    /// empty). Returns `true` when the page moved to a non-empty last page so
+    /// the caller should reload rows for the updated window.
+    pub fn clamp_total(&mut self, total: u64) -> bool {
+        let total_pages = total.div_ceil(self.page_size);
+        self.clamp_to_last_page(total_pages, true) && total_pages > 0
+    }
+    /// Load one page, clamping `self.page` to the last non-empty page and
+    /// reloading once when the requested page was past the end.
+    pub async fn load<T, E, F, Fut>(&mut self, mut fetch: F) -> Result<(Vec<T>, PageCounts), E>
+    where
+        F: FnMut(PageWindow) -> Fut,
+        Fut: std::future::Future<Output = Result<(Vec<T>, u64), E>>,
+    {
+        let (mut rows, mut total) = fetch(self.window()).await?;
+        if self.clamp_total(total) {
+            (rows, total) = fetch(self.window()).await?;
+        }
+        Ok((rows, PageCounts::new(self.page, self.page_size, total)))
     }
     /// For already filtered/sorted in-memory rows; this never queries storage.
     pub fn paginate<'a, T>(&mut self, rows: &'a [T]) -> ListPage<'a, T> {
@@ -394,6 +422,27 @@ impl ListState {
             counts: PageCounts::new(self.page, self.page_size, total),
         }
     }
+}
+
+/// The page number, page size and row offset passed to [`ListState::load`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PageWindow {
+    pub page: u64,
+    pub page_size: u64,
+    pub offset: u64,
+}
+
+/// Report whether `query` matches any field in `fields` (trimmed, case-insensitive).
+///
+/// Shared helper: `if bilibi_ui::matches_search(&self.state.search, &[&row.label, &row.key]) { ... }`
+pub fn matches_search(query: &str, fields: &[&str]) -> bool {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return true;
+    }
+    fields
+        .iter()
+        .any(|field| field.to_lowercase().contains(&needle))
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PageCounts {

@@ -211,7 +211,7 @@ pub(super) async fn query_desks_page(
     can_view_user: bool,
 ) -> Result<Vec<Row>> {
     let search_pattern =
-        (!list.search.is_empty()).then(|| format!("%{}%", super::desks::escape_like(&list.search)));
+        (!list.search.is_empty()).then(|| bilibi_database::like_contains(&list.search));
     let limit = list.page_size as i64;
     let offset = list.offset() as i64;
     let mut entries = if company {
@@ -239,8 +239,7 @@ pub(super) async fn query_desks_page(
         .await?
     };
     if entries.is_empty() && list.page > 1 {
-        list.page = 1;
-        entries = if company {
+        let first = if company {
             query_company_desks(
                 client,
                 scope,
@@ -255,6 +254,36 @@ pub(super) async fn query_desks_page(
         } else {
             query_user_desks(client, scope, host_id, order, limit, 0, &search_pattern).await?
         };
+        let total = first.first().map_or(0, |row| row.get::<_, i64>("total")) as u64;
+        if list.clamp_total(total) && list.page > 1 {
+            let last_offset = list.offset() as i64;
+            entries = if company {
+                query_company_desks(
+                    client,
+                    scope,
+                    host_id,
+                    order,
+                    limit,
+                    last_offset,
+                    &search_pattern,
+                    can_view_user,
+                )
+                .await?
+            } else {
+                query_user_desks(
+                    client,
+                    scope,
+                    host_id,
+                    order,
+                    limit,
+                    last_offset,
+                    &search_pattern,
+                )
+                .await?
+            };
+        } else {
+            entries = first;
+        }
     }
     Ok(entries)
 }

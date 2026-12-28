@@ -4,7 +4,6 @@
 use super::SERVICE;
 use crate::{
     contributions::DESK_MANAGE, desk_list::ACCOUNTS, desks::manageable_operating_companies,
-    panels::escape_like,
 };
 use askama::Template;
 use bilibi_agent_api::{
@@ -12,7 +11,7 @@ use bilibi_agent_api::{
     Error as ContractError,
 };
 use bilibi_company::OperatingCompany;
-use bilibi_database::{Db, Error, Result};
+use bilibi_database::{escape_like, Db, Error, Result};
 use bilibi_security::Scope;
 use bilibi_ui::{
     params, Attrs, Button, ButtonVariant, Choice, Combobox, FlashMap, Form, Html, Modal,

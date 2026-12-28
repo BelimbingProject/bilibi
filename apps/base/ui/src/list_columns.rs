@@ -1,14 +1,19 @@
-//! Built-in-only column arrangement. No Grid dependency, queries or persistence.
+//! Built-in and offered column arrangement with optional URL persistence
+//! (`cols` and `z`). No Grid dependency, queries or account-level storage.
 //! FlexTable consumes `flex_columns()` and `load()`; the owning list handles
 //! `ColumnsOutcome::Sort` through ListState so its query remains the row order.
 //! The zoom steps are FlexTable's (`crate::flex_table`).
 pub use crate::flex_table::{
-    normalize_zoom, row_class, row_mode, step_zoom, ColumnType, RowMode, DEFAULT_ZOOM, ZOOM_STEPS,
+    normalize_zoom, parse_zoom, row_class, row_mode, step_zoom, ColumnType, RowMode, DEFAULT_ZOOM,
+    ZOOM_STEPS,
 };
 use crate::flex_table::{Cell, ColumnKind, FlexColumn, FlexTable};
 use crate::list_state::SpecError;
 use crate::table_tab::ColumnOrder;
 use std::collections::{BTreeMap, HashMap};
+
+const MAX_PARAM_SPECS: usize = 400;
+const MAX_PARAM_SPEC_TEXT: usize = 200;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BuiltinColumn {
@@ -221,15 +226,85 @@ impl ListColumns {
         &self.builtins
     }
     pub fn visible_ids(&self) -> Vec<&str> {
-        let ids = if self.columns.is_empty() {
-            &self.defaults
-        } else {
-            &self.columns
+        let is_known = |id: &String| {
+            !self.unavailable.contains(id)
+                && (self.builtins.iter().any(|c| &c.id == id)
+                    || self.offers.iter().any(|c| &c.spec == id))
         };
-        ids.iter()
+        let custom: Vec<&str> = self
+            .columns
+            .iter()
+            .filter(|id| is_known(id))
+            .map(String::as_str)
+            .collect();
+        if !custom.is_empty() {
+            return custom;
+        }
+        self.defaults
+            .iter()
             .filter(|id| !self.unavailable.contains(id))
             .map(String::as_str)
             .collect()
+    }
+    /// Read `cols` and `z` from URL params so column arrangement and row height
+    /// survive reload and Back. Unknown specs are ignored when rendering or
+    /// pruned once table offers load; malformed values fall back to defaults.
+    pub fn from_params(&mut self, params: &HashMap<String, String>) {
+        self.from_prefixed_params("", params);
+    }
+    /// Prefixed variant of [`Self::from_params`] for pages hosting multiple
+    /// independent `ListColumns` tables in one URL.
+    pub fn from_prefixed_params(&mut self, prefix: &str, params: &HashMap<String, String>) {
+        let cols_key = format!("{prefix}cols");
+        let zoom_key = format!("{prefix}z");
+        self.columns = match params.get(&cols_key).map(String::as_str) {
+            None | Some("") => Vec::new(),
+            Some(text) => {
+                let mut seen = Vec::new();
+                for spec in text
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|spec| !spec.is_empty())
+                {
+                    let spec: String = spec.chars().take(MAX_PARAM_SPEC_TEXT).collect();
+                    if !seen.contains(&spec) {
+                        seen.push(spec);
+                    }
+                    if seen.len() == MAX_PARAM_SPECS {
+                        break;
+                    }
+                }
+                seen
+            }
+        };
+        self.zoom = params
+            .get(&zoom_key)
+            .map_or(DEFAULT_ZOOM, |text| parse_zoom(text));
+        self.order.clear();
+    }
+    /// Encode non-default `cols` and `z` as URL params to merge into
+    /// `LiveBody.query`. Defaults are omitted to keep addresses short.
+    pub fn to_params(&self) -> HashMap<String, String> {
+        self.to_prefixed_params("")
+    }
+    /// Prefixed variant of [`Self::to_params`] for pages hosting multiple
+    /// independent `ListColumns` tables in one URL.
+    pub fn to_prefixed_params(&self, prefix: &str) -> HashMap<String, String> {
+        let mut params = HashMap::new();
+        let shown = self.visible_ids();
+        let defaults: Vec<&str> = self
+            .defaults
+            .iter()
+            .filter(|id| !self.unavailable.contains(id))
+            .map(String::as_str)
+            .collect();
+        if !shown.is_empty() && shown != defaults {
+            params.insert(format!("{prefix}cols"), shown.join(","));
+        }
+        if self.zoom != DEFAULT_ZOOM {
+            params.insert(format!("{prefix}z"), self.zoom.to_string());
+        }
+        params
     }
     /// The visible built-ins: slot/value columns, removable, with no
     /// alternative lenses.

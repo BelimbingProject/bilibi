@@ -36,17 +36,6 @@ fn parse_key(raw: &str) -> Option<(i32, usize)> {
     Some((version, script))
 }
 
-fn escape_like(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for ch in input.chars().take(100) {
-        if matches!(ch, '%' | '_' | '\\') {
-            out.push('\\');
-        }
-        out.push(ch);
-    }
-    out
-}
-
 async fn query_trigger_records(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
@@ -82,7 +71,8 @@ async fn query_trigger_records(
     let pattern = if exact {
         query.to_owned()
     } else {
-        escape_like(query)
+        let bounded: String = query.chars().take(100).collect();
+        bilibi_database::escape_like(&bounded)
     };
     let (tenant, user) = (scope.tenant(), scope.user());
     let mut params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =

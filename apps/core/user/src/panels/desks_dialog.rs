@@ -1,8 +1,8 @@
 //! Add-desks modal (`Add desks`) and bounded picker queries for the `Desks` panel.
-use super::desks::escape_like;
 use super::render;
 use crate::desk_list::ACCOUNTS;
 use bilibi_agent_api::Error as ContractError;
+use bilibi_database::escape_like;
 use bilibi_database::{Error, Result};
 use bilibi_party_ids::OrganisationId;
 use bilibi_security::Scope;

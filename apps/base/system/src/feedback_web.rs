@@ -123,25 +123,27 @@ pub(super) struct Inbox {
 
 impl Inbox {
     pub(super) fn new(pages: SystemPages, query: &HashMap<String, String>) -> Result<Self> {
+        // columns: FEEDBACK
+        let mut columns = ListColumns::mount(
+            "system-feedback",
+            [
+                ("source", "Source"),
+                ("kind", "Kind"),
+                ("summary", "Feedback"),
+                ("area", "Page / Area"),
+                ("status", "Status"),
+                ("created_at", "Submitted"),
+            ]
+            .into_iter()
+            .map(|(id, label)| BuiltinColumn::new(id, label))
+            .collect(),
+        )
+        .map_err(|_| Error::Internal)?;
+        columns.from_params(query);
         Ok(Self {
             pages,
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
-            // columns: FEEDBACK
-            columns: ListColumns::mount(
-                "system-feedback",
-                [
-                    ("source", "Source"),
-                    ("kind", "Kind"),
-                    ("summary", "Feedback"),
-                    ("area", "Page / Area"),
-                    ("status", "Status"),
-                    ("created_at", "Submitted"),
-                ]
-                .into_iter()
-                .map(|(id, label)| BuiltinColumn::new(id, label))
-                .collect(),
-            )
-            .map_err(|_| Error::Internal)?,
+            columns,
             flash: None,
         })
     }
@@ -162,8 +164,17 @@ impl Inbox {
         };
         let status_filter = self.list.filters.get("status").cloned().unwrap_or_default();
         let source_filter = self.list.filters.get("source").cloned().unwrap_or_default();
-        let (entries, total) = loop {
-            let (entries, total) = feedback::list(
+        let (mut entries, mut total) = feedback::list(
+            db,
+            &status_filter,
+            &source_filter,
+            &self.list.search,
+            self.list.page_size as i64,
+            self.list.offset().min(i64::MAX as u64) as i64,
+        )
+        .await?;
+        if self.list.clamp_total(total) {
+            (entries, total) = feedback::list(
                 db,
                 &status_filter,
                 &source_filter,
@@ -172,14 +183,7 @@ impl Inbox {
                 self.list.offset().min(i64::MAX as u64) as i64,
             )
             .await?;
-            // A page past the end (a stale link, Back) reads the last page.
-            if !self
-                .list
-                .clamp_to_last_page(total.div_ceil(self.list.page_size), true)
-            {
-                break (entries, total);
-            }
-        };
+        }
         let ids = entries.iter().map(|entry| entry.id);
         FEEDBACK.load(db, scope, &mut self.columns, ids).await?;
         let counts = PageCounts::new(self.list.page, self.list.page_size, total);
@@ -377,6 +381,7 @@ impl LiveState<Scope, Error> for Inbox {
             match &request.input {
                 LiveInput::Params(q) => {
                     self.list = ListState::parse(q, SPEC.clone()).map_err(|_| Error::Internal)?;
+                    self.columns.from_params(q);
                 }
                 LiveInput::Event(v) => {
                     let event = v.get("type").and_then(Value::as_str).unwrap_or("");
@@ -421,9 +426,11 @@ impl LiveState<Scope, Error> for Inbox {
                 _ => {}
             }
             let html = self.body(request.db, request.scope).await?;
+            let mut query = self.list.to_params();
+            query.extend(self.columns.to_params());
             Ok(LiveBody {
                 html,
-                query: self.list.to_params(),
+                query,
                 ..LiveBody::default()
             })
         })

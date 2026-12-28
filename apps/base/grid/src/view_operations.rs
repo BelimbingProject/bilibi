@@ -55,16 +55,13 @@ fn params(input: &Value) -> bilibi_agent_api::Result<BTreeMap<String, String>> {
         .map_err(|_| Error::Invalid)?;
     Ok(crate::shared_views::clean_params(&params)?)
 }
-fn view(input: &Value) -> bilibi_agent_api::Result<View> {
+fn view(input: &Value, table: &str) -> bilibi_agent_api::Result<View> {
     let stored: Value = serde_json::from_str(input["view"].as_str().ok_or(Error::Invalid)?)
         .map_err(|_| Error::Invalid)?;
     if !stored.is_object() {
         return Err(Error::Invalid.into());
     }
-    Ok(canonical_arrangement(&View::from_json(
-        &stored,
-        input["page"].as_str().unwrap_or_default(),
-    )))
+    Ok(canonical_arrangement(&View::from_json(&stored, table)))
 }
 
 fn shared_json(view: &crate::SharedView, can_share: bool) -> Value {
@@ -93,21 +90,25 @@ async fn authorized_page(
     client: &dyn OperationClient,
     scope: &Scope,
     page: &str,
-) -> bilibi_agent_api::Result<Option<&'static PageMetadata>> {
+) -> bilibi_agent_api::Result<Option<(&'static PageMetadata, crate::PageColumns)>> {
     let metadata = metadata(page).map_err(|_| Error::Internal)?;
     authorize_table_page(client, scope, page).await?;
     if let Some(metadata) = metadata {
         bilibi_authz::authorize_proof(client, scope, metadata.capability).await?;
-        page_columns(client.sql_client().await?, scope, metadata).await?;
+        let columns = page_columns(client.sql_client().await?, scope, metadata).await?;
+        if columns.table() != page {
+            authorize_table_page(client, scope, columns.table()).await?;
+        }
+        return Ok(Some((metadata, columns)));
     }
-    Ok(metadata)
+    Ok(None)
 }
 
 pub(crate) async fn page_for_reader(
     client: &dyn OperationClient,
     scope: &Scope,
     page: &str,
-) -> bilibi_agent_api::Result<&'static PageMetadata> {
+) -> bilibi_agent_api::Result<(&'static PageMetadata, crate::PageColumns)> {
     authorized_page(client, scope, page)
         .await?
         .ok_or_else(|| bilibi_agent_api::invalid("page", "choose a registered list page"))
@@ -120,22 +121,24 @@ pub(crate) fn list_path(page: &str) -> Option<&'static str> {
 }
 
 pub(crate) async fn page_for_commit(
-    client: &(impl tokio_postgres::GenericClient + Sync),
+    tx: &tokio_postgres::Transaction<'_>,
     scope: &Scope,
     page: &str,
-) -> bilibi_agent_api::Result<&'static PageMetadata> {
+) -> bilibi_agent_api::Result<(&'static PageMetadata, crate::PageColumns)> {
     let metadata = metadata(page)
         .map_err(|_| Error::Internal)?
         .ok_or_else(|| bilibi_agent_api::invalid("page", "choose a registered list page"))?;
-    bilibi_authz::authorize_proof(client, scope, metadata.capability).await?;
-    Ok(metadata)
+    bilibi_authz::authorize_proof(tx, scope, metadata.capability).await?;
+    let columns = page_columns(tokio_postgres::GenericClient::client(tx), scope, metadata).await?;
+    authorize_table_page(tx, scope, columns.table()).await?;
+    Ok((metadata, columns))
 }
 
 async fn save_page(
     client: &dyn OperationClient,
     scope: &Scope,
     page: &str,
-) -> bilibi_agent_api::Result<Option<&'static PageMetadata>> {
+) -> bilibi_agent_api::Result<Option<(&'static PageMetadata, crate::PageColumns)>> {
     let metadata = authorized_page(client, scope, page).await?;
     if metadata.is_none() && scope.channel() != Channel::Web {
         return Err(bilibi_agent_api::invalid(
@@ -172,12 +175,20 @@ async fn readable_pages(
             continue;
         }
         match page_columns(sql, scope, page).await {
-            Ok(_) => readable.push(*page),
+            Ok(cols) => {
+                if installed.table(cols.table()).is_some_and(|table| {
+                    table.has_additional_capabilities()
+                        && table.required_capabilities().any(|key| !held.contains(key))
+                }) {
+                    continue;
+                }
+                readable.push((*page, cols.table().to_owned()));
+            }
             Err(Error::Forbidden | Error::NotFound) => continue,
             Err(error) => return Err(error.into()),
         }
     }
-    let names: Vec<&str> = readable.iter().map(|page| page.page).collect();
+    let names: Vec<&str> = readable.iter().map(|(page, _)| page.page).collect();
     let views = bound()?;
     let shared = views.shared_for_pages(client, scope, &names).await?;
     let can_share = held.contains(SHARE_VIEWS);
@@ -188,8 +199,8 @@ async fn readable_pages(
     };
     let rows: Vec<Value> = readable
         .iter()
-        .map(|page| {
-            let table = installed.table(page.page);
+        .map(|(page, table_name)| {
+            let table = installed.table(table_name);
             let record_kinds: Vec<&str> =
                 table.map_or_else(|| vec![page.page], |table| table.record_kinds().collect());
             let saved_views: Vec<_> = shared
@@ -197,7 +208,9 @@ async fn readable_pages(
                 .filter(|(on, _)| on == page.page)
                 .map(|(_, view)| shared_json(view, can_share))
                 .collect();
-            let path = table.map_or(page.path, crate::Table::list_address);
+            let path = page
+                .path
+                .or_else(|| table.and_then(crate::Table::list_address));
             json!({"page": page.page, "path": path, "label": table.map(|table| table.label()),
                    "record_kinds": record_kinds, "saved_views": saved_views,
                    "can_share": can_share, "can_save": can_share && !full.contains(page.page)})
@@ -223,7 +236,7 @@ impl ReadHandler for Read {
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .ok_or(Error::Invalid)?;
-            let metadata = authorized_page(client, scope, page)
+            let (metadata, mut page_columns) = authorized_page(client, scope, page)
                 .await?
                 .ok_or(Error::NotFound)?;
             if matches!(self, Self::Fields) {
@@ -242,24 +255,18 @@ impl ReadHandler for Read {
                     .without_custom_references();
                 let search = input["search"].as_str().unwrap_or_default();
                 let offset = input["offset"].as_u64().unwrap_or(0).min(4096) as usize;
-                let mut page_columns =
-                    page_columns(client.sql_client().await?, scope, metadata).await?;
                 let builtins = page_columns.available_builtins(&catalog);
                 let mut columns: Vec<Value> = if offset == 0 {
                     builtins
                         .iter()
-                        .filter(|(id, label)| {
-                            search.is_empty()
-                                || id.to_lowercase().contains(&search.to_lowercase())
-                                || label.to_lowercase().contains(&search.to_lowercase())
-                        })
+                        .filter(|(id, label)| bilibi_ui::matches_search(search, &[id, label]))
                         .map(|(id, label)| json!({"spec":id,"label":label,"type":"page"}))
                         .collect()
                 } else {
                     Vec::new()
                 };
                 let exclude: Vec<&str> = builtins.iter().map(|(id, _)| id.as_str()).collect();
-                let walked: Vec<Value> = catalog.table(page).map(|root| catalog.suggest_page(root, search, &exclude, offset, 50).into_iter().map(|column| json!({"spec":column.spec,"label":column.label,"type":format!("{:?}", column.ty).to_lowercase()})).collect()).unwrap_or_default();
+                let walked: Vec<Value> = catalog.table(page_columns.table()).map(|root| catalog.suggest_page(root, search, &exclude, offset, 50).into_iter().map(|column| json!({"spec":column.spec,"label":column.label,"type":format!("{:?}", column.ty).to_lowercase()})).collect()).unwrap_or_default();
                 let more = walked.len() == 50;
                 columns.extend(walked);
                 let mut result = json!({"page":page,"columns":columns,"filters":filters,"next_offset":if more { Some(offset + 50) } else { None },"notice":"Page-owned columns appear on the first page. Walked columns are paged in groups of 50 and use your access."});
@@ -344,20 +351,22 @@ impl WriteHandler for Write {
                     if audience != Audience::OnlyMe {
                         bilibi_authz::authorize_proof(client, scope, SHARE_VIEWS).await?;
                     }
-                    let view = view(input)?;
+                    let page = input["page"].as_str().unwrap_or_default();
+                    let resolved = save_page(client, scope, page).await?;
+                    let table = resolved.as_ref().map_or(page, |(_, cols)| cols.table());
+                    let view = view(input, table)?;
                     params(input)?;
-                    let metadata = save_page(client, scope, &view.table).await?;
                     let summary = if audience == Audience::OnlyMe {
                         format!(
                             "Save personal list view “{}” on {}",
                             input["name"].as_str().unwrap_or_default(),
-                            view.table
+                            page
                         )
                     } else {
                         format!(
                             "Share list view “{}” on {}",
                             input["name"].as_str().unwrap_or_default(),
-                            view.table
+                            page
                         )
                     };
                     let audience = match audience {
@@ -381,15 +390,15 @@ impl WriteHandler for Write {
                             AudiencePreview::roles(client, scope, roles).await?
                         }
                     };
-                    let columns = if let Some(metadata) = metadata {
+                    let columns = if let Some((_, mut page_cols)) = resolved {
                         let sql = client.sql_client().await?;
                         let catalog = Catalog::for_scope(sql, scope)
                             .await
                             .map_err(Error::from)?
                             .without_custom_references();
-                        let mut page = page_columns(sql, scope, metadata).await?;
                         Some(
-                            page.preview_columns(&catalog, view)
+                            page_cols
+                                .preview_columns(&catalog, view)
                                 .into_iter()
                                 .map(|(spec, label)| json!({"spec":spec,"label":label}))
                                 .collect::<Vec<_>>(),
@@ -434,23 +443,29 @@ impl WriteHandler for Write {
             let views = bound()?;
             let output = match self {
                 Self::Save => {
-                    let arrangement = view(input)?;
-                    let metadata = save_page(tx.sql(), scope, &arrangement.table).await?;
+                    let page = input["page"].as_str().unwrap_or_default();
+                    let resolved = save_page(tx.sql(), scope, page).await?;
+                    let table = resolved
+                        .as_ref()
+                        .map_or(page, |(_, cols)| cols.table())
+                        .to_owned();
+                    let arrangement = view(input, &table)?;
                     let id = views
-                        .save_shared(
+                        .save_shared_for_page(
                             tx,
                             scope,
+                            page,
                             &arrangement,
                             &params(input)?,
                             input["name"].as_str().unwrap_or_default(),
                             &audience(&input["audience"])?,
                         )
                         .await?;
-                    if metadata.is_none() {
+                    if resolved.is_none() {
                         return Ok(json!({"id": id}).into());
                     }
                     let saved = views
-                        .shared_on(tx.sql(), scope, &arrangement.table, Some(id))
+                        .shared_on(tx.sql(), scope, page, Some(id))
                         .await?
                         .into_iter()
                         .next()

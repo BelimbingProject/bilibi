@@ -491,6 +491,27 @@ fn sha256(sql: &str) -> String {
         .collect()
 }
 
+/// Escape `%`, `_` and `\` so PostgreSQL `LIKE`/`ILIKE` matches `text` literally.
+///
+/// Shared helper: `let escaped = bilibi_database::escape_like(query);`
+pub fn escape_like(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if matches!(ch, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Build a `%escaped%` pattern for PostgreSQL `LIKE`/`ILIKE` matching `text` literally.
+///
+/// Shared helper: `let pattern = bilibi_database::like_contains(search.trim());`
+pub fn like_contains(text: &str) -> String {
+    format!("%{}%", escape_like(text))
+}
+
 // Frozen historical bootstrap: future tenancy/session/authz/audit migrations
 // belong to their owning module descriptors, never a replay of this version.
 pub const MIGRATION: (&str, &str) = ("001-base", include_str!("../migrations/001.sql"));

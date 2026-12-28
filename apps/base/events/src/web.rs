@@ -168,12 +168,14 @@ struct Index {
 
 impl Index {
     fn new(pages: Pages, query: &HashMap<String, String>) -> Result<Self> {
+        // columns: SUBSCRIBERS
+        let mut columns =
+            ListColumns::mount("event-subscribers", builtins()).map_err(|_| Error::Internal)?;
+        columns.from_params(query);
         Ok(Self {
             pages,
             state: parse(query)?,
-            // columns: SUBSCRIBERS
-            columns: ListColumns::mount("event-subscribers", builtins())
-                .map_err(|_| Error::Internal)?,
+            columns,
             rows_changed: true,
             rows: Vec::new(),
             request: None,
@@ -314,10 +316,7 @@ impl Index {
         let mut all = pages.events.subscriber_states(client, scope).await?;
         let delivery_allowed =
             crate::operator::delivery_allowed_for(&**client, scope.tenant()).await?;
-        let search = self.state.search.to_lowercase();
-        if !search.is_empty() {
-            all.retain(|row| row.subscriber.to_lowercase().contains(&search));
-        }
+        all.retain(|row| bilibi_ui::matches_search(&self.state.search, &[&row.subscriber]));
         let page = self.state.paginate(&all);
         let (entries, counts) = (page.entries.to_vec(), page.counts);
         self.rows = entries;
@@ -488,11 +487,13 @@ impl Index {
         table.framed = false;
         table.actions = can_replay;
         if counts.total_entries == 0 {
-            table.empty = Some(TableEmpty::Content(Html::text(if search.is_empty() {
-                "No event deliveries yet."
-            } else {
-                "No subscribers match this search."
-            })));
+            table.empty = Some(TableEmpty::Content(Html::text(
+                if self.state.search.trim().is_empty() {
+                    "No event deliveries yet."
+                } else {
+                    "No subscribers match this search."
+                },
+            )));
         }
         let card = render(Card {
             id: "events-card",
@@ -574,16 +575,21 @@ impl LiveState<Scope, Error> for Index {
             self.rows_changed = true;
             match request.input {
                 LiveInput::Refresh => {}
-                LiveInput::Params(values) => self.state = parse(values)?,
+                LiveInput::Params(values) => {
+                    self.state = parse(values)?;
+                    self.columns.from_params(values);
+                }
                 LiveInput::Event(value) => {
                     self.event(request.db, request.scope, request.credential, value)
                         .await?
                 }
             }
             let html = self.render(request.db, request.scope).await?;
+            let mut query = self.state.to_params();
+            query.extend(self.columns.to_params());
             Ok(LiveBody {
                 html,
-                query: self.state.to_params(),
+                query,
                 rows: self.rows.len(),
                 ..LiveBody::default()
             })

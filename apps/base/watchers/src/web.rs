@@ -187,11 +187,14 @@ struct Index {
 }
 impl Index {
     fn new(pages: Pages, query: &HashMap<String, String>, workspace: bool) -> Result<Self> {
+        // columns: WATCHERS
+        let mut columns =
+            ListColumns::mount("watchers", builtins()).map_err(|_| Error::Internal)?;
+        columns.from_params(query);
         Ok(Self {
             pages,
             state: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
-            // columns: WATCHERS
-            columns: ListColumns::mount("watchers", builtins()).map_err(|_| Error::Internal)?,
+            columns,
             rows_changed: true,
             workspace,
             flash: None,
@@ -251,12 +254,26 @@ impl Index {
         let pages = self.pages.clone();
         let client = db.get().await?;
         let display = pages.display(client, scope).await?;
-        let size = self.state.page_size as i64;
-        let offset = (self.state.page.saturating_sub(1) * self.state.page_size) as i64;
-        let (rows, total) = pages
-            .watchers
-            .list(&**client, scope, &self.state.search, size, offset)
+        let search = self.state.search.clone();
+        let watchers = &pages.watchers;
+        let (rows, counts) = self
+            .state
+            .load(|window| {
+                let search = search.clone();
+                async move {
+                    watchers
+                        .list(
+                            &**client,
+                            scope,
+                            &search,
+                            window.page_size as i64,
+                            window.offset as i64,
+                        )
+                        .await
+                }
+            })
             .await?;
+        let total = counts.total_entries;
         let can_draft = bilibi_authz::decide(&**client, scope, MANAGE)
             .await?
             .allowed;
@@ -326,7 +343,6 @@ impl Index {
             row.dom_id = Some(format!("watchers-{id}"));
             flex.push(row);
         }
-        let counts = bilibi_ui::PageCounts::new(self.state.page, self.state.page_size, total);
         let ids = rows.iter().map(|watcher| watcher.id);
         WATCHERS.load(db, scope, &mut self.columns, ids).await?;
         let mut table = FlexTable::new("watchers", self.columns.flex_columns(), flex)
@@ -374,7 +390,8 @@ impl LiveState<Scope, Error> for Index {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => {
                     self.state =
-                        ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?
+                        ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?;
+                    self.columns.from_params(values);
                 }
                 LiveInput::Event(value) => {
                     let saved = self
@@ -394,9 +411,11 @@ impl LiveState<Scope, Error> for Index {
                 }
             }
             let html = self.render(request.db, request.scope).await?;
+            let mut query = self.state.to_params();
+            query.extend(self.columns.to_params());
             Ok(LiveBody {
                 html,
-                query: self.state.to_params(),
+                query,
                 ..LiveBody::default()
             })
         })
