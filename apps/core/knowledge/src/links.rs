@@ -3,7 +3,7 @@
 //! widening article access.
 use crate::{store, Knowledge, Reference, Revision, AUTHOR, LINK_RECORD, VIEW};
 use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
-use bilibi_tenancy::Scope;
+use bilibi_tenancy::{ProofClient, ProofFuture, Scope};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio_postgres::{GenericClient, Transaction};
@@ -15,6 +15,12 @@ pub struct RelatedLink {
     pub record: Reference,
     pub linked_by: i64,
     pub linked_at: String,
+}
+
+/// Register under [`crate::LINK_WRITE_GUARDS`] with the record kind as contribution ID.
+/// Only an explicit true permits a link change after the normal record access checks.
+pub struct LinkWriteGuard {
+    pub check: for<'a> fn(&'a dyn ProofClient, &'a Scope, &'a Reference) -> ProofFuture<'a, bool>,
 }
 
 pub enum UnlinkTarget {
@@ -105,6 +111,35 @@ pub(crate) async fn list_for_article_on(
 }
 
 impl Knowledge {
+    async fn authorize_link_write(
+        &self,
+        client: &dyn ProofClient,
+        scope: &Scope,
+        record: &Reference,
+    ) -> Result<()> {
+        if let Some(guard) = self.link_write_guards.get(record.kind.as_str()) {
+            if !(guard.check)(client, scope, record).await? {
+                return Err(Error::Forbidden);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn check_link_target(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        target: &Reference,
+    ) -> Result<Reference> {
+        let checked = self
+            .records
+            .check(client, scope, &target.kind, &target.id)
+            .await?
+            .map_err(|e| Error::refused(e.message()))?;
+        self.authorize_link_write(client, scope, &checked).await?;
+        Ok(checked)
+    }
+
     pub async fn preview_link_record(
         &self,
         client: &(impl GenericClient + Sync),
@@ -114,11 +149,7 @@ impl Knowledge {
     ) -> Result<Value> {
         let scope = self.fresh(client, scope, AUTHOR).await?;
         article_exists(client, scope.tenant(), article_id).await?;
-        let checked = self
-            .records
-            .check(client, &scope, &target.kind, &target.id)
-            .await?
-            .map_err(|e| Error::refused(e.message()))?;
+        let checked = self.check_link_target(client, &scope, target).await?;
         let already = client
             .query_opt(
                 "SELECT 1 FROM core_knowledge_links \
@@ -147,11 +178,7 @@ impl Knowledge {
         let scope = self.fresh(tx.sql(), scope, AUTHOR).await?;
         store::lock(tx.sql(), &scope).await?;
         article_exists(tx.sql(), scope.tenant(), article_id).await?;
-        let checked = self
-            .records
-            .check(tx.sql(), &scope, &target.kind, &target.id)
-            .await?
-            .map_err(|e| Error::refused(e.message()))?;
+        let checked = self.check_link_target(tx.sql(), &scope, target).await?;
         let (tenant, user) = (scope.tenant(), scope.user());
         let target_ref = checked.clone();
         if let Some(row) = tx
@@ -242,6 +269,7 @@ impl Knowledge {
         {
             return Err(Error::NotFound);
         }
+        self.authorize_link_write(client, &scope, &record).await?;
         Ok(RelatedLink {
             id: row.get(0),
             article_id: row.get(1),

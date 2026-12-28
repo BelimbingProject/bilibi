@@ -531,7 +531,7 @@ impl Knowledge {
         if outline_only || !section_slugs.is_empty() {
             rev.draft.body_markdown.clear();
         }
-        let attached = files::list_for_revision(client, scope.tenant(), rev.id).await?;
+        let attached = files::list_for_revision(client, scope, rev.id).await?;
         let related = self
             .links_for_article_on(client, scope, rev.article_id)
             .await?;
