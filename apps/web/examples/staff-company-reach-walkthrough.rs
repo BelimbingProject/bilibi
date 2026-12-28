@@ -25,7 +25,9 @@ use bilibi_company::{
 };
 use bilibi_database::{migrate, Db, Error};
 use bilibi_tenancy::{Authentication, ProofFuture, Scope};
+use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use tokio_postgres::Transaction;
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
@@ -326,8 +328,41 @@ impl Proof<'_> {
             .await
             .map(|_| ()))
     }
-    /// An address used by `companies` is refused as a reviewed operation and
-    /// by the facade, says `expected`, and stays as it was.
+    /// Renders `/addresses/{id}` as `person`.
+    async fn address_page(&self, db: &mut Db, person: &Person<'_>, id: i64) -> Result<String> {
+        let scope = person.scope(db).await?;
+        let path = HashMap::from([("id".into(), id.to_string())]);
+        let query = HashMap::new();
+        let pages = self
+            .app
+            .services
+            .get::<PageService<Scope, Error>>("core/address.pages")?;
+        let mut live = pages
+            .0
+            .mount(PageRequest {
+                db,
+                operation: "detail",
+                scope: Some(&scope),
+                path: &path,
+                query: &query,
+                body: &[],
+                framed: false,
+            })
+            .await?
+            .ok_or("the address page did not mount")?;
+        Ok(live
+            .update(LiveRequest {
+                db,
+                scope: &scope,
+                credential: "walkthrough",
+                input: LiveInput::Refresh,
+            })
+            .await?
+            .html)
+    }
+    /// An address used by `companies` is refused on the detail page, in
+    /// operation review and by the facade, says `expected`, and stays as it
+    /// was.
     async fn address_closed(
         &self,
         db: &mut Db,
@@ -336,29 +371,99 @@ impl Proof<'_> {
         expected: &str,
     ) -> Result<()> {
         let before = self.office(companies).await?;
+        self.check_address_refused(
+            db,
+            person,
+            &before,
+            expected,
+            &[],
+            &format!("company {companies:?}"),
+        )
+        .await
+    }
+    async fn check_address_refused(
+        &self,
+        db: &mut Db,
+        person: &Person<'_>,
+        before: &(i64, i64, String),
+        expected: &str,
+        forbidden: &[&str],
+        label: &str,
+    ) -> Result<()> {
         match self
             .write(db, person, &[new_line(before.clone(), "2 Hill Road")])
             .await?
         {
-            Err(words) if words.contains("uses this address") && words.contains(expected) => {}
+            Err(words)
+                if words.contains("uses this address")
+                    && words.contains(expected)
+                    && forbidden.iter().all(|bad| !words.contains(bad)) => {}
             other => {
-                return Err(format!("the address of {companies:?} answered {other:?}").into());
+                return Err(format!("the address of {label} answered {other:?}").into());
             }
         }
+        match self.move_address(db, person, before, "2 Hill Road").await? {
+            Err(WriteError::Access(Error::Refused(words)))
+                if words.contains(expected) && forbidden.iter().all(|bad| !words.contains(bad)) => {
+            }
+            other => {
+                return Err(format!("the facade answered {other:?} for {label}").into());
+            }
+        }
+        let html = self.address_page(db, person, before.0).await?;
+        require(
+            html.contains("address-read-only-notice")
+                && html.contains(expected)
+                && !html.contains("address-edit-location-button")
+                && forbidden.iter().all(|bad| !html.contains(bad)),
+            format!("the page for {label} did not show the refusal ({expected})"),
+        )?;
+        require(
+            self.saved_address(before.0).await? == *before,
+            format!("a refused change moved the address of {label}"),
+        )?;
+        println!("  refused: changing the address of {label} ({expected})");
+        Ok(())
+    }
+    async fn check_address_archived(
+        &self,
+        db: &mut Db,
+        person: &Person<'_>,
+        before: &(i64, i64, String),
+        forbidden: &[&str],
+        label: &str,
+    ) -> Result<()> {
         match self
-            .move_address(db, person, &before, "2 Hill Road")
+            .write(db, person, &[new_line(before.clone(), "2 Hill Road")])
             .await?
         {
-            Err(WriteError::Access(Error::Refused(words))) if words.contains(expected) => {}
+            Err(words)
+                if words.contains("archived_owner")
+                    && words.contains("archived company")
+                    && forbidden.iter().all(|bad| !words.contains(bad)) => {}
             other => {
-                return Err(format!("the facade answered {other:?} for {companies:?}").into());
+                return Err(format!("the archived address of {label} answered {other:?}").into());
             }
         }
+        match self.move_address(db, person, before, "2 Hill Road").await? {
+            Err(WriteError::Archived) => {}
+            other => {
+                return Err(format!("the facade answered {other:?} for archived {label}").into());
+            }
+        }
+        let html = self.address_page(db, person, before.0).await?;
         require(
-            self.saved_address(before.0).await? == before,
-            format!("a refused change moved the address of {companies:?}"),
+            html.contains("address-read-only-notice")
+                && html.contains("An archived company uses this address, so it is read-only.")
+                && !html.contains("address-edit-location-button")
+                && forbidden.iter().all(|bad| !html.contains(bad)),
+            format!("the page for archived {label} did not show the archived read-only notice"),
         )?;
-        println!("  refused: changing the address of company {companies:?} ({expected})");
+        require(
+            self.saved_address(before.0).await? == *before,
+            format!("an archived address change moved {label}"),
+        )?;
+        println!("  archived: changing the address of {label} answered read-only");
         Ok(())
     }
     async fn address_open(
@@ -368,6 +473,12 @@ impl Proof<'_> {
         companies: &[i64],
     ) -> Result<()> {
         let before = self.office(companies).await?;
+        let html = self.address_page(db, person, before.0).await?;
+        require(
+            !html.contains("address-read-only-notice")
+                && html.contains("address-edit-location-button"),
+            format!("the page for {companies:?} should be editable"),
+        )?;
         self.write(db, person, &[new_line(before.clone(), "2 Hill Road")])
             .await?
             .map_err(|words| format!("the address of {companies:?} was refused: {words}"))?;
@@ -637,6 +748,112 @@ async fn main() -> Result<()> {
     proof
         .address_closed(db, &sam, &[DESK, VENDOR], "Edit vendors")
         .await?;
+    // Two or more own companies sharing an address require tenant-wide reach
+    // (or unlinking and adding a new address), never a desk switch or desk grant.
+    let shared_own = proof.office(&[DESK, SISTER]).await?;
+    proof
+        .check_address_refused(
+            db,
+            &sam,
+            &shared_own,
+            "tenant-wide company management",
+            &["Switch to it", "for a desk"],
+            "several own companies (single desk)",
+        )
+        .await?;
+    require(
+        proof
+            .address_page(db, &sam, shared_own.0)
+            .await?
+            .contains("unlink this address"),
+        "shared own-company refusal should mention unlinking the address",
+    )?;
+    // An archived company makes the address read-only before permission or desk advice.
+    let archived_vendor = proof
+        .id("INSERT INTO companies(tenant_id,name,code,status) VALUES(1,'Archived Vendor','archived_vendor','archived') RETURNING id")
+        .await?;
+    proof
+        .checking
+        .execute(
+            "INSERT INTO company_relationships(tenant_id,source_organisation_id,target_organisation_id,role_id) VALUES(1,$1,$2,$3)",
+            &[&DESK, &archived_vendor, &vendor],
+        )
+        .await?;
+    let archived_own = proof
+        .id(&format!(
+            "INSERT INTO companies(tenant_id,parent_id,name,code,status) VALUES(1,{DESK},'Archived Subsidiary','archived_subsidiary','archived') RETURNING id"
+        ))
+        .await?;
+    let archived_vendor_address = proof.office(&[DESK, archived_vendor]).await?;
+    proof
+        .check_address_archived(
+            db,
+            &sam,
+            &archived_vendor_address,
+            &["Edit vendors", "permission", "desk"],
+            "desk and archived vendor",
+        )
+        .await?;
+    let archived_own_address = proof.office(&[DESK, archived_own]).await?;
+    proof
+        .check_address_archived(
+            db,
+            &sam,
+            &archived_own_address,
+            &["tenant-wide", "Switch to it", "desk"],
+            "desk and archived own company",
+        )
+        .await?;
+    // All linked companies are checked without the 500-attachment display cap.
+    let crowded_vendor = proof.office(&[]).await?;
+    proof
+        .checking
+        .execute(
+            "WITH people AS (INSERT INTO persons(tenant_id,name,kind) SELECT 1,'Crowded Contact ' || i,'human' FROM generate_series(1,505) i RETURNING id) INSERT INTO address_attachments(tenant_id,address_id,person_id) SELECT 1,$1,id FROM people",
+            &[&crowded_vendor.0],
+        )
+        .await?;
+    proof
+        .checking
+        .execute(
+            "INSERT INTO address_attachments(tenant_id,address_id,organisation_id) VALUES(1,$1,$2)",
+            &[&crowded_vendor.0, &VENDOR],
+        )
+        .await?;
+    proof
+        .check_address_refused(
+            db,
+            &sam,
+            &crowded_vendor,
+            "Edit vendors",
+            &[],
+            "505 people plus vendor (#506)",
+        )
+        .await?;
+    let crowded_archived = proof.office(&[]).await?;
+    proof
+        .checking
+        .execute(
+            "INSERT INTO address_attachments(tenant_id,address_id,person_id) SELECT 1,$1,person_id FROM address_attachments WHERE tenant_id=1 AND address_id=$2 AND person_id IS NOT NULL",
+            &[&crowded_archived.0, &crowded_vendor.0],
+        )
+        .await?;
+    proof
+        .checking
+        .execute(
+            "INSERT INTO address_attachments(tenant_id,address_id,organisation_id) VALUES(1,$1,$2)",
+            &[&crowded_archived.0, &archived_vendor],
+        )
+        .await?;
+    proof
+        .check_address_archived(
+            db,
+            &sam,
+            &crowded_archived,
+            &["Edit vendors", "permission"],
+            "505 people plus archived vendor (#506)",
+        )
+        .await?;
     proof
         .refused(
             db,
@@ -713,6 +930,16 @@ async fn main() -> Result<()> {
             format!("all_desks user should be told to switch desks, got: {guidance}"),
         )?;
     }
+    proof
+        .check_address_refused(
+            db,
+            &sam,
+            &shared_own,
+            "tenant-wide company management",
+            &["Switch to it", "for a desk"],
+            "several own companies (all desks)",
+        )
+        .await?;
     proof
         .checking
         .execute(
@@ -1157,6 +1384,15 @@ async fn main() -> Result<()> {
     grants.assign_role(db, &manager, SAM, staff, true).await?;
     proof
         .address_open(db, &sam, &[DESK, SISTER, HOLDING, CUSTOMER, VENDOR])
+        .await?;
+    proof
+        .check_address_archived(
+            db,
+            &sam,
+            &archived_vendor_address,
+            &["Edit vendors", "permission"],
+            "archived vendor with tenant-wide reach",
+        )
         .await?;
     grants.assign_role(db, &manager, SAM, staff, false).await?;
     proof

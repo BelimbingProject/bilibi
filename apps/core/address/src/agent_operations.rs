@@ -279,27 +279,19 @@ impl AddressService {
                         .iter()
                         .map(|id| OrganisationId::new(*id).map_err(|_| Error::Internal))
                         .collect::<Result<_, _>>()?;
+                    for &company in &owners {
+                        bilibi_company::preview_writable_company(
+                            plan,
+                            company.get(),
+                            "address_id",
+                        )?;
+                    }
+                    store::require_unarchived_companies(client, &scope, &owners)
+                        .await
+                        .map_err(invalid)?;
                     store::authorize_companies(client, &scope, &owners)
                         .await
                         .map_err(invalid)?;
-                    for company in companies {
-                        match bilibi_company::require_writable(client, &scope, company, false).await
-                        {
-                            Ok(_) => {}
-                            Err(bilibi_company::WriteError::Archived) => {
-                                bilibi_company::preview_writable_company(
-                                    plan,
-                                    company,
-                                    "address_id",
-                                )?;
-                                return Err(invalid(store::company_error(
-                                    bilibi_company::WriteError::Archived,
-                                )));
-                            }
-                            Err(error) => return Err(invalid(store::company_error(error))),
-                        }
-                        bilibi_company::preview_writable_company(plan, company, "address_id")?;
-                    }
                 }
                 review["before"] = record(&old);
                 if matches!(action, Action::Update) && keeps_phone(input) {

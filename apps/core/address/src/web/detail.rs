@@ -827,14 +827,7 @@ impl Detail {
         let may_update = self.pages.allowed(db, scope, UPDATE).await?;
         // Someone who edits addresses is told why this one is read-only.
         let refusal = if may_update {
-            let companies: Vec<_> = record
-                .owners
-                .iter()
-                .filter_map(|owner| match owner.attachment.owner {
-                    PartyId::Organisation(id) => Some(id),
-                    PartyId::Person(_) => None,
-                })
-                .collect();
+            let companies = crate::store::owner_companies(&**client, scope, self.id).await?;
             crate::store::change_refusal(&**client, scope, &companies).await?
         } else {
             None

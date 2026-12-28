@@ -55,7 +55,7 @@ pub(crate) async fn own_companies(
 /// every company where staff have an explicit desk. Every other company is an
 /// outside one: a customer, vendor or contact
 /// ([`crate::authorize_record_target`]).
-pub(crate) async fn tenant_own(client: &dyn ProofClient, scope: &Scope) -> Result<Vec<i64>> {
+pub async fn tenant_own(client: &dyn ProofClient, scope: &Scope) -> Result<Vec<i64>> {
     let ask = async {
         let staffed: Vec<i64> = crate::work_access::staffed(client, scope)
             .await?

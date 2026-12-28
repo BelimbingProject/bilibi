@@ -66,13 +66,11 @@ Several owners may share one address.
   writes to the owner. Company links use `bilibi_company::authorize_record_target` with `admin.company.update`: the current desk, a customer or vendor with the right that covers it, or any company with the tenant-wide permission. Person links require `admin.person.update`. The owner lock refuses
   archived companies (`Archived`) and retired or system Persons
   (`OwnerReadOnly`). Attaching twice is `AlreadyAttached`.
-- `update` changes the record of every company that uses the address, so it requires `bilibi_company::authorize_record_target` with `admin.address.update` for each of them. The refusal names the company and the permission to ask for, and the address page shows the same sentence instead of its edit controls. An address no company uses needs `admin.address.update` alone.
-- `update` of an address any archived company uses is refused (`Archived`).
-  A Person does not freeze an address: in the party model a Person
-  has no employer, and the address may be shared.
+- `update` of an address any archived company uses is refused (`Archived`) before any company-reach check, and the address page shows the archived read-only notice instead of its edit controls. A Person does not freeze an address: in the party model a Person has no employer, and the address may be shared.
+- `update` changes the record of every company that uses the address, so it requires `bilibi_company::authorize_record_target` with `admin.address.update` for each of them. Every linked company is read without the 500-attachment list cap for archival, company reach and write locks, on both the write and the address page. A refusal names the company and the permission to ask for, or tenant-wide company management and unlinking the address when two or more of the organisation's own companies share it; the address page shows the same sentence instead of its edit controls. An address no company uses needs `admin.address.update` alone.
 - `delete` is a soft delete, refused while any attachment remains (`InUse`).
 - Updates take the expected version (`Stale` otherwise). Attachments carry their own version. Lock order is Company (ascending) → Person → Address → Attachment. When a direct edit touches an address shared by several companies, take the [Company tenant lock](../company/README.md#lifecycle-and-customer-account-freeze-k2) before any company rows. AI Connect takes that lock before the first write in any plan that updates an address, because earlier steps can change who shares it.
-- When AI Connect previews an address update, it uses company attachments added or removed by earlier steps. It checks the reach over each of them. If the address is still attached to a company archived in an earlier step, the preview refuses the update.
+- When AI Connect previews an address update, it uses company attachments added or removed by earlier steps. It checks archival (including companies archived in an earlier step) before company reach over each of them.
 
 Work addresses: neither the K0/K18 contract (`apps/core/party/CONTRACT.md`) nor
 issue 947 gives an Affiliation an address, so none is linked here. A work
