@@ -77,12 +77,12 @@ Portal downloads use the same Help permission as the article and stream through 
 
 ### Portal Help contributions
 
-Register each `PortalHelpHook` with its own `Contribution::new` ID under `bilibi_knowledge::PORTAL_HELP_HOOKS`. The [walkthrough](examples/knowledge-walkthrough.rs) registers both hooks. Keep access checks on `PORTAL_HOOKS`. A `PortalVisibilityHook::check` future can borrow both the proof client and portal scope for the duration of the check. Help runs the callbacks after access checks and logs failures by contribution ID.
+Keep access checks on `PORTAL_HOOKS`. A named `PortalVisibilityHook::check` function now takes `&'a dyn ProofClient` and `&'a PortalScope` and returns `ProofFuture<'a, bool>`. The returned future can borrow both inputs for the duration of the check.
 
-Both callbacks receive the signed-in reader’s tenant and person IDs for scoping.
+Register each `PortalHelpHook` with its own `Contribution::new` ID under `bilibi_knowledge::PORTAL_HELP_HOOKS`. Both kinds receive the signed-in reader’s tenant and person IDs after Core checks Help access. Core logs contribution failures by ID and continues serving results. See the [walkthrough](examples/knowledge-walkthrough.rs) for registrations.
 
 - `PreferredLanguage` receives a proof client. The first valid code in module and contribution ID order ranks matching articles first before pagination. Other languages remain available. An explicit language filter takes precedence.
-- `Search` runs when a live Help toolbar event changes the search text to a nonblank value. It receives the trimmed text and a borrowed SQL transaction. Use that transaction for the contribution’s writes and return the corresponding `Change` records. Core owns attribution, audit capture and commit.
+- Each `Search` callback runs when the Help `filters` event changes the search to a nonblank value, including searches with no results. Core caps the text at 200 characters and trims it before comparison and delivery. The callback receives a borrowed SQL transaction. Write through that transaction and return the corresponding `Change` records. Core attributes each contribution’s transaction to the signed-in customer and handles audit capture and commit.
 
 Register a contribution only in an installed module that owns the corresponding portal feature. Use reader IDs and searches only for that feature. Keep search text out of logs and audit payloads. Declare any retained personal data through [Base Personal Data](../../base/personal_data/README.md) so access, erasure and retention apply.
 
@@ -94,4 +94,4 @@ Register a contribution only in an installed module that owns the corresponding 
 
 ## Proof
 
-From the Platform root, run `scripts/run-walkthroughs.sh knowledge` with `DATABASE_URL` set to a PostgreSQL 18 role that can create databases. The runner prepares a disposable database, seeds it and supplies the signing keys for the walkthrough.
+From the Platform root, run `scripts/run-walkthroughs.sh knowledge`. The Knowledge walkthrough uses PostgreSQL 18 and Chromium. See the [walkthrough runner setup](../../../docs/runtime-parity.md#walkthroughs-in-ci).
