@@ -62,6 +62,16 @@ inventory::submit! {
 
 inventory::submit! {
     Contribution::new(
+        PORTAL_HELP_HOOKS, "core/knowledge.walkthrough.invalid-language",
+        Provenance { module: "core/knowledge", source: file!(), line: line!() },
+        &PortalHelpHook::PreferredLanguage(|_, _| Box::pin(async {
+            Ok(vec!["en-US".into(), "en".into(), "de".into()])
+        })),
+    )
+}
+
+inventory::submit! {
+    Contribution::new(
         PORTAL_HELP_HOOKS, "core/knowledge.walkthrough.language",
         Provenance { module: "core/knowledge", source: file!(), line: line!() },
         &PortalHelpHook::PreferredLanguage(|client, portal| Box::pin(async move {
@@ -1784,7 +1794,7 @@ async fn main() -> Result<(), BoxError> {
             .map(|a| a.language.as_str())
             .eq(["de-AT", "de"])
             && portal_found.articles.iter().any(|a| a.language == "en"),
-        "the exact locale and then its base rank ahead of the upvoted English article",
+        "the invalid preference is skipped and German ranks ahead of upvoted English",
     )?;
     let english = knowledge
         .portal_search(

@@ -33,6 +33,19 @@ fn portal_help_hook_failed(id: &str) {
     );
 }
 
+fn valid_language_preference(codes: &[String]) -> bool {
+    match codes {
+        [exact] => crate::valid_code(exact),
+        [exact, base] => {
+            crate::valid_code(exact)
+                && exact
+                    .split_once('-')
+                    .is_some_and(|(primary, _)| primary == base.as_str())
+        }
+        _ => false,
+    }
+}
+
 /// Independent, best-effort contributions under [`crate::PORTAL_HELP_HOOKS`].
 /// Visibility remains exclusively with [`PortalVisibilityHook`] and Core.
 pub enum PortalHelpHook {
@@ -326,7 +339,7 @@ impl Knowledge {
                 if let PortalHelpHook::PreferredLanguage(read) = hook {
                     match read(&**client, &fresh).await {
                         Ok(codes) if codes.is_empty() => continue,
-                        Ok(codes) if codes.iter().all(|code| crate::valid_code(code)) => {
+                        Ok(codes) if valid_language_preference(&codes) => {
                             preferred = codes;
                             break;
                         }
