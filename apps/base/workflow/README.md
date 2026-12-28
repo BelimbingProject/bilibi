@@ -691,8 +691,8 @@ New requests use the published routing. Pending requests keep their routing snap
 An owner can let a company complete new work without a published rule by returning `true` from `ApprovalAdapter::optional_approval` for the case key. Only opt in when a person with submission rights may finish new work without a second decision.
 
 1. Lock the owner record, authorise the action and check that this is new work. Resume an existing request by its saved ID. Never take the direct path for a pending request or repeat a completed effect.
-2. Call `Engine::optional_approval_submission_policy_on(tx.sql(), scope, case, company)` on that transaction. It checks the person and company and holds the shared lock through commit.
-3. On `Some((id, policy))`, submit through `submit_approval_in`. On `None`, finish through the owner's normal mutation, recording who finished from the sealed scope. Return an audited owner change. No approval or vote took place.
+2. Call `Engine::optional_approval_submission_policy_on(tx.sql(), scope, case, company)` on that transaction. It checks the live user account (including a job acting for that user, never a system principal) and company submission permission, and holds the shared lock through commit.
+3. On `Some((id, policy))`, submit through `submit_approval_in` (which still requires a person, not a job). On `None`, finish through the owner's normal mutation, recording who finished from the sealed scope. Return an audited owner change. No approval or vote took place.
 4. Propagate every error, including `NotFound`. Only an absent setting returns `None`. A broken or misdirected reference fails closed. The mandatory lookup still requires a published rule.
 
 In **Approval rules**, select the company and approval type. Turn off **Require approval for new requests**, give a reason and choose **Turn off approval** to withdraw the published rule. While approval is off, the editor starts from the case defaults. Edit the rule, turn the switch on to review it, then give a reason and choose **Publish** to create a new version.
