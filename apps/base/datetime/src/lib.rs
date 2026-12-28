@@ -246,7 +246,7 @@ impl DisplayContext {
     }
 }
 
-/// A calendar date on a printed document, in the document's language: "6 Nov
+/// A calendar date on a printed document, in the document's language: "6 May
 /// 2026" in English, "6 Mei 2026" in Malay. A document has a language of its
 /// own and no reader; a page uses [`DisplayContext::render_date`].
 pub fn date_in(language: &str, date: civil::Date) -> String {
