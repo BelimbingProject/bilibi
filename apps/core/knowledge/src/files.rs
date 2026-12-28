@@ -158,7 +158,7 @@ impl SubjectOwner for KnowledgeFiles {
                            ON a.tenant_id=r.tenant_id AND a.id=r.article_id \
                           AND a.published_revision_id=r.id AND a.deleted_at IS NULL \
                          WHERE f.tenant_id=$1 AND f.public_id=$2 \
-                           AND r.status='published' AND r.audience='external' \
+                           AND NOT f.staff_only AND r.status='published' AND r.audience='external' \
                            AND (r.expires_at IS NULL OR r.expires_at > now()) \
                          LIMIT 1",
                         &[&scope.tenant(), &attachment_public_id],
@@ -217,14 +217,14 @@ pub(crate) fn map_batch_error(err: AttachmentBatchError) -> bilibi_agent_api::Er
 
 pub(crate) async fn list_for_revision(
     client: &(impl GenericClient + Sync),
-    tenant: i64,
+    scope: &Scope,
     revision_id: i64,
 ) -> Result<Vec<ArticleFile>> {
     Ok(client
         .query(
             "SELECT public_id, name, position FROM core_knowledge_files \
-             WHERE tenant_id=$1 AND revision_id=$2 ORDER BY position ASC",
-            &[&tenant, &revision_id],
+             WHERE tenant_id=$1 AND revision_id=$2 AND ($3 OR NOT staff_only) ORDER BY position ASC",
+            &[&scope.tenant(), &revision_id, &(scope.actor().kind() == AccountKind::Staff)],
         )
         .await?
         .into_iter()
@@ -270,7 +270,7 @@ impl Knowledge {
         revision_id: i64,
     ) -> Result<Vec<ArticleFile>> {
         let mut readable = Vec::new();
-        for file in list_for_revision(client, scope.tenant(), revision_id).await? {
+        for file in list_for_revision(client, scope, revision_id).await? {
             if self
                 .attachment_readable(client, scope, &file.public_id)
                 .await?
@@ -468,7 +468,7 @@ impl Knowledge {
                        ON a.tenant_id=r.tenant_id AND a.id=r.article_id \
                       AND a.published_revision_id=r.id AND a.deleted_at IS NULL \
                      WHERE f.tenant_id=$1 AND a.id=$2 AND f.public_id=$3 \
-                       AND r.status='published' AND r.audience='external' \
+                       AND NOT f.staff_only AND r.status='published' AND r.audience='external' \
                        AND (r.expires_at IS NULL OR r.expires_at > now())",
                     &[&fresh.scope().tenant(), &article_id, &public_id],
                 )
@@ -528,7 +528,7 @@ pub(crate) async fn bind_staged_files_in(
     remove_public_ids: &[String],
 ) -> Result<()> {
     let tenant = scope.tenant();
-    let existing = list_for_revision(tx.sql(), tenant, revision_id).await?;
+    let existing = list_for_revision(tx.sql(), scope, revision_id).await?;
     let prev_count = existing.len();
     let any_removed = existing.iter().any(|f| {
         remove_public_ids
@@ -583,15 +583,19 @@ pub(crate) async fn bind_staged_files_in(
             let deleted = sql
                 .query(
                     "DELETE FROM core_knowledge_files \
-                     WHERE tenant_id=$1 AND revision_id=$2 RETURNING id, public_id, name",
+                     WHERE tenant_id=$1 AND revision_id=$2 RETURNING id, public_id, name, staff_only",
                     &[&tenant, &revision_id],
                 )
                 .await?;
             let mut changes = Vec::new();
+            let mut restricted = std::collections::HashSet::new();
             for row in deleted {
                 let old_id: i64 = row.get(0);
                 let old_pid: String = row.get(1);
                 let old_name: String = row.get(2);
+                if row.get::<_, bool>(3) {
+                    restricted.insert(old_pid.clone());
+                }
                 if !retained.iter().any(|(pid, _)| pid == &old_pid) {
                     changes.push(Change {
                         kind: FILE_RECORD.into(),
@@ -605,9 +609,9 @@ pub(crate) async fn bind_staged_files_in(
                 let pos = i32::try_from(idx).unwrap_or(0);
                 let row = sql
                     .query_one(
-                        "INSERT INTO core_knowledge_files(tenant_id, revision_id, public_id, name, position) \
-                         VALUES ($1, $2, $3, $4, $5) RETURNING id",
-                        &[&tenant, &revision_id, &public_id, &name, &pos],
+                        "INSERT INTO core_knowledge_files(tenant_id, revision_id, public_id, name, position, staff_only) \
+                         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
+                        &[&tenant, &revision_id, &public_id, &name, &pos, &restricted.contains(&public_id)],
                     )
                     .await?;
                 changes.push(Change {

@@ -97,13 +97,7 @@ async fn check_references(
     links_in: &[Reference],
 ) -> Result<(Option<Reference>, Vec<Reference>)> {
     let checked_source = match source {
-        Some(r) => Some(
-            owner
-                .records
-                .check(client, scope, &r.kind, &r.id)
-                .await?
-                .map_err(|e| Error::refused(e.message()))?,
-        ),
+        Some(record) => Some(owner.check_link_target(client, scope, record).await?),
         None => None,
     };
     if links_in.len() > 25 {
@@ -111,11 +105,7 @@ async fn check_references(
     }
     let mut checked_links = Vec::with_capacity(links_in.len());
     for item in links_in {
-        let checked = owner
-            .records
-            .check(client, scope, &item.kind, &item.id)
-            .await?
-            .map_err(|e| Error::refused(e.message()))?;
+        let checked = owner.check_link_target(client, scope, item).await?;
         if !checked_links.contains(&checked) {
             checked_links.push(checked);
         }
@@ -649,8 +639,8 @@ impl Knowledge {
                             .get(0);
                         let new_id = insert_revision_sql(sql, tenant, article_id, next_num, &merged).await?;
                         sql.execute(
-                            "INSERT INTO core_knowledge_files(tenant_id, revision_id, public_id, name, position) \
-                             SELECT tenant_id, $3, public_id, name, position \
+                            "INSERT INTO core_knowledge_files(tenant_id, revision_id, public_id, name, position, staff_only) \
+                             SELECT tenant_id, $3, public_id, name, position, staff_only \
                              FROM core_knowledge_files WHERE tenant_id=$1 AND revision_id=$2",
                             &[&tenant, &old_rev_id, &new_id],
                         )

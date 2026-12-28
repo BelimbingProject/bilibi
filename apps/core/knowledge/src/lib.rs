@@ -37,7 +37,7 @@ pub use categories::{Category, CategoryInput};
 pub use citations::{Citation, Cited, CitedStatus, Traced};
 pub use files::ArticleFile;
 pub use gaps::{normalize_topic, scrub_pii, Gap, GapInput, GapPage, GapQuery};
-pub use links::{RelatedLink, UnlinkTarget};
+pub use links::{LinkWriteGuard, RelatedLink, UnlinkTarget};
 pub use localizations::{valid_code, Language, Localization, Localizations};
 pub use passages::{extract_sections, outline, replace_section, slugify, SectionOutline};
 pub use portal::{
@@ -67,6 +67,7 @@ pub const MODULE: &str = "core/knowledge";
 pub const SERVICE: &str = "core/knowledge.articles";
 pub(crate) const PUBLISHING_SERVICE: &str = "core/knowledge.publishing";
 pub const PUBLISHING_PRINCIPAL: &str = "core-knowledge-publishing";
+pub const LINK_WRITE_GUARDS: &str = "core/knowledge.link_write_guards";
 pub const PORTAL_HELP_HOOKS: &str = "core/knowledge.portal_help_hooks";
 pub const PORTAL_HOOKS: &str = "core/knowledge.portal_hooks";
 
@@ -116,6 +117,7 @@ pub struct Knowledge {
     pub(crate) records: Arc<Records>,
     pub(crate) workflow: Arc<WorkflowEngine>,
     pub(crate) notifications: Arc<NotificationBoundary>,
+    link_write_guards: std::collections::BTreeMap<&'static str, &'static LinkWriteGuard>,
     portal_help_hooks: Vec<(&'static str, &'static PortalHelpHook)>,
     pub(crate) portal_hooks: Vec<&'static PortalVisibilityHook>,
 }
@@ -131,6 +133,10 @@ impl Knowledge {
         bilibi_authz::authorize_key(client, &fresh, capability).await?;
         Ok(fresh)
     }
+}
+
+inventory::submit! {
+    Consumer::new::<LinkWriteGuard>(LINK_WRITE_GUARDS, MODULE, |_| Ok(()))
 }
 
 inventory::submit! {
@@ -184,19 +190,33 @@ inventory::submit! {
         ),(
             "core-knowledge-003-help-search",
             include_str!("../migrations/003-help-search.sql"),
+        ),(
+            "core-knowledge-004-staff-only-files",
+            include_str!("../migrations/004-staff-only-files.sql"),
         )],
         services: &[
             Service {
                 id: SERVICE,
                 factory: |services| {
                     let catalog = bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?;
+                    let records = services.get::<Records>(bilibi_records::SERVICE)?;
+                    let mut link_write_guards = std::collections::BTreeMap::new();
+                    for entry in catalog.entries::<LinkWriteGuard>(LINK_WRITE_GUARDS)? {
+                        if records.kind(entry.id).is_none() {
+                            return Err(bilibi_module_registry::RegistryError::Contribution(
+                                format!("Unknown knowledge link guard record kind {}", entry.id),
+                            ));
+                        }
+                        link_write_guards.insert(entry.id, entry.get::<LinkWriteGuard>()?);
+                    }
                     let owner = Arc::new(Knowledge {
                         boundary: services.get("base/database.mutations")?,
                         authentication: services.get("base/tenancy.authentication")?,
                         parties: services.get("base/tenancy.parties")?,
                         settings: services.get("base/settings.store")?,
                         media: services.get("base/media.store")?,
-                        records: services.get(bilibi_records::SERVICE)?,
+                        records,
+                        link_write_guards,
                         workflow: services.get(bilibi_workflow::SERVICE)?,
                         notifications: services.get("base/notifications.sink")?,
                         portal_hooks: portal::collect_portal_hooks(&catalog)?,

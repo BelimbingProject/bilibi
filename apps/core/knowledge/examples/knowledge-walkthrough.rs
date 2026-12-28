@@ -50,6 +50,21 @@ const BOT_PRINCIPAL: &str = "walkthrough-help-bot";
 
 inventory::submit! {
     Contribution::new(
+        bilibi_knowledge::LINK_WRITE_GUARDS, "person",
+        Provenance { module: "core/knowledge", source: file!(), line: line!() },
+        &bilibi_knowledge::LinkWriteGuard {
+            check: |client, scope, record| Box::pin(async move {
+                Ok(client.query_opt(
+                    "SELECT 1 FROM walkthrough_link_writers WHERE tenant_id=$1 AND person_id::text=$2 AND user_id=$3",
+                    &[&scope.tenant(), &record.id, &scope.user()],
+                ).await?.is_some())
+            }),
+        },
+    )
+}
+
+inventory::submit! {
+    Contribution::new(
         PORTAL_HOOKS, "core/knowledge.walkthrough.visibility",
         Provenance { module: "core/knowledge", source: file!(), line: line!() },
         &PortalVisibilityHook {
@@ -353,6 +368,7 @@ async fn main() -> Result<(), BoxError> {
              INSERT INTO user_desks(tenant_id,user_id,company_id) \
              VALUES(1,1,1),(1,4,1),(1,6,1),(1,3,1) ON CONFLICT DO NOTHING; \
              SELECT setval(pg_get_serial_sequence('persons','id'),(SELECT max(id) FROM persons)); \
+             CREATE TABLE walkthrough_link_writers (tenant_id bigint, person_id bigint, user_id bigint); \
              CREATE TABLE walkthrough_help_activity (id bigint GENERATED ALWAYS AS IDENTITY, \
                  tenant_id bigint NOT NULL, person_id bigint NOT NULL, article_id bigint, revision_id bigint);",
         )
@@ -423,6 +439,14 @@ async fn main() -> Result<(), BoxError> {
         )
         .await?
         .get(0);
+
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO walkthrough_link_writers(tenant_id,person_id,user_id) VALUES ($1,$2,$3)",
+            &[&manager.tenant(), &linked_person_id, &manager.user()],
+        )
+        .await?;
 
     // Verify Bulk Data registered `core/knowledge.articles`.
     let import_types = bulk_data.types(&**db.get().await?, &manager).await?;
@@ -557,8 +581,8 @@ async fn main() -> Result<(), BoxError> {
             "tags": ["portal", "password", "credentials"],
             "publish": true,
             "files": [{
-                "file_name": "portal-guide.txt",
-                "content": STANDARD.encode(external_guide_bytes)
+                "file_name": "staff-notes.txt",
+                "content": STANDARD.encode(b"Staff instructions")
             }]
         }),
     )
@@ -566,6 +590,30 @@ async fn main() -> Result<(), BoxError> {
     let external_id = ext_res["article_id"]
         .as_i64()
         .ok_or("external article_id")?;
+
+    // Simulate an import, then fork and republish with a second attachment.
+    let staff_file: String = db.get().await?.query_one(
+        "UPDATE core_knowledge_files SET staff_only=true WHERE tenant_id=$1 AND revision_id=$2 RETURNING public_id",
+        &[&manager.tenant(), &ext_res["revision_id"].as_i64().ok_or("external revision")?],
+    ).await?.get(0);
+    let republished = write(
+        db, &plans, &app, &mgr_tok, &manager, "core.knowledge.article.save",
+        json!({
+            "article_id": external_id, "revision_id": ext_res["revision_id"],
+            "version": ext_res["version"], "publish": true,
+            "files": [{"file_name": "portal-guide.txt", "content": STANDARD.encode(external_guide_bytes)}]
+        }),
+    ).await?;
+    let latest = republished["revision_id"]
+        .as_i64()
+        .ok_or("republished revision")?;
+    knowledge
+        .read_file(db, &manager, latest, &staff_file)
+        .await?;
+    ensure(
+        republished["number"] == 2,
+        "staff can read the imported file after a fork and attachment edit",
+    )?;
 
     // Prove multi-step `$ref` plan chaining (`{"$ref": "1.id"}`) when no inline files are staged.
     let mgr_browser = Browser {
@@ -1540,6 +1588,164 @@ async fn main() -> Result<(), BoxError> {
         .into_iter()
         .find(|link| link.record.kind == "person" && link.record.id == linked_person_id.to_string())
         .ok_or("warehouse person link")?;
+    {
+        use bilibi_database::Error::Forbidden;
+        use bilibi_knowledge::{CreateArticleInput, Draft, UnlinkTarget};
+        let mut tx = boundary
+            .begin(
+                db.get_mut().await?,
+                manager.mutation_context("walkthrough.link_guard"),
+            )
+            .await?;
+        let record = &original_link.record;
+        let target = UnlinkTarget::LinkId(original_link.id);
+        knowledge
+            .preview_unlink_record(tx.sql(), &manager, warehouse_id, &target)
+            .await?;
+        // Revoke write access inside this transaction while preserving read access.
+        tx.sql()
+            .execute(
+                "DELETE FROM walkthrough_link_writers WHERE tenant_id=$1 AND person_id=$2",
+                &[&manager.tenant(), &linked_person_id],
+            )
+            .await?;
+        let create = CreateArticleInput {
+            draft: Draft {
+                title: "Restricted link".into(),
+                body_markdown: "Instructions".into(),
+                ..Default::default()
+            },
+            links: vec![record.clone()],
+            ..Default::default()
+        };
+        ensure(
+            matches!(
+                knowledge
+                    .preview_create_article(tx.sql(), &manager, &create)
+                    .await,
+                Err(Forbidden)
+            ) && matches!(
+                knowledge
+                    .preview_link_record(tx.sql(), &manager, external_id, record)
+                    .await,
+                Err(Forbidden)
+            ) && matches!(
+                knowledge
+                    .link_record(&mut tx, &manager, external_id, record)
+                    .await,
+                Err(Forbidden)
+            ) && matches!(
+                knowledge
+                    .preview_unlink_record(
+                        tx.sql(),
+                        &manager,
+                        warehouse_id,
+                        &UnlinkTarget::Record(record.clone())
+                    )
+                    .await,
+                Err(Forbidden)
+            ) && matches!(
+                knowledge
+                    .unlink_record(&mut tx, &manager, warehouse_id, &target)
+                    .await,
+                Err(Forbidden)
+            ),
+            "record guard denies inline links, link and unlink on transaction-local revocation",
+        )?;
+        let create_from_record = CreateArticleInput {
+            source: Some(record.clone()),
+            links: Vec::new(),
+            ..create
+        };
+        ensure(
+            matches!(
+                knowledge
+                    .preview_create_article(tx.sql(), &manager, &create_from_record)
+                    .await,
+                Err(Forbidden)
+            ) && matches!(
+                knowledge
+                    .draft_from(
+                        &mut tx,
+                        &manager,
+                        record.clone(),
+                        "Receiving instructions",
+                        "Instructions",
+                    )
+                    .await,
+                Err(Forbidden)
+            ),
+            "record guard denies source-only creation in preview and commit",
+        )?;
+
+        let survivor_id: i64 = tx
+            .sql()
+            .query_one(
+                "INSERT INTO persons(tenant_id, code, name, kind) \
+                 VALUES ($1, 'receiving_contact', 'Receiving Contact', 'human') RETURNING id",
+                &[&manager.tenant()],
+            )
+            .await?
+            .get(0);
+        let survivor = Reference::new("person", survivor_id.to_string());
+        let records = app
+            .services
+            .get::<bilibi_base::records::Records>(bilibi_base::records::SERVICE)?;
+        records
+            .redirect(&mut tx, &manager, &record.kind, &record.id, &survivor.id)
+            .await?;
+        tx.sql()
+            .execute(
+                "INSERT INTO walkthrough_link_writers(tenant_id,person_id,user_id) VALUES ($1,$2,$3)",
+                &[&manager.tenant(), &survivor_id, &manager.user()],
+            )
+            .await?;
+        let created = knowledge
+            .draft_from(
+                &mut tx,
+                &manager,
+                record.clone(),
+                "Receiving instructions",
+                "Instructions",
+            )
+            .await?;
+        ensure(
+            created.source.as_ref() == Some(&survivor),
+            "creating from a merged source stores its writable survivor",
+        )?;
+        let survivor_link = knowledge
+            .link_record(&mut tx, &manager, warehouse_id, &survivor)
+            .await?;
+        let stored_target = UnlinkTarget::Record(record.clone());
+        let preview = knowledge
+            .preview_unlink_record(tx.sql(), &manager, warehouse_id, &stored_target)
+            .await?;
+        let removed = knowledge
+            .unlink_record(&mut tx, &manager, warehouse_id, &target)
+            .await?;
+        ensure(
+            preview.id == original_link.id
+                && removed == *record
+                && matches!(
+                    knowledge
+                        .preview_unlink_record(tx.sql(), &manager, warehouse_id, &stored_target)
+                        .await,
+                    Err(bilibi_database::Error::NotFound)
+                )
+                && knowledge
+                    .preview_unlink_record(
+                        tx.sql(),
+                        &manager,
+                        warehouse_id,
+                        &UnlinkTarget::LinkId(survivor_link.id),
+                    )
+                    .await?
+                    .record
+                    == survivor,
+            "unlink checks the writable survivor and removes only the predecessor link",
+        )?;
+        tx.rollback().await?;
+    }
     write(
         db,
         &plans,
@@ -1859,6 +2065,32 @@ async fn main() -> Result<(), BoxError> {
             .await
             .is_err(),
         "partner article stays staff-only and refuses PortalScope reader",
+    )?;
+    let media = app
+        .services
+        .get::<bilibi_media::Media>("base/media.store")?;
+    ensure(
+        ext_article.files.len() == 1
+            && ext_article.files[0].name == "portal-guide.txt"
+            && portal_found
+                .articles
+                .iter()
+                .any(|a| a.article_id == external_id && a.files == ext_article.files)
+            && matches!(
+                knowledge
+                    .open_portal_file(db, &portal_customer, external_id, &staff_file)
+                    .await,
+                Err(bilibi_database::Error::NotFound)
+            )
+            && media
+                .inspect_readable_attachment(
+                    &**db.get().await?,
+                    portal_customer.scope(),
+                    &staff_file,
+                )
+                .await
+                .is_err(),
+        "portal article, search, direct download and Media exclude staff-only files",
     )?;
     let _portal_stream = knowledge
         .open_portal_file(
