@@ -122,6 +122,22 @@ pub(crate) fn arguments(args: Value) -> Result<Value> {
     }
 }
 
+fn require_undo_run(scope: &Scope, registered: &crate::record::Registered, run: &Run) -> Result<()> {
+    if run.record_type != registered.key
+        || crate::access::outside_company(scope, registered.company_scoped, run.company)
+    {
+        return Err(Error::NotFound);
+    }
+    if run.erased
+        || run.state != RunState::Undoing
+        || (registered.keep_desk
+            && run.work_company != Some(crate::access::capture_work_company(registered, scope)))
+    {
+        return Err(Error::Forbidden);
+    }
+    Ok(())
+}
+
 impl BulkData {
     pub(crate) async fn undo_availability(
         &self,
@@ -180,7 +196,7 @@ impl BulkData {
         }
         let registered = self.registered(&run.record_type)?;
         let at = self
-            .require_import_scope(client, scope, registered, run.company)
+            .continuing_import_scope(client, scope, registered, &run)
             .await?;
         bilibi_authz::authorize_key(client, &at, CREATE).await?;
         let availability = self.undo_availability(client, scope, &run).await?;
@@ -226,14 +242,7 @@ impl BulkData {
         let registered = self.types.get(record_type).ok_or(Error::NotFound)?;
         bilibi_authz::authorize_key(client, scope, registered.import()?.capability).await?;
         let run = store::load(client, scope, run_id, false).await?;
-        if run.record_type != record_type
-            || crate::access::outside_company(scope, registered.company_scoped, run.company)
-        {
-            return Err(Error::NotFound);
-        }
-        if run.erased || run.state != RunState::Undoing {
-            return Err(Error::Forbidden);
-        }
+        require_undo_run(scope, registered, &run)?;
         client.query_opt(
             "SELECT id FROM base_bulk_data_rows WHERE tenant_id=$1 AND run_id=$2 AND pass='run' AND outcome='create' AND record_id=$3 AND record_version=$4 AND undo_outcome IS NULL LIMIT 1",
             &[&scope.tenant(), &run_id, &record_id, &version],
@@ -261,14 +270,7 @@ impl BulkData {
         // this same row before forgetting import metadata, so it cannot race
         // a successful claim and reintroduce a deletion after erasure starts.
         let run = store::lock(tx.sql(), scope, run_id).await?;
-        if run.record_type != record_type
-            || crate::access::outside_company(scope, registered.company_scoped, run.company)
-        {
-            return Err(Error::NotFound);
-        }
-        if run.erased || run.state != RunState::Undoing {
-            return Err(Error::Forbidden);
-        }
+        require_undo_run(scope, registered, &run)?;
         let tenant = scope.tenant();
         let record_id = record_id.to_owned();
         let row = tx.mutate(move |sql| Box::pin(async move {

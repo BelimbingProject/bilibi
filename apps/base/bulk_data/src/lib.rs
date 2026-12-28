@@ -322,7 +322,7 @@ impl BulkData {
         worker: &str,
         args: Value,
     ) -> Result<bilibi_queue::JobRef> {
-        if registered.company_scoped || registered.keep_desk {
+        if registered.retains_work_company() {
             self.queue.enqueue_for(tx, scope, worker, args).await
         } else {
             self.queue
@@ -1295,15 +1295,17 @@ impl BulkData {
                 let at = self
                     .ready(tx.sql(), scope, &old, *version, pass, mapping)
                     .await?;
+                let registered = self.registered(&old.record_type)?;
                 let job = self
                     .enqueue_bulk_job(
                         tx,
                         &at,
-                        self.registered(&old.record_type)?,
+                        registered,
                         WORKER,
                         json!({"run": old.id, "pass": pass.as_str()}),
                     )
                     .await?;
+                let work_company = access::capture_work_company(registered, &at);
                 let trace = tx.context().trace_id.clone();
                 let mapping = serde_json::to_value(mapping).map_err(|_| Error::Internal)?;
                 let state = match pass {
@@ -1313,7 +1315,7 @@ impl BulkData {
                 let id = old.id;
                 let run = tx.mutate(move |sql| Box::pin(async move {
                     let cleared = sql.execute("DELETE FROM base_bulk_data_rows WHERE tenant_id=$1 AND run_id=$2 AND pass=$3", &[&tenant, &id, &pass.as_str()]).await?;
-                    let row = sql.query_one(&format!("UPDATE base_bulk_data_runs SET mapping=$3,state=$4,pass=$5,next_row=0,job_id=$6,trace_id=$7,finished_at=NULL,pass_mappings=CASE WHEN $5::text IS NOT NULL AND jsonb_typeof($3::jsonb)='object' THEN jsonb_set(pass_mappings, ARRAY[$5::text], $3::jsonb, true) ELSE pass_mappings END,version=version+1,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 RETURNING {}", store::COLUMNS), &[&tenant, &id, &mapping, &state, &pass.as_str(), &job.id(), &trace]).await?;
+                    let row = sql.query_one(&format!("UPDATE base_bulk_data_runs SET mapping=$3,state=$4,pass=$5,next_row=0,job_id=$6,trace_id=$7,work_company_id=$8,finished_at=NULL,pass_mappings=CASE WHEN $5::text IS NOT NULL AND jsonb_typeof($3::jsonb)='object' THEN jsonb_set(pass_mappings, ARRAY[$5::text], $3::jsonb, true) ELSE pass_mappings END,version=version+1,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 RETURNING {}", store::COLUMNS), &[&tenant, &id, &mapping, &state, &pass.as_str(), &job.id(), &trace, &work_company]).await?;
                     let run = Run::from_row(&row)?;
                     let mut new = evidence(&run);
                     new["cleared_rows"] = json!(cleared);
@@ -1687,7 +1689,7 @@ impl BulkData {
             .ok_or_else(|| refused("run_id", "has no pass to continue"))?;
         let registered = self.registered(&run.record_type)?;
         let at = self
-            .require_import_scope(client, scope, registered, run.company)
+            .continuing_import_scope(client, scope, registered, run)
             .await?;
         self.require_fields(client, &at, registered, run, run.mapping.as_ref())
             .await?;
@@ -1851,6 +1853,7 @@ inventory::submit! { bilibi_module_registry::Module {
         ("base-bulk-data-009-universal-ai-imports", include_str!("../migrations/009-universal-ai-imports.sql")),
         ("base-bulk-data-010-pass-mappings", include_str!("../migrations/010-pass-mappings.sql")),
         ("base-bulk-data-011-tenant-wide-mappings", include_str!("../migrations/011-tenant-wide-mappings.sql")),
+        ("base-bulk-data-012-work-company", include_str!("../migrations/012-work-company.sql")),
     ],
     services: &[
         bilibi_module_registry::Service { id: SERVICE, factory: |services| {

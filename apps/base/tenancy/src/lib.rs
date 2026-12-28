@@ -1205,6 +1205,13 @@ impl Authentication {
     ) -> Result<Scope> {
         self.reprove_inner(client, scope, Some(company)).await
     }
+    pub async fn reprove_without_work_company(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+    ) -> Result<Scope> {
+        self.reprove_now(client, scope, None, true).await
+    }
     /// The durable session edge: `impersonator` is the operator the session
     /// row names, never a value from the browser. Both accounts are re-proved
     /// live in the same tenant, so a removed or frozen operator ends the
@@ -1426,14 +1433,14 @@ impl Authentication {
         // These carry an operator's, an agent's or a principal's own facts,
         // which a kept scope would bring along.
         if scope.setup.is_some() || scope.agent.is_some() || scope.principal().is_some() {
-            return self.reprove_now(client, scope, target_company).await;
+            return self.reprove_now(client, scope, target_company, false).await;
         }
         let mut proved = scope
             .remembered(
                 Reproof {
                     company: target_company.map(OrganisationId::get),
                 },
-                self.reprove_now(client, scope, target_company),
+                self.reprove_now(client, scope, target_company, false),
             )
             .await?;
         proved.csrf.clone_from(&scope.csrf);
@@ -1445,6 +1452,7 @@ impl Authentication {
         client: &dyn ProofClient,
         scope: &Scope,
         target_company: Option<OrganisationId>,
+        deskless: bool,
     ) -> Result<Scope> {
         // A tenant-setup scope is the operator's: prove the operator and the
         // target tenant again, keeping the operator's facts.
@@ -1484,7 +1492,7 @@ impl Authentication {
                 (scope.csrf.clone(), sign_in),
             )
             .await?;
-        if scope.job && scope.chosen_company().is_none() {
+        if deskless || (scope.job && scope.chosen_company().is_none()) {
             fresh.company = None;
         }
         if scope.job && fresh.current_company() != scope.current_company() {
@@ -1506,6 +1514,9 @@ impl Authentication {
         }
         if scope.company.is_some() && scope.withheld.is_some() {
             fresh.withheld.clone_from(&scope.withheld);
+        }
+        if deskless && (fresh.current_company().is_some() || fresh.pinned_company.is_some()) {
+            return Err(Error::Forbidden);
         }
         // The request's own facts stay: its agent grant and channel, and a
         // step-up code it presented. The CSRF value is the scope's already;

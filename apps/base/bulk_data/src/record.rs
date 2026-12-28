@@ -304,6 +304,20 @@ pub(crate) struct Registered {
 }
 
 impl Registered {
+    pub(crate) fn retains_work_company(&self) -> bool {
+        self.company_scoped || self.keep_desk
+    }
+
+    pub(crate) fn validate_company(&self, named: Option<i64>) -> Result<(), crate::WriteError> {
+        if !self.company_scoped && named.is_some() {
+            return Err(crate::refused(
+                "company_id",
+                "Only company-scoped types accept a company.",
+            ));
+        }
+        Ok(())
+    }
+
     pub async fn restrictions_for(
         &self,
         client: &impl tokio_postgres::GenericClient,

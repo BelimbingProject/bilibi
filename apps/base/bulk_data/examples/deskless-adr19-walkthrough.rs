@@ -566,7 +566,9 @@ async fn main() -> Result<(), Failure> {
         .reprove_work_company(&**db.get().await?, &staff_at_x, OrganisationId::new(2)?)
         .await?;
     let binding = format!("browser:{staff_token}");
-    let allowed = keep_desk::queue(&plans, db, &staff_at_y, &binding, "ITEM-Y").await?;
+    let allowed =
+        keep_desk::start_and_continue(&plans, &bulk, db, &staff_at_x, &staff_at_y, &binding)
+            .await?;
     let revoked = keep_desk::queue(&plans, db, &staff_at_x, &binding, "ITEM-X").await?;
     db.get()
         .await?

@@ -7,7 +7,7 @@ use super::{
     RecordType, Scope, Source, TableDecl, WriteHandler, DEFINITIONS, MODULE, RECORD_TYPES,
     VIEW_CAP,
 };
-use bilibi_bulk_data::{KeepDesk, RunState, KEEP_DESK};
+use bilibi_bulk_data::{Format, KeepDesk, RunState, UploadOptions, KEEP_DESK};
 use serde_json::{json, Value};
 
 const TYPE: &str = "reference/deskless_adr19.suppressions";
@@ -132,6 +132,74 @@ pub(super) async fn queue(
     result["id"]
         .as_i64()
         .ok_or_else(|| "missing import id".into())
+}
+
+pub(super) async fn start_and_continue(
+    plans: &Plans,
+    bulk: &BulkData,
+    db: &mut Db,
+    at_x: &Scope,
+    at_y: &Scope,
+    binding: &str,
+) -> Result<i64, Failure> {
+    let named = plan_commit(
+        plans,
+        db,
+        at_x,
+        binding,
+        "base.bulk_data.import.load",
+        json!({"record_type":TYPE,"company_id":2,"columns":["code"],"rows":[["ITEM-Y"]]}),
+    )
+    .await;
+    require(
+        named.is_err_and(|problem| problem["fields"]["company_id"].is_array()),
+        "a shared fast load refuses a named company",
+    )?;
+
+    let draft = bulk
+        .upload_raw(
+            db,
+            at_x,
+            UploadOptions {
+                record_type: TYPE,
+                format: Format::Csv,
+                file_name: "registrations.csv",
+                start_immediately: false,
+                dry_run: false,
+                duplicates: None,
+                source_key: None,
+                company: None,
+            },
+            b"code\nITEM-Y\n",
+            None,
+        )
+        .await??;
+    require(draft.company == 1, "the draft file is stored at X")?;
+    let started = plan_commit(
+        plans, db, at_y, binding, "base.bulk_data.import.start",
+        json!({"run_id":draft.id,"version":draft.version,"mapping":{"fields":[{"field":"code","column":"code"}]}}),
+    ).await.map_err(|problem| format!("starting the import at Y failed: {problem}"))?;
+    let paused = plan_commit(
+        plans,
+        db,
+        at_y,
+        binding,
+        "base.bulk_data.import.pause",
+        json!({"run_id":draft.id,"version":started["version"]}),
+    )
+    .await
+    .map_err(|problem| format!("pausing the import at Y failed: {problem}"))?;
+    plan_commit(
+        plans,
+        db,
+        at_x,
+        binding,
+        "base.bulk_data.import.resume",
+        json!({"run_id":draft.id,"version":paused["version"]}),
+    )
+    .await
+    .map_err(|problem| format!("continuing the import from X failed: {problem}"))?;
+    Ok(draft.id)
 }
 
 pub(super) async fn check(
