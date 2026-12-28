@@ -338,7 +338,7 @@ The host compresses textual responses (`text/*`, JSON, JavaScript, XML and `+jso
 - Pages and API responses default to `cache-control: no-store`. Private downloads retain `private, no-store` and their sandboxing policy.
 - Only an embedded asset served with its matching content version receives `public, max-age=31536000, immutable`. Unversioned assets keep `no-store`; an unknown asset or incorrect version returns 404 with `no-store`.
 - HTML specimens remain pages with `no-store`, including the embedded specimen.
-- CSP, `nosniff` and the referrer policy still apply to every response. A handler's stricter policy is preserved.
+- CSP, `nosniff` and the referrer policy still apply to every response. A handler's stricter policy is preserved. Only the staff site's policy allows `blob:` images and frames, for [a file just chosen](../base/ui/README.md#a-file-just-chosen-before-it-is-saved).
 
 Shared templates use `bilibi_ui::Assets::url` for CSS, scripts and icons; CSS also links versioned fonts. See [the UI asset contract](../base/ui/assets/README.md#urls-and-browser-caching) for the catalogue and hashing rules.
 

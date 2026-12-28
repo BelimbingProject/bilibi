@@ -714,11 +714,10 @@ async fn response_headers(
         "same-origin"
     };
     let mut response = next.run(request).await;
-    let frame_ancestors = match app.site {
-        Site::Staff => "'self'",
-        Site::Public => "'none'",
+    let csp = match app.site {
+        Site::Staff => public::staff_document_policy(),
+        Site::Public => public::document_policy("'none'"),
     };
-    let csp = public::document_policy(frame_ancestors);
     for (key, value) in [
         ("cache-control", "no-store"),
         ("x-content-type-options", "nosniff"),

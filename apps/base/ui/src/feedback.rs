@@ -314,14 +314,16 @@ pub struct PanelNotice<'a> {
     pub body: Html,
 }
 
-/// `Narrow` for a single-column form, `Wide` for a two-column one, `Compact`
-/// for a confirmation that holds no form.
+/// `Narrow` for a single-column form, `Wide` for a two-column one, `Document`
+/// for a form beside the document it is typed from ([`crate::BesideUpload`]),
+/// `Compact` for a confirmation that holds no form.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ModalWidth {
     Compact,
     #[default]
     Narrow,
     Wide,
+    Document,
 }
 
 impl ModalWidth {
@@ -330,6 +332,7 @@ impl ModalWidth {
             Self::Compact => "max-w-md",
             Self::Narrow => "max-w-lg",
             Self::Wide => "max-w-2xl",
+            Self::Document => "max-w-2xl lg:max-w-7xl",
         }
     }
     /// The rounded dialog surface every modal shares, at this width.

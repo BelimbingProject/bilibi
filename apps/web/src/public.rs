@@ -416,8 +416,20 @@ async fn page(
 }
 
 pub(crate) fn document_policy(frame_ancestors: &str) -> String {
+    policy(frame_ancestors, "")
+}
+
+/// The staff site's policy: the same, and a page may also show a file the
+/// person has just chosen (`bilibi_ui::UploadPreview`) from the browser's own
+/// copy. A `blob:` address is made only by this site's scripts, and the
+/// document in it keeps the page's script rule.
+pub(crate) fn staff_document_policy() -> String {
+    format!("{}; frame-src 'self' blob:", policy("'self'", " blob:"))
+}
+
+fn policy(frame_ancestors: &str, images: &str) -> String {
     format!(
-        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors {frame_ancestors}; form-action 'self'; base-uri 'none'"
+        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:{images}; font-src 'self'; connect-src 'self'; frame-ancestors {frame_ancestors}; form-action 'self'; base-uri 'none'"
     )
 }
 
