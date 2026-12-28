@@ -2212,7 +2212,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     if !chooser.html.contains("Full access")
         || !chooser
             .html
-            .contains("AI cannot act while this connection is off")
+            .contains("Turn on this connection to raise permissions.")
     {
         return Err(Error::Internal.into());
     }

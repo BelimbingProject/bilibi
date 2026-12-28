@@ -2724,7 +2724,7 @@ async fn main() {
 
         // 11c2. Tenant AI off in Tenant 2 while portable_bot is active in Tenant 1:
         // DESIGN.md requires "AI · Off / Off in this tenant" first (never other_tenant),
-        // and first-time Connect must stay collapsed.
+        // and setup must be absent.
         put_tenant_setting(
             &mut db,
             &mutations,
@@ -2748,8 +2748,8 @@ async fn main() {
                 && html_t2_off_other.contains("id=\"ai-chat-tenant-off\"")
                 && !html_t2_off_other.contains("id=\"chat-list-composer\"")
                 && !html_t2_off_other.contains("id=\"app-ai-connect-heading\"")
-                && html_t2_off_other.contains("Connect another AI bot"),
-            "tenant AI off in current tenant must take precedence over other-tenant state and keep Connect collapsed",
+                && !html_t2_off_other.contains("id=\"app-ai-connect\""),
+            "tenant AI off in current tenant must take precedence over other-tenant state and omit setup",
         );
         put_tenant_setting(
             &mut db,
@@ -2923,7 +2923,7 @@ async fn main() {
 
         // 11c3. Connected bot in current tenant (Tenant 2) while tenant AI is off here:
         // has_any_connection must stay true so the panel shows the connected row with
-        // Connect another AI bot collapsed (never the expanded first-time Connect section).
+        // no setup prompt.
         put_tenant_setting(
             &mut db,
             &mutations,
@@ -2945,10 +2945,10 @@ async fn main() {
                 && html_t2_off_here.contains(&format!("id=\"app-ai-connection-{portable_bot}\""))
                 && !html_t2_off_here.contains("id=\"app-ai-connect-heading\"")
                 && !html_t2_off_here.contains("Connect your AI bot")
-                && html_t2_off_here.contains("Connect another AI bot")
+                && !html_t2_off_here.contains("id=\"app-ai-connect\"")
                 && html_t2_off_here.contains("id=\"ai-chat-tenant-off\"")
                 && !is_prompt_open(&html_t2_off_here),
-            "connected bot here while tenant AI is off must count as existing and never expand first-time Connect",
+            "connected bot here while tenant AI is off must stay visible without offering setup",
         );
         put_tenant_setting(
             &mut db,
