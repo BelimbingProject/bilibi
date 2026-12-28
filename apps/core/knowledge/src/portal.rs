@@ -36,8 +36,10 @@ fn portal_help_hook_failed(id: &str) {
 /// Independent, best-effort contributions under [`crate::PORTAL_HELP_HOOKS`].
 /// Visibility remains exclusively with [`PortalVisibilityHook`] and Core.
 pub enum PortalHelpHook {
-    /// Rank this language first when the reader hasn't filtered by language.
-    PreferredLanguage(for<'a> fn(&'a dyn ProofClient, i64, i64) -> ProofFuture<'a, Option<String>>),
+    /// Return language codes in preference order (exact locale, then base), or an empty list.
+    PreferredLanguage(
+        for<'a> fn(&'a dyn ProofClient, &'a PortalScope) -> ProofFuture<'a, Vec<String>>,
+    ),
     /// A submitted, nonblank search, including a miss. Treat the text as private.
     Search(for<'a> fn(&'a Transaction<'_>, i64, i64, &'a str) -> ProofFuture<'a, Vec<Change>>),
 }
@@ -318,17 +320,17 @@ impl Knowledge {
             .filter(|s| !s.is_empty());
 
         let details = matches!(mode, SearchMode::Detailed);
-        let mut preferred = None;
+        let mut preferred = Vec::new();
         if lang.is_none() {
             for (id, hook) in &self.portal_help_hooks {
                 if let PortalHelpHook::PreferredLanguage(read) = hook {
-                    match read(&**client, tenant, person).await {
-                        Ok(Some(code)) if crate::valid_code(&code) => {
-                            preferred = Some(code);
+                    match read(&**client, &fresh).await {
+                        Ok(codes) if codes.is_empty() => continue,
+                        Ok(codes) if codes.iter().all(|code| crate::valid_code(code)) => {
+                            preferred = codes;
                             break;
                         }
-                        Ok(None) => {}
-                        Ok(Some(_)) | Err(_) => portal_help_hook_failed(id),
+                        Ok(_) | Err(_) => portal_help_hook_failed(id),
                     }
                 }
             }
@@ -354,7 +356,7 @@ impl Knowledge {
                         OR core_knowledge_search_terms('simple', bilibi_searchable(r.title), '', \
                                 bilibi_searchable(r.summary), bilibi_searchable(r.body_markdown), '') \
                                 @@ websearch_to_tsquery('simple', bilibi_searchable($4))) \
-                 ORDER BY (a.language=$8::text) DESC, r.useful_count DESC, r.published_at DESC, a.id DESC \
+                 ORDER BY array_position($8::text[], a.language) NULLS LAST, r.useful_count DESC, r.published_at DESC, a.id DESC \
                  LIMIT $5 OFFSET $6",
                 &[&tenant, &query.category_id, &lang, &text, &size, &offset, &details, &preferred],
             )

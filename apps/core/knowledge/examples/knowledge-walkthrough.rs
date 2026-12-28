@@ -64,7 +64,13 @@ inventory::submit! {
     Contribution::new(
         PORTAL_HELP_HOOKS, "core/knowledge.walkthrough.language",
         Provenance { module: "core/knowledge", source: file!(), line: line!() },
-        &PortalHelpHook::PreferredLanguage(|_, _, _| Box::pin(async { Ok(Some("de".into())) })),
+        &PortalHelpHook::PreferredLanguage(|client, portal| Box::pin(async move {
+            if bilibi_authz::holds_proof(client, portal.scope(), PORTAL_VIEW).await? {
+                Ok(vec!["de-AT".into(), "de".into()])
+            } else {
+                Ok(Vec::new())
+            }
+        })),
     )
 }
 
@@ -731,6 +737,7 @@ async fn main() -> Result<(), BoxError> {
     for (code, name) in [
         ("en", "English"),
         ("de", "Deutsch"),
+        ("de-AT", "Deutsch (Österreich)"),
         ("ms", "Bahasa Melayu"),
     ] {
         write(
@@ -758,6 +765,23 @@ async fn main() -> Result<(), BoxError> {
         default_language["name"] == "English" && default_language["is_base"] == true,
         "making an existing language the default keeps its configured name",
     )?;
+    write(
+        db,
+        &plans,
+        &app,
+        &mgr_tok,
+        &manager,
+        "core.knowledge.article.create",
+        json!({
+            "title": "Lieferung in Österreich",
+            "summary": "So verfolgen Sie Ihre Lieferung.",
+            "body_markdown": "Öffnen Sie die Versandbestätigung und wählen Sie die Sendungsnummer.",
+            "audience": "external",
+            "language": "de-AT",
+            "publish": true
+        }),
+    )
+    .await?;
     write(
         db,
         &plans,
@@ -1755,10 +1779,12 @@ async fn main() -> Result<(), BoxError> {
     ensure(
         portal_found
             .articles
-            .first()
-            .is_some_and(|a| a.language == "de")
+            .iter()
+            .take(2)
+            .map(|a| a.language.as_str())
+            .eq(["de-AT", "de"])
             && portal_found.articles.iter().any(|a| a.language == "en"),
-        "the contributed preference ranks German ahead of the upvoted English article",
+        "the exact locale and then its base rank ahead of the upvoted English article",
     )?;
     let english = knowledge
         .portal_search(
