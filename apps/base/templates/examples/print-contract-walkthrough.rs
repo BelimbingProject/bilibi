@@ -10,6 +10,7 @@ const KEY: &str = "base.templates.work_sheet";
 const EN: &str = r#"{"blocks":[
     {"type":"heading","text":"Work sheet"},
     {"type":"field","field":"reference"},
+    {"type":"field","field":"due","label":"Due"},
     {"type":"if_present","field":"address","blocks":[
         {"type":"field","field":"address","label":"Address"}
     ]},
@@ -23,6 +24,7 @@ const EN: &str = r#"{"blocks":[
 const MS: &str = r#"{"blocks":[
     {"type":"heading","text":"Lembaran kerja"},
     {"type":"field","field":"reference"},
+    {"type":"field","field":"due","label":"Tarikh akhir"},
     {"type":"table","rows":"lines","columns":[
         {"field":"description"},
         {"field":"quantity"}
@@ -104,6 +106,14 @@ static CONTRACT: PrintContract = PrintContract {
             optional: false,
             required_output: true,
             sample: PrintValue::Text("WS-1"),
+        },
+        PrintField {
+            id: "due",
+            labels: &[],
+            kind: PrintKind::Date,
+            optional: true,
+            required_output: false,
+            sample: PrintValue::Date(jiff::civil::date(2026, 5, 20)),
         },
         PrintField {
             id: "address",
@@ -201,6 +211,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .preview()?;
     assert!(malay_preview.contains("<dt>Rujukan</dt>"));
     assert!(malay_preview.contains(">Perihal</th>") && malay_preview.contains(">Kuantiti</th>"));
+    // A date reads as people write it, in the language of the layout.
+    assert!(malay_preview.contains("<dd>20 Mei 2026</dd>"));
+    let malay_layout = contract.compile(&malay.language, &malay.layout)?;
+    let issued: jiff::Timestamp = "2026-12-01T09:05:00Z".parse()?;
+    assert_eq!(malay_layout.utc(issued), "1 Dis 2026, 09:05 UTC");
     assert!(contract.compile("de", EN).is_err());
     for (key, replacement) in [
         (
@@ -219,6 +234,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let layout = contract.compile("en", EN)?;
     let preview = layout.preview()?;
+    assert!(preview.contains("<dd>20 May 2026</dd>"));
+    assert_eq!(layout.date(jiff::civil::date(2026, 9, 6)), "6 Sep 2026");
+    assert_eq!(layout.utc(issued), "1 Dec 2026, 09:05 UTC");
     assert!(preview
         .contains("Sample &lt;building&gt;<br>Floor 2<br>East wing<br>Reception<br>Sample city"));
     assert!(preview.contains("<td>Sample &lt;material&gt;<br>Handle &amp; store</td>"));

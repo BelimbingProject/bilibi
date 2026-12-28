@@ -246,6 +246,35 @@ impl DisplayContext {
     }
 }
 
+/// A calendar date on a printed document, in the document's language: "6 May
+/// 2026" in English, "6 Mei 2026" in Malay. A document has a language of its
+/// own and no reader; a page uses [`DisplayContext::render_date`].
+pub fn date_in(language: &str, date: civil::Date) -> String {
+    if bilibi_locale::language(language) != "en" {
+        if let Ok(locale) = language.parse::<icu_locale::Locale>() {
+            use icu_datetime::{fieldsets::YMD, input::Date, FixedCalendarDateTimeFormatter};
+            let formatter = FixedCalendarDateTimeFormatter::try_new(locale.into(), YMD::medium())
+                .expect("compiled Gregorian date formatting data");
+            let date =
+                Date::try_new_gregorian(date.year().into(), date.month() as u8, date.day() as u8)
+                    .expect("jiff dates are valid Gregorian fields");
+            return formatter.format(&date).to_string();
+        }
+    }
+    date.strftime(DATE).to_string()
+}
+
+/// An instant on a printed document, in the document's language and in UTC
+/// because no reader gives a zone: "6 Nov 2026, 09:13 UTC".
+pub fn utc_in(language: &str, at: Timestamp) -> String {
+    let utc = TimeZone::UTC.to_datetime(at);
+    format!(
+        "{}, {} UTC",
+        date_in(language, utc.date()),
+        utc.strftime("%H:%M")
+    )
+}
+
 /// The one date format every page shows: "6 Nov 2026". The day has no
 /// leading zero and the month is a short English word, so no reader takes
 /// 06/11 for 11 June; the shared date input (`base/ui`) reads and shows the

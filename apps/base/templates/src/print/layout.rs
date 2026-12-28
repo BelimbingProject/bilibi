@@ -2,6 +2,7 @@ use super::{render, Checked, PrintContract, PrintField, PrintKind, Problem, MAX_
 use crate::print::facts::PrintFacts;
 use bilibi_artifacts::{InlineDocument, PdfPaper};
 use bilibi_ui::Accent;
+use jiff::{civil::Date, Timestamp};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 
@@ -106,6 +107,17 @@ pub(super) fn compile<'a>(
 }
 
 impl CompiledPrint<'_> {
+    /// A date as this document prints it, for an owner that writes one inside
+    /// a `Text` fact. A `Date` fact already prints this way.
+    pub fn date(&self, date: Date) -> String {
+        bilibi_datetime::date_in(&self.language, date)
+    }
+
+    /// An instant as this document prints it: "6 Nov 2026, 09:13 UTC".
+    pub fn utc(&self, at: Timestamp) -> String {
+        bilibi_datetime::utc_in(&self.language, at)
+    }
+
     /// Render only the declaration's synthetic facts.
     pub fn preview(&self) -> Checked<String> {
         let samples: Vec<_> = self
@@ -157,7 +169,7 @@ impl CompiledPrint<'_> {
 
     fn render_facts(&self, facts: PrintFacts<'_>) -> Checked<String> {
         let facts = super::facts::check_facts(self.contract.fields, facts)?;
-        render::fragment(&self.blocks, &facts)
+        render::fragment(&self.blocks, &facts, &self.language)
     }
 }
 

@@ -14,11 +14,15 @@ use std::{
 
 const MAX_HTML_BYTES: usize = 4 * 1024 * 1024;
 
-pub(super) fn fragment(blocks: &[Block], facts: &CheckedFacts<'_>) -> Checked<String> {
-    let mut html = Html(String::new());
+pub(super) fn fragment(
+    blocks: &[Block],
+    facts: &CheckedFacts<'_>,
+    language: &str,
+) -> Checked<String> {
+    let mut html = Html::new(language);
     html.blocks(blocks, facts)
         .map_err(|_| Problem::new("layout", "The rendered print layout exceeds 4 MiB."))?;
-    Ok(html.0)
+    Ok(html.text)
 }
 
 pub(super) fn document(
@@ -28,29 +32,38 @@ pub(super) fn document(
     paper: PdfPaper,
     accent: Accent,
 ) -> Checked<InlineDocument> {
-    let mut html = Html(String::new());
-    html.document(&fragment, language, title, paper, accent)
+    let mut html = Html::new(language);
+    html.document(&fragment, title, paper, accent)
         .map_err(|_| Problem::new("layout", "The rendered print layout exceeds 4 MiB."))?;
-    Ok(InlineDocument::new(html.0, paper))
+    Ok(InlineDocument::new(html.text, paper))
 }
 
-struct Html(String);
+struct Html<'a> {
+    text: String,
+    language: &'a str,
+}
 
-impl Write for Html {
+impl Write for Html<'_> {
     fn write_str(&mut self, text: &str) -> fmt::Result {
-        if self.0.len() + text.len() > MAX_HTML_BYTES {
+        if self.text.len() + text.len() > MAX_HTML_BYTES {
             return Err(fmt::Error);
         }
-        self.0.push_str(text);
+        self.text.push_str(text);
         Ok(())
     }
 }
 
-impl Html {
+impl<'a> Html<'a> {
+    fn new(language: &'a str) -> Self {
+        Self {
+            text: String::new(),
+            language,
+        }
+    }
+
     fn document(
         &mut self,
         fragment: &str,
-        language: &str,
         title: &str,
         paper: PdfPaper,
         accent: Accent,
@@ -66,7 +79,7 @@ impl Html {
             )
         });
         self.write_str("<!doctype html><html lang=\"")?;
-        self.escaped(language)?;
+        self.escaped(self.language)?;
         write!(
             self,
             "\" data-accent=\"{}\"{}><head><meta charset=\"utf-8\">",
@@ -141,7 +154,7 @@ impl Html {
                 let shown = bilibi_locale::money_in_full(amount, places);
                 write!(self, "{currency} {shown}")
             }
-            PrintValue::Date(date) => write!(self, "{date}"),
+            PrintValue::Date(date) => self.escaped(&bilibi_datetime::date_in(self.language, date)),
             PrintValue::Boolean(flag) => write!(self, "{flag}"),
             PrintValue::Address(lines) => {
                 for (index, line) in lines.iter().enumerate() {
