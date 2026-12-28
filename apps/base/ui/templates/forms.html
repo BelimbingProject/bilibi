@@ -225,6 +225,24 @@
 <div id="{{ input.id }}-field" class="{{ input.wrapper() }}" data-file-input="{{ input.id }}">{% if !input.immediate && !input.label.is_empty() %}{% call label(id=input.id, text=input.label, class="mb-1.5 block text-sm font-medium text-ink", required=input.required) %}{% endcall %}{% endif %}{% if input.can_choose() %}{% if input.immediate %}{% call ui::button(button_type="button", name="upload-choose", disabled=input.disabled) %}{{ input.label }}{% endcall %}{% else %}<div class="flex flex-wrap items-center gap-2">{% call ui::button(button_type="button", name="upload-choose", disabled=input.disabled) %}{{ input.choose_label() }}{% endcall %}{% if input.entries.is_empty() %}<span class="text-sm text-ink-muted">No file chosen</span>{% endif %}</div>{% endif %}{% endif %}<input type="file" id="{{ input.id }}" name="{{ input.name() }}"{% if !input.spec.accept.is_empty() %} accept="{{ input.spec.accept_attr() }}"{% endif %}{% if input.multiple() %} multiple{% endif %} data-hook="FileUpload" data-upload="{{ input.name() }}" data-max-entries="{{ input.spec.max_entries }}" data-max-file-size="{{ input.spec.max_file_size }}"{% if input.spec.resumable %} data-resumable{% endif %}{% if input.immediate %} data-immediate{% endif %}{% if !input.change_event.is_empty() %} data-change-file{% endif %} tabindex="-1" aria-hidden="true"{% call aria(invalid=input.invalid(), described_by=input.described_by()) %}{% endcall %}{% if input.required %} required{% endif %}{% if input.disabled %} disabled{% endif %} class="sr-only" />{% call hint(id=input.id, text=input.hint) %}{% endcall %}<div id="{{ input.id }}-entries">{% for entry in input.entries %}<div id="{{ input.id }}-entry-{{ entry.id }}" data-upload-entry="{{ entry.id }}" class="mt-2 flex flex-wrap items-center gap-2 text-sm"><span class="min-w-0 truncate text-ink">{{ entry.name }}</span>{% if entry.valid() %}<span aria-hidden="true" class="text-ink-muted">·</span><span data-upload-progress class="tabular-nums text-ink-muted">{{ entry.progress() }}%</span>{% endif %}{% if entry.valid() && !input.change_event.is_empty() %}{% call ui::button(button_type="button", name="upload-cancel", value=entry.id.to_string(), event=input.change_event, data_key="change_file", disabled=input.disabled) %}Change file{% endcall %}{% else %}{% call ui::button(button_type="button", name="upload-cancel", value=entry.id.to_string(), aria_label="Cancel upload", disabled=input.disabled) %}Remove{% endcall %}{% endif %}{% if let Some(message) = input.entry_message(entry) %}{% call error(id=input.id, index=0, numbered=false) %}{{ message }}{% endcall %}{% endif %}</div>{% endfor %}</div>{% call errors(id=input.id, errors=input.error_messages()) %}{% endcall %}</div>
 {% endmacro %}
 
+{#- A form (the call body) with the file chosen in one of its inputs beside it
+    (bilibi_ui::BesideUpload); preview is an Option<UploadPreview>. The
+    UploadPreview hook (assets/upload.js) draws the file from the browser's own
+    copy into data-preview-body, so everything inside the section is the
+    browser's (data-live-ignore). Below lg the file is one line that sticks to
+    the top of the scrolling dialog, with a button that shows and hides it. -#}
+{% macro beside_upload(id, preview) %}
+<div id="{{ id }}"{% if preview.is_some() %} class="lg:grid lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:items-start lg:gap-4 xl:grid-cols-2"{% endif %}>
+{%- if let Some(preview) = preview -%}
+<section id="{{ preview.id }}" data-hook="UploadPreview" data-live-ignore data-upload-file="{{ preview.entry.id }}" aria-label="Preview of {{ preview.entry.name }}" class="sticky top-0 z-10 bg-surface max-lg:mb-3 max-lg:border-b max-lg:border-line max-lg:pb-2">
+<div class="flex min-w-0 items-center gap-2 py-1"><span class="min-w-0 flex-1 truncate text-sm font-medium text-ink" title="{{ preview.entry.name }}">{{ preview.entry.name }}</span>{% call ui::button(button_type="button", name="upload-preview-toggle", class="lg:hidden") %}Show file{% endcall %}<a data-preview-open target="_blank" rel="noopener" hidden class="ui-touch-target inline-flex items-center gap-1 text-sm text-link hover:underline">{% call ui::icon(name="external", class="size-4") %}{% endcall %}Open</a></div>
+<div data-preview-body class="h-[45dvh] overflow-auto rounded-md border border-line bg-surface-sunken max-lg:hidden lg:h-[calc(100dvh-13rem)]"></div>
+</section>
+{%- endif -%}
+<div id="{{ id }}-body" class="min-w-0">{{ caller() }}</div>
+</div>
+{% endmacro %}
+
 {#- A button that asks the browser for its position before raising its event
     (the Platform owns the JavaScript, since a Domain owns
     none); control is a bilibi_ui::LocationAction. The wrapper carries what the

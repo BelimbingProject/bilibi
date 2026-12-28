@@ -373,7 +373,8 @@ fn ui_js() -> Cow<'static, str> {
 }
 /// The `data-hook` browser behaviour of the shared form controls, the inline
 /// editors, tiling, the flexible table, timestamp display (`DateTime`,
-/// `BrowserTimeZone`), the calendar and board (`Calendar`, `Board`) and the live file input (`FileUpload`).
+/// `BrowserTimeZone`), the calendar and board (`Calendar`, `Board`) and the
+/// live file input and preview (`FileUpload`, `UploadPreview`).
 fn hooks_js() -> Cow<'static, str> {
     join_scripts(&[
         source!("hooks.js", include_str!("../assets/hooks.js")),

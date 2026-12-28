@@ -32,7 +32,9 @@
 //! goes, so many pages cannot each hold a file's worth of memory: a chunk
 //! that does not fit marks its entry [`UploadError::Busy`].
 mod input;
+mod preview;
 pub use input::FileInput;
+pub use preview::{BesideUpload, UploadPreview};
 
 use serde::{Deserialize, Serialize};
 use std::sync::{

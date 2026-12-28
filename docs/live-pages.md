@@ -288,6 +288,8 @@ and a dropped socket ends every stream: the remounted state holds no bytes.
 The `FileUpload` hook (`apps/base/ui/assets/upload.js`) does the browser's
 part and holds a form's submit until every file of its input has arrived.
 
+To show the chosen file while the person fills in the rest of the form, wrap the form in `BesideUpload` with `Uploads::preview` ([File preview](../apps/base/ui/README.md#a-file-just-chosen-before-it-is-saved)). The `UploadPreview` hook draws it from the browser's copy.
+
 ### Resumable uploads
 
 A spec declared with `UploadSpec::resumable(name, max_file_size)` (issue 141) survives a dropped connection, a restarted server and a reloaded page.

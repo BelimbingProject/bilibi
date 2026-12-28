@@ -170,8 +170,8 @@ pub use step_up_code::{
 pub use step_up_gate::StepUpGate;
 pub use table_tab::{ColumnOrder, TabColumn};
 pub use upload::{
-    ChunkOutcome, ClientEntry, FileInput, ReadyFile, Registration, UploadBudget, UploadEntry,
-    UploadError, UploadSpec, UploadedFile, Uploads,
+    BesideUpload, ChunkOutcome, ClientEntry, FileInput, ReadyFile, Registration, UploadBudget,
+    UploadEntry, UploadError, UploadPreview, UploadSpec, UploadedFile, Uploads,
 };
 pub use wordmark::WordmarkSize;
 

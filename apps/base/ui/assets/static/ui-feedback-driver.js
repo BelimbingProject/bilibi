@@ -32,6 +32,7 @@
     'simulate-reconnect': () => window.dispatchEvent(new CustomEvent('bilibi:connected')),
     'open-modal': () => openIn('#modal-host', 'tpl-modal'),
     'open-wide-modal': () => openIn('#modal-host', 'tpl-wide-modal'),
+    'open-document-modal': () => openIn('#modal-host', 'tpl-document-modal'),
     'open-long-modal': () => openIn('#modal-host', 'tpl-long-modal'),
     'open-flash-modal': () => openIn('#modal-host', 'tpl-flash-modal'),
     'close-modal': () => closeIn('#modal-host'),

@@ -375,6 +375,16 @@ For staff assignments use [StaffInlinePicker](../../core/user/README.md#staff-ch
 - The frame adds no write path and no second way to the bytes. Put it in a `Modal` with a Download link beside it; Close and Escape are the modal's.
 - Give it a stable `id` (the live patcher keys an iframe by it). The component specimen's File preview card is the running example; Documents' list preview is its first owner.
 
+### A file just chosen, before it is saved
+
+**Show it beside the form with `BesideUpload { id, preview, body }`**, where `preview` is `uploads.preview("<input name>", "<id>")` and `body` is the form.
+
+- The browser draws the file from its own copy as soon as the server accepts the choice. No route serves an unsaved file, and closing the page forgets it.
+- From 1024 px the file sits left of the form and stays in view while the form scrolls. On anything narrower it is one line above the form, always in reach, with **Show file** and **Open**.
+- It shows a PDF, PNG, JPEG, GIF or WebP, told by the file's first bytes and never by its name or claimed type. Any other file says it has no preview and still uploads.
+- Render `BesideUpload` with `preview: None` too, so choosing a file does not rebuild the form. In a dialog, use `ModalWidth::Document` while there is a preview and the form's own width otherwise.
+- The staff site's Content Security Policy allows `blob:` for images and frames for this alone. The public site's does not, so the component is for staff pages.
+
 ## Received mail
 
 **Show received mail HTML with `MailFrame::new(id, title, html)`**, never `Html::raw`. `html` is `bilibi_mail::sanitise_html` output, with `cid:` images rewritten by `bilibi_mail::inline_images` (see [Mail](../mail/README.md#received-html)).

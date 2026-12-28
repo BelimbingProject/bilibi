@@ -26,11 +26,14 @@
 //     `bilibi:disconnected`) and, once the page is remounted
 //     (`bilibi:remounted`), announces them again: the server answers with the
 //     bytes it already holds, and the stream carries on from there.
+//   * The hook keeps each accepted File while its input is on the page, so
+//     UploadPreview (below) can show the chosen file without asking the server.
 (() => {
   'use strict';
   let refs = 0;
   const HEADER = 8;
   const SLICE = 4 * 1024 * 1024;
+  const chosenFiles = new Map(); // id -> File, while its input is on the page
 
   function ownerTarget(el) {
     const owner = el.closest('[data-target]');
@@ -97,6 +100,7 @@
       this.files = new Map(); // id -> {file, sha256}: resumable files the server accepted
       this.carried = []; // resumable files to announce again after a remount
       this.hashing = 0; // resumable choices still being hashed
+      this.kept = new Set(); // ids this input put in chosenFiles
       this.choices = 0; // the latest choice, so a slower hash cannot overtake it
       this.announced = 0; // choices the server has not yet answered
       this.generation = 0;
@@ -146,6 +150,23 @@
       if (this.form) this.form.removeEventListener('submit', this.onSubmit, true);
       this.pending.clear();
       this.files.clear();
+      this.forget();
+    },
+
+    keep(id, file) {
+      this.kept.add(id);
+      chosenFiles.set(id, file);
+      window.dispatchEvent(new CustomEvent('bilibi:upload-chosen', {detail: {id}}));
+    },
+
+    forget(id) {
+      if (id != null) {
+        this.kept.delete(id);
+        chosenFiles.delete(id);
+        return;
+      }
+      for (const kept of this.kept) chosenFiles.delete(kept);
+      this.kept.clear();
     },
 
     select(files) {
@@ -189,6 +210,7 @@
       });
       const generation = this.generation;
       const target = ownerTarget(this.el);
+      if (Number(this.el.dataset.maxEntries) === 1) this.forget();
       const intent = {type: 'upload', target, upload: this.el.dataset.upload, entries};
       if (Object.keys(digests).length) intent.sha256 = digests;
       this.announced += 1;
@@ -197,6 +219,8 @@
         onReply: (reply) => {
           if (generation === this.generation) this.announced = Math.max(0, this.announced - 1);
           if (reply.type !== 'upload') { this.settle(); return; }
+          const single = Number(this.el.dataset.maxEntries) === 1;
+          if (single && generation === this.generation) this.forget();
           for (const registration of reply.entries || []) {
             if (registration.id == null) continue;
             const chosenFile = held.get(registration.ref);
@@ -207,6 +231,8 @@
               continue;
             }
             if (!chosenFile) continue;
+            if (single) this.forget();
+            this.keep(registration.id, chosenFile.file);
             if (this.el.hasAttribute('data-change-file')) {
               const choose = this.wrapper.querySelector('button[name="upload-choose"]');
               if (choose) choose.disabled = true;
@@ -247,6 +273,7 @@
         this.autoSubmit = false;
         this.pending.delete(id);
         this.files.delete(id);
+        this.forget(id);
         this.pump();
         this.settle();
       });
@@ -259,6 +286,7 @@
         this.autoSubmit = false;
         this.pending.delete(detail.id);
         this.files.delete(detail.id);
+        this.forget(detail.id);
       } else {
         entry.offset = detail.received;
         entry.inflight = false;
@@ -281,12 +309,14 @@
       if (button.dataset.event) {
         this.pending.clear();
         this.files.clear();
+        this.forget();
         this.carried = [];
         this.resume = null;
         this.form?.removeAttribute('aria-busy');
       } else {
         this.pending.delete(id);
         this.files.delete(id);
+        this.forget(id);
         window.BilibiLive.send({type: 'upload_cancel', target: ownerTarget(this.el), id}, {source: button});
       }
       this.pump();
@@ -333,6 +363,7 @@
       const listed = this.listed();
       if (listed.length) this.carried = listed;
       this.files.clear();
+      this.forget();
       this.generation += 1;
       this.autoSubmit = false;
       this.pending.clear();
@@ -353,5 +384,117 @@
     },
   };
 
+  // The kind a file really is, read from its first bytes: never its name or
+  // the type the browser claims, because the preview shares the page's origin
+  // and markup must never be drawn there.
+  async function previewType(file) {
+    const head = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+    const at = (offset, text) => [...text].every((char, i) => head[offset + i] === char.charCodeAt(0));
+    const digit = (byte) => byte >= 0x30 && byte <= 0x39;
+    if (at(0, '\x89PNG\r\n\x1a\n')) return 'image/png';
+    if (at(0, '\xff\xd8\xff')) return 'image/jpeg';
+    if (at(0, 'GIF87a') || at(0, 'GIF89a')) return 'image/gif';
+    if (at(0, 'RIFF') && at(8, 'WEBP')) return 'image/webp';
+    const pdf = at(0, '\xef\xbb\xbf') ? 3 : 0;
+    if (at(pdf, '%PDF-') && digit(head[pdf + 5]) && head[pdf + 6] === 0x2e && digit(head[pdf + 7])) return 'application/pdf';
+    return null;
+  }
+
+  // The chosen file beside a form (templates/forms.html `beside_upload`),
+  // drawn from the File the FileUpload hook keeps: it shows at once, before
+  // the upload ends, and no unsaved file gets an address on the server.
+  const UploadPreview = {
+    mounted() {
+      this.body = this.el.querySelector('[data-preview-body]');
+      this.link = this.el.querySelector('[data-preview-open]');
+      this.toggle = this.el.querySelector('button[name="upload-preview-toggle"]');
+      this.toggle.setAttribute('aria-expanded', 'false');
+      this.wide = window.matchMedia('(min-width: 64rem)');
+      this.onChosen = (event) => { if (event.detail.id === this.id()) this.load(); };
+      this.onToggle = () => {
+        const hidden = this.body.classList.toggle('max-lg:hidden');
+        this.toggle.setAttribute('aria-expanded', String(!hidden));
+        this.toggle.textContent = hidden ? 'Show file' : 'Hide file';
+        this.draw();
+      };
+      this.onWidth = () => this.draw();
+      window.addEventListener('bilibi:upload-chosen', this.onChosen);
+      this.toggle.addEventListener('click', this.onToggle);
+      this.wide.addEventListener('change', this.onWidth);
+      this.load();
+    },
+
+    destroyed() {
+      window.removeEventListener('bilibi:upload-chosen', this.onChosen);
+      this.wide.removeEventListener('change', this.onWidth);
+      this.clearUrl();
+      this.file = null;
+    },
+
+    clearUrl() {
+      if (this.url) URL.revokeObjectURL(this.url);
+      this.url = null;
+      this.link.hidden = true;
+      this.link.removeAttribute('href');
+    },
+
+    id() { return Number(this.el.dataset.uploadFile); },
+
+    async load() {
+      const file = chosenFiles.get(this.id());
+      if (!file || file === this.file) return;
+      this.file = file;
+      const type = await previewType(file).catch(() => null);
+      if (this.file !== file) return;
+      this.clearUrl();
+      this.type = type;
+      if (type) {
+        this.url = URL.createObjectURL(file.slice(0, file.size, type));
+        this.link.href = this.url;
+        this.link.hidden = false;
+      }
+      this.drawn = false;
+      this.draw();
+    },
+
+    // Drawn the first time it can be seen, so a phone does not decode a large
+    // photo nobody asked to see.
+    draw() {
+      if (this.drawn || !this.file || this.type === undefined || !this.body.getClientRects().length) return;
+      this.drawn = true;
+      if (!this.url) { this.say('This file has no preview.'); return; }
+      const label = this.el.getAttribute('aria-label');
+      if (this.type === 'application/pdf') {
+        // Some phone browsers have no PDF viewer and would show an empty frame.
+        if (navigator.pdfViewerEnabled === false) { this.say('This browser cannot show a PDF here. Use Open.'); return; }
+        const frame = document.createElement('iframe');
+        frame.title = label;
+        frame.className = 'block size-full';
+        frame.src = `${this.url}#navpanes=0&view=FitH`;
+        this.body.replaceChildren(frame);
+        return;
+      }
+      const url = this.url;
+      const image = document.createElement('img');
+      image.alt = label;
+      image.className = 'block w-full';
+      image.addEventListener('error', () => {
+        if (this.url !== url) return;
+        this.clearUrl();
+        this.say('This file has no preview.');
+      });
+      image.src = url;
+      this.body.replaceChildren(image);
+    },
+
+    say(text) {
+      const note = document.createElement('p');
+      note.className = 'p-3 text-sm text-ink-muted';
+      note.textContent = text;
+      this.body.replaceChildren(note);
+    },
+  };
+
   window.BilibiUI.registerHook('FileUpload', FileUpload);
+  window.BilibiUI.registerHook('UploadPreview', UploadPreview);
 })();
