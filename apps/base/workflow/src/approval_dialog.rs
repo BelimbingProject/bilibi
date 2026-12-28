@@ -33,7 +33,52 @@ pub(crate) struct Code {
     pub leaves_page: bool,
 }
 
+/// Only explicit owner refusals carry user-facing text. Never render a
+/// database or transport error, or suggest retrying an uncertain commit.
+pub(super) fn refusal(error: bilibi_agent_api::Error, action: &str) -> String {
+    use bilibi_agent_api::Error as Contract;
+    match error {
+        Contract::Backend(Error::Refused(reason)) => reason,
+        Contract::Forbidden | Contract::Backend(Error::Forbidden) => forbidden(action),
+        Contract::NotFound | Contract::Backend(Error::NotFound) => {
+            "This item is no longer available. Reload the page.".into()
+        }
+        error if error.is_conflict() => stale_record().into(),
+        Contract::Backend(error) if error.commit_outcome_unknown() => {
+            "Reload to see if the change was saved.".into()
+        }
+        Contract::InvalidInput(fields) if fields.contains_key("reason") => {
+            "Check the reason and try again.".into()
+        }
+        _ => "The change was not saved. Try again.".into(),
+    }
+}
+
 impl Dialog {
+    pub(super) fn action(&self) -> &'static str {
+        if self.contract == self.case.policy_contract {
+            "change approval rules"
+        } else if self.contract == self.case.delegation_contract
+            || self.contract == self.case.revoke_contract
+        {
+            "change approval cover"
+        } else if self.contract == self.case.recall_contract {
+            "recall this request"
+        } else if self.contract == self.case.review_contract {
+            "review this exception"
+        } else {
+            "decide this request"
+        }
+    }
+
+    pub(super) fn reason_required(&self, item: Option<&ApprovalItem>) -> bool {
+        if let Some(approve) = self.input["approve"].as_bool() {
+            !approve || item.is_none_or(|i| i.approval_reason_required)
+        } else {
+            self.contract != self.case.review_contract
+        }
+    }
+
     /// The vote on `seat` of the request as the page shows it. The owner checks
     /// every version in it again inside the decision's transaction.
     pub fn decision(
@@ -43,24 +88,20 @@ impl Dialog {
         approve: bool,
     ) -> Result<Self> {
         let step = item.decision_step(case, seat, approve)?;
-        let (title, detail, verb) = if approve {
-            (
-                "Approval decision",
-                "Your approval is recorded now, and the request advances only after every required decision.",
-                "Approve",
-            )
+        let (title, verb) = if approve {
+            ("Approval decision", "Approve")
         } else {
-            (
-                "Request rejection",
-                "Give a reason because one rejection ends the whole request.",
-                "Reject",
-            )
+            ("Request rejection", "Reject")
         };
+        let mut detail = item.waiting_label().to_owned();
+        if let Some(amount) = item.amount_text() {
+            detail.push_str(&format!(" · {amount}"));
+        }
         Ok(Self {
             contract: step.operation,
             input: step.input,
             title: title.into(),
-            detail: detail.into(),
+            detail,
             verb: verb.into(),
             destructive: !approve,
             reason_label: "Reason",
@@ -173,12 +214,18 @@ impl Dialog {
         })
     }
 
-    pub fn render(&self, reason: &str, error: &str, code: Code) -> Result<Html> {
+    pub fn render(
+        &self,
+        reason: &str,
+        error: &str,
+        code: Code,
+        item: Option<&ApprovalItem>,
+    ) -> Result<Html> {
         let mut body = render(
             field("reason", self.reason_label, reason)
                 .kind(InputKind::Textarea)
                 .attrs(Attrs {
-                    required: self.contract == self.case.policy_contract,
+                    required: self.reason_required(item),
                     maxlength: Some(self.case.reason_characters.to_string()),
                     ..Attrs::default()
                 }),

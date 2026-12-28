@@ -124,6 +124,17 @@ pub trait ApprovalAdapter: Send + Sync {
         false
     }
 
+    /// A short, masked description for eligible readers only, without the
+    /// requester or amount. The minimal subject label stays in emails.
+    fn waiting_label(&self, _subject: &ApprovalSubject) -> Option<String> {
+        None
+    }
+
+    /// True only if apply_in already sends this requester their decision.
+    fn already_notifies_requester(&self, _subject: &ApprovalSubject, _requester: i64) -> bool {
+        false
+    }
+
     /// Only an amount safe to show every routed recipient on To do.
     /// Never infer it from private policy facts or a formatted summary.
     fn todo_amount(&self, _subject: &ApprovalSubject) -> Option<bilibi_notifications::TodoAmount> {

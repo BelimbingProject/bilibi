@@ -664,6 +664,14 @@ impl bilibi_workflow::ApprovalAdapter for ApprovalOwner {
         case == APPROVAL_CASE.key
     }
 
+    fn waiting_label(&self, subject: &bilibi_workflow::ApprovalSubject) -> Option<String> {
+        let bilibi_workflow::ApprovalFact::Code { value } = subject.facts.get("resource_type")?
+        else {
+            return None;
+        };
+        (value != "controlled").then(|| value.clone())
+    }
+
     fn todo_amount(
         &self,
         subject: &bilibi_workflow::ApprovalSubject,
@@ -766,7 +774,7 @@ impl bilibi_workflow::ApprovalAdapter for ApprovalOwner {
                 summary: vec![
                     bilibi_workflow::ApprovalSummary {
                         label: "Amount".into(),
-                        value: format!("{} {}", row.get::<_, String>(3), row.get::<_, String>(2)),
+                        value: format!("{} {}", row.get::<_, String>(2), row.get::<_, String>(3)),
                     },
                     bilibi_workflow::ApprovalSummary {
                         label: "Resource type".into(),
@@ -838,7 +846,7 @@ impl bilibi_workflow::ApprovalAdapter for ApprovalOwner {
                 summary: vec![
                     bilibi_workflow::ApprovalSummary {
                         label: "Amount".into(),
-                        value: format!("{} {}", row.get::<_, String>(3), row.get::<_, String>(2)),
+                        value: format!("{} {}", row.get::<_, String>(2), row.get::<_, String>(3)),
                     },
                     bilibi_workflow::ApprovalSummary {
                         label: "Resource type".into(),
@@ -913,7 +921,7 @@ impl bilibi_workflow::ApprovalAdapter for ApprovalOwner {
             tx.mutate(move |sql|Box::pin(async move {
                 let status=match outcome {bilibi_workflow::ApprovalOutcome::Approved=>"approved",bilibi_workflow::ApprovalOutcome::Rejected=>"rejected",bilibi_workflow::ApprovalOutcome::Recalled=>"recalled"};
                 let row=sql.query_one("UPDATE workflow_reference_records SET status=$3,version=version+1,action_count=action_count+CASE WHEN $3='approved' THEN 1 ELSE 0 END WHERE tenant_id=$1 AND id=$2 RETURNING version,action_count",&[&effect_scope.tenant(),&subject.id,&status]).await?;
-                if sql.query_one("SELECT fail_effect FROM workflow_reference_approval_facts WHERE tenant_id=$1 AND record_id=$2",&[&effect_scope.tenant(),&subject.id]).await?.get::<_,bool>(0) {return Err(Error::Invalid);}
+                if sql.query_one("SELECT fail_effect FROM workflow_reference_approval_facts WHERE tenant_id=$1 AND record_id=$2",&[&effect_scope.tenant(),&subject.id]).await?.get::<_,bool>(0) {return Err(Error::refused("Attach the supporting quote before approval."));}
                 Ok(((),vec![Change{kind:"reference.approval_effect".into(),id:subject.id,old:json!({"version":subject.version,"status":subject.status}),new:json!({"version":row.get::<_,i64>(0),"status":status,"count":row.get::<_,i32>(1),"reason":reason})}]))
             })).await?;
             self.notices

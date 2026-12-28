@@ -1,6 +1,6 @@
 //! Shared approval pages extend the Workflow reference page using Base UI.
 //! Every business event calls a statically declared owner operation contract.
-use crate::approval_dialog::Dialog;
+use crate::approval_dialog::{refusal, Dialog};
 use crate::approval_reads::{decode_cursor, encode_cursor};
 use crate::*;
 use askama::Template;
@@ -266,6 +266,10 @@ impl State {
                     BuiltinColumn::new("request", "Request"),
                     BuiltinColumn::new("company", "Company"),
                     BuiltinColumn::new("requester", "Requester"),
+                    BuiltinColumn {
+                        kind: ColumnType::Decimal,
+                        ..BuiltinColumn::new("amount", "Amount").right()
+                    },
                     BuiltinColumn::new("stage", "Waiting stage"),
                     BuiltinColumn::new("submitted", "Submitted"),
                     BuiltinColumn::new("due", "Due"),
@@ -563,7 +567,8 @@ impl State {
                         self.history = Some(history);
                         match self.pages.engine.approval_detail(db, scope, id).await {
                             Ok(item) => self.detail = Some(item),
-                            Err(error) => self.changed = matches!(error, Error::Conflict),
+                            Err(Error::Refused(reason)) => self.error = reason,
+                            Err(error) => self.changed = error.is_conflict(),
                         }
                         Ok(())
                     }
@@ -655,16 +660,12 @@ impl State {
             }
             self.error = match error {
                 Error::NotFound if self.mode == "detail" => {
-                    "This approval request does not exist. It may have been removed, or the link is old."
+                    "This approval request does not exist.".into()
                 }
-                Error::NotFound => {
-                    "Nothing is available here yet. Check your permissions, or ask your administrator for access."
-                }
-                _ => {
-                    "These approvals are not available. Refresh the page or check your permissions."
-                }
-            }
-            .into();
+                Error::Refused(reason) => reason,
+                Error::Forbidden => forbidden("view these approvals"),
+                _ => "Approvals could not be loaded. Reload the page.".into(),
+            };
         }
         self.columns.load(&self.items, |i| i.request.id.to_string());
         Ok(())
@@ -1213,7 +1214,7 @@ impl State {
                                 record_id: &item.request.id.to_string(),
                                 href: &format!("/workflow/approvals/{}", item.request.id),
                                 class: "",
-                                body: Html::text(&item.label),
+                                body: Html::text(item.waiting_label()),
                             })?,
                         )
                         .cell(
@@ -1221,6 +1222,7 @@ impl State {
                             Cell::text(self.company_label(item.request.company)),
                         )
                         .cell("requester", Cell::text(label(item.request.initiator)))
+                        .cell("amount", Cell::text(item.amount_text().unwrap_or_default()))
                         .cell("stage", Cell::text(&stage.label))
                         .cell(
                             "cover",
@@ -1274,17 +1276,13 @@ impl State {
                             ("Never email me", "off"),
                         ]),
                     );
-                    pref_field = if scope.impersonator().is_some() {
-                        pref_field
+                    if scope.impersonator().is_some() {
+                        pref_field = pref_field
                             .hint(
                                 "Personal email preferences cannot be changed while impersonating.",
                             )
-                            .disabled()
-                    } else {
-                        pref_field.hint(
-                            "Emails carry a signed-in link to review and decide waiting requests.",
-                        )
-                    };
+                            .disabled();
+                    }
                     parts.push(render(Card {
                         id: "approval-email-card",
                         title: "Email notifications",
@@ -1312,7 +1310,7 @@ impl State {
                 )
                 .await?;
             self.leaves_page = code.leaves_page;
-            dialog.render(&self.reason, &self.error, code)?
+            dialog.render(&self.reason, &self.error, code, self.detail.as_ref())?
         } else {
             Html::EMPTY
         };
@@ -1345,16 +1343,17 @@ impl State {
         .map_err(|_| Error::Internal)
     }
     fn table(&self, rows: Vec<FlexRow>, caption: &str) -> Result<Html> {
+        let rows_have_actions = rows.iter().any(|row| !row.actions.is_empty());
         let mut table = FlexTable::new("approval-rows", self.columns.flex_columns(), rows);
         table.caption = caption;
-        table.actions = true;
+        table.actions = rows_have_actions;
         table.event = "grid";
         let mut table = match self.mode {
             "exceptions" => {
                 table.phone_columns(&["record", "reviewed", "requester", "stage", "created"])
             }
             "cover" => table.phone_columns(&["request", "stage", "requester", "submitted", "due"]),
-            _ => table.phone_columns(&["request", "stage", "due", "requester", "company"]),
+            _ => table.phone_columns(&["request", "requester", "amount", "stage", "due"]),
         };
         self.columns.apply_to(&mut table);
         let (title, detail) = match self.mode {
@@ -1374,10 +1373,7 @@ impl State {
                 "No approval exceptions",
                 "Control overrides and permitted separation exceptions appear here.",
             ),
-            _ => (
-                "No requests waiting",
-                "Requests appear when your permissions and the approval rules allow you to decide.",
-            ),
+            _ => ("No requests waiting", ""),
         };
         table.empty = Some(TableEmpty::State(EmptyState::missing(title, detail)));
         render(table)
@@ -1479,18 +1475,10 @@ impl State {
             }
             self.error.clear();
             self.step_up_error.clear();
-            let required = if let Some(approve) = dialog.input["approve"].as_bool() {
-                !approve
-                    || self
-                        .detail
-                        .as_ref()
-                        .is_none_or(|i| i.approval_reason_required)
-            } else {
-                dialog.contract != dialog.case.review_contract
-            };
+            let required = dialog.reason_required(self.detail.as_ref());
             let reason = self.reason.trim();
             if required && reason.is_empty() {
-                self.error = "Enter a reason before continuing.".into();
+                self.error = "Enter a reason.".into();
                 return Ok(());
             }
             if reason.len() > dialog.case.reason_bytes
@@ -1561,14 +1549,7 @@ impl State {
                     self.step_up_error =
                         bilibi_step_up::inline_refusal(reason, post.field_posted).into();
                 }
-                Err(error)
-                    if error.is_conflict() && dialog.contract == dialog.case.policy_contract =>
-                {
-                    self.error = bilibi_ui::stale_record().into();
-                }
-                Err(_) => {
-                    self.error="This could not be saved. Check the reason, refresh the request and review your permissions.".into();
-                }
+                Err(error) => self.error = refusal(error, dialog.action()),
             }
             return Ok(());
         }
@@ -2090,6 +2071,7 @@ impl bilibi_ui::page::Page<Scope, Error> for Pages {
 impl LiveState<Scope, Error> for State {
     fn update<'a>(&'a mut self, mut req: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
+            let mut notice = None;
             match req.input {
                 LiveInput::Refresh => self.load(req.db, req.scope).await?,
                 LiveInput::Params(params) => {
@@ -2115,11 +2097,22 @@ impl LiveState<Scope, Error> for State {
                         if matches!(error, Error::Unauthorized | Error::StepUpRequired { .. }) {
                             return Err(error);
                         }
-                        self.error="This action is no longer available. Refresh the page and check your permissions.".into();
+                        let action = match self.mode {
+                            "rules" => "change approval rules",
+                            "cover" => "change approval cover",
+                            "exceptions" => "review this exception",
+                            "detail" if value(event, "type") == "recall" => "recall this request",
+                            _ => "decide this request",
+                        };
+                        self.error = refusal(error.into(), action);
+                    }
+                    if !self.error.is_empty() {
+                        notice = Some((StatusKind::Error, self.error.clone()));
                     }
                 }
             }
             Ok(LiveBody {
+                notice,
                 html: self.body(req.db, req.scope).await?,
                 query: match self.mode {
                     "detail" => self

@@ -1,6 +1,7 @@
 //! Approval persistence and transactional continuation. Owner-first
 //! Workflow lock order and human action replay contract.
 mod policy;
+mod requester;
 
 use crate::approval::*;
 use crate::{
@@ -519,7 +520,13 @@ impl Engine {
                 event(sql,&decide_scope,saved_clone.id,"decision",json!({"decision":decision,"state":outcome,"stage":vote_copy.stage,"seat":vote_copy.seat,"reason":vote_copy.reason,"identities":decision_ids_copy,"grantor":grantor,"agent_connection":decide_scope.agent().map(|a|a.connection()),"closed_unused":closed_unused}),&mut changes).await?;
                 Ok(((),changes))
             })).await?;
-            if let Some(outcome)=terminal {engine.finish_approval_run_in(tx,&scope,&saved,outcome.as_str()).await?;}
+            if let Some(outcome)=terminal {
+                engine.finish_approval_run_in(tx,&scope,&saved,outcome.as_str()).await?;
+                if !adapter.already_notifies_requester(&facts, saved.initiator) {
+                    let decision = if vote.approve { "Approved" } else { "Rejected" };
+                    engine.tell_requester(tx, &scope, saved.initiator, decision, &facts.label, &facts.url).await?;
+                }
+            }
             else if next_stage!=saved.stage_index {engine.notify_approval_stage_in(tx,&scope,case.key,&subject,&facts,saved.id).await?;}
             engine.approval.notices.as_ref().ok_or(Error::Internal)?.todos_changed(tx, &scope)?;
             Ok(result)
@@ -736,6 +743,8 @@ pub struct ApprovalItem {
     pub subject_version: i64,
     #[serde(skip)]
     pub(crate) amount: Option<bilibi_notifications::TodoAmount>,
+    #[serde(skip)]
+    pub(crate) waiting_label: Option<String>,
     pub submitted_at: String,
     #[serde(skip)]
     pub(crate) stage_started_at: String,
@@ -875,6 +884,9 @@ impl Engine {
         };
         Ok(ApprovalItem {
             amount: adapter.todo_amount(&facts),
+            waiting_label: adapter
+                .waiting_label(&facts)
+                .filter(|label| !label.trim().is_empty()),
             request: saved,
             label: facts.label,
             summary: facts.summary,

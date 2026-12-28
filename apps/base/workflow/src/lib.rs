@@ -226,7 +226,9 @@ inventory::submit! { bilibi_module_registry::Module {
         approval_email::bind(engine.clone())?;
         approval_email::register_emails(engine.clone())?;
         authoring::operations::bind(engine.clone())?;
-        services.get::<bilibi_notifications::NotificationBoundary>("base/notifications.sink")?.register_todos(Arc::new(approval_reads::ApprovalTodos(engine)))?;
+        services.get::<bilibi_notifications::NotificationBoundary>("base/notifications.sink")?.register_todos(Arc::new(approval_reads::ApprovalTodos {
+            engine, directory: services.get("base/principal_directory.directory")?,
+        }))?;
         Ok(Arc::new(()))
     }},bilibi_module_registry::Service{id:authoring::web::PAGES,factory:|services|{
         Ok(Arc::new(bilibi_ui::page::PageService::<Scope,bilibi_database::Error>(Arc::new(authoring::web::Pages{

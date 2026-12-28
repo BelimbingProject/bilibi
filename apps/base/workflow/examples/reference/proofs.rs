@@ -344,7 +344,7 @@ pub async fn bell(db: &mut Db, services: &Services, engine: &Engine, scope: &Sco
     let preparer = authentication
         .authenticate_session(&**client, scope.tenant(), 1, None, None, String::new())
         .await?;
-    client.execute("UPDATE workflow_reference_approval_facts SET currency='USD' WHERE tenant_id=1 AND record_id=14", &[]).await?;
+    client.execute("UPDATE workflow_reference_approval_facts SET currency='USD',resource_type='Travel' WHERE tenant_id=1 AND record_id=14", &[]).await?;
     db.release();
     publish(db, &boundary, engine, scope, true).await?;
     let client = db.get_mut().await?;
@@ -438,6 +438,13 @@ pub async fn bell(db: &mut Db, services: &Services, engine: &Engine, scope: &Sco
         "a preparer who may decide sees their own requests",
     )?;
     let first = list.items.first().ok_or(Error::NotFound)?;
+    check(
+        first.title == "Ada Manager · Travel"
+            && first.amount.as_ref().is_some_and(|amount| {
+                amount.currency == "USD" && amount.value.to_string() == "12500.00"
+            }),
+        "the live bell names the requester and shows the owner description and amount",
+    )?;
     let step = first.next.as_ref().ok_or(Error::NotFound)?;
     check(
         first.due_at.is_some() && step.operation == "extensions.workflow_reference.approval.decide",
@@ -506,6 +513,24 @@ pub async fn bell(db: &mut Db, services: &Services, engine: &Engine, scope: &Sco
         )
         .await
         .map_err(|_| Error::Internal)?;
+    // A rolled-back payment leaves only the approval in the requester's bell.
+    let mut payment = boundary
+        .begin(
+            db.get_mut().await?,
+            scope.mutation_context("reference.payment"),
+        )
+        .await?;
+    engine
+        .notify_requester_paid_in(
+            &mut payment,
+            scope,
+            preparer.user(),
+            "Reference request 14",
+            "/workflow/reference/14",
+        )
+        .await?;
+    payment.rollback().await?;
+    requester_notice(db, &preparer, 14, "Approved").await?;
     let after = notifications.todos(db, scope, Default::default()).await?;
     let answer = registry
         .read(db, scope, "core.user.todo.list", &filter)
@@ -611,6 +636,24 @@ async fn reviews(
         )?;
     }
     Ok(())
+}
+
+async fn requester_notice(db: &Db, requester: &Scope, id: i64, outcome: &str) -> Result<()> {
+    let url = format!("/workflow/reference/{id}");
+    let rows = db
+        .get()
+        .await?
+        .query(
+            "SELECT title,body FROM notifications WHERE tenant_id=$1 AND user_id=$2 AND url=$3",
+            &[&requester.tenant(), &requester.user(), &url],
+        )
+        .await?;
+    check(
+        rows.len() == 1
+            && rows[0].get::<_, String>(0) == format!("{outcome} · Reference request {id}")
+            && rows[0].get::<_, String>(1).is_empty(),
+        "one decision links the requester to the record without copying private details",
+    )
 }
 
 /// Approval email notifications respect tenant mail config, notification
@@ -1153,8 +1196,16 @@ async fn email_delivery(
         "input": {}
     });
     engine
+        .execute_action(db, scope, "reference.record", 16, reject.clone())
+        .await?;
+    let replay = engine
         .execute_action(db, scope, "reference.record", 16, reject)
         .await?;
+    check(
+        replay.replayed,
+        "repeating the rejection replays the decision",
+    )?;
+    requester_notice(db, &preparer, 16, "Rejected").await?;
     let history = engine.approval_history(db, scope, req_on, 0, 50).await?;
     check(
         history.request.state == "rejected"
