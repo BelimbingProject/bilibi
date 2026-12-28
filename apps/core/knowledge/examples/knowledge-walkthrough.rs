@@ -16,10 +16,11 @@ use bilibi_authz::{
     SystemPrincipalDefinition, SystemScope, VocabularyContribution, VOCABULARY,
 };
 use bilibi_bulk_data::BulkData;
-use bilibi_database::{Db, MutationBoundary};
+use bilibi_database::{Change, Db, MutationBoundary};
 use bilibi_knowledge::{
-    Citation, CustomerQuery, GapInput, Knowledge, Reference, APPROVE, AUTHOR, CUSTOMER_ASK,
-    GAP_RECORD, MANAGE, PORTAL_ENABLED, PORTAL_VIEW, PUBLISH, SERVICE, VIEW,
+    Citation, CustomerQuery, GapInput, Knowledge, PortalHelpHook, PortalVisibilityHook, Reference,
+    APPROVE, AUTHOR, CUSTOMER_ASK, GAP_RECORD, MANAGE, PORTAL_ENABLED, PORTAL_HELP_HOOKS,
+    PORTAL_HOOKS, PORTAL_VIEW, PUBLISH, SERVICE, VIEW,
 };
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_party_ids::{OrganisationId, PersonId};
@@ -46,6 +47,83 @@ bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
 
 const BOT_PRINCIPAL: &str = "walkthrough-help-bot";
+
+inventory::submit! {
+    Contribution::new(
+        PORTAL_HOOKS, "core/knowledge.walkthrough.visibility",
+        Provenance { module: "core/knowledge", source: file!(), line: line!() },
+        &PortalVisibilityHook {
+            check: |client, portal| Box::pin(async move {
+                bilibi_authz::holds_proof(client, portal.scope(), PORTAL_VIEW).await
+            }),
+        },
+    )
+}
+
+inventory::submit! {
+    Contribution::new(
+        PORTAL_HELP_HOOKS, "core/knowledge.walkthrough.invalid-language",
+        Provenance { module: "core/knowledge", source: file!(), line: line!() },
+        &PortalHelpHook::PreferredLanguage(|_, _| Box::pin(async {
+            Ok(vec!["en-US".into(), "en".into(), "de".into()])
+        })),
+    )
+}
+
+inventory::submit! {
+    Contribution::new(
+        PORTAL_HELP_HOOKS, "core/knowledge.walkthrough.language",
+        Provenance { module: "core/knowledge", source: file!(), line: line!() },
+        &PortalHelpHook::PreferredLanguage(|client, portal| Box::pin(async move {
+            if bilibi_authz::holds_proof(client, portal.scope(), PORTAL_VIEW).await? {
+                Ok(vec!["de-AT".into(), "de".into()])
+            } else {
+                Ok(Vec::new())
+            }
+        })),
+    )
+}
+
+inventory::submit! {
+    Contribution::new(
+        PORTAL_HELP_HOOKS, "core/knowledge.walkthrough.search",
+        Provenance { module: "core/knowledge", source: file!(), line: line!() },
+        &PortalHelpHook::Search(|sql, tenant, person, _| Box::pin(async move {
+            let row = sql.query_one(
+                "INSERT INTO walkthrough_help_activity (tenant_id, person_id)
+                 VALUES ($1, $2) RETURNING id",
+                &[&tenant, &person],
+            ).await?;
+            Ok(vec![Change {
+                kind: "walkthrough.help_search".into(),
+                id: row.get(0),
+                old: Value::Null,
+                new: json!({"id": row.get::<_, i64>(0)}),
+            }])
+        })),
+    )
+}
+
+inventory::submit! {
+    Contribution::new(
+        PORTAL_HELP_HOOKS, "core/knowledge.walkthrough.open",
+        Provenance { module: "core/knowledge", source: file!(), line: line!() },
+        &PortalHelpHook::ArticleOpen(|sql, portal, article, revision| Box::pin(async move {
+            let row = sql.query_one(
+                "INSERT INTO walkthrough_help_activity (tenant_id, person_id, article_id, revision_id)
+                 VALUES ($1, $2, $3, $4) RETURNING id",
+                &[&portal.scope().tenant(), &portal.person().get(), &article, &revision],
+            ).await?;
+            let id: i64 = row.get(0);
+            Ok(vec![Change {
+                kind: "walkthrough.help_open".into(),
+                id,
+                old: Value::Null,
+                new: json!({"id": id}),
+            }])
+        })),
+    )
+}
 
 inventory::submit! {
     Contribution::new(
@@ -114,6 +192,18 @@ fn ensure(cond: bool, msg: impl Into<String>) -> Result<(), BoxError> {
     } else {
         Err(msg.into().into())
     }
+}
+
+async fn search_count(db: &Db, portal: &PortalScope) -> bilibi_database::Result<i64> {
+    let row = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT count(*) FROM walkthrough_help_activity WHERE tenant_id=$1 AND person_id=$2 AND article_id IS NULL",
+            &[&portal.scope().tenant(), &portal.person().get()],
+        )
+        .await?;
+    Ok(row.get(0))
 }
 
 async fn login(
@@ -262,7 +352,9 @@ async fn main() -> Result<(), BoxError> {
              UPDATE users SET person_id=5 WHERE tenant_id=1 AND id=3; \
              INSERT INTO user_desks(tenant_id,user_id,company_id) \
              VALUES(1,1,1),(1,4,1),(1,6,1),(1,3,1) ON CONFLICT DO NOTHING; \
-             SELECT setval(pg_get_serial_sequence('persons','id'),(SELECT max(id) FROM persons));",
+             SELECT setval(pg_get_serial_sequence('persons','id'),(SELECT max(id) FROM persons)); \
+             CREATE TABLE walkthrough_help_activity (id bigint GENERATED ALWAYS AS IDENTITY, \
+                 tenant_id bigint NOT NULL, person_id bigint NOT NULL, article_id bigint, revision_id bigint);",
         )
         .await?;
 
@@ -676,6 +768,7 @@ async fn main() -> Result<(), BoxError> {
     for (code, name) in [
         ("en", "English"),
         ("de", "Deutsch"),
+        ("de-AT", "Deutsch (Österreich)"),
         ("ms", "Bahasa Melayu"),
     ] {
         write(
@@ -703,6 +796,23 @@ async fn main() -> Result<(), BoxError> {
         default_language["name"] == "English" && default_language["is_base"] == true,
         "making an existing language the default keeps its configured name",
     )?;
+    write(
+        db,
+        &plans,
+        &app,
+        &mgr_tok,
+        &manager,
+        "core.knowledge.article.create",
+        json!({
+            "title": "Lieferung in Österreich",
+            "summary": "So verfolgen Sie Ihre Lieferung.",
+            "body_markdown": "Öffnen Sie die Versandbestätigung und wählen Sie die Sendungsnummer.",
+            "audience": "external",
+            "language": "de-AT",
+            "publish": true
+        }),
+    )
+    .await?;
     write(
         db,
         &plans,
@@ -1671,6 +1781,18 @@ async fn main() -> Result<(), BoxError> {
         "portal_customer role holds portal.knowledge.view",
     )?;
 
+    let ext_article = knowledge
+        .portal_article(db, &portal_customer, external_id)
+        .await?;
+    knowledge
+        .portal_rate(
+            db,
+            &portal_customer,
+            external_id,
+            Some(ext_article.revision_id),
+            Some(true),
+        )
+        .await?;
     let portal_found = knowledge
         .portal_search(db, &portal_customer, &CustomerQuery::default())
         .await?;
@@ -1684,6 +1806,30 @@ async fn main() -> Result<(), BoxError> {
                 .iter()
                 .any(|a| a.article_id == playbook_id || a.article_id == partner_article_id),
         "portal_search exposes external articles only, never internal or partner",
+    )?;
+    ensure(
+        portal_found
+            .articles
+            .iter()
+            .take(2)
+            .map(|a| a.language.as_str())
+            .eq(["de-AT", "de"])
+            && portal_found.articles.iter().any(|a| a.language == "en"),
+        "the invalid preference is skipped and German ranks ahead of upvoted English",
+    )?;
+    let english = knowledge
+        .portal_search(
+            db,
+            &portal_customer,
+            &CustomerQuery {
+                language: Some("en".into()),
+                ..CustomerQuery::default()
+            },
+        )
+        .await?;
+    ensure(
+        !english.articles.is_empty() && english.articles.iter().all(|a| a.language == "en"),
+        "an explicit language wins",
     )?;
     for (term, visible) in [
         ("passphrase", false),
@@ -1714,9 +1860,6 @@ async fn main() -> Result<(), BoxError> {
             .is_err(),
         "partner article stays staff-only and refuses PortalScope reader",
     )?;
-    let ext_article = knowledge
-        .portal_article(db, &portal_customer, external_id)
-        .await?;
     let _portal_stream = knowledge
         .open_portal_file(
             db,
@@ -1726,17 +1869,24 @@ async fn main() -> Result<(), BoxError> {
         )
         .await?;
     knowledge
-        .portal_rate(
-            db,
-            &portal_customer,
-            external_id,
-            Some(ext_article.revision_id),
-            Some(true),
-        )
+        .portal_record_view(db, &portal_customer, external_id, ext_article.revision_id)
         .await?;
+
     knowledge
         .portal_record_view(db, &portal_customer, external_id, ext_article.revision_id)
         .await?;
+    knowledge
+        .portal_record_view(db, &portal_customer, external_id, -1)
+        .await?;
+    ensure(
+        search_count(db, &portal_customer).await? == 0
+            && knowledge
+                .rating(db, &manager, external_id)
+                .await?
+                .view_count
+                == 1,
+        "direct searches record no activity and repeat or stale visits add no daily views",
+    )?;
 
     // Turn `knowledge.portal_enabled` off and verify portal reads answer NotFound, then restore it.
     {
@@ -2286,18 +2436,103 @@ async fn main() -> Result<(), BoxError> {
                 && !help_list.html.contains("Two-factor recovery playbook"),
             "/portal/help shows external articles and excludes internal articles",
         )?;
-        let portal_art = portal_pages
+        let service = "core/knowledge.portal";
+        let search_query = HashMap::from([("search".to_string(), "inbox".to_string())]);
+        portal_pages
             .0
             .render(PageRequest {
                 db,
                 scope: Some(&portal_customer),
-                operation: "article",
-                path: &art_path,
-                query: &empty,
+                operation: "list",
+                path: &empty,
+                query: &search_query,
                 body: &[],
                 framed: false,
             })
             .await?;
+        ensure(
+            search_count(db, &portal_customer).await? == 0,
+            "a searched Help URL records no activity",
+        )?;
+        let mut list = portal_pages
+            .0
+            .mount(PageRequest {
+                db,
+                scope: Some(&portal_customer),
+                operation: "list",
+                path: &empty,
+                query: &search_query,
+                body: &[],
+                framed: false,
+            })
+            .await?
+            .ok_or("Help list mount")?;
+        for (text, expected) in [
+            ("invoice", 1),
+            ("invoice payment", 1),
+            ("delivery", 2),
+            ("", 2),
+            ("invoice", 3),
+        ] {
+            let filters = json!({"type": "filters", "filters[search]": text});
+            let response = bilibi_database::page_write::during(
+                bilibi_database::page_write::Event {
+                    service,
+                    name: "filters".into(),
+                    permit: page_contracts.permit(service, "filters"),
+                },
+                list.update(LiveRequest {
+                    db,
+                    scope: &portal_customer,
+                    credential: "",
+                    input: LiveInput::Event(&filters),
+                }),
+            )
+            .await?;
+            ensure(
+                (text != "invoice" || response.html.contains("Invoice payment options"))
+                    && search_count(db, &portal_customer).await? == expected,
+                format!("rapid refinements share one search, replacements and retyping count again ({text})"),
+            )?;
+        }
+        let language = json!({
+            "type": "filters", "filters[search]": "invoice", "filters[language]": "en"
+        });
+        let page = json!({"type": "page", "page": "2"});
+        for input in [
+            LiveInput::Event(&language),
+            LiveInput::Event(&page),
+            LiveInput::Refresh,
+        ] {
+            list.update(LiveRequest {
+                db,
+                scope: &portal_customer,
+                credential: "",
+                input,
+            })
+            .await?;
+        }
+        ensure(
+            search_count(db, &portal_customer).await? == 3,
+            "language changes, pagination and refreshes record no activity",
+        )?;
+        let before_open = knowledge.rating(db, &manager, page_art_id).await?;
+        let mut open = async || {
+            portal_pages
+                .0
+                .render(PageRequest {
+                    db,
+                    scope: Some(&portal_customer),
+                    operation: "article",
+                    path: &art_path,
+                    query: &empty,
+                    body: &[],
+                    framed: false,
+                })
+                .await
+        };
+        let portal_art = open().await?;
+        open().await?;
         ensure(
             portal_art.html.contains("Did this answer your question?"),
             "/portal/help/articles/{id} renders usefulness prompt",
@@ -2317,7 +2552,6 @@ async fn main() -> Result<(), BoxError> {
             })
             .await?
             .ok_or("live help article")?;
-        let service = "core/knowledge.portal";
         let vote_key = portal_art
             .html
             .split_once("id=\"portal-help-rate-yes\"")
@@ -2347,6 +2581,29 @@ async fn main() -> Result<(), BoxError> {
                 .await?
                 == Some(true),
             "a signed-in customer can rate a help article through its live page",
+        )?;
+        let rating = knowledge.rating(db, &manager, page_art_id).await?;
+        let opens: i64 = db
+            .get()
+            .await?
+            .query_one(
+                "SELECT count(*) FROM walkthrough_help_activity WHERE tenant_id=$1 AND person_id=$2
+             AND article_id=$3 AND revision_id=$4",
+                &[
+                    &portal_customer.scope().tenant(),
+                    &portal_customer.person().get(),
+                    &page_art_id,
+                    &rating.revision_id,
+                ],
+            )
+            .await?
+            .get(0);
+        ensure(
+            opens == 2 && rating.view_count == before_open.view_count + 1,
+            format!(
+                "expected two customer opens and one new daily view, got {opens} opens and {} new views",
+                rating.view_count - before_open.view_count
+            ),
         )?;
         let old_vote = json!({"type":"portal_rate","key":"9223372036854775807","vote":"no"});
         let response = bilibi_database::page_write::during(

@@ -9,19 +9,67 @@ use crate::{
     Knowledge, PORTAL_ENABLED, PORTAL_HOOKS, PORTAL_VIEW,
 };
 use bilibi_authz::authorize_portal;
-use bilibi_database::{Db, Error, Result};
+use bilibi_database::{Change, Db, Error, Result};
 use bilibi_module_registry::Catalog;
 use bilibi_settings::{Settings, Target as SettingTarget};
-use bilibi_tenancy::{PortalScope, ProofClient, ProofFuture};
+use bilibi_tenancy::{PortalScope, ProofClient, ProofFuture, ReadClient};
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
-use tokio_postgres::{GenericClient, Row};
+use tokio_postgres::{GenericClient, Row, Transaction};
 
 static INSTALLED_PORTAL_HOOKS: OnceLock<Vec<&'static PortalVisibilityHook>> = OnceLock::new();
 
 /// Optional consumer hook allowing an installed Domain to gate portal Help.
 pub struct PortalVisibilityHook {
-    pub check: fn(&dyn ProofClient, &PortalScope) -> ProofFuture<'static, bool>,
+    pub check: for<'a> fn(&'a dyn ProofClient, &'a PortalScope) -> ProofFuture<'a, bool>,
+}
+
+fn portal_help_hook_failed(id: &str) {
+    bilibi_module_registry::server_log!(
+        Warning,
+        "Knowledge portal Help contribution failed"
+            => "Knowledge portal Help contribution failed: {id}",
+        detail: id,
+    );
+}
+
+fn valid_language_preference(codes: &[String]) -> bool {
+    match codes {
+        [exact] => crate::valid_code(exact),
+        [exact, base] => {
+            crate::valid_code(exact)
+                && exact
+                    .split_once('-')
+                    .is_some_and(|(primary, _)| primary == base.as_str())
+        }
+        _ => false,
+    }
+}
+
+/// Independent, best-effort contributions under [`crate::PORTAL_HELP_HOOKS`].
+/// Visibility remains exclusively with [`PortalVisibilityHook`] and Core.
+pub enum PortalHelpHook {
+    /// Return language codes in preference order (exact locale, then base), or an empty list.
+    PreferredLanguage(
+        for<'a> fn(&'a dyn ReadClient, &'a PortalScope) -> ProofFuture<'a, Vec<String>>,
+    ),
+    /// Every successful article navigation, with the article and published revision IDs.
+    ArticleOpen(
+        for<'a> fn(&'a Transaction<'_>, &'a PortalScope, i64, i64) -> ProofFuture<'a, Vec<Change>>,
+    ),
+    /// A submitted, nonblank search, including a miss. Treat the text as private.
+    Search(for<'a> fn(&'a Transaction<'_>, i64, i64, &'a str) -> ProofFuture<'a, Vec<Change>>),
+}
+
+pub(crate) enum HelpActivity<'a> {
+    Search(&'a str),
+    ArticleOpen(&'a CustomerArticle),
+}
+
+pub(crate) enum SearchMode {
+    Detailed,
+    Submitted,
+    List,
 }
 
 #[derive(Clone, Debug)]
@@ -113,8 +161,8 @@ pub(crate) async fn portal_enabled_proof(client: &dyn ProofClient, tenant: i64) 
 }
 
 pub(crate) fn collect_portal_hooks(
+    catalog: &Catalog,
 ) -> bilibi_module_registry::Result<Vec<&'static PortalVisibilityHook>> {
-    let catalog = Catalog::discover(&bilibi_module_registry::discover()?)?;
     let hooks = catalog
         .entries::<PortalVisibilityHook>(PORTAL_HOOKS)?
         .iter()
@@ -263,7 +311,8 @@ impl Knowledge {
         portal: &PortalScope,
         query: &CustomerQuery,
     ) -> Result<CustomerDiscovery> {
-        self.search_portal(db, portal, query, true).await
+        self.search_portal(db, portal, query, SearchMode::Detailed)
+            .await
     }
 
     pub(crate) async fn search_portal(
@@ -271,7 +320,7 @@ impl Knowledge {
         db: &mut Db,
         portal: &PortalScope,
         query: &CustomerQuery,
-        details: bool,
+        mode: SearchMode,
     ) -> Result<CustomerDiscovery> {
         let client = db.get().await?;
         let fresh = self.check_portal_access(&**client, portal).await?;
@@ -290,6 +339,23 @@ impl Knowledge {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty());
+
+        let details = matches!(mode, SearchMode::Detailed);
+        let mut preferred = Vec::new();
+        if lang.is_none() {
+            for (id, hook) in &self.portal_help_hooks {
+                if let PortalHelpHook::PreferredLanguage(read) = hook {
+                    match read(&**client, &fresh).await {
+                        Ok(codes) if codes.is_empty() => continue,
+                        Ok(codes) if valid_language_preference(&codes) => {
+                            preferred = codes;
+                            break;
+                        }
+                        Ok(_) | Err(_) => portal_help_hook_failed(id),
+                    }
+                }
+            }
+        }
 
         let rows = client
             .query(
@@ -311,9 +377,9 @@ impl Knowledge {
                         OR core_knowledge_search_terms('simple', bilibi_searchable(r.title), '', \
                                 bilibi_searchable(r.summary), bilibi_searchable(r.body_markdown), '') \
                                 @@ websearch_to_tsquery('simple', bilibi_searchable($4))) \
-                 ORDER BY r.useful_count DESC, r.published_at DESC, a.id DESC \
+                 ORDER BY array_position($8::text[], a.language) NULLS LAST, r.useful_count DESC, r.published_at DESC, a.id DESC \
                  LIMIT $5 OFFSET $6",
-                &[&tenant, &query.category_id, &lang, &text, &size, &offset, &details],
+                &[&tenant, &query.category_id, &lang, &text, &size, &offset, &details, &preferred],
             )
             .await?;
 
@@ -329,11 +395,64 @@ impl Knowledge {
             };
             articles.push(decode_customer_article(row, attached));
         }
+        if !text.is_empty() && matches!(mode, SearchMode::Submitted) {
+            self.record_help_activity(db, &fresh, HelpActivity::Search(text))
+                .await;
+        }
         Ok(CustomerDiscovery {
             categories: cats,
             articles,
             total,
         })
+    }
+
+    pub(crate) async fn record_help_activity(
+        &self,
+        db: &mut Db,
+        portal: &PortalScope,
+        activity: HelpActivity<'_>,
+    ) {
+        for (id, hook) in &self.portal_help_hooks {
+            let result = async {
+                // Only acquire a write connection for a matching contribution.
+                let begin = async {
+                    self.boundary
+                        .begin(db.get_mut().await?, portal.mutation_context(*id))
+                        .await
+                };
+                let (mut tx, changes) = match (hook, &activity) {
+                    (PortalHelpHook::Search(search), HelpActivity::Search(text)) => {
+                        let tx = begin.await?;
+                        let changes = search(
+                            tx.sql(),
+                            portal.scope().tenant(),
+                            portal.person().get(),
+                            text,
+                        )
+                        .await?;
+                        (tx, changes)
+                    }
+                    (PortalHelpHook::ArticleOpen(open), HelpActivity::ArticleOpen(article)) => {
+                        let tx = begin.await?;
+                        let changes =
+                            open(tx.sql(), portal, article.article_id, article.revision_id).await?;
+                        (tx, changes)
+                    }
+                    _ => return Ok(()),
+                };
+                if changes.is_empty() {
+                    return tx.rollback().await;
+                }
+                for change in changes {
+                    tx.record(change).await?;
+                }
+                tx.commit().await
+            }
+            .await;
+            if result.is_err() {
+                portal_help_hook_failed(id);
+            }
+        }
     }
 
     /// Whether `/portal/help` is visible to

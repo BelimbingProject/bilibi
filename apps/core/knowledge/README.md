@@ -61,7 +61,7 @@ Every application using the standard web host includes Knowledge through its dec
 - **Knowledge at `/knowledge`** (menu item `core.knowledge` under `core`): four addressable `Tab::patch` tabs (`Articles`, `Unanswered`, `Templates`, `Languages`), `+ Article` one-step creation and publication with file uploads, category management, gap writing and dismissal, reusable Markdown templates, language configuration and translations due for review.
 - **Article page `/knowledge/articles/{id}`** and **citation trace `/knowledge/citations/{article}/{revision}/{start}/{end}`**: read first and edit in place (`InlineEdit`, `InlineChoice`, `InlineSection`, `bilibi_ui::Markdown`), automatic draft forking on live published articles, workflow transitions, usefulness votes, private attachment upload and download, `RecordPicker` related-record links, translations, revision history and `audit.record-history`.
 - **Record panels** (`company.knowledge` on `core/company`, `person.activity.knowledge` on `core/person`, and `record.knowledge` on Domain pages that mount the slot): list linked articles, link existing articles, remove links and create articles with the host record as their source.
-- **Signed-in portal Help** (`/portal/help`, `/portal/help/articles/{id}`, `/portal/help/articles/{id}/files/{public_id}` and `PortalMenuVisibility` on `portal.help`): serves current published `external` articles and readable attachments to signed-in customers while `knowledge.portal_enabled` and installed `PortalVisibilityHook` entries (`core/knowledge.portal_hooks`: `check`) allow access.
+- **Signed-in portal Help** (`/portal/help`, `/portal/help/articles/{id}`, `/portal/help/articles/{id}/files/{public_id}` and `PortalMenuVisibility` on `portal.help`): serves current published `external` articles and readable attachments to signed-in customers while `knowledge.portal_enabled` and installed [visibility hooks](#portal-help-contributions) allow access.
 
 The Articles tab’s Audience filter shows only the selected audience. The staff list and record panels open the working revision. Global search opens the published article when a newer draft exists.
 
@@ -71,9 +71,25 @@ To certify a translation, call `core.knowledge.localization.mark_current` with `
 
 Help search matches titles, summaries and article bodies. Staff sample questions and tags do not contribute to customer matches, including searches that exclude words.
 
+When an installed [Help contribution](#portal-help-contributions) supplies your preferred language, Help shows matches in your exact locale first, then matches in the base language if the contribution supplies it. Matches in other languages still appear. Choose a language in the toolbar to see only matches in that language.
+
 Attachment listings and downloads both apply [Media’s scan policy](../../base/media/README.md#policy-mediascanpolicy-global).
 
 Portal downloads use the same Help permission as the article and stream through Media after the article and attachment checks. Customer votes use the portal account directly (`Pending::HumanOnly`, [ADR 16](../../../docs/architecture/decisions/16-customer-accounts-and-portal.md)). Each published revision counts at most one view per reader per day.
+
+### Portal Help contributions
+
+Register access checks under `bilibi_knowledge::PORTAL_HOOKS` (`core/knowledge.portal_hooks`). Update existing named `PortalVisibilityHook::check` functions to take `&'a dyn ProofClient` and `&'a PortalScope` and return `ProofFuture<'a, bool>`. The future can borrow both inputs for the duration of the check.
+
+Register each `PortalHelpHook` with its own `Contribution::new` ID under `bilibi_knowledge::PORTAL_HELP_HOOKS`. Core checks Help access before calling any hook. Core logs contribution failures by ID and continues serving results. See the [walkthrough](examples/knowledge-walkthrough.rs) for registrations.
+
+- `PreferredLanguage` receives `&dyn ReadClient` and the freshly verified `&PortalScope` to read the customer’s saved language. Return a `Vec<String>` containing one valid code, optionally followed by its base (for example, `de-AT` then `de`). An empty list means no preference. For the Help list and `Knowledge::portal_search`, Core consults the hooks when the language filter is unset. It skips invalid lists and ranks matches before pagination using the first valid nonempty list in module and contribution ID order.
+- Each `Search` callback runs when the Help `filters` event changes the search to a nonblank value, including searches with no results. If the new text extends the previous text less than two seconds after the last change, Help updates the results and restarts the two-second window without calling the hook. Clearing the field resets that window. Core takes the first 200 characters, then trims whitespace before comparison and delivery. Opening a Help URL with a search term, updating URL parameters, refreshing, paging, changing only Topic or Language, and calling `Knowledge::portal_search` leave search activity untouched. The callback receives a borrowed SQL transaction, the tenant and person IDs, and the search text.
+- `ArticleOpen` receives a borrowed SQL transaction, the signed-in `&PortalScope`, the article ID and the published revision ID after the article page renders successfully for an HTTP request. A new navigation or full browser reload can record another open. Socket mounts, live refreshes, votes and direct reads do not record opens.
+
+For both activity hooks, write through the supplied transaction and return the corresponding `Change` records. Return an empty list to roll back quietly. Core attributes each contribution’s transaction to the signed-in customer and handles audit capture and commit.
+
+Register a contribution only in an installed module that owns the corresponding portal feature. Use reader IDs and searches only for that feature. Keep search text out of logs and audit payloads. Declare any retained personal data through [Base Personal Data](../../base/personal_data/README.md) so access, erasure and retention apply.
 
 ## Privacy and scheduled work
 
@@ -83,9 +99,4 @@ Portal downloads use the same Help permission as the article and stream through 
 
 ## Proof
 
-Run on a migrated and seeded disposable PostgreSQL 18 database:
-
-```sh
-BILIBI_KNOWLEDGE_WALKTHROUGH=disposable BILIBI_KNOWLEDGE_WALKTHROUGH_ROOT=/path/to/empty/dir \
-  cargo run -p bilibi-knowledge --example knowledge-walkthrough --locked
-```
+From the Platform root, run `scripts/run-walkthroughs.sh knowledge`. The Knowledge walkthrough uses PostgreSQL 18 and Chromium. See the [walkthrough runner setup](../../../docs/runtime-parity.md#walkthroughs-in-ci).

@@ -502,8 +502,8 @@ inventory::submit! {
         service: portal_web::SERVICE,
         contracts: &[],
         pending: Pending::HumanOnly {
-            events: &["portal_rate"],
-            reason: "Only a signed-in customer can rate an article on their own portal account (ADR 16).",
+            events: &["portal_rate", "filters"],
+            reason: "Customer ratings and contributed Help search activity use the signed-in customer account (ADR 16).",
         },
     })
 }
