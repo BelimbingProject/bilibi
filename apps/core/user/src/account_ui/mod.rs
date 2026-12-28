@@ -25,7 +25,7 @@ use serde_json::Value;
 use std::{collections::HashMap, time::SystemTime};
 
 /// How many Contacts one search of the Person picker offers; typing narrows
-/// them, so any Contact can be found by name.
+/// them, so any Contact can be found by name or email.
 pub(crate) const PERSON_CHOICE_MAX: i64 = 20;
 
 /// The longest text the Person picker searches by.

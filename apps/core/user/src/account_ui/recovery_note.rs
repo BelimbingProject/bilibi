@@ -1,4 +1,4 @@
-//! What to do when a company account cannot be sent a recovery email.
+//! What to do when an account cannot be sent a recovery email, or a request is refused.
 use super::render;
 use crate::Account;
 use crate::AccountError;
