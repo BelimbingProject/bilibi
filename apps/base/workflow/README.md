@@ -695,7 +695,7 @@ An owner can let a company complete new work without a published rule by returni
 3. On `Some((id, policy))`, submit through `submit_approval_in` (which still requires a person, not a job). On `None`, finish through the owner's normal mutation, recording who finished from the sealed scope. Return an audited owner change. No approval or vote took place.
 4. Propagate every error, including `NotFound`. Only an absent setting returns `None`. A broken or misdirected reference fails closed. The mandatory lookup still requires a published rule.
 
-In **Approval rules**, select the company and approval type. Turn off **Require approval for new requests**, give a reason and choose **Turn off approval** to withdraw the published rule. While approval is off, the editor starts from the case defaults. Edit the rule, turn the switch on to review it, then give a reason and choose **Publish** to create a new version.
+In **Approval rules**, select the company and approval type. Turn off **Require approval for new requests**, give a reason and choose **Turn off approval** to withdraw the published rule. While approval is off, open **Edit default rules** to adjust the draft if needed. Turn the switch on to review it, then give a reason and choose **Publish** to create a new version.
 
 To withdraw through the case policy operation, send `company`, `reason`, `withdraw: true` and the current publication ID in `expected`. Omit `policy` for withdrawal and omit `withdraw` when publishing. The operation rechecks the management permission, company and version under the publication lock. Audit records the person and reason.
 

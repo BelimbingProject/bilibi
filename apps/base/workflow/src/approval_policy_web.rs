@@ -296,7 +296,18 @@ impl State {
         if !case.facts.is_empty() {
             actions.push(button("Add an amount or type rule", "add_rule", "", "")?);
         }
-        parts.extend([fields, render(Cluster { parts: actions })?]);
+        let editor = [fields, render(Cluster { parts: actions })?];
+        if self.optional && !published {
+            parts.push(render(Fold {
+                id: &format!("policy-defaults-{}", case.key),
+                title: "Edit default rules",
+                open: !self.error.is_empty(),
+                body: editor.into_iter().collect(),
+                ..Fold::default()
+            })?);
+        } else {
+            parts.extend(editor);
+        }
         Ok(parts)
     }
 
