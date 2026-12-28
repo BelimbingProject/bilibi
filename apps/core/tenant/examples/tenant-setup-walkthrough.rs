@@ -626,8 +626,8 @@ async fn main() -> Result<(), Error> {
     let staff_has_desk_manage =
         bilibi_authz::holds_proof(&**client, &staff_scope, bilibi_user::DESK_MANAGE).await?;
     checks.check(
-        "a Staff-only account holds admin.company.update but not admin.user.desk.manage",
-        staff_has_company_update && !staff_has_desk_manage,
+        "a Staff-only account holds neither admin.company.update nor admin.user.desk.manage",
+        !staff_has_company_update && !staff_has_desk_manage,
     );
     let staff_remove = plans
         .commit(

@@ -791,6 +791,7 @@ async fn dispatch(
                 &uri,
                 bound.route.method == Method::Get,
                 bound.route.access,
+                "open this page",
                 error,
             )
             .await
@@ -1084,10 +1085,11 @@ async fn dispatch(
 }
 
 /// A download: access is proven for this request, then the owner reads the
-/// bytes through its facade, then the file's own headers go out. Nothing is
-/// rendered into the shell and no missing-record redirect applies: a forbidden
-/// or missing file is a bare 403 or 404. An owner's refusal with a reason
-/// (`Error::Refused`) shows its sentence on the error card in the shell.
+/// bytes through its facade, then the file's own headers go out. No
+/// missing-record redirect applies. A capability refusal at admission shows the
+/// permission card in the shell for a signed-in browser (`page_outcome::admission_error`);
+/// any other forbidden or missing file is a bare 403 or 404. An owner's refusal
+/// with a reason (`Error::Refused`) shows its sentence on the error card in the shell.
 async fn download(
     app: App,
     bound: BoundDownload,
@@ -1128,6 +1130,7 @@ async fn download(
                 &uri,
                 true,
                 bound.download.access,
+                "download this file",
                 Error::Forbidden,
             )
             .await

@@ -141,9 +141,12 @@ owner's facade is expected to authorize once more. A successful download
 counts as session activity. For a generated file, `FileBody::headers` supplies the content type (a `text/*` type gets UTF-8), an
 RFC 6266 `content-disposition` with an ASCII fallback and `filename*`,
 `cache-control: private, no-store`, `nosniff`, and a policy that forbids
-scripts (sandboxing an attachment) and foreign framing. A forbidden or missing
-file is a bare 403 or 404 (the error layer renders the page for a browser);
-no missing-record redirect or shell applies. An owner maps a temporary capacity refusal such as Media `Busy` to `bilibi_database::Error::Busy`: the host answers 503 with `Retry-After: 1` and a busy card for browser navigation. `download-reference` demonstrates the outcome at `/reference/exports/busy/csv`. An owner that refuses for a reason the person can act on returns `Error::Refused` with one sentence that says what is wrong and what to do: the host answers 400, and a browser sees that sentence on a **Download not available** card inside the shell (`page_outcome::refused_download`), never a status's generic words. The card leads back to the workspace unless the owner's `Download::refusal_way_back` names its own link, such as the settings page that offers the download. The ChatGPT plugin on an installation without an HTTPS address is the specimen (`core/agent`).
+scripts (sandboxing an attachment) and foreign framing. A capability refusal at
+admission renders a 403 card inside the shell for a signed-in browser
+(`page_outcome::admission_error`), naming the download action and tenant
+permission; any other forbidden or missing file is a bare 403 or 404 (the error
+layer renders a standalone page for a browser) with no missing-record redirect
+or shell. An owner maps a temporary capacity refusal such as Media `Busy` to `bilibi_database::Error::Busy`: the host answers 503 with `Retry-After: 1` and a busy card for browser navigation. `download-reference` demonstrates the outcome at `/reference/exports/busy/csv`. An owner that refuses for a reason the person can act on returns `Error::Refused` with one sentence that says what is wrong and what to do: the host answers 400, and a browser sees that sentence on a **Download not available** card inside the shell (`page_outcome::refused_download`), never a status's generic words. The card leads back to the workspace unless the owner's `Download::refusal_way_back` names its own link, such as the settings page that offers the download. The ChatGPT plugin on an installation without an HTTPS address is the specimen (`core/agent`).
 
 `PageBody.live` enables the browser socket adapter for owners implementing
 `Page::mount` and `LiveState`. See `docs/live-pages.md` for module-owned state,

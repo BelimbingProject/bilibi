@@ -37,14 +37,15 @@ pub(crate) async fn admission_error(
     uri: &Uri,
     is_get: bool,
     access: Access,
+    denied_action: &str,
     error: Error,
 ) -> Result<Response> {
     let signed_in = match credential {
         Some(credential) => app.security.guard(db, credential).await.ok(),
         None => None,
     };
-    let key = match access.base() {
-        Access::Capability(key) => Some(key),
+    let denied = match access.base() {
+        Access::Capability(key) => Some((denied_action, key)),
         _ => None,
     };
     recover(
@@ -55,7 +56,7 @@ pub(crate) async fn admission_error(
         headers,
         uri,
         is_get,
-        key,
+        denied,
         error,
     )
     .await
@@ -76,7 +77,7 @@ pub(crate) async fn recover(
     headers: &HeaderMap,
     uri: &Uri,
     is_get: bool,
-    denied_route_key: Option<&str>,
+    denied_route: Option<(&str, &str)>,
     error: Error,
 ) -> Result<Response> {
     let Some(scope) = scope else {
@@ -129,20 +130,18 @@ pub(crate) async fn recover(
     let mut copy = bilibi_ui::copy_for(status.as_u16());
     // Name only the permission that refused admission. Once inside the page,
     // an owner's refusal can be about a particular record or workplace.
-    if let (Error::Forbidden, Some(key), Ok(vocabulary)) =
-        (&error, denied_route_key, bilibi_authz::vocabulary())
-    {
-        if vocabulary
-            .capabilities
-            .get(key)
-            .is_some_and(|c| c.definition.audience == bilibi_authz::Audience::Tenant)
-        {
-            copy.message = bilibi_ui::forbidden_without_permission(
-                "open this page",
-                &vocabulary.capability_name(key),
-            )
-            .into();
-        }
+    if let (Error::Forbidden, Some((action, key))) = (&error, denied_route) {
+        let tenant_permission = bilibi_authz::vocabulary().ok().and_then(|vocabulary| {
+            vocabulary
+                .capabilities
+                .get(key)
+                .filter(|c| c.definition.audience == bilibi_authz::Audience::Tenant)
+                .map(|_| vocabulary.capability_name(key))
+        });
+        copy.message = match tenant_permission {
+            Some(permission) => bilibi_ui::forbidden_without_permission(action, &permission).into(),
+            None => bilibi_ui::forbidden(action).into(),
+        };
     }
     if busy {
         copy = errors::busy_copy(copy);
