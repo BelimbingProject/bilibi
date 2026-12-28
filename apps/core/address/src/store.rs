@@ -411,7 +411,7 @@ fn check_context(tx: &MutationTransaction<'_>, scope: &Scope) -> Result<()> {
     }
     Ok(())
 }
-pub(super) fn company_error(error: bilibi_company::WriteError) -> WriteError {
+fn company_error(error: bilibi_company::WriteError) -> WriteError {
     match error {
         bilibi_company::WriteError::NotFound => WriteError::NotFound,
         bilibi_company::WriteError::Archived => WriteError::Archived,
@@ -487,27 +487,116 @@ pub async fn create(
     Ok(address.redact(&masked))
 }
 
-/// Companies that use `address`, sorted: the set a write locks first.
-async fn owner_companies(
+/// Every company linked to `address`, sorted: the complete set for access,
+/// archival and write locks.
+pub(crate) async fn owner_companies(
     client: &impl GenericClient,
     scope: &Scope,
     address: AddressId,
 ) -> Result<Vec<OrganisationId>> {
-    let mut companies: Vec<OrganisationId> = attachments_of(client, scope, address)
+    client
+        .query(
+            "SELECT DISTINCT organisation_id FROM address_attachments WHERE tenant_id=$1 AND address_id=$2 AND organisation_id IS NOT NULL ORDER BY organisation_id",
+            &[&scope.tenant(), &address.get()],
+        )
         .await?
-        .into_iter()
-        .filter_map(|a| match a.owner {
-            PartyId::Organisation(id) => Some(id),
-            PartyId::Person(_) => None,
-        })
-        .collect();
-    companies.sort_unstable();
-    companies.dedup();
-    Ok(companies)
+        .iter()
+        .map(|row| OrganisationId::new(row.get(0)).map_err(|_| Error::Internal))
+        .collect()
 }
 
-/// An address an archived company uses is part of that company's record and
-/// stays as it is. Persons do not freeze it: a
+const ARCHIVED_NOTICE: &str = "An archived company uses this address, so it is read-only.";
+const SHARED_OWN_COMPANIES_REFUSAL: &str = "More than one of the organisation's own companies uses this address. Ask an administrator for the tenant-wide company management permission, or unlink this address from a company and add a new one.";
+
+/// Every company in `companies` is live and not archived. Checked before
+/// company reach so an archived company answers read-only rather than advising
+/// a permission or desk change that cannot unlock it.
+pub(crate) async fn require_unarchived_companies(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    companies: &[OrganisationId],
+) -> WriteResult<()> {
+    for company in companies {
+        bilibi_company::require_writable(client, scope, company.get(), false)
+            .await
+            .map_err(company_error)?;
+    }
+    Ok(())
+}
+
+/// Why this scope may not change an address used by `companies`: an archived
+/// company answers read-only first, then the company-reach refusal. For a page;
+/// the write proves it with [`require_unarchived_companies`] and
+/// [`authorize_companies`].
+pub(crate) async fn change_refusal(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    companies: &[OrganisationId],
+) -> Result<Option<String>> {
+    let mut live = Vec::with_capacity(companies.len());
+    for &company in companies {
+        match bilibi_company::require_writable(client, scope, company.get(), false).await {
+            Ok(_) => live.push(company),
+            Err(bilibi_company::WriteError::Archived) => return Ok(Some(ARCHIVED_NOTICE.into())),
+            Err(bilibi_company::WriteError::NotFound) => continue,
+            Err(bilibi_company::WriteError::Access(error)) => return Err(error),
+            Err(_) => return Err(Error::Forbidden),
+        }
+    }
+    for &company in &live {
+        if !bilibi_company::may_change_record(client, scope, company.get()).await? {
+            return Ok(Some(company_refusal(client, scope, &live, company).await?));
+        }
+    }
+    Ok(None)
+}
+async fn company_refusal(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    companies: &[OrganisationId],
+    company: OrganisationId,
+) -> Result<String> {
+    let own = bilibi_company::tenant_own(client, scope).await?;
+    if companies
+        .iter()
+        .filter(|id| own.contains(&id.get()))
+        .count()
+        >= 2
+    {
+        return Ok(SHARED_OWN_COMPANIES_REFUSAL.into());
+    }
+    let name = bilibi_company::identity(client, scope, company.get())
+        .await?
+        .ok_or(Error::NotFound)?
+        .display_name;
+    let next = bilibi_company::record_refusal(client, scope, company.get()).await?;
+    Ok(format!("{name} uses this address. {next}"))
+}
+/// An address is part of the record of every company that uses it, so a change
+/// to it needs the reach over each of them (ADR 19).
+pub(crate) async fn authorize_companies(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    companies: &[OrganisationId],
+) -> WriteResult<()> {
+    for company in companies {
+        match bilibi_company::authorize_record_target(client, scope, company.get(), UPDATE).await {
+            Ok(_) => {}
+            Err(Error::Forbidden) => {
+                return Err(Error::Refused(
+                    company_refusal(client, scope, companies, *company).await?,
+                )
+                .into())
+            }
+            Err(error) => return Err(not_found(error)),
+        }
+    }
+    Ok(())
+}
+
+/// An address is part of the record of every company that uses it: an archived
+/// company keeps it read-only ([`require_unarchived_companies`]), and the actor
+/// must reach each one ([`authorize_companies`]). Persons do not freeze it: a
 /// Person has no employer in the party model, and an address can be shared.
 /// `keep_phone` keeps the stored phone whatever `input` holds: the
 /// `core.address.update` contract when its input leaves the phone out.
@@ -526,6 +615,8 @@ pub async fn update(
     restricted_input(&input, &masked)?;
     // Unlocked read only picks the companies to lock before the address.
     let companies = owner_companies(tx.sql(), scope, id).await?;
+    require_unarchived_companies(tx.sql(), scope, &companies).await?;
+    authorize_companies(tx.sql(), scope, &companies).await?;
     if companies.len() > 1 {
         bilibi_company::lock_company_writes(tx.sql(), scope).await?;
     }

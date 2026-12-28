@@ -19,7 +19,7 @@ use crate::{
     contributions::UPDATE, AddressInput, Detail as Record, FieldError, LinkedOwner, Location,
 };
 use bilibi_ui::{
-    BackLink, Badge, BuiltinColumn, Button, ButtonVariant, Card, Choice, ColumnsOutcome,
+    Alert, BackLink, Badge, BuiltinColumn, Button, ButtonVariant, Card, Choice, ColumnsOutcome,
     CommitOutcome, CommitStates, CommitStatus, Fact, Facts, Field, FlexRow, FlexTable, Header,
     IconButton, IconContext, InlineChoice, InlineEdit, InlineField, InlineSection, InputKind,
     ListColumns, Restricted, SectionHeading, SortDir, TableEmpty,
@@ -92,6 +92,7 @@ struct View<'a> {
     flash: FlashMap<'a>,
     address_id: String,
     header: Html,
+    notice: Html,
     details: Html,
     location: Html,
     provenance: Html,
@@ -823,7 +824,24 @@ impl Detail {
         let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "addresses").await?;
         let record = self.pages.addresses.detail(db, scope, self.id).await?;
-        let editable = self.pages.allowed(db, scope, UPDATE).await?;
+        let may_update = self.pages.allowed(db, scope, UPDATE).await?;
+        // Someone who edits addresses is told why this one is read-only.
+        let refusal = if may_update {
+            let companies = crate::store::owner_companies(&**client, scope, self.id).await?;
+            crate::store::change_refusal(&**client, scope, &companies).await?
+        } else {
+            None
+        };
+        let editable = may_update && refusal.is_none();
+        let notice = match &refusal {
+            Some(refusal) => render(Alert {
+                kind: StatusKind::Info,
+                id: "address-read-only-notice",
+                class: "",
+                body: Html::text(refusal),
+            })?,
+            None => Html::EMPTY,
+        };
         if !editable {
             self.editing = None;
         }
@@ -870,6 +888,7 @@ impl Detail {
             flash: self.flash.map(),
             address_id: self.id.to_string(),
             header,
+            notice,
             details: self.details(&record, editable, &words)?,
             location: self.location(&record, editable, &words)?,
             provenance: self.provenance(&record, editable, &words)?,
@@ -926,6 +945,7 @@ fn failure(error: &WriteError) -> CommitStatus {
             "An archived company uses this address, so it is read-only and the change was not saved."
                 .into(),
         ),
+        WriteError::Access(Error::Refused(reason)) => CommitStatus::Error(reason.clone()),
         _ => CommitStatus::failure(),
     }
 }

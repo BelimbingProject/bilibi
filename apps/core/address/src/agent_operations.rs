@@ -275,24 +275,23 @@ impl AddressService {
                             companies.remove(&company);
                         }
                     }
-                    for company in companies {
-                        match bilibi_company::require_writable(client, &scope, company, false).await
-                        {
-                            Ok(_) => {}
-                            Err(bilibi_company::WriteError::Archived) => {
-                                bilibi_company::preview_writable_company(
-                                    plan,
-                                    company,
-                                    "address_id",
-                                )?;
-                                return Err(invalid(store::company_error(
-                                    bilibi_company::WriteError::Archived,
-                                )));
-                            }
-                            Err(error) => return Err(invalid(store::company_error(error))),
-                        }
-                        bilibi_company::preview_writable_company(plan, company, "address_id")?;
+                    let owners: Vec<OrganisationId> = companies
+                        .iter()
+                        .map(|id| OrganisationId::new(*id).map_err(|_| Error::Internal))
+                        .collect::<Result<_, _>>()?;
+                    for &company in &owners {
+                        bilibi_company::preview_writable_company(
+                            plan,
+                            company.get(),
+                            "address_id",
+                        )?;
                     }
+                    store::require_unarchived_companies(client, &scope, &owners)
+                        .await
+                        .map_err(invalid)?;
+                    store::authorize_companies(client, &scope, &owners)
+                        .await
+                        .map_err(invalid)?;
                 }
                 review["before"] = record(&old);
                 if matches!(action, Action::Update) && keeps_phone(input) {
@@ -774,7 +773,7 @@ inventory::submit! { Contribution::new(DEFINITIONS,"core/address.operations",Pro
         read!("core.address.location.options","Address location choices","Look up imported countries, regions and postcode/locality completions used by the address forms.",LIST,location_schema,object_output,Read::Location),
         read!("core.address.location.suggest","Suggest address location","Apply the address form's country and postcode cascade using previous values and suggestion flags.",LIST,suggest_schema,object_output,Read::Suggest),
         write!("core.address.create","Create an address","Save postal address facts and provenance; attach the saved address to companies or people separately.",CREATE,Action::Create),
-        write!("core.address.update","Update an address","Replace visible address facts using its version. Archived company addresses are read-only.",UPDATE,Action::Update),
+        write!("core.address.update","Update an address","Replace visible address facts using its version. Every company that uses the address must be one you may change: your current desk, a customer with admin.company.customer.manage, a vendor with admin.company.vendor.manage, or any company with admin.company.tenant-wide.manage. Archived company addresses are read-only.",UPDATE,Action::Update),
         write!("core.address.delete","Delete an address","Soft delete an unattached address using its version. Linked addresses must be unlinked first.",DELETE,Action::Delete),
         write!("core.address.company.attach","Attach a company address","Link an existing address to a writable company with kinds, primary, priority and dates.",bilibi_company::UPDATE,Action::Attach(OwnerKind::Company)),
         write!("core.address.person.attach","Attach a contact address","Link an existing address to a writable person with kinds, primary, priority and dates.",bilibi_person::UPDATE,Action::Attach(OwnerKind::Person)),
