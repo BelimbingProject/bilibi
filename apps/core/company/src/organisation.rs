@@ -13,7 +13,7 @@ use bilibi_tenancy::{OrganisationProvider, ProofClient, ProofFuture, ReadClient,
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashSet;
-use tokio_postgres::{GenericClient, Transaction};
+use tokio_postgres::{types::ToSql, GenericClient, Transaction};
 
 /// The columns of `companies` a read model carries, with restricted ones
 /// masked (`Company::from_row`).
@@ -1090,6 +1090,12 @@ pub struct SearchQuery {
     pub search: String,
     pub status: String,
     pub primary: Option<bool>,
+    /// `Some(true)` for only the tenant's own companies, `Some(false)` for
+    /// only the others. Needs company view.
+    pub own: Option<bool>,
+    /// A relationship role code: only companies an own company links with
+    /// that role now. Needs company view.
+    pub relationship: String,
     pub page: i64,
     pub page_size: i64,
 }
@@ -1099,6 +1105,8 @@ impl Default for SearchQuery {
             search: String::new(),
             status: String::new(),
             primary: None,
+            own: None,
+            relationship: String::new(),
             page: 1,
             page_size: 25,
         }
@@ -1109,6 +1117,8 @@ pub struct Entry {
     pub company: Company,
     pub parent_name: Option<String>,
     pub primary: bool,
+    /// How the company stands to the tenant; `None` without company view.
+    pub standing: Option<crate::Standing>,
 }
 pub struct SearchPage {
     pub entries: Vec<Entry>,
@@ -1122,6 +1132,7 @@ pub async fn search(
     if !(1..=100_000).contains(&query.page)
         || !(1..=300).contains(&query.page_size)
         || query.search.chars().count() > 200
+        || query.relationship.chars().count() > 64
         || !(query.status.is_empty() || STATUSES.contains(&query.status.as_str()))
     {
         return Err(Error::Invalid);
@@ -1129,6 +1140,8 @@ pub async fn search(
     authorize_key(client, scope, crate::contributions::LIST).await?;
     // A tenant-setup scope lists only the tenant's own companies (ADR 36).
     let own = crate::setup::own_companies(client, scope).await?;
+    let reach = crate::standing::reach(client, scope).await?;
+    crate::standing::check_filters(&reach, query.own, &query.relationship)?;
     let masked = restrictions(client, scope).await?;
     // Words match through the indexed `search_vector` (name, code, legal
     // name; none of them restrictable) as Base Search reads them: each word
@@ -1147,18 +1160,42 @@ pub async fn search(
         Some(false) => " AND NOT EXISTS(SELECT 1 FROM tenant_primary_companies t WHERE t.tenant_id=c.tenant_id AND t.company_id=c.id)",
         None => "",
     };
+    let mut args: Vec<Box<dyn ToSql + Sync + Send>> = vec![
+        Box::new(scope.tenant()),
+        Box::new(query.status.clone()),
+        Box::new(words.clone()),
+        Box::new(plain.clone()),
+        Box::new(own.clone()),
+    ];
+    let standing = crate::standing::conditions(
+        "c",
+        query.own,
+        &query.relationship,
+        reach
+            .as_ref()
+            .map(|reach| reach.own.as_slice())
+            .unwrap_or_default(),
+        &mut args,
+    )
+    .iter()
+    .map(|condition| format!(" AND {condition}"))
+    .collect::<String>();
     let filter = format!(
-        "c.tenant_id=$1 AND c.deleted_at IS NULL AND ($2='' OR c.status=$2) AND ($5::bigint[] IS NULL OR c.id=ANY($5)){primary_filter} AND {}",
+        "c.tenant_id=$1 AND c.deleted_at IS NULL AND ($2='' OR c.status=$2) AND ($5::bigint[] IS NULL OR c.id=ANY($5)){primary_filter}{standing} AND {}",
         match (&words, &plain) {
             (Some(_), Some(_)) => "c.search_vector @@ (to_tsquery('simple', bilibi_unaccent($3::text)) || plainto_tsquery('simple', bilibi_unaccent($4::text)))",
             (Some(_), None) => "c.search_vector @@ to_tsquery('simple', bilibi_unaccent($3::text)) AND $4::text IS NULL",
             (None, _) => "$3::text IS NULL AND $4::text IS NULL",
         }
     );
+    let binds: Vec<&(dyn ToSql + Sync)> = args
+        .iter()
+        .map(|arg| arg.as_ref() as &(dyn ToSql + Sync))
+        .collect();
     let total: i64 = client
         .query_one(
             &format!("SELECT count(*) FROM companies c WHERE {filter}"),
-            &[&scope.tenant(), &query.status, &words, &plain, &own],
+            &binds,
         )
         .await?
         .get(0);
@@ -1169,34 +1206,35 @@ pub async fn search(
         .map(|column| format!("c.{column}"))
         .collect::<Vec<_>>()
         .join(",");
+    args.push(Box::new(query.page_size));
+    let limit = args.len();
+    args.push(Box::new((query.page - 1) * query.page_size));
+    let offset = args.len();
     // With words, page from the indexed matches: ordered by name with a
     // limit, PostgreSQL would otherwise walk the tenant's name index and test
     // every company against the words until the page fills.
     let page = if words.is_some() {
-        format!("WITH matched AS MATERIALIZED (SELECT c.id, c.name FROM companies c WHERE {filter}), page AS (SELECT id FROM matched ORDER BY name, id LIMIT $6 OFFSET $7) SELECT {columns} FROM page JOIN companies c ON c.tenant_id=$1 AND c.id=page.id")
+        format!("WITH matched AS MATERIALIZED (SELECT c.id, c.name FROM companies c WHERE {filter}), page AS (SELECT id FROM matched ORDER BY name, id LIMIT ${limit} OFFSET ${offset}) SELECT {columns} FROM page JOIN companies c ON c.tenant_id=$1 AND c.id=page.id")
     } else {
-        format!("SELECT {columns} FROM companies c WHERE {filter} ORDER BY c.name, c.id LIMIT $6 OFFSET $7")
+        format!("SELECT {columns} FROM companies c WHERE {filter} ORDER BY c.name, c.id LIMIT ${limit} OFFSET ${offset}")
     };
     let sql = format!("SELECT {columns},p.name AS parent_name,(t.company_id IS NOT NULL) AS is_primary FROM ({page}) c LEFT JOIN companies p ON p.tenant_id=c.tenant_id AND p.id=c.parent_id AND p.deleted_at IS NULL LEFT JOIN tenant_primary_companies t ON t.tenant_id=c.tenant_id AND t.company_id=c.id ORDER BY c.name, c.id");
-    let entries = client
-        .query(
-            &sql,
-            &[
-                &scope.tenant(),
-                &query.status,
-                &words,
-                &plain,
-                &own,
-                &query.page_size,
-                &((query.page - 1) * query.page_size),
-            ],
-        )
-        .await?
+    let binds: Vec<&(dyn ToSql + Sync)> = args
+        .iter()
+        .map(|arg| arg.as_ref() as &(dyn ToSql + Sync))
+        .collect();
+    let entries = client.query(&sql, &binds).await?;
+    let ids: Vec<i64> = entries.iter().map(|row| row.get("id")).collect();
+    let mut standings = crate::standing::of(client, scope, &reach, &ids).await?;
+    let entries = entries
         .iter()
         .map(|row| Entry {
             company: Company::from_row(row, &masked),
             parent_name: row.get("parent_name"),
             primary: row.get("is_primary"),
+            standing: standings
+                .as_mut()
+                .and_then(|standings| standings.remove(&row.get::<_, i64>("id"))),
         })
         .collect();
     Ok(SearchPage { entries, total })

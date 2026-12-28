@@ -42,6 +42,7 @@ pub(super) fn columns(
         ("code", "Code", false),
         ("parent_name", "Parent", false),
         ("status", "Status", true),
+        ("relationship", "Relationship", false),
         ("jurisdiction", "Jurisdiction", true),
     ]
     .into_iter()
@@ -114,6 +115,26 @@ pub(super) fn record_slots(masked: &HashSet<String>) -> Result<Vec<bilibi_ui::Re
         record_fields.extend(additions);
     }
     Ok(record_fields)
+}
+/// Own company, then each relationship role the own companies give it.
+fn relationship_cell(standing: &crate::Standing) -> Result<Html> {
+    let mut badges: Vec<(BadgeKind, &str)> = Vec::new();
+    if standing.own {
+        badges.push((BadgeKind::Neutral, "Own company"));
+    }
+    badges.extend(
+        standing
+            .roles
+            .iter()
+            .map(|role| (BadgeKind::Neutral, role.name.as_str())),
+    );
+    if badges.is_empty() {
+        return render(&ReadValue {
+            value: None,
+            empty: "—",
+        });
+    }
+    Ok(status_badges(&badges))
 }
 pub(super) fn badge(status: &str) -> Result<Html> {
     render(&Badge::status(
@@ -247,32 +268,64 @@ pub(super) async fn list(
     } else {
         "Search by name, code, legal name, email, or jurisdiction…"
     };
-    let filters = FilterToolbar::new(
-        "companies-filters",
-        vec![
-            ToolbarControl::search(
-                "companies-search",
-                "search",
-                "Search companies",
-                &params.q,
-                placeholder,
-            ),
-            ToolbarControl::select(
-                "companies-status-filter",
-                "status_filter",
-                "Status filter",
-                &params.status,
-                choices(&[
-                    ("All statuses", ""),
-                    ("Active", "active"),
-                    ("Suspended", "suspended"),
-                    ("Pending", "pending"),
-                    ("Archived", "archived"),
-                ]),
-            )
-            .grid_field("companies.status"),
-        ],
-    );
+    let own_value = match params.own {
+        Some(true) => "own",
+        Some(false) => "other",
+        None => "",
+    };
+    let mut controls = vec![
+        ToolbarControl::search(
+            "companies-search",
+            "search",
+            "Search companies",
+            &params.q,
+            placeholder,
+        ),
+        ToolbarControl::select(
+            "companies-status-filter",
+            "status_filter",
+            "Status filter",
+            &params.status,
+            choices(&[
+                ("All statuses", ""),
+                ("Active", "active"),
+                ("Suspended", "suspended"),
+                ("Pending", "pending"),
+                ("Archived", "archived"),
+            ]),
+        )
+        .grid_field("companies.status"),
+    ];
+    if extension_fields.offers_own {
+        controls.push(ToolbarControl::select(
+            "companies-own-filter",
+            "own_filter",
+            "Company filter",
+            own_value,
+            choices(&[
+                ("All companies", ""),
+                ("Own companies", "own"),
+                ("Other companies", "other"),
+            ]),
+        ));
+    }
+    if !extension_fields.roles.is_empty() {
+        let mut roles = vec![("All relationships".to_owned(), String::new())];
+        roles.extend(
+            extension_fields
+                .roles
+                .iter()
+                .map(|role| (role.name.clone(), role.code.clone())),
+        );
+        controls.push(ToolbarControl::select(
+            "companies-relationship-filter",
+            "relationship_filter",
+            "Relationship filter",
+            &params.relationship,
+            choices(&roles),
+        ));
+    }
+    let filters = FilterToolbar::new("companies-filters", controls);
     let mut words = filters.words();
     words.extend(extension_fields.filters.iter().filter_map(|filter| {
         let mut fields = extension_fields.available.iter();
@@ -324,6 +377,14 @@ pub(super) async fn list(
             })?,
         );
         row.slots.insert("status".into(), badge(&company.status)?);
+        if let Some(standing) = data
+            .standing
+            .as_ref()
+            .and_then(|standing| standing.get(&company.id))
+        {
+            row.slots
+                .insert("relationship".into(), relationship_cell(standing)?);
+        }
         row.slots.insert(
             "jurisdiction".into(),
             render(&ReadValue {
@@ -503,28 +564,42 @@ pub(super) async fn list(
             counts,
             &[25, 50, 100, 300],
         ));
-    table.phone_columns = vec!["name", "status", "code", "jurisdiction"];
+    table.phone_columns = vec!["name", "status", "relationship", "code"];
     table.caption = "Companies";
     table.framed = false;
     table.actions = true;
-    let filtered =
-        !params.q.is_empty() || !params.status.is_empty() || !params.field_filters.is_empty();
+    let filtered = !params.q.is_empty()
+        || !params.status.is_empty()
+        || params.own.is_some()
+        || !params.relationship.is_empty()
+        || !params.field_filters.is_empty();
     let title = if data.limited {
         "Company list limited".into()
     } else if filtered {
-        format!(
-            "No {}companies{}",
-            if params.status.is_empty() {
-                String::new()
-            } else {
-                format!("{} ", params.status)
-            },
-            if params.q.is_empty() {
-                String::new()
-            } else {
-                format!(" match “{}”", params.q)
-            }
-        )
+        let mut title = String::from("No ");
+        if !params.status.is_empty() {
+            title.push_str(&params.status);
+            title.push(' ');
+        }
+        match params.own {
+            Some(true) => title.push_str("own "),
+            Some(false) => title.push_str("other "),
+            None => {}
+        }
+        title.push_str("companies");
+        if !params.relationship.is_empty() {
+            let role = extension_fields
+                .roles
+                .iter()
+                .find(|role| role.code == params.relationship)
+                .map_or(params.relationship.as_str(), |role| role.name.as_str());
+            title.push_str(" with relationship ");
+            title.push_str(role);
+        }
+        if !params.q.is_empty() {
+            title.push_str(&format!(" match “{}”", params.q));
+        }
+        title
     } else {
         "No companies yet".into()
     };
@@ -628,6 +703,10 @@ pub(super) struct ExtensionListFields<'a> {
     pub filters: &'a [crate::FieldFilter],
     pub available: &'a [crate::list_fields::AvailableField],
     pub filter_notice: &'a str,
+    /// The relationship roles the list may filter by; none when the reader may not read them.
+    pub roles: &'a [crate::StandingRole],
+    /// Whether the reader may filter by and see which companies are the tenant's own.
+    pub offers_own: bool,
 }
 
 async fn extension_choice_labels(

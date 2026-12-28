@@ -124,7 +124,7 @@ impl Pages {
             _ => return Err(Error::NotFound),
         };
         let client = db.get().await?;
-        let masked = crate::field_contributions::effective_restrictions(&**client, scope).await?;
+        let masked = list_masked(client, scope).await?;
         let custom = crate::field_contributions::custom_fields()?
             .active(
                 &**client,
@@ -305,10 +305,14 @@ static LIST_SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
             sort_dir: "dir".into(),
             ..Default::default()
         },
-        filters: BTreeMap::from([(
-            "status".into(),
-            Filter::one_of(&["", "active", "suspended", "pending", "archived"], ""),
-        )]),
+        filters: BTreeMap::from([
+            (
+                "status".into(),
+                Filter::one_of(&["", "active", "suspended", "pending", "archived"], ""),
+            ),
+            ("own".into(), Filter::one_of(&["", "own", "other"], "")),
+            ("relationship".into(), Filter::string("")),
+        ]),
         omit_defaults: true,
         ..ListSpec::default()
     };
@@ -423,6 +427,16 @@ fn query_params(state: &ListState) -> Params {
         dir: state.sort_dir.unwrap_or_default().key().into(),
         q: state.search.clone(),
         status: state.filters.get("status").cloned().unwrap_or_default(),
+        own: match state.filters.get("own").map(String::as_str) {
+            Some("own") => Some(true),
+            Some("other") => Some(false),
+            _ => None,
+        },
+        relationship: state
+            .filters
+            .get("relationship")
+            .cloned()
+            .unwrap_or_default(),
         field_filters: Vec::new(),
     }
 }
@@ -908,9 +922,25 @@ impl CompanyPage {
             }
         }
         let client = db.get_mut_to_read().await?;
-        let masked = crate::field_contributions::effective_restrictions(&**client, scope).await?;
+        let masked = list_masked(client, scope).await?;
         let html = match self.operation {
             "list" => {
+                // Whoever may not see how companies relate gets neither the
+                // filters nor the column, even from an old link.
+                let reach = crate::standing::reach(&**client, scope).await?;
+                if reach.is_none() {
+                    self.params.filters.remove("own");
+                }
+                let roles = crate::standing::role_choices(&**client, scope, &reach).await?;
+                if self
+                    .params
+                    .filters
+                    .get("relationship")
+                    .is_some_and(|code| !roles.iter().any(|role| role.code == *code))
+                {
+                    self.params.filters.remove("relationship");
+                }
+                let offers_own = reach.is_some();
                 let mut query = query_params(&self.params);
                 query.field_filters = self.field_filters.clone();
                 let mut listed =
@@ -1018,6 +1048,8 @@ impl CompanyPage {
                         filters: &self.field_filters,
                         available: &available,
                         filter_notice: &self.filter_notice,
+                        roles: &roles,
+                        offers_own,
                     },
                     &add_to,
                 )
@@ -1291,6 +1323,8 @@ impl CompanyPage {
                 for (key, field) in [
                     ("filters[search]", "search"),
                     ("filters[status_filter]", "status"),
+                    ("filters[own_filter]", "own"),
+                    ("filters[relationship_filter]", "relationship"),
                     ("filters[perPage]", "perPage"),
                 ] {
                     if let Some(value) = value.get(key).and_then(Value::as_str) {
@@ -1349,6 +1383,8 @@ impl CompanyPage {
                 self.params.apply_filters(&HashMap::from([
                     ("search".into(), "".into()),
                     ("status".into(), "".into()),
+                    ("own".into(), "".into()),
+                    ("relationship".into(), "".into()),
                 ]))
             }
             "save_field" | "save_contributed_field" if self.operation == "detail" => {
@@ -2145,13 +2181,24 @@ fn agent_filter_details<'a>(
     })
 }
 
+async fn list_masked(
+    client: &tokio_postgres::Client,
+    scope: &Scope,
+) -> Result<std::collections::HashSet<String>> {
+    let mut masked = crate::field_contributions::effective_restrictions(client, scope).await?;
+    if !crate::standing::readable(client, scope).await? {
+        masked.insert("relationship".into());
+    }
+    Ok(masked)
+}
+
 fn agent_columns<'a>(
     client: &'a tokio_postgres::Client,
     scope: &'a Scope,
     views: Arc<bilibi_grid::PageViews>,
 ) -> bilibi_grid::PageColumnsFuture<'a> {
     Box::pin(async move {
-        let masked = crate::field_contributions::effective_restrictions(client, scope).await?;
+        let masked = list_masked(client, scope).await?;
         let custom = crate::field_contributions::custom_fields()?
             .active(
                 client,

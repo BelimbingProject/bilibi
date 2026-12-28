@@ -34,7 +34,9 @@ mod relationship_operations;
 mod relationship_roles;
 mod relationships;
 mod setup;
+mod standing;
 mod web;
+pub use standing::{Standing, StandingRole};
 mod work_access;
 pub use operating::{
     is_operating_in, operating_companies, operating_standing, sole_writable_operating_company,
@@ -179,6 +181,12 @@ pub struct Params {
     pub dir: String,
     pub q: String,
     pub status: String,
+    /// `Some(true)` lists only the tenant's own companies, `Some(false)` only
+    /// the others. Needs company view.
+    pub own: Option<bool>,
+    /// The code of a relationship role: only companies a current link from an
+    /// own company gives that role. Empty for any. Needs company view.
+    pub relationship: String,
     pub field_filters: Vec<FieldFilter>,
 }
 impl Default for Params {
@@ -190,6 +198,8 @@ impl Default for Params {
             dir: "asc".into(),
             q: String::new(),
             status: String::new(),
+            own: None,
+            relationship: String::new(),
             field_filters: Vec::new(),
         }
     }
@@ -207,6 +217,7 @@ impl Params {
             })
             || !["asc", "desc"].contains(&self.dir.as_str())
             || self.q.chars().count() > 255
+            || self.relationship.chars().count() > 64
             || !["", "active", "suspended", "pending", "archived"].contains(&self.status.as_str())
         {
             return Err(Error::Invalid);
@@ -295,6 +306,8 @@ pub struct Page {
     pub notice: String,
     pub sort: String,
     pub limited: bool,
+    /// How each listed company stands to the tenant; `None` without company view.
+    pub standing: Option<std::collections::HashMap<i64, Standing>>,
 }
 impl Page {
     fn limited() -> Self {
@@ -305,6 +318,7 @@ impl Page {
             notice: "This query hit the limit, so use a simpler sort or filter.".into(),
             sort: String::new(),
             limited: true,
+            standing: None,
         }
     }
 }
