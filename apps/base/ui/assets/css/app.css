@@ -1557,6 +1557,11 @@ dialog .ui-form > [data-form-actions] {
     color: var(--color-ink-muted);
   }
 
+  .flex-table:not([data-phone-table]) [data-viewport] td[data-phone-role="field"] :is(button, form, a[href]):not([data-record-link]):not([data-record-select]) {
+    position: relative;
+    z-index: 1;
+  }
+
   .flex-table:not([data-phone-table]) [data-viewport] td[data-phone-role="select"] {
     display: flex;
     grid-column: 1;
@@ -1567,6 +1572,9 @@ dialog .ui-form > [data-form-actions] {
 
   .flex-table:not([data-phone-table]) [data-viewport] td[data-phone-role="actions"] {
     display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem;
     grid-column: 1 / -1;
     position: relative;
     z-index: 1;
@@ -1576,8 +1584,19 @@ dialog .ui-form > [data-form-actions] {
 
   .flex-table:not([data-phone-table]) [data-viewport] td[data-phone-role="actions"] > div {
     flex-wrap: wrap;
+    justify-content: flex-end;
     max-width: 100%;
     min-width: 0;
+  }
+
+  .flex-table:not([data-phone-table]) [data-viewport] td[data-phone-role="actions"] > form:not(.ui-form) {
+    flex-wrap: wrap;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .flex-table:not([data-phone-table]) [data-viewport] td[data-phone-role="actions"] > form.ui-form {
+    width: 100%;
   }
 
   .flex-table:not([data-phone-table]) [data-viewport] td[data-phone-role="actions"][data-phone-actions="inline"] {
@@ -2536,7 +2555,7 @@ dialog .ui-form > [data-form-actions] {
   [data-page-header-actions] :not(.icon-only) > [data-icon-label] {
     display: inline;
   }
-  .flex-table [data-viewport] > table > tbody > tr > td :is(a[href], [data-record-select]) {
+  .flex-table [data-viewport] > table > tbody > tr > td :is(a[href]:not(.ui-button), [data-record-select]) {
     display: inline-flex;
     align-items: center;
     min-height: 44px;

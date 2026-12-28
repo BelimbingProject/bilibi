@@ -563,6 +563,7 @@ pub struct FlexSpecimens {
     pub selected: Html,
     pub excepted: Html,
     pub phone_cards: Html,
+    pub phone_column_actions: Html,
     pub phone_trial_balance: Html,
     pub phone_aged_receivables: Html,
     pub toolbar_numeric_empty: Html,
@@ -619,6 +620,11 @@ impl FlexSpecimens {
             ..crate::Selection::default()
         });
         let phone_cards = phone_cards_sample(&sample)?;
+        let phone_column_actions = crate::phone_table_sample::column_actions(
+            "sample-flex-phone-column-actions",
+            "sample-flex-phone-column-actions",
+            false,
+        )?;
         let phone_trial_balance = phone_trial_balance(
             "sample-flex-phone-trial-balance",
             "sample-flex-phone-tb",
@@ -648,6 +654,7 @@ impl FlexSpecimens {
                 &utc_instant,
             ))?,
             phone_cards,
+            phone_column_actions,
             phone_trial_balance,
             phone_aged_receivables,
             toolbar_numeric_empty,

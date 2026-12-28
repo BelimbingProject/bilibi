@@ -139,6 +139,78 @@ pub fn has_connection_status(cell: &str) -> bool {
     elements(cell).any(|element| element.depth == 0 && element.has_class("ui-connection-status"))
 }
 
+fn is_inline_editor(element: &Element<'_>) -> bool {
+    matches!(
+        element.attribute("data-hook"),
+        Some("InlineEdit" | "InlineLongText" | "InlineChoice" | "InlineForm" | "InlinePicker")
+    )
+}
+
+fn any_non_inline(cell: &str, mut predicate: impl FnMut(&Element<'_>) -> bool) -> bool {
+    let mut inline_depth: Option<usize> = None;
+    for element in elements(cell) {
+        if let Some(depth) = inline_depth {
+            if element.depth > depth {
+                continue;
+            }
+            inline_depth = None;
+        }
+        if is_inline_editor(&element) {
+            inline_depth = Some(element.depth);
+            continue;
+        }
+        if predicate(&element) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether a table cell holds a row action control (a button, a form, a
+/// button-styled link, or a submitting link) outside an inline field editor.
+/// Record-select buttons, copy icons, and on/off switch toggles are excluded so
+/// record links stay on the card name and labelled controls keep their field
+/// label.
+pub fn has_action_control(cell: &str) -> bool {
+    any_non_inline(cell, |element| {
+        if element.name.eq_ignore_ascii_case("form") {
+            return true;
+        }
+        if element.name.eq_ignore_ascii_case("button") {
+            return !element.has("data-record-select")
+                && !element.has("data-copy-button")
+                && element.attribute("role") != Some("switch");
+        }
+        if element.name.eq_ignore_ascii_case("a") && !element.has("data-record-link") {
+            return element.has_class("ui-button")
+                || element.has_class("ui-icon-button")
+                || element.has_class("nav-icon-button")
+                || element.has_class("ui-named-action")
+                || element.has("data-method");
+        }
+        false
+    })
+}
+
+/// Whether a table cell holds an on/off toggle switch outside an inline field
+/// editor.
+pub fn has_switch_control(cell: &str) -> bool {
+    any_non_inline(cell, |element| {
+        element.name.eq_ignore_ascii_case("button") && element.attribute("role") == Some("switch")
+    })
+}
+
+/// Whether a table cell holds a plain hyperlink (not a record link) outside an
+/// inline field editor, used when an "Actions" column holds links such as
+/// `ActionLink`.
+pub fn has_action_link(cell: &str) -> bool {
+    any_non_inline(cell, |element| {
+        element.name.eq_ignore_ascii_case("a")
+            && element.has("href")
+            && !element.has("data-record-link")
+    })
+}
+
 /// Where a phone card puts its row's actions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowActions {
