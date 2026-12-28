@@ -816,7 +816,29 @@ async fn main() -> Result<(), Error> {
         &mut page,
         &browser,
         &login.token,
-        json!({"type":"save_field","field":"person","id":"2","value":"201","version":linked_version.to_string()}),
+        json!({"type":"open_person"}),
+    )
+    .await?;
+    let searched = send(
+        db,
+        &mut page,
+        &browser,
+        &login.token,
+        json!({"type":"search_person","person[search]":"Agent Member"}),
+    )
+    .await?;
+    checks.check(
+        "searching the Person picker offers matching Contacts",
+        searched.html.contains("user-person-input-option-201")
+            && !searched.html.contains("user-person-input-option-200"),
+        (),
+    );
+    send(
+        db,
+        &mut page,
+        &browser,
+        &login.token,
+        json!({"type":"pick_person","record":"201"}),
     )
     .await?;
     let outcome = send(
@@ -1096,9 +1118,17 @@ async fn main() -> Result<(), Error> {
 
     println!("== multi-member batch commit, concurrent races, and readonly inline clear");
 
-    // Readonly inline clear must not unlink a replacement Person after permission refresh.
+    // Stale picker save after permission refresh must not overwrite a replacement Person.
     let mut page_101 = mount(db, &pages, &browser, "detail", 101).await?;
     let v101_before = version(&client, tenant, 101).await?;
+    send(
+        db,
+        &mut page_101,
+        &browser,
+        &login.token,
+        json!({"type":"open_person"}),
+    )
+    .await?;
     commit(
         db,
         &plans,
@@ -1109,11 +1139,11 @@ async fn main() -> Result<(), Error> {
     .await?;
     let v101_after = version(&client, tenant, 101).await?;
     let (conflict_body, conflict_read) = InlineRead {
-        fact: "user-person".into(),
+        fact: "user-name".into(),
         id: "101".into(),
-        field: "person".into(),
+        field: "name".into(),
         event: "save_field".into(),
-        original: "200".into(),
+        original: "Previous Batch First".into(),
         ..InlineRead::default()
     }
     .during(page_101.update(LiveRequest {
@@ -1133,28 +1163,28 @@ async fn main() -> Result<(), Error> {
         conflict_read.conflict,
     );
     deny(&client, tenant, browser.user(), "admin.person.list").await?;
-    let (readonly_body, readonly_read) = InlineRead {
-        fact: "user-person".into(),
-        id: "101".into(),
-        field: "person".into(),
-        event: "save_field".into(),
-        original: "200".into(),
-        ..InlineRead::default()
-    }
-    .during(page_101.update(LiveRequest {
-        db,
-        scope: &browser,
-        credential: &login.token,
-        input: LiveInput::Refresh,
-    }))
-    .await;
-    let readonly_body = readonly_body?;
-    send(
+    let readonly_body = page_101
+        .update(LiveRequest {
+            db,
+            scope: &browser,
+            credential: &login.token,
+            input: LiveInput::Refresh,
+        })
+        .await?;
+    let stale_pick = send(
         db,
         &mut page_101,
         &browser,
         &login.token,
-        json!({"type":"save_field","field":"person","id":"101","value":"","original":"200","version":v101_after.to_string()}),
+        json!({"type":"pick_person","record":"200"}),
+    )
+    .await?;
+    let closed_reopen = send(
+        db,
+        &mut page_101,
+        &browser,
+        &login.token,
+        json!({"type":"open_person"}),
     )
     .await?;
     let kept_replacement: Option<i64> = client
@@ -1165,12 +1195,17 @@ async fn main() -> Result<(), Error> {
         .await?
         .get(0);
     checks.check(
-        "readonly inline clear refuses stale draft and leaves replacement Person intact",
-        readonly_read.conflict
-            && readonly_body.html.contains("Someone else just changed")
+        "readonly Person picker refuses stale pick and leaves replacement Person intact",
+        readonly_body.html.contains("data-hook=\"InlinePicker\"")
+            && !readonly_body.html.contains("data-hook=\"InlineChoice\"")
+            && !readonly_body.html.contains("id=\"user-person-display\"")
+            && !readonly_body.html.contains("id=\"user-person-editor\"")
+            && readonly_body.html.contains("href=\"/contacts/201\"")
+            && stale_pick.html.contains(bilibi_ui::stale_record())
+            && !closed_reopen.html.contains("id=\"user-person-editor\"")
             && kept_replacement == Some(201)
             && version(&client, tenant, 101).await? == v101_after,
-        (readonly_read.conflict, kept_replacement),
+        kept_replacement,
     );
     allow_again(&client, tenant, browser.user(), "admin.person.list").await?;
 
@@ -1632,8 +1667,6 @@ async fn main() -> Result<(), Error> {
         )
         .await?;
     let scope_108 = app.security.guard(db, &login_108.token).await?;
-    let v107 = version(&client, tenant, 107).await?;
-    let v108 = version(&client, tenant, 108).await?;
     let sid_107 = bilibi_session::session_id(&login_107.token);
     let sid_108 = bilibi_session::session_id(&login_108.token);
     let max_sid = if sid_107 >= sid_108 {
@@ -1643,6 +1676,22 @@ async fn main() -> Result<(), Error> {
     };
     let mut page_107_targets_108 = mount(db, &pages, &scope_107, "detail", 108).await?;
     let mut page_108_targets_107 = mount(db, &pages, &scope_108, "detail", 107).await?;
+    send(
+        db,
+        &mut page_107_targets_108,
+        &scope_107,
+        &login_107.token,
+        json!({"type":"request_unlink"}),
+    )
+    .await?;
+    send(
+        db,
+        &mut page_108_targets_107,
+        &scope_108,
+        &login_108.token,
+        json!({"type":"request_unlink"}),
+    )
+    .await?;
     let (br_locked_tx, br_pid_rx) = tokio::sync::oneshot::channel();
     let (br_release_tx, br_release_rx) = tokio::sync::oneshot::channel::<()>();
     let mut br_blocker_unit = pool.open();
@@ -1671,9 +1720,7 @@ async fn main() -> Result<(), Error> {
                     db: &mut unit,
                     scope: &scope,
                     credential: &token,
-                    input: LiveInput::Event(&json!({
-                        "type":"save_field","field":"person","id":"108","value":"","original":"207","version":v108.to_string()
-                    })),
+                    input: LiveInput::Event(&json!({"type":"unlink"})),
                 })
                 .await
         })
@@ -1689,9 +1736,7 @@ async fn main() -> Result<(), Error> {
                     db: &mut unit,
                     scope: &scope,
                     credential: &token,
-                    input: LiveInput::Event(&json!({
-                        "type":"save_field","field":"person","id":"107","value":"","original":"206","version":v107.to_string()
-                    })),
+                    input: LiveInput::Event(&json!({"type":"unlink"})),
                 })
                 .await
         })
@@ -1733,6 +1778,14 @@ async fn main() -> Result<(), Error> {
     let v110 = version(&client, tenant, 110).await?;
     let sid_109 = bilibi_session::session_id(&login_109.token);
     let mut page_109_targets_110 = mount(db, &pages, &scope_109, "detail", 110).await?;
+    send(
+        db,
+        &mut page_109_targets_110,
+        &scope_109,
+        &login_109.token,
+        json!({"type":"request_unlink"}),
+    )
+    .await?;
     let (mix_locked_tx, mix_pid_rx) = tokio::sync::oneshot::channel();
     let (mix_release_tx, mix_release_rx) = tokio::sync::oneshot::channel::<()>();
     let mut mix_blocker_unit = pool.open();
@@ -1770,9 +1823,7 @@ async fn main() -> Result<(), Error> {
                     db: &mut unit,
                     scope: &scope,
                     credential: &token,
-                    input: LiveInput::Event(&json!({
-                        "type":"save_field","field":"person","id":"110","value":"","original":"209","version":v110.to_string()
-                    })),
+                    input: LiveInput::Event(&json!({"type":"unlink"})),
                 })
                 .await
         })

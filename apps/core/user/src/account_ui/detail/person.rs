@@ -44,25 +44,14 @@ impl Detail {
             }
             _ => render(&Muted { text: "None" })?,
         };
-        let Some(persons) = loaded.persons.as_ref().filter(|_| editable) else {
-            let field = self
-                .inline(loaded, "person", label, &person_value)
-                .allow_empty()
-                .readonly();
-            return render(&InlineChoice {
-                field,
-                display,
-                editor: Html::EMPTY,
-            });
-        };
-        let editing = self.person_search.is_some();
+        let editing = editable && self.person_search.is_some();
         render(&InlinePicker {
             id: "user-person".into(),
             label: label.into(),
             form_id: "user-person-form".into(),
             search_name: "person[search]".into(),
             display,
-            editable: true,
+            editable,
             editing,
             query: self
                 .person_search
@@ -76,7 +65,10 @@ impl Detail {
                 .unwrap_or_default(),
             selected: person_value,
             hits: if editing {
-                persons
+                loaded
+                    .persons
+                    .as_deref()
+                    .unwrap_or_default()
                     .iter()
                     .map(|choice| PickerHit {
                         value: choice.id.get().to_string(),
@@ -118,7 +110,9 @@ impl Detail {
     ) -> Result<()> {
         match event(value)? {
             "open_person" => {
-                if self.pages.allowed(db, scope, UPDATE).await? {
+                if self.pages.allowed(db, scope, UPDATE).await?
+                    && self.pages.allowed(db, scope, bilibi_person::LIST).await?
+                {
                     let version = self.pages.users.account(db, scope, self.id).await?.version;
                     self.person_search = Some((String::new(), version));
                 }
@@ -168,9 +162,14 @@ impl Detail {
             .submit_person_link(db, &call, self.id, version, Some(person))
             .await;
         // A refusal names the Person as the reader may see them, else by number.
-        let name = match self.pages.users.persons.read(db, scope, person).await {
-            Ok(person) => person.name,
-            Err(_) => format!("Person {}", person.get()),
+        let name = match &result {
+            Err(ContractError::InvalidInput(_) | ContractError::Backend(Error::NotFound)) => {
+                match self.pages.users.persons.read(db, scope, person).await {
+                    Ok(person) => person.name,
+                    Err(_) => format!("Person {}", person.get()),
+                }
+            }
+            _ => String::new(),
         };
         self.fact_outcome("person", "Person", &name, result)
     }

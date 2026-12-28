@@ -29,9 +29,9 @@ use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PanelSpec},
     ActionLink, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Choice,
     CommitStates, CommitStatus, ConfirmDialog, CreateButton, Fact, Facts, Field, FilterToolbar,
-    FlashGroup, FlexRow, FlexTable, Header, IconButton, InlineChoice, InlineEdit, InlineField,
-    InlinePicker, InputKind, ListColumns, MultiSelect, PageVariant, PickerHit, SectionHeading,
-    TableEmpty, ToolbarControl,
+    FlashGroup, FlexRow, FlexTable, Header, IconButton, InlineEdit, InlineField, InlinePicker,
+    InputKind, ListColumns, MultiSelect, PageVariant, PickerHit, SectionHeading, TableEmpty,
+    ToolbarControl,
 };
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -315,16 +315,13 @@ impl Detail {
                 },
             ),
         };
-        // Only an open picker reads the hits; otherwise one row proves the
-        // reader may list people.
-        let persons = self
-            .pages
-            .person_choices(
-                db,
-                scope,
-                self.person_search.as_ref().map(|(text, _)| text.as_str()),
-            )
-            .await?;
+        let persons = match &self.person_search {
+            Some((text, _)) if can_manage => self.pages.person_choices(db, scope, text).await?,
+            _ if can_manage => bilibi_authz::holds(&**db.get().await?, scope, bilibi_person::LIST)
+                .await?
+                .then(Vec::new),
+            _ => None,
+        };
         Ok(Loaded {
             account,
             can_manage,

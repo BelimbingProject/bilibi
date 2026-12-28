@@ -173,18 +173,17 @@ pub(crate) fn record_id(values: &HashMap<String, String>) -> Result<i64> {
 
 impl Pages {
     /// Up to [`PERSON_CHOICE_MAX`] live, non-system Persons the actor may list
-    /// whose name or email matches `text` (all by name when it is empty); with
-    /// no `text`, one row only, to learn whether the actor may list people.
+    /// whose name or email matches `text` (all by name when it is empty).
     /// `None` when the actor may not list people at all.
     pub(crate) async fn person_choices(
         &self,
         db: &Db,
         scope: &Scope,
-        text: Option<&str>,
+        text: &str,
     ) -> Result<Option<Vec<PersonChoice>>> {
         let query = bilibi_person::Search {
-            search: text.unwrap_or_default().trim().to_owned(),
-            page_size: if text.is_some() { PERSON_CHOICE_MAX } else { 1 },
+            search: text.trim().to_owned(),
+            page_size: PERSON_CHOICE_MAX,
             ..bilibi_person::Search::default()
         };
         match self.users.persons.search(db, scope, &query).await {
