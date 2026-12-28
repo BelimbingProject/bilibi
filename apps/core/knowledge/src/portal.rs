@@ -12,7 +12,7 @@ use bilibi_authz::authorize_portal;
 use bilibi_database::{Change, Db, Error, Result};
 use bilibi_module_registry::Catalog;
 use bilibi_settings::{Settings, Target as SettingTarget};
-use bilibi_tenancy::{PortalScope, ProofClient, ProofFuture};
+use bilibi_tenancy::{PortalScope, ProofClient, ProofFuture, ReadClient};
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 use tokio_postgres::{GenericClient, Row, Transaction};
@@ -51,10 +51,19 @@ fn valid_language_preference(codes: &[String]) -> bool {
 pub enum PortalHelpHook {
     /// Return language codes in preference order (exact locale, then base), or an empty list.
     PreferredLanguage(
-        for<'a> fn(&'a dyn ProofClient, &'a PortalScope) -> ProofFuture<'a, Vec<String>>,
+        for<'a> fn(&'a dyn ReadClient, &'a PortalScope) -> ProofFuture<'a, Vec<String>>,
+    ),
+    /// Every successful article navigation, with the article and published revision IDs.
+    ArticleOpen(
+        for<'a> fn(&'a Transaction<'_>, &'a PortalScope, i64, i64) -> ProofFuture<'a, Vec<Change>>,
     ),
     /// A submitted, nonblank search, including a miss. Treat the text as private.
     Search(for<'a> fn(&'a Transaction<'_>, i64, i64, &'a str) -> ProofFuture<'a, Vec<Change>>),
+}
+
+pub(crate) enum HelpActivity<'a> {
+    Search(&'a str),
+    ArticleOpen(&'a CustomerArticle),
 }
 
 pub(crate) enum SearchMode {
@@ -316,7 +325,6 @@ impl Knowledge {
         let client = db.get().await?;
         let fresh = self.check_portal_access(&**client, portal).await?;
         let tenant = fresh.scope().tenant();
-        let person = fresh.person().get();
         let cats = categories::categories_on(&**client, fresh.scope(), "external").await?;
         let text = query.text.trim();
         let page = query.page.max(1);
@@ -388,33 +396,63 @@ impl Knowledge {
             articles.push(decode_customer_article(row, attached));
         }
         if !text.is_empty() && matches!(mode, SearchMode::Submitted) {
-            for (id, hook) in &self.portal_help_hooks {
-                if let PortalHelpHook::Search(search) = hook {
-                    let result = async {
-                        let mut tx = self
-                            .boundary
-                            .begin(db.get_mut().await?, fresh.mutation_context(*id))
-                            .await?;
-                        tx.mutate(|sql| {
-                            Box::pin(
-                                async move { Ok(((), search(sql, tenant, person, text).await?)) },
-                            )
-                        })
-                        .await?;
-                        tx.commit().await
-                    }
-                    .await;
-                    if result.is_err() {
-                        portal_help_hook_failed(id);
-                    }
-                }
-            }
+            self.record_help_activity(db, &fresh, HelpActivity::Search(text))
+                .await;
         }
         Ok(CustomerDiscovery {
             categories: cats,
             articles,
             total,
         })
+    }
+
+    pub(crate) async fn record_help_activity(
+        &self,
+        db: &mut Db,
+        portal: &PortalScope,
+        activity: HelpActivity<'_>,
+    ) {
+        for (id, hook) in &self.portal_help_hooks {
+            let result = async {
+                // Only acquire a write connection for a matching contribution.
+                let begin = async {
+                    self.boundary
+                        .begin(db.get_mut().await?, portal.mutation_context(*id))
+                        .await
+                };
+                let (mut tx, changes) = match (hook, &activity) {
+                    (PortalHelpHook::Search(search), HelpActivity::Search(text)) => {
+                        let tx = begin.await?;
+                        let changes = search(
+                            tx.sql(),
+                            portal.scope().tenant(),
+                            portal.person().get(),
+                            text,
+                        )
+                        .await?;
+                        (tx, changes)
+                    }
+                    (PortalHelpHook::ArticleOpen(open), HelpActivity::ArticleOpen(article)) => {
+                        let tx = begin.await?;
+                        let changes =
+                            open(tx.sql(), portal, article.article_id, article.revision_id).await?;
+                        (tx, changes)
+                    }
+                    _ => return Ok(()),
+                };
+                if changes.is_empty() {
+                    return tx.rollback().await;
+                }
+                for change in changes {
+                    tx.record(change).await?;
+                }
+                tx.commit().await
+            }
+            .await;
+            if result.is_err() {
+                portal_help_hook_failed(id);
+            }
+        }
     }
 
     /// Whether `/portal/help` is visible to

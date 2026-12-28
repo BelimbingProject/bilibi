@@ -1,6 +1,8 @@
 //! Signed-in customer Help. The Knowledge module README documents page and download access.
 use crate::{
-    portal::SearchMode, web::render, CustomerArticle, CustomerDiscovery, CustomerQuery, Knowledge,
+    portal::{HelpActivity, SearchMode},
+    web::render,
+    CustomerArticle, CustomerDiscovery, CustomerQuery, Knowledge,
 };
 
 use bilibi_database::{Db, Error, Result};
@@ -21,6 +23,7 @@ use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{Arc, LazyLock},
+    time::{Duration, Instant},
 };
 
 pub const SERVICE: &str = "core/knowledge.portal";
@@ -89,13 +92,17 @@ impl Page<PortalScope, Error> for PortalPages {
             if request.operation == "article" {
                 let page = PortalHelpArticle::new(self.0.clone(), request.path)?;
                 let (article, vote) = page.load(request.db, portal).await?;
+                let html = page.render_article(&article, vote)?.to_string();
+                self.0
+                    .record_help_activity(request.db, portal, HelpActivity::ArticleOpen(&article))
+                    .await;
                 // Count the navigation, never a socket mount or a later revision.
                 let _ = self
                     .0
                     .portal_record_view(request.db, portal, page.article_id, article.revision_id)
                     .await;
                 return Ok(PageBody {
-                    html: page.render_article(&article, vote)?.to_string(),
+                    html,
                     live: true,
                     title: Some(article.title),
                 });
@@ -162,6 +169,7 @@ struct PortalHelpList {
     knowledge: Arc<Knowledge>,
     list: ListState,
     columns: ListColumns,
+    last_search: Option<Instant>,
 }
 
 impl PortalHelpList {
@@ -170,6 +178,7 @@ impl PortalHelpList {
         Ok(Self {
             knowledge,
             list,
+            last_search: None,
             // no table: a customer sees published customer help articles only, never internal revision fields
             columns: ListColumns::mount(
                 "portal-help",
@@ -375,6 +384,7 @@ impl LiveState<PortalScope, Error> for PortalHelpList {
             let mut mode = SearchMode::List;
             match request.input {
                 LiveInput::Params(query) => {
+                    self.last_search = None;
                     self.list =
                         ListState::parse(query, PORTAL_SPEC.clone()).map_err(|_| Error::Invalid)?;
                 }
@@ -385,8 +395,17 @@ impl LiveState<PortalScope, Error> for PortalHelpList {
                             &params::form_values_checked(value, FILTERS_FORM, params::FIELD_LIMIT)
                                 .map_err(Error::refused)?,
                         );
-                        if previous != self.search_text() {
-                            mode = SearchMode::Submitted;
+                        let current = self.search_text();
+                        if previous != current {
+                            let now = Instant::now();
+                            let refining = current.starts_with(&previous)
+                                && self.last_search.is_some_and(|last| {
+                                    now.duration_since(last) < Duration::from_secs(2)
+                                });
+                            if !current.is_empty() && !refining {
+                                mode = SearchMode::Submitted;
+                            }
+                            self.last_search = (!current.is_empty()).then_some(now);
                         }
                     }
                     Some("page") => self

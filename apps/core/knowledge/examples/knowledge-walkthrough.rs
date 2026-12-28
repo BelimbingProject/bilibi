@@ -90,7 +90,7 @@ inventory::submit! {
         Provenance { module: "core/knowledge", source: file!(), line: line!() },
         &PortalHelpHook::Search(|sql, tenant, person, _| Box::pin(async move {
             let row = sql.query_one(
-                "INSERT INTO walkthrough_help_searches (tenant_id, person_id)
+                "INSERT INTO walkthrough_help_activity (tenant_id, person_id)
                  VALUES ($1, $2) RETURNING id",
                 &[&tenant, &person],
             ).await?;
@@ -98,7 +98,28 @@ inventory::submit! {
                 kind: "walkthrough.help_search".into(),
                 id: row.get(0),
                 old: Value::Null,
-                new: json!({}),
+                new: json!({"id": row.get::<_, i64>(0)}),
+            }])
+        })),
+    )
+}
+
+inventory::submit! {
+    Contribution::new(
+        PORTAL_HELP_HOOKS, "core/knowledge.walkthrough.open",
+        Provenance { module: "core/knowledge", source: file!(), line: line!() },
+        &PortalHelpHook::ArticleOpen(|sql, portal, article, revision| Box::pin(async move {
+            let row = sql.query_one(
+                "INSERT INTO walkthrough_help_activity (tenant_id, person_id, article_id, revision_id)
+                 VALUES ($1, $2, $3, $4) RETURNING id",
+                &[&portal.scope().tenant(), &portal.person().get(), &article, &revision],
+            ).await?;
+            let id: i64 = row.get(0);
+            Ok(vec![Change {
+                kind: "walkthrough.help_open".into(),
+                id,
+                old: Value::Null,
+                new: json!({"id": id}),
             }])
         })),
     )
@@ -178,7 +199,7 @@ async fn search_count(db: &Db, portal: &PortalScope) -> bilibi_database::Result<
         .get()
         .await?
         .query_one(
-            "SELECT count(*) FROM walkthrough_help_searches WHERE tenant_id=$1 AND person_id=$2",
+            "SELECT count(*) FROM walkthrough_help_activity WHERE tenant_id=$1 AND person_id=$2 AND article_id IS NULL",
             &[&portal.scope().tenant(), &portal.person().get()],
         )
         .await?;
@@ -332,8 +353,8 @@ async fn main() -> Result<(), BoxError> {
              INSERT INTO user_desks(tenant_id,user_id,company_id) \
              VALUES(1,1,1),(1,4,1),(1,6,1),(1,3,1) ON CONFLICT DO NOTHING; \
              SELECT setval(pg_get_serial_sequence('persons','id'),(SELECT max(id) FROM persons)); \
-             CREATE TABLE walkthrough_help_searches (id bigint GENERATED ALWAYS AS IDENTITY, \
-                 tenant_id bigint NOT NULL, person_id bigint NOT NULL);",
+             CREATE TABLE walkthrough_help_activity (id bigint GENERATED ALWAYS AS IDENTITY, \
+                 tenant_id bigint NOT NULL, person_id bigint NOT NULL, article_id bigint, revision_id bigint);",
         )
         .await?;
 
@@ -2446,26 +2467,34 @@ async fn main() -> Result<(), BoxError> {
             })
             .await?
             .ok_or("Help list mount")?;
-        let filters = json!({"type": "filters", "filters[search]": "invoice"});
-        let response = bilibi_database::page_write::during(
-            bilibi_database::page_write::Event {
-                service,
-                name: "filters".into(),
-                permit: page_contracts.permit(service, "filters"),
-            },
-            list.update(LiveRequest {
-                db,
-                scope: &portal_customer,
-                credential: "",
-                input: LiveInput::Event(&filters),
-            }),
-        )
-        .await?;
-        ensure(
-            response.html.contains("Invoice payment options")
-                && search_count(db, &portal_customer).await? == 1,
-            "the toolbar search returns results and commits one contributed write",
-        )?;
+        for (text, expected) in [
+            ("invoice", 1),
+            ("invoice payment", 1),
+            ("delivery", 2),
+            ("", 2),
+            ("invoice", 3),
+        ] {
+            let filters = json!({"type": "filters", "filters[search]": text});
+            let response = bilibi_database::page_write::during(
+                bilibi_database::page_write::Event {
+                    service,
+                    name: "filters".into(),
+                    permit: page_contracts.permit(service, "filters"),
+                },
+                list.update(LiveRequest {
+                    db,
+                    scope: &portal_customer,
+                    credential: "",
+                    input: LiveInput::Event(&filters),
+                }),
+            )
+            .await?;
+            ensure(
+                (text != "invoice" || response.html.contains("Invoice payment options"))
+                    && search_count(db, &portal_customer).await? == expected,
+                format!("rapid refinements share one search, replacements and retyping count again ({text})"),
+            )?;
+        }
         let language = json!({
             "type": "filters", "filters[search]": "invoice", "filters[language]": "en"
         });
@@ -2484,21 +2513,25 @@ async fn main() -> Result<(), BoxError> {
             .await?;
         }
         ensure(
-            search_count(db, &portal_customer).await? == 1,
+            search_count(db, &portal_customer).await? == 3,
             "language changes, pagination and refreshes record no activity",
         )?;
-        let portal_art = portal_pages
-            .0
-            .render(PageRequest {
-                db,
-                scope: Some(&portal_customer),
-                operation: "article",
-                path: &art_path,
-                query: &empty,
-                body: &[],
-                framed: false,
-            })
-            .await?;
+        let mut open = async || {
+            portal_pages
+                .0
+                .render(PageRequest {
+                    db,
+                    scope: Some(&portal_customer),
+                    operation: "article",
+                    path: &art_path,
+                    query: &empty,
+                    body: &[],
+                    framed: false,
+                })
+                .await
+        };
+        let portal_art = open().await?;
+        open().await?;
         ensure(
             portal_art.html.contains("Did this answer your question?"),
             "/portal/help/articles/{id} renders usefulness prompt",
@@ -2547,6 +2580,26 @@ async fn main() -> Result<(), BoxError> {
                 .await?
                 == Some(true),
             "a signed-in customer can rate a help article through its live page",
+        )?;
+        let rating = knowledge.rating(db, &manager, page_art_id).await?;
+        let opens: i64 = db
+            .get()
+            .await?
+            .query_one(
+                "SELECT count(*) FROM walkthrough_help_activity WHERE tenant_id=$1 AND person_id=$2
+             AND article_id=$3 AND revision_id=$4",
+                &[
+                    &portal_customer.scope().tenant(),
+                    &portal_customer.person().get(),
+                    &page_art_id,
+                    &rating.revision_id,
+                ],
+            )
+            .await?
+            .get(0);
+        ensure(
+            opens == 2 && rating.view_count == 1,
+            "two article opens count as one daily view, and mounting and voting add no opens",
         )?;
         let old_vote = json!({"type":"portal_rate","key":"9223372036854775807","vote":"no"});
         let response = bilibi_database::page_write::during(
