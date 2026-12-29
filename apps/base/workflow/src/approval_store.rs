@@ -4,6 +4,7 @@ mod policy;
 mod requester;
 
 use crate::approval::*;
+use crate::approval_reads::ITEM_SELECT;
 use crate::{
     ActionRequest, ActionResult, ApprovalMode, ApprovalPolicy, ApprovalSeat, ApprovalSelector,
     ApprovalStage, Engine, Load, Operation, StartOptions,
@@ -15,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use tokio_postgres::{Row, Transaction};
+use tokio_postgres::{types::Json, Row, Transaction};
 
 #[derive(Default)]
 pub(crate) struct Services {
@@ -780,12 +781,21 @@ pub struct ApprovalHistory {
     pub events: Vec<Value>,
     pub next_cursor: Option<i64>,
 }
+
+#[derive(Deserialize)]
+struct PriorDecision {
+    seat_key: String,
+    stage_key: String,
+    identities: ApprovalIdentities,
+}
+
 impl Engine {
     pub(crate) async fn approval_item(
         &self,
         sql: &Transaction<'_>,
         scope: &Scope,
         saved: ApprovalRequest,
+        row: &Row,
         ids: &ApprovalIdentities,
     ) -> Result<ApprovalItem> {
         if saved.state != "awaiting" {
@@ -820,13 +830,14 @@ impl Engine {
         }
         let (_, policy) = self.request_policy(sql, scope, &saved, &case).await?;
         let stage = saved.stages.get(saved.stage_index).ok_or(Error::Invalid)?;
-        let prior=sql.query("SELECT seat_key,identities,stage_key FROM base_workflow_approval_decisions WHERE tenant_id=$1 AND request_id=$2",&[&scope.tenant(),&saved.id]).await?;
+        let Json(prior): Json<Vec<PriorDecision>> =
+            row.try_get("prior_decisions").map_err(|_| Error::Invalid)?;
         let mut seats = Vec::new();
         let mut covering_for = None;
         for seat in &stage.seats {
             if prior
                 .iter()
-                .any(|r| r.get::<_, String>(0) == seat.key && r.get::<_, String>(2) == stage.key)
+                .any(|vote| vote.seat_key == seat.key && vote.stage_key == stage.key)
             {
                 continue;
             }
@@ -850,19 +861,11 @@ impl Engine {
                 if let Some((_, _, grantor)) = delegation {
                     accountable.extend(&self.account_ids(sql, scope, grantor).await?);
                 }
-                let mut distinct = true;
-                for p in &prior {
-                    let previous: ApprovalIdentities =
-                        serde_json::from_value(p.get(1)).map_err(|_| Error::Invalid)?;
-                    if (p.get::<_, String>(2) == stage.key
-                        || policy.distinct_stages
-                        || case.distinct_stages)
-                        && previous.overlaps(&accountable)
-                    {
-                        distinct = false;
-                    }
-                }
-                if distinct {
+                let overlap = prior.iter().any(|vote| {
+                    (vote.stage_key == stage.key || policy.distinct_stages || case.distinct_stages)
+                        && vote.identities.overlaps(&accountable)
+                });
+                if !overlap {
                     seats.push(seat.key.clone());
                     covering_for = delegation.map(|(_, _, g)| g);
                 }
@@ -878,7 +881,11 @@ impl Engine {
             .min()
             .map(i64::from);
         let due_at = if let Some(hours) = hours {
-            Some(sql.query_one("SELECT to_char((activated_at + make_interval(hours=>$3::integer)) AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') FROM base_workflow_approval_requests WHERE tenant_id=$1 AND id=$2",&[&scope.tenant(),&saved.id,&(hours as i32)]).await?.get(0))
+            let activated = row.get::<_, std::time::SystemTime>("activated_at");
+            let due = jiff::Timestamp::try_from(activated)
+                .and_then(|at| at.checked_add(jiff::SignedDuration::from_hours(hours)))
+                .map_err(|_| Error::Invalid)?;
+            Some(format!("{due:.6}"))
         } else {
             None
         };
@@ -925,13 +932,13 @@ impl Engine {
         let ids = self.approval_identities(sql, &scope).await?;
         let row = sql
             .query_opt(
-                "SELECT * FROM base_workflow_approval_requests WHERE tenant_id=$1 AND id=$2",
+                &format!("{ITEM_SELECT} AND r.id=$2"),
                 &[&scope.tenant(), &id],
             )
             .await?
             .ok_or(Error::NotFound)?;
         let item = self
-            .approval_item(sql, &scope, request(&row)?, &ids)
+            .approval_item(sql, &scope, request(&row)?, &row, &ids)
             .await?;
         Ok(item)
     }
