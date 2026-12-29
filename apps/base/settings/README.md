@@ -30,7 +30,9 @@ Resolution is user → selected company → tenant → global → declared defau
 filtering to the definition's allowed scopes. A stored JSON null is a real
 nullable override; missing runtime state resolves to null. `Resolved.source`
 is absent for a default; `overridden` means a row at the exact requested target.
-`resolve_many` reads stored values for the requested keys and scope identities in one uncached SQL snapshot.
+`resolve_many` reads stored values for the requested keys and scope identities in one SQL snapshot.
+
+**While a page opens, each scope is read once.** The first setting a page load asks for reads every value saved at the scopes it may come from, and the rest of that load answers from them, so ask for a setting where you need it instead of passing values around. A secret or a value over 8 KB is always read by its key. Any write forgets what was read, and a live action, posted form, job or agent call reads every time ([One page load asks once](../authz/README.md#one-page-load-asks-once)).
 
 When upgrading a wrapper that reads Settings, change its client argument so it also accepts an operation's handed transaction:
 
@@ -98,7 +100,7 @@ with `open_owned`: the same key and envelope, with associated data in a
 separate `bilibi-owned-secret-v1` domain naming owner, tenant and record, so
 the ciphertext opens neither under another record nor as a setting.
 
-There is deliberately no value cache: transaction reads see their own writes,
+No value outlives the page load that read it: transaction reads see their own writes,
 rollbacks publish nothing, and other processes read committed changes directly.
 `Settings::subscribe` emits identity-only notifications after commit; lagged
 subscribers must reload. Cross-process consumers can LISTEN on

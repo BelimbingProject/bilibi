@@ -17,7 +17,7 @@ pub use catalog::{Entry, LocaleField, SUPPORTED};
 pub use money::{money, money_in_full, round_money, unit_price, UNIT_PRICE_PLACES};
 pub use numbers::{grouped, Numbers};
 
-use bilibi_database::{Error, MutationTransaction, Result};
+use bilibi_database::{page_load::answers::remember, Error, MutationTransaction, Result};
 use bilibi_module_registry::{Module, Service};
 use bilibi_settings::{
     Definition, Editor, ScopeKind, Setting, Settings, Target, Validator, ValueType, DEFINITIONS,
@@ -82,6 +82,10 @@ impl Bootstrap {
 pub trait BootstrapSource: Send + Sync {
     fn bootstrap<'a>(&'a self, client: &'a dyn ProofClient) -> ProofFuture<'a, Option<Bootstrap>>;
 }
+
+/// The bound source's answer, kept for one page load.
+#[derive(Eq, Hash, PartialEq)]
+struct OperatorRegion;
 
 /// Where the effective locale came from.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -329,7 +333,8 @@ impl Locales {
             Some(bootstrap) => Some(bootstrap),
             None => match self.source.get() {
                 Some(source) => {
-                    supplied = source.bootstrap(client).await?;
+                    // Asked again by every date and number of a page.
+                    supplied = remember(OperatorRegion, source.bootstrap(client)).await?;
                     supplied.as_ref()
                 }
                 None => None,

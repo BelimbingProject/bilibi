@@ -1,13 +1,14 @@
-//! What one page load remembers: answers to access questions, until the load
-//! ends. A page asks whether the same person may open the same thing dozens of
-//! times, and every answer is a trip to the database.
+//! What one page load remembers: answers to access questions and the settings
+//! it read, until the load ends. A page asks whether the same person may open
+//! the same thing, or what a setting says, dozens of times, and every answer is
+//! a trip to the database.
 //!
 //! The host marks a load ([`during`]): opening a page, or a live page drawing
 //! itself again. Nothing else is one, so an action, a save, an agent call and a
 //! job always ask the database. The answers live in the load's task, so they
-//! cannot reach another request or outlast this one. Which questions are kept,
-//! and under what identity, is Tenancy's (`Scope::remembered`); this module
-//! only says when an answer may be reused.
+//! cannot reach another request or outlast this one. Which access questions are
+//! kept, and under what identity, is Tenancy's (`Scope::remembered`); which
+//! saved values, Settings'. This module only says when an answer may be reused.
 //!
 //! A write inside a load ends what came before it. [`page_write::note`], which
 //! every way to write already calls, forgets the answers, and none is given or
@@ -150,8 +151,10 @@ impl Drop for Writing {
     }
 }
 
-/// For `bilibi-tenancy` alone, which decides what an answer depends on.
-/// Everything else asks through its `Scope::remembered`.
+/// For `bilibi-tenancy`, which decides what an answer about access depends on,
+/// and for `bilibi-settings` and `bilibi-locale`, for saved values and the
+/// region inferred from them. Everything else asks through
+/// Tenancy's `Scope::remembered`.
 #[doc(hidden)]
 pub mod answers {
     use super::{current, lock, Hash, HashMap, Load, TypeId, Use};
@@ -219,6 +222,44 @@ pub mod answers {
             keep(&load, turn, question, answer.clone());
         }
         Ok(answer)
+    }
+    /// The answers to several questions, in their order: the ones this load
+    /// already has, and the others from one `ask`, which answers them in the
+    /// order given. `None` when no answer may be reused now: the caller then
+    /// asks only for what it needs.
+    pub async fn remember_each<Q, A, F>(
+        questions: Vec<Q>,
+        ask: impl FnOnce(Vec<Q>) -> F,
+    ) -> Result<Option<Vec<A>>>
+    where
+        Q: Clone + Eq + Hash + Send + 'static,
+        A: Clone + Send + 'static,
+        F: Future<Output = Result<Vec<A>>>,
+    {
+        let Some((load, turn)) = usable(false) else {
+            return Ok(None);
+        };
+        let mut answers: Vec<Option<A>> = questions.iter().map(|q| kept(&load, q)).collect();
+        let missing: Vec<Q> = questions
+            .iter()
+            .zip(&answers)
+            .filter(|(_, answer)| answer.is_none())
+            .map(|(question, _)| question.clone())
+            .collect();
+        if !missing.is_empty() {
+            let mut asked = Box::pin(ask(missing)).await?.into_iter();
+            let keeping = load.reading().is_some();
+            for (question, answer) in questions.into_iter().zip(&mut answers) {
+                if answer.is_none() {
+                    let found = asked.next().ok_or(crate::Error::Internal)?;
+                    if keeping {
+                        keep(&load, turn, question, found.clone());
+                    }
+                    *answer = Some(found);
+                }
+            }
+        }
+        Ok(answers.into_iter().collect())
     }
     /// Writes the evidence `record` stands for once in a load. One written in
     /// a transaction may be rolled back with it, so it is not counted.

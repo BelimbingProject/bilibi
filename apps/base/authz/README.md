@@ -166,7 +166,7 @@ A `CatalogField` may declare alternate restriction identities for the same recor
 - **A write forgets them.** What the same load asks after a write is asked again.
 - **Errors are not kept.** A refusal is an answer and is kept.
 - **The decision log** gets one row per identical decision within one page load, allowed or denied. Every check that acts (a live action, a posted form, a save's transaction, an agent call, a job) writes its row each time, as does every other logged check outside a load.
-- **To keep an answer of your own**, declare a `bilibi_tenancy::AccessQuestion` that names all it depends on and ask through `Scope::remembered`. It is for access answers only, not for names, lists or totals. Never keep one in a field, a static or a page's state: it would outlast the load.
+- **To keep an answer of your own**, declare a `bilibi_tenancy::AccessQuestion` that names all it depends on and ask through `Scope::remembered`. It is for access answers only, not for names, lists or totals. Settings keeps saved values by the same rule ([Settings](../settings/README.md)). Never keep one in a field, a static or a page's state: it would outlast the load.
 - **Read with `Db::get_mut_to_read`, not `get_mut`**, when a page needs one snapshot: `get_mut` counts as a write, so the load forgets its answers.
 
 The web host marks a load with `bilibi_database::page_load::during`; [`page_load.rs`](../database/src/page_load.rs) holds when an answer may be used again. Proof: `apps/web/examples/page-load-answers.rs`.

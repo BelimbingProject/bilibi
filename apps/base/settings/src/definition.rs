@@ -11,7 +11,7 @@ pub const TENANT_ADMIN: &str = "base/settings.tenant-admin";
 /// The catalog of rules over several settings:
 /// `Contribution::new(CONSTRAINTS, "<module>.<name>", provenance, &Constraint { .. })`.
 pub const CONSTRAINTS: &str = "base/settings.constraints";
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Ord, PartialOrd)]
 pub enum ScopeKind {
     Global,
     Tenant,
@@ -26,6 +26,11 @@ impl ScopeKind {
             Self::Company => "company",
             Self::User => "user",
         }
+    }
+    pub(crate) fn parse(stored: &str) -> Option<Self> {
+        [Self::Global, Self::Tenant, Self::Company, Self::User]
+            .into_iter()
+            .find(|kind| kind.as_str() == stored)
     }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
