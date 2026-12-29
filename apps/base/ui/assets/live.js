@@ -1209,7 +1209,10 @@
   function following(el) {
     return ['INPUT', 'SELECT', 'TEXTAREA'].includes(el.tagName) && !!el.form
       && el.form.hasAttribute('data-change') && !preservedForms.has(el.form)
-      && !submitPassword(el) && !unanswered(el) && el !== document.activeElement;
+      && !submitPassword(el) && !unanswered(el)
+      // A touch selection can leave the scan box focused. Follow a cleared
+      // search after its reply, but never overwrite a newer code being typed.
+      && (el !== document.activeElement || (el.hasAttribute('data-scan') && !el.defaultValue && !protectDraft(el.form)));
   }
 
   function follow(el) {
@@ -1713,6 +1716,19 @@
     if (event.key !== 'Enter' || event.defaultPrevented || event.isComposing) return;
     const control = event.target;
     const form = control.form;
+    // A scanner sends a final Enter. Queue each complete code, even if a
+    // previous scan is unanswered. Do not also commit a change on Enter.
+    if (control.matches('input[data-scan]') && form?.matches('[data-change][data-submit-event][data-preserve-newer-draft]')) {
+      event.preventDefault();
+      if (!control.value.trim() || !form.reportValidity()) return;
+      const payload = {type: form.dataset.submitEvent, ...formValues(form)};
+      if (enqueue({type: 'event', target: ownerTarget(form), payload}, {source: form, form, asked: true, pressed: true})) {
+        clearTimeout(changeTimers.get(form));
+        changeSent.delete(form);
+        control.value = '';
+      }
+      return;
+    }
     if (!control.hasAttribute('data-change-on-enter') || !form?.matches('[data-event][data-change]')) return;
     event.preventDefault();
     sendChange(form, true, true);

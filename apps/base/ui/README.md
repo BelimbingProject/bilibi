@@ -425,3 +425,9 @@ The host scopes `FieldLabels` to each render; shared form controls and `ListColu
 A `Combobox` draws a choice's `detail` after its name; `detail_below()` draws it smaller on a second line in the list and leaves it out of the closed box, while still searching it. `Choice::group(heading)` puts consecutive choices under a heading in the list, such as the currencies already used first; each option names its heading for a screen reader, a heading hides while typing leaves its group empty, and a list whose choices share one group shows no heading.
 
 `BuiltinColumn`, `Field`, `Combobox`, `RestrictedField` and `ToolbarControl` accept `grid_field("table.field")`, keeping the field identity separate from the column slot, filter key, input name or DOM ID; a filter applies the tenant word to its label and its chip. `ListColumns::mount` and `projection` default to `list_id.column_id`; declare an explicit identity when those names differ from Grid. `RecordField::builtin` supplies its registered vocabulary identity, which [Grid resolves through the declared column path](../grid/README.md#shared-label-rendering). Composite display columns without a single Grid field keep their owner's label.
+
+### Keeping a live entry page open
+
+Use `Button::in_new_tab()` or `ui::button(new_tab=true)` for a link to a document that must leave the live page open. Downloads still save the file.
+
+For a single product code box, give the text input `data-scan` and the change form `submit_event` and `keep_draft=true`. Enter queues each code independently and clears the box for the next one. Return the query as the field value for an unmatched search. Use this only for repeatable edits to a draft, never to commit a purchase or payment.

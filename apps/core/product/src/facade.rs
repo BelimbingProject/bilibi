@@ -157,6 +157,23 @@ impl Products {
             .map(Product::row)
             .ok_or(Error::NotFound)
     }
+    /// Resolve a scanned code by its unique tenant key, independent of list paging.
+    pub async fn active_by_code(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        code: &str,
+    ) -> Result<Option<Product>> {
+        authorize_key(client, scope, VIEW).await?;
+        let row = client
+            .query_opt(
+                &format!("SELECT {COLUMNS} FROM core_products WHERE tenant_id=$1 AND code=$2 AND status='active'"),
+                &[&scope.tenant(), &code],
+            )
+            .await?;
+        Ok(row.as_ref().map(Product::row))
+    }
+
     /// Bounded tenant-wide list; status and category are filters on this one list.
     pub async fn list(
         &self,
