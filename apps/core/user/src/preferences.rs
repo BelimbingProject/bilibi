@@ -471,8 +471,14 @@ impl UserService {
             after.push(draft.clone());
             true
         };
-        apply_pins(&mut tx, &scope, before, after).await?;
-        tx.commit().await?;
+        // The pin may be held only in another tenant: `mutate` refuses a write
+        // that changes nothing, so leave this tenant's list alone.
+        if pinned || before.iter().any(|pin| pin.url == draft.url) {
+            apply_pins(&mut tx, &scope, before, after).await?;
+            tx.commit().await?;
+        } else {
+            tx.rollback().await?;
+        }
         if !pinned {
             if let Some(identity) = identity {
                 let members = self.identity_memberships(&**client, identity).await?;
@@ -491,6 +497,19 @@ impl UserService {
                             ),
                         )
                         .await?;
+                    let held = other_tx
+                        .sql()
+                        .query_opt(
+                            "SELECT id FROM user_pins WHERE tenant_id=$1 AND user_id=$2 AND url=$3 FOR UPDATE",
+                            &[&other_tenant, &other_user, &draft.url],
+                        )
+                        .await
+                        .map_err(Error::from)?
+                        .is_some();
+                    if !held {
+                        other_tx.rollback().await?;
+                        continue;
+                    }
                     let target_url = draft.url.clone();
                     other_tx
                         .mutate(move |sql| {
