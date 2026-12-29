@@ -51,6 +51,7 @@ bilibi_table_columns::table_columns! { "base/telemetry",
         .exclude(&[
             ("removed_at", "A removed broker is not listed"),
             ("password_sealed", "Holds a secret"),
+            ("readings", "Counted for the history limit"),
             ("heard_at", "The listener's own heartbeat"),
         ]);
 }
@@ -252,9 +253,12 @@ impl Index {
                 );
             } else {
                 // Nothing can arrive until one broker is connected.
-                let stalled = !brokers
-                    .iter()
-                    .any(|broker| matches!(broker.status, BrokerStatus::Connected));
+                let stalled = !brokers.iter().any(|broker| {
+                    matches!(
+                        broker.status,
+                        BrokerStatus::Connected | BrokerStatus::Limited(_)
+                    )
+                });
                 let check = stalled.then_some(brokers_href.as_str());
                 self.machine_table(db, scope, &display, check, &mut parts)
                     .await?;

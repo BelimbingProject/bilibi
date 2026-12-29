@@ -3,6 +3,7 @@
 //! latest values and their history. A resident reader per broker listens as
 //! a Sparkplug Host Application. Contract: `README.md`.
 mod brokers;
+mod limits;
 mod mqtt;
 mod operations;
 mod reader;
@@ -157,7 +158,10 @@ inventory::submit! {
     Module {
         id: "base/telemetry", layer: Layer::Base,
         dependencies: &["base/agent_api", "base/authz", "base/database", "base/datetime", "base/integration", "base/locale", "base/menu", "base/module_registry", "base/residents", "base/settings", "base/table_columns", "base/tenancy", "base/ui"],
-        migrations: &[("base-telemetry-001-telemetry", include_str!("../migrations/001-telemetry.sql"))],
+        migrations: &[
+            ("base-telemetry-001-telemetry", include_str!("../migrations/001-telemetry.sql")),
+            ("base-telemetry-002-reading-counts", include_str!("../migrations/002-reading-counts.sql")),
+        ],
         services: &[
             Service { id: SERVICE, factory: |services| {
                 let telemetry = Arc::new(Telemetry {

@@ -1,6 +1,6 @@
 //! The MQTT brokers a tenant connects. A saved broker that is switched on has
 //! a resident reader, kept and released in the same transaction.
-use crate::{Telemetry, MANAGE, READER, SECRET_OWNER, VIEW};
+use crate::{limits, Telemetry, MANAGE, READER, SECRET_OWNER, VIEW};
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
@@ -13,8 +13,6 @@ const HOST_ID_MAX: usize = 64;
 const PASSWORD_MAX: usize = 1024;
 pub(crate) const HISTORY_DAYS: i64 = 30;
 pub(crate) const HISTORY_DAYS_MAX: i64 = 3_650;
-/// One tenant's brokers are listed whole.
-const BROKERS_MAX: i64 = 100;
 
 /// Where the listener stands, as a person needs to know it.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -22,6 +20,8 @@ pub enum BrokerStatus {
     Off,
     Connecting,
     Connected,
+    /// Connected, and at the limit the code names.
+    Limited(String),
     /// The code of what went wrong.
     Failed(String),
 }
@@ -145,11 +145,12 @@ fn broker(row: &Row) -> Broker {
         status: if !enabled {
             BrokerStatus::Off
         } else if row.get::<_, Option<bool>>(11) == Some(true) {
-            BrokerStatus::Connected
+            row.get::<_, Option<String>>(12)
+                .map_or(BrokerStatus::Connected, BrokerStatus::Limited)
         } else {
             match row.get::<_, Option<String>>(12) {
-                Some(code) => BrokerStatus::Failed(code),
-                None => BrokerStatus::Connecting,
+                Some(code) if !limits::is_limit(&code) => BrokerStatus::Failed(code),
+                _ => BrokerStatus::Connecting,
             }
         },
         last_message_at: row.get(13),
@@ -172,7 +173,7 @@ impl Telemetry {
     ) -> Result<Vec<Broker>> {
         bilibi_authz::authorize_key(client, scope, VIEW).await?;
         Ok(client
-            .query(&format!("SELECT {COLUMNS} FROM base_telemetry_brokers WHERE tenant_id=$1 AND removed_at IS NULL ORDER BY lower(name),id LIMIT $2"), &[&scope.tenant(), &BROKERS_MAX])
+            .query(&format!("SELECT {COLUMNS} FROM base_telemetry_brokers WHERE tenant_id=$1 AND removed_at IS NULL ORDER BY lower(name),id LIMIT $2"), &[&scope.tenant(), &limits::BROKERS_LISTED])
             .await?
             .iter()
             .map(broker)
@@ -290,8 +291,12 @@ impl Telemetry {
                 .query_one("SELECT count(*) FROM base_telemetry_brokers WHERE tenant_id=$1 AND removed_at IS NULL", &[&scope.tenant()])
                 .await?
                 .get(0);
-            if count >= BROKERS_MAX {
-                wrong("name", "There are already 100 brokers. Delete one first.");
+            let most = limits::brokers(&self.settings, client).await?;
+            if count >= most {
+                wrong(
+                    "name",
+                    &format!("{most} brokers is the most. Delete one, or ask your administrator to raise the limit."),
+                );
             }
         }
         Ok(if errors.is_empty() {

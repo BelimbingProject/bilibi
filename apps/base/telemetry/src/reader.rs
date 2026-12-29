@@ -2,10 +2,11 @@
 //! Application, publishes its state, stores what arrives and asks edge nodes
 //! for their birth certificates when it needs them.
 use crate::{
+    limits::{self, Limits},
     mqtt::{Connect, Connection, Packet, Stream},
     session::{Effect, Session},
     sparkplug,
-    store::{self, Cache, Fence},
+    store::{self, Cache, Fence, Kept},
     Telemetry, READER,
 };
 use bilibi_database::Db;
@@ -65,6 +66,7 @@ struct Broker {
 struct Inbox {
     session: Session,
     cache: Cache,
+    kept: Kept,
     waiting: Vec<Effect>,
     size: usize,
 }
@@ -228,6 +230,7 @@ async fn establish(
     policy: ConnectorPolicy,
     broker: &Broker,
     reorder: Duration,
+    limits: Limits,
 ) -> Result<(Host, Inbox), Code> {
     let (stream, peer) = open(policy, broker).await?;
     let mut connection = Connection::new(stream);
@@ -267,8 +270,9 @@ async fn establish(
         peer,
     };
     let mut inbox = Inbox {
-        session: Session::new(reorder),
+        session: Session::new(reorder, limits),
         cache: Cache::default(),
+        kept: Kept::new(limits),
         waiting: Vec::new(),
         size: 0,
     };
@@ -297,7 +301,14 @@ async fn flush(db: &mut Db, fence: Fence, inbox: &mut Inbox) -> Result<bool, Cod
     }
     let stored = async {
         let client = db.get_mut().await?;
-        store::apply(client, fence, &mut inbox.cache, &inbox.waiting).await
+        store::apply(
+            client,
+            fence,
+            &mut inbox.cache,
+            &mut inbox.kept,
+            &inbox.waiting,
+        )
+        .await
     }
     .await;
     db.release();
@@ -353,16 +364,19 @@ async fn pump(
         }
         if now - beat >= HEARTBEAT_EVERY {
             beat = now;
+            let full = inbox.kept.full.code(inbox.session.full);
             let alive = async {
                 let client = db.get().await?;
                 let policy = ConnectorPolicy::load(settings, &**client).await?;
-                let alive = store::heartbeat(client, fence).await?;
-                Ok::<_, bilibi_database::Error>((alive, policy))
+                let limits = limits::load(settings, &**client).await?;
+                let alive = store::heartbeat(client, fence, full).await?;
+                Ok::<_, bilibi_database::Error>((alive, policy, limits))
             }
             .await;
             db.release();
-            let (alive, policy) = alive.map_err(|_| STORE)?;
-            if !alive {
+            let (alive, policy, limits) = alive.map_err(|_| STORE)?;
+            // Changed limits start over, so every node declares again.
+            if !alive || limits != inbox.kept.limits {
                 return Ok(());
             }
             // An operator who tightens the policy ends the connection.
@@ -469,22 +483,24 @@ impl Listener {
         let Some((fence, broker)) = self.broker(db, reading).await? else {
             return Ok(());
         };
-        let (policy, reorder) = async {
+        let (policy, reorder, limits) = async {
             let client = db.get().await?;
             let policy = ConnectorPolicy::load(&self.0.settings, &**client).await?;
             let reorder = self.0.reorder_timeout(&**client).await?;
-            Ok::<_, bilibi_database::Error>((policy, reorder))
+            let limits = limits::load(&self.0.settings, &**client).await?;
+            Ok::<_, bilibi_database::Error>((policy, reorder, limits))
         }
         .await
         .map_err(|_| STORE)?;
         db.release();
         let established = tokio::select! {
             _ = reading.cancelled() => return Ok(()),
-            established = establish(policy, &broker, reorder) => established,
+            established = establish(policy, &broker, reorder, limits) => established,
         };
         let ended = match established {
             Ok((mut host, mut inbox)) => {
-                let nodes = async { store::connected(db.get().await?, fence).await }.await;
+                let nodes =
+                    async { store::connected(db.get().await?, fence, &mut inbox.kept).await }.await;
                 db.release();
                 let mut ended = nodes.map_err(|_| STORE);
                 if let Ok(nodes) = &ended {

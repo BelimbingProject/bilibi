@@ -56,6 +56,25 @@ fn outcome(
 /// System Settings, narrowed to the two that decide where a connector may go.
 const CONNECTOR_SETTINGS: &str = "/system/settings?keys=integration.connector_private_networks,integration.connector_allowed_destinations";
 
+/// System Settings, on the one limit a broker has reached.
+fn limit_setting(code: &str) -> Option<(&'static str, &'static str)> {
+    Some(match code {
+        "machine_limit" => (
+            "Raise the machine limit",
+            "/system/settings?keys=telemetry.broker_machines_max",
+        ),
+        "value_limit" => (
+            "Raise the value limit",
+            "/system/settings?keys=telemetry.broker_values_max",
+        ),
+        "history_limit" => (
+            "Raise the history limit",
+            "/system/settings?keys=telemetry.history_readings_max",
+        ),
+        _ => return None,
+    })
+}
+
 /// What went wrong with a broker and what to do about it.
 fn advice(code: &str) -> &'static str {
     match code {
@@ -67,6 +86,9 @@ fn advice(code: &str) -> &'static str {
         "connection_refused" => "The broker refused the connection.",
         "not_a_broker" => "This is not answering as an MQTT broker. Check the port and TLS.",
         "password_unreadable" => "Enter the password again.",
+        "machine_limit" => "Too many machines. Ask your administrator to raise the limit.",
+        "value_limit" => "Too many values. Ask your administrator to raise the limit.",
+        "history_limit" => "History is full, so the oldest readings are deleted.",
         _ => "The connection dropped. Retrying.",
     }
 }
@@ -76,26 +98,33 @@ fn broker_status(status: &BrokerStatus) -> Result<Html> {
         BrokerStatus::Off => (BadgeKind::Neutral, "Off"),
         BrokerStatus::Connecting => (BadgeKind::Warning, "Connecting"),
         BrokerStatus::Connected => (BadgeKind::Success, "Connected"),
+        BrokerStatus::Limited(_) => (BadgeKind::Warning, "Limit reached"),
         BrokerStatus::Failed(_) => (BadgeKind::Danger, "Not connected"),
     };
     render(Badge::status(kind, text))
 }
 
-/// What to do about a broker that did not connect. `allows`: the reader may
-/// change the installation's connector settings.
+/// What to do about a broker that did not connect or is at a limit. `allows`:
+/// the reader may change the installation's settings.
 fn problem(id: &str, status: &BrokerStatus, allows: bool) -> Result<Html> {
-    Ok(match status {
-        BrokerStatus::Failed(code) if allows && code == "destination_refused" => {
-            render(ActionLink {
-                id: &format!("telemetry-broker-{id}-allow"),
-                title: "Allow in System Settings",
-                href: CONNECTOR_SETTINGS,
-                body: Html::text("Allow in System Settings"),
-                ..ActionLink::default()
-            })?
-        }
-        BrokerStatus::Failed(code) => Html::text(advice(code)),
-        _ => Html::text("—"),
+    let (code, link) = match status {
+        BrokerStatus::Failed(code) => (
+            code,
+            (code == "destination_refused")
+                .then_some(("Allow in System Settings", CONNECTOR_SETTINGS)),
+        ),
+        BrokerStatus::Limited(code) => (code, limit_setting(code)),
+        _ => return Ok(Html::text("—")),
+    };
+    Ok(match link.filter(|_| allows) {
+        Some((title, href)) => render(ActionLink {
+            id: &format!("telemetry-broker-{id}-allow"),
+            title,
+            href,
+            body: Html::text(title),
+            ..ActionLink::default()
+        })?,
+        None => Html::text(advice(code)),
     })
 }
 
@@ -408,9 +437,12 @@ impl Index {
             )
             .await?;
         // A healthy broker's card has no empty "Problem" line.
-        let failed = brokers
-            .iter()
-            .any(|broker| matches!(broker.status, BrokerStatus::Failed(_)));
+        let failed = brokers.iter().any(|broker| {
+            matches!(
+                broker.status,
+                BrokerStatus::Failed(_) | BrokerStatus::Limited(_)
+            )
+        });
         let phone: &[&str] = if failed {
             &["name", "status", "problem", "address"]
         } else {

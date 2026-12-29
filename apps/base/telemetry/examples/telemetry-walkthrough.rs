@@ -452,6 +452,13 @@ impl Broker {
     fn forget(&mut self) {
         while self.seen.try_recv().is_ok() {}
     }
+
+    /// The listener's next connection, once it has subscribed.
+    async fn reconnected(&mut self) -> Result<()> {
+        while !matches!(self.next("a new connection").await?, Seen::Connect { .. }) {}
+        while !matches!(self.next("SUBSCRIBE").await?, Seen::Subscribe(..)) {}
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------- checks
@@ -566,6 +573,30 @@ impl Proof {
         Ok(Vec::new())
     }
 
+    /// What the broker shows, when connected and at the limit `code`.
+    async fn limited(&self, db: &Db, id: i64, code: &str) -> Result<()> {
+        until(
+            db,
+            &format!("the broker reads as connected with {code}"),
+            &format!("SELECT COALESCE(bool_and(connected AND last_error='{code}'), false) FROM base_telemetry_brokers"),
+        )
+        .await?;
+        let client = db.get().await?;
+        let shown = self.telemetry.broker(&**client, &self.operator, id).await?;
+        check(
+            shown.status == BrokerStatus::Limited(code.into()),
+            "and as connected and at a limit",
+        )
+    }
+
+    /// Changes a limit and waits for the listener to start over with it.
+    async fn limit(&self, db: &mut Db, broker: &mut Broker, key: &str, value: i64) -> Result<()> {
+        broker.forget();
+        self.set(db, key, json!(value)).await?;
+        broker.reconnected().await?;
+        until(db, "a changed limit reconnects the listener", CONNECTED).await
+    }
+
     async fn set(&self, db: &mut Db, key: &str, value: Value) -> Result<()> {
         let client = db.get_mut().await?;
         let mut tx = self
@@ -587,6 +618,7 @@ const FAILED_WITH: &str =
 fn failed_with(code: &str) -> String {
     FAILED_WITH.replace("CODE", code)
 }
+const COUNTED: &str = "SELECT bool_and(readings=(SELECT count(*) FROM base_telemetry_readings r WHERE r.broker_id=b.id)) FROM base_telemetry_brokers b";
 const CONNECTED: &str =
     "SELECT COALESCE(bool_and(connected AND last_error IS NULL), false) FROM base_telemetry_brokers";
 
@@ -997,7 +1029,7 @@ async fn walk(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
     .await?;
     broker.publish("NDATA/Early2500", Some(1), vec![temperature(false, 1.0)])?;
     broker.rebirth("Early2500").await?;
-    db.get().await?.execute("INSERT INTO base_telemetry_readings(tenant_id,broker_id,metric_id,at,value,number) SELECT tenant_id,$1,id,now()-interval '40 days','1',1 FROM base_telemetry_metrics WHERE name='Temperature' LIMIT 1", &[&id]).await?;
+    db.get().await?.execute("WITH old AS (INSERT INTO base_telemetry_readings(tenant_id,broker_id,metric_id,at,value,number) SELECT tenant_id,$1,id,now()-interval '40 days','1',1 FROM base_telemetry_metrics WHERE name='Temperature' LIMIT 1 RETURNING 1) UPDATE base_telemetry_brokers SET readings=readings+(SELECT count(*) FROM old) WHERE id=$1", &[&id]).await?;
     broker.forget();
     broker.command(Command::Drop)?;
     broker.rebirth("Line1").await?;
@@ -1011,6 +1043,116 @@ async fn walk(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
         "SELECT count(*)=0 FROM base_telemetry_readings WHERE at<now()-interval '31 days'",
     )
     .await?;
+
+    println!("== A broker keeps only so many machines and values");
+    let (machines, values): (i64, i64) = {
+        let row = db.get().await?.query_one("SELECT (SELECT count(*) FROM base_telemetry_machines),(SELECT count(*) FROM base_telemetry_metrics)", &[]).await?;
+        (row.get(0), row.get(1))
+    };
+    holds(
+        db,
+        "readings are counted as they arrive and age out",
+        COUNTED,
+    )
+    .await?;
+    proof
+        .limit(
+            db,
+            &mut broker,
+            "telemetry.broker_machines_max",
+            machines + 1,
+        )
+        .await?;
+    broker.publish("NBIRTH/New1", Some(0), node_birth(1))?;
+    broker.publish("NBIRTH/New2", Some(0), node_birth(1))?;
+    until(db, "one more machine fits", &online("New1", true)).await?;
+    proof.limited(db, id, "machine_limit").await?;
+    holds(
+        db,
+        "the next one is left out",
+        "SELECT count(*)=0 FROM base_telemetry_machines WHERE node_id='New2'",
+    )
+    .await?;
+    proof
+        .limit(db, &mut broker, "telemetry.broker_machines_max", 10_000)
+        .await?;
+    // `New1` brought one value of its own, so one more value fits.
+    let kept = values + 2;
+    proof
+        .limit(db, &mut broker, "telemetry.broker_values_max", kept)
+        .await?;
+    broker.publish(
+        "NBIRTH/New3",
+        Some(0),
+        vec![named("First", 1, 9), named("Second", 2, 9)],
+    )?;
+    until(
+        db,
+        "a machine past the value limit is still online",
+        &online("New3", true),
+    )
+    .await?;
+    proof.limited(db, id, "value_limit").await?;
+    holds(
+        db,
+        "only the values that fit are kept",
+        &format!("SELECT count(*)={kept} FROM base_telemetry_metrics"),
+    )
+    .await?;
+    broker.forget();
+    broker.publish(
+        "NDATA/New3",
+        Some(1),
+        vec![Metric {
+            alias: Some(2),
+            float_value: Some(1.0),
+            ..Metric::default()
+        }],
+    )?;
+    broker
+        .quiet("New3", "a value left out asks for no rebirth")
+        .await?;
+    proof
+        .limit(db, &mut broker, "telemetry.broker_values_max", 100_000)
+        .await?;
+
+    println!("== A tenant keeps only so much history");
+    proof
+        .limit(db, &mut broker, "telemetry.history_readings_max", 5)
+        .await?;
+    broker.publish("NBIRTH/Line1", Some(0), node_birth(9))?;
+    for (seq, value) in (1u8..).zip([10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0]) {
+        broker.publish(
+            "NDATA/Line1",
+            Some(seq.into()),
+            vec![temperature(false, value)],
+        )?;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    until(db, "the newest readings are kept", "SELECT count(*) BETWEEN 1 AND 5 AND count(*) FILTER (WHERE value='17')=1 FROM base_telemetry_readings").await?;
+    holds(db, "and the count follows", COUNTED).await?;
+    proof.limited(db, id, "history_limit").await?;
+    proof
+        .limit(
+            db,
+            &mut broker,
+            "telemetry.history_readings_max",
+            100_000_000,
+        )
+        .await?;
+
+    println!("== A tenant keeps only so many brokers");
+    proof.set(db, "telemetry.brokers_max", json!(1)).await?;
+    let second = BrokerDraft {
+        name: "Second broker".into(),
+        enabled: false,
+        ..draft.clone()
+    };
+    check(
+        matches!(proof.create(db, &second).await, Err(Error::Invalid)),
+        "another broker past the limit is refused",
+    )?;
+    proof.set(db, "telemetry.brokers_max", json!(10)).await?;
 
     println!("== A tightened connector policy ends the connection");
     proof

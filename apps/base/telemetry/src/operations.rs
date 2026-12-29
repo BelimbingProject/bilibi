@@ -146,6 +146,7 @@ impl ReadHandler for Read {
                                 BrokerStatus::Off => ("off", Value::Null),
                                 BrokerStatus::Connecting => ("connecting", Value::Null),
                                 BrokerStatus::Connected => ("connected", Value::Null),
+                                BrokerStatus::Limited(code) => ("connected", json!(code)),
                                 BrokerStatus::Failed(code) => ("failed", json!(code)),
                             };
                             facts["status"] = json!(status);
@@ -387,7 +388,7 @@ fn broker_output() -> Value {
     json!({"type":"object","description":"The broker: id, name, host, port, tls, username, password_saved, host_id, history_days, enabled and version."})
 }
 fn brokers_output() -> Value {
-    json!({"type":"array","description":"The brokers with their status (off, connecting, connected or failed), error code and last message time."})
+    json!({"type":"array","description":"The brokers with their status (off, connecting, connected or failed), error code and last message time. A connected broker has an error code when it is at a limit."})
 }
 fn machines_output() -> Value {
     json!({"type":"object","description":"total, page and entries: id, name, group_id, edge_node_id, device_id, status (online, offline or no_connection), broker, metric_count and last_seen_at."})
@@ -414,5 +415,5 @@ inventory::submit! { Contribution::new(DEFINITIONS, "base/telemetry.agent", Prov
         Operation { key: "base.telemetry.reading.list", title: "Read a metric's history", summary: "The values one machine metric had over time.", keywords: &["history", "trend", "readings", "telemetry"], capability: VIEW, input: readings_schema, output: readings_output, handler: Handler::Read(&Read::Readings), channels: Channels::Every, step_up: &[] },
     ],
     guides: &[Guide { key: "base.telemetry", title: "Machine telemetry", summary: "How machines report to Bilibi over MQTT Sparkplug B, and how OPC UA equipment joins through a gateway.", keywords: &["mqtt", "sparkplug", "opc ua", "gateway", "iot", "plc", "scada"], capability: VIEW,
-        body: "Bilibi receives machine telemetry as a Sparkplug B (MQTT) host. The machines or their gateway publish to an MQTT broker the organisation runs; add that broker with base.telemetry.broker.create and Bilibi subscribes to spBv1.0/#. Machines appear when they send their birth certificates, which Bilibi asks for after connecting.\n\nEquipment that speaks OPC UA connects through an OPC UA to Sparkplug B gateway that publishes to the same broker. Bilibi does not speak OPC UA itself.\n\nA broker on a private network is refused until the server administrator allows it in System Settings under Connectors. The status failed carries a code: destination_refused (the server may not reach that address), unreachable, tls_failed, sign_in_refused, subscription_refused, connection_refused, not_a_broker, connection_lost, password_unreadable or storage_unavailable.\n\nBilibi never writes to a machine. The only command it sends is Node Control/Rebirth, which asks an edge node to send its names and values again." }],
+        body: "Bilibi receives machine telemetry as a Sparkplug B (MQTT) host. The machines or their gateway publish to an MQTT broker the organisation runs; add that broker with base.telemetry.broker.create and Bilibi subscribes to spBv1.0/#. Machines appear when they send their birth certificates, which Bilibi asks for after connecting.\n\nEquipment that speaks OPC UA connects through an OPC UA to Sparkplug B gateway that publishes to the same broker. Bilibi does not speak OPC UA itself.\n\nA broker on a private network is refused until the server administrator allows it in System Settings under Connectors. The status failed carries a code: destination_refused (the server may not reach that address), unreachable, tls_failed, sign_in_refused, subscription_refused, connection_refused, not_a_broker, connection_lost, password_unreadable or storage_unavailable. A connected broker at a limit carries machine_limit or value_limit (new machines or values are left out) or history_limit (the oldest readings are deleted); the server administrator raises the limits in System Settings under Machines.\n\nBilibi never writes to a machine. The only command it sends is Node Control/Rebirth, which asks an edge node to send its names and values again." }],
 }) }
