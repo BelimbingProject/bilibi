@@ -21,11 +21,11 @@ Start from the app maker when you want your own product. Start from `bilibi` whe
 | Run Bilibi for your business, with your own Domains and Extensions | [`bilibi-app-maker`](https://github.com/BelimbingProject/bilibi-app-maker) |
 | Fix Bilibi, or build a Domain or Extension for everyone | [`bilibi`](https://github.com/BelimbingProject/bilibi) |
 
-Both start with the same command. To change your mind later, `./bilibi new my-bilibi` turns a `bilibi` clone into your own application.
+If you start in `bilibi`, you can keep your choices later with `./bilibi new my-bilibi`.
 
 ## On your computer
 
-One command installs the tools and starts Bilibi.
+Use the commands for the repository you chose.
 
 ### What you need
 
@@ -38,21 +38,26 @@ You do not need a GitHub account.
 
 ### Steps
 
-1. Clone the repository and open the folder:
+**For your business**, start with the app maker.
+
+```sh
+git clone https://github.com/BelimbingProject/bilibi-app-maker my-bilibi
+cd my-bilibi
+./bilibi setup
+./bilibi start
+```
+
+On first start, choose the Domains you need, such as Finance. You can also add them later with `./bilibi add finance`.
+
+**To work on Bilibi itself**, start with the Platform.
 
 ```sh
 git clone https://github.com/BelimbingProject/bilibi
 cd bilibi
-```
-
-2. Start Bilibi:
-
-```sh
 ./bilibi start
 ```
 
-3. Wait for the sign-in page to open in your browser. The first start takes longer, because it installs Rust, PostgreSQL, Caddy and Node.js.
-4. Sign in as `ai@agent.my` with the password `bilibi-dev`. This account exists only on a development copy.
+The first build takes longer. When the sign-in page opens, sign in as `ai@agent.my` with the password `bilibi-dev`. This account exists only on a development copy.
 
 Bilibi runs at <https://bilibi.localhost>. Leave `./bilibi start` running: it rebuilds when the code changes.
 
@@ -66,7 +71,7 @@ Bilibi runs at <https://bilibi.localhost>. Leave `./bilibi start` running: it re
 | `./bilibi update` | Gets the latest changes |
 | `./bilibi help` | Shows every command |
 
-The [README](../../../README.md#run-it-locally) has the full command list and settings.
+See the [app maker commands](https://github.com/BelimbingProject/bilibi-app-maker#start-here) or the [Platform commands](../../../README.md#run-it-locally).
 
 ## On a server, with your AI
 
