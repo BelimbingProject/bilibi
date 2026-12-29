@@ -1,4 +1,4 @@
-<div id="{{ id }}" data-hook="Worksheet" data-save-event="{{ event }}" data-columns="{{ columns_json() }}" data-summary="{{ summary_json() }}" data-currency="{{ currency }}" data-places="{{ places }}" data-readonly="{% if readonly %}true{% else %}false{% endif %}" data-min-rows="{{ min_rows }}" data-max-rows="{{ max_rows }}" class="space-y-2.5">
+<div id="{{ id }}" data-hook="Worksheet" data-save-event="{{ event }}" data-grid-revision="{{ revision }}" data-columns="{{ columns_json() }}" data-summary="{{ summary_json() }}" data-currency="{{ currency }}" data-places="{{ places }}" data-readonly="{% if readonly %}true{% else %}false{% endif %}" data-min-rows="{{ min_rows }}" data-max-rows="{{ max_rows }}" class="space-y-2.5">
 {% if !readonly %}
 <div data-grid-toolbar data-live-ignore class="flex flex-wrap items-center justify-between gap-2">
 <div class="inline-flex items-center gap-0.5">
@@ -18,7 +18,10 @@
 <button type="button" data-grid-action="dec-decimals" title="Decrease decimal places" aria-label="Decrease decimal places" disabled class="inline-flex h-5 min-w-5 items-center justify-center rounded-sm px-1 text-xs font-medium tabular-nums text-ink-muted transition hover:bg-surface-muted hover:text-ink disabled:pointer-events-none disabled:opacity-35">.0&larr;</button>
 <button type="button" data-grid-action="inc-decimals" title="Increase decimal places" aria-label="Increase decimal places" disabled class="inline-flex h-5 min-w-5 items-center justify-center rounded-sm px-1 text-xs font-medium tabular-nums text-ink-muted transition hover:bg-surface-muted hover:text-ink disabled:pointer-events-none disabled:opacity-35">.0&rarr;</button>
 </div>
-<span data-grid-status data-live-ignore class="text-xs font-medium text-ink-subtle"></span>
+<div class="inline-flex items-center gap-2">
+<span data-grid-status role="status" data-live-ignore class="text-xs font-medium text-ink-subtle"></span>
+<button type="button" data-grid-action="retry" hidden class="text-xs font-medium text-brand-ink underline">Retry</button>
+</div>
 </div>
 {% endif %}
 <div class="w-0 min-w-full overflow-x-auto border border-line bg-surface">

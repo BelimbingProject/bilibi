@@ -5,7 +5,8 @@ Loads the real `worksheet.js` in headless Chromium, forces the Intl default
 locale to de-DE (comma decimal, period thousands), and checks that a price
 the server would render as 1,234.50 is still 1234.50 after another cell is
 edited and saved. A typed or pasted comma decimal (12,50) stays 12,50, and
-a grouped formula (1,234) still evaluates. A price finer than money (0.0125)
+a grouped formula (1,234) still evaluates. A dropped or refused save stays
+retryable, and a reply for earlier edits cannot confirm later ones. A price finer than money (0.0125)
 keeps its digits, typed, summed or pasted, and the line rounds half away from
 zero. Text that is not a number stays as typed. Also checks focus and a TSV
 paste, that a dinar sheet rounds and totals at three places and a yen sheet at
@@ -118,6 +119,7 @@ def small_sheet(name, currency, places, rows, stored=None, columns=COLUMNS, extr
         )
         body += f'<tr data-grid-row>{cells}<td><span data-grid-computed="line">{"".join(line)}</span></td></tr>'
     return f"""<div id="{name}" data-hook="Worksheet" data-save-event="save-{name}" data-columns="{attribute(columns)}" data-summary="{attribute(summary)}" data-currency="{currency}" data-places="{places}" data-readonly="{"true" if readonly else "false"}">
+<span data-grid-status></span><button data-grid-action="retry" hidden>Retry</button>
 <table><tbody data-grid-body>{body}</tbody></table>
 <dl data-grid-summary>{totals}</dl>
 </div>"""
@@ -172,7 +174,7 @@ document.getElementById('sheet').addEventListener('bilibi:event', (event) => {{
   const detail = event.detail || {{}};
   if (detail.event !== 'save-lines') return;
   document.getElementById('saved').textContent = detail.rows || '';
-  if (typeof detail.onReply === 'function') detail.onReply();
+  detail.onReply?.({{type: 'page', events: [{{name: 'worksheet-save', detail: {{id: 'sheet', saved: true}}}}]}});
 }});
 </script>
 <script>
@@ -209,9 +211,10 @@ if (new URLSearchParams(location.search).get('drive') === '1') {{
     check('stored as entered', stored === '1,210.00 | 47.60', stored);
     const enteredSheet = document.getElementById('entered');
     let enteredSaved = '';
+    const sends = [];
     enteredSheet.addEventListener('bilibi:event', (event) => {{
       enteredSaved = event.detail.rows || '';
-      event.detail.onReply?.();
+      sends.push(event.detail);
     }});
     const cell = (key) => enteredSheet.querySelector(`[data-grid-cell="${{key}}"]`);
     const shown = () => cell('price').value + ' | ' + cell('qty').value;
@@ -237,8 +240,25 @@ if (new URLSearchParams(location.search).get('drive') === '1') {{
     paste('1210.00\t2.50');
     check('pasted as entered', shown() === '1,210.00 | 2.50', shown());
     check('saved as entered', saved() === '1210.00 | 2.50', saved());
+    const status = () => enteredSheet.querySelector('[data-grid-status]').textContent;
+    const retry = enteredSheet.querySelector('[data-grid-action="retry"]');
+    const reply = saved => sends.at(-1).onReply({{type: 'page', events: [
+      {{name: 'worksheet-save', detail: {{id: 'entered', saved}}}},
+    ]}});
+    sends[0].onReply({{type: 'error'}});
+    check('dropped', status() === 'Save unconfirmed' && !retry.hidden, status());
+    retry.click();
+    check('same rows sent again', sends.length === 2 && sends[1].rows === sends[0].rows, sends.length);
+    reply(false);
+    check('refused', status() === 'Not saved', status());
+    retry.click();
+    check('retry after refusal', sends.length === 3, sends.length);
     paste('=1/2000000\t=2.50*2');
     check('pasted tiny sum', shown() === '0.0000005 | 5', shown());
+    reply(true);
+    check('earlier reply', sends.length === 4 && status() === 'Saving…', status());
+    reply(true);
+    check('confirmed', status() === 'Saved' && retry.hidden, status());
     check('saved tiny sum', saved() === '0.0000005 | 5', saved());
     check('shown qty', qty.value === '2.00', qty.value);
     check('line', (line.textContent || '').trim() === '2,469.00', (line.textContent || '').trim());

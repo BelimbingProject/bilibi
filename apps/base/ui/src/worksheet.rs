@@ -247,6 +247,8 @@ impl WorksheetSummaryRow {
 pub struct Worksheet {
     pub id: String,
     pub event: String,
+    /// Version of the stored rows, echoed on save even after a reconnect.
+    pub revision: String,
     pub columns: Vec<WorksheetColumn>,
     pub rows: Vec<WorksheetRow>,
     pub summary: Vec<WorksheetSummaryRow>,
@@ -268,6 +270,7 @@ impl Worksheet {
         Self {
             id: id.into(),
             event: event.into(),
+            revision: String::new(),
             columns,
             rows,
             summary: Vec::new(),
@@ -277,6 +280,14 @@ impl Worksheet {
             min_rows: 0,
             max_rows: 100,
         }
+    }
+
+    /// Check the submitted revision before writing. Return
+    /// ("worksheet-save", {"id": sheet_id, "saved": bool}) in LiveBody.events
+    /// for that request only. Only a committed write may report true.
+    pub fn revision(mut self, revision: impl ToString) -> Self {
+        self.revision = revision.to_string();
+        self
     }
 
     pub fn summary(mut self, summary: Vec<WorksheetSummaryRow>) -> Self {

@@ -138,6 +138,7 @@
   // Until it is answered the page on screen is the one being left, so nothing
   // it raises is sent: the server would hand it to the page that takes its place.
   let turning = null;
+  let flushing = null; // a page change waiting for a debounced edit to finish
   let leaving = false; // its content is being taken out, its answer in hand
   let stepped = 0; // the request number of a Back or Forward step, until a page is drawn for its address
   const superseded = new Set(); // page changes sent, overtaken and not yet replaced by a drawn page
@@ -310,9 +311,10 @@
         unansweredActions.set(entry.guard, {id: entry.requestId, intent: entry.sensitive ? null : entry.intent});
       }
       settle(entry);
-      entry.onReply?.({type: 'error', message: 'The connection dropped before this change was confirmed. The draft is kept; check the stored value before retrying.'});
+      // Hooks with their own retry status can acknowledge the drop here.
+      const handled = entry.onReply?.({type: 'error', message: 'The connection dropped before this change was confirmed. The draft is kept; check the stored value before retrying.'});
+      if (entry.intent.type === 'event' && handled !== true) unconfirmed = true;
     }
-    unconfirmed ||= [...inflight.values()].some((entry) => entry.intent.type === 'event');
     // A page change the socket dropped under is not lost: it loads in full.
     const lost = turning;
     overtake();
@@ -980,7 +982,7 @@
 
   // Shows the address a reply names. Says whether it changed.
   function followAddress(message, entry) {
-    if (!message.url) return false;
+    if (!message.url || flushing) return false;
     // A link opened in place is not the address yet: it is the one asked for,
     // and it keeps the fragment it named.
     const asked = new URL(entry?.turn ? entry.turn.href : location.href);
@@ -1826,6 +1828,11 @@
   // leaves the page as it is: remounting it would drop what was typed.
   window.addEventListener('popstate', () => {
     if (address() === shown) return;
+    if (opensInPlace() && flushEdits(historyStep)) return;
+    historyStep();
+  });
+
+  function historyStep() {
     noteScroll(shown);
     shown = address();
     if (!turning && !stepped && !document.querySelector(gateSelector) && (panelPath === location.pathname || document.querySelector('#app [data-history="params"]'))) {
@@ -1841,7 +1848,7 @@
       return;
     }
     enqueue(addressIntent(), {loading: true, navigation: true});
-  });
+  }
 
   // ---- Pages opened in place ------------------------------------------------
   // The workspace shell (not a tile's, a standalone review's or the portal's).
@@ -1860,10 +1867,29 @@
     if (scrolls.size > 50) scrolls.delete(scrolls.keys().next().value);
   }
 
+  // Let hooks finish an edit while the socket still addresses its owner.
+  // A Back has already changed location: keep replies from rewriting it.
+  function flushEdits(resume) {
+    const pending = [];
+    window.dispatchEvent(new CustomEvent('bilibi:before-navigation', {
+      detail: {waitUntil: task => { if (task) pending.push(task); }},
+    }));
+    flushing = pending.length ? pending : null;
+    if (!flushing) return false;
+    Promise.all(pending).then(results => {
+      if (flushing !== pending) return;
+      flushing = null;
+      if (!results.includes(false)) resume();
+      else if (address() !== shown) history.pushState(null, '', shown);
+    });
+    return true;
+  }
+
   // Asks for the page at `url`. The address and the content change together
   // when the answer arrives; `back` is a history step, whose address the
   // browser already shows.
   function turn(url, back = false) {
+    if (!back && flushEdits(() => turn(url))) return;
     if (!back && turning?.href === url.href) {
       startOver();
       return;
