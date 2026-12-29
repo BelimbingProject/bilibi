@@ -570,6 +570,25 @@ async fn main() -> Result<(), Failure> {
         keep_desk::start_and_continue(&plans, &bulk, db, &staff_at_x, &staff_at_y, &binding)
             .await?;
     let revoked = keep_desk::queue(&plans, db, &staff_at_x, &binding, "ITEM-X").await?;
+    let deskless_binding = format!("browser:{nodesk_token}");
+    let started_deskless =
+        keep_desk::queue(&plans, db, &nodesk_scope, &deskless_binding, "ITEM-Y").await?;
+    let deskless_run = bulk
+        .run(&**db.get().await?, &nodesk_scope, started_deskless)
+        .await?;
+    require(
+        deskless_run.company > 0,
+        "the deskless import file is stored under a company",
+    )?;
+    keep_desk::pause_and_continue(
+        &plans,
+        db,
+        (&nodesk_scope, &deskless_binding),
+        (&staff_at_y, &binding),
+        started_deskless,
+        deskless_run.version,
+    )
+    .await?;
     db.get()
         .await?
         .execute(
@@ -578,7 +597,7 @@ async fn main() -> Result<(), Failure> {
         )
         .await?;
     let (stop, worker) = start_worker(&pool, &app)?;
-    keep_desk::check(db, &bulk, &nodesk_scope, allowed, revoked).await?;
+    keep_desk::check(db, &bulk, &nodesk_scope, allowed, revoked, started_deskless).await?;
     db.get()
         .await?
         .execute(

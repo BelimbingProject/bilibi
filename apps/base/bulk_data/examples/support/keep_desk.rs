@@ -179,27 +179,50 @@ pub(super) async fn start_and_continue(
         plans, db, at_y, binding, "base.bulk_data.import.start",
         json!({"run_id":draft.id,"version":draft.version,"mapping":{"fields":[{"field":"code","column":"code"}]}}),
     ).await.map_err(|problem| format!("starting the import at Y failed: {problem}"))?;
+    let version = started["version"]
+        .as_i64()
+        .ok_or("missing import version")?;
+    pause_and_continue(
+        plans,
+        db,
+        (at_y, binding),
+        (at_x, binding),
+        draft.id,
+        version,
+    )
+    .await?;
+    Ok(draft.id)
+}
+
+pub(super) async fn pause_and_continue(
+    plans: &Plans,
+    db: &mut Db,
+    starter: (&Scope, &str),
+    continuer: (&Scope, &str),
+    run_id: i64,
+    version: i64,
+) -> Result<(), Failure> {
     let paused = plan_commit(
         plans,
         db,
-        at_y,
-        binding,
+        starter.0,
+        starter.1,
         "base.bulk_data.import.pause",
-        json!({"run_id":draft.id,"version":started["version"]}),
+        json!({"run_id":run_id,"version":version}),
     )
     .await
-    .map_err(|problem| format!("pausing the import at Y failed: {problem}"))?;
+    .map_err(|problem| format!("pausing the import failed: {problem}"))?;
     plan_commit(
         plans,
         db,
-        at_x,
-        binding,
+        continuer.0,
+        continuer.1,
         "base.bulk_data.import.resume",
-        json!({"run_id":draft.id,"version":paused["version"]}),
+        json!({"run_id":run_id,"version":paused["version"]}),
     )
     .await
-    .map_err(|problem| format!("continuing the import from X failed: {problem}"))?;
-    Ok(draft.id)
+    .map_err(|problem| format!("continuing the import failed: {problem}"))?;
+    Ok(())
 }
 
 pub(super) async fn check(
@@ -208,6 +231,7 @@ pub(super) async fn check(
     deskless: &Scope,
     allowed: i64,
     revoked: i64,
+    started_deskless: i64,
 ) -> Result<(), Failure> {
     let run = settle_import(db, bulk, deskless, allowed).await?;
     require(
@@ -218,6 +242,13 @@ pub(super) async fn check(
     require(
         stopped.stopped && stopped.run.done() == 0,
         "losing desk X stopped the shared import before any row ran",
+    )?;
+    let deskless_run = settle_import(db, bulk, deskless, started_deskless).await?;
+    require(
+        deskless_run.state == RunState::Completed
+            && deskless_run.run.error == 1
+            && deskless_run.run.create == 0,
+        "continuing from Y leaves the deskless import unable to look up a registration at Y",
     )?;
     let rows = db
         .get()

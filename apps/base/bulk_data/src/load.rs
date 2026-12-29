@@ -675,7 +675,7 @@ impl BulkData {
             None => "draft",
         };
         let pass = pass.map(Pass::as_str);
-        let work_company = job.map(|_| crate::access::capture_work_company(registered, &at));
+        let work_company = job.and_then(|_| crate::access::capture_work_company(registered, &at));
         let trace = job.map(|_| tx.context().trace_id.clone());
         let tenant = scope.tenant();
         let run = tx.mutate(move |sql| Box::pin(async move {

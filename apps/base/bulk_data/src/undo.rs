@@ -131,7 +131,7 @@ fn require_undo_run(scope: &Scope, registered: &crate::record::Registered, run: 
     if run.erased
         || run.state != RunState::Undoing
         || (registered.keep_desk
-            && run.work_company != Some(crate::access::capture_work_company(registered, scope)))
+            && run.work_company != crate::access::capture_work_company(registered, scope))
     {
         return Err(Error::Forbidden);
     }

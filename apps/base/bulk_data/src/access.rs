@@ -110,11 +110,10 @@ fn redact_cells(
     }
 }
 
-pub(crate) fn capture_work_company(registered: &Registered, scope: &Scope) -> i64 {
-    scope
-        .current_company()
-        .filter(|_| registered.retains_work_company())
-        .map_or(0, OrganisationId::get)
+pub(crate) fn capture_work_company(registered: &Registered, scope: &Scope) -> Option<i64> {
+    registered
+        .keep_desk
+        .then(|| scope.current_company().map_or(0, OrganisationId::get))
 }
 
 impl BulkData {
