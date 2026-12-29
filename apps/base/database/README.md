@@ -89,6 +89,27 @@ Use [`Error::diagnostic_class()`](src/lib.rs) for database and pool failures in 
 - When you add a use of `Independent`, `Background` or `Notifications`, explain why it needs separate database work under `## Exceptions` in the pull request (`scripts/exceptions.py`).
 - `bilibi_database` re-exports the connection types a module sees (`ClientWrapper`, `UnitTransaction`, `PoolError`), so no module depends on `deadpool-postgres`.
 
+## One list read
+
+**Read a paged list with `ListRead`, not a `count(*)` and a `LIMIT` written by hand.** It counts and reads from one statement text, escapes the search, orders only by a column you listed, and ends every order on your unique key.
+
+```rust
+let (rows, total) = ListRead {
+    from: "core_products",
+    filter: "tenant_id=$1 AND ($2='' OR status=$2)",
+    params: &[&scope.tenant(), &status],
+    search: &["name", "code"],
+    sort: &[("name", "name"), ("code", "code")], // the first is the default
+    tie: "id",
+}
+.page(client, COLUMNS, ListWindow { search, sort, descending, limit, offset })
+.await?;
+```
+
+- Check permission first: it reads what `filter` lets through, so `filter` carries the tenant and company predicates.
+- A window past the end answers no rows and the total; `ListState::load` moves a page back to the last one.
+- For two queries that cannot share a `filter` (a ranked search, a keyset page over a large log), write them and use `like_contains`.
+
 ## Who opens units
 
 **Only hosts depend on `bilibi-database-pool`, where `Pool` and `Pool::open` live; `scripts/db-hosts.py` fails the build otherwise.**

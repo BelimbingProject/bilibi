@@ -1,7 +1,7 @@
 use crate::{MANAGE, PRICES_MANAGE, VIEW};
 use bilibi_authz::authorize_key;
 use bilibi_currency::{Currencies, Places};
-use bilibi_database::{Change, Error, MutationTransaction, Result};
+use bilibi_database::{Change, Error, ListRead, ListWindow, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
 use jiff::civil::Date;
 use rust_decimal::Decimal;
@@ -191,45 +191,39 @@ impl Products {
             offset,
         } = *query;
         authorize_key(client, scope, VIEW).await?;
-        let needle = contains(search, 200);
         // Category matches as the search does: any part of it, in any case.
         let category = if category.trim().is_empty() {
             String::new()
         } else {
             contains(category, 120)
         };
-        let predicate = "FROM core_products WHERE tenant_id=$1 AND (name ILIKE $2 OR code ILIKE $2) AND ($3='' OR status=$3) AND ($4='' OR category ILIKE $4)";
-        let total = client
-            .query_one(
-                &format!("SELECT count(*) {predicate}"),
-                &[&scope.tenant(), &needle, &status, &category],
-            )
-            .await?
-            .get(0);
-        let order = match sort {
-            "code" => "code",
-            "kind" => "kind",
-            "base_unit" => "base_unit",
-            "category" => "category",
-            "status" => "status",
-            _ => "name",
-        };
-        let direction = if desc { "DESC" } else { "ASC" };
-        let rows = client
-            .query(
-                &format!(
-                    "SELECT {COLUMNS} {predicate} ORDER BY {order} {direction},id LIMIT $5 OFFSET $6"
-                ),
-                &[
-                    &scope.tenant(),
-                    &needle,
-                    &status,
-                    &category,
-                    &limit.clamp(1, 100),
-                    &offset.max(0),
-                ],
-            )
-            .await?;
+        let (rows, total) = ListRead {
+            from: "core_products",
+            filter: "tenant_id=$1 AND ($2='' OR status=$2) AND ($3='' OR category ILIKE $3)",
+            params: &[&scope.tenant(), &status, &category],
+            search: &["name", "code"],
+            sort: &[
+                ("name", "name"),
+                ("code", "code"),
+                ("kind", "kind"),
+                ("base_unit", "base_unit"),
+                ("category", "category"),
+                ("status", "status"),
+            ],
+            tie: "id",
+        }
+        .page(
+            client,
+            COLUMNS,
+            ListWindow {
+                search,
+                sort,
+                descending: desc,
+                limit: limit.min(100),
+                offset,
+            },
+        )
+        .await?;
         Ok((rows.iter().map(Product::row).collect(), total))
     }
     pub async fn preview_create(
