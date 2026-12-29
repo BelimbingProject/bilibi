@@ -26,8 +26,8 @@ Sparkplug fixes the topics, the payload and how a host learns that a machine sto
 
 | Setting | Meaning |
 | --- | --- |
-| Host, Port, TLS | TLS is checked against the public authorities and this server's own trust store, so a plant's private authority works once installed there |
-| User name, Password | The password is encrypted and never shown again. The broker account needs to subscribe `spBv1.0/#` and publish `spBv1.0/STATE/{host ID}` and `spBv1.0/+/NCMD/+` |
+| Host, Port, TLS | TLS is checked against the public authorities and this server's own trust store, so a plant's private authority works once installed there. With TLS off, the password and readings travel unencrypted |
+| User name, Password | The password is encrypted and never shown again; a new host, port or TLS setting asks for it again, and clearing the box removes it. The broker account needs to subscribe `spBv1.0/#` and publish `spBv1.0/STATE/{host ID}` and `spBv1.0/+/NCMD/+` |
 | Keep history (days) | Older readings are deleted. Default 30. The latest value of each metric is kept |
 | Host ID | Sparkplug's name for this host. Set it only when edge nodes wait for a named primary host |
 
@@ -52,7 +52,7 @@ A broker on a private network is refused until the operator allows it: System Se
 - Subscribes `spBv1.0/#`, then publishes itself online, retained. Its Will says offline.
 - The only command it sends is `Node Control/Rebirth`: on connecting, for data it cannot read, and for a message still missing after `telemetry.reorder_timeout_ms` (default 2000).
 - While it is not connected, machines show "No connection": their last state is not current.
-- Bounds for one broker: 5,000 edge nodes, 1,000 devices and 20,000 metrics a node, 8 MiB a message.
+- Bounds for one broker: 5,000 edge nodes, 1,000 devices and 20,000 metrics a node, 8 MiB and 50,000 metrics a message. A larger message is ignored.
 - Messages received while Bilibi is stopped are not replayed. Edge nodes that buffer while the primary host is offline send them marked historical, and they join the history.
 
 ## Use it from code

@@ -10,7 +10,7 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     params, ActionLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Field,
     FlexRow, FlexTable, Fold, Form, Html, IconButton, InputKind, Modal, Pagination, SecretInput,
-    StatusKind, Toggle,
+    StatusKind, Toggle, SECRET_MASK,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -178,12 +178,18 @@ impl Index {
         if draft.broker.is_some() && get("port").is_empty() {
             input["port"] = json!(if tls { 8883 } else { 1883 });
         }
-        if let Some(password) = draft
-            .values
-            .get("password")
-            .filter(|value| !value.is_empty())
-        {
-            input["password"] = json!(password);
+        // A saved password shows as a mask: left alone it is kept, cleared it
+        // is removed, and typing into the mask replaces it.
+        let saved = draft
+            .broker
+            .as_ref()
+            .is_some_and(|broker| broker.has_password);
+        match draft.values.get("password") {
+            Some(typed) if saved && typed != SECRET_MASK => {
+                input["password"] = json!(typed.replace('•', ""));
+            }
+            Some(typed) if !saved && !typed.is_empty() => input["password"] = json!(typed),
+            _ => {}
         }
         if errors.is_empty() {
             Ok(input)
@@ -456,7 +462,11 @@ impl Index {
                 .attr("min", "1")
                 .attr("max", "65535"),
         )?);
-        body.push(&render(field("tls", "TLS").kind(InputKind::Switch))?);
+        body.push(&render(
+            field("tls", "TLS")
+                .kind(InputKind::Switch)
+                .hint("Off sends the password and readings unencrypted."),
+        )?);
         body.push(&render(
             field("username", "User name")
                 .attr("maxlength", "255")

@@ -133,7 +133,11 @@ impl Node {
     fn declare(&mut self, device: &str, payload: &Payload, received: SystemTime) -> Vec<Sample> {
         let mut samples = Vec::new();
         for metric in &payload.metrics {
-            let Some(name) = metric.name.as_deref().filter(|name| !name.is_empty()) else {
+            let Some(name) = metric
+                .name
+                .as_deref()
+                .filter(|name| !name.is_empty() && name.chars().count() <= sparkplug::NAME_MAX)
+            else {
                 continue;
             };
             if let Some(alias) = metric.alias.filter(|_| self.aliases.len() < METRICS_MAX) {
@@ -146,7 +150,8 @@ impl Node {
             let mut leaves = Vec::new();
             sparkplug::leaves(name, metric.datatype, metric, &mut leaves);
             for leaf in leaves {
-                if self.types.len() >= METRICS_MAX {
+                // A repeated name adds no type, so the samples are bounded too.
+                if self.types.len() >= METRICS_MAX || samples.len() >= METRICS_MAX {
                     break;
                 }
                 let datatype = leaf.datatype.unwrap_or_default();

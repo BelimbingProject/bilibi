@@ -2,6 +2,7 @@
 //! namespace, the parts of `sparkplug_b.proto` a host reads, and how a metric
 //! becomes a stored value. Fields this module leaves out are skipped by the
 //! decoder.
+use prost::encoding::{decode_key, decode_varint, skip_field, DecodeContext, WireType};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub(crate) const NAMESPACE: &str = "spBv1.0";
@@ -12,6 +13,12 @@ pub(crate) const NAME_MAX: usize = 255;
 const TEXT_MAX: usize = 1024;
 /// How deep a template instance inside a template instance is read.
 const DEPTH_MAX: usize = 4;
+/// Most metrics one message may hold, template members included.
+const MESSAGE_METRICS_MAX: usize = 50_000;
+/// Most property names and values one message may hold.
+const MESSAGE_PROPERTIES_MAX: usize = 200_000;
+/// Deepest nesting of one message.
+const MESSAGE_DEPTH_MAX: usize = 32;
 
 #[derive(Clone, PartialEq, prost::Message)]
 pub(crate) struct Payload {
@@ -84,6 +91,61 @@ pub(crate) struct PropertySet {
 pub(crate) struct PropertyValue {
     #[prost(string, optional, tag = "8")]
     pub text: Option<String>,
+}
+
+/// The parts of a message that repeat.
+#[derive(Clone, Copy)]
+enum Part {
+    Payload,
+    Metric,
+    Template,
+    Properties,
+}
+
+/// Metrics and properties a message may still hold.
+struct Room {
+    metrics: usize,
+    properties: usize,
+}
+
+fn count(mut body: &[u8], part: Part, depth: usize, room: &mut Room) -> Option<()> {
+    while !body.is_empty() {
+        let (tag, wire) = decode_key(&mut body).ok()?;
+        let inner = match (part, tag) {
+            (Part::Payload | Part::Template, 2) => {
+                room.metrics = room.metrics.checked_sub(1)?;
+                Some(Part::Metric)
+            }
+            (Part::Metric, 9) => Some(Part::Properties),
+            (Part::Metric, 18) => Some(Part::Template),
+            (Part::Properties, 1 | 2) => {
+                room.properties = room.properties.checked_sub(1)?;
+                None
+            }
+            _ => None,
+        };
+        match inner {
+            Some(inner) if wire == WireType::LengthDelimited => {
+                let length = usize::try_from(decode_varint(&mut body).ok()?).ok()?;
+                let (nested, rest) = body.split_at_checked(length)?;
+                body = rest;
+                count(nested, inner, depth.checked_sub(1)?, room)?;
+            }
+            _ => skip_field(wire, tag, &mut body, DecodeContext::default()).ok()?,
+        }
+    }
+    Some(())
+}
+
+/// The message, unless it is malformed or holds too much. It is counted before
+/// it is decoded, since an entry takes far more memory than its bytes.
+pub(crate) fn decode(body: &[u8]) -> Option<Payload> {
+    let mut room = Room {
+        metrics: MESSAGE_METRICS_MAX,
+        properties: MESSAGE_PROPERTIES_MAX,
+    };
+    count(body, Part::Payload, MESSAGE_DEPTH_MAX, &mut room)?;
+    <Payload as prost::Message>::decode(body).ok()
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

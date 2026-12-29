@@ -12,6 +12,8 @@ use std::{
 
 /// History rows deleted per pass, so a pass never holds up the messages.
 const PRUNE_BATCH: i64 = 5_000;
+/// Ids remembered before they are dropped and looked up again.
+const CACHE_MAX: usize = 100_000;
 
 /// The broker a listener writes for, at the version it connected with.
 #[derive(Clone, Copy)]
@@ -129,6 +131,9 @@ pub(crate) async fn apply(
     // The share lock holds off a settings change until this batch commits.
     if tx.query_opt("SELECT id FROM base_telemetry_brokers WHERE tenant_id=$1 AND id=$2 AND version=$3 AND removed_at IS NULL FOR SHARE", &[&fence.tenant, &fence.broker, &fence.version]).await?.is_none() {
         return Ok(false);
+    }
+    if cache.machines.len() > CACHE_MAX || cache.metrics.len() > CACHE_MAX {
+        *cache = Cache::default();
     }
     let mut writes = Writes::default();
     let mut seen = HashSet::new();

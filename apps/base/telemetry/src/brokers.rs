@@ -56,7 +56,7 @@ impl Broker {
 }
 
 /// What a person or an agent filled in. `None` takes the usual value, or for
-/// the password keeps the saved one.
+/// the password keeps the saved one; an empty password removes it.
 #[derive(Clone, Debug, Default)]
 pub struct BrokerDraft {
     pub name: String,
@@ -87,6 +87,7 @@ struct Clean {
     tls: bool,
     username: String,
     password: Option<String>,
+    remove_password: bool,
     host_id: String,
     history_days: i32,
     enabled: bool,
@@ -226,18 +227,34 @@ impl Telemetry {
         if username.len() > HOST_MAX {
             wrong("username", "Use at most 255 characters.");
         }
+        const CONTROL: &str = "Remove line breaks and other control characters.";
+        if username.chars().any(char::is_control) {
+            wrong("username", CONTROL);
+        }
         let secret = draft.password.clone().filter(|value| !value.is_empty());
         if let Some(secret) = &secret {
             if username.is_empty() {
                 wrong("username", "A password needs a user name.");
             } else if secret.len() > PASSWORD_MAX {
                 wrong("password", "Use at most 1024 characters.");
+            } else if secret.chars().any(char::is_control) {
+                wrong("password", CONTROL);
             } else if !self.settings.encryption_available() {
                 wrong(
                     "password",
                     "This server has no settings key, so it cannot keep a password. Ask your server administrator.",
                 );
             }
+        }
+        // A saved password belongs to the address it was entered for.
+        let moved = current.is_some_and(|current| {
+            current.has_password
+                && (!current.host.eq_ignore_ascii_case(&host)
+                    || i64::from(current.port) != port
+                    || current.tls != tls)
+        });
+        if moved && draft.password.is_none() && !username.is_empty() {
+            wrong("password", "Enter the password again for the new address.");
         }
         let host_id = match draft.host_id.as_deref().map(str::trim) {
             Some(value) if !value.is_empty() => value.to_owned(),
@@ -285,6 +302,7 @@ impl Telemetry {
                 tls,
                 username,
                 password: secret,
+                remove_password: draft.password.as_deref() == Some(""),
                 host_id,
                 history_days: history_days as i32,
                 enabled: draft.enabled,
@@ -421,18 +439,22 @@ impl Telemetry {
             None => None,
         };
         let old = before.facts();
+        let password_changed = sealed.is_some();
         let after = tx
             .mutate(move |sql| {
                 Box::pin(async move {
-                    // No user name means no password; otherwise a blank one
-                    // keeps what is saved.
-                    sql.execute("UPDATE base_telemetry_brokers SET name=$3,host=$4,port=$5,tls=$6,username=$7,password_sealed=CASE WHEN $7='' THEN NULL ELSE COALESCE($8,password_sealed) END,host_id=$9,history_days=$10,enabled=$11,version=version+1,connected=false,last_error=NULL,updated_at=now() WHERE tenant_id=$1 AND id=$2", &[&tenant, &id, &clean.name, &clean.host, &clean.port, &clean.tls, &clean.username, &sealed, &clean.host_id, &clean.history_days, &clean.enabled]).await?;
+                    // No user name means no password.
+                    sql.execute("UPDATE base_telemetry_brokers SET name=$3,host=$4,port=$5,tls=$6,username=$7,password_sealed=CASE WHEN $7='' OR $12 THEN NULL ELSE COALESCE($8,password_sealed) END,host_id=$9,history_days=$10,enabled=$11,version=version+1,connected=false,last_error=NULL,updated_at=now() WHERE tenant_id=$1 AND id=$2", &[&tenant, &id, &clean.name, &clean.host, &clean.port, &clean.tls, &clean.username, &sealed, &clean.host_id, &clean.history_days, &clean.enabled, &clean.remove_password]).await?;
                     let after = find(sql, tenant, id).await?;
+                    let mut new = after.facts();
+                    if password_changed {
+                        new["password_changed"] = Value::Bool(true);
+                    }
                     let change = Change {
                         kind: "base/telemetry.broker".into(),
                         id,
                         old,
-                        new: after.facts(),
+                        new,
                     };
                     Ok((after, vec![change]))
                 })

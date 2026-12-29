@@ -85,7 +85,7 @@ pub struct Point {
 pub type MachineList<'a> = ListWindow<'a>;
 
 const FROM: &str = "base_telemetry_machines m JOIN base_telemetry_brokers b ON b.id=m.broker_id AND b.tenant_id=m.tenant_id";
-const COLUMNS: &str = "m.id,b.id,b.name,m.group_id,m.node_id,m.device_id,m.online,COALESCE(b.enabled AND b.connected AND b.heard_at>now()-interval '45 seconds',false),(SELECT count(*) FROM base_telemetry_metrics x WHERE x.machine_id=m.id),m.last_seen_at";
+const COLUMNS: &str = "m.id,b.id,b.name,m.group_id,m.node_id,m.device_id,m.online,COALESCE(b.enabled AND b.connected AND b.heard_at>now()-interval '45 seconds',false),(SELECT count(*) FROM base_telemetry_metrics x WHERE x.tenant_id=m.tenant_id AND x.machine_id=m.id),m.last_seen_at";
 const METRIC_COLUMNS: &str = "id,machine_id,name,datatype,unit,value,number,at";
 
 fn machine(row: &Row) -> Machine {

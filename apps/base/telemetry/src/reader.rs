@@ -4,7 +4,7 @@
 use crate::{
     mqtt::{Connect, Connection, Packet, Stream},
     session::{Effect, Session},
-    sparkplug::{self, Payload},
+    sparkplug,
     store::{self, Cache, Fence},
     Telemetry, READER,
 };
@@ -25,8 +25,11 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(15);
 const KEEP_ALIVE: Duration = Duration::from_secs(30);
 /// How often what arrived is stored.
 const FLUSH_EVERY: Duration = Duration::from_millis(500);
-/// Stored at once when this much is waiting.
+/// Stored at once when this much is waiting. Until the subscription is
+/// confirmed nothing can be stored, so later messages are left unread.
 const FLUSH_AT: usize = 2_000;
+/// A host state message is one short JSON object.
+const STATE_MAX: usize = 1_024;
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(10);
 const PRUNE_EVERY: Duration = Duration::from_secs(3_600);
 
@@ -98,23 +101,30 @@ impl Host {
         }
         // Another copy of this host, or its own late Will, said offline.
         if topic == self.state_topic {
-            let offline = serde_json::from_slice::<serde_json::Value>(&payload)
-                .is_ok_and(|state| state["online"] == false);
+            let offline = payload.len() <= STATE_MAX
+                && serde_json::from_slice::<serde_json::Value>(&payload)
+                    .is_ok_and(|state| state["online"] == false);
             return if offline {
                 self.state(true).await
             } else {
                 Ok(())
             };
         }
+        // The session never sees a message left unread here, so the node's
+        // next one asks for its birth certificates.
+        if inbox.size >= FLUSH_AT {
+            return Ok(());
+        }
         let Some(topic) = sparkplug::topic(&topic) else {
             return Ok(());
         };
-        let Ok(payload) = <Payload as prost::Message>::decode(payload) else {
+        let Some(message) = sparkplug::decode(&payload) else {
             return Ok(());
         };
         let effects = inbox
             .session
-            .handle(&topic, &payload, SystemTime::now(), Instant::now());
+            .handle(&topic, &message, SystemTime::now(), Instant::now());
+        drop((message, payload));
         self.queue(inbox, effects).await
     }
 

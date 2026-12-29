@@ -345,7 +345,7 @@ fn broker_fields() -> Value {
         "port":{"type":"integer","minimum":1,"maximum":65535,"description":"Left out: 8883 with TLS, 1883 without."},
         "tls":{"type":"boolean","description":"Encrypt the connection. Default true."},
         "username":{"type":"string","maxLength":255},
-        "password":{"type":"string","maxLength":1024,"writeOnly":true,"description":"Kept encrypted and never shown. Left out keeps the saved one."},
+        "password":{"type":"string","maxLength":1024,"writeOnly":true,"description":"Kept encrypted and never shown. Left out keeps the saved one, except when host, port or tls changes. Empty removes it."},
         "host_id":{"type":"string","maxLength":64,"description":"The Sparkplug host ID. Edge nodes that wait for a primary host must use it. Left out: one is made."},
         "history_days":{"type":"integer","minimum":1,"maximum":3650,"description":"Days of history to keep. Default 30."},
         "enabled":{"type":"boolean","description":"Whether to listen. Default true."},

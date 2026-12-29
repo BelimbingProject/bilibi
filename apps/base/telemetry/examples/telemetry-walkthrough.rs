@@ -183,8 +183,19 @@ enum Command {
     Drop,
 }
 
+/// Messages the broker sends before it confirms the next subscription.
+type Early = Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>;
+
+fn publication(topic: &str, payload: &[u8]) -> Vec<u8> {
+    let mut body = (topic.len() as u16).to_be_bytes().to_vec();
+    body.extend_from_slice(topic.as_bytes());
+    body.extend_from_slice(payload);
+    frame(0x30, &body)
+}
+
 struct Broker {
     port: u16,
+    early: Early,
     seen: mpsc::UnboundedReceiver<Seen>,
     connection: Arc<std::sync::Mutex<Option<mpsc::UnboundedSender<Command>>>>,
 }
@@ -232,10 +243,25 @@ fn take(buffer: &mut Vec<u8>) -> Option<(u8, Vec<u8>)> {
     Some((header, body))
 }
 
+fn message(topic: &str, seq: Option<u64>, metrics: Vec<Metric>) -> Result<(String, Vec<u8>)> {
+    let payload = Payload {
+        timestamp: Some(
+            u64::try_from(jiff::Timestamp::now().as_millisecond()).map_err(|_| Error::Internal)?,
+        ),
+        metrics,
+        seq,
+    };
+    Ok((
+        format!("spBv1.0/Plant/{topic}"),
+        prost::Message::encode_to_vec(&payload),
+    ))
+}
+
 async fn serve(
     mut stream: TcpStream,
     seen: mpsc::UnboundedSender<Seen>,
     mut commands: mpsc::UnboundedReceiver<Command>,
+    early: Early,
 ) -> std::io::Result<()> {
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 4096];
@@ -278,6 +304,13 @@ async fn serve(
                     rest = &rest[2..];
                     let filter = text(&mut rest);
                     let qos = rest[0];
+                    let first = early
+                        .lock()
+                        .map(|mut early| std::mem::take(&mut *early))
+                        .unwrap_or_default();
+                    for (topic, payload) in first {
+                        stream.write_all(&publication(&topic, &payload)).await?;
+                    }
                     stream.write_all(&frame(0x90, &[id[0], id[1], qos])).await?;
                     let _ = seen.send(Seen::Subscribe(filter, qos));
                 }
@@ -316,10 +349,7 @@ async fn serve(
             }
             command = commands.recv() => match command {
                 Some(Command::Publish(topic, payload)) => {
-                    let mut body = (topic.len() as u16).to_be_bytes().to_vec();
-                    body.extend_from_slice(topic.as_bytes());
-                    body.extend_from_slice(&payload);
-                    stream.write_all(&frame(0x30, &body)).await?;
+                    stream.write_all(&publication(&topic, &payload)).await?;
                 }
                 Some(Command::Drop) | None => return Ok(()),
             }
@@ -336,17 +366,20 @@ impl Broker {
         let (sender, seen) = mpsc::unbounded_channel();
         let connection = Arc::new(std::sync::Mutex::new(None));
         let current = connection.clone();
+        let early = Early::default();
+        let queued = early.clone();
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 let (commands, receiver) = mpsc::unbounded_channel();
                 if let Ok(mut current) = current.lock() {
                     *current = Some(commands);
                 }
-                tokio::spawn(serve(stream, sender.clone(), receiver));
+                tokio::spawn(serve(stream, sender.clone(), receiver, queued.clone()));
             }
         });
         Ok(Self {
             port,
+            early,
             seen,
             connection,
         })
@@ -364,18 +397,8 @@ impl Broker {
 
     /// An edge node's message.
     fn publish(&self, topic: &str, seq: Option<u64>, metrics: Vec<Metric>) -> Result<()> {
-        let payload = Payload {
-            timestamp: Some(
-                u64::try_from(jiff::Timestamp::now().as_millisecond())
-                    .map_err(|_| Error::Internal)?,
-            ),
-            metrics,
-            seq,
-        };
-        self.command(Command::Publish(
-            format!("spBv1.0/Plant/{topic}"),
-            prost::Message::encode_to_vec(&payload),
-        ))
+        let (topic, payload) = message(topic, seq, metrics)?;
+        self.command(Command::Publish(topic, payload))
     }
 
     async fn next(&mut self, what: &str) -> Result<Seen> {
@@ -509,6 +532,14 @@ impl Proof {
     }
 
     async fn update(&self, db: &mut Db, id: i64, draft: &BrokerDraft) -> Result<()> {
+        check(
+            self.save(db, id, draft).await?.is_empty(),
+            "the broker saves",
+        )
+    }
+
+    /// Saves `draft`, or answers the fields refused.
+    async fn save(&self, db: &mut Db, id: i64, draft: &BrokerDraft) -> Result<Vec<&'static str>> {
         let version = {
             let client = db.get().await?;
             self.telemetry
@@ -524,11 +555,15 @@ impl Proof {
                 self.operator.mutation_context("telemetry.walkthrough"),
             )
             .await?;
-        self.telemetry
+        if let Err(errors) = self
+            .telemetry
             .update(&mut tx, &self.operator, id, version, draft)
             .await?
-            .map_err(|_| Error::Invalid)?;
-        tx.commit().await
+        {
+            return Ok(errors.iter().map(|error| error.field).collect());
+        }
+        tx.commit().await?;
+        Ok(Vec::new())
     }
 
     async fn set(&self, db: &mut Db, key: &str, value: Value) -> Result<()> {
@@ -743,6 +778,26 @@ async fn walk(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
     )
     .await?;
 
+    println!("== A message holds a bounded number of metrics");
+    broker.publish("NBIRTH/Crowd", Some(0), vec![Metric::default(); 50_001])?;
+    let crowd = Metric {
+        name: Some("Crowd".into()),
+        datatype: Some(19),
+        template_value: Some(Template {
+            metrics: vec![Metric::default(); 50_000],
+        }),
+        ..Metric::default()
+    };
+    broker.publish("NBIRTH/Nested", Some(0), vec![crowd])?;
+    broker.publish("NBIRTH/Full", Some(0), vec![Metric::default(); 50_000])?;
+    until(db, "a message at the limit is read", &online("Full", true)).await?;
+    holds(
+        db,
+        "larger ones are ignored, template members counted",
+        "SELECT count(*)=0 FROM base_telemetry_machines WHERE node_id IN ('Crowd','Nested')",
+    )
+    .await?;
+
     println!("== Death certificates");
     broker.publish("NBIRTH/Line1", Some(0), node_birth(8))?;
     broker.publish("DBIRTH/Line1/Press", Some(1), device_birth())?;
@@ -855,6 +910,93 @@ async fn walk(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
     proof.update(db, id, &draft).await?;
     draft.password = None;
     until(db, "the corrected password connects", CONNECTED).await?;
+    holds(db, "audit records that the password changed", "SELECT count(*)>0 FROM base_audit_mutations WHERE auditable_type='base/telemetry.broker' AND new_values::text LIKE '%password_changed%'").await?;
+
+    println!("== A saved password stays with its address");
+    for (what, change) in [
+        (
+            "another host asks for the password again",
+            BrokerDraft {
+                host: "127.0.0.2".into(),
+                ..draft.clone()
+            },
+        ),
+        (
+            "so does another port",
+            BrokerDraft {
+                port: Some(1884),
+                ..draft.clone()
+            },
+        ),
+        (
+            "and another TLS setting",
+            BrokerDraft {
+                tls: true,
+                ..draft.clone()
+            },
+        ),
+    ] {
+        check(proof.save(db, id, &change).await? == ["password"], what)?;
+    }
+    holds(db, "none of them is saved", &format!("SELECT count(*)=1 FROM base_telemetry_brokers WHERE host='127.0.0.1' AND port={} AND NOT tls", broker.port)).await?;
+    draft.name = "Plant broker 1".into();
+    proof.update(db, id, &draft).await?;
+    until(db, "a new name keeps the password and connects", CONNECTED).await?;
+    for (what, field, change) in [
+        (
+            "a user name with a line break is refused",
+            "username",
+            BrokerDraft {
+                username: "bilibi\r\nmore".into(),
+                ..draft.clone()
+            },
+        ),
+        (
+            "so is such a password",
+            "password",
+            BrokerDraft {
+                password: Some("secret\r\nmore".into()),
+                ..draft.clone()
+            },
+        ),
+    ] {
+        check(proof.save(db, id, &change).await? == [field], what)?;
+    }
+    proof
+        .update(
+            db,
+            id,
+            &BrokerDraft {
+                password: Some(String::new()),
+                ..draft.clone()
+            },
+        )
+        .await?;
+    holds(
+        db,
+        "an empty password removes the saved one",
+        "SELECT count(*)=1 FROM base_telemetry_brokers WHERE password_sealed IS NULL",
+    )
+    .await?;
+    draft.password = Some(PASSWORD.into());
+    proof.update(db, id, &draft).await?;
+    draft.password = None;
+    until(db, "and a new one connects", CONNECTED).await?;
+
+    println!("== Before the subscription is confirmed, only so much is kept");
+    *broker.early.lock().map_err(|_| Error::Internal)? = (0..3_000)
+        .map(|node| message(&format!("NBIRTH/Early{node}"), Some(0), node_birth(1)))
+        .collect::<Result<_>>()?;
+    broker.forget();
+    broker.command(Command::Drop)?;
+    until(
+        db,
+        "the first messages are stored and the rest left",
+        "SELECT count(*)=2000 FROM base_telemetry_machines WHERE node_id LIKE 'Early%'",
+    )
+    .await?;
+    broker.publish("NDATA/Early2500", Some(1), vec![temperature(false, 1.0)])?;
+    broker.rebirth("Early2500").await?;
     db.get().await?.execute("INSERT INTO base_telemetry_readings(tenant_id,broker_id,metric_id,at,value,number) SELECT tenant_id,$1,id,now()-interval '40 days','1',1 FROM base_telemetry_metrics WHERE name='Temperature' LIMIT 1", &[&id]).await?;
     broker.forget();
     broker.command(Command::Drop)?;
