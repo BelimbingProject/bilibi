@@ -145,6 +145,24 @@ pub struct LiveBody {
     /// by the owner; a hook must ignore detail not addressed to its element.
     pub events: Vec<(&'static str, serde_json::Value)>,
 }
+
+impl LiveBody {
+    /// Place the host's extra panel targets below the page the owner already
+    /// rendered. Only the escaped page body crosses the markup boundary.
+    pub fn append_panels(&mut self, panels: &[PanelSpec]) -> askama::Result<()> {
+        use askama::Template;
+        if !panels.is_empty() {
+            let panel_ids: Vec<_> = panels.iter().map(|spec| spec.id.as_str()).collect();
+            self.html = crate::LivePanelStack {
+                parts: &[crate::Html::raw(std::mem::take(&mut self.html))],
+                panel_ids: &panel_ids,
+            }
+            .render()?;
+        }
+        Ok(())
+    }
+}
+
 /// Server-owned child mounts. Client events cannot pick an arbitrary embed/service.
 /// `id` must name the HTML element containing this panel's complete fragment.
 #[derive(Clone, Debug, Eq, PartialEq)]

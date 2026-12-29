@@ -6,6 +6,7 @@
 //! differs (the session, routes, access and chrome).
 mod metadata;
 mod receipts;
+mod record_panels;
 use receipts::Receipts;
 
 use crate::{live_frame, routes, App};
@@ -1299,6 +1300,7 @@ enum PageReply {
 /// What a page sent ahead of its panels still owes: the page's own query, to
 /// settle the address once the panels have named theirs, and its row count.
 struct Owed {
+    specs: Vec<PanelSpec>,
     query: HashMap<String, String>,
     rows: usize,
 }
@@ -1796,6 +1798,10 @@ impl<S: Side> Session<S> {
                     return Err(Error::Invalid);
                 }
             }
+            let mut specs = self.page.as_ref().ok_or(Error::Invalid)?.state.panels();
+            if S::records_opens() && body.redirect.is_none() {
+                record_panels::complete(app, &self.path, &mut body, &mut specs)?;
+            }
             // A person's event that wrote nothing cannot have changed the
             // shell or a panel beside the page: it is answered with the page
             // body, and they follow their own wakes and the timer.
@@ -1810,18 +1816,14 @@ impl<S: Side> Session<S> {
             } else {
                 HashSet::new()
             };
-            if matches!(reply, PageReply::InPlace)
-                && body.redirect.is_none()
-                && self
-                    .page
-                    .as_ref()
-                    .is_some_and(|page| !page.state.panels().is_empty())
-            {
-                return Ok(vec![self.page_ahead(db, app, scope, body).await?]);
+            if matches!(reply, PageReply::InPlace) && body.redirect.is_none() && !specs.is_empty() {
+                return Ok(vec![self.page_ahead(db, app, scope, body, specs).await?]);
             }
             // Canonicalize child namespaces before the combined URL, but send
             // the parent first so its anchors exist when fragments arrive.
-            let fragments = self.sync_panels(db, app, token, scope, &untouched).await?;
+            let fragments = self
+                .sync_panels(db, app, token, scope, &untouched, specs)
+                .await?;
             self.anchored = self
                 .panels
                 .keys()
@@ -1912,19 +1914,16 @@ impl<S: Side> Session<S> {
         app: &App,
         scope: &S::Context,
         mut body: LiveBody,
+        specs: Vec<PanelSpec>,
     ) -> Result<Value> {
         let digest = body_digest(&body);
-        let anchors: HashSet<String> = self
-            .page
-            .as_ref()
-            .ok_or(Error::Invalid)?
-            .state
-            .panels()
-            .into_iter()
-            .map(|spec| spec.id)
-            .filter(|id| anchored(&body.html, id))
+        let anchors: HashSet<String> = specs
+            .iter()
+            .filter(|spec| anchored(&body.html, &spec.id))
+            .map(|spec| spec.id.clone())
             .collect();
         let owed = Owed {
+            specs,
             query: body.query.clone(),
             rows: body.rows,
         };
@@ -1957,7 +1956,7 @@ impl<S: Side> Session<S> {
         let scope = self.scope(db, app, token).await?;
         crate::render_fields(db, Some(S::scope(&scope)), async |db| {
             let mut messages = self
-                .sync_panels(db, app, token, &scope, &HashSet::new())
+                .sync_panels(db, app, token, &scope, &HashSet::new(), owed.specs)
                 .await?;
             self.anchored.retain(|id| self.panels.contains_key(id));
             let mut body = LiveBody {
@@ -2192,8 +2191,8 @@ impl<S: Side> Session<S> {
         token: &str,
         scope: &S::Context,
         untouched: &HashSet<String>,
+        specs: Vec<PanelSpec>,
     ) -> Result<Vec<Value>> {
-        let specs = self.page.as_ref().ok_or(Error::Invalid)?.state.panels();
         if specs.len() > PanelSpec::MAX_PER_PAGE {
             return Err(Error::Invalid);
         }
