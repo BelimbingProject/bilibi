@@ -1,10 +1,8 @@
 //! Which companies a role may work in.
 //!
-//! The directory names the tenant's live companies. A current customer, vendor
-//! or prospect relationship marks a trading partner, and a role never reaches
-//! one. The primary company and its hierarchy stay reachable: that group is
-//! who the tenant trades as. A desk is not part of this decision. The whole
-//! tenant shares one answer, so a relationship is current on the tenant's day.
+//! A current customer, vendor or prospect link excludes an outside partner.
+//! The primary hierarchy and companies with explicit staff desks remain
+//! workplaces. The caller's own rights are checked separately (ADR 19).
 use crate::{answers, organisation::Directory};
 use bilibi_database::{Error, Result};
 use bilibi_party_ids::OrganisationId;
@@ -29,8 +27,38 @@ const PARTNER_LINKS_SQL: &str = "SELECT COALESCE(ARRAY(SELECT DISTINCT r.target_
  AND (r.effective_to IS NULL OR r.effective_to>=(SELECT base_company_today($1,NULL))) \
  AND role.code = ANY($3::text[])), '{}')";
 
+/// The primary hierarchy and companies staffed by the tenant stay operating
+/// even when linked. Invitation acceptance needs the same proof before sign-in.
+async fn workplaces_in(client: &dyn ProofClient, tenant: i64) -> Result<Vec<i64>> {
+    let staffed = crate::work_access::staffed_for_work(client, tenant, None).await?;
+    crate::setup::own_ids(client, tenant, staffed).await
+}
+
+async fn is_workplace(
+    client: &dyn ProofClient,
+    tenant: i64,
+    company: OrganisationId,
+) -> Result<bool> {
+    if !crate::work_access::staffed_for_work(client, tenant, Some(company))
+        .await?
+        .is_empty()
+    {
+        return Ok(true);
+    }
+    Ok(crate::setup::own_ids(client, tenant, Vec::new())
+        .await?
+        .binary_search(&company.get())
+        .is_ok())
+}
+
+async fn workplaces(client: &dyn ProofClient, scope: &Scope) -> Result<Vec<i64>> {
+    scope
+        .remembered(answers::Workplaces, workplaces_in(client, scope.tenant()))
+        .await
+}
+
 /// Companies a current customer, vendor or prospect relationship points at.
-pub(crate) async fn trading_targets(client: &dyn ProofClient, scope: &Scope) -> Result<Vec<i64>> {
+async fn trading_targets(client: &dyn ProofClient, scope: &Scope) -> Result<Vec<i64>> {
     let ask = async {
         let row = client
             .query_opt(TRADING_SQL, &[&scope.tenant(), &TRADING])
@@ -72,7 +100,8 @@ pub(crate) async fn partner_links(client: &dyn ProofClient, scope: &Scope) -> Re
 }
 
 /// `Operating` is a company the tenant trades as. `Trading` is a customer,
-/// vendor or prospect. `Missing` is deleted, another tenant, or not a company.
+/// vendor or prospect that does not qualify as a workplace. `Missing` is
+/// deleted, another tenant, or not a company.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OperatingStanding {
     Operating,
@@ -101,8 +130,7 @@ pub async fn operating_standing(
         if Directory.lookup(client, scope, id).await?.is_none() {
             return Ok(OperatingStanding::Missing);
         }
-        let hierarchy = crate::setup::hierarchy_ids(client, scope).await?;
-        if hierarchy.contains(&company) {
+        if is_workplace(client, scope.tenant(), id).await? {
             return Ok(OperatingStanding::Operating);
         }
         let trading = trading_targets(client, scope).await?;
@@ -115,14 +143,13 @@ pub async fn operating_standing(
     scope.remembered(answers::Standing { company }, ask).await
 }
 
-/// Live, unarchived operating companies of the tenant, excluding trading
-/// partners (customers, vendors and prospects outside the primary hierarchy).
+/// Live, unarchived operating companies, excluding outside trading partners.
 pub async fn writable_operating_companies(
     client: &(impl tokio_postgres::GenericClient + Sync),
     scope: &Scope,
 ) -> Result<Vec<OperatingCompany>> {
     let own = crate::setup::own_companies(client, scope).await?;
-    let hierarchy = crate::setup::hierarchy_ids(client, scope).await?;
+    let internal = workplaces(client, scope).await?;
     let trading = trading_targets(client, scope).await?;
     Ok(client
         .query(
@@ -131,7 +158,7 @@ pub async fn writable_operating_companies(
              AND ($2::bigint[] IS NULL OR id = ANY($2::bigint[])) \
              AND (id = ANY($3::bigint[]) OR NOT (id = ANY($4::bigint[]))) \
              ORDER BY lower(name), id",
-            &[&scope.tenant(), &own, &hierarchy, &trading],
+            &[&scope.tenant(), &own, &internal, &trading],
         )
         .await?
         .into_iter()
@@ -143,19 +170,27 @@ pub async fn writable_operating_companies(
         .collect())
 }
 
-/// Whether a company is an operating company of `tenant` (not a trading
-/// partner outside the primary hierarchy), for system-context flows like
-/// invitation acceptance that run before the invitee has a signed-in scope.
+/// Whether a live company belongs to the tenant and is not an outside
+/// partner. Invitation acceptance runs before the invitee has a scope.
 pub async fn is_operating_in(
     client: &(impl tokio_postgres::GenericClient + Sync),
     tenant: i64,
     company: i64,
 ) -> Result<bool> {
-    let hierarchy: Vec<i64> = client
-        .query_one(crate::setup::HIERARCHY_SQL, &[&tenant])
+    let Ok(id) = OrganisationId::new(company) else {
+        return Ok(false);
+    };
+    if client
+        .query_opt(
+            "SELECT 1 FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL",
+            &[&tenant, &company],
+        )
         .await?
-        .get(0);
-    if hierarchy.contains(&company) {
+        .is_none()
+    {
+        return Ok(false);
+    }
+    if is_workplace(client, tenant, id).await? {
         return Ok(true);
     }
     let trading: Vec<i64> = client
@@ -172,13 +207,13 @@ pub async fn operating_companies(
 ) -> Result<Vec<bilibi_tenancy::NamedOrganisation>> {
     let ask = async {
         let listed = Directory.in_scope(client, scope).await?;
-        let hierarchy = crate::setup::hierarchy_ids(client, scope).await?;
+        let internal = workplaces(client, scope).await?;
         let trading = trading_targets(client, scope).await?;
         Ok(listed
             .into_iter()
             .filter(|company| {
                 let id = company.id.get();
-                hierarchy.contains(&id) || !trading.contains(&id)
+                internal.binary_search(&id).is_ok() || !trading.contains(&id)
             })
             .collect())
     };
@@ -194,8 +229,7 @@ pub(crate) fn require_operating(standing: OperatingStanding) -> Result<()> {
 }
 
 /// The tenant's sole live, unarchived operating company, or `None` when there
-/// are none or more than one. Trading partners (current customers, vendors and
-/// prospects outside the primary company's hierarchy) do not create ambiguity
+/// are none or more than one. Outside trading partners do not create ambiguity
 /// for a single-company tenant.
 ///
 /// Accepts a raw `tenant` ID rather than a sealed `Scope` because invitation
@@ -205,10 +239,7 @@ pub async fn sole_writable_operating_company(
     client: &(impl tokio_postgres::GenericClient + Sync),
     tenant: i64,
 ) -> Result<Option<i64>> {
-    let hierarchy: Vec<i64> = client
-        .query_one(crate::setup::HIERARCHY_SQL, &[&tenant])
-        .await?
-        .get(0);
+    let internal = workplaces_in(client, tenant).await?;
     let trading: Vec<i64> = client
         .query_one(TRADING_SQL, &[&tenant, &TRADING])
         .await?
@@ -219,7 +250,7 @@ pub async fn sole_writable_operating_company(
              WHERE tenant_id=$1 AND deleted_at IS NULL AND status<>'archived' \
              AND (id = ANY($2::bigint[]) OR NOT (id = ANY($3::bigint[]))) \
              ORDER BY id LIMIT 2",
-            &[&tenant, &hierarchy, &trading],
+            &[&tenant, &internal, &trading],
         )
         .await?;
     Ok(match rows.as_slice() {

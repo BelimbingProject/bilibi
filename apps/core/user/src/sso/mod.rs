@@ -364,6 +364,15 @@ impl UserService {
         };
         let mut tx = self.mutations.begin(&mut *client, context).await?;
         let (tenant, provider, company, version) = (c.tenant, c.id, c.company, c.version);
+        if let Some(user) = f.user.or(known) {
+            self.sessions
+                .lock_account_credentials(tx.sql(), tenant, user)
+                .await?;
+        }
+        tx.sql().query_opt(
+            "SELECT id FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR NO KEY UPDATE",
+            &[&tenant, &company],
+        ).await?.ok_or(Error::Forbidden)?;
         tx.sql().query_opt("SELECT id FROM user_identity_providers WHERE tenant_id=$1 AND id=$2 AND version=$3 AND enabled FOR SHARE",&[&tenant,&provider,&version]).await?.ok_or(Error::Unauthorized)?;
         tx.sql().query_opt("SELECT id FROM user_identity_flows WHERE tenant_id=$1 AND id=$2 AND state='processing' AND expires_at>clock_timestamp() FOR UPDATE",&[&tenant,&f.id]).await?.ok_or(Error::Unauthorized)?;
         let bound_scope = if f.purpose != "sign_in" {

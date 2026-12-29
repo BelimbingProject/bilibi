@@ -7,6 +7,16 @@ use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::{ProofClient, ProofFuture, Scope};
 use std::sync::{Arc, OnceLock};
 
+/// Company supplies the tenant for a workplace check, including during
+/// invitation acceptance before the account has a signed-in scope.
+pub struct WorkTenant(i64);
+
+impl WorkTenant {
+    pub fn id(&self) -> i64 {
+        self.0
+    }
+}
+
 pub trait WorkAccess: Send + Sync {
     fn companies<'a>(
         &'a self,
@@ -29,6 +39,15 @@ pub trait WorkAccess: Send + Sync {
     ) -> ProofFuture<'a, Vec<OrganisationId>> {
         Box::pin(async { Ok(Vec::new()) })
     }
+    /// Only explicit desks of non-deleted staff can keep a linked workplace
+    /// open. A retained desk row alone is enough to protect a company record
+    /// from partner edits (`staffed`), but cannot grant operational access.
+    fn staffed_for_work<'a>(
+        &'a self,
+        client: &'a dyn ProofClient,
+        tenant: WorkTenant,
+        company: Option<OrganisationId>,
+    ) -> ProofFuture<'a, Vec<OrganisationId>>;
     /// Whether `scope`'s staff account holds an explicit all-desks grant
     /// (every live operating company of the tenant). The default is `false`.
     fn has_all_desks<'a>(
@@ -68,6 +87,20 @@ pub(crate) async fn staffed(
 ) -> Result<Vec<OrganisationId>> {
     match ACCESS.get() {
         Some(access) => access.staffed(client, scope).await,
+        None => Ok(Vec::new()),
+    }
+}
+pub(crate) async fn staffed_for_work(
+    client: &dyn ProofClient,
+    tenant: i64,
+    company: Option<OrganisationId>,
+) -> Result<Vec<OrganisationId>> {
+    match ACCESS.get() {
+        Some(access) => {
+            access
+                .staffed_for_work(client, WorkTenant(tenant), company)
+                .await
+        }
         None => Ok(Vec::new()),
     }
 }
@@ -169,8 +202,8 @@ pub(crate) async fn desk_companies(
 /// The person's desks, the tenant and the role decide the company (ADR 19):
 /// a staff account reaches only the operating companies where it holds an
 /// explicit desk or an explicit all-desks grant, and holds `capability` there
-/// (by a tenant-wide role or an ADR 20 company-bound role). A trading partner
-/// (customer, vendor, prospect) is always refused. The decision is the audited
+/// (by a tenant-wide role or an ADR 20 company-bound role). An outside trading
+/// partner is always refused. The decision is the audited
 /// [`bilibi_authz::authorize_company_proof`]. A browser session or AI
 /// connection must also satisfy that company's sign-in policy (`enforce_sso`).
 /// Company 0 is never read. An archived operating company passes, so a read of

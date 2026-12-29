@@ -377,9 +377,9 @@ impl UserService {
         }
         let scope = self.fresh(tx.sql(), scope).await?;
         bilibi_authz::authorize_key(tx.sql(), &scope, DELETE).await?;
-        self.sessions
-            .lock_account_credentials(tx.sql(), scope.tenant(), user)
-            .await?;
+        let workplaces =
+            crate::desks::lock_staffing_transition(tx, &scope, &self.sessions, &[user], None)
+                .await?;
         let account = self
             .open_account_write(tx, &scope, user, None, DELETE)
             .await?;
@@ -424,6 +424,14 @@ impl UserService {
                 })
             })
             .await?;
+        crate::desks::end_unstaffed_workplaces(
+            tx,
+            &scope,
+            &self.sso_grants,
+            &self.sessions,
+            workplaces,
+        )
+        .await?;
         let ended = self.sessions.revoke(tx, user, None).await?;
         let sessions = self.sessions.clone();
         tx.after_commit(move || sessions.announce(ended));

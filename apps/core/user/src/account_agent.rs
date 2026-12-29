@@ -463,6 +463,10 @@ async fn preview_remove_on(
         ));
     }
     reserve_member_locks(client, scope.tenant(), user, true, None)?;
+    let workplaces = crate::desks::staffed_workplaces(sql, &scope, &[user]).await?;
+    for affected in crate::desks::staffing_accounts(sql, &scope, &workplaces, &[]).await? {
+        client.reserve_account_credentials(scope.tenant(), affected);
+    }
     let name = visible_name(sql, &scope, account.name).await?;
     let label = name.clone().unwrap_or_else(|| format!("member {user}"));
     let mut preview = json!({"summary":format!("Remove {label} from this workspace"),"user_id":user,"keeps_portable_identity":true});

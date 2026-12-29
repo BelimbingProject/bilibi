@@ -17,7 +17,8 @@ Amended 2026-12-28 (company records): the owner decided that a desk is what a us
 
 A person works only in the operating companies they hold a desk in (or every operating company when granted **All desks**), with their role. The rule applies across screens, direct links, API, background jobs and AI.
 
-- **One gate:** `bilibi_company::authorize_work_target` (and `PartyProofs::work_target` for Base) checks four facts together: the role holds the capability at that company (tenant-wide or via an [ADR 20](./20-company-role-assignments.md) company-bound role), the company is a live operating company of the tenant (never a trading partner), the staff account holds a desk there or an explicit all-desks grant (`users.all_desks = true`), and the browser session or AI connection satisfies that company's SSO policy. The primary company and its hierarchy count as operating companies. A current customer, vendor or prospect outside that hierarchy counts as a trading partner. Company 0 is invalid and is not queried. Another tenant’s company and a soft-deleted company are not found.
+- **One gate:** `bilibi_company::authorize_work_target` (and `PartyProofs::work_target` for Base) checks four facts together: the role holds the capability at that company (tenant-wide or via an [ADR 20](./20-company-role-assignments.md) company-bound role), the company is a live operating company of the tenant (outside trading partners are excluded), the staff account holds a desk there or an explicit all-desks grant (`users.all_desks = true`), and the browser session or AI connection satisfies that company's SSO policy. Company 0 is invalid and is not queried. Another tenant’s company and a soft-deleted company are not found.
+- **Which companies count as workplaces.** A live company targeted by a current customer, vendor or prospect link counts as an operating company only if it is the primary company, one of its ancestors or descendants, or has an explicit desk held by a non-deleted staff account. This lets companies trade with one another without closing their workplaces. **All desks** alone never qualifies a linked company. The same rule applies when accepting invitations and provisioning staff through an identity provider.
 - **Batched list and route reach:** `work_companies`, `reaches_work` and `work_keys` (and `PartyProofs::work_organisations`) restrict the candidate operating companies to the person's desks (or all operating companies when `all_desks = true`) and to companies whose sign-in policy the request satisfies, before intersecting with `bilibi_authz::companies_reaching`. Lists and records show only the person's desks.
 - **All desks is an explicit grant.** It covers every live (non-archived) operating company, including companies added later; it never opens an already-archived company, and provider-pinned AI connections stay bounded to their single provider company. See [Managing desks](../../../apps/core/user/README.md#desks) for permissions and what happens when the grant is removed.
 - **Different role on one desk stays possible:** a [company-bound role](./20-company-role-assignments.md) grants its capabilities for one company, subject to desk access.
@@ -50,7 +51,7 @@ Domains that already authorize every company-scoped read and write through `bili
 
 The operator runs Bilibi for tenants. Each tenant is a walled-off customer of Bilibi, with its own users, data, customers, suppliers and customer portal. The tenant's own business may be one company or a group of legal entities.
 
-Desks switch between that group's own companies. Customer and supplier records are contacts the group trades with, never switch targets. Accountants serving separate clients will switch tenants when tenant switching is built (issue 147); the desk switcher does not cross those walls.
+Desks switch between that group's own companies. Outside customers and suppliers are never switch targets. Accountants serving separate clients will switch tenants when tenant switching is built (issue 147); the desk switcher does not cross those walls.
 
 A staff user account belongs to its tenant. A user's desks are their links to workplaces; there is no separate own company and contacts play no part in desk logic. A new account gets a desk in the company where it is created. One desk gives a plain company label; several give a switcher that remembers the last desk used.
 
@@ -70,7 +71,7 @@ ADR 10 established background operation contracts. This decision replaces its af
 
 A company's existing record page has a Staff section (`Access` tab) listing staff who may work in it. Someone with desk-management and company-manage authority ([Core User: Desks](../../../apps/core/user/README.md#desks)) can add or remove a user, including assigning themselves a desk. Every change is audited. The user's existing page presents the same relationship as Desks. These entry points and agent actions call one operation contract.
 
-The switcher follows the account’s effective desk access and [omits trading partners](#desk-is-the-access-gate-for-company-scoped-work).
+The switcher follows the account’s effective desk access and [omits outside trading partners](#desk-is-the-access-gate-for-company-scoped-work).
 
 Work assignment does not create company-specific roles or decide whether a membership can use a tenant-wide operation. [Company records](#company-records) have their own reach rule; permission to edit a record does not itself assign the editor to work there.
 

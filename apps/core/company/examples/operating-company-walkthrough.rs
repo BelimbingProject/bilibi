@@ -435,18 +435,23 @@ async fn main() -> Result<()> {
         "a tenant-wide role without a desk or all_desks is refused",
     )?;
     // Give `one` (user 91) an explicit desk at company 2, and `wide` (user 92)
-    // an explicit desk ONLY at company 1.
+    // an explicit desk ONLY at company 1. Company 2 sits outside the primary
+    // hierarchy. Trading with it must neither remove nor grant a desk.
     client
         .batch_execute(
-            "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,91,2),(1,92,1);",
+            "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,91,2),(1,92,1);
+             INSERT INTO company_relationships(tenant_id,source_organisation_id,target_organisation_id,role_id)
+             SELECT 1, 1, 2, id FROM company_relationship_roles WHERE tenant_id=1 AND code='vendor';",
         )
         .await?;
     let one_scope = app.security.sessions.check(&**client, &one).await?;
     let wide_scope = app.security.sessions.check(&**client, &wide).await?;
     let one_companies = bilibi_company::work_companies(&**client, &one_scope, &[key]).await?;
     require(
-        one_companies.len() == 1 && one_companies[0].id.get() == 2,
-        format!("one-company role with desk reaches {one_companies:?}"),
+        one_scope.current_company().map(|id| id.get()) == Some(2)
+            && one_companies.len() == 1
+            && one_companies[0].id.get() == 2,
+        format!("a vendor link must preserve the staff desk at company 2, got {one_companies:?}"),
     )?;
     require(
         bilibi_company::authorize_work_target(&**client, &one_scope, 2, key)
@@ -460,6 +465,12 @@ async fn main() -> Result<()> {
             Err(Error::Forbidden)
         ),
         "the one-company role does not reach another operating company",
+    )?;
+    let choices = bilibi_company::writable_operating_companies(&**client, &wide_scope).await?;
+    require(
+        choices.iter().any(|company| company.id == 2)
+            && !choices.iter().any(|company| company.id == 9001),
+        "a staffed vendor remains a desk choice and an outside customer does not",
     )?;
     let wide_single_desk = bilibi_company::work_companies(&**client, &wide_scope, &[key]).await?;
     require(
@@ -718,6 +729,34 @@ async fn main() -> Result<()> {
         "tenant 2 has one operating company plus a customer so sole_writable_operating_company must be 100",
     )?;
     db.release();
+
+    // An explicit desk outside the primary hierarchy also counts before sign-in.
+    // Roll back the fixture changes before using this account for the AI checks.
+    let tx = db.get_mut().await?.transaction().await?;
+    tx.execute(
+        "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(2,93,9003)",
+        &[],
+    )
+    .await?;
+    require(
+        bilibi_company::is_operating_in(&*tx, 2, 9003).await?
+            && bilibi_company::sole_writable_operating_company(&*tx, 2)
+                .await?
+                .is_none(),
+        "a staffed customer counts as a second workplace for invitations",
+    )?;
+    tx.execute(
+        "UPDATE users SET deleted_at=now(),status='deleted' WHERE tenant_id=2 AND id=93",
+        &[],
+    )
+    .await?;
+    require(
+        !bilibi_company::is_operating_in(&*tx, 2, 9003).await?
+            && !bilibi_company::is_operating_in(&*tx, 1, 9003).await?
+            && bilibi_company::sole_writable_operating_company(&*tx, 2).await? == Some(100),
+        "a deleted account's desks and another tenant's companies cannot open a workplace",
+    )?;
+    tx.rollback().await?;
 
     // Full access AI connections without desks (ADR 19 + ADR 43):
     let registry = app.services.get::<Registry>("base/agent_api.registry")?;
@@ -1506,10 +1545,11 @@ async fn main() -> Result<()> {
             format!("{case} does not mention company sign-in: {hint}"),
         )?;
     }
+    let router_app = app.clone();
     tokio::spawn(async move {
         let _ = axum::serve(
             listener,
-            bilibi_web::staff_router(app)
+            bilibi_web::staff_router(router_app)
                 .into_make_service_with_connect_info::<std::net::SocketAddr>(),
         )
         .await;
@@ -1647,6 +1687,166 @@ async fn main() -> Result<()> {
     require(
         notice["title"] == "About the withheld company team" && notice["path"] == page.as_str(),
         format!("a connection that may open the record reads its title and page: {told}"),
+    )?;
+
+    db.get()
+        .await?
+        .batch_execute(
+            "UPDATE users SET all_desks=true WHERE tenant_id=1 AND id IN (4,94);
+             INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,94,9001),(1,92,9001);
+             INSERT INTO authz_identity_policies(tenant_id,source,company_id,role_ids)
+             SELECT 1,'walkthrough-desk',9001,ARRAY[role_id] FROM principal_roles
+             WHERE tenant_id=1 AND user_id=94 LIMIT 1;
+             INSERT INTO authz_identity_roles(tenant_id,source,user_id,role_id)
+             SELECT 1,source,account,unnest(role_ids) FROM authz_identity_policies
+             CROSS JOIN unnest(ARRAY[4,92,94]) AS account
+             WHERE tenant_id=1 AND source='walkthrough-desk';",
+        )
+        .await?;
+    db.release();
+    let connection = "b".repeat(32);
+    let client = db.get().await?;
+    let scim_provider: i64 = client.query_one(
+        "INSERT INTO user_identity_providers(tenant_id,company_id,public_id,configured_by,method)
+         VALUES(1,9001,$1,4,'oidc') RETURNING id",
+        &[&connection],
+    ).await?.get(0);
+    let scim_token = "a".repeat(64);
+    let settings = app
+        .services
+        .get::<bilibi_base::settings::Settings>("base/settings.store")?;
+    let sealed = settings.seal_owned(
+        "core/user.scim.token",
+        1,
+        scim_provider,
+        &json!({"token":scim_token}),
+    )?;
+    let runtime = settings.seal_owned(
+        "core/user.sso.connection",
+        1,
+        scim_provider,
+        &json!({"configuration":bilibi_core::user::IdentityConfiguration::default()}),
+    )?;
+    client.execute(
+        "UPDATE user_identity_providers SET sealed_scim_token=$2,sealed_runtime=$3 WHERE tenant_id=1 AND id=$1",
+        &[&scim_provider, &sealed, &runtime],
+    ).await?;
+    client.execute(
+        "INSERT INTO authz_identity_policies(tenant_id,source,company_id,role_ids) VALUES(1,$1,9001,'{}')",
+        &[&format!("core.user.scim.{scim_provider}")],
+    ).await?;
+    db.release();
+    let removal_token = app
+        .user
+        .login(db, "two-desks@example.test", password)
+        .await?
+        .token;
+    for remaining_staff in [true, false] {
+        let client = db.get().await?;
+        if !remaining_staff {
+            client
+                .batch_execute(
+                    "DELETE FROM user_desks WHERE tenant_id=1 AND user_id=92 AND company_id=9001;
+                     INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,94,9001);",
+                )
+                .await?;
+        }
+        client
+            .execute(
+                "UPDATE users SET last_desk_id=9001 WHERE tenant_id=1 AND id IN (92,94)",
+                &[],
+            )
+            .await?;
+        db.release();
+        app.user
+            .set_desk(db, &admin_browser, 9001, 94, false)
+            .await?;
+
+        let client = db.get().await?;
+        let states = client
+            .query(
+                "SELECT last_desk_id, EXISTS(SELECT 1 FROM authz_identity_roles r
+                 WHERE r.tenant_id=u.tenant_id AND r.user_id=u.id AND r.source='walkthrough-desk')
+                 FROM users u WHERE u.tenant_id=1 AND u.id IN (92,94) ORDER BY u.id",
+                &[],
+            )
+            .await?;
+        let session = app.security.sessions.check(&**client, &removal_token).await;
+        let session_matches = if remaining_staff {
+            session.is_ok()
+        } else {
+            matches!(session, Err(Error::Unauthorized))
+        };
+        require(
+            states.len() == 2 && states.iter().all(|state| {
+                state.get::<_, Option<i64>>(0) == remaining_staff.then_some(9001)
+                    && state.get::<_, bool>(1) == remaining_staff
+            })
+                && session_matches
+                && bilibi_company::is_operating_in(&**client, 1, 9001).await? == remaining_staff,
+            format!("desk removal preserves access only while someone staffs the customer (remaining staff: {remaining_staff})"),
+        )?;
+        require(
+            app.security.sessions.check(&**client, &wide).await.is_ok() == remaining_staff
+                && app.security.sessions.check(&**client, &admin_token).await.is_ok(),
+            "workplace closure revokes the affected All desks session and preserves the acting administrator session",
+        )?;
+        require(
+            client.query_opt(
+                "SELECT 1 FROM authz_identity_roles WHERE tenant_id=1 AND source='walkthrough-desk' AND user_id=4",
+                &[],
+            ).await?.is_some() == remaining_staff,
+            "the acting administrator loses the workplace provider role when the workplace closes",
+        )?;
+        db.release();
+    }
+    let result = app
+        .user
+        .scim_request(
+            db,
+            bilibi_core::user::ScimRequest {
+                connection: &connection,
+                bearer: &scim_token,
+                method: "POST",
+                resource: "Users",
+                id: None,
+                query: &Default::default(),
+                body: json!({
+                    "schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],
+                    "userName":"closed-workplace@example.test",
+                    "displayName":"Closed workplace"
+                }),
+            },
+        )
+        .await;
+    require(
+        matches!(result, Err(error) if error.status == 403),
+        "SCIM cannot reopen the closed workplace",
+    )?;
+
+    db.get().await?.batch_execute(
+        "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,94,9001);
+         INSERT INTO authz_identity_roles(tenant_id,source,user_id,role_id)
+         SELECT 1,source,92,unnest(role_ids) FROM authz_identity_policies
+         WHERE tenant_id=1 AND source='walkthrough-desk';
+         UPDATE companies SET status='archived' WHERE tenant_id=1 AND id=9001;
+         INSERT INTO sessions(id,tenant_id,user_id,csrf,expires_at,company_id,authentication_authority)
+         VALUES(repeat('e',64),1,4,'expired-csrf',now()-interval '1 day',9001,'portable');",
+    ).await?;
+    db.release();
+    app.user.remove_membership(db, &admin_browser, 94).await?;
+    let client = db.get().await?;
+    require(
+        !bilibi_company::is_operating_in(&**client, 1, 9001).await?
+            && client.query_opt(
+                "SELECT 1 FROM authz_identity_roles WHERE tenant_id=1 AND source='walkthrough-desk' AND user_id=92",
+                &[],
+            ).await?.is_none(),
+        "deleting the last staffed membership at an archived workplace revokes the other account's provider role",
+    )?;
+    require(
+        app.security.sessions.check(&**client, &admin_token).await.is_ok(),
+        "an expired session at the closed workplace does not revoke the administrator's live session",
     )?;
     Ok(())
 }
