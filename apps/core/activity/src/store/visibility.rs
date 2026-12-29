@@ -1,6 +1,7 @@
-//! Visibility proofs for `base/records`, single-record and batched.
-use super::{get, reader, MINE};
+//! Visibility proofs for `base/records` and activity row actions.
+use super::{get, own, reader, MINE};
 use crate::Activity;
+use bilibi_authz::{holds_proof, reach_proof, Reach};
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::{ProofClient, ReadClient, Scope};
 use std::collections::{BTreeMap, BTreeSet};
@@ -97,4 +98,56 @@ pub(crate) async fn readable_proof_many(
         }
     }
     Ok(readable)
+}
+
+/// Presentation only. Writes still recheck the locked activity in authorize_edit.
+/// Evaluate team reach against the assignees on the page, using the same Authz
+/// predicate as reach_admits with no filing team.
+pub(crate) async fn editable_rows(
+    client: &dyn ReadClient,
+    scope: &Scope,
+    entries: &[Activity],
+) -> Result<BTreeSet<i64>> {
+    let mut editable = BTreeSet::new();
+    if entries.is_empty() || !holds_proof(client, scope, crate::MANAGE).await? {
+        return Ok(editable);
+    }
+    let mut others = Vec::new();
+    for activity in entries {
+        if activity.shape() == crate::Shape::Note {
+            continue;
+        }
+        if own(scope, activity) {
+            editable.insert(activity.id);
+        } else {
+            others.push(activity);
+        }
+    }
+    if others.is_empty() {
+        return Ok(editable);
+    }
+    match reach_proof(client, scope, crate::MANAGE_ALL).await? {
+        Some(Reach::All) => editable.extend(others.iter().map(|a| a.id)),
+        Some(Reach::Team) => {
+            let owners: Vec<_> = others.iter().map(|a| a.assignee_user_id).collect();
+            let sql = format!(
+                "SELECT u.id FROM unnest($3::bigint[]) u(id) WHERE {}",
+                Reach::Team.predicate("u.id", None)
+            );
+            let admitted: BTreeSet<i64> = client
+                .query(&sql, &[&scope.tenant(), &scope.user(), &owners])
+                .await?
+                .iter()
+                .map(|row| row.get(0))
+                .collect();
+            editable.extend(
+                others
+                    .iter()
+                    .filter(|a| admitted.contains(&a.assignee_user_id))
+                    .map(|a| a.id),
+            );
+        }
+        Some(Reach::Own) | None => {}
+    }
+    Ok(editable)
 }

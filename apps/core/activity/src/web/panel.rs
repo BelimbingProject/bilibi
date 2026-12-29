@@ -213,10 +213,9 @@ impl Panel {
         Ok(())
     }
 
-    async fn row(
+    fn row(
         &self,
-        db: &Db,
-        scope: &Scope,
+        editable: bool,
         clock: &Clock,
         activity: &Activity,
         names: &HashMap<i64, String>,
@@ -258,8 +257,6 @@ impl Panel {
                 bilibi_ui::flex_table::Cell::instant(clock.instant(activity.when()))
             },
         );
-        let editable = activity.shape() != Shape::Note
-            && self.pages.activities.may_edit(db, scope, activity).await?;
         if editable && !activity.is_closed() && activity.shape().closing().is_some() {
             row.actions.push(&render(IconButton {
                 id: &format!("{}-close-{id}", self.anchor),
@@ -326,9 +323,17 @@ impl Panel {
         let users: Vec<i64> = page.entries.iter().map(|a| a.assignee_user_id).collect();
         let names = self.pages.names(db, scope, &users).await?;
         let soon = self.pages.activities.imminent_window(db, scope).await?;
+        let editable =
+            crate::store::editable_rows(&**db.get().await?, scope, &page.entries).await?;
         let mut rows = Vec::with_capacity(page.entries.len());
         for activity in &page.entries {
-            rows.push(self.row(db, scope, &clock, activity, &names, soon).await?);
+            rows.push(self.row(
+                editable.contains(&activity.id),
+                &clock,
+                activity,
+                &names,
+                soon,
+            )?);
         }
         let anchor = self.anchor.clone();
         let may_create = self.pages.activities.may_create(db, scope).await?;

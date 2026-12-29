@@ -607,10 +607,9 @@ impl Index {
         Ok(None)
     }
 
-    async fn row(
+    fn row(
         &self,
-        db: &Db,
-        scope: &Scope,
+        editable: bool,
         clock: &Clock,
         activity: &Activity,
         related: Option<&bilibi_records::Resolved>,
@@ -664,8 +663,6 @@ impl Index {
                 bilibi_ui::flex_table::Cell::instant(clock.instant(activity.when()))
             },
         );
-        let editable = activity.shape() != Shape::Note
-            && self.pages.activities.may_edit(db, scope, activity).await?;
         if editable && !activity.is_closed() && activity.shape().closing().is_some() {
             row.actions.push(&render(IconButton {
                 id: &format!("activities-close-{id}"),
@@ -1240,12 +1237,19 @@ impl Index {
             }
         }
         let soon = self.pages.activities.imminent_window(db, scope).await?;
+        let editable =
+            crate::store::editable_rows(&**db.get().await?, scope, &page.entries).await?;
         let mut rows = Vec::with_capacity(page.entries.len());
         for activity in &page.entries {
             let related = activity.related.as_ref().and_then(|_| named.next());
-            let mut row = self
-                .row(db, scope, clock, activity, related, &names, soon)
-                .await?;
+            let mut row = self.row(
+                editable.contains(&activity.id),
+                clock,
+                activity,
+                related,
+                &names,
+                soon,
+            )?;
             let tags: String = activity
                 .tags
                 .iter()
