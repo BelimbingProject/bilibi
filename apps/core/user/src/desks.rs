@@ -640,7 +640,7 @@ async fn remove_desk_in(
         }
         affected.push(user);
     }
-    end_lost_workplace_sessions(tx, &service.sessions, affected).await?;
+    end_lost_workplace_sessions(tx, scope, &service.sessions, affected).await?;
     Ok(true)
 }
 
@@ -734,7 +734,7 @@ pub(crate) async fn end_unstaffed_workplaces(
             affected.extend(closed_workplace(tx, scope, grants, company, None).await?);
         }
     }
-    end_lost_workplace_sessions(tx, sessions, affected).await
+    end_lost_workplace_sessions(tx, scope, sessions, affected).await
 }
 
 async fn closed_workplace(
@@ -786,6 +786,7 @@ async fn clear_lost_desk(
 
 async fn end_lost_workplace_sessions(
     tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
     sessions: &std::sync::Arc<bilibi_session::Sessions>,
     mut users: Vec<i64>,
 ) -> Result<()> {
@@ -794,9 +795,23 @@ async fn end_lost_workplace_sessions(
     if users.is_empty() {
         return Ok(());
     }
+    if users
+        .iter()
+        .any(|&user| crate::desks_all::viewed_through(scope, user))
+    {
+        return Err(Error::Refused(
+            "Stop viewing as someone else before removing workplace access for this account."
+                .into(),
+        ));
+    }
     let mut ended = Vec::new();
     for user in users {
-        ended.extend(sessions.revoke(tx, user, None).await?);
+        let revoked = if user == scope.user() && scope.principal().is_none() {
+            sessions.revoke_others(tx, scope).await?
+        } else {
+            sessions.revoke(tx, user, None).await?
+        };
+        ended.extend(revoked);
     }
     let sessions = sessions.clone();
     tx.after_commit(move || sessions.announce(ended));
