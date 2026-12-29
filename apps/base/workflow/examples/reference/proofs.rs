@@ -367,9 +367,45 @@ pub async fn bell(db: &mut Db, services: &Services, engine: &Engine, scope: &Sco
             .await?;
         tx.commit().await?;
     }
-    // Age the last submission past its 24-hour deadline in this disposable fixture.
-    client.execute("UPDATE base_workflow_approval_requests SET activated_at=now()-interval '2 days', submitted_at=now()-interval '2 days' WHERE tenant_id=1 AND subject_id=14 AND case_key='reference.approval'", &[]).await?;
+    // A partial vote must leave only the other seat open, and only for another person.
+    let id = client.query_one(
+        "UPDATE base_workflow_approval_requests
+         SET activated_at='2024-02-28 23:59:59.120000+00', submitted_at='2024-02-28 23:59:59.120000+00'
+         WHERE tenant_id=$1 AND subject_id=14 AND case_key='reference.approval' RETURNING id",
+        &[&scope.tenant()],
+    ).await?.get(0);
     db.release();
+    let item = engine.approval_detail(db, &preparer, id).await?;
+    let mut vote = bilibi_workflow::ActionRequest::new(
+        "reference.approval.decide",
+        "bell:first-vote",
+        item.subject_version,
+    );
+    vote.payload = serde_json::json!({
+        "request": id, "version": item.request.version, "routing_version": item.request.routing_version,
+        "stage": "review", "seat": "reviewer", "approve": true, "reason": "Checked", "input": {}
+    });
+    engine
+        .execute_action(db, &preparer, "reference.record", 14, vote)
+        .await?;
+    let overdue = engine
+        .my_approvals(
+            db,
+            scope,
+            &bilibi_workflow::ApprovalQuery {
+                limit: 100,
+                overdue: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+    check(
+        overdue.entries.len() == 1
+            && overdue.entries[0].request.id == id
+            && overdue.entries[0].seats == ["second"]
+            && overdue.entries[0].due_at.as_deref() == Some("2024-02-29T23:59:59.120000Z"),
+        "only the remaining seat is overdue with the exact UTC deadline",
+    )?;
     let waiting = engine
         .my_approvals(
             db,
@@ -434,8 +470,8 @@ pub async fn bell(db: &mut Db, services: &Services, engine: &Engine, scope: &Sco
     check(
         own.lists
             .iter()
-            .any(|group| group.key == "base.workflow.approvals" && group.count == 12),
-        "a preparer who may decide sees their own requests",
+            .any(|group| group.key == "base.workflow.approvals" && group.count == 11),
+        "the preparer sees their other requests but cannot vote twice",
     )?;
     let first = list.items.first().ok_or(Error::NotFound)?;
     check(
@@ -574,6 +610,13 @@ async fn publish(
         .await?;
     let mut policy = super::default_approval_policy(&super::APPROVAL_CASE);
     policy.allow_preparer = allow_preparer;
+    if allow_preparer {
+        let mut second = policy.stages[0].seats[0].clone();
+        second.key = "second".into();
+        second.label = "Second reviewer".into();
+        second.reminder_hours = Some(48);
+        policy.stages[0].seats.push(second);
+    }
     let client = db.get_mut().await?;
     let mut tx = boundary
         .begin(client, scope.mutation_context("reference.approval.policy"))

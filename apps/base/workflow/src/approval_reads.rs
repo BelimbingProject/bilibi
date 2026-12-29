@@ -16,6 +16,24 @@ use tokio_postgres::{Row, Transaction};
 /// this many, then shows `N+`.
 const BELL_APPROVALS: usize = 99;
 
+// Keep votes and activation time on the same snapshot as the request version.
+// The (tenant_id, request_id, stage_key, seat_key) index bounds the lookup.
+// Aggregate only the facts needed for eligibility, preserving one row per request.
+pub(crate) const ITEM_SELECT: &str = r#"
+    SELECT id, company_id, case_key, subject_type, subject_id, revision,
+           policy_id, stages, stage_index, state, version, routing_version,
+           initiator, prior_request, run_id, controls, activated_at,
+           to_char(submitted_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS submitted,
+           to_char(activated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS stage_started,
+           COALESCE((
+               SELECT jsonb_agg(jsonb_build_object(
+                   'seat_key', d.seat_key, 'stage_key', d.stage_key, 'identities', d.identities))
+               FROM base_workflow_approval_decisions d
+               WHERE d.tenant_id=r.tenant_id AND d.request_id=r.id
+           ), '[]'::jsonb) AS prior_decisions
+    FROM base_workflow_approval_requests r
+    WHERE r.tenant_id=$1"#;
+
 // Only fetch requests for the runs the owner admitted on this page. Keep
 // decoding and eligibility in candidate order, up to the caller's limit.
 async fn awaiting_by_run(
@@ -30,13 +48,7 @@ async fn awaiting_by_run(
     let runs: Vec<_> = candidates.iter().map(|c| c.item.run_id).collect();
     let rows = sql
         .query(
-            r#"SELECT id, company_id, case_key, subject_type, subject_id, revision,
-                      policy_id, stages, stage_index, state, version, routing_version,
-                      initiator, prior_request, run_id, controls, activated_at,
-                      to_char(submitted_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS submitted,
-                      to_char(activated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS stage_started
-               FROM base_workflow_approval_requests
-               WHERE tenant_id=$1 AND run_id=ANY($2) AND state='awaiting'"#,
+            &format!("{ITEM_SELECT} AND r.run_id=ANY($2) AND r.state='awaiting'"),
             &[&scope.tenant(), &runs],
         )
         .await?;
@@ -120,7 +132,7 @@ impl Engine {
                 if query.company.is_some_and(|c| c != saved.company) {
                     continue;
                 }
-                match self.approval_item(sql, &scope, saved, &ids).await {
+                match self.approval_item(sql, &scope, saved, row, &ids).await {
                     Ok(mut item) => {
                         item.submitted_at = row.get("submitted");
                         item.stage_started_at = row.get("stage_started");
