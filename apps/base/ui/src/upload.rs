@@ -11,8 +11,9 @@
 //! the `forms::file_input` macro (an [`FileInput`] built by
 //! [`Uploads::input`]) and, in the page event that acts on the files,
 //! takes the completed bytes with
-//! [`Uploads::consume`]. Bytes never leave this buffer any other way, and
-//! they go with the mounted state when it is dropped.
+//! [`Uploads::consume`]. An owner may also borrow completed bytes through
+//! [`Uploads::ready`] or share them with a short-lived reader through
+//! [`UploadEntry::share`].
 //!
 //! A resumable spec ([`UploadSpec::resumable`], issue 141's second phase)
 //!: while the installation has a staging disk, its
@@ -28,8 +29,8 @@
 //! and a chunk must continue exactly where the last one ended. A frame is
 //! `u32 id, u32 offset, bytes` with `bytes` at most [`CHUNK_SIZE`]. The bytes
 //! every buffer of a process holds are counted in one [`UploadBudget`], from
-//! the chunk that brought them until the owner consumes them or the entry
-//! goes, so many pages cannot each hold a file's worth of memory: a chunk
+//! the chunk that brought them until the entry and its last reader let go,
+//! so many pages cannot each hold a file's worth of memory: a chunk
 //! that does not fit marks its entry [`UploadError::Busy`].
 mod input;
 mod preview;
@@ -275,21 +276,47 @@ pub struct UploadEntry {
     pub name: String,
     pub size: u64,
     pub content_type: String,
-    bytes: Vec<u8>,
-    /// What `bytes` takes of the process's [`UploadBudget`], one share per
-    /// chunk; given back when the entry goes or is refused.
-    held: Vec<Held>,
+    buffer: Arc<UploadBuffer>,
     /// A resumable entry's SHA-256 and the bytes staged so far, while they
-    /// wait on Media's disk; `None` once they are held in `bytes`.
+    /// wait on Media's disk; `None` once they are held in `buffer`.
     staged: Option<([u8; 32], u64)>,
     pub error: Option<UploadError>,
 }
 
+/// A completed upload and its reservation in the process upload budget.
+/// Only the host can append, and only before the first reader can share it.
+#[derive(Default)]
+pub struct UploadBuffer {
+    bytes: Vec<u8>,
+    held: Vec<Held>,
+}
+
+impl std::fmt::Debug for UploadBuffer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UploadBuffer")
+            .field("size", &self.bytes.len())
+            .finish()
+    }
+}
+
+impl UploadBuffer {
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
 impl UploadEntry {
+    /// Share a completed file with a mount-owned reader without a second
+    /// allocation. Cancel on replacement or close, and check the entry id
+    /// again before applying a result. Drop the share as soon as read.
+    pub fn share(&self) -> Option<Arc<UploadBuffer>> {
+        self.done().then(|| self.buffer.clone())
+    }
+
     pub fn received(&self) -> u64 {
         match self.staged {
             Some((_, received)) => received,
-            None => self.bytes.len() as u64,
+            None => self.buffer.bytes.len() as u64,
         }
     }
 
@@ -451,7 +478,7 @@ impl Uploads {
             .filter(|entry| entry.upload == name && entry.done())
             .map(|entry| ReadyFile {
                 name: &entry.name,
-                bytes: &entry.bytes,
+                bytes: entry.buffer.bytes(),
             })
             .collect()
     }
@@ -467,7 +494,12 @@ impl Uploads {
                 files.push(UploadedFile {
                     name: entry.name,
                     content_type: entry.content_type,
-                    bytes: entry.bytes,
+                    // Ordinarily this moves the buffer. A save need not wait
+                    // for a concurrent reader to release its own reference.
+                    bytes: match Arc::try_unwrap(entry.buffer) {
+                        Ok(buffer) => buffer.bytes,
+                        Err(shared) => shared.bytes.clone(),
+                    },
                 });
             } else {
                 kept.push(entry);
@@ -556,8 +588,7 @@ impl Uploads {
                 name: client.name,
                 size: client.size,
                 content_type: client.content_type,
-                bytes: Vec::new(),
-                held: Vec::new(),
+                buffer: Arc::default(),
                 staged: None,
                 error,
             };
@@ -653,9 +684,11 @@ impl Uploads {
         if entry.error.is_some() || entry.staged.is_none() || bytes.len() as u64 != entry.size {
             return None;
         }
-        entry.held = vec![Held::take(budget, entry.size, limit)?];
+        entry.buffer = Arc::new(UploadBuffer {
+            bytes,
+            held: vec![Held::take(budget, entry.size, limit)?],
+        });
         entry.staged = None;
-        entry.bytes = bytes;
         Some(ChunkOutcome {
             received: entry.received(),
             size: entry.size,
@@ -668,8 +701,7 @@ impl Uploads {
     pub fn interrupt(&mut self, id: u64) {
         if let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) {
             entry.error = Some(UploadError::Interrupted);
-            entry.bytes = Vec::new();
-            entry.held = Vec::new();
+            entry.buffer = Arc::default();
             entry.staged = None;
         }
     }
@@ -704,18 +736,18 @@ impl Uploads {
             || entry.received() + bytes.len() as u64 > entry.size
         {
             entry.error = Some(UploadError::Interrupted);
-            entry.bytes = Vec::new();
-            entry.held = Vec::new();
+            entry.buffer = Arc::default();
             return Err(Some(UploadError::Interrupted));
         }
         let Some(held) = Held::take(budget, bytes.len() as u64, limit) else {
             entry.error = Some(UploadError::Busy);
-            entry.bytes = Vec::new();
-            entry.held = Vec::new();
+            entry.buffer = Arc::default();
             return Err(Some(UploadError::Busy));
         };
-        entry.held.push(held);
-        entry.bytes.extend_from_slice(bytes);
+        // share() is only available on a complete entry, refused above.
+        let buffer = Arc::get_mut(&mut entry.buffer).ok_or(None)?;
+        buffer.held.push(held);
+        buffer.bytes.extend_from_slice(bytes);
         Ok(ChunkOutcome {
             received: entry.received(),
             size: entry.size,

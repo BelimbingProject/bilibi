@@ -520,6 +520,7 @@ dependencies = [
  "inventory",
  "jiff",
  "serde_json",
+ "sha2 0.11.1",
  "tokio",
  "tokio-postgres",
  "url",

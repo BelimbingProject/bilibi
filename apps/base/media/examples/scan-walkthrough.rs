@@ -20,7 +20,9 @@
 //! bytes, purge and its removal job, and the audit trail. `no-scanner` shows
 //! the policy without a scanner: `when_available` stores unscanned, `required`
 //! refuses, and the quarantine list over more than 10,000 unscanned files
-//! counts at most that many while every file stays reachable by id. `serve` runs the real Bilibi host with the fixture scanner (unless
+//! counts at most that many while every file stays reachable by id. `pdf-text`
+//! checks `Media::pdf_text` and `UploadEntry::share` against the real sandbox
+//! (`support/pdf_text.rs`). `serve` runs the real Bilibi host with the fixture scanner (unless
 //! `BILIBI_SCAN_FIXTURE=none`), the fixture ticket owner and the executor, for
 //! the Malware scan page and `/media/attachments/{public_id}`.
 //!
@@ -55,6 +57,9 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio_postgres::Client;
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
+
+#[path = "support/pdf_text.rs"]
+mod pdf_text;
 
 const TICKET: &str = "walkthrough.ticket";
 /// The fixture's mail import: a declared principal the ticket owner accepts.
@@ -417,6 +422,7 @@ async fn main() -> DbResult<()> {
     let db = &mut unit;
     match std::env::args().nth(1).as_deref() {
         Some("serve") => serve(&pool, db).await,
+        Some("pdf-text") => pdf_text::run(&pool, db).await,
         Some("no-scanner") => no_scanner(&pool, db).await,
         None | Some("prepare") => prepare(&pool, db).await,
         Some(_) => Err(bilibi_database::Error::Invalid),

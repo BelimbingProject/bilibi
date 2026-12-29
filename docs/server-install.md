@@ -99,6 +99,22 @@ Rocky Linux and RHEL keep SELinux enforcing. The installer labels Bilibi's writa
 
 On Rocky Linux and RHEL, the installer starts firewalld without removing or changing existing services. It adds only the standard `http` and `https` services. The Bilibi backend remains bound to `127.0.0.1` and is not opened in the firewall.
 
+For applications that read text from unsaved PDFs, install [the Media reader dependencies](../apps/base/media/README.md#text-from-an-unsaved-pdf) on each application server. Check both `pdfinfo` and `pdftotext` as the service account under the service’s `NoNewPrivileges=yes` restriction. Run the following command once for each tool, replacing `pdfinfo` with `pdftotext` on the second run.
+
+```sh
+sudo -u <service-account> setpriv --no-new-privs \
+  /usr/bin/prlimit --as=268435456 --cpu=2 --core=0 --fsize=0 --nofile=64 -- \
+  /usr/bin/bwrap --unshare-all --unshare-user --disable-userns --die-with-parent --new-session --cap-drop ALL \
+  --ro-bind /usr/lib /usr/lib --symlink usr/lib lib \
+  --ro-bind-try /usr/lib64 /usr/lib64 --symlink usr/lib64 lib64 \
+  --ro-bind-try /usr/share/poppler /usr/share/poppler \
+  --ro-bind /usr/bin/pdfinfo /reader --remount-ro / /reader -v
+```
+
+PDF text reading is not yet supported under `bilibi@.service` on Ubuntu 24.04. Keep the host and service protections enabled. If the tools or sandbox cannot start, the reader returns `PdfReaderUnavailable`.
+
+Follow-up: document a supported setup for this service on Ubuntu 24.04.
+
 ## What the script creates
 
 Each instance lives in one folder:

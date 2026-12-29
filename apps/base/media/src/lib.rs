@@ -16,6 +16,7 @@ mod contributions;
 mod images;
 mod install;
 mod owner;
+mod pdf_text;
 mod quarantine;
 mod reconcile;
 mod response;
@@ -103,6 +104,10 @@ pub enum Error {
     DisallowedType,
     #[error("File type detection is unavailable on this host")]
     MimeDetectionUnavailable,
+    #[error("PDF text reading is unavailable on this host")]
+    PdfReaderUnavailable,
+    #[error("Choose a PDF with 5 pages or fewer.")]
+    TooManyPdfPages,
     #[error("The upload could not be inspected")]
     InvalidUpload,
     #[error("The upload rules are invalid")]

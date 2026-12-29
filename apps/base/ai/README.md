@@ -11,6 +11,8 @@
 | Call | Answers |
 |---|---|
 | `generate(db, scope, Request)` | `Answer::Generated { text, provider, model, interaction_id }` or `Answer::Unavailable { reason }`; `Err` only for an invalid request or an infrastructure failure |
+| `default_destination(client, scope)` | The enabled default provider name and opaque revision for a person, or `None`. Uses the active company. |
+| `generate_at(db, scope, Request, revision)` | Like `generate`, for a person with `provider: None`. Bind the action to the revision shown with the provider name. A change of name, address, model or locality returns `NotConfigured` without sending. The revision conveys no authority. |
 | `availability(client, scope, provider, company)` | `Available { provider, model }` or `Unavailable(Disabled \| NotConfigured \| BudgetExhausted)`, from settings and today's system-principal budget alone: no call, no key read, no row. Pass `company` when a system principal handles one company's records so its `ai.company_enabled` switch is checked. Use it to hide or skip an AI action |
 | `interactions`, `interaction` | the log, behind `admin.system.ai-interaction.list` |
 | `base.ai.interaction.list`, `base.ai.interaction.get` | the same rows for an AI bot, behind the same capability. Metadata only: the log stores no prompt or reply text |
@@ -28,8 +30,8 @@ let answer = ai.generate(db, &scope, Request {
 }).await?;
 ```
 
-- **Never call `generate` while holding a pooled connection or a transaction.** It reads settings on a short connection, releases it before the HTTP call, and writes its row on another.
-- **Invalid (`Err(Invalid)`):** an unregistered module, empty instructions, instructions over 20,000 or text over 200,000 characters, a malformed provider name, a zero deadline. No row.
+- **Never call `generate` or `generate_at` while holding a pooled connection or a transaction.** It reads settings on a short connection, releases it before the HTTP call, and writes its row on another.
+- **Invalid (`Err(Invalid)`):** an unregistered module, empty instructions, instructions over 20,000 or text over 200,000 characters, a malformed provider name, a zero deadline, or (for `generate_at`) a system principal or named provider. No row.
 - **Output is untrusted.** Render it escaped; never act on it without a person's reviewed write through your operation contract. Two bounded exceptions apply (ADR 34): an approved watcher's AI observation, whose answer can only pick a label that decides whether actions a person approved run ([Watchers](../watchers/README.md#ai-observations)); and an approved Domain system principal replying to the same party in the same conversation from tenant-public knowledge with citations and an AI label, never applying a write or naming an action, record or input.
 
 ## Reasons for "unavailable"
@@ -37,7 +39,7 @@ let answer = ai.generate(db, &scope, Request {
 | Reason | When | Model called |
 |---|---|---|
 | `disabled` | `ai.enabled` off; for a person, their company has `ai.company_enabled` off, the scope has no company, or `request.company` differs from it; for Watchers, the tenant has `ai.automation_enabled` off; for a Domain system principal, the principal is not registered in `base/ai.system_callers` for `request.module` or the tenant has `ai.domain_enabled` off; or for either system principal handling one company's records (`company: Some(id)`), that company has `ai.company_enabled` off | no |
-| `not_configured` | no provider listed, or none by the requested name | no |
+| `not_configured` | no provider listed, none by the requested name, or (for `generate_at`) the default provider's name, address, model or locality changed since `revision` was read | no |
 | `budget_exhausted` | for a system principal (`watchers` or an approved Domain caller), `ai.system_calls_per_day` is `0` or the tenant's daily (UTC) system-principal call budget is used up | no |
 | `timeout` | no reply within the deadline: the smaller of the request's and `ai.timeout_seconds`; the call is cut off 2 s after it in any case | yes |
 | `provider_error` | HTTP error, a redirect, an unreachable server, a reply that is not chat-completions JSON, or an empty or over-long (200,000 characters) answer | yes |
@@ -99,6 +101,6 @@ The contributed daily schedule `base/ai-interaction-retention` (03:41 UTC) delet
 - hosted providers at a loopback address or name refused before any connection, the same address reached when marked local;
 - the installation, company, automation and domain switches (including company `ai.company_enabled` opt-out for system principals), `disabled`, `not_configured`, and `ai.system_calls_per_day` (`budget_exhausted`, including `0` and daily cap exhaustion) with no model call;
 - invalid requests;
-- a generated answer, timeouts, HTTP error, malformed and empty replies, redirect, unreachable server;
+- `default_destination` and `generate_at` (a routing change under the same provider name returns `not_configured` without sending), a generated answer, timeouts, HTTP error, malformed and empty replies, redirect, unreachable server;
 - no pooled connection held while the provider works;
 - one text-free row per call, tenant isolation, the operator pages, and retention only through the schedule.

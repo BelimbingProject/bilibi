@@ -36,6 +36,24 @@ pub const CUT_OFF_GRACE: Duration = Duration::from_secs(2);
 /// The largest reply body read from a provider.
 const REPLY_BYTES_MAX: u64 = 4 << 20;
 
+/// The default recipient a person can choose. Keep the revision with the
+/// action as rendered. It identifies the configuration, not permission.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Destination {
+    pub provider: String,
+    pub revision: String,
+}
+
+impl Provider {
+    // A name can be reused for a different server. Keep the address out of
+    // the page and operation payload, and bind all routing choices together.
+    fn revision(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let routing = json!([self.name, self.base_url, self.model, self.local]);
+        data_encoding::HEXLOWER.encode(&Sha256::digest(routing.to_string()))
+    }
+}
+
 /// What the settings and budget allow, before any call.
 enum Configured {
     Ready {
@@ -194,6 +212,41 @@ impl Ai {
         )
     }
 
+    /// The current default for a person's explicit action. Like availability,
+    /// this reads no key, logs no interaction and sends nothing.
+    pub async fn default_destination(
+        &self,
+        client: &dyn ReadClient,
+        scope: &Scope,
+    ) -> Result<Option<Destination>> {
+        if scope.principal().is_some() {
+            return Ok(None);
+        }
+        Ok(match self.configured(client, scope, None, None).await? {
+            Configured::Ready { provider, .. } => Some(Destination {
+                revision: provider.revision(),
+                provider: provider.name,
+            }),
+            Configured::Unavailable(_) => None,
+        })
+    }
+
+    /// Send only to the default the person saw. Pass the revision returned
+    /// by [Self::default_destination] and leave the request provider unset.
+    /// A changed destination answers NotConfigured before any disclosure.
+    pub async fn generate_at(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        request: Request<'_>,
+        revision: &str,
+    ) -> Result<Answer> {
+        if scope.principal().is_some() || request.provider.is_some() {
+            return Err(Error::Invalid);
+        }
+        self.dispatch(db, scope, request, Some(revision)).await
+    }
+
     /// One call, on the caller's unit of work. Never call it inside a
     /// transaction: it releases the unit's connection while the model works.
     ///
@@ -212,6 +265,16 @@ impl Ai {
         scope: &Scope,
         request: Request<'_>,
     ) -> Result<Answer> {
+        self.dispatch(db, scope, request, None).await
+    }
+
+    async fn dispatch(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        request: Request<'_>,
+        expected: Option<&str>,
+    ) -> Result<Answer> {
         check(&request)?;
         let started = Instant::now();
         let (configured, key) = {
@@ -228,6 +291,11 @@ impl Ai {
                     .await?
             };
             match configured {
+                Configured::Ready { ref provider, .. }
+                    if expected.is_some_and(|revision| revision != provider.revision()) =>
+                {
+                    (Configured::Unavailable(Reason::NotConfigured), None)
+                }
                 Configured::Ready {
                     provider,
                     timeout,

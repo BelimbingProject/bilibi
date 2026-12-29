@@ -255,9 +255,9 @@ renders each input with the `forms::file_input` macro through
 `Uploads::input`, which lists the entries and errors the state holds, and in
 the event that acts on the files takes the completed bytes with
 `Uploads::consume`; an empty result
-means nothing has finished arriving. Nothing else ever reads the bytes, and
-they go with the state when it is dropped. The Design Library's File input
-card is the running specimen.
+means nothing has finished arriving. The Design Library's File input card is the running specimen.
+
+Use `Uploads::ready` to borrow completed bytes during an event. For a short read that must leave the form responsive, `UploadEntry::share` gives the mounted state a read-only handle to the same complete buffer. The process counts it once until both the entry and the last reader let go. Release the handle before any further work, cancel the reader on replacement or close, and check the entry ID and current access again on the guarded refresh. Never put the bytes in a job or wake message.
 
 For a single-file form where choosing a file is the action, `FileInput::immediate()` draws its label as a button and submits the enclosing form after the file arrives. A refused or interrupted upload does not submit. The form's event consumes the file as usual.
 
@@ -279,8 +279,8 @@ socket; each is answered by `{"type":"chunk","id":7,"received":65536,"size":…,
 overruns the announced size, marks the entry `interrupted`. A chunk the
 server has no memory budget for (`UploadBudget`,
 `session.live.upload_buffer_bytes`) marks it `busy` and gives back what the
-entry held; bytes are also given back when the owner consumes the file, the
-entry is removed or the page closes. A completed or
+entry held. Consuming or removing the file or closing the page releases its
+reservation as soon as any reader of the same buffer lets go. A completed or
 refused entry re-renders its owner under the owner's guard; **Remove** sends the
 `upload_cancel` intent (`{"type":"upload_cancel","target":"page","id":7}`).
 Ids are unique per socket, so a frame never reaches another state's entry,

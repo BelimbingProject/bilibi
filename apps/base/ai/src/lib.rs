@@ -24,7 +24,8 @@ pub use contributions::{
     RETENTION_DAYS, SYSTEM_CALLS_PER_DAY, TIMEOUT_SECONDS,
 };
 pub use gateway::{
-    ANSWER_CHARACTERS_MAX, CUT_OFF_GRACE, INSTRUCTIONS_CHARACTERS_MAX, TEXT_CHARACTERS_MAX,
+    Destination, ANSWER_CHARACTERS_MAX, CUT_OFF_GRACE, INSTRUCTIONS_CHARACTERS_MAX,
+    TEXT_CHARACTERS_MAX,
 };
 pub use retention::WORKER as RETENTION_WORKER;
 pub use store::{Filter, Interaction, Outcome, Page, LIST_CAP, PAGE_SIZES};
@@ -73,7 +74,9 @@ pub enum Reason {
     /// scope has no company, or (for a system principal) the principal is not
     /// approved for the calling module or its tenant switch is off.
     Disabled,
-    /// No provider is configured, or none by the requested name.
+    /// No provider is configured, none by the requested name, or (for
+    /// `generate_at`) the default destination changed since the revision was
+    /// read.
     NotConfigured,
     /// The tenant's daily (UTC) system-principal call budget
     /// (`ai.system_calls_per_day`) is `0` or used up for today.
