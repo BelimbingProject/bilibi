@@ -57,7 +57,7 @@ Every example under `apps/**/examples` that checks and exits runs, each on its o
 | Tier | Trigger | What runs |
 | --- | --- | --- |
 | Pull request | `pull_request` | The walkthroughs of what it changes plus the smoke set; cosmetic files (CSS, static assets, README.md) run the smoke set alone; any other unmapped or sensitive path keeps the full set |
-| Main | Every push to `main`, and the scheduled full run every 4 hours | Every walkthrough |
+| Main | Every push to `main` (a newer push cancels the older run), and the scheduled full run every 4 hours | Every walkthrough |
 | Nightly | The 19:41 UTC schedule | Every walkthrough, slow ones and benchmarks included, with every database prepared from scratch instead of cloned from a template, on servers and tenants in Kuala Lumpur, where it is already tomorrow |
 
 - **What a pull request runs:** the walkthroughs of the examples and runner lines it changes, plus the smoke set. A walkthrough in the runner's `NIGHTLY` list runs only when the change is under its module folder (see "The nightly schedule" below). See what a change selects with `python3 scripts/select-walkthroughs.py --files <path>…`; it has no base commit to compare, so it counts any change to the runner as running everything.

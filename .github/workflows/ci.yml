@@ -7,9 +7,9 @@
 # also do the optimized release build; main and tags do (CI protects main, the
 # release build protects production). The Release workflow gets its own locked
 # release build of the exact commit from domains.yml.
-# A new push to a pull request cancels its older pull-request run. Pushes to
-# main and release tags are never cancelled. Feature branches run through
-# pull_request so each PR commit compiles once instead of twice.
+# A newer push to a pull request or to main cancels its older run, so waiting
+# runs do not pile up. Release tags are never cancelled. Feature branches run
+# through pull_request so each PR commit compiles once instead of twice.
 name: Rust
 on:
   push:
@@ -22,7 +22,7 @@ permissions:
   contents: read
 concurrency:
   group: rust-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' }}
 jobs:
   check:
     runs-on: ubuntu-latest
