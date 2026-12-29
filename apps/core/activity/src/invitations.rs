@@ -848,8 +848,7 @@ impl InviteJob {
                             match live_email.and_then(|e| Address::new(None, &e).ok()) {
                                 None => Err("no_email"),
                                 Some(to)
-                                    if to.email.to_ascii_lowercase()
-                                        != attempt.target_email.to_ascii_lowercase() =>
+                                    if !to.email.eq_ignore_ascii_case(&attempt.target_email) =>
                                 {
                                     Err("address_changed")
                                 }

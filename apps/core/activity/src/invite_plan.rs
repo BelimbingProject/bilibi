@@ -523,14 +523,11 @@ impl Store<'_> {
                 )
             });
 
-            let unchanged_sent = match (&latest_attempt, &fingerprint) {
+            let unchanged_sent = matches!(
+                (&latest_attempt, &fingerprint),
                 (Some(prev), Some(fp))
-                    if prev.status == AttemptStatus::Sent && prev.fingerprint == *fp =>
-                {
-                    true
-                }
-                _ => false,
-            };
+                    if prev.status == AttemptStatus::Sent && prev.fingerprint == *fp
+            );
 
             let default_selected = match &requested {
                 Some(_) => in_selection && eligible,
