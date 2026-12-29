@@ -102,11 +102,11 @@ impl History {
 
     pub(super) fn description(self) -> &'static str {
         match self {
-            Self::Imports => {
-                "Every import in the tenant: follow progress, check results and undo created records."
-            }
+            Self::Imports => "Review uploaded files and import results.",
             Self::Exports => "Download CSV files you exported from record lists.",
-            Self::Updates => "See which records changed when you or your colleagues updated them together.",
+            Self::Updates => {
+                "See which records changed when you or your colleagues updated them together."
+            }
         }
     }
 
@@ -267,6 +267,24 @@ impl Index {
         }
         let key = run.id.to_string();
         let run_pass = is_run(run);
+        let stop = || {
+            let label = if run_pass {
+                "Stop import"
+            } else {
+                "Stop check"
+            };
+            render(IconButton {
+                id: &format!("imports-cancel-{key}"),
+                class: "ui-named-action",
+                aria_label: &format!("{label} for {}", run.file_name),
+                kind: IconKind::Danger,
+                event: if run_pass { "request_cancel" } else { "cancel" },
+                data_role: if run_pass { "" } else { "write" },
+                name: "run",
+                value: &key,
+                ..IconButton::new("stop", label)
+            })
+        };
         let mut actions = Html::EMPTY;
         if run.state.pausable() && !run.stopped && !run.held {
             actions.push(&render(IconButton {
@@ -285,22 +303,7 @@ impl Index {
                     },
                 )
             })?);
-            actions.push(&render(IconButton {
-                id: &format!("imports-cancel-{key}"),
-                kind: IconKind::Danger,
-                event: if run_pass { "request_cancel" } else { "cancel" },
-                data_role: if run_pass { "" } else { "write" },
-                name: "run",
-                value: &key,
-                ..IconButton::new(
-                    "stop",
-                    if run_pass {
-                        "Stop import"
-                    } else {
-                        "Stop check"
-                    },
-                )
-            })?);
+            actions.push(&stop()?);
         } else if run.state == RunState::Paused || (run.state.pausable() && run.held) {
             if run.source.is_some() {
                 actions.push(&render(IconButton {
@@ -321,22 +324,7 @@ impl Index {
                     )
                 })?);
             }
-            actions.push(&render(IconButton {
-                id: &format!("imports-cancel-{key}"),
-                kind: IconKind::Danger,
-                event: if run_pass { "request_cancel" } else { "cancel" },
-                data_role: if run_pass { "" } else { "write" },
-                name: "run",
-                value: &key,
-                ..IconButton::new(
-                    "stop",
-                    if run_pass {
-                        "Stop import"
-                    } else {
-                        "Stop check"
-                    },
-                )
-            })?);
+            actions.push(&stop()?);
         } else if can_undo {
             actions.push(&render(IconButton {
                 id: &format!("imports-undo-{key}"),
@@ -454,7 +442,6 @@ impl Index {
         }
         let header = render(Header {
             title: Html::text("Imports"),
-            subtitle: self.history.description(),
             actions: if may_create {
                 render(CreateButton {
                     noun: "Import",

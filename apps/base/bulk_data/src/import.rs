@@ -619,10 +619,18 @@ impl Work<'_> {
                     notice,
                 })
             }
-            _ => Ok(Planned::Refused(format!(
-                "Several records match this row. Correct {} in the file.",
-                crate::mapping::match_labels(&self.offered, duplicates.fields)
-            ))),
+            _ => {
+                let keys: Vec<_> = duplicates
+                    .fields
+                    .iter()
+                    .copied()
+                    .filter(|key| input.get(*key).is_some_and(|v| !v.is_null() && v != ""))
+                    .collect();
+                Ok(Planned::Refused(format!(
+                    "Several records match this row. Correct {} in the file.",
+                    crate::mapping::match_labels(&self.offered, &keys)
+                )))
+            }
         }
     }
 

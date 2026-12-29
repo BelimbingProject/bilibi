@@ -2110,11 +2110,6 @@ impl Detail {
                 None => Html::text("—"),
             };
             let message = result.undo_message.clone().unwrap_or(message);
-            let message = if compact && message.chars().count() > 80 {
-                format!("{}…", message.chars().take(79).collect::<String>())
-            } else {
-                message
-            };
             let mut row = FlexRow::new(key.clone()).slot("row", Html::text(&key));
             for (index, (field_key, _)) in self.data_cols.iter().enumerate() {
                 let value = result.data.as_ref().and_then(|map| map.get(field_key));
@@ -2145,10 +2140,13 @@ impl Detail {
             (result.row.to_string(), stored)
         });
         ROWS.load_keyed(db, scope, &mut self.columns, keys).await?;
-        let mut table =
-            FlexTable::new("import-rows", self.columns.flex_columns(), rows).pagination(
-                Pagination::new("import-rows-pagination", counts, &PAGE_SIZES),
-            );
+        let mut table = FlexTable::new("import-rows", self.columns.flex_columns(), rows)
+            .phone_columns(&["row", "outcome", "message", "d_0", "d_1", "record"])
+            .pagination(Pagination::new(
+                "import-rows-pagination",
+                counts,
+                &PAGE_SIZES,
+            ));
         self.columns.apply_to(&mut table);
         table.caption = "Row results";
         table.framed = false;

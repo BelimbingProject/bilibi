@@ -409,8 +409,8 @@ impl PortalPage {
         for row in &mut table.rows {
             if let Some(cell) = row.cells.get_mut("delivery") {
                 let status = match cell.text.as_str() {
-                    "undelivered" => Status::Undelivered,
-                    "bounced" => Status::Bounced,
+                    "Undelivered" | "undelivered" => Status::Undelivered,
+                    "Bounced" | "bounced" => Status::Bounced,
                     _ => continue,
                 };
                 *cell = Cell::text(status.label());

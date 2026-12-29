@@ -1513,7 +1513,6 @@ impl RequestPage {
         let title = format!("{} request #{}", request.kind.label(), request.id);
         let header = render(Header {
             title: Html::text(&title),
-            subtitle: "A data-subject request and every store's answer.",
             actions,
             ..Header::default()
         })?;
