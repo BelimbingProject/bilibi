@@ -3847,6 +3847,33 @@ async fn main() {
             &format!("other-company bot must not see company 1 workspace page: {cur_ws_other}"),
         );
 
+        // A page opened after the workspace is the current page, except for the
+        // chat tile, which goes with the tiles beside it.
+        bilibi_tiling::note_page(tenant_a, scope_a.user(), company_a, "/companies");
+        let seen = [false, true].map(|framed| {
+            bilibi_tiling::current_view(tenant_a, scope_a.user(), "/ai/chat", framed)
+                .map(|view| view.path)
+        });
+        ensure(
+            seen == [
+                Some("/companies".to_owned()),
+                Some("/companies/1?q=acme&focus=1".to_owned()),
+            ],
+            &format!("the page turned to last is the current one: {seen:?}"),
+        );
+        drop(desk);
+        let desk = bilibi_tiling::Desk::attach_tiles(
+            tenant_a,
+            scope_a.user(),
+            company_a,
+            vec![bilibi_tiling::TileRef {
+                id: "t-comp".into(),
+                path: "/companies/1?q=acme&focus=1".into(),
+                title: "Company 1".into(),
+                focused: true,
+            }],
+        );
+
         // Start fast queue executor to process core/agent-chat-push jobs.
         let (push_stop_tx, push_stop_rx) = tokio::sync::watch::channel(false);
         let push_executor = Executor::from_services(
@@ -4000,6 +4027,7 @@ async fn main() {
                 bilibi_agent::Outgoing {
                     body: "@demo-push-bot retry check",
                     with_page: false,
+                    framed: false,
                 },
             )
             .await

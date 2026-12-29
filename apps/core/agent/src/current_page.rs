@@ -175,21 +175,21 @@ pub(crate) fn sanitize_path(raw: &str) -> Option<(String, String, BTreeMap<Strin
 impl AgentAccess {
     /// The page this person has open beside the chat, in the company they work
     /// in now. `None` for a session that is not the person's own.
-    fn viewed_page(&self, scope: &Scope) -> Option<bilibi_tiling::CurrentView> {
+    fn viewed_page(&self, scope: &Scope, framed: bool) -> Option<bilibi_tiling::CurrentView> {
         if scope.impersonator().is_some()
             || scope.setup_operator().is_some()
             || scope.principal().is_some()
         {
             return None;
         }
-        current_view(scope.tenant(), scope.user(), ANCHOR)
+        current_view(scope.tenant(), scope.user(), ANCHOR, framed)
             .filter(|view| view.company == scope.current_company().map(|id| id.get()))
     }
 
     /// The record on that page. A name still goes through
     /// [`bilibi_records::Records::resolve`], which checks access.
-    pub(crate) fn viewed_record(&self, scope: &Scope) -> Option<Reference> {
-        let view = self.viewed_page(scope)?;
+    pub(crate) fn viewed_record(&self, scope: &Scope, framed: bool) -> Option<Reference> {
+        let view = self.viewed_page(scope, framed)?;
         let (_, pathname, _) = sanitize_path(&view.path)?;
         let (kind, id) = self.records.record_on_path(&pathname)?;
         Some(Reference::new(kind, id))
@@ -201,8 +201,9 @@ impl AgentAccess {
         &self,
         client: &(impl GenericClient + ProofClient),
         scope: &Scope,
+        framed: bool,
     ) -> Result<Option<PageContext>> {
-        let Some(view) = self.viewed_page(scope) else {
+        let Some(view) = self.viewed_page(scope, framed) else {
             return Ok(None);
         };
         let admitter = LiveAdmitter::load(client, scope).await?;
@@ -369,7 +370,7 @@ impl ReadHandler for CurrentPage {
                 return Err(AgentError::Forbidden);
             }
             let page = access
-                .capture_page_context(&**client, scope)
+                .capture_page_context(&**client, scope, false)
                 .await
                 .map_err(AgentError::Backend)?;
             match page {

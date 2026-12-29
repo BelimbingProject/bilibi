@@ -347,6 +347,8 @@ pub struct ChatMessage {
 pub struct Outgoing<'a> {
     pub body: &'a str,
     pub with_page: bool,
+    /// Sent from the chat tile of a workspace, so the page is the one beside it.
+    pub framed: bool,
 }
 
 impl<'a, T: AsRef<str> + ?Sized> From<&'a T> for Outgoing<'a> {
@@ -354,6 +356,7 @@ impl<'a, T: AsRef<str> + ?Sized> From<&'a T> for Outgoing<'a> {
         Self {
             body: body.as_ref(),
             with_page: true,
+            framed: false,
         }
     }
 }
@@ -768,7 +771,8 @@ impl AgentAccess {
         if self_service(scope).is_err() {
             return Err(ChatError::Forbidden);
         }
-        let Outgoing { body, with_page } = body.into();
+        let outgoing = body.into();
+        let body = outgoing.body;
         let (trimmed, mentions) = staff_message(body)?;
         let [handle] = mentions.as_slice() else {
             return Err(ChatError::Invalid {
@@ -800,7 +804,7 @@ impl AgentAccess {
                 target.into(),
                 Outgoing {
                     body: trimmed,
-                    with_page,
+                    ..outgoing
                 },
                 None,
             )
@@ -886,7 +890,8 @@ impl AgentAccess {
         if self_service(scope).is_err() {
             return Err(ChatError::Forbidden);
         }
-        let Outgoing { body, with_page } = body.into();
+        let outgoing = body.into();
+        let body = outgoing.body;
         if !valid_chat_id(conversation_id) {
             return Err(ChatError::NotFound);
         }
@@ -949,7 +954,7 @@ impl AgentAccess {
                 target.into(),
                 Outgoing {
                     body: trimmed,
-                    with_page,
+                    ..outgoing
                 },
                 None,
             )
@@ -1134,7 +1139,11 @@ impl AgentAccess {
         scope: &Scope,
         thread: Thread<'_>,
         target: Destination<'_>,
-        Outgoing { body, with_page }: Outgoing<'_>,
+        Outgoing {
+            body,
+            with_page,
+            framed,
+        }: Outgoing<'_>,
         execution: Option<&bilibi_queue::Execution>,
     ) -> std::result::Result<ChatMessage, ChatError> {
         let tenant = scope.tenant();
@@ -1201,7 +1210,7 @@ impl AgentAccess {
         let page = if scheduled || !with_page {
             None
         } else {
-            self.capture_page_context(tx.sql(), scope)
+            self.capture_page_context(tx.sql(), scope, framed)
                 .await
                 .ok()
                 .flatten()

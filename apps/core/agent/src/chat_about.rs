@@ -32,9 +32,10 @@ impl AgentAccess {
         &self,
         db: &mut Db,
         scope: &Scope,
+        framed: bool,
         shown: impl IntoIterator<Item = Reference>,
     ) -> Result<Records> {
-        let next = self.viewed_record(scope);
+        let next = self.viewed_record(scope, framed);
         let references: Vec<Reference> = shown
             .into_iter()
             .chain(next.clone())

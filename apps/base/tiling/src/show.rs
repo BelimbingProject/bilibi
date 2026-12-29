@@ -94,6 +94,8 @@ struct Window {
     company: Option<i64>,
     paths: Vec<String>,
     tiles: Vec<TileRef>,
+    /// When the tiles, or the one in focus, last changed.
+    at: Instant,
     commands: VecDeque<Command>,
     offers: VecDeque<Offer>,
     next_offer: u64,
@@ -138,30 +140,27 @@ fn view() -> &'static broadcast::Sender<Change> {
     VIEW.get_or_init(|| broadcast::channel(64).0)
 }
 
-/// Wakes [`subscribe_view`] when `(tenant, user)` turns to another page.
-fn viewed((tenant, user): (i64, i64), before: Option<String>, after: Option<String>) {
-    if before != after {
+/// Makes `change`, and wakes [`subscribe_view`] when it turns the person to
+/// another page.
+fn turning<T>((tenant, user): (i64, i64), change: impl FnOnce() -> T) -> T {
+    let seen = || {
+        [false, true].map(|framed| {
+            current_view(tenant, user, "", framed).map(|view| pathname(&view.path).to_owned())
+        })
+    };
+    let before = seen();
+    let changed = change();
+    if seen() != before {
         let _ = view().send(Change {
             tenant,
             user: Some(user),
         });
     }
+    changed
 }
 
-fn pathname(path: &str) -> String {
-    path.split(['?', '#']).next().unwrap_or(path).to_owned()
-}
-
-/// The page [`current_view`] answers with for these tiles.
-fn shown(tiles: &[TileRef]) -> Option<String> {
-    let mut pages = tiles
-        .iter()
-        .filter(|tile| page_target(&tile.path) && !ignored_context_page(&tile.path));
-    let first = pages.clone().next();
-    pages
-        .find(|tile| tile.focused)
-        .or(first)
-        .map(|tile| pathname(&tile.path))
+fn pathname(path: &str) -> &str {
+    path.split(['?', '#']).next().unwrap_or(path)
 }
 
 fn lock() -> std::sync::MutexGuard<'static, HashMap<(i64, i64), Window>> {
@@ -197,77 +196,86 @@ pub fn note_page(tenant: i64, user: i64, company: Option<i64>, path_with_query: 
         return;
     }
     let now = Instant::now();
-    let mut guard = lock_standalone();
-    if guard.len() >= STANDALONE_CAP && !guard.contains_key(&(tenant, user)) {
-        guard.retain(|_, entry| now.saturating_duration_since(entry.at) <= STANDALONE_TTL);
-        if guard.len() >= STANDALONE_CAP {
-            if let Some(oldest) = guard
-                .iter()
-                .min_by_key(|(_, entry)| entry.at)
-                .map(|(key, _)| *key)
-            {
-                guard.remove(&oldest);
+    turning((tenant, user), || {
+        let mut guard = lock_standalone();
+        if guard.len() >= STANDALONE_CAP && !guard.contains_key(&(tenant, user)) {
+            guard.retain(|_, entry| now.saturating_duration_since(entry.at) <= STANDALONE_TTL);
+            if guard.len() >= STANDALONE_CAP {
+                if let Some(oldest) = guard
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.at)
+                    .map(|(key, _)| *key)
+                {
+                    guard.remove(&oldest);
+                }
             }
         }
-    }
-    let before = guard.insert(
-        (tenant, user),
-        StandalonePage {
-            path: path_with_query.to_owned(),
-            company,
-            at: now,
-        },
-    );
-    drop(guard);
-    viewed(
-        (tenant, user),
-        before.map(|page| pathname(&page.path)),
-        Some(pathname(path_with_query)),
-    );
+        guard.insert(
+            (tenant, user),
+            StandalonePage {
+                path: path_with_query.to_owned(),
+                company,
+                at: now,
+            },
+        );
+    });
 }
 
-/// The page `(tenant, user)` is currently viewing. Prefers the focused
-/// non-chat tile of an open workspace (falling back to the first non-chat
-/// tile), then the latest standalone page seen in this process.
-pub fn current_view(tenant: i64, user: i64, anchor: &str) -> Option<CurrentView> {
-    {
-        let guard = lock();
-        if let Some(window) = guard.get(&(tenant, user)) {
-            let open_tiles: Vec<TileRef> = window
-                .tiles
-                .iter()
-                .filter(|tile| {
-                    page_target(&tile.path)
-                        && !under_anchor(&tile.path, anchor)
-                        && !ignored_context_page(&tile.path)
-                })
-                .cloned()
-                .collect();
-            if let Some(chosen) = open_tiles
-                .iter()
-                .find(|tile| tile.focused)
-                .or_else(|| open_tiles.first())
-            {
-                return Some(CurrentView {
-                    path: chosen.path.clone(),
-                    company: window.company,
-                    in_workspace: true,
-                    open_tiles,
-                });
-            }
-        }
+/// The page `(tenant, user)` is currently viewing, as seen in this process: the
+/// focused non-chat tile of an open workspace (or its first non-chat tile), or
+/// the standalone page, whichever they turned to last. A workspace tab they
+/// left stays registered for a while so it can reconnect, so it does not win
+/// over a page opened since. `framed` asks for a page inside the workspace,
+/// such as the chat tile: the tiles beside it come first.
+pub fn current_view(tenant: i64, user: i64, anchor: &str, framed: bool) -> Option<CurrentView> {
+    let standalone = lock_standalone()
+        .get(&(tenant, user))
+        .filter(|page| page.at.elapsed() <= STANDALONE_TTL)
+        .map(|page| {
+            (
+                page.at,
+                CurrentView {
+                    path: page.path.clone(),
+                    company: page.company,
+                    in_workspace: false,
+                    open_tiles: Vec::new(),
+                },
+            )
+        });
+    let workspace = lock().get(&(tenant, user)).and_then(|window| {
+        let open_tiles: Vec<TileRef> = window
+            .tiles
+            .iter()
+            .filter(|tile| {
+                page_target(&tile.path)
+                    && !under_anchor(&tile.path, anchor)
+                    && !ignored_context_page(&tile.path)
+            })
+            .cloned()
+            .collect();
+        let chosen = open_tiles
+            .iter()
+            .find(|tile| tile.focused)
+            .or_else(|| open_tiles.first())?;
+        Some((
+            window.at,
+            CurrentView {
+                path: chosen.path.clone(),
+                company: window.company,
+                in_workspace: true,
+                open_tiles,
+            },
+        ))
+    });
+    match (workspace, standalone) {
+        (Some((_, view)), None) | (None, Some((_, view))) => Some(view),
+        (Some((turned, view)), Some((opened, page))) => Some(if framed || turned >= opened {
+            view
+        } else {
+            page
+        }),
+        (None, None) => None,
     }
-    let guard = lock_standalone();
-    let entry = guard.get(&(tenant, user))?;
-    if entry.at.elapsed() > STANDALONE_TTL {
-        return None;
-    }
-    Some(CurrentView {
-        path: entry.path.clone(),
-        company: entry.company,
-        in_workspace: false,
-        open_tiles: Vec::new(),
-    })
 }
 
 /// A tile path is the chat page, or a conversation under it.
@@ -309,6 +317,15 @@ pub fn page_target(path: &str) -> bool {
         && !path.starts_with("/workspace/")
 }
 
+/// The same pages with the same one in focus; a title may still be loading.
+fn same_pages(before: &[TileRef], after: &[TileRef]) -> bool {
+    before.len() == after.len()
+        && before
+            .iter()
+            .zip(after)
+            .all(|(a, b)| a.path == b.path && a.focused == b.focused)
+}
+
 impl Desk {
     /// Registers this tab as the person's current workspace.
     ///
@@ -333,24 +350,21 @@ impl Desk {
     pub fn attach_tiles(tenant: i64, user: i64, company: Option<i64>, tiles: Vec<TileRef>) -> Self {
         let generation = NEXT.fetch_add(1, Ordering::Relaxed);
         let paths = tiles.iter().map(|tile| tile.path.clone()).collect();
-        let after = shown(&tiles);
-        let before = lock().insert(
-            (tenant, user),
-            Window {
-                generation,
-                company,
-                paths,
-                tiles,
-                commands: VecDeque::new(),
-                offers: VecDeque::new(),
-                next_offer: 1,
-            },
-        );
-        viewed(
-            (tenant, user),
-            before.and_then(|window| shown(&window.tiles)),
-            after,
-        );
+        turning((tenant, user), || {
+            lock().insert(
+                (tenant, user),
+                Window {
+                    generation,
+                    company,
+                    paths,
+                    tiles,
+                    at: Instant::now(),
+                    commands: VecDeque::new(),
+                    offers: VecDeque::new(),
+                    next_offer: 1,
+                },
+            )
+        });
         Self {
             key: (tenant, user),
             generation,
@@ -358,19 +372,21 @@ impl Desk {
     }
 
     pub(crate) fn sync_tiles(&self, company: Option<i64>, tiles: Vec<TileRef>) {
-        let mut guard = lock();
-        let Some(window) = guard
-            .get_mut(&self.key)
-            .filter(|window| window.generation == self.generation)
-        else {
-            return;
-        };
-        let (before, after) = (shown(&window.tiles), shown(&tiles));
-        window.company = company;
-        window.paths = tiles.iter().map(|tile| tile.path.clone()).collect();
-        window.tiles = tiles;
-        drop(guard);
-        viewed(self.key, before, after);
+        turning(self.key, || {
+            let mut guard = lock();
+            let Some(window) = guard
+                .get_mut(&self.key)
+                .filter(|window| window.generation == self.generation)
+            else {
+                return;
+            };
+            if window.company != company || !same_pages(&window.tiles, &tiles) {
+                window.at = Instant::now();
+            }
+            window.company = company;
+            window.paths = tiles.iter().map(|tile| tile.path.clone()).collect();
+            window.tiles = tiles;
+        });
     }
 
     /// The next move for this tab, if it is still the current one.
@@ -390,13 +406,15 @@ impl Desk {
 
 impl Drop for Desk {
     fn drop(&mut self) {
-        let mut guard = lock();
-        if guard
-            .get(&self.key)
-            .is_some_and(|window| window.generation == self.generation)
-        {
-            guard.remove(&self.key);
-        }
+        turning(self.key, || {
+            let mut guard = lock();
+            if guard
+                .get(&self.key)
+                .is_some_and(|window| window.generation == self.generation)
+            {
+                guard.remove(&self.key);
+            }
+        });
     }
 }
 

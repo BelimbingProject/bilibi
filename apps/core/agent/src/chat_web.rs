@@ -179,6 +179,7 @@ impl ChatListPage {
             .chat_records(
                 db,
                 scope,
+                self.framed,
                 shown
                     .filter_map(|message| message.about.clone())
                     .chain(self.about.clone()),
@@ -301,7 +302,7 @@ impl LiveState<Scope, Error> for ChatListPage {
                         self.flash = None;
                     }
                     "leave_out_record" => {
-                        self.left_out = self.pages.access.viewed_record(request.scope);
+                        self.left_out = self.pages.access.viewed_record(request.scope, self.framed);
                     }
                     "include_record" => self.left_out = None,
                     "edit_schedule" => {
@@ -422,7 +423,13 @@ impl LiveState<Scope, Error> for ChatListPage {
                             .map(|item| item.id);
                         let message = Outgoing {
                             body: &routed,
-                            with_page: carries_page(&self.pages, request.scope, &mut self.left_out),
+                            with_page: carries_page(
+                                &self.pages,
+                                request.scope,
+                                self.framed,
+                                &mut self.left_out,
+                            ),
+                            framed: self.framed,
                         };
                         let outcome = if let Some(conv_id) = existing_id {
                             self.pages
@@ -599,6 +606,7 @@ impl ChatDetailPage {
             .chat_records(
                 db,
                 scope,
+                self.framed,
                 raw_messages.iter().filter_map(|m| m.about.clone()),
             )
             .await?;
@@ -708,7 +716,7 @@ impl LiveState<Scope, Error> for ChatDetailPage {
                         self.flash = None;
                     }
                     "leave_out_record" => {
-                        self.left_out = self.pages.access.viewed_record(request.scope);
+                        self.left_out = self.pages.access.viewed_record(request.scope, self.framed);
                     }
                     "include_record" => self.left_out = None,
                     "switch_on" => {
@@ -737,7 +745,13 @@ impl LiveState<Scope, Error> for ChatDetailPage {
                         .await;
                         let message = Outgoing {
                             body: &routed,
-                            with_page: carries_page(&self.pages, request.scope, &mut self.left_out),
+                            with_page: carries_page(
+                                &self.pages,
+                                request.scope,
+                                self.framed,
+                                &mut self.left_out,
+                            ),
+                            framed: self.framed,
                         };
                         match self
                             .pages
@@ -800,8 +814,13 @@ impl LiveState<Scope, Error> for ChatDetailPage {
 
 /// Whether the next message carries the page the person has open. Leaving a
 /// record out lasts until they send from another page.
-fn carries_page(pages: &Pages, scope: &Scope, left_out: &mut Option<Reference>) -> bool {
-    if left_out.is_some() && *left_out != pages.access.viewed_record(scope) {
+fn carries_page(
+    pages: &Pages,
+    scope: &Scope,
+    framed: bool,
+    left_out: &mut Option<Reference>,
+) -> bool {
+    if left_out.is_some() && *left_out != pages.access.viewed_record(scope, framed) {
         *left_out = None;
     }
     left_out.is_none()
