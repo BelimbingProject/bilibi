@@ -212,6 +212,7 @@ async fn main() -> Result<()> {
         .await?
         .query_one(
             "SELECT next_run_at>now() AND last_run_at='2025-01-06 09:00Z' AND last_result='queued'
+                    AND uncollected_at>now()-interval '1 hour' AND missed_at IS NULL
          FROM core_agent_standing_requests WHERE tenant_id=2 AND user_id=5 AND company_id IS NULL",
             &[],
         )
@@ -238,6 +239,39 @@ async fn main() -> Result<()> {
          UPDATE core_agent_standing_requests SET retry_at=now() WHERE tenant_id=2 AND company_id=100;",
     ).await?;
     sweep(&mut db, &schedule, &owner).await?;
+    sweep(&mut db, &schedule, &owner).await?;
+    let fresh_clock: bool = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT uncollected_at>now()-interval '1 hour' AND missed_at IS NULL
+         FROM core_agent_standing_requests WHERE tenant_id=2 AND user_id=5 AND company_id=100",
+            &[],
+        )
+        .await?
+        .get(0);
+    assert!(fresh_clock);
+    db.get().await?.batch_execute(
+        "UPDATE core_agent_standing_requests SET uncollected_at='2026-01-01 09:00Z'
+         WHERE tenant_id=2 AND user_id=5 AND company_id=100;
+         UPDATE core_agent_chat_messages m
+         SET status='not_delivered', ended_at=now(), failure_reason='The AI bot moved to another tenant.'
+         FROM core_agent_standing_requests r
+         WHERE r.tenant_id=2 AND r.user_id=5 AND r.company_id=100
+           AND m.tenant_id=r.tenant_id AND m.id=r.message_id;",
+    ).await?;
+    sweep(&mut db, &schedule, &owner).await?;
+    let kept_clock: bool = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT uncollected_at='2026-01-01 09:00Z' AND last_result='queued'
+         FROM core_agent_standing_requests WHERE tenant_id=2 AND user_id=5 AND company_id=100",
+            &[],
+        )
+        .await?
+        .get(0);
+    assert!(kept_clock);
     let result = access
         .next(&mut db, &bot, ChatNextInput::default())
         .await

@@ -460,21 +460,23 @@ impl Sweep {
                 }
             }
         }
-        if collected {
+        let reset = collected || (run && last.as_deref() == Some("queued") && !waiting && !lost);
+        if reset {
             uncollected = None;
         }
         if (run || retry) && !paused {
             // Only a queued message consumes the occurrence. Keep the next
             // company or tenant check separate from the pending due time.
+            let now = Timestamp::now();
             let following = || {
-                bilibi_schedule::next_run(Timestamp::now(), &plan, &zone)
+                bilibi_schedule::next_run(now, &plan, &zone)
                     .map(SystemTime::from)
                     .ok_or(Error::Invalid)
             };
             match result.as_deref() {
                 Some("queued") => {
                     next = following()?;
-                    uncollected = uncollected.or(last_at);
+                    uncollected = uncollected.or_else(|| Some(SystemTime::from(now)));
                 }
                 Some("company_unavailable" | "away") => retry_at = Some(following()?),
                 _ => (),
@@ -496,7 +498,7 @@ impl Sweep {
                         &message,
                         &paused,
                         &uncollected,
-                        &collected,
+                        &reset,
                         &alert,
                         &retry_at,
                     ],
