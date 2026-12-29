@@ -120,6 +120,7 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 static WINDOWS: OnceLock<Mutex<HashMap<(i64, i64), Window>>> = OnceLock::new();
 static STANDALONE: OnceLock<Mutex<HashMap<(i64, i64), StandalonePage>>> = OnceLock::new();
 static WAKE: OnceLock<broadcast::Sender<Change>> = OnceLock::new();
+static VIEW: OnceLock<broadcast::Sender<Change>> = OnceLock::new();
 
 fn windows() -> &'static Mutex<HashMap<(i64, i64), Window>> {
     WINDOWS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -131,6 +132,36 @@ fn standalone() -> &'static Mutex<HashMap<(i64, i64), StandalonePage>> {
 
 fn wake() -> &'static broadcast::Sender<Change> {
     WAKE.get_or_init(|| broadcast::channel(64).0)
+}
+
+fn view() -> &'static broadcast::Sender<Change> {
+    VIEW.get_or_init(|| broadcast::channel(64).0)
+}
+
+/// Wakes [`subscribe_view`] when `(tenant, user)` turns to another page.
+fn viewed((tenant, user): (i64, i64), before: Option<String>, after: Option<String>) {
+    if before != after {
+        let _ = view().send(Change {
+            tenant,
+            user: Some(user),
+        });
+    }
+}
+
+fn pathname(path: &str) -> String {
+    path.split(['?', '#']).next().unwrap_or(path).to_owned()
+}
+
+/// The page [`current_view`] answers with for these tiles.
+fn shown(tiles: &[TileRef]) -> Option<String> {
+    let mut pages = tiles
+        .iter()
+        .filter(|tile| page_target(&tile.path) && !ignored_context_page(&tile.path));
+    let first = pages.clone().next();
+    pages
+        .find(|tile| tile.focused)
+        .or(first)
+        .map(|tile| pathname(&tile.path))
 }
 
 fn lock() -> std::sync::MutexGuard<'static, HashMap<(i64, i64), Window>> {
@@ -179,13 +210,19 @@ pub fn note_page(tenant: i64, user: i64, company: Option<i64>, path_with_query: 
             }
         }
     }
-    guard.insert(
+    let before = guard.insert(
         (tenant, user),
         StandalonePage {
             path: path_with_query.to_owned(),
             company,
             at: now,
         },
+    );
+    drop(guard);
+    viewed(
+        (tenant, user),
+        before.map(|page| pathname(&page.path)),
+        Some(pathname(path_with_query)),
     );
 }
 
@@ -296,7 +333,8 @@ impl Desk {
     pub fn attach_tiles(tenant: i64, user: i64, company: Option<i64>, tiles: Vec<TileRef>) -> Self {
         let generation = NEXT.fetch_add(1, Ordering::Relaxed);
         let paths = tiles.iter().map(|tile| tile.path.clone()).collect();
-        lock().insert(
+        let after = shown(&tiles);
+        let before = lock().insert(
             (tenant, user),
             Window {
                 generation,
@@ -308,6 +346,11 @@ impl Desk {
                 next_offer: 1,
             },
         );
+        viewed(
+            (tenant, user),
+            before.and_then(|window| shown(&window.tiles)),
+            after,
+        );
         Self {
             key: (tenant, user),
             generation,
@@ -316,13 +359,18 @@ impl Desk {
 
     pub(crate) fn sync_tiles(&self, company: Option<i64>, tiles: Vec<TileRef>) {
         let mut guard = lock();
-        if let Some(window) = guard.get_mut(&self.key) {
-            if window.generation == self.generation {
-                window.company = company;
-                window.paths = tiles.iter().map(|tile| tile.path.clone()).collect();
-                window.tiles = tiles;
-            }
-        }
+        let Some(window) = guard
+            .get_mut(&self.key)
+            .filter(|window| window.generation == self.generation)
+        else {
+            return;
+        };
+        let (before, after) = (shown(&window.tiles), shown(&tiles));
+        window.company = company;
+        window.paths = tiles.iter().map(|tile| tile.path.clone()).collect();
+        window.tiles = tiles;
+        drop(guard);
+        viewed(self.key, before, after);
     }
 
     /// The next move for this tab, if it is still the current one.
@@ -423,5 +471,13 @@ pub fn queued(tenant: i64, user: i64) -> Option<Queued> {
 pub fn subscribe() -> Subscription {
     Subscription {
         receiver: wake().subscribe(),
+    }
+}
+
+/// Wakes the chat page when the person turns to another page, so it can name
+/// the record the next message is about ([`current_view`]).
+pub fn subscribe_view() -> Subscription {
+    Subscription {
+        receiver: view().subscribe(),
     }
 }

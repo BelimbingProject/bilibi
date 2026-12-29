@@ -11,6 +11,7 @@
 use crate::{self_service, tenant_switch, AgentAccess, OAuthError};
 use bilibi_agent_api::{valid_chat_id, ChatError, ChatRefusal};
 use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
+use bilibi_records::Reference;
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use std::{
@@ -34,7 +35,7 @@ pub const MAX_MESSAGE_CHARS: usize = 4_000;
 /// Maximum conversation title length in Unicode scalar values.
 pub const MAX_TITLE_CHARS: usize = 200;
 /// Number of messages loaded per page in a conversation thread.
-const THREAD_PAGE_SIZE: i64 = 50;
+pub(crate) const THREAD_PAGE_SIZE: i64 = 50;
 /// Maximum replies an AI app may send to one staff message.
 pub const MAX_REPLIES_PER_MESSAGE: i64 = 5;
 pub(crate) const REASON_TENANT_OFF: &str = "An administrator turned AI Connect off in this tenant.";
@@ -336,6 +337,65 @@ pub struct ChatMessage {
     pub failure_reason: Option<String>,
     pub delivery_count: i32,
     pub created_at: SystemTime,
+    /// The record this message is about.
+    pub about: Option<Reference>,
+}
+
+/// A staff message to send. It carries the page the person has open unless
+/// they left that page out.
+#[derive(Clone, Copy, Debug)]
+pub struct Outgoing<'a> {
+    pub body: &'a str,
+    pub with_page: bool,
+}
+
+impl<'a, T: AsRef<str> + ?Sized> From<&'a T> for Outgoing<'a> {
+    fn from(body: &'a T) -> Self {
+        Self {
+            body: body.as_ref(),
+            with_page: true,
+        }
+    }
+}
+
+/// Reads [`ChatMessage`] rows for [`message_page`].
+pub(crate) const MESSAGES: &str =
+    "SELECT m.seq, m.id, m.conversation_id, m.direction, m.connection_id, \
+            COALESCE(c.handle, ''), COALESCE(c.display_label, c.agent_id), \
+            m.in_reply_to_id, m.body, m.status, m.failure_reason, \
+            m.delivery_count, m.created_at, m.about_kind, m.about_id \
+     FROM core_agent_chat_messages m \
+     JOIN core_agent_connections c ON c.id = m.connection_id";
+
+/// One page of messages, oldest first, from rows read newest first with one
+/// row more than [`THREAD_PAGE_SIZE`], and whether older messages remain.
+pub(crate) fn message_page(rows: Vec<tokio_postgres::Row>) -> (Vec<ChatMessage>, bool) {
+    let has_older = rows.len() as i64 > THREAD_PAGE_SIZE;
+    let mut messages: Vec<ChatMessage> = rows
+        .into_iter()
+        .take(THREAD_PAGE_SIZE as usize)
+        .map(|r| ChatMessage {
+            seq: r.get(0),
+            id: r.get(1),
+            conversation_id: r.get(2),
+            direction: r.get(3),
+            connection_id: r.get(4),
+            app_handle: r.get(5),
+            app_label: r.get(6),
+            in_reply_to_id: r.get(7),
+            body: r.get(8),
+            status: r.get(9),
+            failure_reason: r.get(10),
+            delivery_count: r.get(11),
+            created_at: r.get(12),
+            about: r
+                .get::<_, Option<String>>(13)
+                .zip(r.get(14))
+                .map(|(kind, id)| Reference { kind, id }),
+        })
+        .collect();
+    messages.reverse();
+    (messages, has_older)
 }
 
 pub(crate) enum Thread<'a> {
@@ -703,11 +763,12 @@ impl AgentAccess {
         &self,
         db: &mut Db,
         scope: &Scope,
-        body: &str,
+        body: impl Into<Outgoing<'_>>,
     ) -> std::result::Result<String, ChatError> {
         if self_service(scope).is_err() {
             return Err(ChatError::Forbidden);
         }
+        let Outgoing { body, with_page } = body.into();
         let (trimmed, mentions) = staff_message(body)?;
         let [handle] = mentions.as_slice() else {
             return Err(ChatError::Invalid {
@@ -737,7 +798,10 @@ impl AgentAccess {
                 scope,
                 Thread::New(trimmed),
                 target.into(),
-                trimmed,
+                Outgoing {
+                    body: trimmed,
+                    with_page,
+                },
                 None,
             )
             .await?;
@@ -788,49 +852,23 @@ impl AgentAccess {
             created_at: row.get(3),
             updated_at: row.get(4),
         };
-        let fetch_limit = THREAD_PAGE_SIZE + 1;
-        let msg_rows = client
+        let rows = client
             .query(
-                "SELECT m.seq, m.id, m.conversation_id, m.direction, m.connection_id, \
-                        COALESCE(c.handle, ''), COALESCE(c.display_label, c.agent_id), \
-                        m.in_reply_to_id, m.body, m.status, m.failure_reason, \
-                        m.delivery_count, m.created_at \
-                 FROM core_agent_chat_messages m \
-                 JOIN core_agent_connections c ON c.id = m.connection_id \
-                 WHERE m.conversation_id=$1 AND m.tenant_id=$2 AND m.user_id=$3 \
-                   AND ($4::bigint IS NULL OR m.seq < $4) \
-                 ORDER BY m.seq DESC \
-                 LIMIT $5",
+                &format!(
+                    "{MESSAGES} WHERE m.conversation_id=$1 AND m.tenant_id=$2 AND m.user_id=$3 \
+                       AND ($4::bigint IS NULL OR m.seq < $4) \
+                     ORDER BY m.seq DESC LIMIT $5"
+                ),
                 &[
                     &conversation_id,
                     &scope.tenant(),
                     &scope.user(),
                     &before_seq,
-                    &fetch_limit,
+                    &(THREAD_PAGE_SIZE + 1),
                 ],
             )
             .await?;
-        let has_older = msg_rows.len() as i64 > THREAD_PAGE_SIZE;
-        let mut messages: Vec<ChatMessage> = msg_rows
-            .into_iter()
-            .take(THREAD_PAGE_SIZE as usize)
-            .map(|r| ChatMessage {
-                seq: r.get(0),
-                id: r.get(1),
-                conversation_id: r.get(2),
-                direction: r.get(3),
-                connection_id: r.get(4),
-                app_handle: r.get(5),
-                app_label: r.get(6),
-                in_reply_to_id: r.get(7),
-                body: r.get(8),
-                status: r.get(9),
-                failure_reason: r.get(10),
-                delivery_count: r.get(11),
-                created_at: r.get(12),
-            })
-            .collect();
-        messages.reverse();
+        let (messages, has_older) = message_page(rows);
         Ok((detail, messages, has_older))
     }
 
@@ -843,11 +881,12 @@ impl AgentAccess {
         db: &mut Db,
         scope: &Scope,
         conversation_id: &str,
-        body: &str,
+        body: impl Into<Outgoing<'_>>,
     ) -> std::result::Result<ChatMessage, ChatError> {
         if self_service(scope).is_err() {
             return Err(ChatError::Forbidden);
         }
+        let Outgoing { body, with_page } = body.into();
         if !valid_chat_id(conversation_id) {
             return Err(ChatError::NotFound);
         }
@@ -908,7 +947,10 @@ impl AgentAccess {
                 scope,
                 Thread::Existing(conversation_id),
                 target.into(),
-                trimmed,
+                Outgoing {
+                    body: trimmed,
+                    with_page,
+                },
                 None,
             )
             .await?;
@@ -1092,7 +1134,7 @@ impl AgentAccess {
         scope: &Scope,
         thread: Thread<'_>,
         target: Destination<'_>,
-        body: &str,
+        Outgoing { body, with_page }: Outgoing<'_>,
         execution: Option<&bilibi_queue::Execution>,
     ) -> std::result::Result<ChatMessage, ChatError> {
         let tenant = scope.tenant();
@@ -1156,15 +1198,19 @@ impl AgentAccess {
             )));
         }
         let scheduled = execution.is_some();
-        let page_context = if scheduled {
+        let page = if scheduled || !with_page {
             None
         } else {
             self.capture_page_context(tx.sql(), scope)
                 .await
                 .ok()
                 .flatten()
-                .and_then(|ctx| serde_json::to_value(ctx).ok())
         };
+        let about = page
+            .as_ref()
+            .and_then(|page| page.record_kind.clone().zip(page.record_id.clone()))
+            .map(|(kind, id)| Reference { kind, id });
+        let page_context = page.and_then(|page| serde_json::to_value(page).ok());
         let msg_id = random_hex_id();
         // A full queue must not consume a conversation slot for an unsent request.
         let conv_id = match thread {
@@ -1180,16 +1226,17 @@ impl AgentAccess {
         let body_owned = body.to_owned();
         let msg_id_for_mut = msg_id.clone();
         let conv_id_for_mut = conv_id.clone();
+        let (about_kind, about_id) = about.clone().map(|r| (r.kind, r.id)).unzip();
         let (seq, created_at) = tx
             .mutate(move |sql| {
                 Box::pin(async move {
                     let row = sql
                         .query_one(
                             "INSERT INTO core_agent_chat_messages \
-                             (id, conversation_id, tenant_id, user_id, direction, connection_id, body, status, page_context, scheduled) \
-                             VALUES ($1, $2, $3, $4, 'staff', $5, $6, 'queued', $7, $8) \
+                             (id, conversation_id, tenant_id, user_id, direction, connection_id, body, status, page_context, scheduled, about_kind, about_id) \
+                             VALUES ($1, $2, $3, $4, 'staff', $5, $6, 'queued', $7, $8, $9, $10) \
                              RETURNING seq, created_at",
-                            &[&msg_id_for_mut, &conv_id_for_mut, &tenant, &user, &conn_id, &body_owned, &page_context, &scheduled],
+                            &[&msg_id_for_mut, &conv_id_for_mut, &tenant, &user, &conn_id, &body_owned, &page_context, &scheduled, &about_kind, &about_id],
                         )
                         .await?;
                     let seq: i64 = row.get(0);
@@ -1254,6 +1301,7 @@ impl AgentAccess {
             failure_reason: None,
             delivery_count: 0,
             created_at,
+            about,
         })
     }
 }

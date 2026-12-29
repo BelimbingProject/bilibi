@@ -406,7 +406,7 @@ For staff assignments use [StaffInlinePicker](../../core/user/README.md#staff-ch
 
 ## MessageThread and MentionInput
 
-`MessageThread` (`src/chat.rs`, `templates/message_thread.html`) renders a paged chronological slice of `ThreadMessage` items with author, metadata, escaped `status_badge` and `when` (`Html`), plain-text body, optional failure reason, an `EmptyState` when empty, and optional `earlier_href` / `latest_href` navigation links (`<nav aria-label="Message history">`). The owning page parses its cursor query parameter on load and in `LiveInput::Params`, authorizes the viewer before querying, and bounds each slice.
+`MessageThread` (`src/chat.rs`, `templates/message_thread.html`) renders a paged chronological slice of `ThreadMessage` items with author, metadata, an optional `about` record pill, escaped `status_badge` and `when` (`Html`), plain-text body, optional failure reason, an `EmptyState` when empty, and optional `earlier_href` / `latest_href` navigation links (`<nav aria-label="Message history">`). The owning page parses its cursor query parameter on load and in `LiveInput::Params`, authorizes the viewer before querying, and bounds each slice.
 
 `MentionInput` (`src/chat.rs`, `templates/mention_input.html`) owns the `ChatMention` hook container, handle chips, ARIA listbox (`role="listbox"`, container-prefixed option IDs and `aria-activedescendant`), and textarea form (`Field` with its default-recipient guidance in `Field::hint`). Callers pass typed `choices: Vec<MentionChoice>` once; `MentionInput::handles_json` serializes them for the hook. The owning page rechecks authority, target handle eligibility, and message bounds on submit.
 

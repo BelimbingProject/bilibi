@@ -1,6 +1,8 @@
 //! Staff-facing AI Chat pages: `/ai/chat` (one continuous thread per user in a
 //! tenant) and `/ai/chat/{id}` (direct link to a specific thread).
 use crate::{
+    chat::Outgoing,
+    chat_about,
     chat_panels::PresenceExpiry,
     tenant_switch,
     web::{instant, Instant, Pages},
@@ -9,6 +11,7 @@ use crate::{
 use askama::Template;
 use bilibi_agent_api::ChatError;
 use bilibi_database::{Db, Error, Result};
+use bilibi_records::Reference;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, Subscription},
@@ -77,11 +80,16 @@ struct ChatListView {
 }
 
 pub(crate) struct ChatListPage {
+    /// The record the thread is narrowed to.
+    about: Option<Reference>,
     editing_schedule: Option<i64>,
     requests: bilibi_ui::ListState,
     deleted_request: Option<serde_json::Value>,
     pages: Pages,
     viewer: Option<Scope>,
+    framed: bool,
+    /// The record the person left out of the next message.
+    left_out: Option<Reference>,
     before_seq: Option<i64>,
     draft_message: String,
     message_error: Option<String>,
@@ -95,9 +103,12 @@ impl ChatListPage {
         pages: Pages,
         query: &HashMap<String, String>,
         viewer: Option<Scope>,
-        _framed: bool,
+        framed: bool,
     ) -> Result<Self> {
         Ok(Self {
+            about: chat_about::parse(query),
+            framed,
+            left_out: None,
             editing_schedule: None,
             requests: crate::standing::ui::state(query)?,
             deleted_request: None,
@@ -155,36 +166,78 @@ impl ChatListPage {
         };
         self.presence.record(&apps);
         let no_bots = apps.is_empty();
-        let (thread, default_app_handle) = if let Some(conv) = items.into_iter().next() {
-            match self
+        let (mut page, default_app_handle) = match items.into_iter().next() {
+            Some(conv) => match self
                 .pages
                 .access
                 .get_conversation(db, scope, &conv.id, self.before_seq)
                 .await
             {
-                Ok((detail, raw_messages, has_older)) => {
-                    let thread = render_thread(
-                        &display,
-                        &apps,
-                        raw_messages,
-                        has_older,
-                        self.before_seq,
-                        CHAT_LIST_PATH,
-                    )?;
-                    (thread, detail.default_app.map(|app| app.handle))
-                }
-                Err(OAuthError::NotFound) => (Html::EMPTY, None),
+                Ok((detail, messages, has_older)) => (
+                    Some((messages, has_older)),
+                    detail.default_app.map(|app| app.handle),
+                ),
+                Err(OAuthError::NotFound) => (None, None),
+                Err(OAuthError::Other(e)) => return Err(e),
+                Err(_) => return Err(Error::Forbidden),
+            },
+            None => (None, None),
+        };
+        if let Some(record) = &self.about {
+            match self
+                .pages
+                .access
+                .messages_about(db, scope, record, self.before_seq)
+                .await
+            {
+                Ok(Some(narrowed)) => page = Some(narrowed),
+                // The record is gone or closed to this person: show them all.
+                Ok(None) => self.about = None,
                 Err(OAuthError::Other(e)) => return Err(e),
                 Err(_) => return Err(Error::Forbidden),
             }
-        } else {
-            (Html::EMPTY, None)
+        }
+        let shown = page.iter().flat_map(|(messages, _)| messages);
+        let records = self
+            .pages
+            .access
+            .chat_records(
+                db,
+                scope,
+                shown
+                    .filter_map(|message| message.about.clone())
+                    .chain(self.about.clone()),
+            )
+            .await?;
+        let mut thread = match &self.about {
+            Some(record) => chat_about::filter_line(records.pill(
+                record,
+                "chat-filter-record".into(),
+                self.framed,
+            )?)?,
+            None => Html::EMPTY,
         };
+        if let Some((messages, has_older)) = page {
+            thread.push(&render_thread(
+                &display,
+                &apps,
+                messages,
+                ThreadPlace {
+                    path: CHAT_LIST_PATH,
+                    about: self.about.as_ref(),
+                    before_seq: self.before_seq,
+                    has_older,
+                    records: &records,
+                    framed: self.framed,
+                },
+            )?);
+        }
         let composer = if tenant_ai_enabled && !no_bots {
             render_composer(
                 &display,
                 &apps,
                 default_app_handle.as_deref(),
+                records.next_line(self.left_out.as_ref(), self.framed)?,
                 &self.draft_message,
                 self.message_error.as_deref(),
                 ComposerIds {
@@ -246,6 +299,7 @@ impl LiveState<Scope, Error> for ChatListPage {
             self.pages.access.subscribe_connections(),
             self.pages.reviews.watch_pages(),
             bilibi_tiling::subscribe(),
+            bilibi_tiling::subscribe_view(),
         ];
         if let Some(viewer) = &self.viewer {
             subs.push(self.pages.access.subscribe_liveness(viewer));
@@ -260,6 +314,7 @@ impl LiveState<Scope, Error> for ChatListPage {
             match request.input {
                 LiveInput::Params(params) => {
                     self.before_seq = parse_before_seq(params);
+                    self.about = chat_about::parse(params);
                     self.requests = crate::standing::ui::state(params)?;
                 }
                 LiveInput::Event(payload) => match payload
@@ -270,6 +325,10 @@ impl LiveState<Scope, Error> for ChatListPage {
                     "clear-flash" | "dismiss_flash" => {
                         self.flash = None;
                     }
+                    "leave_out_record" => {
+                        self.left_out = self.pages.access.viewed_record(request.scope);
+                    }
+                    "include_record" => self.left_out = None,
                     "edit_schedule" => {
                         self.editing_schedule = params::positive_id(payload["id"].as_str())
                     }
@@ -386,21 +445,29 @@ impl LiveState<Scope, Error> for ChatListPage {
                             .ok()
                             .and_then(|(items, _)| items.into_iter().next())
                             .map(|item| item.id);
+                        let message = Outgoing {
+                            body: &routed,
+                            with_page: carries_page(&self.pages, request.scope, &mut self.left_out),
+                        };
                         let outcome = if let Some(conv_id) = existing_id {
                             self.pages
                                 .access
-                                .send_chat_message(request.db, request.scope, &conv_id, &routed)
+                                .send_chat_message(request.db, request.scope, &conv_id, message)
                                 .await
-                                .map(|_| ())
+                                .map(|sent| sent.about)
                         } else {
                             self.pages
                                 .access
-                                .start_conversation(request.db, request.scope, &routed)
+                                .start_conversation(request.db, request.scope, message)
                                 .await
-                                .map(|_| ())
+                                .map(|_| None)
                         };
                         match outcome {
-                            Ok(()) => {
+                            Ok(about) => {
+                                // Stay narrowed only while the message shows there.
+                                if self.about != about {
+                                    self.about = None;
+                                }
                                 self.before_seq = None;
                                 self.draft_message.clear();
                                 self.message_error = None;
@@ -431,9 +498,7 @@ impl LiveState<Scope, Error> for ChatListPage {
                 html,
                 query: {
                     let mut params = self.requests.to_params();
-                    if let Some(before) = self.before_seq {
-                        params.insert("before".into(), before.to_string());
-                    }
+                    params.extend(chat_about::query(self.about.as_ref(), self.before_seq));
                     params
                 },
                 events,
@@ -461,6 +526,9 @@ pub(crate) struct ChatDetailPage {
     pages: Pages,
     viewer: Option<Scope>,
     conversation_id: String,
+    framed: bool,
+    /// The record the person left out of the next message.
+    left_out: Option<Reference>,
     before_seq: Option<i64>,
     draft_message: String,
     message_error: Option<String>,
@@ -482,6 +550,7 @@ impl ChatDetailPage {
         path: &HashMap<String, String>,
         query: &HashMap<String, String>,
         viewer: Option<Scope>,
+        framed: bool,
     ) -> Result<Self> {
         let id = path.get("id").cloned().unwrap_or_default();
         if !bilibi_agent_api::valid_chat_id(&id) {
@@ -491,6 +560,8 @@ impl ChatDetailPage {
             pages,
             viewer,
             conversation_id: id,
+            framed,
+            left_out: None,
             before_seq: parse_before_seq(query),
             draft_message: String::new(),
             message_error: None,
@@ -547,13 +618,27 @@ impl ChatDetailPage {
         self.presence.record(&apps);
         let no_bots = apps.is_empty();
         let base_path = format!("{CHAT_LIST_PATH}/{}", self.conversation_id);
+        let records = self
+            .pages
+            .access
+            .chat_records(
+                db,
+                scope,
+                raw_messages.iter().filter_map(|m| m.about.clone()),
+            )
+            .await?;
         let thread = render_thread(
             &display,
             &apps,
             raw_messages,
-            has_older,
-            self.before_seq,
-            &base_path,
+            ThreadPlace {
+                path: &base_path,
+                about: None,
+                before_seq: self.before_seq,
+                has_older,
+                records: &records,
+                framed: self.framed,
+            },
         )?;
         let header_actions = Html::render(&Button {
             id: "chat-ai-connect-link",
@@ -568,6 +653,7 @@ impl ChatDetailPage {
                 &display,
                 &apps,
                 detail.default_app.as_ref().map(|app| app.handle.as_str()),
+                records.next_line(self.left_out.as_ref(), self.framed)?,
                 &self.draft_message,
                 self.message_error.as_deref(),
                 ComposerIds {
@@ -622,6 +708,7 @@ impl LiveState<Scope, Error> for ChatDetailPage {
             self.pages.access.subscribe_connections(),
             self.pages.reviews.watch_pages(),
             bilibi_tiling::subscribe(),
+            bilibi_tiling::subscribe_view(),
         ];
         if let Some(viewer) = &self.viewer {
             subs.push(self.pages.access.subscribe_liveness(viewer));
@@ -645,6 +732,10 @@ impl LiveState<Scope, Error> for ChatDetailPage {
                     "clear-flash" | "dismiss_flash" => {
                         self.flash = None;
                     }
+                    "leave_out_record" => {
+                        self.left_out = self.pages.access.viewed_record(request.scope);
+                    }
+                    "include_record" => self.left_out = None,
                     "switch_on" => {
                         self.flash = Some(
                             crate::chat_panels::turn_on(
@@ -669,6 +760,10 @@ impl LiveState<Scope, Error> for ChatDetailPage {
                             raw_text,
                         )
                         .await;
+                        let message = Outgoing {
+                            body: &routed,
+                            with_page: carries_page(&self.pages, request.scope, &mut self.left_out),
+                        };
                         match self
                             .pages
                             .access
@@ -676,7 +771,7 @@ impl LiveState<Scope, Error> for ChatDetailPage {
                                 request.db,
                                 request.scope,
                                 &self.conversation_id,
-                                &routed,
+                                message,
                             )
                             .await
                         {
@@ -737,6 +832,15 @@ struct ComposerIds {
     no_apps_link_id: &'static str,
 }
 
+/// Whether the next message carries the page the person has open. Leaving a
+/// record out lasts until they send from another page.
+fn carries_page(pages: &Pages, scope: &Scope, left_out: &mut Option<Reference>) -> bool {
+    if left_out.is_some() && *left_out != pages.access.viewed_record(scope) {
+        *left_out = None;
+    }
+    left_out.is_none()
+}
+
 async fn auto_address_single_app(
     pages: &Pages,
     db: &mut Db,
@@ -759,13 +863,21 @@ async fn auto_address_single_app(
     }
 }
 
+/// Which slice of messages a thread shows, and how it names their records.
+struct ThreadPlace<'a> {
+    path: &'a str,
+    about: Option<&'a Reference>,
+    before_seq: Option<i64>,
+    has_older: bool,
+    records: &'a chat_about::Records,
+    framed: bool,
+}
+
 fn render_thread(
     display: &bilibi_datetime::DisplayContext,
     apps: &[crate::chat::AddressableApp],
     raw_messages: Vec<crate::chat::ChatMessage>,
-    has_older: bool,
-    before_seq: Option<i64>,
-    base_path: &str,
+    place: ThreadPlace<'_>,
 ) -> Result<Html> {
     let delivery: HashMap<i64, (bool, bool)> = apps
         .iter()
@@ -807,8 +919,18 @@ fn render_thread(
                     format!("· {}", msg.app_label),
                 )
             };
+            // A narrowed thread names its record once, above the messages.
+            let about = match &msg.about {
+                Some(record) if from_staff && place.about.is_none() => place.records.pill(
+                    record,
+                    format!("chat-msg-{}-about", msg.id),
+                    place.framed,
+                )?,
+                _ => Html::EMPTY,
+            };
             Ok(ThreadMessage {
                 id: msg.id,
+                about,
                 author,
                 author_meta,
                 status_badge: badge,
@@ -818,11 +940,13 @@ fn render_thread(
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    let earlier_href = has_older
+    let href = |before| params::address(place.path, &chat_about::query(place.about, before));
+    let earlier_href = place
+        .has_older
         .then_some(oldest_seq)
         .flatten()
-        .map(|seq| format!("{base_path}?before={seq}"));
-    let latest_href = before_seq.map(|_| base_path.to_owned());
+        .map(|seq| href(Some(seq)));
+    let latest_href = place.before_seq.map(|_| href(None));
     let thread_empty = Html::render(
         &EmptyState::missing(
             "No messages yet",
@@ -855,6 +979,7 @@ fn render_composer(
     display: &bilibi_datetime::DisplayContext,
     apps: &[crate::chat::AddressableApp],
     default_app_handle: Option<&str>,
+    about: Html,
     draft_message: &str,
     message_error: Option<&str>,
     ids: ComposerIds,
@@ -935,6 +1060,7 @@ fn render_composer(
         })
         .collect();
     let mut composer = presence;
+    composer.push(&about);
     composer.push(
         &Html::render(&MentionInput {
             id: ids.id.into(),
