@@ -121,7 +121,7 @@ impl Slot {
                     self.errors
                         .entry(key.to_owned())
                         .or_default()
-                        .push("must be a date and time".into());
+                        .push("Enter a date and time.".into());
                     None
                 }
             }
@@ -133,7 +133,7 @@ impl Slot {
                 self.errors
                     .entry("end".into())
                     .or_default()
-                    .push("must be after the start".into());
+                    .push("Choose an end time after the start.".into());
             } else {
                 self.start = start;
                 self.end = end;

@@ -678,8 +678,8 @@
     preservedForms.set(form, Math.max(preservedForms.get(form) || 0, id));
   }
 
-  function showError(message) {
-    if (showFlash('error', message)) return;
+  function showError(message, form = null) {
+    if (showFlash('error', message, form)) return;
     feedback.setAttribute('role', 'alert');
     feedback.textContent = message;
   }
@@ -687,8 +687,8 @@
   // Render through the shared flash outlet (which forwards to the outer shell's
   // single toast rail when running inside a framed workspace tile).
   // False where the document has no flash group.
-  function showFlash(kind, message) {
-    if (window.BilibiUI?.flash) return Boolean(window.BilibiUI.flash(kind, message));
+  function showFlash(kind, message, form = null) {
+    if (window.BilibiUI?.flash) return Boolean(window.BilibiUI.flash(kind, message, {form}));
     const region = document.getElementById('live-feedback');
     const template = region?.querySelector(`[data-local-flash-template="${kind}"]`);
     const outlet = region?.querySelector('[data-local-flash-outlet]');
@@ -935,7 +935,8 @@
       // The upload hook that streams this entry reads its progress or error.
       window.dispatchEvent(new CustomEvent('bilibi:upload', {detail: message}));
     } else if (message.type === 'error') {
-      showError(message.message);
+      // A preserved form keeps its own error until a complete reply replaces the draft.
+      showError(message.message, entry?.form?.matches(draftSelector) ? entry.form : null);
       if (message.clear && message.target && !['app', 'page', 'shell'].includes(message.target)) {
         // A refused panel keeps an empty anchor so the parent stays usable.
         const placeholder = document.createElement('div');

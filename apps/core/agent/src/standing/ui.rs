@@ -238,7 +238,7 @@ pub(crate) async fn saved(
         ("app", "AI app"),
         ("company", "Company"),
         ("schedule", "Schedule"),
-        ("zone", "Time zone"),
+        ("zone", "Saved time zone"),
         ("next", "Next run"),
         ("result", "Last run"),
         ("enabled", "Active"),

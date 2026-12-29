@@ -187,7 +187,7 @@
     }
   }
 
-  function showLocalFlash({kind = 'info', title = '', message = '', link = null, autoDismiss = null, binding = null, forwarded = false, modal = null} = {}) {
+  function showLocalFlash({kind = 'info', title = '', message = '', link = null, autoDismiss = null, binding = null, forwarded = false, modal = null, form = null} = {}) {
     const normalizedKind = TOAST_KINDS.includes(kind) ? kind : 'info';
     const text = String(message || '').trim();
     if (!text) return false;
@@ -196,7 +196,7 @@
     const dedupKey = toastDedupKey(normalizedKind, heading, text, safeLink);
 
     const pageGroup = document.getElementById('flash-group');
-    if (!modal && pageGroup && !isToastDelegated()) {
+    if (!modal && !form && pageGroup && !isToastDelegated()) {
       for (const node of pageGroup.querySelectorAll('[data-flash]:not([hidden]):not([data-dismissing="true"])')) {
         const info = extractFlash(node);
         if (info && toastDedupKey(info.kind, info.title, info.message, info.link) === dedupKey) {
@@ -208,7 +208,7 @@
 
     const region = document.getElementById('live-feedback');
     const template = region?.querySelector(`[data-local-flash-template="${normalizedKind}"]`);
-    const outlet = modal || region?.querySelector('[data-local-flash-outlet]');
+    const outlet = modal || form || region?.querySelector('[data-local-flash-outlet]');
     if (!template || !outlet) return false;
 
     for (const node of outlet.querySelectorAll('[data-flash]:not([hidden]):not([data-dismissing="true"])')) {
@@ -246,9 +246,13 @@
       }
     }
     attachBinding(el, binding);
-    if (modal) {
-      modal.replaceChildren(el);
-      modal.scrollIntoView({block: 'nearest'});
+    if (modal || form) {
+      if (modal) modal.replaceChildren(el);
+      else {
+        form.querySelector(':scope > [data-local-flash]')?.remove();
+        form.prepend(el);
+      }
+      el.scrollIntoView({block: 'nearest'});
     } else {
       outlet.append(el);
       scheduleToastAlignment();
@@ -1044,7 +1048,8 @@
       const modal = normalizedKind === 'error' && (document.activeElement?.closest('dialog:modal')
         ?.querySelector('[data-modal-error]') || document.querySelector('dialog:modal [data-modal-error]'));
       const host = framedHost();
-      if (host && !modal) {
+      const form = options.form?.isConnected ? options.form : null;
+      if (host && !modal && !form) {
         return postToastToHost(host, {
           flashId: '',
           kind: normalizedKind,
@@ -1057,7 +1062,7 @@
         });
       }
       return showLocalFlash({
-        modal,
+        modal, form,
         kind: normalizedKind,
         title: typeof options.title === 'string' ? options.title : '',
         message: text,
