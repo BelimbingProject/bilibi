@@ -307,7 +307,8 @@ async fn record(State(app): State<App>, mut request: Request, next: Next) -> Res
     // Before anything else is read: a sender out of budget costs no lookup,
     // no handler and no row.
     let gate = &app.api.gate;
-    let bearer = bearer(request.headers()).is_some();
+    // Discovery and sign-in check no token, so one sent there changes nothing.
+    let bearer = bearer(request.headers()).is_some() && crate::api_gate::checks_token(&endpoint);
     let sender = sender_key(peer_address(&request));
     // A unit of its own, ended before the request's (ADR 38).
     if let Err(error) = gate.open(&app.pool.open(), &app).await {
@@ -1040,18 +1041,8 @@ pub(crate) fn tenant_off_refusal() -> Refusal {
     )
 }
 
-/// Cookies and caller-supplied identity are unused. `resource` is the audience
-/// the token must have been issued for: none for `/api/v1`, the MCP resource for
-/// `/mcp`, so neither edge accepts the other's tokens.
-pub(crate) async fn authenticate(
-    db: &mut Db,
-    app: &App,
-    headers: &HeaderMap,
-    trace: &Trace,
-    resource: Option<&str>,
-) -> Result<Agent, Refusal> {
-    let access = &app.api.access;
-    let fail = |error: OAuthError| match error {
+fn fail(error: OAuthError) -> Refusal {
+    match error {
         OAuthError::Other(error) if error.is_retryable_lock_contention() => refusal(
             StatusCode::UNPROCESSABLE_ENTITY,
             json!({"error":"rejected","reason":"record_changed"}),
@@ -1066,53 +1057,135 @@ pub(crate) async fn authenticate(
         ),
         OAuthError::TenantOff => tenant_off_refusal(),
         _ => refused(),
-    };
-    let token = bearer(headers).ok_or_else(refused)?;
+    }
+}
+
+/// A bearer token found live and switched on. Nothing is sealed yet:
+/// [`seal`] does that once the request's own report is known.
+pub(crate) struct Proven(AgentClaims);
+
+/// Why a token proved nothing: the answer, and the refusal its connection
+/// shows on AI Connect once that answer is the one sent.
+pub(crate) struct Unproven {
+    refusal: Refusal,
+    note: Option<(i64, String)>,
+}
+impl Unproven {
+    fn of(refusal: Refusal) -> Self {
+        Self {
+            refusal,
+            note: None,
+        }
+    }
+    fn noted(refusal: Refusal, connection: i64, code: &str) -> Self {
+        Self {
+            refusal,
+            note: Some((connection, code.to_owned())),
+        }
+    }
+    /// Notes the refusal on its connection and returns the answer to send.
+    pub(crate) async fn answer(self, app: &App, db: &Db) -> Refusal {
+        if let Some((connection, code)) = self.note {
+            note_refusal(&app.api.access, db, connection, &code).await;
+        }
+        self.refusal
+    }
+}
+
+/// Cookies and caller-supplied identity are unused. `resource` is the audience
+/// the token must have been issued for: none for `/api/v1`, the MCP resource for
+/// `/mcp`, so neither edge accepts the other's tokens.
+pub(crate) async fn authenticate(
+    db: &mut Db,
+    app: &App,
+    headers: &HeaderMap,
+    trace: &Trace,
+    resource: Option<&str>,
+) -> Result<Agent, Refusal> {
+    match prove(db, app, headers, resource).await {
+        Ok(proven) => seal(db, app, headers, trace, proven).await,
+        Err(unproven) => Err(unproven.answer(app, db).await),
+    }
+}
+
+/// The first half of [`authenticate`], from the headers alone and with
+/// nothing written: `/mcp` runs it before it reads the body, whose size it
+/// allows by the answer.
+pub(crate) async fn prove(
+    db: &mut Db,
+    app: &App,
+    headers: &HeaderMap,
+    resource: Option<&str>,
+) -> Result<Proven, Unproven> {
+    let access = &app.api.access;
+    let token = bearer(headers).ok_or_else(|| Unproven::of(refused()))?;
     let providers = headers.get_all("x-bilibi-identity-provider");
     let mut providers = providers.iter();
     let claims = match if let Some(public) = providers.next() {
         if providers.next().is_some() {
-            return Err(refused());
+            return Err(Unproven::of(refused()));
         }
+        let Ok(public) = public.to_str() else {
+            return Err(Unproven::of(refused()));
+        };
         access
-            .authenticate_provider(db, public.to_str().map_err(|_| refused())?, token, resource)
+            .authenticate_provider(db, public, token, resource)
             .await
     } else {
         access.authenticate(db, token, resource).await
     } {
         Ok(claims) => claims,
         Err(error) => {
-            if let Some((record, body)) = error.invalid_token_refusal() {
-                if let Some((connection, code)) = record {
-                    note_refusal(access, db, connection, &code).await;
+            return Err(match error.invalid_token_refusal() {
+                Some((Some((connection, code)), body)) => {
+                    Unproven::noted(refused_with(body), connection, &code)
                 }
-                return Err(refused_with(body));
-            }
-            return Err(fail(error));
+                Some((None, body)) => Unproven::of(refused_with(body)),
+                None => Unproven::of(fail(error)),
+            });
         }
     };
     let allowed = access
         .session_switch_on(db, &claims)
         .await
-        .map_err(|error| unavailable(&error))?;
+        .map_err(|error| Unproven::of(unavailable(&error)))?;
     if !allowed {
         // A cleared session is a switch-off. Otherwise the connection's account
         // can no longer act: browser sign-out never refuses (ADR 43).
         if claims.enabled_session.is_some() {
-            note_refusal(access, db, claims.connection, "tenant_unavailable").await;
-            return Err(fail(OAuthError::TenantUnavailable));
+            return Err(Unproven::noted(
+                fail(OAuthError::TenantUnavailable),
+                claims.connection,
+                "tenant_unavailable",
+            ));
         }
-        note_refusal(access, db, claims.connection, "ai_switched_off").await;
         let settings_url = format!("{}/settings/ai-connections", origin(app));
-        return Err(refusal(
-            StatusCode::FORBIDDEN,
-            json!({
-                "error": "ai_switched_off",
-                "error_description": format!("AI access is off for this connection. Open {settings_url}, switch it on, then try again."),
-                "settings_url": settings_url,
-            }),
+        return Err(Unproven::noted(
+            refusal(
+                StatusCode::FORBIDDEN,
+                json!({
+                    "error": "ai_switched_off",
+                    "error_description": format!("AI access is off for this connection. Open {settings_url}, switch it on, then try again."),
+                    "settings_url": settings_url,
+                }),
+            ),
+            claims.connection,
+            "ai_switched_off",
         ));
     }
+    Ok(Proven(claims))
+}
+
+/// The second half of [`authenticate`]: seals the scope with what the
+/// request said about its agent.
+pub(crate) async fn seal(
+    db: &mut Db,
+    app: &App,
+    headers: &HeaderMap,
+    trace: &Trace,
+    Proven(claims): Proven,
+) -> Result<Agent, Refusal> {
+    let access = &app.api.access;
     let report = trace.reported.report();
     let scope = match access.seal(db, &claims, &trace.id, report).await {
         Ok(scope) => scope,
@@ -1451,6 +1524,9 @@ fn invalid_request() -> Refusal {
 }
 
 /// A JSON object body within the API limit, or the JSON refusal to send.
+/// Read it after `authenticate`, and after releasing the unit's connection:
+/// a sender that proved no token is answered before any of its body is read,
+/// and a proven sender's body arrives at its own pace with no connection held.
 async fn body(request: Request<Body>) -> Result<Map<String, Value>, Refusal> {
     let bytes = axum::body::to_bytes(request.into_body(), API_BODY_LIMIT)
         .await
@@ -1645,11 +1721,12 @@ async fn call(State(app): State<App>, Path(key): Path<String>, request: Request)
     let db = &mut unit;
     let trace = trace(&request);
     let headers = request.headers().clone();
-    let fields = body(request).await;
     let agent = match authenticate(db, &app, &headers, &trace, None).await {
         Ok(agent) => agent,
         Err(refusal) => return refusal.into_response(),
     };
+    db.release();
+    let fields = body(request).await;
     let mut targets = Vec::new();
     let mut setup = None;
     let result = async {
@@ -1761,11 +1838,12 @@ async fn read_each(State(app): State<App>, request: Request) -> Response {
     let db = &mut unit;
     let trace = trace(&request);
     let headers = request.headers().clone();
-    let fields = body(request).await;
     let agent = match authenticate(db, &app, &headers, &trace, None).await {
         Ok(agent) => agent,
         Err(refusal) => return refusal.into_response(),
     };
+    db.release();
+    let fields = body(request).await;
     let mut reads = Vec::new();
     let mut setup = None;
     let result = async {
@@ -1852,11 +1930,12 @@ async fn plan(State(app): State<App>, request: Request) -> Response {
     let db = &mut unit;
     let trace = trace(&request);
     let headers = request.headers().clone();
-    let fields = body(request).await;
     let agent = match authenticate(db, &app, &headers, &trace, None).await {
         Ok(agent) => agent,
         Err(refusal) => return refusal.into_response(),
     };
+    db.release();
+    let fields = body(request).await;
     let mut targets = Vec::new();
     let mut named = vec!["plan".to_owned()];
     let mut setup = None;
@@ -1945,11 +2024,12 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
     let db = &mut unit;
     let trace = trace(&request);
     let headers = request.headers().clone();
-    let fields = body(request).await;
     let agent = match authenticate(db, &app, &headers, &trace, None).await {
         Ok(agent) => agent,
         Err(refusal) => return refusal.into_response(),
     };
+    db.release();
+    let fields = body(request).await;
     let mut targets = Vec::new();
     let mut named = vec!["commit".to_owned()];
     let mut setup = None;
@@ -2265,11 +2345,12 @@ async fn chat_next(State(app): State<App>, request: Request) -> Response {
     let db = &mut unit;
     let trace = trace(&request);
     let headers = request.headers().clone();
-    let fields = body(request).await;
     let agent = match authenticate(db, &app, &headers, &trace, None).await {
         Ok(agent) => agent,
         Err(refusal) => return refusal.into_response(),
     };
+    db.release();
+    let fields = body(request).await;
     let result = async {
         let fields = fields?;
         let input: ChatNextInput =
@@ -2309,11 +2390,12 @@ async fn chat_reply(State(app): State<App>, request: Request) -> Response {
     let db = &mut unit;
     let trace = trace(&request);
     let headers = request.headers().clone();
-    let fields = body(request).await;
     let agent = match authenticate(db, &app, &headers, &trace, None).await {
         Ok(agent) => agent,
         Err(refusal) => return refusal.into_response(),
     };
+    db.release();
+    let fields = body(request).await;
     let result = async {
         let fields = fields?;
         let input: ChatReplyInput =

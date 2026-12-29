@@ -1,8 +1,9 @@
 //! The agent edge's gate for traffic that proves no credential (`api.rs`).
 //!
 //! Each sender has two budgets of `agent_access.oauth_requests_per_minute`
-//! a minute. A request without a bearer token spends one of the first before
-//! it is dispatched, and is answered `429` when none is left. A request whose
+//! a minute. A request without a bearer token, or to an endpoint that checks
+//! none (discovery and sign-in), spends one of the first before it is
+//! dispatched, and is answered `429` when none is left. A request whose
 //! bearer token is refused (`401`) spends one of the second afterwards; once
 //! that is gone, every request with a token from the sender is answered `429`
 //! before dispatch, so a flood of made-up tokens cannot keep reaching the
@@ -164,6 +165,11 @@ pub(crate) fn absorbed(status: StatusCode) -> bool {
             | StatusCode::METHOD_NOT_ALLOWED
             | StatusCode::TOO_MANY_REQUESTS
     )
+}
+/// Whether `endpoint` checks a bearer token. Elsewhere a token proves
+/// nothing, so the request spends the no-token budget like any other.
+pub(crate) fn checks_token(endpoint: &str) -> bool {
+    matches!(group(endpoint), "/api/v1" | "/mcp")
 }
 /// The edge's fixed endpoint groups, so a flood of made-up paths still
 /// counts under a handful of keys.
