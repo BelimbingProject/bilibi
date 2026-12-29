@@ -34,7 +34,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let origin = "https://walkthrough.localhost";
     let app = bilibi_web::App::new(&pool, origin)?;
     app.services
-        .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
+        .get::<bilibi_base::authz::grants::Grants>("base/authz.grants")?
         .reconcile(db)
         .await?;
     let mailer = app
