@@ -1,0 +1,13 @@
+# Asks once an hour whether the nightly backup of this instance is due, so a
+# server that was off, or a try that failed, is caught up within the hour.
+[Unit]
+Description=Bilibi backup timer for instance %i
+Documentation=https://github.com/BelimbingProject/bilibi/blob/main/docs/backup-and-restore.md
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=300
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -31,12 +31,13 @@ Bilibi is MIT-licensed, like the earlier iterations. The architecture is the sam
 
 - You want a finished package, and someone else to blame when it does not fit.
 - Your people cannot describe how the work goes, or check whether what was built is correct.
-- You need it in production next month, with backups, monitoring and support already in place.
+- You need it in production next month, with monitoring, support and backups in a second place already set up.
 
 ## What works today
 
 - **Sign-in:** server-held sessions, Argon2id passwords, password reset, limits on wrong passwords (per account and per sender, operator settings), and optional [company OIDC single sign-on](apps/core/user/sso.md) with provider 2FA and role mapping, plus optional [SCIM provisioning](apps/core/user/scim.md) with immediate deactivation.
 - **Permissions:** roles, capabilities and direct grants; a deny always wins; sensitive fields can be masked.
+- **Backups:** a server backs up its database, uploaded files and keys every night, and [one command restores them](docs/backup-and-restore.md).
 - **Companies, people and addresses:** lists, details and inline edits, scoped to the tenant.
 - **[Knowledge](apps/core/knowledge/README.md#pages-record-panels-and-portal-help):** open Knowledge to write guides and policies, ask your AI for answers with citations, or publish customer help.
 - **Audit:** every change records old and new values and who made it, in the same save; append-only.

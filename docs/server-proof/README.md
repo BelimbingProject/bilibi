@@ -211,6 +211,16 @@ docs/server-proof/drive.py shot automatic-switch-back.png
 
 The hook affects only release 3. Its process starts, but the real verify step times out. The installer must restore the backup, return to healthy release 1 and record the failed check and successful switch-back. Inspect the page and audit evidence, rather than treating the expected failed job as a failed proof.
 
+## Prove backup and restore
+
+```sh
+docs/server-proof/lab.sh run '/src/docs/server-proof/backup-check.sh'
+```
+
+It backs up, loses a record, an uploaded file and the settings key, restores the last good backup and compares all three. It must end with `PASS`.
+
+To prove a move to another server, [copy the backup into one file](../backup-and-restore.md#copy-a-backup-off-the-server), install a second fresh lab with the same instance name and restore the file there.
+
 ## Remove the lab
 
 Stop the owned launcher by its recorded PID, remove only the lab's firewall rules and delete its rootfs:

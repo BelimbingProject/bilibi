@@ -23,6 +23,8 @@
 #   install-server.sh verify <instance> <file> --kind server-tools|installer|setup --tag <app-vX.Y.Z|setup-vX.Y.Z|nightly-YYYY-MM-DD[-HHMM]> [--proof <proof.json>]
 #   install-server.sh switch <instance> <release number>
 #   install-server.sh status [<instance>]
+#   install-server.sh backup <instance>
+#   install-server.sh restore <instance> [<backup> [--without-safety-backup]]   without a backup it lists them
 #   bilibi update <instance> [--to X.Y.Z | --undo]
 #   install-server.sh --json <command> ...   one JSON line per step, for an AI agent or script
 #
@@ -39,6 +41,8 @@ shopt -s inherit_errexit
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=scripts/lib/versions.sh
 source "$here/lib/versions.sh"
+# shellcheck source=scripts/lib/backup.sh
+source "$here/lib/backup.sh"
 root=/opt/bilibi
 unit_name='bilibi@'
 installer_unit='bilibi-installer@'
@@ -581,7 +585,7 @@ configure_firewall() {
 # install_unit sets changed_unit when a running service needs a restart.
 install_unit() {
     local file reload=
-    for file in "$unit_name.service" "$installer_unit.service" "$installer_path.path"; do
+    for file in "$unit_name.service" "$installer_unit.service" "$installer_path.path" "$backup_unit.service" "$backup_unit.timer"; do
         if ! cmp -s "$here/server/$file" "/etc/systemd/system/$file"; then
             install -m 0644 "$here/server/$file" "/etc/systemd/system/$file"
             reload=1
@@ -606,7 +610,7 @@ configure_apparmor() {
 install_bilibi_command() {
     install -d -m 0755 -o root -g root "$root/lib" /usr/local/bin
     install -m 0755 -o root -g root "$here/install-server.sh" "$root/install-server.sh"
-    install -m 0644 -o root -g root "$here/lib/versions.sh" "$root/lib/versions.sh"
+    install -m 0644 -o root -g root "$here/lib/versions.sh" "$here/lib/backup.sh" "$here/lib/backup.py" "$root/lib/"
     install -m 0755 -o root -g root "$here/server/bilibi" /usr/local/bin/bilibi
 }
 # start_installer <instance>: the installer service for an instance, once the
@@ -816,6 +820,7 @@ EOF
     install_bilibi_command
     systemctl enable "$unit_name$instance" >/dev/null 2>&1
     start_installer "$instance"
+    start_backups "$instance"
 
     say "$instance: $([[ -n $created ]] && echo created || echo updated) as $role at https://$site (backend 127.0.0.1:$port), files under $dir"
     [[ -z $public_site ]] || say "$instance: the public listener answers for the hostnames of each workspace's public site. Once a workspace exists, add $public_site to it under Administration, Public site (or run: $0 public-hostname $instance --tenant <id> --hostname $public_site)."
@@ -1069,6 +1074,7 @@ installer() {
     systemctl enable --now "$installer_path$instance.path" >/dev/null 2>&1
     systemctl enable "$installer_unit$instance" >/dev/null 2>&1
     systemctl start "$installer_unit$instance"
+    start_backups "$instance"
     if [[ -n $web_active ]]; then
         systemctl restart "$unit_name$instance"
     fi
@@ -1151,8 +1157,9 @@ with_env() { # <instance> <command...>
     local instance=$1 user; shift
     user=$(instance_account a "$instance")
     local dir; dir=$(instance_dir "$instance")
+    # env_file is set only by a restore (lib/backup.sh).
     # shellcheck disable=SC2016 # the inner shell expands $1 and $2
-    runuser -u "$user" -- bash -c 'set -a; . "$1"; set +a; shift; export HOME="$2"; shift; exec "$@"' -- "$dir/env" "$dir/data" "$@"
+    runuser -u "$user" -- bash -c 'set -a; . "$1"; set +a; shift; export HOME="$2"; shift; exec "$@"' -- "${env_file:-$dir/env}" "$dir/data" "$@"
 }
 lock_installation() {
     local instance=$1 reply
@@ -1534,8 +1541,8 @@ status() {
 json_command() {
     local step=${1:-} output result
     case $step in
-        create|trust|release|installer|verify|mail|create-owner|switch|status) ;;
-        *) printf '%s\n' '{"step":"input","state":"failed","code":"INVALID_COMMAND","next":"Use create, trust, release, installer, verify, mail, create-owner, switch or status."}'; return 2 ;;
+        create|trust|release|installer|verify|mail|create-owner|switch|status|backup|restore) ;;
+        *) printf '%s\n' '{"step":"input","state":"failed","code":"INVALID_COMMAND","next":"Use create, trust, release, installer, verify, mail, create-owner, switch, status, backup or restore."}'; return 2 ;;
     esac
     if ! command -v python3 >/dev/null; then
         printf '%s\n' '{"step":"preflight","state":"failed","code":"PYTHON_MISSING","next":"Install Python 3 and retry."}'
@@ -1593,7 +1600,7 @@ hold_run_lock() {
 
 detect_os
 case ${1:-} in
-    create|trust|release|mail|create-owner|tenant-provision|two-factor-reset|identity-recover|identity-delete|identity-retention|installer|github-app|verify|switch) hold_run_lock ;;
+    create|trust|release|mail|create-owner|tenant-provision|two-factor-reset|identity-recover|identity-delete|identity-retention|installer|github-app|verify|switch|backup|restore) hold_run_lock ;;
 esac
 case ${1:-} in
     create) shift; create "$@" ;;
@@ -1611,5 +1618,7 @@ case ${1:-} in
     verify) shift; verify_command "$@" ;;
     switch) shift; switch "$@" ;;
     status) shift; status "$@" ;;
+    backup) shift; backup "$@" ;;
+    restore) shift; restore "$@" ;;
     *) usage ;;
 esac

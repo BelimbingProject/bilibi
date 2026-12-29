@@ -225,10 +225,12 @@ Never run `trust` twice.
 | `MAIL_NOT_READY`, `MAIL_NOT_DELIVERED` | `create-owner` cannot email the claim link: mail is not set up, or the relay refused | Step 6 (or the cause in `detail`), rerun |
 | `MIGRATION_FAILED` | The database update failed; the previous release, if any, is back | Read `detail`; report it to the owner |
 | `UNHEALTHY` | The service did not answer | Read `journalctl -u bilibi@production`, fix, rerun |
+| `BACKUP_INVALID` | The backup is damaged, unknown, from a newer Bilibi or of another instance; nothing was changed | Read `detail` |
+| `BACKUP_FAILED`, `RESTORE_FAILED` | No backup was made, or the restore stopped and the instance is back as it was | Read `detail` and `next`, rerun |
 | `<STEP>_FAILED` | Any other failure | Read `detail` and `next`, rerun |
 
 Any other failure from `create-owner` names its cause in `detail` and `next`.
 
 ## Out of scope
 
-Updates after the install go through the owner's Software page. Backups, restores and connecting AI tools to the running server are not part of this skill.
+Updates after the install go through the owner's Software page. The server backs itself up every night; [Backup and restore](../backup-and-restore.md) has the restore command and how to copy a backup off the server. Connecting AI tools to the running server is not part of this skill.
