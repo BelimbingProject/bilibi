@@ -1140,6 +1140,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             input: json!({"kind": "legal_entity_type", "code": "walkthrough_type", "name": "Walkthrough Type"}),
         },
         typed("update", "1.version", "Walkthrough Type One"),
+        typed("update", "2.version", "Walkthrough Type Two"),
     ];
     let typed_preview = preview(db, &plans, &browser, &type_and_changes).await?;
     assert_eq!(typed_preview["valid"], true, "{typed_preview}");
@@ -1147,15 +1148,48 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         typed_preview["results"][1]["preview"]["result"]["owner_preview"]["id"],
         json!("the new company_reference_type (step 1)")
     );
+    assert_eq!(
+        typed_preview["results"][2]["preview"]["result"]["owner_preview"]["changes"][0]["from"],
+        "Walkthrough Type One"
+    );
+    let mut stale = type_and_changes.clone();
+    stale[2].input["version"] = json!({"$ref": "1.version"});
+    let refused = preview(db, &plans, &browser, &stale).await?;
+    assert_eq!(refused["results"][2]["error"]["current_revision"], 2);
+    assert!(matches!(
+        plans.commit(db, &admin, &browser, &stale).await,
+        Err(AgentError::PlanRejected(_))
+    ));
     // The other `kind` numbers its own rows, so the new ID is not taken there.
     let mut other_kind = type_and_changes.clone();
     other_kind[1].input["kind"] = json!("department_type");
     let refused = preview(db, &plans, &browser, &other_kind).await?;
     assert_eq!(refused["valid"], false, "{refused}");
     assert!(refused["results"][1]["error"]["fields"]["id"].is_array());
-    plans
+    let saved = plans
         .commit(db, &admin, &browser, &type_and_changes)
         .await?;
+    let type_id = saved["results"][0]["result"]["result"]["record"]["id"]
+        .as_i64()
+        .ok_or("missing reference type ID")?;
+    let row = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT name, version FROM company_legal_entity_types WHERE id=$1",
+            &[&type_id],
+        )
+        .await?;
+    assert_eq!(row.get::<_, String>("name"), "Walkthrough Type Two");
+    assert_eq!(row.get::<_, i64>("version"), 3);
+    // Two changes cannot use the same version of an existing type.
+    let mut repeated = type_and_changes[1..].to_vec();
+    for change in &mut repeated {
+        change.input["id"] = json!(type_id);
+        change.input["version"] = json!(3);
+    }
+    let refused = preview(db, &plans, &browser, &repeated).await?;
+    assert!(refused["results"][1]["error"]["fields"]["version"].is_array());
     // An ID in a field for another kind would name a wrong record that exists.
     let mut wrong = created_and_changed[..2].to_vec();
     wrong[1].input = json!({"company_id": 1, "version": {"$ref": "1.id"}, "fields": {"name": "x"}});
