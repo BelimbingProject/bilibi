@@ -13,6 +13,8 @@ mod guest_reminders;
 mod ics;
 mod imminent;
 mod invitations;
+mod invite_operations;
+mod invite_plan;
 mod lists;
 mod model;
 mod related_tasks;
@@ -43,7 +45,11 @@ pub use feed::{
 };
 pub use follow_up::{FollowUp, FollowUpCheck};
 pub use imminent::IMMINENT_HOURS;
-pub use invitations::{GateFuture, InvitationGate, Invitee, INVITATION_GATES};
+pub use invitations::{GateFuture, InvitationGate, Invitee, INVITATION_GATES, REFERENCE_KIND};
+pub use invite_plan::{
+    AttemptStatus, InvitationSend, InviteAttempt, InviteChannel, InviteMessage, Invites,
+    PreparedGuest, PreparedInvites, ReviewedRecipient, SendInvitesInput,
+};
 pub use lists::{DayCount, MyWork};
 pub(crate) use model::FieldError;
 pub use model::{
@@ -322,16 +328,6 @@ pub struct GuestRow {
     pub invite_sent_for_at: Option<jiff::Timestamp>,
 }
 
-/// Planned guests on preview, guests queued for email or notified in the
-/// bell on commit.
-#[derive(Clone, Debug)]
-pub struct Invites {
-    pub activity: Activity,
-    pub guests: Vec<GuestRow>,
-    pub skipped: Vec<i64>,
-    pub emailable: usize,
-}
-
 pub type WriteResult<T> = std::result::Result<T, WriteError>;
 #[derive(Debug, thiserror::Error)]
 pub enum WriteError {
@@ -364,6 +360,7 @@ pub struct Activities {
     schedule: Arc<bilibi_schedule::Schedule>,
     calendars: Arc<bilibi_work_calendar::WorkCalendars>,
     settings: Arc<bilibi_settings::Settings>,
+    templates: Arc<bilibi_templates::Templates>,
     step_up: Arc<bilibi_step_up::StepUp>,
     people: Arc<bilibi_person::PersonService>,
     /// The public site, whose primary hostname a feed link names.
@@ -392,6 +389,7 @@ impl Activities {
             queue: &self.queue,
             calendars: &self.calendars,
             settings: &self.settings,
+            templates: &self.templates,
             people: &self.people,
             picklists: &self.picklists,
         }
@@ -764,26 +762,67 @@ impl Activities {
         let scope = self.fresh(tx.sql(), scope).await?;
         self.store().respond(tx, &scope, id, guest, response).await
     }
+    /// Prepares the exact invitation message, per-recipient destinations,
+    /// defaults and fingerprints for `id`, without writing.
+    pub async fn prepare_invites(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        id: i64,
+        guest_ids: Option<&[i64]>,
+    ) -> WriteResult<PreparedInvites> {
+        let client = db.get().await.map_err(Error::from)?;
+        let scope = self.fresh(&**client, scope).await?;
+        self.store()
+            .prepare_invites(&**client, &scope, id, guest_ids)
+            .await
+    }
+    /// Latest recorded invitation attempt per guest for `id`.
+    pub async fn latest_invitation_attempts(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        id: i64,
+    ) -> Result<std::collections::HashMap<i64, InviteAttempt>> {
+        let client = db.get().await?;
+        let scope = self.fresh(&**client, scope).await?;
+        store::get(&**client, &scope, id).await?;
+        invite_plan::latest_attempts_on(&**client, &scope, id).await
+    }
+    /// Reads one invitation send and every per-guest attempt belonging to it.
+    pub async fn invitation_send(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        send_id: i64,
+    ) -> Result<InvitationSend> {
+        let client = db.get().await?;
+        let scope = self.fresh(&**client, scope).await?;
+        invite_plan::send_by_id_on(&**client, &scope, send_id).await
+    }
     /// Who Send invites would reach, with no write.
     pub async fn preview_send_invites(
         &self,
         client: &dyn ReadClient,
         scope: &Scope,
         id: i64,
+        input: &SendInvitesInput,
     ) -> WriteResult<Invites> {
-        self.store().prepare_send_invites(client, scope, id).await
+        self.store()
+            .prepare_send_invites(client, scope, id, input)
+            .await
     }
-    /// Notifies eligible account guests in the bell and queues email for
-    /// other guests with a usable address, excluding the sender. The worker
-    /// asks every invitation gate before sending mail.
+    /// Notifies eligible account guests in the bell and queues an approved
+    /// invitation snapshot for other selected guests with a usable address.
     pub async fn send_invites(
         &self,
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
         id: i64,
+        input: &SendInvitesInput,
     ) -> WriteResult<Invites> {
         let scope = self.fresh(tx.sql(), scope).await?;
-        self.store().send_invites(tx, &scope, id).await
+        self.store().send_invites(tx, &scope, id, input).await
     }
     /// The checks `create_person_guest` makes, with no write: the activity,
     /// the address guest and the person that would be created.
@@ -1040,6 +1079,7 @@ inventory::submit! { Module {
         ("core-activity-014-filed-by-principal", include_str!("../migrations/014-filed-by-principal.sql")),
         ("core-activity-015-previous-open-status", include_str!("../migrations/015-previous-open-status.sql")),
         ("core-activity-016-invitation-send-request", include_str!("../migrations/016-invitation-send-request.sql")),
+        ("core-activity-017-invitation-sends", include_str!("../migrations/017-invitation-sends.sql")),
     ],
     services: &[Service { id: SERVICE, factory: |s| {
         let records: Arc<Records> = s.get(bilibi_records::SERVICE)?;
@@ -1055,11 +1095,17 @@ inventory::submit! { Module {
             schedule: s.get("base/schedule.store")?,
             calendars: s.get(bilibi_work_calendar::SERVICE)?,
             settings: s.get("base/settings.store")?,
+            templates: s.get(bilibi_templates::SERVICE)?,
             step_up: s.get(bilibi_step_up::SERVICE)?,
             people: s.get(bilibi_person::SERVICE)?,
             public: s.get(bilibi_public::SERVICE)?,
             picklists: s.get(bilibi_picklists::SERVICE)?,
         });
+        invitations::bind_bounce_desk(invitations::BounceDesk {
+            mutations: s.get("base/database.mutations")?,
+            authentication: s.get("base/tenancy.authentication")?,
+            notifications: s.get("base/notifications.sink")?,
+        })?;
         agent_operations::bind(activities.clone())?;
         follow_up::bind(activities.clone())?;
         let notices =
@@ -1104,10 +1150,8 @@ inventory::submit! { Module {
         Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(invitations::InviteJob {
             mailer: s.get("base/mail.mailer")?,
             templates: s.get(bilibi_templates::SERVICE)?,
-            locales: s.get("base/locale.locales")?,
             settings: s.get("base/settings.store")?,
             directory: s.get("base/principal_directory.directory")?,
-            authentication: s.get("base/tenancy.authentication")?,
         }))))
     }}, Service { id: FEED_SERVICE, factory: |s| {
         Ok(Arc::new(bilibi_public::LinkService::<Error>(Arc::new(feed::FeedLink(s.get(SERVICE)?)))))

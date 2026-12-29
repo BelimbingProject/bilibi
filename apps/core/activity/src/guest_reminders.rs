@@ -193,7 +193,7 @@ impl GuestReminderJob {
         }
         let targets = client
             .query(
-                "SELECT g.id,g.guest_person_id,g.guest_email FROM core_activity_guests g
+                "SELECT g.id,g.guest_person_id,g.guest_email,g.invite_sent_email FROM core_activity_guests g
                  WHERE g.tenant_id=$1 AND g.activity_id=$2 AND g.guest_user_id IS NULL AND g.response<>'declined'
                    AND g.invite_sent_at IS NOT NULL
                    AND NOT EXISTS (SELECT 1 FROM core_activity_guest_reminders r WHERE r.tenant_id=g.tenant_id AND r.guest_id=g.id AND r.at=$3 AND r.minutes=$4)
@@ -239,6 +239,7 @@ impl GuestReminderJob {
                 .get::<_, Option<i64>>(1)
                 .and_then(|p| PersonId::new(p).ok());
             let address: Option<String> = row.get(2);
+            let sent_email: Option<String> = row.get(3);
             let email = match (person, address) {
                 (Some(person), _) => person_email(&**client, &scope, person).await.ok().flatten(),
                 (None, address) => address,
@@ -246,6 +247,19 @@ impl GuestReminderJob {
             let Some(email) = email else {
                 continue;
             };
+            // A past invitation to an old address must never authorise a
+            // reminder to a new one.
+            let address_authorised = match (person, &sent_email) {
+                (_, Some(invited)) => invited.eq_ignore_ascii_case(email.trim()),
+                // Legacy pre-017 address guests have an immutable address;
+                // legacy person guests whose invited address was not recorded
+                // cannot prove the current address was ever invited.
+                (None, None) => true,
+                (Some(_), None) => false,
+            };
+            if !address_authorised {
+                continue;
+            }
             let invitee = Invitee {
                 person,
                 email: email.clone(),

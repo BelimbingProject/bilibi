@@ -194,6 +194,7 @@ WALKTHROUGHS=(
 
   'core|activity-availability|apps/core/activity|availability-walkthrough|migrate|BILIBI_AVAILABILITY=disposable|-'
   'core|activity-home|apps/core/activity|home-work-walkthrough|fixture-seed|BILIBI_HOME_WORK=disposable|-'
+  'core|activity-invitations|apps/core/activity|invitations-walkthrough|fixture-seed|BILIBI_INVITATIONS=disposable|-'
   'core|activity-related-search|apps/core/activity|related-search-walkthrough|migrate|BILIBI_RELATED_SEARCH=disposable|-'
   'core|activity-uniform-events|apps/core/activity|uniform-events-migration-walkthrough|none|BILIBI_UNIFORM_EVENTS=disposable|-'
   'core|address|apps/core/address|address-walkthrough|geonames|BILIBI_ADDRESS_DEMO=disposable|-'

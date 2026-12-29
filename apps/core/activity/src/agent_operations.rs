@@ -640,6 +640,7 @@ impl ReadHandler for Get {
             let id = id(input)?;
             let activity = owner.get(db, scope, id).await?;
             let guests = owner.guests(db, scope, id).await?;
+            let latest = owner.latest_invitation_attempts(db, scope, id).await?;
             let named = match &activity.related {
                 Some(related) => {
                     owner
@@ -650,7 +651,16 @@ impl ReadHandler for Get {
                 None => Vec::new(),
             };
             let mut value = record(&activity, named.first());
-            value["guests"] = json!(guests.iter().map(guest_record).collect::<Vec<_>>());
+            value["guests"] = json!(guests
+                .iter()
+                .map(|g| {
+                    let mut entry = guest_record(g);
+                    entry["latest_invitation"] = latest
+                        .get(&g.id)
+                        .map_or(Value::Null, crate::invite_operations::attempt_record);
+                    entry
+                })
+                .collect::<Vec<_>>());
             if let Some(series) = owner.series(db, scope, &activity).await? {
                 value["series"] = series_record(&series);
             }
@@ -1194,66 +1204,7 @@ impl WriteHandler for Respond {
     }
 }
 
-struct SendInvites;
-fn invites_record(invites: &crate::Invites, preview: bool) -> Value {
-    let mut result = json!({
-        "activity": record(&invites.activity, None),
-        "guests": invites.guests.iter().map(guest_record).collect::<Vec<_>>(),
-        "skipped_guest_ids": invites.skipped,
-    });
-    let bell = invites
-        .guests
-        .iter()
-        .filter(|g| g.user_id.is_some())
-        .count();
-    if preview {
-        result["email_planned"] = json!(invites.emailable);
-        result["bell_planned"] = json!(bell);
-    } else {
-        result["email_queued"] = json!(invites.emailable);
-        result["notified_in_bell"] = json!(bell);
-    }
-    result
-}
-impl WriteHandler for SendInvites {
-    fn owner(&self) -> &'static str {
-        crate::MODULE
-    }
-    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
-        Some(bilibi_agent_api::ResultPage::record_input(
-            "/activities/{id}",
-            "/id",
-        ))
-    }
-    fn preview<'a>(
-        &'a self,
-        client: &'a dyn OperationClient,
-        scope: &'a Scope,
-        input: &'a Value,
-    ) -> OperationFuture<'a> {
-        Box::pin(async move {
-            let invites = owner()?
-                .preview_send_invites(client, scope, id(input)?)
-                .await
-                .map_err(|e| invalid(e, ""))?;
-            Ok(invites_record(&invites, true).into())
-        })
-    }
-    fn commit<'a>(
-        &'a self,
-        tx: &'a mut MutationTransaction<'_>,
-        scope: &'a Scope,
-        input: &'a Value,
-    ) -> OperationFuture<'a> {
-        Box::pin(async move {
-            let invites = owner()?
-                .send_invites(tx, scope, id(input)?)
-                .await
-                .map_err(|e| invalid(e, ""))?;
-            Ok(invites_record(&invites, false).into())
-        })
-    }
-}
+// SendInvites, PrepareInvites and InvitationSendRead live in `invite_operations`.
 
 // ---- Schemas ----------------------------------------------------------------
 
@@ -1487,7 +1438,11 @@ static CREATE_EVENT: Create = Create;
 static ADD_GUEST: AddGuest = AddGuest;
 static REMOVE_GUEST: RemoveGuest = RemoveGuest;
 static RESPOND: Respond = Respond;
-static SEND_INVITES: SendInvites = SendInvites;
+static PREPARE_INVITES: crate::invite_operations::PrepareInvites =
+    crate::invite_operations::PrepareInvites;
+static INVITATION_SEND: crate::invite_operations::InvitationSendRead =
+    crate::invite_operations::InvitationSendRead;
+static SEND_INVITES: crate::invite_operations::SendInvites = crate::invite_operations::SendInvites;
 static UPDATE: Update = Update;
 static CLOSE: Close = Close;
 static DELETE: Delete = Delete;
@@ -1542,7 +1497,9 @@ inventory::submit! { Contribution::new(DEFINITIONS, "core/activity.operations", 
         Operation { key: "core.activity.add_guest", title: "Invite a guest", summary: "Add a colleague's account, a person or an email address as a guest of an activity you may change.", keywords: KEYWORDS, capability: MANAGE, input: add_guest_schema, output: review_output, handler: Handler::SafeWrite(&ADD_GUEST), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.activity.remove_guest", title: "Remove a guest", summary: "Remove a guest from an activity you may change. The assignee stays until the activity is reassigned.", keywords: KEYWORDS, capability: MANAGE, input: guest_id_schema, output: review_output, handler: Handler::SafeWrite(&REMOVE_GUEST), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.activity.respond", title: "Answer an invitation", summary: "Record a guest's answer: accepted, declined, tentative or none. You answer for yourself; recording someone else's needs the right to change the activity.", keywords: KEYWORDS, capability: VIEW, input: respond_schema, output: review_output, handler: Handler::SafeWrite(&RESPOND), channels: Channels::Every, step_up: &[] },
-        Operation { key: "core.activity.send_invites", title: "Send invitations", summary: "Notify colleagues in the bell and queue invitation emails for other guests.", keywords: KEYWORDS, capability: MANAGE, input: get_schema, output: review_output, handler: Handler::SafeWrite(&SEND_INVITES), channels: Channels::Every, step_up: &[] },
+        Operation { key: "core.activity.prepare_invites", title: "Preview invitations", summary: "Show the exact invitation message, each guest's delivery channel or email address, and who is selected by default.", keywords: KEYWORDS, capability: VIEW, input: crate::invite_operations::prepare_invites_schema, output: crate::invite_operations::prepare_invites_output, handler: Handler::Read(&PREPARE_INVITES), channels: Channels::Every, step_up: &[] },
+        Operation { key: "core.activity.invitation_send", title: "Read an invitation send", summary: "Delivery status of every guest attempt in one invitation send (queued, unconfirmed, sent, skipped, failed or bounced).", keywords: KEYWORDS, capability: VIEW, input: crate::invite_operations::invitation_send_schema, output: crate::invite_operations::invitation_send_output, handler: Handler::Read(&INVITATION_SEND), channels: Channels::Every, step_up: &[] },
+        Operation { key: "core.activity.send_invites", title: "Send invitations", summary: "Notify selected colleagues in the bell and queue reviewed invitation emails for selected guests.", keywords: KEYWORDS, capability: MANAGE, input: crate::invite_operations::send_invites_schema, output: review_output, handler: Handler::SafeWrite(&SEND_INVITES), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.activity.delete", title: "Delete an activity", summary: "Remove an activity, using the stored version. In a repeating series it removes only this occurrence.", keywords: KEYWORDS, capability: MANAGE, input: version_schema, output: review_output, handler: Handler::SafeWrite(&DELETE), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.activity.update_series", title: "Change a repeating series", summary: "Change the fields named in patch on one occurrence and the later ones, or on every occurrence of its series.", keywords: KEYWORDS, capability: MANAGE, input: update_series_schema, output: review_output, handler: Handler::SafeWrite(&UPDATE_SERIES), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.activity.delete_series", title: "Delete a repeating series", summary: "Remove one occurrence and the later ones, or every occurrence of its series, held and completed ones included.", keywords: KEYWORDS, capability: MANAGE, input: delete_series_schema, output: review_output, handler: Handler::SafeWrite(&DELETE_SERIES), channels: Channels::Every, step_up: &[] },
