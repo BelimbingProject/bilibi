@@ -121,6 +121,19 @@ impl Grants {
     }
 }
 impl Grants {
+    pub async fn company_identity_role_holders(
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        companies: &[i64],
+    ) -> Result<Vec<i64>> {
+        Ok(client.query(
+            "SELECT DISTINCT r.user_id FROM authz_identity_roles r
+             JOIN authz_identity_policies p ON p.tenant_id=r.tenant_id AND p.source=r.source
+             WHERE r.tenant_id=$1 AND p.company_id=ANY($2)",
+            &[&scope.tenant(), &companies],
+        ).await?.into_iter().map(|row| row.get(0)).collect())
+    }
+
     pub async fn revoke_company_identity_roles_in(
         &self,
         tx: &mut MutationTransaction<'_>,

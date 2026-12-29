@@ -1804,7 +1804,11 @@ async fn main() -> Result<()> {
         "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,94,9001);
          INSERT INTO authz_identity_roles(tenant_id,source,user_id,role_id)
          SELECT 1,source,92,unnest(role_ids) FROM authz_identity_policies
-         WHERE tenant_id=1 AND source='walkthrough-desk';",
+         WHERE tenant_id=1 AND source='walkthrough-desk';
+         UPDATE companies SET status='archived' WHERE tenant_id=1 AND id=9001;
+         UPDATE users SET all_desks=true WHERE tenant_id=1 AND id=4;
+         INSERT INTO sessions(id,tenant_id,user_id,csrf,expires_at,company_id,authentication_authority)
+         VALUES(repeat('e',64),1,4,'expired-csrf',now()-interval '1 day',9001,'portable');",
     ).await?;
     db.release();
     app.user.remove_membership(db, &admin_browser, 94).await?;
@@ -1815,7 +1819,11 @@ async fn main() -> Result<()> {
                 "SELECT 1 FROM authz_identity_roles WHERE tenant_id=1 AND source='walkthrough-desk' AND user_id=92",
                 &[],
             ).await?.is_none(),
-        "deleting the last staffed membership revokes the other account's provider role",
+        "deleting the last staffed membership at an archived workplace revokes the other account's provider role",
+    )?;
+    require(
+        app.security.sessions.check(&**client, &admin_token).await.is_ok(),
+        "an expired session at the closed workplace does not revoke the administrator's live session",
     )?;
     Ok(())
 }

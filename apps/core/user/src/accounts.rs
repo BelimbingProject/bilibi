@@ -377,13 +377,12 @@ impl UserService {
         }
         let scope = self.fresh(tx.sql(), scope).await?;
         bilibi_authz::authorize_key(tx.sql(), &scope, DELETE).await?;
-        self.sessions
-            .lock_account_credentials(tx.sql(), scope.tenant(), user)
-            .await?;
+        let workplaces =
+            crate::desks::lock_staffing_transition(tx, &scope, &self.sessions, &[user], None)
+                .await?;
         let account = self
             .open_account_write(tx, &scope, user, None, DELETE)
             .await?;
-        let workplaces = crate::desks::lock_staffed_workplaces(tx, &scope, &[user]).await?;
         let tenant = scope.tenant();
         let actor = scope.user();
         tx

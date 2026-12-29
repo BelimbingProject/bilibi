@@ -364,6 +364,9 @@ impl UserService {
         };
         let mut tx = self.mutations.begin(&mut *client, context).await?;
         let (tenant, provider, company, version) = (c.tenant, c.id, c.company, c.version);
+        if let Some(user) = f.user.or(known) {
+            self.sessions.lock_account_credentials(tx.sql(), tenant, user).await?;
+        }
         tx.sql().query_opt(
             "SELECT id FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR NO KEY UPDATE",
             &[&tenant, &company],

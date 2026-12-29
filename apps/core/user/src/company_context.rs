@@ -87,7 +87,7 @@ impl UserService {
             // their owners refuse every write.
             tx.sql()
                 .query_opt(
-                    "SELECT id FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR KEY SHARE",
+                    "SELECT id FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR NO KEY UPDATE",
                     &[&scope.tenant(), &id],
                 )
                 .await

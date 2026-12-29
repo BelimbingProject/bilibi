@@ -293,15 +293,27 @@ impl Handler for Accounts {
             grant.check_subject(scope, subject)?;
             let bound = BOUND.get().ok_or(Error::Internal)?;
             let tenant = scope.tenant();
+            let ids: Vec<i64> = tx.sql().query(
+                "SELECT id FROM users WHERE tenant_id=$1 AND person_id=$2 ORDER BY id",
+                &[&tenant, &subject.person.get()],
+            ).await?.into_iter().map(|row| row.get(0)).collect();
+            let workplaces =
+                crate::desks::lock_staffing_transition(tx, scope, &bound.sessions, &ids, None)
+                    .await?;
             let users = tx
                 .sql()
                 .query(
-                    "SELECT u.id,u.name,i.email,u.status,(u.name=$3 AND u.status='deleted'),i.id FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.person_id=$2 ORDER BY u.id FOR UPDATE OF u",
+                    "SELECT u.id,u.name,i.email,u.status,(u.name=$3 AND u.status='deleted'),i.id FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.person_id=$2 ORDER BY u.id",
                     &[&tenant, &subject.person.get(), &ERASED],
                 )
                 .await?;
-            let ids: Vec<i64> = users.iter().map(|row| row.get(0)).collect();
-            let workplaces = crate::desks::lock_staffed_workplaces(tx, scope, &ids).await?;
+            if !users.iter().map(|row| row.get::<_, i64>(0)).eq(ids.iter().copied()) {
+                return Err(Error::Conflict);
+            }
+            tx.sql().query(
+                "SELECT id FROM users WHERE tenant_id=$1 AND id=ANY($2) ORDER BY id FOR UPDATE",
+                &[&tenant, &ids],
+            ).await?;
             let held_users = holds.records(tx.sql(), grant, USER_KIND, &ids).await?;
             let mut erased = Erased::default();
             let transfers: Vec<i64> = tx

@@ -64,7 +64,11 @@ impl Set {
         if assigned {
             bilibi_company::preview_writable_company(plan, company, "company_id")?;
         }
-        if !assigned || scope.user() == user {
+        if !assigned {
+            for affected in desks::staffing_accounts(client, scope, &[company], &[user]).await? {
+                plan.reserve_account_credentials(scope.tenant(), affected);
+            }
+        } else if scope.user() == user {
             plan.reserve_account_credentials(scope.tenant(), user);
         }
         Ok(json!({
