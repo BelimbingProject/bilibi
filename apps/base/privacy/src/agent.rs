@@ -506,7 +506,7 @@ fn verify_schema() -> Value {
         "id":{"type":"integer","minimum":1},"version":{"type":"integer","minimum":0},
         "verification":{"type":"string","maxLength":1000,"description":"How the requester's identity was checked"},
         "confirm":{"type":"array","items":{"type":"object","required":["store","kind","id"],"properties":{"store":{"type":"string"},"kind":{"type":"string"},"id":{"type":"string"}}},
-            "description":"The candidates from base.privacy.request.locate that are this person's records; only these, and records linked to the person, are acted on"}}})
+            "description":"Select this person's matches from base.privacy.request.locate now. You cannot add matches after verification. Linked records are included separately."}}})
 }
 fn approve_schema() -> Value {
     json!({"type":"object","required":["id","version"],"properties":{"id":{"type":"integer","minimum":1},"version":{"type":"integer","minimum":0}}})
@@ -595,7 +595,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "base/privacy", Provenance {
         read!("base.privacy.request.list", "List data-subject requests", "This tenant's access, portability and erasure requests with their progress.", REQUEST_VIEW, list_schema, requests_output, &Read::Requests),
         read!("base.privacy.request.get", "Read a data-subject request", "One request and each store's answer.", REQUEST_VIEW, id_schema, request_output, &Read::Request),
         read!("base.privacy.request.read_document", "Read a request's export or certificate", "Read a completed request's access/portability ZIP package or erasure PDF certificate inline (base64, up to 4 MiB). Needs privacy.request.view; when any personal field is masked or withheld for you, an export also needs reason, privacy.field.reveal and Step-up.", REQUEST_VIEW, read_document_schema, read_document_output, &ReadDocument),
-        read!("base.privacy.request.locate", "Find a request's personal data", "What every store holds about the request's person, including matches found only by email or phone, which verifying confirms.", REQUEST_VIEW, id_schema, locate_output, &Read::Locate),
+        read!("base.privacy.request.locate", "Find a request's personal data", "Review email and phone matches before verification. A truncated list omits some matches.", REQUEST_VIEW, id_schema, locate_output, &Read::Locate),
         read!("base.privacy.hold.list", "List legal holds", "One page of this tenant's legal holds on people and records, active first, with the total.", HOLD_VIEW, holds_schema, holds_output, &Read::Holds),
         Operation {
             key: "base.privacy.field.reveal",
