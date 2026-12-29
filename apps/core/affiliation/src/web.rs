@@ -92,6 +92,8 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 
 #[derive(Clone)]
 pub struct Pages {
+    /// Where each account's arrangement of a list is kept.
+    pub views: Arc<bilibi_grid::PageViews>,
     pub affiliations: Arc<AffiliationService>,
     pub persons: Arc<bilibi_person::PersonService>,
     pub contracts: Arc<PageContracts>,
