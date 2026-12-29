@@ -52,7 +52,7 @@ button.primary[aria-disabled=true] { background:var(--surface-sunken); color:var
 .choice-option:has(input:checked) { border-color:var(--action); background:var(--brand-surface); color:var(--brand-ink); }
 .choice-option input { width:16px; height:16px; margin-top:2px; flex:none; accent-color:var(--action); }
 #replaced { padding:12px; border-left:5px solid var(--warning); background:var(--warning-surface); color:var(--warning-ink); font-weight:600; }
-.receipt { display:grid; gap:6px; } .receipt ul { margin:0; padding-left:18px; display:grid; gap:4px; }
+.receipt { display:grid; gap:6px; overflow-wrap:anywhere; } .receipt ul { margin:0; padding-left:18px; display:grid; gap:4px; }
 .badge { display:inline-block; border-radius:4px; padding:0 6px; margin-right:6px; font-size:11px; font-weight:700; }
 .badge[data-tone=success] { background:var(--success-surface); color:var(--success-ink); border:1px solid var(--success-line); }
 .badge[data-tone=warning] { background:var(--warning-surface); color:var(--warning-ink); border:1px solid var(--warning-line); }
@@ -409,6 +409,10 @@ function buttons() {
   if(reason.textContent!==approval.reason)reason.textContent=approval.reason;
   if(reason.dataset.tone!==tone)reason.dataset.tone=tone;
   const checkSaved=canCheckSavedEntries();
+  if(done) {
+    for(const id of ['editor','subtitle','row-actions','browser-edit','approve','approve-reason','cancel','progress-label','progress'])$(id).hidden=true;
+    $('actions').hidden=!checkSaved;
+  }
   const update=$('update'),updateText=checkSaved?'Check saved entries':'Check again';
   if(update.textContent!==updateText)update.textContent=updateText;
   update.hidden=!checkSaved&&(done||state.planning||!(state.checkStopped||state.checkFailed));update.disabled=state.busy;
@@ -829,6 +833,11 @@ function renderEditor() {
 }
 function renderEditorNow() {
   applyHost({});
+  if(terminal()){
+    $('editor').replaceChildren();
+    buttons();
+    return;
+  }
   for(const row of state.rows)row.placed=new Set();
   if(!state.rows.length){$('editor').replaceChildren(el('p',{class:'preview muted',text:'Add an entry to begin.'}));buttons();return;}
   const grid=importing()||state.rows.length>1;
@@ -1026,6 +1035,12 @@ function facts(value,row) {
       const schema=schemaFor(row).properties?.[key];
       if(previewInternals.has(key)||['changes','summary','before'].includes(key)||(!before&&!hasValue(item)&&!hasLiteralObject(schema,item)))continue;
       if((key==='url'||key==='path')&&typeof item==='string') {
+        // A reviewed destination can point into a different tenant. Only
+        // the saved receipt supplies navigation after the review ends.
+        if(terminal()||state.data.other_tenant) {
+          if(schema&&!schema.writeOnly)line(schema.title||label(key),item);
+          continue;
+        }
         if(key==='path'&&value.url)continue;
         try {
           const url=new URL(item,state.data.instance.origin);
@@ -1108,26 +1123,50 @@ function companyDuplicateReview(row,preview,index) {
   return panel;
 }
 const recordLink=(path,text)=>{
+  if(state.data.other_tenant)return null;
   try {
     const url=new URL(path,state.data.instance.origin);
     if(url.origin!==new URL(state.data.instance.origin).origin||!['http:','https:'].includes(url.protocol))return null;
     return el('a',{href:url.href,text,onclick:event=>{event.preventDefault();request('ui/open-link',{url:url.href}).catch(()=>status('The host could not open the record.','warning'));}});
   }catch(_){return null;}
 };
+// Identify the attempted write from this tab's checked preview. Never
+// persist these values or send them back in the outcome or model context.
+function checkedTarget(row) {
+  const preview=previewFor(row);
+  const fields=schemaFor(row).properties||{};
+  if(restricted(preview))return '';
+  for(const source of [preview.record,preview.person,preview]) {
+    if(!source||restricted(source))continue;
+    for(const key of ['name','title','label','code']) {
+      if(!fields[key]?.writeOnly&&typeof source[key]==='string'&&source[key].trim())return source[key];
+    }
+  }
+  const key=row.key||state.data.key;
+  const kind=key.split('.').at(-2)||'record';
+  for(const field of [kind+'_id','id','person_id','company_id','organisation_id','address_id','user_id']) {
+    const id=preview[field];
+    if(!fields[field]?.writeOnly&&Number.isSafeInteger(id)&&id>0)
+      return label(field==='id'?kind:field.slice(0,-3))+' #'+id;
+  }
+  return '';
+}
 // What happened to every entry: saved (with links), not saved, not confirmed or still waiting.
 function receipt() {
   if(!state.rows.some(row=>['done','uncertain','cancelled'].includes(row.state))&&!state.rows.some(row=>row.saveError))return null;
   const items=state.rows.map((row,index)=>{
     const title=(index+1)+'. '+(state.data.linked?stepTitle(row):row.operation?.title||state.data.operation.title);
-    const [tone,word]=row.state==='done'?['success','Saved']:row.state==='uncertain'?['warning','Not confirmed']:row.saveError?['danger','Not saved']:row.state==='excluded'?['info','Excluded']:row.state==='cancelled'?['info','Not saved (cancelled)']:['info','Pending'];
+    const [tone,word]=row.state==='done'?['success','Saved']:row.state==='uncertain'?['warning','Not confirmed']:row.state==='unattempted'?['info','Not attempted']:row.state==='cancelled'?['info','Cancelled']:row.saveError?['danger','Not saved']:row.state==='excluded'?['info','Excluded']:['info','Pending'];
     const parts=[el('span',{class:'badge','data-tone':tone,text:word}),title];
     if(row.state==='done') {
       const result=unwrap(row.result)||{},name=result.name||result.title||result.label||result.record?.name||result.person?.name||result.code;
       if(name&&!title.includes(name))parts.push(': '+name);
       const link=row.receiptLink&&recordLink(row.receiptLink,row.recovered?'Open saved record ↗':'Open record ↗');
       if(link)parts.push(' · ',link);
-    } else if(row.saveError)parts.push(' — '+errorText(row.saveError));
-    else if(row.state==='uncertain')parts.push(' — check the records before trying again.');
+    } else if(row.state==='uncertain') {
+      const target=checkedTarget(row);
+      if(target&&!title.includes(target))parts.push(' · '+target);
+    } else if(row.saveError&&row.state==='draft')parts.push(' — '+errorText(row.saveError));
     return el('li',{},parts);
   });
   const saved=state.rows.filter(row=>row.state==='done').length;
@@ -1136,8 +1175,8 @@ function receipt() {
 function renderReviews() {
   $('reviews').hidden=false;$('reviews').classList.remove('stale');
   const summary=receipt();
-  $('reviews').replaceChildren(...[summary,el('h2',{text:'Changes'})].filter(Boolean));
   const rows=state.rows.map((row,index)=>({row,index})).filter(({row})=>row.preview||row.error||row.result);
+  $('reviews').replaceChildren(...[summary,rows.length&&el('h2',{text:state.uncertain?'Reviewed entries':'Changes'})].filter(Boolean));
   rows.slice(0,state.renderedReviews).forEach(({row,index})=>{
     const detail=el('article',{},[el('h2',{text:(index+1)+'. '+(state.data.linked?stepTitle(row):row.operation?.title||state.data.operation.title)+(row.state==='done'?' · Saved':'')})]);
     if(row.error) {
@@ -1316,6 +1355,7 @@ async function refreshReceiptLinks() {
   }catch(_){state.receiptReadFailed=true;}
 }
 function showSavedPositions() {
+  if(state.rows.some(row=>row.state==='uncertain'))return status('Check the unconfirmed entries before trying again.','warning');
   status(state.rows.some(row=>row.state==='done')
     ? 'Check the receipt for saved entries.'
     : 'No saved entries are confirmed.','warning');
@@ -1412,6 +1452,7 @@ async function approve(stepUpCode) {
       if(answer.failed&&answer.body.write_outcome==='unknown') {
         if(state.cancelled)return;
         for(const row of batch.rows)row.state='uncertain';
+        for(const row of state.rows)if(row.state==='draft')row.state='unattempted';
         scrubRows(state.rows);discardPlans();
         // Compare the checked batch to the saved binding before attaching
         // a result to this tab. Row positions alone do not identify an edit.
@@ -1457,9 +1498,9 @@ async function cancel() {
   if(state.busy)return;
   clearTimeout(state.checkTimer);state.checkTimer=0;
   state.cancelled=true;state.revision++;scrubRows(state.rows);discardPlans();$('stepup').hidden=true;$('stepup').replaceChildren();
-  for(const row of state.rows)if(row.state==='draft')row.state='cancelled';
+  for(const row of state.rows)if(row.state==='draft')Object.assign(row,{state:'cancelled',saveError:null,error:null,preview:null});
   status('Review cancelled. '+state.rows.filter(r=>r.state==='done').length+' entries were already saved.');
-  context('Review cancelled on '+'Bilibi'+'. No further entries will be committed.',{summary:reviewSummary()});renderEditor();
+  context('Review cancelled on '+'Bilibi'+'. No further entries will be committed.',{summary:reviewSummary()});renderEditor();renderReviews();
   await outcome('cancelled');
 }
 $('update').addEventListener('click',()=>canCheckSavedEntries()?checkSavedEntries():check());$('approve').addEventListener('click',()=>approve());$('cancel').addEventListener('click',cancel);

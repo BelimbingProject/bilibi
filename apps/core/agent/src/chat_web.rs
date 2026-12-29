@@ -87,6 +87,7 @@ pub(crate) struct ChatListPage {
     message_error: Option<String>,
     flash: Option<LocalFlash>,
     presence: Arc<PresenceExpiry>,
+    uncertain_frame: Option<String>,
 }
 
 impl ChatListPage {
@@ -107,6 +108,7 @@ impl ChatListPage {
             message_error: None,
             flash: None,
             presence: Arc::new(PresenceExpiry::default()),
+            uncertain_frame: None,
         })
     }
 
@@ -228,6 +230,7 @@ impl ChatListPage {
                 scope,
                 Html::EMPTY,
                 bot_states.as_ref(),
+                self.uncertain_frame.as_deref(),
             )
             .await?,
         }
@@ -342,6 +345,7 @@ impl LiveState<Scope, Error> for ChatListPage {
                     }
                     "app-frame" => {
                         events = crate::chat_panels::review_bridge(
+                            &mut self.uncertain_frame,
                             &self.pages,
                             request.db,
                             request.scope,
@@ -451,6 +455,7 @@ pub(crate) struct ChatDetailPage {
     message_error: Option<String>,
     flash: Option<LocalFlash>,
     presence: Arc<PresenceExpiry>,
+    uncertain_frame: Option<String>,
 }
 
 fn parse_before_seq(query: &HashMap<String, String>) -> Option<i64> {
@@ -480,6 +485,7 @@ impl ChatDetailPage {
             message_error: None,
             flash: None,
             presence: Arc::new(PresenceExpiry::default()),
+            uncertain_frame: None,
         })
     }
 
@@ -589,6 +595,7 @@ impl ChatDetailPage {
                 scope,
                 Html::EMPTY,
                 bot_states.as_ref(),
+                self.uncertain_frame.as_deref(),
             )
             .await?,
         }
@@ -687,6 +694,7 @@ impl LiveState<Scope, Error> for ChatDetailPage {
                     }
                     "app-frame" => {
                         events = crate::chat_panels::review_bridge(
+                            &mut self.uncertain_frame,
                             &self.pages,
                             request.db,
                             request.scope,
