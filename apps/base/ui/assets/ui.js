@@ -471,6 +471,7 @@
   // constraint validation raises no submit and gets no reply, so it stays
   // enabled.
   const workingTimers = new WeakMap();
+  const workingNodes = new WeakMap();
   document.addEventListener('click', (event) => {
     const button = event.target.closest('button[data-working]');
     if (!button || button.disabled) return;
@@ -479,6 +480,7 @@
     const timer = setTimeout(() => {
       workingTimers.delete(button);
       if (!button.isConnected || button.disabled) return;
+      workingNodes.set(button, [...button.childNodes]);
       button.dataset.workingFrom = button.textContent;
       button.textContent = button.dataset.working;
       button.disabled = true;
@@ -500,7 +502,13 @@
     const buttons = [...root.querySelectorAll('button[data-working-from]')];
     if (root instanceof Element && root.matches('button[data-working-from]')) buttons.unshift(root);
     for (const button of buttons) {
-      button.textContent = button.dataset.workingFrom;
+      const nodes = workingNodes.get(button);
+      if (nodes) {
+        workingNodes.delete(button);
+        button.replaceChildren(...nodes);
+      } else {
+        button.textContent = button.dataset.workingFrom;
+      }
       delete button.dataset.workingFrom;
       button.disabled = false;
       button.removeAttribute('aria-busy');

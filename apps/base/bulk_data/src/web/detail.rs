@@ -1731,6 +1731,7 @@ impl Detail {
                 id: "import-cancel",
                 button_type: "button",
                 event: if is_run { "request_cancel" } else { "cancel" },
+                working: if is_run { "" } else { "Stopping…" },
                 body: Html::text(if is_run { "Stop import" } else { "Stop check" }),
                 ..Button::default()
             })?);

@@ -176,6 +176,7 @@ impl Run {
             id,
             button_type: "button",
             event,
+            working,
             disabled: self.busy,
             body: Html::raw(format!("{icon}<span>{}</span>", Html::text(label))),
             ..Button::default()

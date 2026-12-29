@@ -1668,6 +1668,7 @@ impl Detail {
                 id: "activity-close",
                 button_type: "button",
                 event: "close",
+                working: "Saving…",
                 variant: ButtonVariant::Primary,
                 body: Html::text("Mark done"),
                 ..Button::default()
@@ -1679,6 +1680,7 @@ impl Detail {
                     id: "activity-close-and-new",
                     button_type: "button",
                     event: "close_and_new",
+                    working: "Saving…",
                     body: Html::text("Mark done and create new"),
                     ..Button::default()
                 })?);
@@ -1689,6 +1691,7 @@ impl Detail {
                 id: "activity-reopen",
                 button_type: "button",
                 event: "reopen",
+                working: "Reopening…",
                 variant: ButtonVariant::Primary,
                 body: Html::text("Reopen"),
                 ..Button::default()

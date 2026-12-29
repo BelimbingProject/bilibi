@@ -64,6 +64,7 @@ impl ArticlePage {
                     row.push(render(IconButton {
                         id: &format!("knowledge-file-rm-{}", f.public_id),
                         event: "remove_file",
+                        data_role: "write",
                         name: "key",
                         value: &format!("{}:{key}", f.public_id),
                         aria_label: &format!("Remove {}", f.name),
@@ -176,6 +177,7 @@ impl ArticlePage {
                     pair.push(render(IconButton {
                         id: &format!("knowledge-unlink-{}", link.id),
                         event: "unlink_record",
+                        data_role: "write",
                         name: "link_id",
                         value: &link.id.to_string(),
                         aria_label: label,

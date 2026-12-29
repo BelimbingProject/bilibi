@@ -26,12 +26,12 @@
 </ul>
 {% else %}
 {% if unread > 0 %}<div class="flex items-center justify-end border-b border-line px-3 py-2 bg-surface-muted/50">
-<button id="bell-mark-all-read" type="button" data-event="mark_all_read" data-target="app-notifications" class="text-xs text-link font-medium hover:underline cursor-pointer">Mark all read</button>
+<button id="bell-mark-all-read" type="button" data-event="mark_all_read" data-working="Marking…" data-target="app-notifications" class="text-xs text-link font-medium hover:underline cursor-pointer">Mark all read</button>
 </div>{% endif %}
 <ul class="max-h-80 overflow-y-auto divide-y divide-line py-0.5" aria-label="Recent notifications">
 {%- for item in items %}
 <li id="bell-item-{{ item.id }}" class="group">
-<button type="button" data-event="visit" data-target="app-notifications" name="id" value="{{ item.id }}" class="gap-2 w-full flex items-start px-3 py-2 text-left transition hover:bg-surface-sunken cursor-pointer {% if item.read %}bg-surface-muted/30{% else %}bg-surface{% endif %}">
+<button type="button" data-role="write" data-event="visit" data-target="app-notifications" name="id" value="{{ item.id }}" class="gap-2 w-full flex items-start px-3 py-2 text-left transition hover:bg-surface-sunken cursor-pointer {% if item.read %}bg-surface-muted/30{% else %}bg-surface{% endif %}">
 <span class="mt-1.5 size-1.5 shrink-0 rounded-full {% if item.read %}bg-transparent{% else %}bg-brand{% endif %}" aria-hidden="true"></span>
 <div class="min-w-0 flex-1">
 <span class="block text-xs truncate {% if item.read %}font-normal text-ink-muted{% else %}font-semibold text-ink{% endif %}">{{ item.title }}</span>

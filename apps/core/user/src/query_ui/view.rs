@@ -266,6 +266,7 @@ fn action(
     icon: &str,
     variant: ButtonVariant,
     target: &str,
+    working: &str,
 ) -> Result<Html> {
     let mut body = fragment(&Icon {
         name: icon,
@@ -275,6 +276,7 @@ fn action(
     fragment(&Button {
         id,
         event,
+        working,
         button_type: "button",
         name: if target.is_empty() { "" } else { "query" },
         value: target,
@@ -308,6 +310,7 @@ pub(super) fn detail(state: &detail::Detail, editor: bool) -> Result<String> {
             "close",
             ButtonVariant::Secondary,
             "",
+            "",
         )?);
     }
     if editor {
@@ -323,6 +326,7 @@ pub(super) fn detail(state: &detail::Detail, editor: bool) -> Result<String> {
                 "duplicate",
                 ButtonVariant::Secondary,
                 target,
+                "Duplicating…",
             )?);
             actions.push(&action(
                 "btn-delete-query",
@@ -331,6 +335,7 @@ pub(super) fn detail(state: &detail::Detail, editor: bool) -> Result<String> {
                 "delete",
                 ButtonVariant::Danger,
                 target,
+                "",
             )?);
         }
         actions.push(&action(
@@ -340,6 +345,7 @@ pub(super) fn detail(state: &detail::Detail, editor: bool) -> Result<String> {
             "save",
             ButtonVariant::Primary,
             target.as_deref().unwrap_or_default(),
+            "Saving…",
         )?);
     }
     let metadata_field = |name, id, label, value: &str, rows| {

@@ -448,6 +448,7 @@ impl Index {
                     id: "persons-export-selected",
                     button_type: "button",
                     event: "export_selected",
+                    working: "Exporting…",
                     body: Html::text("Export CSV"),
                     ..Button::default()
                 })?);

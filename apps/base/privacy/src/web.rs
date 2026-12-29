@@ -1456,6 +1456,7 @@ impl RequestPage {
             actions.push(&render(Button {
                 variant: ButtonVariant::Primary,
                 event: "submit",
+                working: "Sending…",
                 id: "privacy-submit",
                 body: Html::text("Send for approval"),
                 ..Button::default()

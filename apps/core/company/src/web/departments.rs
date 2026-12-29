@@ -745,6 +745,7 @@ impl Departments {
                     actions.push(&render(&IconButton {
                         id: &button_id,
                         event,
+                        data_role: if *event == "edit_head" { "" } else { "write" },
                         name: "id",
                         value: &id,
                         ..IconButton::new(icon, label)

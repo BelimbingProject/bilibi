@@ -401,6 +401,7 @@ fn activity_notice(
             id: &format!("{prefix}-reopen"),
             button_type: "button",
             event: "reopen",
+            working: "Reopening…",
             name: "id",
             value: &id.to_string(),
             body: Html::text("Reopen"),

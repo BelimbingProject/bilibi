@@ -1702,6 +1702,7 @@ impl Detail {
                 id,
                 button_type: "button",
                 event,
+                working: "Saving…",
                 name: "mark",
                 value: mark,
                 body: Html::text(if active { on } else { off }),
@@ -1712,6 +1713,7 @@ impl Detail {
             actions.push(&render(IconButton {
                 id: "document-copy",
                 event: "copy",
+                data_role: "write",
                 ..IconButton::duplicate("Copy document")
             })?);
         }

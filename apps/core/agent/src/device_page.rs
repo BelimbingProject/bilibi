@@ -139,7 +139,13 @@ impl DevicePage {
         }
         Ok(())
     }
-    fn button(id: &'static str, event: &'static str, primary: bool, text: &str) -> Result<Html> {
+    fn button(
+        id: &'static str,
+        event: &'static str,
+        primary: bool,
+        text: &str,
+        working: &'static str,
+    ) -> Result<Html> {
         Html::render(&Button {
             variant: if primary {
                 ButtonVariant::Primary
@@ -149,6 +155,7 @@ impl DevicePage {
             id,
             button_type: if event.is_empty() { "submit" } else { "button" },
             event,
+            working,
             body: Html::text(text),
             ..Button::default()
         })
@@ -175,12 +182,19 @@ impl DevicePage {
             ..Button::default()
         })
         .map_err(|_| Error::Internal)?;
-        approval_actions.push(&Self::button("device-deny", "deny", false, "Refuse")?);
+        approval_actions.push(&Self::button(
+            "device-deny",
+            "deny",
+            false,
+            "Refuse",
+            "Refusing…",
+        )?);
         approval_actions.push(&Self::button(
             "device-other-code",
             "another",
             false,
             "Use another code",
+            "",
         )?);
         html(DeviceView {
             title: match (&self.device, &completed) {
@@ -201,7 +215,7 @@ impl DevicePage {
                 ..Button::default()
             })
             .map_err(|_| Error::Internal)?,
-            code_actions: Self::button("device-lookup", "", true, "Continue")?,
+            code_actions: Self::button("device-lookup", "", true, "Continue", "")?,
             approval_actions,
             error: self.error,
             tenant_ai_enabled,

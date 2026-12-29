@@ -296,6 +296,7 @@ async fn render_inbox(
                 row.actions.push(&fragment(Html::render(&IconButton {
                     id: &format!("visit-{id}"),
                     event: "visit",
+                    data_role: "write",
                     name: "id",
                     value: &id,
                     ..IconButton::new("view", "View details")
@@ -326,6 +327,7 @@ async fn render_inbox(
             id: "mark-all-read-btn",
             button_type: "button",
             event: "mark_all_read",
+            working: "Marking…",
             body,
             ..Button::default()
         }))?);
