@@ -51,8 +51,8 @@ bilibi_table_columns::table_columns! { "core/portal",
     static INVITATIONS = bilibi_table_columns::TableColumns::new("customer_invitations")
         .labels(&[
             ("accepted_at", "Accepted"),
-            ("delivery", "Email sent"),
-            ("delivery_at", "Email sent at"),
+            ("delivery", "Email problem"),
+            ("delivery_at", "Problem reported at"),
             ("revoked_at", "Taken back"),
         ])
         .references(&[
@@ -405,6 +405,17 @@ impl PortalPage {
         self.columns.apply_to(&mut table);
         table.framed = false;
         table.actions = can_manage;
+        // Delivery failures can outlast the open invitation (revoked or expired).
+        for row in &mut table.rows {
+            if let Some(cell) = row.cells.get_mut("delivery") {
+                let status = match cell.text.as_str() {
+                    "undelivered" => Status::Undelivered,
+                    "bounced" => Status::Bounced,
+                    _ => continue,
+                };
+                *cell = Cell::text(status.label());
+            }
+        }
         table.caption = "Invitations";
         if rows.is_empty() {
             table.empty = Some(TableEmpty::Content(Html::text(if can_manage {
@@ -1359,12 +1370,9 @@ impl PortalPage {
                         self.flash(
                             StatusKind::Success,
                             if draft.registration.is_some() {
-                                format!(
-                                    "Request approved. Invitation sent to {}.",
-                                    draft.email.trim()
-                                )
+                                format!("Account request approved for {}.", draft.email.trim())
                             } else {
-                                format!("Invitation sent to {}.", draft.email.trim())
+                                format!("Invitation created for {}.", draft.email.trim())
                             },
                         );
                     }
@@ -1453,12 +1461,12 @@ impl PortalPage {
                 {
                     Some(Ok(())) => self.flash(
                         StatusKind::Success,
-                        format!("A new invitation link was sent to {}.", invitation.email),
+                        format!("New invitation link created for {}.", invitation.email),
                     ),
                     Some(Err(errors)) => self.flash(
                         StatusKind::Error,
                         format!(
-                            "The invitation was not sent: {}",
+                            "Could not create the invitation link: {}",
                             errors
                                 .into_values()
                                 .flatten()

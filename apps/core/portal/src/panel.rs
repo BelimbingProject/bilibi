@@ -369,7 +369,6 @@ impl PersonPortalAccess {
             id: &self.dom("heading"),
             title: "Customer portal access",
             count: Some(rows.len()),
-            description: "Whether this person can sign in to the customer portal, and the invitations sent to them.",
             actions,
             ..SectionHeading::default()
         })?;
@@ -573,7 +572,7 @@ impl PersonPortalAccess {
                         self.invite = None;
                         self.notice(
                             NoticeKind::Success,
-                            format!("An invitation was sent to {}.", draft.email),
+                            format!("Invitation created for {}.", draft.email),
                         );
                     }
                     Some(Err(errors)) => {
@@ -633,12 +632,12 @@ impl PersonPortalAccess {
                 {
                     Some(Ok(())) => self.notice(
                         NoticeKind::Success,
-                        format!("A new invitation link was sent to {}.", invitation.email),
+                        format!("New invitation link created for {}.", invitation.email),
                     ),
                     Some(Err(errors)) => self.notice(
                         NoticeKind::Error,
                         format!(
-                            "The invitation was not sent: {}",
+                            "Could not create the invitation link: {}",
                             errors
                                 .into_values()
                                 .flatten()
