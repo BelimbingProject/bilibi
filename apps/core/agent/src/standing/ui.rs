@@ -129,6 +129,7 @@ pub(crate) async fn saved(
         render(&Deleted {
             undo: render(&Button {
                 event: "undo_delete",
+                working: "Restoring…",
                 body: Html::text("Undo"),
                 ..Button::default()
             })?,
@@ -227,6 +228,7 @@ pub(crate) async fn saved(
         row = row.slot("result", status);
         row.actions = render(&IconButton {
             event: "delete_request",
+            data_role: "write",
             name: "request",
             value: &token,
             ..IconButton::new("trash", "Delete saved request")

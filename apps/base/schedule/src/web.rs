@@ -1570,6 +1570,11 @@ fn actions(task: &Task, dom: &str, can_execute: bool, can_manage: bool) -> Resul
             buttons.push(&render(IconButton {
                 id: &id,
                 event,
+                data_role: if matches!(event, "run_now" | "resume") {
+                    "write"
+                } else {
+                    ""
+                },
                 name: "key",
                 value: task.key,
                 kind,

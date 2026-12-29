@@ -197,6 +197,7 @@ impl RecordKnowledgePanel {
                 relation.push(render(IconButton {
                     id: &format!("{anchor}-unlink-{link_id}"),
                     event: "unlink_record",
+                    data_role: "write",
                     name: "link",
                     value: &json!([rev.article_id, link_id, article.origin]).to_string(),
                     aria_label: &format!("Unlink {}", rev.title),

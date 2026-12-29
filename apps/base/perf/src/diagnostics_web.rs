@@ -399,6 +399,7 @@ impl State {
                         icon_btn.id = &id;
                         icon_btn.title = "Clear this error";
                         icon_btn.event = "clear_diagnostic";
+                        icon_btn.data_role = "write";
                         icon_btn.name = "value";
                         icon_btn.value = &key;
                         flex_row.actions = Html::render(&icon_btn).map_err(|_| Error::Internal)?;

@@ -22,10 +22,17 @@ struct View {
     dialog: Html,
 }
 
-fn button(id: &str, label: &str, event: &str, variant: ButtonVariant) -> Result<Html> {
+fn button(
+    id: &str,
+    label: &str,
+    event: &str,
+    variant: ButtonVariant,
+    working: &str,
+) -> Result<Html> {
     render(Button {
         id,
         event,
+        working,
         variant,
         button_type: "button",
         body: Html::text(label),
@@ -40,6 +47,7 @@ fn actions(id: &str, label: &str) -> Result<Html> {
         "Cancel",
         "close",
         ButtonVariant::Secondary,
+        "",
     )?;
     actions.push(&render(Button {
         id: &format!("{id}-submit"),
@@ -190,6 +198,7 @@ impl Editor {
                     "Edit",
                     "edit",
                     ButtonVariant::Primary,
+                    "Opening…",
                 )?);
             } else {
                 actions.push(&button(
@@ -201,18 +210,21 @@ impl Editor {
                     } else {
                         ButtonVariant::Secondary
                     },
+                    "Saving…",
                 )?);
                 actions.push(&button(
                     "workflow-validate",
                     "Validate",
                     "validate",
                     ButtonVariant::Secondary,
+                    "",
                 )?);
                 actions.push(&button(
                     "workflow-changes",
                     "Preview changes",
                     "changes",
                     ButtonVariant::Secondary,
+                    "",
                 )?);
                 if self.held.contains(PUBLISH) {
                     actions.push(&button(
@@ -224,6 +236,7 @@ impl Editor {
                         } else {
                             ButtonVariant::Primary
                         },
+                        if self.dirty { "Saving…" } else { "" },
                     )?);
                 }
                 actions.push(&button(
@@ -231,6 +244,7 @@ impl Editor {
                     "Discard draft",
                     "discard_open",
                     ButtonVariant::Secondary,
+                    "",
                 )?);
             }
         }
@@ -729,6 +743,7 @@ impl Editor {
                 "Load it and drop my changes",
                 "reload",
                 ButtonVariant::Secondary,
+                "",
             )?);
             render(Alert {
                 id: "workflow-stale",

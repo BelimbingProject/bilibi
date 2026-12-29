@@ -234,6 +234,7 @@ impl Inbox {
                     action_html.push(&render(&IconButton {
                         id: &format!("feedback-{event}-{id}"),
                         event,
+                        data_role: "write",
                         name: "value",
                         value: &id,
                         title,

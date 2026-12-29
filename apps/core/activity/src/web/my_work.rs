@@ -222,6 +222,7 @@ impl MyWork {
                 id: &format!("my-work-close-{id}"),
                 aria_label: &format!("Mark done for {}", activity.title),
                 event: "close",
+                data_role: "write",
                 name: "id",
                 value: &id,
                 class: "ui-named-action",

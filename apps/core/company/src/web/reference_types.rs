@@ -807,7 +807,7 @@ impl ReferenceTypes {
                 // Availability the reader is restricted from offers no toggle.
                 if !self.restricted.contains("is_active") {
                     actions.push(&Html::raw(format!(
-                        "<button type=\"button\" id=\"{}-{id}\" data-event=\"toggle_active\" data-id=\"{id}\" class=\"text-xs text-ink-subtle hover:text-ink hover:underline\">{}</button>",
+                        "<button type=\"button\" id=\"{}-{id}\" data-role=\"write\" data-event=\"toggle_active\" data-id=\"{id}\" class=\"text-xs text-ink-subtle hover:text-ink hover:underline\">{}</button>",
                         spec.dom_toggle,
                         if row.is_active { "Deactivate" } else { "Activate" }
                     )));

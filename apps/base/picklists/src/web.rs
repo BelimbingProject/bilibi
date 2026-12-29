@@ -974,25 +974,33 @@ impl Values {
     fn actions(&self, value: &PickValue, position: usize, last: usize) -> Result<Html> {
         let id = |action: &str| format!("picklist-{}-{action}", value.id);
         let mut html = Html::EMPTY;
-        let mut button = |base: IconButton<'_>, event: &str, action: &str| -> Result<()> {
-            let id = id(action);
-            html.push(&render(IconButton {
-                id: &id,
-                event,
-                name: "key",
-                value: &value.code,
-                ..base
-            })?);
-            Ok(())
-        };
+        let mut button =
+            |base: IconButton<'_>, event: &str, action: &str, writes: bool| -> Result<()> {
+                let id = id(action);
+                html.push(&render(IconButton {
+                    id: &id,
+                    event,
+                    data_role: if writes { "write" } else { "" },
+                    name: "key",
+                    value: &value.code,
+                    ..base
+                })?);
+                Ok(())
+            };
         if position > 0 {
-            button(IconButton::new("sort-asc", "Move up"), "move_up", "up")?;
+            button(
+                IconButton::new("sort-asc", "Move up"),
+                "move_up",
+                "up",
+                false,
+            )?;
         }
         if position < last {
             button(
                 IconButton::new("sort-desc", "Move down"),
                 "move_down",
                 "down",
+                false,
             )?;
         }
         if value.retired() {
@@ -1000,6 +1008,7 @@ impl Values {
                 IconButton::new("unarchive", "Restore"),
                 "request_restore",
                 "restore",
+                false,
             )?;
         } else {
             if value.default {
@@ -1007,16 +1016,23 @@ impl Values {
                     IconButton::new("close", "Stop pre-filling this value"),
                     "clear_default",
                     "clear-default",
+                    true,
                 )?;
             } else {
                 button(
                     IconButton::new("confirm", "Pre-fill new records with this value"),
                     "make_default",
                     "default",
+                    true,
                 )?;
             }
             if !value.locked {
-                button(IconButton::archive("Retire"), "request_retire", "retire")?;
+                button(
+                    IconButton::archive("Retire"),
+                    "request_retire",
+                    "retire",
+                    false,
+                )?;
             }
         }
         Ok(html)
