@@ -61,14 +61,16 @@ const SCIM_FIELDS: [&str; 1] = ["*"];
 struct Bound {
     sessions: Arc<Sessions>,
     records: Arc<bilibi_records::Records>,
+    grants: Arc<bilibi_authz::grants::Grants>,
 }
 static BOUND: OnceLock<Bound> = OnceLock::new();
 /// Bound once by the User service factory.
 pub(crate) fn bind(
     sessions: Arc<Sessions>,
     records: Arc<bilibi_records::Records>,
+    grants: Arc<bilibi_authz::grants::Grants>,
 ) -> bilibi_module_registry::Result<()> {
-    BOUND.set(Bound { sessions, records }).map_err(|_| {
+    BOUND.set(Bound { sessions, records, grants }).map_err(|_| {
         bilibi_module_registry::RegistryError::Service("duplicate user privacy binding".into())
     })
 }
@@ -299,6 +301,7 @@ impl Handler for Accounts {
                 )
                 .await?;
             let ids: Vec<i64> = users.iter().map(|row| row.get(0)).collect();
+            let workplaces = crate::desks::lock_staffed_workplaces(tx, scope, &ids).await?;
             let held_users = holds.records(tx.sql(), grant, USER_KIND, &ids).await?;
             let mut erased = Erased::default();
             let transfers: Vec<i64> = tx
@@ -735,6 +738,9 @@ impl Handler for Accounts {
                         person: None,
                     }));
             }
+            crate::desks::end_unstaffed_workplaces(
+                tx, scope, &bound.grants, &bound.sessions, workplaces,
+            ).await?;
             let invitations: Vec<i64> = tx
                 .sql()
                 .query(

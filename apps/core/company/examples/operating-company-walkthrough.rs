@@ -1698,10 +1698,35 @@ async fn main() -> Result<()> {
              SELECT 1,'walkthrough-desk',9001,ARRAY[role_id] FROM principal_roles
              WHERE tenant_id=1 AND user_id=94 LIMIT 1;
              INSERT INTO authz_identity_roles(tenant_id,source,user_id,role_id)
-             SELECT 1,source,94,unnest(role_ids) FROM authz_identity_policies
+             SELECT 1,source,account,unnest(role_ids) FROM authz_identity_policies
+             CROSS JOIN unnest(ARRAY[92,94]) AS account
              WHERE tenant_id=1 AND source='walkthrough-desk';",
         )
         .await?;
+    db.release();
+    let connection = "b".repeat(32);
+    let client = db.get().await?;
+    let scim_provider: i64 = client.query_one(
+        "INSERT INTO user_identity_providers(tenant_id,company_id,public_id,configured_by,method)
+         VALUES(1,9001,$1,4,'oidc') RETURNING id",
+        &[&connection],
+    ).await?.get(0);
+    let scim_token = "a".repeat(64);
+    let settings = app.services.get::<bilibi_base::settings::Settings>("base/settings.store")?;
+    let sealed = settings
+        .seal_owned("core/user.scim.token", 1, scim_provider, &json!({"token":scim_token}))?;
+    let runtime = settings.seal_owned(
+        "core/user.sso.connection", 1, scim_provider,
+        &json!({"configuration":bilibi_core::user::IdentityConfiguration::default()}),
+    )?;
+    client.execute(
+        "UPDATE user_identity_providers SET sealed_scim_token=$2,sealed_runtime=$3 WHERE tenant_id=1 AND id=$1",
+        &[&scim_provider, &sealed, &runtime],
+    ).await?;
+    client.execute(
+        "INSERT INTO authz_identity_policies(tenant_id,source,company_id,role_ids) VALUES(1,$1,9001,'{}')",
+        &[&format!("core.user.scim.{scim_provider}")],
+    ).await?;
     db.release();
     let removal_token = app
         .user
@@ -1720,7 +1745,7 @@ async fn main() -> Result<()> {
         }
         client
             .execute(
-                "UPDATE users SET last_desk_id=9001 WHERE tenant_id=1 AND id=94",
+                "UPDATE users SET last_desk_id=9001 WHERE tenant_id=1 AND id IN (92,94)",
                 &[],
             )
             .await?;
@@ -1730,11 +1755,11 @@ async fn main() -> Result<()> {
             .await?;
 
         let client = db.get().await?;
-        let state = client
-            .query_one(
+        let states = client
+            .query(
                 "SELECT last_desk_id, EXISTS(SELECT 1 FROM authz_identity_roles r
                  WHERE r.tenant_id=u.tenant_id AND r.user_id=u.id AND r.source='walkthrough-desk')
-                 FROM users u WHERE u.tenant_id=1 AND u.id=94",
+                 FROM users u WHERE u.tenant_id=1 AND u.id IN (92,94) ORDER BY u.id",
                 &[],
             )
             .await?;
@@ -1745,13 +1770,52 @@ async fn main() -> Result<()> {
             matches!(session, Err(Error::Unauthorized))
         };
         require(
-            state.get::<_, Option<i64>>(0) == remaining_staff.then_some(9001)
-                && state.get::<_, bool>(1) == remaining_staff
+            states.len() == 2 && states.iter().all(|state| {
+                state.get::<_, Option<i64>>(0) == remaining_staff.then_some(9001)
+                    && state.get::<_, bool>(1) == remaining_staff
+            })
                 && session_matches
                 && bilibi_company::is_operating_in(&**client, 1, 9001).await? == remaining_staff,
             format!("desk removal preserves access only while someone staffs the customer (remaining staff: {remaining_staff})"),
         )?;
+        require(
+            app.security.sessions.check(&**client, &wide).await.is_ok() == remaining_staff
+                && app.security.sessions.check(&**client, &admin_token).await.is_ok(),
+            "workplace closure revokes the affected All desks session and preserves the unrelated administrator session",
+        )?;
         db.release();
     }
+    let result = app.user.scim_request(db, bilibi_core::user::ScimRequest {
+        connection: &connection,
+        bearer: &scim_token,
+        method: "POST",
+        resource: "Users",
+        id: None,
+        query: &Default::default(),
+        body: json!({
+            "schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],
+            "userName":"closed-workplace@example.test",
+            "displayName":"Closed workplace"
+        }),
+    }).await;
+    require(matches!(result, Err(error) if error.status == 403), "SCIM cannot reopen the closed workplace")?;
+
+    db.get().await?.batch_execute(
+        "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,94,9001);
+         INSERT INTO authz_identity_roles(tenant_id,source,user_id,role_id)
+         SELECT 1,source,92,unnest(role_ids) FROM authz_identity_policies
+         WHERE tenant_id=1 AND source='walkthrough-desk';",
+    ).await?;
+    db.release();
+    app.user.remove_membership(db, &admin_browser, 94).await?;
+    let client = db.get().await?;
+    require(
+        !bilibi_company::is_operating_in(&**client, 1, 9001).await?
+            && client.query_opt(
+                "SELECT 1 FROM authz_identity_roles WHERE tenant_id=1 AND source='walkthrough-desk' AND user_id=92",
+                &[],
+            ).await?.is_none(),
+        "deleting the last staffed membership revokes the other account's provider role",
+    )?;
     Ok(())
 }

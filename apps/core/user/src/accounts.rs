@@ -383,6 +383,7 @@ impl UserService {
         let account = self
             .open_account_write(tx, &scope, user, None, DELETE)
             .await?;
+        let workplaces = crate::desks::lock_staffed_workplaces(tx, &scope, &[user]).await?;
         let tenant = scope.tenant();
         let actor = scope.user();
         tx
@@ -424,6 +425,10 @@ impl UserService {
                 })
             })
             .await?;
+        crate::desks::end_unstaffed_workplaces(
+            tx, &scope, &self.sso_grants, &self.sessions, workplaces,
+        )
+        .await?;
         let ended = self.sessions.revoke(tx, user, None).await?;
         let sessions = self.sessions.clone();
         tx.after_commit(move || sessions.announce(ended));

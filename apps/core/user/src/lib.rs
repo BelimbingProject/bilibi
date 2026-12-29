@@ -367,7 +367,7 @@ inventory::submit! {
             let origin = std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://localhost:3000".into()).trim_end_matches('/').to_owned();
             services.get::<bilibi_notifications::NotificationBoundary>("base/notifications.sink")?.register_channel(std::sync::Arc::new(alerts::Email { mailer: services.get("base/mail.mailer")?, templates: services.get(bilibi_templates::SERVICE)?, origin: origin.clone() }))?;
             services.get::<bilibi_principal_directory::PrincipalDirectory>("base/principal_directory.directory")?.bind("core/user", std::sync::Arc::new(directory::UserDirectory))?;
-            privacy::bind(services.get("base/session.sessions")?, services.get(bilibi_records::SERVICE)?)?;
+            privacy::bind(services.get("base/session.sessions")?, services.get(bilibi_records::SERVICE)?, services.get("base/authz.grants")?)?;
             services.get::<Sessions>("base/session.sessions")?.bind_end_notice(std::sync::Arc::new(session_notice::SessionNotice(services.get(bilibi_events::SERVICE)?)))?;
             let modules = bilibi_module_registry::discover()?;
             let catalog = bilibi_module_registry::Catalog::discover(&modules)?;
