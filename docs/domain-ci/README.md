@@ -19,7 +19,7 @@ Every Domain or Extension repository runs the Platform's gates with itself mount
 | `build_args` | Build your own proof binaries with the app |
 | `after` | Run them after the gates; binaries are in `$BILIBI_BUILD_DIR` |
 
-- Both workflows call `scripts/domain-ci.sh`. Each phase checks module discovery and CSS compilation and coverage (the stylesheet it builds is compiled in through `BILIBI_DEV_CSS`, as `./bilibi` does), then resolves and pins `Cargo.lock`. `DOMAIN_CI_PHASE=lint` runs the [source rules](#what-the-check-refuses), fmt and Clippy (`-D warnings`) without PostgreSQL; when a mounted container provides `fixtures/walkthrough/Cargo.toml`, the lint phase also format-checks and Clippy-checks that walkthrough workspace (`--locked` when it carries its own `Cargo.lock`, otherwise seeded from the composed `Cargo.lock` against the Platform pin) without running the walkthroughs against PostgreSQL. `DOMAIN_CI_PHASE=build` builds the binary, migrates a fresh database, applies production seeds, boots the app and loads `GET /`. The default `all` phase combines lint and build. Set `DATABASE_URL` to an empty PostgreSQL 18 database for `all` or `build`.
+- Both workflows call `scripts/domain-ci.sh`. Each phase checks module discovery and CSS compilation and coverage (the stylesheet it builds is compiled in through `BILIBI_DEV_CSS`, as `./bilibi` does), then resolves and pins `Cargo.lock`. `DOMAIN_CI_PHASE=lint` runs the [source rules](#what-the-check-refuses), fmt and Clippy (`-D warnings`) without PostgreSQL; when a mounted container provides `fixtures/walkthrough/Cargo.toml`, the lint phase also format-checks and Clippy-checks that walkthrough workspace (`--locked` when it carries its own `Cargo.lock`, otherwise seeded from the composed `Cargo.lock` against the Platform pin) without running the walkthroughs against PostgreSQL. `DOMAIN_CI_PHASE=build` builds the binary, migrates a fresh database, applies production seeds, boots the app, loads `GET /` and runs the [page budget](#page-budget). The default `all` phase combines lint and build. Set `DATABASE_URL` to an empty PostgreSQL 18 database for `all` or `build`.
 - `DOMAIN_CI_BUILD=release` is the script default and builds the composed release `bilibi-web` (`cargo build --release --locked -p bilibi-web`), skipping disposable walkthrough fixtures that Clippy (`--all-targets`) already checked. `DOMAIN_CI_BUILD=check` builds the composed debug `bilibi-web` for the boot check.
 - To build mounted proof binaries together with the app, pass Cargo package and binary selectors as arguments, for example `./scripts/domain-ci.sh -p my-fixture --bin my-proof`. The script always selects `bilibi-web`; the proof binaries use the same profile and target directory. With no arguments the build is unchanged.
 - For Platform compatibility, each affected pull request uses a debug build. A push to `main` uses a locked release build and also runs a debug build to warm the cache for pull requests; on `main`, each non-Finance mount pins its commit once in catalogue selection so the debug row runs the combined lint and debug boot gates (`all`) and the release row runs only the release build and boot gates (`build`) without repeating fmt and Clippy. Manual runs and calls from the Release workflow use the locked release build. A newer push to `main` cancels the older push run, so waiting runs do not hold the runners pull requests need; pull request, scheduled, manual and release runs finish.
@@ -50,6 +50,30 @@ A source rule fails only on a problem your change adds. Old problems are counted
 | `Pending::Temporary` | A write declared in `PageWrites` |
 
 The check compares your change with the commit it starts from; for a push to `main`, the commit before the push. A Platform run that mounts your repository only reports these problems. The shared workflow checks out full history for this; a workflow of your own needs `fetch-depth: 0` on its checkout step, or the check fails in CI.
+
+## Page budget
+
+**Every menu page of your repository is opened after the boot, and its statements and size are printed.** [`scripts/page-budget.py`](../../scripts/page-budget.py) loads the development sample, signs in as its administrator and counts what each page sends to PostgreSQL.
+
+| To | Do this |
+| --- | --- |
+| Make a slow or heavy page fail the check | Add `page-budget.toml` at your repository root; an empty file is enough |
+| Find pages that slow down as rows grow | Add `fixtures/page-rows.sql`, which `psql` runs before the second open |
+
+- A page fails when it does not open, takes more than 400 statements, sends more than 1.2 MB of HTML, or takes more statements with the added rows.
+- Fix the page by reading and checking once for all its rows, not once for each.
+- A page already over keeps its own limit, which may only fall:
+
+```toml
+["/commerce/quotations"]
+statements = 520    # the most one open may take
+bytes = 1500000     # the largest page
+grows = true        # its count already grows with rows
+reason = "Reads each customer's name on its own"
+```
+
+- Only pages the menu links to are opened: record pages, tabs and the live reload are not measured.
+- A Platform run that mounts your repository reports its pages and never fails on them.
 
 ## Finance compatibility
 
