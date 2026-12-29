@@ -210,13 +210,16 @@ impl Pages {
             return Ok(String::new());
         };
         let client = db.get().await?;
-        Ok(
-            match self.picklists.label(&**client, scope, list, code).await? {
-                Some(label) if label.retired => format!("{} (retired)", label.text),
-                Some(label) => label.text,
-                None => code.to_owned(),
-            },
-        )
+        let label = self.picklists.label(&**client, scope, list, code).await?;
+        Ok(stored_label(code, label.as_ref()))
+    }
+}
+
+fn stored_label(code: &str, label: Option<&bilibi_picklists::Label>) -> String {
+    match label {
+        Some(label) if label.retired => format!("{} (retired)", label.text),
+        Some(label) => label.text.clone(),
+        None => code.to_owned(),
     }
 }
 

@@ -19,7 +19,7 @@ pub use definitions::{
     Checked, CustomFields, Definition, FieldError, FieldUpdate, Kind, NewField, HELP_MAX, KEY_MAX,
 };
 pub use grid::{GridSource, GRID_SOURCES};
-pub use present::{codes_value, picked};
+pub use present::{codes_value, picked, ChoiceLabels};
 pub use values::{codes_of, valid_date, valid_number};
 #[doc(hidden)]
 pub use {

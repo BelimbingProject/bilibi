@@ -485,10 +485,23 @@ pub(super) async fn list(
         }
     }
     let custom_fields = crate::field_contributions::custom_fields()?;
-    for row in &mut rows {
-        let id: i64 = row.key.parse().map_err(|_| Error::Internal)?;
-        for field in &custom_columns {
-            let definition = field.custom.as_ref().ok_or(Error::Internal)?;
+    for field in &custom_columns {
+        let definition = field.custom.as_ref().ok_or(Error::Internal)?;
+        let multiple = if field.kind == crate::list_fields::ListKind::Choices {
+            let values = extension_fields
+                .custom_values
+                .values()
+                .filter_map(|row| row.get(&definition.key));
+            Some(
+                custom_fields
+                    .choice_labels(client, scope, definition, values)
+                    .await?,
+            )
+        } else {
+            None
+        };
+        for row in &mut rows {
+            let id: i64 = row.key.parse().map_err(|_| Error::Internal)?;
             let held = extension_fields
                 .custom_values
                 .get(&id)
@@ -516,9 +529,7 @@ pub(super) async fn list(
             }
             let shown = match (&field.kind, value) {
                 (crate::list_fields::ListKind::Choices, _) => {
-                    custom_fields
-                        .choice_text(client, scope, definition, held)
-                        .await?
+                    multiple.as_ref().ok_or(Error::Internal)?.text(held)
                 }
                 (crate::list_fields::ListKind::Boolean, Some(value)) => match value {
                     "true" => "Yes".into(),
