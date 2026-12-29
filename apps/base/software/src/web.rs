@@ -57,6 +57,7 @@ bilibi_table_columns::table_columns! { "base/software",
 }
 
 mod modules;
+mod nightly;
 
 pub const PATH: &str = "/system/software";
 pub(crate) const PAGES: &str = "base/software.pages";
@@ -726,7 +727,8 @@ impl View {
         } else {
             self.catalogue(db, scope).await?
         };
-        let content = if releases {
+        let mut content = nightly::problem(&status, pages.software.paths.as_ref(), can_manage)?;
+        content.push(&if releases {
             let active = status["job"]["state"] == "queued" || status["job"]["state"] == "running";
             let mut details = if can_manage {
                 self.install_card(&instance, &status, active)?
@@ -750,12 +752,20 @@ impl View {
             JOBS.load(db, scope, &mut self.columns, ids).await?;
             details.push(&self.history_card(&display, &status)?);
             self.releases
-                .body(db, scope, &display, active, job, details)
+                .body(
+                    db,
+                    scope,
+                    &display,
+                    active,
+                    nightly::last(&display, &status)?,
+                    job,
+                    details,
+                )
                 .await?
         } else {
             self.modules
                 .body(&status, &catalogue, &self.propose, &display)?
-        };
+        });
         self.page(content)
     }
 

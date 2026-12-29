@@ -2,7 +2,7 @@
 //! release the unit's connection before reading release trust, uploads and
 //! local release metadata from disk, then recheck authority and resolve
 //! `installed_asset` against the database (ADR 38).
-use crate::{cancel_state, jobs, release_proof, review, transport, Software, MANAGE, VIEW};
+use crate::{backup, cancel_state, jobs, release_proof, review, transport, Software, MANAGE, VIEW};
 use bilibi_authz::{authorize_operator, effective_capabilities};
 use bilibi_database::{Db, Error, Result};
 use bilibi_system_instance::Instance;
@@ -38,6 +38,7 @@ struct StatusDiskFacts {
     release_trust: Value,
     uploads: Vec<Value>,
     local_release: Option<LocalRelease>,
+    backup: Option<backup::Record>,
 }
 
 pub(crate) struct ReleasesDiskFacts {
@@ -83,6 +84,7 @@ fn read_status_disk(paths: &transport::Paths) -> StatusDiskFacts {
         release_trust,
         uploads,
         local_release,
+        backup: backup::read(paths),
     }
 }
 
@@ -134,7 +136,7 @@ impl Software {
             ),
             None => None,
         };
-        let (instance, job, undo, backups, keep, plugins, recent) = {
+        let (instance, job, undo, backups, keep, plugins, recent, nightly) = {
             let client = db.get().await?;
             authorize_operator(&**client, scope, VIEW).await?;
             let tenant = scope.tenant();
@@ -185,7 +187,11 @@ impl Software {
                 jobs::hide_backup_files(&mut job, &mut backups);
             }
             let plugins = jobs::plugins_json(&**client, tenant).await?;
-            (instance, job, undo, backups, keep, plugins, recent)
+            let on = self.settings.get_global(&**client, backup::NIGHTLY).await? != false;
+            let nightly = disk
+                .as_ref()
+                .map(|disk| backup::json(disk.backup.as_ref(), on, can_manage));
+            (instance, job, undo, backups, keep, plugins, recent, nightly)
         };
         let (release_trust, uploads, installed_asset) = match disk {
             None => (None, Vec::new(), Value::Null),
@@ -205,6 +211,7 @@ impl Software {
             "installed_asset": installed_asset,
             "plugins": plugins,
             "uploads": uploads,
+            "nightly_backup": nightly,
             "backups": backups,
             "backup_rule": jobs::backup_rule(keep),
             "job": job,
