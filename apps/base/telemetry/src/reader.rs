@@ -536,8 +536,10 @@ impl Listener {
                 let ended = match ended {
                     Ok(_) => {
                         let settings = &self.0.settings;
-                        pump(&self.0, db, reading, fence, settings, &broker, &mut host, &mut inbox)
-                            .await
+                        pump(
+                            &self.0, db, reading, fence, settings, &broker, &mut host, &mut inbox,
+                        )
+                        .await
                     }
                     Err(code) => Err(code),
                 };

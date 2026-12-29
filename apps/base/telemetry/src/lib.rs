@@ -67,10 +67,9 @@ impl Telemetry {
     }
 
     pub(crate) fn notify(&self, tenant: i64) {
-        let _ = self.changes.send(bilibi_ui::page::Change {
-            tenant,
-            user: None,
-        });
+        let _ = self
+            .changes
+            .send(bilibi_ui::page::Change { tenant, user: None });
     }
 
     pub(crate) fn notify_after_commit(
@@ -80,10 +79,7 @@ impl Telemetry {
     ) {
         let sender = self.changes.clone();
         tx.after_commit(move || {
-            let _ = sender.send(bilibi_ui::page::Change {
-                tenant,
-                user: None,
-            });
+            let _ = sender.send(bilibi_ui::page::Change { tenant, user: None });
         });
     }
     pub(crate) fn open_password(&self, tenant: i64, broker: i64, sealed: &Value) -> Option<String> {

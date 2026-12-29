@@ -356,7 +356,9 @@ impl Index {
                 _ if !search.trim().is_empty() => {
                     TableEmpty::Content(Html::text("No machine matches this search."))
                 }
-                None => TableEmpty::Content(Html::text("Machines appear here when they next report.")),
+                None => {
+                    TableEmpty::Content(Html::text("Machines appear here when they next report."))
+                }
                 Some(href) => {
                     let mut empty = EmptyState::missing("No broker is connected", "");
                     empty.id = "telemetry-no-broker-connected".into();
