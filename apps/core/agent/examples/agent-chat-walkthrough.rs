@@ -268,6 +268,37 @@ async fn planned_commit(base: &str, bearer: &str, mut args: Value) -> (u16, Valu
     mcp_call(base, bearer, "commit", args).await
 }
 
+/// Saves chat delivery for one of the person's connections as the Chat
+/// delivery dialog on AI Connect does.
+async fn person_sets_chat_push(
+    contracts: &PageContracts,
+    db: &mut bilibi_database::Db,
+    scope: &Scope,
+    credential: &str,
+    input: Value,
+) -> Value {
+    page_write::during(
+        PageWriteEvent {
+            service: "core/agent.pages",
+            name: "save_chat_push".into(),
+            permit: PageWritePermit::Contracts(vec![bilibi_agent::SET_CHAT_PUSH]),
+        },
+        contracts.submit(
+            db,
+            &Call {
+                scope,
+                credential,
+                service: "core/agent.pages",
+                event: "save_chat_push",
+                contract: bilibi_agent::SET_CHAT_PUSH,
+            },
+            input,
+        ),
+    )
+    .await
+    .expect("person saves chat delivery")
+}
+
 async fn mcp_call(base: &str, bearer: &str, tool: &str, arguments: Value) -> (u16, Value) {
     let payload = json!({
         "jsonrpc": "2.0",
@@ -3310,7 +3341,7 @@ async fn main() {
             &mcp_resource,
         )
         .await;
-        let (_other_co_conn, other_co_token) = connect_device_app(
+        let (other_co_conn, other_co_token) = connect_device_app(
             &access,
             &mut db,
             &scope_push,
@@ -3451,17 +3482,78 @@ async fn main() {
             &format!("javascript: app_url must be refused: {bad_app_url}"),
         );
 
-        // 12b. Register push URL (defaulting id to calling connection) and capture one-time secret.
+        // 12b. Where chat messages are sent is the person's choice. The bot is
+        // refused a new address and a new Open link and told where the person
+        // enters them; once the person has, the bot keeps the stored address
+        // and rotates the secret to receive its own.
+        for (input, field, words) in [
+            (
+                json!({ "push_url": hook_url_with_query }),
+                "push_url",
+                "Only a person can choose where chat messages are sent.",
+            ),
+            (
+                json!({ "push_url": Value::Null, "app_url": "https://chat.example/demo-push" }),
+                "app_url",
+                "Only a person can set the link behind the Open button.",
+            ),
+        ] {
+            let operations = json!([{ "key": bilibi_agent::SET_CHAT_PUSH, "input": input }]);
+            let (st, plan) = mcp_call(
+                &origin,
+                &push_token,
+                "plan",
+                json!({ "operations": operations }),
+            )
+            .await;
+            let told = plan["result"]["structuredContent"]["results"][0]["error"]["fields"][field]
+                [0]
+            .as_str()
+            .unwrap_or_default();
+            ensure(
+                st == 200
+                    && plan["result"]["structuredContent"]["valid"] == false
+                    && told.starts_with(words)
+                    && told.contains("/settings/ai-connections"),
+                &format!("a bot's new {field} must be refused with the page: {plan}"),
+            );
+            let (st, refused) = planned_commit(
+                &origin,
+                &push_token,
+                json!({ "operations": operations, "without_review": true }),
+            )
+            .await;
+            ensure(
+                st == 200 && refused["result"]["isError"] == true,
+                &format!("a bot's new {field} must not be saved: {refused}"),
+            );
+        }
+        let person_set = person_sets_chat_push(
+            &page_contracts,
+            &mut db,
+            &scope_push,
+            push_session_token,
+            json!({
+                "id": push_conn,
+                "push_url": hook_url_with_query,
+                "app_url": "https://chat.example/demo-push"
+            }),
+        )
+        .await;
+        ensure(
+            person_set["result"]["signing_secret"]
+                .as_str()
+                .is_some_and(|secret| secret.len() >= 32)
+                && person_set["result"]["chat_push_url"] == hook_url_sanitized,
+            &format!("the person's chat delivery save: {person_set}"),
+        );
         let (st, set_res) = planned_commit(
             &origin,
             &push_token,
             json!({
                 "operations": [{
                     "key": bilibi_agent::SET_CHAT_PUSH,
-                    "input": {
-                        "push_url": hook_url_with_query,
-                        "app_url": "https://chat.example/demo-push"
-                    }
+                    "input": { "push_url": hook_url_sanitized, "rotate_secret": true }
                 }],
                 "without_review": true
             }),
@@ -3478,10 +3570,28 @@ async fn main() {
             .to_owned();
         ensure(
             signing_secret.len() >= 32
+                && person_set["result"]["signing_secret"] != signing_secret.as_str()
                 && committed["chat_push_configured"] == true
                 && committed["chat_push_url"] == hook_url_sanitized
                 && committed["chat_app_url"] == "https://chat.example/demo-push",
             &format!("unexpected set_chat_push result: {committed}"),
+        );
+        // Another of the person's bots sees that push is set, not where to.
+        let (st, others) = mcp_call(
+            &origin,
+            &poll_token,
+            "read",
+            json!({ "key": bilibi_agent::LIST_CONNECTIONS, "input": {} }),
+        )
+        .await;
+        let seen = others["result"]["structuredContent"]["result"]["entries"]
+            .as_array()
+            .and_then(|entries| entries.iter().find(|e| e["id"].as_i64() == Some(push_conn)))
+            .cloned()
+            .unwrap_or_default();
+        ensure(
+            st == 200 && seen["chat_push_configured"] == true && seen["chat_push_url"].is_null(),
+            &format!("another bot must not read this bot's push address: {seen}"),
         );
 
         // Secret is sealed in DB (not stored as plaintext) and never returned in list or second save.
@@ -3946,20 +4056,20 @@ async fn main() {
         }
 
         // 12h. Non-push fallback + honest status copy ("Reads messages when it next checks in", ZERO "Not listening").
-        let (st, app_url_res) = planned_commit(
-            &origin,
-            &poll_token,
+        let app_url_res = person_sets_chat_push(
+            &page_contracts,
+            &mut db,
+            &scope_push,
+            push_session_token,
             json!({
-                "operations": [{
-                    "key": bilibi_agent::SET_CHAT_PUSH,
-                    "input": { "push_url": Value::Null, "app_url": "https://chat.example/checkin" }
-                }],
-                "without_review": true
+                "id": poll_conn,
+                "push_url": Value::Null,
+                "app_url": "https://chat.example/checkin"
             }),
         )
         .await;
         ensure(
-            st == 200 && app_url_res["result"]["isError"] != true,
+            app_url_res["result"]["chat_app_url"] == "https://chat.example/checkin",
             &format!("set app_url on non-push bot: {app_url_res}"),
         );
         let poll_msg = access
@@ -4030,21 +4140,17 @@ async fn main() {
             &format!("bot in company 2 must NOT receive company 1 page_context: {other_next}"),
         );
         // Also verify push delivery to other_co_bot (working in company 2) drops company 1 page_context.
-        let (st, other_push_set) = planned_commit(
-            &origin,
-            &other_co_token,
-            json!({
-                "operations": [{
-                    "key": bilibi_agent::SET_CHAT_PUSH,
-                    "input": { "push_url": hook_url_sanitized }
-                }],
-                "without_review": true
-            }),
+        let other_push_set = person_sets_chat_push(
+            &page_contracts,
+            &mut db,
+            &scope_push,
+            push_session_token,
+            json!({ "id": other_co_conn, "push_url": hook_url_sanitized }),
         )
         .await;
         ensure(
-            st == 200 && other_push_set["result"]["isError"] != true,
-            &format!("enable push on other_co_bot: {st} {other_push_set}"),
+            other_push_set["result"]["chat_push_configured"] == true,
+            &format!("enable push on other_co_bot: {other_push_set}"),
         );
         hook_state.hits.lock().unwrap().clear();
         hook_state
