@@ -9,6 +9,7 @@ use crate::{
 use bilibi_database::{Db, Error, MutationTransaction, Result};
 use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::Scope;
+use futures_util::TryStreamExt;
 use std::collections::{btree_map::Entry, BTreeMap, HashSet};
 use tokio_postgres::GenericClient;
 
@@ -758,14 +759,16 @@ impl BulkData {
             .read(db, &source)
             .await
             .map_err(artifact)?;
-        let failed = db
-            .get()
-            .await?
-            .query(
+        // One ordered statement gives a consistent set of failures even if
+        // the import is still running. Consume it alongside the saved source.
+        let params: [&(dyn tokio_postgres::types::ToSql + Sync); 3] =
+            [&scope.tenant(), &run.id, &pass.as_str()];
+        let failed = db.get().await?.query_raw(
                 "SELECT row_number,message FROM base_bulk_data_rows WHERE tenant_id=$1 AND run_id=$2 AND pass=$3 AND outcome='error' ORDER BY row_number",
-                &[&scope.tenant(), &run.id, &pass.as_str()],
-            )
-            .await?;
+                params,
+            ).await?;
+        tokio::pin!(failed);
+        let mut position = 0_i32;
         let reason = |row: &tokio_postgres::Row| {
             row.get::<_, Option<String>>(1)
                 .filter(|_| messages)
@@ -777,30 +780,37 @@ impl BulkData {
         };
         match run.format {
             Format::Csv => {
-                let parsed =
-                    csv::parse(&document.bytes, usize::MAX).map_err(|_| Error::Internal)?;
-                let rows = failed.iter().filter_map(|row| {
-                    let index = usize::try_from(row.get::<_, i32>(0)).ok()?.checked_sub(1)?;
-                    let mut cells = parsed.rows.get(index)?.clone();
-                    if let Some((registered, restricted, _)) = &shared {
-                        redact_cells(registered, mapping, &parsed.header, &mut cells, restricted);
-                    }
-                    cells.push(reason(row));
-                    Some(cells)
-                });
-                let column = if parsed.header.iter().any(|name| name == "Error") {
+                let (header, mut source) =
+                    csv::open(&document.bytes, false).map_err(|_| Error::Internal)?;
+                let column = if header.iter().any(|name| name == "Error") {
                     "Import error"
                 } else {
                     "Error"
                 };
-                let bytes = csv::write(
-                    parsed
-                        .header
+                let mut out = csv::Writer::new(
+                    header
                         .iter()
                         .map(String::as_str)
                         .chain(std::iter::once(column)),
-                    rows,
                 );
+                while let Some(row) = failed.try_next().await? {
+                    let target: i32 = row.get(0);
+                    while position < target {
+                        let mut cells = source
+                            .next_data(header.len(), run.row_count as usize)
+                            .map_err(|_| Error::Internal)?
+                            .ok_or(Error::Internal)?;
+                        position += 1;
+                        if position == target {
+                            if let Some((registered, restricted, _)) = &shared {
+                                redact_cells(registered, mapping, &header, &mut cells, restricted);
+                            }
+                            cells.push(reason(&row));
+                            out.row(cells.iter().map(String::as_str));
+                        }
+                    }
+                }
+                let bytes = out.finish();
                 let stem = run
                     .file_name
                     .strip_suffix(".csv")
@@ -809,29 +819,30 @@ impl BulkData {
                 Ok((format!("{stem}-{suffix}.csv"), bytes, "text/csv"))
             }
             Format::Jsonl => {
-                let parsed = structured::parse_jsonl(&document.bytes, usize::MAX)
-                    .map_err(|_| Error::Internal)?;
-                let rows: Vec<_> = failed
-                    .iter()
-                    .filter_map(|row| {
-                        let index = usize::try_from(row.get::<_, i32>(0)).ok()?.checked_sub(1)?;
-                        let mut object = parsed.rows.get(index)?.clone();
-                        if let Some((registered, restricted, _)) = &shared {
-                            object.retain(|key, value| {
-                                let prefix = format!("{key}.");
-                                !registered.value_restricted(key, value, restricted)
-                                    && (restricted.is_empty()
-                                        || offered.iter().any(|field| {
-                                            field.name == *key || field.name.starts_with(&prefix)
-                                        }))
-                            });
-                        }
-                        Some((object, reason(row)))
-                    })
-                    .collect();
-                let bytes = structured::write_failed_jsonl(
-                    rows.iter().map(|(object, error)| (object, error.clone())),
-                );
+                let mut source =
+                    structured::json_lines(&document.bytes).map_err(|_| Error::Internal)?;
+                let mut bytes = Vec::new();
+                while let Some(row) = failed.try_next().await? {
+                    let target: i32 = row.get(0);
+                    let skip =
+                        usize::try_from(target - position - 1).map_err(|_| Error::Internal)?;
+                    let (_, line) = source.nth(skip).ok_or(Error::Internal)?;
+                    position = target;
+                    let mut object: serde_json::Map<String, serde_json::Value> =
+                        serde_json::from_str(line).map_err(|_| Error::Internal)?;
+                    if let Some((registered, restricted, _)) = &shared {
+                        object.retain(|key, value| {
+                            let prefix = format!("{key}.");
+                            !registered.value_restricted(key, value, restricted)
+                                && (restricted.is_empty()
+                                    || offered.iter().any(|field| {
+                                        field.name == *key || field.name.starts_with(&prefix)
+                                    }))
+                        });
+                    }
+                    structured::write_failed_jsonl(&mut bytes, object, reason(&row))
+                        .map_err(|_| Error::Internal)?;
+                }
                 let stem = run
                     .file_name
                     .strip_suffix(".jsonl")

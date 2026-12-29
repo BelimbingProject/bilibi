@@ -64,6 +64,20 @@ pub(crate) fn sample(bytes: &[u8], limit: usize) -> Result<Csv, CsvError> {
 }
 
 fn parse_prefix(bytes: &[u8], max_rows: usize, sample: bool) -> Result<Csv, CsvError> {
+    let (header, mut records) = open(bytes, sample)?;
+    let mut rows = Vec::new();
+    while let Some(cells) = records.next_data(header.len(), max_rows)? {
+        rows.push(cells);
+        if sample && rows.len() >= max_rows {
+            break;
+        }
+    }
+    Ok(Csv { header, rows })
+}
+
+/// Use the import parser for sequential downloads too. A quoted newline or a
+/// blank record must never shift the row to which an error belongs.
+pub(crate) fn open(bytes: &[u8], sample: bool) -> Result<(Vec<String>, Records<'_>), CsvError> {
     let bytes = bytes.strip_prefix(BOM).unwrap_or(bytes);
     let text = std::str::from_utf8(bytes).map_err(|_| CsvError::NotUtf8)?;
     if !sample
@@ -96,39 +110,47 @@ fn parse_prefix(bytes: &[u8], max_rows: usize, sample: bool) -> Result<Csv, CsvE
             return Err(CsvError::RepeatedColumn(name.clone()));
         }
     }
-    let mut rows = Vec::new();
-    while let Some(mut cells) = records.next_record()? {
-        if cells.iter().all(|cell| cell.trim().is_empty()) {
-            continue;
-        }
-        if rows.len() == max_rows {
-            return Err(CsvError::TooManyRows(max_rows));
-        }
-        if cells.len() > header.len() {
-            // Trailing empty cells (a spreadsheet's stray commas) are not data.
-            while cells.len() > header.len() && cells.last().is_some_and(String::is_empty) {
-                cells.pop();
-            }
-            if cells.len() > header.len() {
-                return Err(CsvError::Wide(rows.len() + 1));
-            }
-        }
-        if cells.iter().any(|cell| cell.len() > MAX_CELL) {
-            return Err(CsvError::CellTooLong(rows.len() + 1));
-        }
-        cells.resize(header.len(), String::new());
-        rows.push(cells);
-        if sample && rows.len() >= max_rows {
-            break;
-        }
-    }
-    Ok(Csv { header, rows })
+    Ok((header, records))
 }
 
-struct Records<'a> {
+impl Records<'_> {
+    pub(crate) fn next_data(
+        &mut self,
+        width: usize,
+        max_rows: usize,
+    ) -> Result<Option<Vec<String>>, CsvError> {
+        while let Some(mut cells) = self.next_record()? {
+            if cells.iter().all(|cell| cell.trim().is_empty()) {
+                continue;
+            }
+            if self.data_rows == max_rows {
+                return Err(CsvError::TooManyRows(max_rows));
+            }
+            if cells.len() > width {
+                // Trailing empty cells (a spreadsheet's stray commas) are not data.
+                while cells.len() > width && cells.last().is_some_and(String::is_empty) {
+                    cells.pop();
+                }
+                if cells.len() > width {
+                    return Err(CsvError::Wide(self.data_rows + 1));
+                }
+            }
+            if cells.iter().any(|cell| cell.len() > MAX_CELL) {
+                return Err(CsvError::CellTooLong(self.data_rows + 1));
+            }
+            cells.resize(width, String::new());
+            self.data_rows += 1;
+            return Ok(Some(cells));
+        }
+        Ok(None)
+    }
+}
+
+pub(crate) struct Records<'a> {
     chars: std::iter::Peekable<std::str::Chars<'a>>,
     /// Data records read so far, for messages (the header is record zero).
     read: usize,
+    data_rows: usize,
 }
 
 impl<'a> Records<'a> {
@@ -136,6 +158,7 @@ impl<'a> Records<'a> {
         Self {
             chars: text.chars().peekable(),
             read: 0,
+            data_rows: 0,
         }
     }
     /// One record, or `None` at the end of the text.

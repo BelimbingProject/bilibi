@@ -129,20 +129,23 @@ pub(crate) fn sample_jsonl(bytes: &[u8], limit: usize) -> Result<Parsed, String>
     parse_jsonl_prefix(bytes, limit, true)
 }
 
-fn parse_jsonl_prefix(bytes: &[u8], max_rows: usize, sample: bool) -> Result<Parsed, String> {
-    let text = std::str::from_utf8(bytes)
-        .map_err(|_| "The file is not UTF-8 text.".to_owned())?
+pub(crate) fn json_lines(bytes: &[u8]) -> Result<impl Iterator<Item = (usize, &str)>, String> {
+    let text = std::str::from_utf8(bytes).map_err(|_| "The file is not UTF-8 text.".to_owned())?;
+    Ok(text
         .strip_prefix('\u{feff}')
-        .unwrap_or_else(|| std::str::from_utf8(bytes).unwrap_or_default());
+        .unwrap_or(text)
+        .lines()
+        .enumerate()
+        .map(|(index, line)| (index, line.trim()))
+        .filter(|(_, line)| !line.is_empty()))
+}
+
+fn parse_jsonl_prefix(bytes: &[u8], max_rows: usize, sample: bool) -> Result<Parsed, String> {
     let mut rows = Vec::new();
     let mut header = Vec::new();
     let mut seen = BTreeSet::new();
     let mut canonical = Vec::new();
-    for (index, raw_line) in text.lines().enumerate() {
-        let line = raw_line.trim();
-        if line.is_empty() {
-            continue;
-        }
+    for (index, line) in json_lines(bytes)? {
         if rows.len() >= max_rows {
             return Err(format!(
                 "The file has more than {max_rows} rows, the most one import accepts."
@@ -178,16 +181,13 @@ fn parse_jsonl_prefix(bytes: &[u8], max_rows: usize, sample: bool) -> Result<Par
     })
 }
 
-/// Writes the original failed row and its error as separate JSON values.
-pub(crate) fn write_failed_jsonl<'a>(
-    rows: impl Iterator<Item = (&'a Map<String, Value>, String)>,
-) -> Vec<u8> {
-    let mut out = Vec::new();
-    for (row, error) in rows {
-        if serde_json::to_writer(&mut out, &serde_json::json!({"row": row, "error": error})).is_ok()
-        {
-            out.push(b'\n');
-        }
-    }
-    out
+/// Append a failed object and its error as separate JSON values.
+pub(crate) fn write_failed_jsonl(
+    out: &mut Vec<u8>,
+    row: Map<String, Value>,
+    error: String,
+) -> serde_json::Result<()> {
+    serde_json::to_writer(&mut *out, &serde_json::json!({"row": row, "error": error}))?;
+    out.push(b'\n');
+    Ok(())
 }

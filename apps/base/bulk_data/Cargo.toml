@@ -28,6 +28,7 @@ bilibi-schedule.workspace = true
 bilibi-settings.workspace = true
 bilibi-tenancy.workspace = true
 bilibi-ui.workspace = true
+futures-util.workspace = true
 inventory.workspace = true
 jiff.workspace = true
 serde.workspace = true
