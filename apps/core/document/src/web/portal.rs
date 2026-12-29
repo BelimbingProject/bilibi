@@ -37,6 +37,7 @@ pub const PORTAL: &str = "core/document.portal";
 pub const PORTAL_FILES: &str = "core/document.portal_files";
 /// Rows the panel shows; View all opens the list.
 const ROWS: i64 = 10;
+const PHONE_COLUMNS: &[&str] = &["name", "file", "shared_until", "download"];
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
 /// `related=<kind>:<id>` narrows the list to one record's shared documents.
 const RELATED: &str = "related";
@@ -108,7 +109,7 @@ fn columns(id: &str, sortable: bool) -> Result<ListColumns> {
             sorted("updated", "Updated"),
             BuiltinColumn::new("file", "File").grid_field("document_revisions.file_name"),
             BuiltinColumn::new("shared_until", "Available until"),
-            BuiltinColumn::new("download", "Download"),
+            BuiltinColumn::new("download", "Access"),
         ],
     )
     .map_err(|_| Error::Internal)
@@ -132,7 +133,7 @@ fn row(prefix: &str, d: &SharedDocument) -> Result<FlexRow> {
             ..ActionLink::default()
         })?
     } else if d.scan_status == ScanStatus::Pending {
-        Html::text("Being checked; try again later")
+        Html::text("Try again after the file check.")
     } else {
         Html::text("Not available")
     };
@@ -290,6 +291,7 @@ impl List {
             u64::try_from(page.total).unwrap_or(0),
         );
         let mut table = FlexTable::new("portal-documents-table", self.columns.flex_columns(), rows)
+            .phone_columns(PHONE_COLUMNS)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
             .pagination(Pagination::new(
                 "portal-documents-pagination",
@@ -429,7 +431,8 @@ impl Panel {
             ..SectionHeading::default()
         })?;
         let table_id = format!("{anchor}-table");
-        let mut table = FlexTable::new(&table_id, self.columns.flex_columns(), rows);
+        let mut table = FlexTable::new(&table_id, self.columns.flex_columns(), rows)
+            .phone_columns(PHONE_COLUMNS);
         self.columns.apply_to(&mut table);
         table.event = "grid";
         table.target = anchor;

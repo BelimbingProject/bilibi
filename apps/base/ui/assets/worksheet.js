@@ -476,19 +476,9 @@
         return;
       }
       this.withLocalMutation(() => {
-        for (const tr of this.realRows()) {
-          tr.remove();
-        }
-        const ghost = this.ghostRow();
-        parsed.forEach((rowData, idx) => {
-          const tr = this.buildRowElement(rowData, idx + 1, false);
-          if (ghost) b.insertBefore(tr, ghost);
-          else b.appendChild(tr);
-        });
-        if (!this.ghostRow() && parsed.length < this.maxRows) {
-          b.appendChild(this.buildRowElement({}, 0, true));
-        }
+        b.replaceChildren(...parsed.map((row, idx) => this.buildRowElement(row, idx + 1, false)));
       });
+      this.syncGhostRow(parsed.length);
       this.activeRow = this.realRows()[0] || null;
       this.clearSelection();
       this.formatAllNumericCells();
@@ -830,6 +820,7 @@
       this.withLocalMutation(() => {
         for (const tr of rows) tr.remove();
       });
+      this.syncGhostRow(real.length - rows.length);
       this.clearSelection();
       this.activeRow = this.realRows()[0] || null;
       this.recalcAll();
@@ -898,7 +889,8 @@
 
     promoteGhost(tr) {
       if (!tr || !tr.hasAttribute('data-grid-ghost')) return;
-      if (this.realRows().length >= this.maxRows) return;
+      const count = this.realRows().length;
+      if (count >= this.maxRows) return;
       tr.removeAttribute('data-grid-ghost');
       tr.removeAttribute('data-row-meta');
       tr.classList.remove('bg-surface-sunken/20');
@@ -915,24 +907,25 @@
         span.classList.remove('text-ink-faint/70');
         span.classList.add('text-ink-muted');
       }
-      this.appendGhostRow();
+      this.syncGhostRow(count + 1);
       this.updateToolbar();
     },
 
-    appendGhostRow() {
-      const b = this.body();
-      if (!b || this.ghostRow() || this.realRows().length >= this.maxRows) return null;
-      const tr = this.buildRowElement({}, 0, true);
-      this.withLocalMutation(() => {
-        b.appendChild(tr);
-      });
-      return tr;
+    // A blank row is an invitation to type a line we can actually save.
+    syncGhostRow(count) {
+      const ghost = this.ghostRow();
+      if (count >= this.maxRows) {
+        if (ghost) this.withLocalMutation(() => ghost.remove());
+      } else if (!ghost) {
+        this.withLocalMutation(() => this.body().appendChild(this.buildRowElement({}, 0, true)));
+      }
     },
 
     // ---- Row actions (toolbar & keyboard) ----------------------------------
     duplicateRow(tr, colKey) {
       if (!tr || !tr.isConnected || tr.hasAttribute('data-grid-ghost')) return;
-      if (this.realRows().length >= this.maxRows) return;
+      const count = this.realRows().length;
+      if (count >= this.maxRows) return;
       const clone = tr.cloneNode(true);
       writeRowMeta(clone, readRowMeta(tr));
       const origFields = tr.querySelectorAll(CELL_SELECTOR);
@@ -943,6 +936,7 @@
       this.withLocalMutation(() => {
         tr.after(clone);
       });
+      this.syncGhostRow(count + 1);
       this.activeRow = clone;
       this.autoGrowAll();
       this.recalcAll();
@@ -963,6 +957,7 @@
         tr.remove();
       });
       const remaining = this.realRows();
+      this.syncGhostRow(remaining.length);
       this.activeRow = remaining[Math.min(idx, remaining.length - 1)] || null;
       this.recalcAll();
       this.pushHistory();
@@ -1273,7 +1268,7 @@
     handlePaste(event) {
       const field = event.target.closest?.(CELL_SELECTOR);
       if (!field) return;
-      const text = event.clipboardData?.getData('text/plain') || '';
+      const text = (event.clipboardData?.getData('text/plain') || '').replace(/\r\n?/g, '\n');
       // If pasting plain multi-line text (no tabs) into a multiline textarea,
       // let native paste put all lines into that single cell.
       if (!text.includes('\t') && (field.tagName === 'TEXTAREA' || !text.includes('\n'))) {
@@ -1284,40 +1279,38 @@
       }
 
       event.preventDefault();
-      const pastedRows = text
-        .replace(/\r\n/g, '\n')
-        .replace(/\r/g, '\n')
-        .split('\n')
-        .filter((line) => line.trim() !== '')
-        .map((line) => line.split('\t'));
-      if (pastedRows.length === 0) return;
+      if (!text.trim()) return;
+      // A spreadsheet ends the block with a newline. Keep blank rows inside
+      // the block so later values stay aligned with their intended lines.
+      const pastedRows = text.replace(/\n$/, '').split('\n').map((line) => line.split('\t'));
+      const startRow = this.rows().indexOf(field.closest('tr[data-grid-row]'));
+      const startCol = this.editableCols.findIndex((c) => c.key === field.dataset.gridCell);
+      if (startRow < 0 || startCol < 0) return;
 
-      const startTr = field.closest('tr[data-grid-row]');
-      let allRows = this.rows();
-      let startRowIdx = allRows.indexOf(startTr);
-      const startColIdx = Math.max(0, this.editableCols.findIndex((c) => c.key === field.dataset.gridCell));
-
-      for (let r = 0; r < pastedRows.length; r += 1) {
-        allRows = this.rows();
-        let targetTr = allRows[startRowIdx + r];
-        if (!targetTr) {
-          targetTr = this.appendGhostRow();
-          if (!targetTr) break;
-        }
-        if (targetTr.hasAttribute('data-grid-ghost')) {
-          this.promoteGhost(targetTr);
-        }
-        const cells = pastedRows[r];
-        for (let c = 0; c < cells.length; c += 1) {
-          const col = this.editableCols[startColIdx + c];
-          if (!col) break;
-          const cellField = targetTr.querySelector(`[data-grid-cell="${col.key}"]`);
-          if (cellField) {
-            cellField.value = cells[c].trim();
-            this.autoGrow(cellField);
-          }
-        }
+      // Check every line before changing any cells or promoting the blank row.
+      const rowsLeft = this.maxRows - startRow;
+      const colsLeft = this.editableCols.length - startCol;
+      if (pastedRows.length > rowsLeft) {
+        registry.flash('error', rowsLeft === 1 ? 'Paste one row here.' : `Paste up to ${rowsLeft} rows here.`);
+        return;
       }
+      if (pastedRows.some((line) => line.length > colsLeft)) {
+        registry.flash('error', colsLeft === 1 ? 'Paste one column here.' : `Paste up to ${colsLeft} columns here.`);
+        return;
+      }
+
+      const existing = this.realRows();
+      if (startRow + pastedRows.length > existing.length) this.syncGhostRow(existing.length);
+      pastedRows.forEach((line, r) => {
+        const tr = existing[startRow + r] || this.ghostRow();
+        this.promoteGhost(tr);
+        line.forEach((value, c) => {
+          const col = this.editableCols[startCol + c];
+          const target = tr.querySelector(`[data-grid-cell="${col.key}"]`);
+          target.value = value.trim();
+          this.autoGrow(target);
+        });
+      });
 
       this.formatAllNumericCells();
       this.recalcAll();
