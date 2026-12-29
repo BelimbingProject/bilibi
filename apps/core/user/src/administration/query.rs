@@ -30,7 +30,9 @@ fn escape_like(text: &str) -> String {
     escaped
 }
 
-const STATEMENT: &str = "WITH filtered_users AS (
+// Inline the two reads so the count skips display fields and PostgreSQL can
+// defer desk names until after LIMIT unless the reader sorts by them.
+const STATEMENT: &str = "WITH filtered_users AS NOT MATERIALIZED (
   SELECT u.id,u.name,COALESCE(u.work_email,i.email,v.email) AS email,u.created_at,
     u.status AS membership,
     v.id AS invitation_id,
