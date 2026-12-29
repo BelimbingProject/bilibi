@@ -1,6 +1,7 @@
 //! Proves that a server problem reaches the owner's bell and email once, that
-//! it clears, and that a mail outage is mailed once mail works again.
-use bilibi_base::monitor::{open_problems, Monitor};
+//! it clears, that a mail outage is mailed once mail works again, and that a
+//! server going down is mailed once.
+use bilibi_base::monitor::{open_problems, Answer, Memory, Monitor};
 use bilibi_database::Db;
 use bilibi_walkthrough_fixture::{set_instance_role, Checking};
 
@@ -106,6 +107,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     println!("mail outage: reported once mail worked again");
 
+    let folder = std::env::temp_dir().join(format!("monitor-watch-{}", std::process::id()));
+    let (data, runtime) = (folder.join("data"), folder.join("runtime"));
+    std::fs::create_dir_all(&data)?;
+    std::fs::create_dir_all(&runtime)?;
+    let memory = Memory {
+        data: &data,
+        runtime: &runtime,
+    };
+    monitor.watched(db, memory, "example", Answer::Up).await?;
+    monitor
+        .watched(db, memory, "example", Answer::Silent)
+        .await?;
+    assert_eq!(mails()?.len(), 2, "one bad answer is not mailed");
+    for _ in 0..2 {
+        monitor
+            .watched(db, memory, "example", Answer::Silent)
+            .await?;
+    }
+    let sent = mails()?;
+    assert_eq!(sent.len(), 3, "down is mailed once");
+    assert!(sent[0].contains("The server is down") && sent[0].contains("manager@example.test"));
+    monitor.watched(db, memory, "example", Answer::Up).await?;
+    monitor.watched(db, memory, "example", Answer::Up).await?;
+    let sent = mails()?;
+    assert_eq!(sent.len(), 4, "back is mailed once");
+    assert!(sent[0].contains("The server is back"));
+    println!("server down: one email, one when it was back");
+
     client.execute("INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) VALUES('monitor.email_owner',0,'global',0,to_jsonb(false),false)", &[]).await?;
     client.execute(stuck, &[]).await?;
     monitor.round(db).await?;
@@ -116,7 +145,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         3,
         "the bell still tells the owner"
     );
-    assert_eq!(mails()?.len(), 2, "email switched off");
+    assert_eq!(mails()?.len(), 4, "email switched off");
     println!("email switched off: bell only");
+    monitor.watched(db, memory, "example", Answer::Up).await?;
+    for _ in 0..2 {
+        monitor
+            .watched(db, memory, "example", Answer::NoDatabase)
+            .await?;
+    }
+    assert_eq!(mails()?.len(), 4, "email switched off covers the watch too");
+    std::fs::remove_dir_all(&folder)?;
     Ok(())
 }

@@ -1,0 +1,12 @@
+# Checks bilibi@%i every five minutes. The emails are switched off in the app:
+# System Settings, "Email the owner about server problems".
+[Unit]
+Description=Bilibi instance %i: check it answers every five minutes
+
+[Timer]
+OnActiveSec=5min
+OnUnitInactiveSec=5min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

@@ -47,6 +47,7 @@ root=/opt/bilibi
 unit_name='bilibi@'
 installer_unit='bilibi-installer@'
 installer_path='bilibi-installer@'
+watch_unit='bilibi-watch@'
 release_proof=$here/lib/release-proof.py
 # The GitHub App that reads a private application repository: one per server,
 # shared by its instances (they serve the same application). root:bilibi 0640
@@ -352,7 +353,7 @@ EOF
         chmod 0640 "$dir/env"
     fi
     ensure_trust_directory "$name"
-    for unit in "$unit_name$name" "$installer_unit$name"; do
+    for unit in "$unit_name$name" "$installer_unit$name" "$watch_unit$name"; do
         dropin=/etc/systemd/system/$unit.service.d
         install -d -m 0755 -o root -g root "$dropin"
         if [[ $unit == "$installer_unit$name" ]]; then
@@ -366,6 +367,9 @@ EOF
         fi
     done
     [[ -z $reload ]] || systemctl daemon-reload
+    # Mails the owner when the instance stops answering; idle until a release is
+    # in service. The owner switches the emails off in System Settings.
+    systemctl enable --now "$watch_unit$name.timer" >/dev/null 2>&1 || say "Warning: could not start $watch_unit$name.timer; see: systemctl status $watch_unit$name.timer"
     install_sudoers
 }
 install_release_proof() {
@@ -585,7 +589,7 @@ configure_firewall() {
 # install_unit sets changed_unit when a running service needs a restart.
 install_unit() {
     local file reload=
-    for file in "$unit_name.service" "$installer_unit.service" "$installer_path.path" "$backup_unit.service" "$backup_unit.timer"; do
+    for file in "$unit_name.service" "$installer_unit.service" "$installer_path.path" "$backup_unit.service" "$backup_unit.timer" "$watch_unit.service" "$watch_unit.timer"; do
         if ! cmp -s "$here/server/$file" "/etc/systemd/system/$file"; then
             install -m 0644 "$here/server/$file" "/etc/systemd/system/$file"
             reload=1

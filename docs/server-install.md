@@ -459,6 +459,21 @@ The page is rendered once per instance from `scripts/waiting-page.html` into `si
 
 ## Watching that it is up
 
+The server mails the installation owner when an instance stops answering, and a check from outside covers the server itself going away.
+
+### From the server
+
+Nothing to set up. Every five minutes `bilibi-watch@<instance>.timer` asks the instance's `/health`. After two bad answers running it mails the owner **The server is down**, once, and **The server is back** when it answers again.
+
+- It needs outgoing [mail](#outgoing-mail) on the instance, and starts once the instance has answered it at least once.
+- Switch it off with **Email the owner about server problems** in System Settings.
+- An instance you stop on purpose counts as down.
+- An instance set up before this was added gets it the next time you run `install-server.sh create`, `installer` or `release` for it.
+
+See what it did with `sudo journalctl -u bilibi-watch@<instance>`.
+
+### From outside
+
 Point an uptime service at `https://bilibi.example.com/health` and let it mail you when the address stops answering. A check from outside is the only one that notices the whole server or its network going away.
 
 | Answer | Meaning |
@@ -566,7 +581,7 @@ Keys in `env` (the service's environment; `README.md` explains each):
 
 **A proxy on another machine.** The script puts Caddy on the same machine, and Bilibi then sees each person's own address with nothing to set. If you put a load balancer or reverse proxy on another machine in front of Bilibi, add its address or network to **Trusted proxy addresses** in the Session settings (`session.trusted_proxies`, for example `10.0.0.5` or `10.1.0.0/16`). Until you do, everyone counts as the proxy's one address and shares one sign-in limit. List only proxies you run: anyone at a listed address can claim to be any client.
 
-Files outside `/opt/bilibi`: `/usr/local/bin/bilibi`, `/etc/systemd/system/bilibi@.service`, `/etc/systemd/system/bilibi-installer@.service`, `/etc/systemd/system/bilibi-installer@.path`, `/etc/systemd/system/caddy.service.d/bilibi.conf`, `/etc/sudoers.d/bilibi-build`, the `identity.conf` drop-ins under `/etc/systemd/system/bilibi@<instance>.service.d/` and `/etc/systemd/system/bilibi-installer@<instance>.service.d/`, the log `/var/log/bilibi-install-server.log`, `/etc/caddy/sites/bilibi-<instance>.caddy`, and one `import` line in `/etc/caddy/Caddyfile`. Setup keeps the command's root-owned plumbing at `/opt/bilibi/install-server.sh` and `/opt/bilibi/lib/versions.sh`.
+Files outside `/opt/bilibi`: `/usr/local/bin/bilibi`, `/etc/systemd/system/bilibi@.service`, `/etc/systemd/system/bilibi-installer@.service`, `/etc/systemd/system/bilibi-installer@.path`, `/etc/systemd/system/bilibi-watch@.service`, `/etc/systemd/system/bilibi-watch@.timer`, `/etc/systemd/system/caddy.service.d/bilibi.conf`, `/etc/sudoers.d/bilibi-build`, the `identity.conf` drop-ins under `/etc/systemd/system/bilibi@<instance>.service.d/` and `/etc/systemd/system/bilibi-installer@<instance>.service.d/` and `/etc/systemd/system/bilibi-watch@<instance>.service.d/`, the log `/var/log/bilibi-install-server.log`, `/etc/caddy/sites/bilibi-<instance>.caddy`, and one `import` line in `/etc/caddy/Caddyfile`. Setup keeps the command's root-owned plumbing at `/opt/bilibi/install-server.sh` and `/opt/bilibi/lib/versions.sh`.
 
 ## Where to go next
 

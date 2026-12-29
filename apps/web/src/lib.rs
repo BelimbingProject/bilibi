@@ -37,6 +37,7 @@ mod software_update;
 mod two_factor_reset;
 mod verify_email;
 mod visitor;
+mod watch;
 mod webhooks;
 use askama::Template;
 use axum::{
@@ -60,6 +61,7 @@ pub use identity_lifecycle::{
 pub use provision::provision;
 pub use software_update::{follow_job, software_update};
 pub use two_factor_reset::two_factor_reset;
+pub use watch::watch;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Site {

@@ -2,7 +2,7 @@
 
 **Use it for:** telling the installation owner about something wrong with the server that nobody is looking at, by adding a check.
 
-**Not for:** telling people about their own work (use `base/notifications`), or whether the server is up at all (the [`/health` address](../../web/README.md#health-address) and an outside check).
+**Not for:** telling people about their own work (use `base/notifications`).
 
 The server runs every check each five minutes. A problem found twice running goes to the owner's bell and email once, and is listed on **System Info** until a later run finds it gone.
 
@@ -36,8 +36,16 @@ A module that owns something that can fail unseen, such as a backup, contributes
 
 - The email goes straight to the mail server, never through the queue, so stuck jobs cannot hold it back.
 - An email that fails is tried again each run. A mail outage is therefore reported once mail works again; until then the bell and System Info show it.
-- A server that is down or switched off cannot report itself. Watch `/health` from outside ([server install](../../../docs/server-install.md#watching-that-it-is-up)).
+
+## When the server is down
+
+A server that is down cannot report itself, so on a server install a second, short program runs every five minutes (`bilibi-web watch --instance NAME`, started by `bilibi-watch@NAME.timer`).
+
+- It asks the instance's `/health` and calls `Monitor::watched` with the answer.
+- After two bad answers running it mails the owner **The server is down**, once, and **The server is back** when it answers again.
+- While the server is up it keeps the owner's address in the data folder, so it needs no database to send. Turning `monitor.email_owner` off removes the address.
+- A computer that is off cannot say so. Watch `/health` from outside too ([server install](../../../docs/server-install.md#watching-that-it-is-up)).
 
 ## Walkthrough
 
-`examples/monitor-walkthrough.rs` opens, mails, repeats and clears problems against a disposable database: `scripts/run-walkthroughs.sh monitor`.
+`examples/monitor-walkthrough.rs` opens, mails, repeats and clears problems, and plays a server going down, against a disposable database: `scripts/run-walkthroughs.sh monitor`.
