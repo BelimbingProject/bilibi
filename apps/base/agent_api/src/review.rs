@@ -1,5 +1,8 @@
 //! Shared MCP Apps review editor. This is a caller
 //! of operation contracts, never a write handler or a consent authority.
+mod cancellation;
+mod replacement;
+
 use crate::{
     mcp::Session, plans::Plans, App, AppSource, DoorError, Error, MissingCapability, Registry,
     Result, APPS,
@@ -11,20 +14,6 @@ use serde_json::{json, Value};
 use tokio::sync::broadcast;
 
 pub(crate) const MAX_REVIEW_ENTRIES: usize = 1_000;
-
-// Reviews begun before minimal receipts may have committed positions
-// without record references. Preserve just those positions on close.
-macro_rules! preserve_positions {
-    () => {
-        "record_refs=record_refs || COALESCE((
-            SELECT jsonb_agg(jsonb_build_object('step', position_id))
-            FROM (
-                SELECT jsonb_path_query(committed_batches, '$[*].rows[*]') AS position_id
-                EXCEPT SELECT jsonb_path_query(record_refs, '$[*].step')
-            ) missing
-        ), '[]'::jsonb), "
-    };
-}
 
 const DIGEST_ENTRIES: usize = 20;
 const DIGEST_FIELDS: usize = 4;
@@ -209,10 +198,7 @@ impl Reviews {
         Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
     }
 
-    /// Store a new review and, in the same transaction, end the pending
-    /// review it `replaces` (same account and AI connection), so only the
-    /// newer one stays actionable. A replaced review that already ended, or
-    /// belongs to someone else, is left alone.
+    /// Return the existing ID on an exact replacement retry.
     async fn create(
         &self,
         db: &mut Db,
@@ -221,7 +207,7 @@ impl Reviews {
         card: &Value,
         operations: &Value,
         registry: &Registry,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         let replaces = card["replaces"].as_str();
         let scope = request.scope;
         let agent = scope.agent().ok_or(Error::Forbidden)?;
@@ -259,52 +245,24 @@ impl Reviews {
                 return Err(Error::Forbidden);
             }
         }
+        if let Some(old) = replaces {
+            if let Some(existing) =
+                replacement::claim(&tx, &live, old, id, card, operations).await?
+            {
+                tx.commit().await.map_err(bilibi_database::Error::from)?;
+                return Ok(Some(existing));
+            }
+        }
         tx.execute(
             "INSERT INTO base_agent_api_reviews(id,tenant_id,user_id,connection_id,browser_session_hash,card,original_operations,agent_self_report,client_identity) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
             &[&id, &scope.tenant(), &scope.user(), &agent.connection(), &session, card, operations, &report, &client_identity],
         ).await.map_err(bilibi_database::Error::from)?;
-        let replaced = match replaces {
-            Some(old) => {
-                let existing = tx.query_opt(
-                    "SELECT status,jsonb_array_length(committed_batches),jsonb_array_length(record_refs) FROM base_agent_api_reviews WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND id<>$5 FOR UPDATE",
-                    &[&old, &scope.tenant(), &scope.user(), &agent.connection(), &id],
-                ).await.map_err(bilibi_database::Error::from)?;
-                if let Some(row) = existing {
-                    let old_status: String = row.get(0);
-                    let batches: i32 = row.get(1);
-                    let refs: i32 = row.get(2);
-                    if batches > 0
-                        || refs > 0
-                        || matches!(
-                            old_status.as_str(),
-                            "saved" | "edited_and_saved" | "uncertain"
-                        )
-                    {
-                        return Err(crate::invalid(
-                            "replaces",
-                            "The earlier review already saved entries and cannot be replaced. Check review_status.",
-                        ));
-                    }
-                    if matches!(old_status.as_str(), "open" | "refused") {
-                        tx.execute(
-                            "UPDATE base_agent_api_reviews SET status='replaced',outcome=jsonb_build_object('reason','A newer review replaced this one.','replaced_by',$5::text),ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb,committed_batches='[]'::jsonb WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND id<>$5 AND status IN ('open','refused')",
-                            &[&old, &scope.tenant(), &scope.user(), &agent.connection(), &id],
-                        ).await.map_err(bilibi_database::Error::from)? == 1
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                }
-            }
-            None => false,
-        };
         tx.commit().await.map_err(bilibi_database::Error::from)?;
         self.wake_page(scope.tenant(), scope.user());
-        if let (true, Some(old)) = (replaced, replaces) {
+        if let Some(old) = replaces {
             let _ = self.changed.send(old.to_owned());
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Open the owning account's review. A connection may also open a review
@@ -449,12 +407,12 @@ impl Reviews {
         )?;
         let terminal = status != "refused";
         tx.execute(
-            concat!("UPDATE base_agent_api_reviews SET ", preserve_positions!(), "status=$6,outcome='{}'::jsonb,
+            "UPDATE base_agent_api_reviews SET record_refs=base_agent_api_saved_refs(record_refs,committed_batches),status=$6,outcome='{}'::jsonb,
                 ended_at=CASE WHEN $7 THEN clock_timestamp() END,
                 card=CASE WHEN $7 THEN '{}'::jsonb ELSE card END,
                 original_operations=CASE WHEN $7 THEN '[]'::jsonb ELSE original_operations END,
                 committed_batches=CASE WHEN $7 THEN '[]'::jsonb ELSE committed_batches END
-             WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND browser_session_hash=$5"),
+             WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND browser_session_hash=$5",
             &[&id, &scope.tenant(), &scope.user(), &connection, &session, &status, &terminal],
         ).await.map_err(bilibi_database::Error::from)?;
         tx.commit().await.map_err(bilibi_database::Error::from)?;
@@ -479,7 +437,7 @@ impl Reviews {
     ) -> Result<()> {
         let client = db.get().await.map_err(bilibi_database::Error::from)?;
         let rows = client.query(
-            concat!("UPDATE base_agent_api_reviews SET ", preserve_positions!(), "status='cancelled',outcome=jsonb_build_object('reason',$3::text),ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb,committed_batches='[]'::jsonb WHERE connection_id=$1 AND browser_session_hash=sha256(convert_to($2,'UTF8')) AND ($4::timestamptz IS NULL OR created_at<$4) AND status IN ('open','refused') RETURNING id"),
+            "UPDATE base_agent_api_reviews SET record_refs=base_agent_api_saved_refs(record_refs,committed_batches),status='cancelled',outcome=jsonb_build_object('reason',$3::text),ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb,committed_batches='[]'::jsonb WHERE connection_id=$1 AND browser_session_hash=sha256(convert_to($2,'UTF8')) AND ($4::timestamptz IS NULL OR created_at<$4) AND status IN ('open','refused') RETURNING id",
             &[&connection, &session, &reason, &before],
         ).await.map_err(bilibi_database::Error::from)?;
         for row in rows {
@@ -498,7 +456,7 @@ impl Reviews {
     ) -> Result<Vec<String>> {
         let rows = sql
             .query(
-                concat!("UPDATE base_agent_api_reviews SET ", preserve_positions!(), "status='cancelled',outcome=jsonb_build_object('reason',$2::text,'cancelled_by','tenant_ai_switch'),ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb,committed_batches='[]'::jsonb WHERE tenant_id=$1 AND status IN ('open','refused') RETURNING id"),
+                "UPDATE base_agent_api_reviews SET record_refs=base_agent_api_saved_refs(record_refs,committed_batches),status='cancelled',outcome=jsonb_build_object('reason',$2::text,'cancelled_by','tenant_ai_switch'),ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb,committed_batches='[]'::jsonb WHERE tenant_id=$1 AND status IN ('open','refused') RETURNING id",
                 &[&tenant, &reason],
             )
             .await
@@ -915,10 +873,14 @@ pub async fn open(
             object.remove("descriptions");
         }
     }
-    session
+    if let Some(existing) = session
         .reviews
         .create(db, session, &review_id, &card, &operations_json, registry)
-        .await?;
+        .await?
+    {
+        card["review_url"] = json!(format!("{origin}/ai/reviews/{existing}"));
+        card["review_id"] = json!(existing);
+    }
     Ok(card)
 }
 

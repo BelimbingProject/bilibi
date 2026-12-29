@@ -1145,7 +1145,6 @@ impl Plans {
         &self,
         client: &'a mut tokio_postgres::Client,
         request: &CommitRequest<'_>,
-        lock_review: bool,
     ) -> std::result::Result<Open<'a>, DoorError> {
         let tx = client
             .transaction()
@@ -1216,7 +1215,7 @@ impl Plans {
                     &work_scope,
                     request.operations,
                     &claim.selection,
-                    lock_review,
+                    false,
                 )
                 .await?,
             ),
@@ -1269,7 +1268,7 @@ impl Plans {
         let (preview_prepared, _) = prepared;
         let operations = request.operations;
         {
-            let mut session = match self.open_commit_session(client, request, true).await? {
+            let mut session = match self.open_commit_session(client, request).await? {
                 Open::Replay(saved) => return Ok(CompletedCommit::Replay(saved)),
                 Open::Write(session) => *session,
             };
@@ -1310,7 +1309,7 @@ impl Plans {
             tx.rollback().await?;
         }
         let sim_reservations = {
-            let mut sim_session = match self.open_commit_session(client, request, false).await? {
+            let mut sim_session = match self.open_commit_session(client, request).await? {
                 Open::Replay(saved) => return Ok(CompletedCommit::Replay(saved)),
                 Open::Write(session) => *session,
             };
@@ -1334,7 +1333,7 @@ impl Plans {
             }
             sim_reservations
         };
-        let session = match self.open_commit_session(client, request, true).await? {
+        let session = match self.open_commit_session(client, request).await? {
             Open::Replay(saved) => return Ok(CompletedCommit::Replay(saved)),
             Open::Write(session) => *session,
         };
@@ -1418,6 +1417,23 @@ impl Plans {
                 &binding,
             )
             .await?;
+            // Revocation locks the connection before ending its reviews.
+            // Recheck the exact positions after taking those locks. A concurrent
+            // save must never shift an unnumbered batch onto another row.
+            if let (Some(claim), Some(before)) = (review_commit, &claimed) {
+                let locked = crate::review_batches::verify_and_claim(
+                    tx.sql(),
+                    &self.registry,
+                    &work_scope,
+                    operations,
+                    &claim.selection,
+                    true,
+                )
+                .await?;
+                if locked.row_indices != before.row_indices || locked.review != before.review {
+                    return Err(bilibi_database::Error::Conflict.into());
+                }
+            }
             if let Some(owner) = owners
                 .first()
                 .filter(|_| operations.len() > 1 && owners.len() == 1)

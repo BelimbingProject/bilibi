@@ -222,6 +222,35 @@ async fn check_deskless_contact_review(
     let review_id = open["result"]["structuredContent"]["review_id"]
         .as_str()
         .ok_or("deskless contact review did not return an ID")?;
+    // Simulate losing the first response to a correction. Commit using the
+    // recovered card, then retry again before the client reports completion.
+    let correction = json!({"key":key,"entries":entries,"replaces":review_id});
+    let mut replacement = None;
+    for _ in 0..2 {
+        let card =
+            bilibi_agent_api::open_review(db, registry, plans, &session(), correction.clone())
+                .await
+                .map_err(|e| e.into_error())?;
+        let id = card["review_id"].as_str().ok_or("replacement missing ID")?;
+        if id == review_id
+            || replacement.as_deref().is_some_and(|prior| prior != id)
+            || !card["review_url"]
+                .as_str()
+                .is_some_and(|url| url.ends_with(id))
+        {
+            return Err("a replacement retry must recover the same review and URL".into());
+        }
+        replacement = Some(id.to_owned());
+    }
+    let review_id = replacement.ok_or("missing replacement")?;
+    let mut different = correction.clone();
+    different["entries"][0]["name"] = json!("Different proposal");
+    if bilibi_agent_api::open_review(db, registry, plans, &session(), different)
+        .await
+        .is_ok()
+    {
+        return Err("a different correction cannot reuse the same predecessor".into());
+    }
     let checked = mcp::card_call(
         db,
         registry,
@@ -276,6 +305,27 @@ async fn check_deskless_contact_review(
         return Err(
             "exactly the 19 reviewed contacts must be persisted in the owning tenant".into(),
         );
+    }
+    if bilibi_agent_api::open_review(db, registry, plans, &session(), correction)
+        .await
+        .is_ok()
+    {
+        return Err("a replacement retry must not reopen saved rows".into());
+    }
+    grants.revoke(db, &actor, deskless_id).await?;
+    let ended = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT count(*), count(*) FILTER (WHERE id=$3 AND status='cancelled'
+            AND jsonb_array_length(record_refs)=19 AND card='{}' AND original_operations='[]'
+            AND committed_batches='[]')
+         FROM base_agent_api_reviews WHERE tenant_id=$1 AND connection_id=$2",
+            &[&scope.tenant(), &deskless_id, &review_id],
+        )
+        .await?;
+    if ended.get::<_, i64>(0) != 2 || ended.get::<_, i64>(1) != 1 {
+        return Err("revocation must retain one receipt and leave no extra draft".into());
     }
     println!(
         "19 reviewed contacts saved by deskless Core Admin; direct bypass and mixed work refused"
