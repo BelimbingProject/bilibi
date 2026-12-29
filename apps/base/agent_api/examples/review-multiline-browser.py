@@ -759,8 +759,10 @@ addEventListener('message', event => {
       }
       if(message?.startsWith('Review complete')) {
         expect(stage===19&&outcomeAcknowledged,'The assistant must not receive a completion message before the stored outcome.');
-        expect(frame.contentDocument.querySelector('#status').dataset.tone==='success',
-          'The browser must show success after the stored outcome is acknowledged.');
+        const doc=frame.contentDocument;
+        expect(doc.querySelector('#status[data-tone="success"]')?.textContent==='3 of 5 entries saved.' &&
+          !doc.querySelector('.receipt p') && doc.querySelectorAll('.receipt li .badge').length===5,
+          'A mixed save must show the count once and keep each row outcome.');
         reply({});
         next();
         return;
@@ -770,7 +772,12 @@ addEventListener('message', event => {
       expect(JSON.stringify(params.arguments.outcome.final_rows)==='[0]',
         'The outcome must name the saved row.');
       reply({structuredContent:{status:'saved',saved_rows:[0]}});
-      next();
+      when('#status[data-tone="success"]', status=>{
+        expect(status.textContent==='1 entry saved.' &&
+          !/saved/i.test(frame.contentDocument.querySelector('#reviews').textContent),
+          'A single save must have just one confirmation.');
+        next();
+      });
     } else if (id) {
       reply({});
     }

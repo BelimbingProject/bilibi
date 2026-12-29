@@ -212,13 +212,13 @@ async fn enrich_pending(
                 })
                 .collect()
         };
-    // A new company has no reference yet. Only the browser that may
+    // A new person or company has no reference yet. Only the browser that may
     // open its card can see a draft name. Never pass draft text to another app.
     let mut visible_drafts = HashSet::new();
     if scope.channel() == bilibi_tenancy::Channel::Web && scope.withheld_company().is_none() {
         for id in rows
             .iter()
-            .filter(|row| row.draft_company.is_some())
+            .filter(|row| row.draft_name.is_some())
             .map(|row| row.connection_id)
             .collect::<HashSet<_>>()
         {
@@ -237,7 +237,7 @@ async fn enrich_pending(
         .map(|(row, target)| {
             let draft = visible_drafts
                 .contains(&row.connection_id)
-                .then_some(row.draft_company)
+                .then_some(row.draft_name)
                 .flatten();
             let entry_count = row.entry_count;
             let heading = if row.linked && entry_count > 1 {

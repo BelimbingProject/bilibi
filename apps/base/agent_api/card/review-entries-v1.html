@@ -249,7 +249,7 @@ function el(tag, attributes={}, children=[]) {
 }
 // Edits are checked automatically after a short pause; Approve is the one deliberate save.
 const CHECK_DELAY=700, STATUS_EVERY=15000;
-const state={ data:null, rows:[], fields:[], plans:[], busy:false, saving:false, approvalEpoch:0, planning:false, stopRequested:false, cancelled:false, uncertain:false, receiptReadFailed:false, finished:false, replaced:false, revision:0, plansRevision:-1, checkTimer:0, recheck:false, checkProblem:null, checkFailed:null, checkStopped:false, statusAt:0, next:0, nextIndex:0, nextToolAt:0, choices:new Map(), stepup:false, renderedRows:RENDER_STEP, renderedReviews:RENDER_STEP };
+const state={ data:null, rows:[], fields:[], plans:[], busy:false, saving:false, approvalEpoch:0, planning:false, stopRequested:false, cancelled:false, uncertain:false, receiptReadFailed:false, confirmed:false, finished:false, replaced:false, revision:0, plansRevision:-1, checkTimer:0, recheck:false, checkProblem:null, checkFailed:null, checkStopped:false, statusAt:0, next:0, nextIndex:0, nextToolAt:0, choices:new Map(), stepup:false, renderedRows:RENDER_STEP, renderedReviews:RENDER_STEP };
 const pending=new Map();
 const prefix=Array.from(crypto.getRandomValues(new Uint8Array(12)),b=>b.toString(16).padStart(2,'0')).join('');
 let sequence=0, hostOrigin=null, host={}, browserReview=false;
@@ -884,7 +884,7 @@ function renderEditorNow() {
       ]):el('td',{},[el('div',{class:'row'},[!inlineCompanyReview()&&checkbox,el('span',{text:String(index+1)}),!inlineCompanyReview()&&el('button',{type:'button',text:'×','aria-label':'Remove entry '+(index+1),title:'Remove entry','data-locked':row.state==='done'||row.state==='uncertain',onclick:()=>{state.rows.splice(index,1);invalidate();renderEditor();focusCell(Math.min(index,state.rows.length-1),0);}})]),el('span',{class:'state',text:row.state==='draft'?(row.error?'Refused':row.preview?'Ready':'Draft'):row.state==='done'?'Saved':label(row.state)})]);
       const tr=el('tr',{'data-state':row.state,role:'row'},[first]);
       if(row.state==='done'&&(row.recovered||!Object.keys(row.input).length)&&state.fields.length) {
-        const link=row.receiptLink&&recordLink(row.receiptLink,row.recovered?'Open saved record ↗':'Open record ↗');
+        const link=savedRecordLink(row);
         tr.append(el('td',{role:'cell',colspan:state.fields.length},[link||'Saved']));
       } else state.fields.forEach(([key,schema],col)=>{
         const field=control(row,schema,[key],state.data.operation.input.required?.includes(key),{row:index,col});
@@ -1136,6 +1136,7 @@ const recordLink=(path,text)=>{
     return el('a',{href:url.href,text,onclick:event=>{event.preventDefault();request('ui/open-link',{url:url.href}).catch(()=>status('The host could not open the record.','warning'));}});
   }catch(_){return null;}
 };
+const savedRecordLink=row=>row.receiptLink&&recordLink(row.receiptLink,row.recovered?'Open saved record ↗':'Open record ↗');
 // Identify the attempted write from this tab's checked preview. Never
 // persist these values or send them back in the outcome or model context.
 function checkedTarget(row) {
@@ -1158,20 +1159,25 @@ function checkedTarget(row) {
   return '';
 }
 // What happened to every entry: saved (with links), not saved, not confirmed or still waiting.
-function receipt() {
+function receipt(single) {
+  if(single)return el('div',{class:'receipt row'},[el('h2',{text:'Receipt'}),savedRecordLink(state.rows[0])]);
   const saveError=singleSaveError();
   if(saveError) {
     return el('div',{class:'receipt row'},[el('span',{class:'badge','data-tone':'danger',text:'Not saved'}),errorText(saveError)]);
   }
   if(!state.rows.some(row=>['done','uncertain','cancelled'].includes(row.state))&&!state.rows.some(row=>row.saveError))return null;
+  // Once confirmed, the live status gives the total. Keep row outcomes
+  // when the selection was mixed or the review still needs attention.
+  const saved=state.rows.filter(row=>row.state==='done').length;
+  const allSaved=state.confirmed&&saved===state.rows.length;
   const items=state.rows.map((row,index)=>{
     const title=(index+1)+'. '+(state.data.linked?stepTitle(row):row.operation?.title||state.data.operation.title);
     const [tone,word]=row.state==='done'?['success','Saved']:row.state==='uncertain'?['warning','Not confirmed']:row.state==='unattempted'?['info','Not attempted']:row.state==='cancelled'?['info','Cancelled']:row.saveError?['danger','Not saved']:row.state==='excluded'?['info','Excluded']:['info','Pending'];
-    const parts=[el('span',{class:'badge','data-tone':tone,text:word}),title];
+    const parts=[!allSaved&&el('span',{class:'badge','data-tone':tone,text:word}),title];
     if(row.state==='done') {
       const result=unwrap(row.result)||{},name=result.name||result.title||result.label||result.record?.name||result.person?.name||result.code;
       if(name&&!title.includes(name))parts.push(': '+name);
-      const link=row.receiptLink&&recordLink(row.receiptLink,row.recovered?'Open saved record ↗':'Open record ↗');
+      const link=savedRecordLink(row);
       if(link)parts.push(' · ',link);
     } else if(row.state==='uncertain') {
       const target=checkedTarget(row);
@@ -1179,16 +1185,20 @@ function receipt() {
     } else if(row.saveError&&row.state==='draft')parts.push(' — '+errorText(row.saveError));
     return el('li',{},parts);
   });
-  const saved=state.rows.filter(row=>row.state==='done').length;
-  return el('div',{class:'receipt'},[el('h2',{text:'Receipt'}),el('p',{text:saved+' of '+state.rows.length+' '+(state.rows.length===1?'entry':'entries')+' saved on '+'Bilibi'+'.'}),el('ul',{},items)]);
+  return el('div',{class:'receipt'},[
+    el('h2',{text:'Receipt'}),
+    !state.confirmed&&el('p',{text:saved+' of '+state.rows.length+' '+(state.rows.length===1?'entry':'entries')+' saved.'}),
+    el('ul',{},items)
+  ]);
 }
 function renderReviews() {
   $('reviews').hidden=false;$('reviews').classList.remove('stale');
-  const summary=receipt();
+  const single=state.confirmed&&state.rows.length===1;
+  const summary=receipt(single);
   const rows=state.rows.map((row,index)=>({row,index})).filter(({row})=>row.preview||row.error||row.result);
-  $('reviews').replaceChildren(...[summary,rows.length&&el('h2',{text:state.uncertain?'Reviewed entries':'Changes'})].filter(Boolean));
+  $('reviews').replaceChildren(...[summary,!single&&rows.length&&el('h2',{text:state.uncertain?'Reviewed entries':'Changes'})].filter(Boolean));
   rows.slice(0,state.renderedReviews).forEach(({row,index})=>{
-    const detail=el('article',{},[el('h2',{text:(index+1)+'. '+(state.data.linked?stepTitle(row):row.operation?.title||state.data.operation.title)+(row.state==='done'?' · Saved':'')})]);
+    const detail=el('article',{},[!single&&el('h2',{text:(index+1)+'. '+(state.data.linked?stepTitle(row):row.operation?.title||state.data.operation.title)})]);
     if(row.error) {
       detail.append(el('p',{class:'error',text:errorText(row.error)}));
       if(browserReview&&companyCreate(row)&&row.input.create_anyway&&row.state==='draft'&&!terminal()&&
@@ -1503,9 +1513,9 @@ async function approve(stepUpCode) {
     }
     discardPlans();const saved=state.rows.filter(row=>row.state==='done').length;
     status('Waiting for Bilibi to confirm the review outcome…');
-    const confirmed=await outcome('saved',selection,
-      saved+' '+(saved===1?'entry':'entries')+' saved on Bilibi.');
-    if(confirmed)context('Review complete on '+'Bilibi'+'.',{summary:reviewSummary()});
+    state.confirmed=await outcome('saved',selection,
+      selection.total===1?'1 entry saved.':saved+' of '+selection.total+' entries saved.');
+    if(state.confirmed)context('Review complete on '+'Bilibi'+'.',{summary:reviewSummary()});
   }finally{state.saving=false;busy(false);renderEditor();renderReviews();}
 }
 async function cancel() {
