@@ -76,7 +76,7 @@ async fn resume_row_in(
 /// Resumes saved requests paused only because `connection` was switched off,
 /// scheduling their next upcoming occurrence without replaying missed runs.
 pub(crate) async fn resume_for_connection_in(
-    sql: &(impl GenericClient + bilibi_tenancy::ProofClient + Sync),
+    sql: &(impl GenericClient + bilibi_tenancy::ProofClient),
     settings: &bilibi_settings::Settings,
     connection: i64,
     tenant_filter: Option<i64>,
