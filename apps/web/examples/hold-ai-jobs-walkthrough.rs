@@ -1447,7 +1447,12 @@ async fn main() -> Result<()> {
             )
             .await?;
         send_activities
-            .send_invites(&mut tx, &send_scope, meeting_id)
+            .send_invites(
+                &mut tx,
+                &send_scope,
+                meeting_id,
+                &bilibi_activity::SendInvitesInput::default(),
+            )
             .await
             .map_err(internal)?;
         tx.commit().await
@@ -1488,7 +1493,12 @@ async fn main() -> Result<()> {
             .await
             .map_err(internal)?;
         let resend = activities
-            .send_invites(&mut resend_tx, &browser_t1, meeting_id)
+            .send_invites(
+                &mut resend_tx,
+                &browser_t1,
+                meeting_id,
+                &bilibi_activity::SendInvitesInput::default(),
+            )
             .await
             .map_err(internal)?;
         let guest = resend
@@ -1574,7 +1584,12 @@ async fn main() -> Result<()> {
             )
             .await?;
         let invitation = activities
-            .send_invites(&mut tx, &browser_t1, meeting_id)
+            .send_invites(
+                &mut tx,
+                &browser_t1,
+                meeting_id,
+                &bilibi_activity::SendInvitesInput::default(),
+            )
             .await
             .map_err(internal)?;
         let request = invitation
@@ -1583,9 +1598,10 @@ async fn main() -> Result<()> {
             .find(|guest| guest.email.as_deref() == Some("guest@example.test"))
             .and_then(|guest| guest.invited_at)
             .ok_or(Error::Internal)?;
+        let send_id = invitation.send_id.ok_or(Error::Internal)?;
         let job: i64 = tx.sql().query_one(
-            "SELECT id FROM base_queue_jobs WHERE tenant_id=1 AND worker_id='core/activity-invites' AND args->>'invited_at'=$1",
-            &[&request.to_string()],
+            "SELECT id FROM base_queue_jobs WHERE tenant_id=1 AND worker_id='core/activity-invites' AND (args->>'send_id')::bigint=$1",
+            &[&send_id],
         ).await?.get(0);
         if delay {
             tx.sql().execute(

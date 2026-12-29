@@ -8,6 +8,7 @@ mod company;
 mod feed;
 mod form;
 mod guest_person;
+mod invites;
 mod list;
 mod my_work;
 mod panel;

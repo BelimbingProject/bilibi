@@ -5,7 +5,7 @@
 use crate::model::{self, Draft, FieldError, Guest, Response, Shape, Status};
 use crate::series::{self, Apply, Frequency, Repeat, Series};
 use crate::{
-    Activity, Direction, GuestRow, Invites, Patch, Priority, Reference, WriteError, WriteResult,
+    Activity, Direction, GuestRow, Patch, Priority, Reference, WriteError, WriteResult,
     GUEST_RECORD, MANAGE, MANAGE_ALL, RECORD, SERIES_RECORD, TAG_RECORD, VIEW, VIEW_ALL,
 };
 use bilibi_authz::{authorize_proof, holds_proof, reach_admits, reach_proof, Reach};
@@ -443,6 +443,7 @@ pub(crate) struct Store<'s> {
     pub queue: &'s bilibi_queue::Queue,
     pub calendars: &'s bilibi_work_calendar::WorkCalendars,
     pub settings: &'s bilibi_settings::Settings,
+    pub templates: &'s bilibi_templates::Templates,
     pub people: &'s bilibi_person::PersonService,
     pub picklists: &'s bilibi_picklists::PickLists,
 }
@@ -2038,155 +2039,7 @@ impl Store<'_> {
         Ok(after)
     }
 
-    /// Who Send invites would reach, with no write: an open call or meeting
-    /// still ahead that the actor may change. Every guest but the actor.
-    pub(crate) async fn prepare_send_invites(
-        &self,
-        client: &dyn ReadClient,
-        scope: &Scope,
-        id: i64,
-    ) -> WriteResult<Invites> {
-        let activity = editable_now(client, scope, id, false).await?;
-        self.invitable(client, scope, activity).await
-    }
-    async fn invitable(
-        &self,
-        client: &dyn ReadClient,
-        scope: &Scope,
-        activity: Activity,
-    ) -> WriteResult<Invites> {
-        if !activity.shape().timed() {
-            return Err(WriteError::Invalid(vec![FieldError::new(
-                "id",
-                "is not a call or meeting; only those have invitations",
-            )]));
-        }
-        if activity.is_closed() {
-            return Err(WriteError::AlreadyClosed);
-        }
-        if activity.starts_at.is_none_or(|at| at <= Timestamp::now()) {
-            return Err(WriteError::Invalid(vec![FieldError::new(
-                "starts_at",
-                "has passed; invitations are for a call or meeting still ahead",
-            )]));
-        }
-        let guests: Vec<GuestRow> = guests(client, scope, activity.id)
-            .await?
-            .into_iter()
-            .filter(|g| g.user_id != Some(scope.user()))
-            .collect();
-        if guests.is_empty() {
-            return Err(WriteError::Invalid(vec![FieldError::new(
-                "guests",
-                "has nobody to invite but you; add a guest first",
-            )]));
-        }
-        let emails = crate::invitations::guest_emails(client, scope, &guests).await?;
-        if !emails.is_empty() && !crate::invitations::may_ask(client, scope).await? {
-            return Err(WriteError::Forbidden);
-        }
-        let accounts: Vec<i64> = guests.iter().filter_map(|g| g.user_id).collect();
-        let accounts = self
-            .notifications
-            .eligible_on(client, scope, &accounts)
-            .await?;
-        let (guests, skipped): (Vec<_>, Vec<_>) =
-            guests.into_iter().partition(|g| match g.user_id {
-                Some(user) => accounts.binary_search(&user).is_ok(),
-                None => emails.contains_key(&g.id),
-            });
-        Ok(Invites {
-            activity,
-            guests,
-            skipped: skipped.into_iter().map(|g| g.id).collect(),
-            emailable: emails.len(),
-        })
-    }
-
-    /// Stamp only guests who will get a bell notification or an email job.
-    pub(crate) async fn send_invites(
-        &self,
-        tx: &mut MutationTransaction<'_>,
-        scope: &Scope,
-        id: i64,
-    ) -> WriteResult<Invites> {
-        let activity = editable_now(tx.sql(), scope, id, true).await?;
-        let invites = self.invitable(tx.sql(), scope, activity).await?;
-        if invites.guests.is_empty() {
-            return Ok(invites);
-        }
-        let ids: Vec<i64> = invites.guests.iter().map(|g| g.id).collect();
-        let (tenant, activity_id) = (scope.tenant(), invites.activity.id);
-        let (invited_at, invited) = tx
-            .mutate(move |sql| {
-                Box::pin(async move {
-                    let rows = sql
-                        .query(
-                            &format!(
-                                "WITH targets AS MATERIALIZED (
-                                     SELECT id, invited_at, invite_sent_at, invite_sent_for_at FROM core_activity_guests
-                                     WHERE tenant_id=$1 AND activity_id=$2 AND id=ANY($3)
-                                     ORDER BY id FOR UPDATE
-                                 ), request AS (
-                                     SELECT greatest(clock_timestamp(),
-                                         max(greatest(invited_at, invite_sent_at, invite_sent_for_at)) + interval '1 microsecond') AS at
-                                     FROM targets
-                                 )
-                                 UPDATE core_activity_guests SET invited_at=request.at FROM request
-                                 WHERE tenant_id=$1 AND activity_id=$2 AND id IN (SELECT id FROM targets)
-                                 RETURNING {GUEST_COLUMNS}"
-                            ),
-                            &[&tenant, &activity_id, &ids],
-                        )
-                        .await?;
-                    let invited = rows.iter().map(guest_row).collect::<Result<Vec<_>>>()?;
-                    let at = invited
-                        .iter()
-                        .find_map(|g| g.invited_at)
-                        .ok_or(Error::Internal)?;
-                    let changes = invited
-                        .iter()
-                        .map(|g| Change {
-                            kind: GUEST_RECORD.into(),
-                            id: g.id,
-                            old: json!({"activity_id": activity_id}),
-                            new: json!({"activity_id": activity_id, "invited_at": at.to_string()}),
-                        })
-                        .collect();
-                    Ok(((at, invited), changes))
-                })
-            })
-            .await?;
-        let accounts: Vec<i64> = invited.iter().filter_map(|g| g.user_id).collect();
-        if !accounts.is_empty() {
-            let kind = invites.activity.shape().label().to_lowercase();
-            let title: String = invites.activity.title.chars().take(140).collect();
-            let notice = bilibi_notifications::Notice::new(format!("Invitation: {title}"))
-                .kind("core.activity.invitation")
-                .body(format!(
-                    "You are invited to this {kind}. Open it for the time and the details, and to answer."
-                ))
-                .url(format!("/activities/{activity_id}"))
-                .icon("calendar");
-            self.notifications
-                .notify(tx, scope, &accounts, &notice)
-                .await?;
-        }
-        if invited.iter().any(|g| g.user_id.is_none()) {
-            self.queue
-                .enqueue_for(
-                    tx,
-                    scope,
-                    crate::invitations::WORKER,
-                    json!({"activity_id": activity_id, "invited_at": invited_at.to_string()}),
-                )
-                .await?;
-        }
-        Ok(Invites {
-            guests: invited,
-            ..invites
-        })
-    }
+    // Invitation preparation and committing live in `invite_plan.rs`.
 }
 
 // ---- Repeating series -------------------------------------------------------

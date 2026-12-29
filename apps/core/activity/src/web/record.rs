@@ -9,21 +9,22 @@ use super::{
     event, field_of,
     form::Dialog,
     guest_person::{self, PersonDialog},
-    icon, label, refusal, reminder_choices, render, sentences, series_delete, status_badge,
-    BrowserZone, Clock, Pages, Refusal, Region, DONE_FAILED, DONE_FORBIDDEN, FIELDS,
+    icon,
+    invites::{self, InviteModal, InviteOutcome},
+    label, refusal, reminder_choices, render, sentences, series_delete, status_badge, BrowserZone,
+    Clock, Pages, Refusal, Region, DONE_FAILED, DONE_FORBIDDEN, FIELDS,
 };
-use crate::{Activity, Direction, GuestRow, Priority, Reference, Response, Shape};
+use crate::{Activity, Direction, GuestRow, InviteAttempt, Priority, Reference, Response, Shape};
 use askama::Template;
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_records::{Hit, Resolved};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    choices, forbidden, page::*, params, ActionLink, Alert, BackLink, Badge, BadgeKind, Button,
-    ButtonVariant, Card, CommitOutcome, CommitStates, CommitStatus, ConfirmDialog, Fact, Facts,
-    Field, FlashGroup, Form, Header, Html, Icon, InlineChoice, InlineEdit, InlineField,
-    InlineLongText, InputKind, Modal, ModalWidth, PageVariant, RecordPicker, SectionHeading,
-    StatusKind, NO_FLASH,
+    choices, page::*, params, ActionLink, Alert, BackLink, Badge, BadgeKind, Button, ButtonVariant,
+    Card, CommitOutcome, CommitStates, CommitStatus, ConfirmDialog, Fact, Facts, Field, FlashGroup,
+    Form, Header, Html, Icon, InlineChoice, InlineEdit, InlineField, InlineLongText, InputKind,
+    Modal, ModalWidth, PageVariant, RecordPicker, SectionHeading, StatusKind, NO_FLASH,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -129,7 +130,6 @@ struct View<'a> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Confirm {
     Delete,
-    SendInvites,
 }
 
 pub(crate) struct Detail {
@@ -142,6 +142,7 @@ pub(crate) struct Detail {
     assignee_version: i64,
     assignee_search: Option<String>,
     confirm: Option<Confirm>,
+    invite_modal: Option<InviteModal>,
     dialog: Option<Dialog>,
     query: String,
     hits: Vec<Hit>,
@@ -173,6 +174,7 @@ impl Detail {
             assignee_version: 0,
             assignee_search: None,
             confirm: None,
+            invite_modal: None,
             dialog: None,
             query: String::new(),
             hits: Vec::new(),
@@ -684,56 +686,46 @@ impl Detail {
                     Err(refusal) => self.flash = Some((StatusKind::Error, Self::refused(refusal))),
                 }
             }
-            "request_send_invites" => self.confirm = Some(Confirm::SendInvites),
-            "send_invites" => {
-                if self.confirm.take() != Some(Confirm::SendInvites) {
-                    return Ok(None);
+            "request_send_invites" => {
+                let (modal, flash) =
+                    InviteModal::start(db, &self.pages, scope, credential, self.id).await?;
+                self.invite_modal = modal;
+                if let Some(flash) = flash {
+                    self.flash = Some(flash);
                 }
-                match self
-                    .submit(
-                        db,
-                        scope,
-                        credential,
-                        name,
-                        "core.activity.send_invites",
-                        json!({"id": self.id}),
-                    )
+            }
+            "retry_invite" => {
+                let guest = value["guest"]
+                    .as_str()
+                    .and_then(|v| v.parse::<i64>().ok())
+                    .ok_or(Error::Invalid)?;
+                let (modal, flash) =
+                    InviteModal::for_guest(db, &self.pages, scope, self.id, guest).await?;
+                self.invite_modal = modal;
+                if let Some(flash) = flash {
+                    self.flash = Some(flash);
+                }
+            }
+            "invites_change" => {
+                if let Some(modal) = &mut self.invite_modal {
+                    modal.read_form(value)?;
+                }
+            }
+            "close_invites" => self.invite_modal = None,
+            "send_invites" => {
+                let Some(mut modal) = self.invite_modal.take() else {
+                    return Ok(None);
+                };
+                match modal
+                    .submit(db, &self.pages, scope, credential, self.id, value)
                     .await?
                 {
-                    Ok(result) => {
-                        let result = &result["result"];
-                        let queued = result["email_queued"].as_u64().ok_or(Error::Internal)?;
-                        let told = result["notified_in_bell"].as_u64().ok_or(Error::Internal)?;
-                        let skipped = result["skipped_guest_ids"]
-                            .as_array()
-                            .ok_or(Error::Internal)?
-                            .len();
-                        let mut parts = Vec::new();
-                        if queued == 1 {
-                            parts.push("1 email queued".to_owned());
-                        } else if queued > 1 {
-                            parts.push(format!("{queued} emails queued"));
+                    InviteOutcome::Closed(flash) => {
+                        if let Some(flash) = flash {
+                            self.flash = Some(flash);
                         }
-                        if told > 0 {
-                            parts.push(format!("{told} notified in the bell"));
-                        }
-                        if skipped > 0 {
-                            parts.push(format!("{skipped} skipped"));
-                        }
-                        self.flash = Some(if queued + told == 0 {
-                            (
-                                StatusKind::Error,
-                                "Add a guest with an active account or usable email address."
-                                    .into(),
-                            )
-                        } else {
-                            (StatusKind::Success, format!("{}.", parts.join(", ")))
-                        });
                     }
-                    Err(Refusal::Message(message)) if message == forbidden(FORBIDDEN) => {
-                        self.flash = Some((StatusKind::Error, forbidden("send these invitations")))
-                    }
-                    Err(refusal) => self.flash = Some((StatusKind::Error, Self::refused(refusal))),
+                    InviteOutcome::Open => self.invite_modal = Some(modal),
                 }
             }
             "related_change" => {
@@ -1418,7 +1410,11 @@ impl Detail {
         scope: &Scope,
         a: &Activity,
         (guests, availability): (&[GuestRow], Option<&crate::Availability>),
-        (emails, creatable): (&HashMap<i64, String>, &std::collections::HashSet<i64>),
+        (emails, creatable, latest_attempts): (
+            &HashMap<i64, String>,
+            &std::collections::HashSet<i64>,
+            &HashMap<i64, InviteAttempt>,
+        ),
         clock: &Clock,
         editable: bool,
     ) -> Result<Html> {
@@ -1504,34 +1500,18 @@ impl Detail {
                 who.push(&Html::text(" "));
                 who.push(&super::availability::badge(diary)?);
             }
-            if a.shape().timed() && guest.user_id.is_none() && !emails.contains_key(&guest.id) {
-                who.push(&Html::text(" "));
-                who.push(&render(Badge::status(
-                    BadgeKind::Warning,
-                    "No usable email address",
-                ))?);
-            }
-            let (invited, sent) = if guest.user_id.is_some() {
-                (("Invitation requested", guest.invited_at), None)
-            } else {
-                let handled_at = guest.invite_sent_for_at.or(guest.invite_sent_at);
-                let unconfirmed = guest
-                    .invited_at
-                    .filter(|at| handled_at.is_none_or(|handled| handled < *at));
-                (
-                    ("Invitation email unconfirmed", unconfirmed),
-                    guest.invite_sent_at,
-                )
-            };
-            for (key, (label, time)) in [
-                ("sent", ("Invitation email sent", sent)),
-                ("invited", invited),
-            ] {
-                if let Some(time) = time {
-                    who.push(&Html::text(&format!(" · {label} ")));
-                    who.push(&clock.time(&format!("activity-guest-{}-{key}", guest.id), time)?);
-                }
-            }
+            let can_retry = editable
+                && a.shape().timed()
+                && !a.is_closed()
+                && a.starts_at.is_some_and(|at| at > jiff::Timestamp::now());
+            who.push(&invites::guest_status(
+                guest,
+                latest_attempts.get(&guest.id),
+                emails.contains_key(&guest.id),
+                a.shape().timed(),
+                can_retry,
+                clock,
+            )?);
             if editable && guest.role != "assignee" {
                 who.push(&Html::text(" "));
                 let id = guest.id.to_string();
@@ -1899,6 +1879,11 @@ impl Detail {
                 }
             }
         }
+        let latest_attempts = self
+            .pages
+            .activities
+            .latest_invitation_attempts(db, scope, a.id)
+            .await?;
         body.push(
             &self
                 .guests(
@@ -1906,43 +1891,27 @@ impl Detail {
                     scope,
                     &a,
                     (&guests, check.as_ref().ok()),
-                    (&emails, &creatable),
+                    (&emails, &creatable, &latest_attempts),
                     &clock,
                     editable,
                 )
                 .await?,
         );
-        if let Some(confirm) = self.confirm {
-            let (consequence, detail, verb, working, event) = match confirm {
-                Confirm::Delete => (
-                    format!("“{}” will be deleted.", a.title),
-                    "It disappears from every list and record page.",
-                    "Delete",
-                    "Deleting…",
-                    "delete",
-                ),
-                Confirm::SendInvites => (
-                    format!("Invite the other guests to “{}”?", a.title),
-                    "Notify colleagues in the bell and queue email for other guests.",
-                    "Send invites",
-                    "Sending…",
-                    "send_invites",
-                ),
-            };
+        if let Some(Confirm::Delete) = self.confirm {
+            let consequence = format!("“{}” will be deleted.", a.title);
             let dialog = ConfirmDialog {
                 id: "activity-confirm",
                 consequence: &consequence,
-                detail,
-                confirm: verb,
-                working,
-                confirm_event: event,
+                detail: "It disappears from every list and record page.",
+                confirm: "Delete",
+                working: "Deleting…",
+                confirm_event: "delete",
                 cancel_event: "cancel_confirm",
             };
-            body.push(&if matches!(confirm, Confirm::Delete) {
-                render(dialog.destructive())?
-            } else {
-                render(dialog)?
-            });
+            body.push(&render(dialog.destructive())?);
+        }
+        if let (Some(modal), true) = (&self.invite_modal, editable) {
+            body.push(&modal.render(db, &self.pages, scope).await?);
         }
         if let Some(dialog) = &self.dialog {
             body.push(&dialog.render(
