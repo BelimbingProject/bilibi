@@ -261,6 +261,12 @@ let picker = AccentPicker { id: "brand-accent", label: "Accent colour", event: "
 
 The source is [`src/accent.rs`](src/accent.rs), the macro is in [`templates/components.html`](templates/components.html) and the look is `.ui-accent-*` in [`assets/css/app.css`](assets/css/app.css). The running specimen is `/assets/ui-components.html#specimen-accent`; [Branding's Brand page](../branding/README.md#change-it) is the running use.
 
+## Worksheet saves
+
+Set `Worksheet::revision` to the version of the displayed rows. The save event carries `rows` and the original `revision` as strings. Check that revision against the record before writing. If a reply went missing and the version moved, verify that the stored rows match before acknowledging a retry.
+
+Return `("worksheet-save", json!({"id": sheet_id, "saved": saved}))` in that request’s `LiveBody.events`. Set `saved` to true only after commit or verification of the stored values. Return false with the reason on refusal. An absent result leaves the edits available to retry. The hook waits for this reply before sending newer edits or opening another page in place.
+
 ## Inline form cells
 
 Use `InlineForm` when a read-first table cell needs a complete form, including secret inputs or 2FA, rather than a text fact's automatic save.

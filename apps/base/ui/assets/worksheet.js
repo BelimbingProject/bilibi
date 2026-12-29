@@ -219,8 +219,9 @@
       this.readConfig();
       this.saveTimer = null;
       this.historyTimer = null;
-      this.inFlight = false;
-      this.savePending = false;
+      this.inFlight = null;
+      this.uncertain = false;
+      this.revision = this.el.dataset.gridRevision;
       this.selfMutating = false;
       this.activeRow = null;
       this.activeColKey = null;
@@ -239,6 +240,11 @@
       this.onToolbarMouseDown = (e) => this.handleMouseDown(e);
 
       if (!this.readonly) {
+        this.beforeNavigation = ({detail}) => {
+          if (this.saveTimer || this.inFlight) detail.waitUntil(this.saveNow());
+        };
+        window.addEventListener('bilibi:before-navigation', this.beforeNavigation);
+        this.releaseDraft = window.BilibiLive?.hold(() => !!(this.saveTimer || this.inFlight || this.uncertain));
         this.onInput = (e) => this.handleInput(e);
         this.onKeyDown = (e) => this.handleKeyDown(e);
         this.onFocusIn = (e) => this.handleFocusIn(e);
@@ -307,11 +313,14 @@
       document.removeEventListener('mousemove', this.onDocMouseMove);
       document.removeEventListener('mouseup', this.onDocMouseUp);
       document.removeEventListener('copy', this.onCopy);
+      this.toolbarObserver?.disconnect();
       if (this.toolbarEl) {
         this.toolbarEl.removeEventListener('click', this.onToolbarClick);
         this.toolbarEl.removeEventListener('mousedown', this.onToolbarMouseDown);
       }
       if (this.onInput) {
+        window.removeEventListener('bilibi:before-navigation', this.beforeNavigation);
+        this.releaseDraft?.();
         this.el.removeEventListener('input', this.onInput);
         this.el.removeEventListener('change', this.onInput);
         this.el.removeEventListener('keydown', this.onKeyDown);
@@ -349,8 +358,19 @@
         this.toolbarEl = inline;
         this.toolbarEl.addEventListener('click', this.onToolbarClick);
         this.toolbarEl.addEventListener('mousedown', this.onToolbarMouseDown);
-      } else if (inline && this.toolbarEl && inline !== this.toolbarEl) {
-        inline.remove();
+        // The live patcher matches unkeyed siblings by position. Leave a
+        // slot when docking or a reply replaces the table (and newer edits)
+        // with the toolbar before it reaches the browser-owned tbody.
+        if (cardActions) {
+          const slot = inline.cloneNode(false);
+          slot.hidden = true;
+          inline.before(slot);
+          // A refusal or unrelated update can patch just the header.
+          this.toolbarObserver = new MutationObserver(() => {
+            if (this.el.isConnected && !inline.isConnected) this.dockToolbar();
+          });
+          this.toolbarObserver.observe(cardActions, {childList: true});
+        }
       }
       if (this.toolbarEl && cardActions && this.toolbarEl.parentElement !== cardActions) {
         this.withLocalMutation(() => {
@@ -399,8 +419,10 @@
       }
     },
 
-    setStatus(text) {
+    setStatus(text, retry = false) {
       this.setText(this.statusEl(), text);
+      const button = (this.toolbarEl || this.el).querySelector('[data-grid-action="retry"]');
+      if (button) button.hidden = !retry;
     },
 
     autoGrow(el) {
@@ -1307,7 +1329,8 @@
       const actionBtn = event.target.closest?.('[data-grid-action]');
       if (actionBtn && !actionBtn.disabled) {
         const action = actionBtn.dataset.gridAction;
-        if (action === 'undo') this.undo();
+        if (action === 'retry') this.saveNow();
+        else if (action === 'undo') this.undo();
         else if (action === 'redo') this.redo();
         else if (action === 'duplicate-row') this.duplicateRow(this.activeRow, this.activeColKey);
         else if (action === 'delete-row') this.deleteSelectedRows();
@@ -1338,40 +1361,59 @@
 
     scheduleSave(ms) {
       if (this.saveTimer) clearTimeout(this.saveTimer);
+      if (!this.inFlight && !this.uncertain && !this.saveTimer) this.revision = this.el.dataset.gridRevision;
+      if (!this.inFlight && !this.uncertain) this.setStatus('');
       this.saveTimer = setTimeout(() => this.saveNow(), ms);
     },
 
     saveNow() {
-      if (this.saveTimer) {
-        clearTimeout(this.saveTimer);
-        this.saveTimer = null;
-      }
-      if (!this.saveEvent) return;
-      const rows = this.collectRows();
-      const serialized = JSON.stringify(rows);
-      if (serialized === this.lastSavedJson) return;
-      if (this.inFlight) {
-        this.savePending = true;
-        this.setStatus('Saving…');
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+      if (!this.saveEvent || !this.el.isConnected) return;
+      // The reply checks the live cells, including edits still inside the
+      // debounce window and an undo back to the previous saved value.
+      if (this.inFlight) return this.inFlight;
+      const rows = JSON.stringify(this.collectRows());
+      if (!this.uncertain && rows === this.lastSavedJson) {
+        this.setStatus('');
         return;
       }
-      this.lastSavedJson = serialized;
-      this.inFlight = true;
-      this.savePending = false;
       this.setStatus('Saving…');
+      let finish;
+      const pending = new Promise(resolve => { finish = resolve; });
+      this.inFlight = pending;
       this.emit(this.saveEvent, {
-        rows: serialized,
-        onReply: () => {
-          this.inFlight = false;
-          if (this.savePending) {
-            this.savePending = false;
-            this.saveNow();
-            return;
+        rows,
+        revision: this.revision,
+        onReply: (reply) => {
+          if (this.inFlight !== pending) return;
+          this.inFlight = null;
+          if (!this.el.isConnected) return finish();
+          clearTimeout(this.saveTimer);
+          this.saveTimer = null;
+          const outcome = ['page', 'fragment'].includes(reply?.type)
+            && reply.events?.find(e => e.name === 'worksheet-save' && e.detail?.id === this.el.id);
+          const saved = outcome?.detail?.saved;
+          if (saved === true) {
+            this.lastSavedJson = rows;
+            this.revision = this.el.dataset.gridRevision;
+            this.uncertain = false;
           }
-          const hasError = !!document.querySelector('#flash-group [data-flash]:not([hidden])');
-          this.setStatus(hasError ? 'Not saved' : 'Saved');
+          if (typeof saved !== 'boolean') {
+            // A lost reply can mean either side of commit. Keep the original
+            // revision and allow even an unchanged snapshot to be sent again.
+            this.uncertain = true;
+            this.setStatus('Save unconfirmed', true);
+          } else if (JSON.stringify(this.collectRows()) !== rows) {
+            return finish(this.saveNow());
+          } else {
+            this.setStatus(saved ? 'Saved' : 'Not saved', !saved);
+          }
+          finish(saved === true);
+          return true; // The worksheet already shows the unconfirmed save and Retry.
         },
       });
+      return pending;
     },
   };
 

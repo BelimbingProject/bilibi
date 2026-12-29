@@ -2703,6 +2703,19 @@ dialog .ui-form > [data-form-actions] {
   background-color: color-mix(in srgb, var(--color-brand-strong) 22%, transparent);
   color: var(--color-ink);
 }
+[data-grid-action] {
+  min-width: 1.5rem;
+  min-height: 1.5rem;
+}
+@media (pointer: coarse) {
+  [data-grid-action] {
+    min-width: 2.5rem;
+    min-height: 2.5rem;
+  }
+  [data-grid-toolbar] > :first-child {
+    flex-wrap: wrap;
+  }
+}
 [data-grid-action][data-active="true"] {
   background-color: color-mix(in srgb, var(--color-brand-strong) 18%, transparent);
   color: var(--color-ink);
