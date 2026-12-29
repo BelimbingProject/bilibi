@@ -356,14 +356,18 @@ fn schedule(r: &Value, token: &str, editing: bool) -> Result<Html> {
         body: Html::text("Cancel"),
         ..Default::default()
     })?);
-    render(&Form {
+    // A refusal keeps the edited controls and the original record version
+    // together, including across a background refresh.
+    Form {
         id: &format!("schedule-form-{id}"),
         event: "update_schedule",
         change: false,
         class: "",
         body,
         actions,
-    })
+    }
+    .submit_event_keeping_draft("update_schedule")
+    .map_err(|_| Error::Internal)
 }
 
 pub(crate) fn state(query: &std::collections::HashMap<String, String>) -> Result<ListState> {
@@ -398,19 +402,22 @@ pub(crate) async fn change(
     let (event, key) = if payload["type"] == "update_schedule" {
         let time = payload["time"]
             .as_str()
-            .ok_or(Error::Invalid)?
-            .parse::<jiff::civil::Time>()
-            .map_err(|_| Error::Invalid)?;
+            .and_then(|text| text.parse::<jiff::civil::Time>().ok())
+            .ok_or_else(|| Error::refused("Enter a local time such as 09:30."))?;
         input["timezone"] = payload["timezone"].clone();
         input["at_minute"] = json!(i16::from(time.hour()) * 60 + i16::from(time.minute()));
-        let repeat = payload["repeat"].as_str().ok_or(Error::Invalid)?;
+        let repeat = payload["repeat"]
+            .as_str()
+            .ok_or_else(|| Error::refused("Choose how often to repeat the request."))?;
         if let Some((frequency, day)) = repeat.split_once('-') {
             input["frequency"] = json!(frequency);
             input[if frequency == "weekly" {
                 "weekday"
             } else {
                 "monthday"
-            }] = json!(day.parse::<i16>().map_err(|_| Error::Invalid)?);
+            }] = json!(day
+                .parse::<i16>()
+                .map_err(|_| Error::refused("Choose how often to repeat the request."))?);
         } else {
             input["frequency"] = json!(repeat);
         }

@@ -321,11 +321,22 @@ impl LiveState<Scope, Error> for ChatListPage {
                                     message,
                                 })
                             }
-                            Err(Error::Conflict | Error::NotFound) => Some(LocalFlash {
-                                kind: StatusKind::Error,
-                                message: "The request changed. Reload and try again.",
-                            }),
-                            Err(Error::Invalid | Error::Forbidden) => Some(LocalFlash {
+                            Err(Error::Forbidden) => {
+                                return Err(Error::refused(bilibi_ui::forbidden(
+                                    "change saved requests",
+                                )))
+                            }
+                            Err(Error::Invalid) if payload["type"] == "update_schedule" => {
+                                return Err(Error::refused(
+                                    "Check the repeat interval, local time and time zone.",
+                                ));
+                            }
+                            Err(Error::Conflict | Error::NotFound) => {
+                                return Err(Error::refused(
+                                    "The request changed. Reload and try again.",
+                                ))
+                            }
+                            Err(Error::Invalid) => Some(LocalFlash {
                                 kind: StatusKind::Error,
                                 message: "Check your connection in AI Connect.",
                             }),
