@@ -86,7 +86,8 @@ impl Plans {
             let (identity, binding_key) = self
                 .verify_plan_identity(tx.sql(), scope, authority, false)
                 .await?;
-            self.shape(tx.sql(), std::slice::from_ref(op)).await?;
+            self.shape(tx.sql(), &identity.scope, std::slice::from_ref(op))
+                .await?;
             let reservations = crate::PreviewReservations::default();
             self.preview_one(
                 &mut PreviewTransaction::Mutation(&mut tx),

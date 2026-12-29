@@ -65,6 +65,7 @@ pub use privacy::ErasedCompany;
 mod result_page;
 mod review;
 mod review_batches;
+mod review_binding;
 mod review_list;
 mod review_status;
 mod review_todos;
@@ -526,6 +527,16 @@ pub trait WriteHandler: Send + Sync {
     /// as a plan or review card is built, so the person approves, and commit
     /// saves, those exact values.
     fn bind_defaults(&self, _input: &mut Value) {}
+    /// An optional input field whose value comes from the same top-level
+    /// field of this step's preview, for example `Some("expected")`. The
+    /// agent doors retain it privately and pass it to commit only after a
+    /// matching fresh preview. Return it from every preview variant, and
+    /// still check it under the owner's write lock. Show the person the
+    /// actual decision in the other preview fields. Pages and jobs continue
+    /// to supply their own values.
+    fn review_binding(&self) -> Option<&'static str> {
+        None
+    }
     /// Removes owner-specific secret fields from `input` before it is returned
     /// in a dry-run review or stored in a review record. Schema-marked
     /// `writeOnly` fields are already removed by the platform; override this
@@ -844,6 +855,19 @@ pub struct RegisteredOperation {
     pub output: Value,
     pub(crate) contribution: usize,
 }
+impl RegisteredOperation {
+    fn public_input(&self) -> Value {
+        let mut input = self.input.clone();
+        if let Handler::SafeWrite(owner) = self.definition.handler {
+            if let Some(field) = owner.review_binding() {
+                if let Some(properties) = input["properties"].as_object_mut() {
+                    properties.remove(field);
+                }
+            }
+        }
+        input
+    }
+}
 pub struct RegisteredGuide {
     pub definition: &'static Guide,
     pub provenance: Provenance,
@@ -1041,6 +1065,18 @@ impl RegisteredDefinitions {
                 schema::check(&input)
                     .map_err(|reason| contribution_error(format!("{}: {reason}", op.key)))?;
                 if let Handler::SafeWrite(handler) = op.handler {
+                    if let Some(field) = handler.review_binding() {
+                        if !input["properties"][field].is_object()
+                            || input["properties"][field]["writeOnly"] == true
+                            || input["required"]
+                                .as_array()
+                                .is_some_and(|names| names.iter().any(|name| name == field))
+                        {
+                            return Err(contribution_error(format!(
+                                "{} must declare its review binding `{field}` as an optional input field", op.key
+                            )));
+                        }
+                    }
                     if let Some(field) = file::uncounted_files(handler, &input) {
                         return Err(contribution_error(format!(
                             "write operation {} accepts files but its inline_file_len ignores `{field}`",
@@ -1551,7 +1587,8 @@ impl Registry {
             })
             .map(|g| json!({"key":g.definition.key,"title":g.definition.title}))
             .collect();
-        let mut described = json!({"key":op.key,"title":op.title,"summary":op.summary,"kind":op.kind(),"capability":op.capability,"safe_write":op.safe_write(),"creates":plan_references::creation(&op.handler),"accepts_links":plan_references::accepts(self, registered),"plan_with":plan_references::plan_with(registered),"disposition":op.disposition(),"channels":op.channels.json(),"step_up":op.step_up,"input":registered.input,"output":registered.output,"guides":guides});
+        let input = registered.public_input();
+        let mut described = json!({"key":op.key,"title":op.title,"summary":op.summary,"kind":op.kind(),"capability":op.capability,"safe_write":op.safe_write(),"creates":plan_references::creation(&op.handler),"accepts_links":plan_references::accepts(self, registered, &input),"plan_with":plan_references::plan_with(registered),"disposition":op.disposition(),"channels":op.channels.json(),"step_up":op.step_up,"input":input,"output":registered.output,"guides":guides});
         if let Some(why) = op.without_approval() {
             described["without_approval"] = json!(why);
         }
@@ -1929,7 +1966,7 @@ inventory::submit! { Consumer::new::<App>(APPS,"base/agent_api",Registry::valida
 inventory::submit! { Consumer::new::<job::PrincipalWrite>(job::PRINCIPAL_WRITES,"base/agent_api",|entries| entries.iter().try_for_each(|entry| entry.get::<job::PrincipalWrite>().map(|_| ()))) }
 inventory::submit! { bilibi_module_registry::Module {
     id:"base/agent_api",layer:bilibi_module_registry::Layer::Base,
-    dependencies:&["base/datetime","base/module_registry","base/audit","base/authz","base/database","base/party_ids","base/settings","base/tenancy","base/step_up","base/session","base/queue","base/schedule","base/ui","base/notifications","base/personal_data"], migrations:&[("agent-api-plans-v1",include_str!("../migrations/001-plans.sql")),("base-agent-api-002-plan-work-company",include_str!("../migrations/002-plan-work-company.sql")),("base-agent-api-003-reviews",include_str!("../migrations/003-reviews.sql")),("base-agent-api-004-drop-plans",include_str!("../migrations/004-drop-plans.sql")),("base-agent-api-005-replaced-reviews",include_str!("../migrations/005-replaced-reviews.sql")),("base-agent-api-006-review-batch-progress",include_str!("../migrations/006-review-batch-progress.sql")),("base-agent-api-007-commits",include_str!("../migrations/007-commits.sql")),("base-agent-api-008-reviewed-workplace",include_str!("../migrations/008-reviewed-workplace.sql")),("base-agent-api-009-review-cancellation",include_str!("../migrations/009-review-cancellation.sql"))],
+    dependencies:&["base/datetime","base/module_registry","base/audit","base/authz","base/database","base/party_ids","base/settings","base/tenancy","base/step_up","base/session","base/queue","base/schedule","base/ui","base/notifications","base/personal_data"], migrations:&[("agent-api-plans-v1",include_str!("../migrations/001-plans.sql")),("base-agent-api-002-plan-work-company",include_str!("../migrations/002-plan-work-company.sql")),("base-agent-api-003-reviews",include_str!("../migrations/003-reviews.sql")),("base-agent-api-004-drop-plans",include_str!("../migrations/004-drop-plans.sql")),("base-agent-api-005-replaced-reviews",include_str!("../migrations/005-replaced-reviews.sql")),("base-agent-api-006-review-batch-progress",include_str!("../migrations/006-review-batch-progress.sql")),("base-agent-api-007-commits",include_str!("../migrations/007-commits.sql")),("base-agent-api-008-reviewed-workplace",include_str!("../migrations/008-reviewed-workplace.sql")),("base-agent-api-009-review-bindings",include_str!("../migrations/009-review-bindings.sql")),("base-agent-api-010-review-cancellation",include_str!("../migrations/010-review-cancellation.sql"))],
     services:&[bilibi_module_registry::Service {id:"base/agent_api.registry",factory:|services|{
         let catalog = Catalog::discover(&bilibi_module_registry::discover()?)?;
         Ok(Arc::new(Registry::from_catalog(&catalog, services.get("base/settings.store")?)?))
