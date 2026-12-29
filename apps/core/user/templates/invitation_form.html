@@ -1,8 +1,10 @@
 {#- The member invitation form uses only shared typed form controls. -#}
+{% import "forms.html" as forms %}
 <form id="invitation-form" method="post" data-preserve-newer-draft{% if invited %} data-draft-saved{% endif %} data-event="validate" data-change data-submit-event="invite" class="ui-inset ui-form w-full bg-surface" novalidate>
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="_event" value="invite">
 {{ name }}{{ email }}{{ company }}{{ roles }}
+{% if setup_required %}{% call forms::hint(id="invitation-send", text="Set up 2FA before you can send this invitation.") %}{% endcall %}{% endif %}
 {{ step_up }}
 <div class="gap-2 mt-2 flex items-center">{{ submit }}{{ cancel }}</div>
 </form>

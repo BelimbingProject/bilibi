@@ -263,6 +263,7 @@ impl InvitationPage {
                 &SecretInput::in_form("invitation", "password", "password")
                     .id("invitation-password")
                     .label("Password")
+                    .hint("At least 8 characters.")
                     .errors(form.password_errors.clone())
                     .wrapper_class("mb-3")
                     .attrs(new_password()),
@@ -285,21 +286,16 @@ impl ResetPasswordPage {
             email: Html::render(
                 &Field::in_form("reset", "email")
                     .id("reset-email")
-                    .kind(InputKind::Email)
+                    .readonly()
                     .label("Email address")
                     .value(&form.email)
-                    .errors(form.email_errors.clone())
-                    .attrs(Attrs {
-                        autocomplete: Some("email".into()),
-                        required: true,
-                        autofocus: true,
-                        ..Attrs::default()
-                    }),
+                    .errors(form.email_errors.clone()),
             )?,
             password: Html::render(
                 &SecretInput::in_form("reset", "password", "password")
                     .id("reset-password")
                     .label("New password")
+                    .hint("At least 8 characters.")
                     .errors(form.password_errors.clone())
                     .wrapper_class("mb-3")
                     .attrs(new_password()),

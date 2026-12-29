@@ -863,8 +863,8 @@ impl Index {
             }.destructive()))?,
             (_, _, Some(entry), _) => render(&ConfirmDialog {
                 id: "resend-invitation-confirm",
-                consequence: &format!("{} gets a new invitation link.", entry.name),
-                detail: "The earlier link stops working. If mail is not set up, this fails again and the list says so.",
+                consequence: &format!("{} gets a new link at the same email address.", entry.name),
+                detail: "The earlier link stops working. To use a different address, revoke this invitation and send a new one.",
                 confirm: "Send again",
                 working: "Sending…",
                 confirm_event: "resend",
