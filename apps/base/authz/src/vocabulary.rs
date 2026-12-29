@@ -709,7 +709,9 @@ inventory::submit! { Contribution::new(VOCABULARY,"authz.builtin",Provenance {mo
             // a permission still needs the giver to hold all of it.
             ..role("tenant_owner", "Tenant Owner", false, &[
                 "admin.authz.role.list", "admin.authz.role.view", "admin.authz.role.create", "admin.authz.role.update", "admin.authz.role.delete",
-                "admin.authz.capability.list", "admin.authz.field.manage", "admin.authz.step-up.manage", bilibi_tenancy::VIEW, bilibi_tenancy::RENAME,
+                "admin.authz.capability.list", "admin.authz.field.manage", "admin.authz.step-up.manage",
+                bilibi_tenancy::VIEW, bilibi_tenancy::RENAME,
+                bilibi_tenancy::OVERSIGHT_VIEW, bilibi_tenancy::OVERSIGHT_MANAGE, bilibi_tenancy::OVERSIGHT_READ,
             ])
         },
         RoleDefinition {
