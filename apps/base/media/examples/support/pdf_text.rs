@@ -35,13 +35,28 @@ pub(super) async fn run(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Resul
     assert!(text.contains("Invoice 00034") && text.contains("Total 108.00"));
     println!("ok: selectable text and leading zeroes, connection released");
 
-    let two = document(
-        "First",
-        vec![Block::PageBreak, Block::Text("Second".into())],
-    )?;
-    let pages = media.pdf_text(db, &manager, &two).await.map_err(internal)?;
-    assert!(pages.contains("First") && pages.contains("Second"));
-    println!("ok: multi-page PDF text extracted");
+    let invoice_pages = |count| {
+        let blocks = (2..=count)
+            .flat_map(|page| {
+                [
+                    Block::PageBreak,
+                    Block::Text(format!("Amount on page {page}")),
+                ]
+            })
+            .collect();
+        document("First", blocks)
+    };
+    let five = invoice_pages(5)?;
+    let pages = media
+        .pdf_text(db, &manager, &five)
+        .await
+        .map_err(internal)?;
+    assert!(pages.contains("First") && pages.contains("Amount on page 5"));
+    let six = invoice_pages(6)?;
+    let refusal = media.pdf_text(db, &manager, &six).await.unwrap_err();
+    assert!(matches!(refusal, Error::TooManyPdfPages));
+    assert_eq!(refusal.to_string(), "Choose a PDF with 5 pages or fewer.");
+    println!("ok: fifth page included, six pages refused without partial text");
 
     for bytes in [
         document("", vec![])?,

@@ -99,7 +99,7 @@ Rocky Linux and RHEL keep SELinux enforcing. The installer labels Bilibi's writa
 
 On Rocky Linux and RHEL, the installer starts firewalld without removing or changing existing services. It adds only the standard `http` and `https` services. The Bilibi backend remains bound to `127.0.0.1` and is not opened in the firewall.
 
-For applications that read text from unsaved PDFs, install [the Media reader dependencies](../apps/base/media/README.md#text-from-an-unsaved-pdf) on each application server. Because `bilibi@.service` runs with `NoNewPrivileges=yes`, check the service account under `setpriv --no-new-privs` (a plain shell test gives a false positive on Ubuntu 24.04, where `NoNewPrivileges=yes` blocks `/etc/apparmor.d/bwrap` under the default `kernel.apparmor_restrict_unprivileged_userns=1`):
+For applications that read text from unsaved PDFs, install [the Media reader dependencies](../apps/base/media/README.md#text-from-an-unsaved-pdf) on each application server. Check both `pdfinfo` and `pdftotext` as the service account under the service’s `NoNewPrivileges=yes` restriction. Run the following command once for each tool, replacing `pdfinfo` with `pdftotext` on the second run.
 
 ```sh
 sudo -u <service-account> setpriv --no-new-privs \
@@ -111,7 +111,9 @@ sudo -u <service-account> setpriv --no-new-privs \
   --ro-bind /usr/bin/pdfinfo /reader --remount-ro / /reader -v
 ```
 
-On Ubuntu 24.04 servers that enable PDF text reading, set `kernel.apparmor_restrict_unprivileged_userns = 0` in `/etc/sysctl.d/60-bilibi-userns.conf`, run `sudo sysctl --system`, and repeat the check above (and the same check for `/usr/bin/pdftotext`). When the binaries or sandbox cannot start, the reader refuses with `PdfReaderUnavailable` and never falls back without isolation.
+PDF text reading is not yet supported under `bilibi@.service` on Ubuntu 24.04. Keep the host and service protections enabled. If the tools or sandbox cannot start, the reader returns `PdfReaderUnavailable`.
+
+Follow-up: document a supported setup for this service on Ubuntu 24.04.
 
 ## What the script creates
 

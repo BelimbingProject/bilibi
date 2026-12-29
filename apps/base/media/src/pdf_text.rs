@@ -14,6 +14,7 @@ use tokio::{
 
 const PDF: &str = "application/pdf";
 const FILE_BYTES: usize = 8 << 20;
+const MAX_PAGES: u32 = 5;
 const TEXT_BYTES: usize = 64 << 10;
 static READERS: Semaphore = Semaphore::const_new(2);
 
@@ -97,13 +98,28 @@ async fn extract(bytes: &[u8]) -> Result<String> {
             _ => None,
         }
     };
-    let pages = single("Pages:").and_then(|value| value.parse::<u32>().ok());
-    if pages.is_none_or(|count| count == 0) || single("Encrypted:") != Some("no") {
+    let pages = single("Pages:")
+        .and_then(|value| value.parse::<u32>().ok())
+        .ok_or(Error::InvalidUpload)?;
+    if pages == 0 || single("Encrypted:") != Some("no") {
         return Err(Error::InvalidUpload);
+    }
+    // Reject the whole document before extraction. Truncating it could
+    // leave out a total or terms printed on a later page.
+    if pages > MAX_PAGES {
+        return Err(Error::TooManyPdfPages);
     }
     let text = reader(
         "/usr/bin/pdftotext",
-        &["-enc", "UTF-8", "-nopgbrk", "-", "-"],
+        &[
+            "-enc",
+            "UTF-8",
+            "-l",
+            &MAX_PAGES.to_string(),
+            "-nopgbrk",
+            "-",
+            "-",
+        ],
         bytes,
     )
     .await?;
