@@ -191,6 +191,22 @@ pub struct FlashGroup<'a> {
     pub flash: FlashMap<'a>,
 }
 
+impl<'a> FlashGroup<'a> {
+    /// Link the success message to the saved record, even when the list filters hide it.
+    pub fn success_link(self, href: &'a str) -> impl Template + 'a {
+        #[derive(Template)]
+        #[template(
+            source = r#"{% import "feedback.html" as ui %}{% call ui::flash_group(id=group.id, messages=group.flash, success_href=href) %}{% endcall %}"#,
+            ext = "html"
+        )]
+        struct Linked<'a> {
+            group: FlashGroup<'a>,
+            href: &'a str,
+        }
+        Linked { group: self, href }
+    }
+}
+
 /// The flash outlet that arrives after the app shell, outside any page body:
 /// pinned in the toast rail at the bottom right, above the status bar, so a
 /// message that came with a redirect stays in view and does not cover the header.

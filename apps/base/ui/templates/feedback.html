@@ -9,9 +9,9 @@
     dismisses it and raises clear-flash with data-value-key. spinner adds the
     reconnecting arrow; connection binds it to the drop, updating to a planned
     stop. -#}
-{% macro flash(kind, id="", title="", message="", spinner=false, hidden=false, auto_dismiss=false, connection=false, updating=false, local=false) %}
+{% macro flash(kind, id="", title="", message="", spinner=false, hidden=false, auto_dismiss=false, connection=false, updating=false, local=false, href="") %}
 {%- if !message.is_empty() -%}
-<div id="{% if id.is_empty() %}flash-{{ kind.name() }}{% else %}{{ id }}{% endif %}" data-flash{% if local %} data-local-flash{% endif %} {% if !local %}data-event="clear-flash" data-value-key="{{ kind.name() }}"{% endif %} role="{{ kind.role() }}" aria-live="{{ kind.live() }}" class="w-full"{% if hidden %} hidden{% endif %}{% if connection %} data-connection{% endif %}{% if updating %} data-updating{% endif %}{% if auto_dismiss %} data-hook="FlashAutoDismiss" data-auto-dismiss-ms="{{ bilibi_ui::AUTO_DISMISS_MS }}"{% endif %}><div class="flex items-start gap-2 rounded-xl border px-panel py-feedback text-sm shadow-xl shadow-ink/[0.08] backdrop-blur {{ kind.flash_class() }}">{% call c::icon(name=kind.icon(), class="size-4 shrink-0") %}{% endcall %}<div class="min-w-0 flex-1">{% if !title.is_empty() %}<p class="font-semibold">{{ title }}</p>{% endif %}<p data-flash-message>{{ message }}{% if spinner %} {% call c::icon(name="arrow-path", class="ml-1 size-3 animate-spin") %}{% endcall %}{% endif %}</p></div><button type="button" class="ui-icon-button group grid size-6 shrink-0 -my-1 pointer-coarse:-my-2 pointer-coarse:-mr-2.5 place-items-center self-start rounded-sm cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong/40" aria-label="close">{% call c::icon(name="close", class="size-4 opacity-40 group-hover:opacity-70") %}{% endcall %}</button></div></div>
+<div id="{% if id.is_empty() %}flash-{{ kind.name() }}{% else %}{{ id }}{% endif %}" data-flash{% if local %} data-local-flash{% endif %} {% if !local %}data-event="clear-flash" data-value-key="{{ kind.name() }}"{% endif %} role="{{ kind.role() }}" aria-live="{{ kind.live() }}" class="w-full"{% if hidden %} hidden{% endif %}{% if connection %} data-connection{% endif %}{% if updating %} data-updating{% endif %}{% if auto_dismiss %} data-hook="FlashAutoDismiss" data-auto-dismiss-ms="{{ bilibi_ui::AUTO_DISMISS_MS }}"{% endif %}><div class="flex items-start gap-2 rounded-xl border px-panel py-feedback text-sm shadow-xl shadow-ink/[0.08] backdrop-blur {{ kind.flash_class() }}">{% call c::icon(name=kind.icon(), class="size-4 shrink-0") %}{% endcall %}<div class="min-w-0 flex-1">{% if !title.is_empty() %}<p class="font-semibold">{{ title }}</p>{% endif %}<p data-flash-message>{% if href.is_empty() %}{{ message }}{% else %}<a href="{{ href }}" class="underline underline-offset-2 hover:no-underline">{{ message }}</a>{% endif %}{% if spinner %} {% call c::icon(name="arrow-path", class="ml-1 size-3 animate-spin") %}{% endcall %}{% endif %}</p></div><button type="button" class="ui-icon-button group grid size-6 shrink-0 -my-1 pointer-coarse:-my-2 pointer-coarse:-mr-2.5 place-items-center self-start rounded-sm cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong/40" aria-label="close">{% call c::icon(name="close", class="size-4 opacity-40 group-hover:opacity-70") %}{% endcall %}</button></div></div>
 {%- endif -%}
 {% endmacro %}
 
@@ -33,11 +33,11 @@
     and never covers the header actions. Only a success times out. Local
     messages only hide when closed and send the page no `clear-flash`: the
     landing outlet's, which belong to no page. -#}
-{% macro flash_group(id="flash-group", messages=bilibi_ui::NO_FLASH, local=false) %}
+{% macro flash_group(id="flash-group", messages=bilibi_ui::NO_FLASH, local=false, success_href="") %}
 <div id="{{ id }}" aria-live="polite" class="ui-toast-rail">
 {% call flash(kind=bilibi_ui::StatusKind::Error, message=messages.error, local=local) %}{% endcall %}
 {% call flash(kind=bilibi_ui::StatusKind::Warning, message=messages.warning, local=local) %}{% endcall %}
-{% call flash(kind=bilibi_ui::StatusKind::Success, message=messages.success, auto_dismiss=true, local=local) %}{% endcall %}
+{% call flash(kind=bilibi_ui::StatusKind::Success, message=messages.success, auto_dismiss=true, local=local, href=success_href) %}{% endcall %}
 {% call flash(kind=bilibi_ui::StatusKind::Info, message=messages.info, local=local) %}{% endcall %}
 {% call connection_banners(id="connection") %}{% endcall %}
 </div>

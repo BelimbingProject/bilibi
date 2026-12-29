@@ -514,6 +514,53 @@ async fn main() -> Result<()> {
     }
     println!("ok   second sweep did not expire Doc A again");
 
+    // Renew from the other desk. Yesterday in the filing company stays
+    // expired even when the selected company still counts that day as today.
+    app.security
+        .sessions
+        .choose_company(&**db.get().await?, &scope, Some(2))
+        .await?;
+    db.release();
+    let scope_c2 = app.security.guard(db, &login.token).await?;
+    let today = Timestamp::now().in_tz("Pacific/Kiritimati")?.date();
+    for (doc, date, status, expected) in [
+        (&after_a, Some(yesterday), None, EXPIRED),
+        (&after_a, Some(boundary), None, EXPIRED),
+        (&after_a, Some(today), None, ACTIVE),
+        (&after_a, None, None, ACTIVE),
+        (&after_a, Some(tomorrow), Some("draft"), "draft"),
+        (&after_c, Some(tomorrow), None, "draft"),
+    ] {
+        let patch = Patch {
+            expires_on: Some(date),
+            status: status.map(String::from),
+            ..Patch::default()
+        };
+        let client = db.get().await?;
+        let (_, preview) = documents
+            .preview_update(&**client, &scope_c2, doc.id, doc.version, &patch)
+            .await?;
+        if preview.status != expected {
+            return Err(format!("unexpected renewal preview: {preview:?}").into());
+        }
+    }
+    let renewed = write!(db, app, scope_c2, "core.document.update", |tx| documents
+        .update(
+            &mut tx,
+            &scope_c2,
+            after_a.id,
+            after_a.version,
+            &Patch {
+                expires_on: Some(Some(tomorrow)),
+                ..Patch::default()
+            },
+        )
+        .await?);
+    if renewed.status != ACTIVE || renewed.expires_on != Some(tomorrow) {
+        return Err(format!("renewal did not restore Active: {renewed:?}").into());
+    }
+    println!("ok   renewing Doc A restored Active using the filing company's day");
+
     // 6. Simulate missing `expired` pick-list row in tenant 2 and run_now_for_tenant.
     db.get()
         .await?

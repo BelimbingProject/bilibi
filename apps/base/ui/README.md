@@ -202,6 +202,8 @@ The macro defaults to `size-4` (16 px); pass a size class to change it. If you s
 
 ## Shell feedback
 
+Use `FlashGroup::success_link` with the saved record’s path when an action leaves someone on a list that may hide the new row. Only the success message becomes a link.
+
 Theme and time-display saves use the shared flash UI through `feedback::local_flash_group`. Success dismisses after eight seconds; saving information and errors remain until replaced or dismissed. Browser-owned flashes dismiss locally without clearing the page’s server-owned flash. Stat-strip value labels use `ink-muted` so they remain readable in both themes.
 
 ## Form size

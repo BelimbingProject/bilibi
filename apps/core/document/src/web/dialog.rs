@@ -5,13 +5,13 @@
 //! passes it in.
 use super::{refusal, render, size, store_refusal, Pages, Refusal};
 use crate::{
-    Reference, Revision, Source, StoredFile, Upload, FILE_TYPES, LIST_CATEGORY, LIST_STATUS,
-    LIST_SUB_CATEGORY, LIST_TYPE, RECORD,
+    Revision, Source, StoredFile, Upload, FILE_TYPES, LIST_CATEGORY, LIST_STATUS,
+    LIST_SUB_CATEGORY, LIST_TYPE,
 };
 use askama::Template;
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
-use bilibi_records::{Hit, Resolved};
+use bilibi_records::Resolved;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     choices, error_sentence,
@@ -19,7 +19,7 @@ use bilibi_ui::{
     params,
     upload::{UploadSpec, UploadedFile},
     ActionLink, Alert, Button, ButtonVariant, Choice, ErrorSummary, Field, Form, Html, InputKind,
-    Modal, ModalWidth, RecordPicker, StatusKind,
+    Modal, ModalWidth, StatusKind,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -30,7 +30,9 @@ const FORM: &str = "document";
 /// Long text fields post up to this many characters.
 const LIMIT: usize = 10_000;
 
+mod filing;
 mod quick;
+use filing::Related;
 pub(crate) use quick::QuickDocument;
 
 #[derive(Template)]
@@ -69,6 +71,7 @@ fn label_of(field: &str) -> &'static str {
     match field {
         "name" => "Name",
         "publish_date" => "Publish date",
+        "expires_on" => "Expires",
         "source" => "Source",
         "external_url" => "Link",
         "category" => "Category",
@@ -442,11 +445,7 @@ async fn discard(db: &mut Db, pages: &Pages, scope: &Scope, stored: StoredFile) 
 /// A new document, written in the dialog.
 pub(crate) struct NewDocument {
     state: State,
-    /// Set by a record panel: the record the document relates to.
-    fixed: Option<Resolved>,
-    related: Option<Resolved>,
-    query: String,
-    hits: Vec<Hit>,
+    related: Related,
     options: Options,
 }
 impl NewDocument {
@@ -472,10 +471,7 @@ impl NewDocument {
         }
         let mut dialog = Self {
             state,
-            fixed,
-            related: None,
-            query: String::new(),
-            hits: Vec::new(),
+            related: Related::new(fixed),
             options: Options::default(),
         };
         dialog.options.categories = pages.choices(db, scope, LIST_CATEGORY, None).await?;
@@ -512,25 +508,9 @@ impl NewDocument {
                 self.state.change_file(db, pages, scope, uploads).await;
             }
             "upload" => self.state.receive(db, pages, scope, uploads).await?,
-            "pick_related" => {
-                let (kind, id) = value["record"]
-                    .as_str()
-                    .and_then(|v| v.split_once(':'))
-                    .ok_or(Error::Invalid)?;
-                self.related = pages
-                    .records
-                    .resolve(db, scope, &[Reference::new(kind, id)])
-                    .await?
-                    .into_iter()
-                    .next();
+            "pick_related" | "clear_related" => {
+                self.related.event(db, pages, scope, name, value).await?;
                 self.state.errors.remove("related");
-                self.hits.clear();
-                self.query.clear();
-            }
-            "clear_related" => {
-                self.related = None;
-                self.hits.clear();
-                self.query.clear();
             }
             _ => return Ok(false),
         }
@@ -549,6 +529,7 @@ impl NewDocument {
             &[
                 "name",
                 "publish_date",
+                "expires_on",
                 "source",
                 "external_url",
                 "category",
@@ -584,32 +565,7 @@ impl NewDocument {
             self.state.values.remove("sub_category");
             self.load_sub_categories(db, pages, scope).await?;
         }
-        if self.fixed.is_none() {
-            let form = params::form_values_checked(value, FORM, LIMIT).map_err(Error::refused)?;
-            let query: String = form
-                .get("related_search")
-                .cloned()
-                .unwrap_or_default()
-                .chars()
-                .take(100)
-                .collect();
-            if query != self.query {
-                self.query = query;
-                self.hits = if self.query.trim().is_empty() {
-                    Vec::new()
-                } else {
-                    let kinds: Vec<&str> = pages
-                        .records
-                        .kinds()
-                        .map(|kind| kind.key)
-                        .filter(|key| *key != RECORD)
-                        .take(bilibi_records::MAX_SEARCH_KINDS)
-                        .collect();
-                    pages.records.search(db, scope, &kinds, &self.query).await?
-                };
-            }
-        }
-        Ok(())
+        self.related.search(db, pages, scope, value).await
     }
 
     async fn load_sub_categories(
@@ -641,6 +597,7 @@ impl NewDocument {
         for key in [
             "name",
             "publish_date",
+            "expires_on",
             "category",
             "sub_category",
             "document_type",
@@ -667,9 +624,7 @@ impl NewDocument {
             }
             Source::External => input["external_url"] = json!(self.state.value("external_url")),
         }
-        if let Some(related) = self.fixed.as_ref().or(self.related.as_ref()) {
-            input["related"] = json!([{"kind": related.reference.kind, "id": related.id}]);
-        }
+        self.related.put(&mut input);
         input
     }
 
@@ -744,29 +699,23 @@ impl NewDocument {
                 .hint("Enter a related document you can view."),
         };
         let mut body = state.feedback(words, revision_words, prefix)?;
-        let mut fields = vec![select(
+        let mut details = render(select(
             state.field(words, "documents", prefix, "source", "Source"),
             choices(&[("A file", "internal"), ("A link", "external")]),
             "",
-        )];
+        ))?;
         if self.source() == Source::External {
-            fields.push(
+            details.push(&render(
                 state
                     .field(words, "documents", prefix, "external_url", "Link")
                     .kind(InputKind::Url)
                     .required()
                     .attr("maxlength", "2000")
                     .hint("An https:// address."),
-            );
+            )?);
         }
-        fields.extend([
-            state
-                .field(words, "documents", prefix, "name", "Name")
-                .attr("maxlength", "255")
-                .hint(match self.source() {
-                    Source::Internal => "The file's name when left blank.",
-                    Source::External => "Required for a link.",
-                }),
+        details.push(&state.filing_fields(words, prefix, self.source(), &self.related, framed)?);
+        let mut fields = vec![
             state
                 .field(words, "documents", prefix, "publish_date", "Publish date")
                 .kind(InputKind::Date)
@@ -776,7 +725,7 @@ impl NewDocument {
                 self.options.categories.clone(),
                 "None",
             ),
-        ]);
+        ];
         if !self.options.sub_categories.is_empty() {
             fields.push(select(
                 state.field(words, "documents", prefix, "sub_category", "Sub-category"),
@@ -833,38 +782,8 @@ impl NewDocument {
                 )
                 .attr("maxlength", "100"),
         ]);
-        let mut details = Html::EMPTY;
         for field in fields {
             details.push(&render(field)?);
-        }
-        match &self.fixed {
-            Some(fixed) => {
-                details.push(&Html::text("Related to "));
-                details.push(&render(
-                    fixed.pill(format!("{prefix}-related-pill"), framed),
-                )?);
-            }
-            None => {
-                let selected = self.related.as_ref().map(|r| {
-                    (
-                        format!("{}:{}", r.reference.kind, r.id),
-                        r.pill(format!("{prefix}-related-pill"), framed),
-                    )
-                });
-                details.push(&render(RecordPicker::new(
-                    &format!("{prefix}-related"),
-                    FORM,
-                    "related",
-                    "Related to",
-                    &self.query,
-                    &pages.records.picker_hits(&self.hits),
-                    selected
-                        .as_ref()
-                        .map(|(value, pill)| (value.as_str(), pill.clone())),
-                    ("pick_related", "clear_related"),
-                    state.sentences(words, "related"),
-                ))?);
-            }
         }
         if self.source() == Source::Internal {
             body.push(&state.upload(prefix, uploads)?);

@@ -128,6 +128,11 @@ struct RowState {
     today: Date,
 }
 
+enum Notice {
+    Message(StatusKind, String),
+    Added(String, String),
+}
+
 pub(crate) struct Index {
     pages: Pages,
     list: ListState,
@@ -137,7 +142,7 @@ pub(crate) struct Index {
     uploads: Uploads,
     dialog: Option<NewDocument>,
     quick: Option<QuickDocument>,
-    flash: Option<(StatusKind, String)>,
+    flash: Option<Notice>,
     /// The ticked documents, which `Selection::apply` keeps: by id, or every
     /// match less those unticked since; cleared when the filters or sort
     /// change.
@@ -278,7 +283,7 @@ impl Index {
             }
         }
         if let Some(quick) = &mut self.quick {
-            if quick.event(name, value)? {
+            if quick.event(db, &self.pages, scope, name, value).await? {
                 return Ok(None);
             }
         }
@@ -320,10 +325,15 @@ impl Index {
             }
             "quick" => {
                 if !self.pages.documents.may_manage(db, scope).await? {
-                    self.flash =
-                        Some((StatusKind::Error, bilibi_ui::forbidden("create documents")));
+                    self.flash = Some(Notice::Message(
+                        StatusKind::Error,
+                        bilibi_ui::forbidden("create documents"),
+                    ));
                 } else if scope.current_company().is_none() {
-                    self.flash = Some((StatusKind::Error, crate::model::NO_DESK.into()));
+                    self.flash = Some(Notice::Message(
+                        StatusKind::Error,
+                        crate::model::NO_DESK.into(),
+                    ));
                 } else {
                     let fixed = self.related_record(db, scope).await?;
                     self.uploads.clear(dialog::UPLOAD);
@@ -352,18 +362,15 @@ impl Index {
                     .await?
                 {
                     self.quick = None;
-                    self.flash = Some((
-                        StatusKind::Success,
-                        match added.duplicates {
-                            0 => format!("Document “{}” added.", added.name),
-                            n => format!(
-                                "Document “{}” added. {n} other document{} you may see already hold{} this file.",
-                                added.name,
-                                if n == 1 { "" } else { "s" },
-                                if n == 1 { "s" } else { "" },
-                            ),
-                        },
-                    ));
+                    let message = match added.duplicates {
+                        0 => format!("Added “{}”.", added.name),
+                        1 => format!("Added “{}” (one other document has this file).", added.name),
+                        n => format!(
+                            "Added “{}” ({n} other documents have this file).",
+                            added.name
+                        ),
+                    };
+                    self.flash = Some(Notice::Added(message, path(added.id)));
                 }
             }
             "select" => self.selection.apply(
@@ -616,16 +623,24 @@ impl Index {
             })?);
         }
         let mut flash = NO_FLASH;
-        if let Some((kind, message)) = &self.flash {
-            match kind {
-                StatusKind::Success => flash.success = message,
-                _ => flash.error = message,
+        let mut href = "";
+        match &self.flash {
+            Some(Notice::Added(message, path)) => {
+                flash.success = message;
+                href = path;
             }
+            Some(Notice::Message(StatusKind::Success, message)) => flash.success = message,
+            Some(Notice::Message(StatusKind::Info, message)) => flash.info = message,
+            Some(Notice::Message(_, message)) => flash.error = message,
+            None => {}
         }
-        let mut body = render(FlashGroup {
-            id: "documents-flash",
-            flash,
-        })?;
+        let mut body = render(
+            FlashGroup {
+                id: "documents-flash",
+                flash,
+            }
+            .success_link(href),
+        )?;
         let subtitle = if self
             .query()
             .get("show")
