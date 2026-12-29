@@ -169,9 +169,9 @@ impl View {
     }
 
     /// The date a delta lens compares against: the view's, or thirty days ago.
-    pub fn since(&self) -> civil::Date {
+    pub fn since(&self, today: civil::Date) -> civil::Date {
         self.since
-            .unwrap_or_else(|| crate::query::default_since(crate::query::today()))
+            .unwrap_or_else(|| crate::query::default_since(today))
     }
 
     /// Sets the date a delta lens compares against; anything that is not a

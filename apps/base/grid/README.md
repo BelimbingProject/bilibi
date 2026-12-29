@@ -308,13 +308,12 @@ FlexTable column (walked columns never sort; numeric ones align right).
 
 A host reads lenses in three steps:
 
-1. `project_lenses(&db, &scope, root, &ids, &specs, &Lenses { trend, delta, since })`
+1. `project_lenses(&mut db, &scope, root, &ids, &specs, &Lenses { clock, trend, delta, since })`
    is `project` plus, per row, `series` (the aggregate for each of
    `Projection::months`, a month without rows counting zero) and `before` (the
    aggregate over rows dated strictly before `since`, default thirty days
    back). They are correlated subqueries in the same bounded statement.
-   Months and dates are UTC calendar days: every Grid read sets `TimeZone` to
-   UTC locally.
+   Use `display.clock(browser_zone, now)` for both the comparison date and the projection. Timestamp fields follow that clock for month totals and midnight cutoffs. Date fields keep their stored day. With a trend or change column visible, `PageColumns` receives the browser zone through the table event on mount and when the reader changes clock. It never saves the zone in the view.
 2. `stats(&db, &scope, root, &specs)` only for columns worn as a bar or band:
    min/max of each numeric column over **every** row the scope may read, with
    the planner estimate. Above the 100,000 admission bound it is `skipped`

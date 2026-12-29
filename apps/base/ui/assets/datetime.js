@@ -202,7 +202,10 @@
     },
     report() {
       this.reportedRequest = this.el.dataset.timezoneRequest
-      this.emit("browser_timezone", {timezone: browserZone(), history: "replace", passive: true})
+      const grid = this.el.dataset.gridEvent
+      const payload = {timezone: browserZone(), history: "replace", passive: true}
+      if (grid) payload.op = "browser_timezone"
+      this.emit(grid || "browser_timezone", payload)
     },
   }
 

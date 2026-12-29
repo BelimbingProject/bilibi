@@ -61,6 +61,7 @@ struct LensState {
     since: Option<civil::Date>,
     zoom: u16,
     mode: Mode,
+    browser_zone: Option<String>,
 }
 
 impl LensState {
@@ -73,6 +74,7 @@ impl LensState {
             since: None,
             zoom: flex_table::DEFAULT_ZOOM,
             mode: Mode::Company,
+            browser_zone: None,
         }
     }
 
@@ -99,7 +101,9 @@ impl LensState {
     async fn body(&self, db: &mut Db, scope: &Scope) -> Result<String> {
         let ids = item_ids(db, scope).await?;
         let specs = self.specs();
+        let display = self.display();
         let request = Lenses {
+            clock: display.clock(self.browser_zone.as_deref(), jiff::Timestamp::now()),
             trend: self.worn(Lens::Trend),
             delta: self.worn(Lens::Delta),
             since: self.since,
@@ -114,7 +118,6 @@ impl LensState {
         } else {
             grid::stats(db, scope, ROOT, &scaled).await?
         };
-        let display = self.display();
         let lens_of = |column: &grid::Column| {
             lens::normalize(
                 self.lenses
@@ -153,7 +156,7 @@ impl LensState {
             .collect();
         let since = self
             .since
-            .unwrap_or_else(|| grid::query::default_since(grid::query::today()))
+            .unwrap_or_else(|| grid::query::default_since(request.clock.today))
             .to_string();
         let mut table = FlexTable::new("g3-items", columns, rows);
         table.zoom = self.zoom;
@@ -206,6 +209,7 @@ impl LensState {
     /// adding, removing and reordering columns belong to PageColumns (G4).
     fn apply(&mut self, get: &dyn Fn(&str) -> Option<String>) {
         match get("op").as_deref() {
+            Some("browser_timezone") => self.browser_zone = get("timezone"),
             Some("lens") => {
                 if let (Some(spec), Some(lens)) =
                     (get("spec"), get("lens").as_deref().and_then(Lens::parse))
@@ -330,18 +334,19 @@ async fn dump(
     let specs: Vec<&str> = COLUMNS.iter().map(|(spec, _)| *spec).collect();
     let all: Vec<String> = specs.iter().map(|spec| (*spec).to_owned()).collect();
     let since = civil::date(2026, 7, 1);
+    let display = DisplayContext {
+        mode: Mode::Utc,
+        timezone: "UTC".into(),
+        ..DisplayContext::anonymous()
+    };
     let request = Lenses {
+        clock: display.clock(None, jiff::Timestamp::now()),
         trend: all.clone(),
         delta: all.clone(),
         since: Some(since),
     };
     let projection = grid::project_lenses(db, scope, ROOT, &ids, &specs, &request).await?;
     let stats = grid::stats(db, scope, ROOT, &specs).await?;
-    let display = DisplayContext {
-        mode: Mode::Utc,
-        timezone: "UTC".into(),
-        ..DisplayContext::anonymous()
-    };
     let mut out = std::io::BufWriter::new(std::fs::File::create(path)?);
     writeln!(
         out,
