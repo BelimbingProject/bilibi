@@ -39,7 +39,7 @@ pub(crate) async fn list(
         .query("SELECT r.id,r.version,r.connection_id,r.company_id,r.request_text,r.frequency,r.at_minute,
                 r.weekday,r.monthday,r.timezone,r.paused,r.next_run_at,r.last_run_at,
                 CASE WHEN r.last_result='queued' THEN COALESCE(m.status, 'expired') ELSE r.last_result END,
-                r.conversation_id,m.status,COALESCE(c.display_label,c.agent_id),co.name
+                r.conversation_id,m.status,COALESCE(c.display_label,c.agent_id),co.name,r.retry_at
          FROM core_agent_standing_requests r JOIN core_agent_connections c ON c.id=r.connection_id
          LEFT JOIN companies co ON co.tenant_id=r.tenant_id AND co.id=r.company_id AND co.deleted_at IS NULL
          LEFT JOIN core_agent_chat_messages m ON m.id=r.message_id AND m.tenant_id=r.tenant_id
@@ -53,7 +53,7 @@ pub(crate) async fn list(
             "text":r.get::<_,String>(4),"frequency":r.get::<_,String>(5),"at_minute":r.get::<_,i16>(6),
             "weekday":r.get::<_,Option<i16>>(7),"monthday":r.get::<_,Option<i16>>(8),
             "timezone":r.get::<_,String>(9),"paused":r.get::<_,bool>(10),
-            "next_run_at":at(11),"last_run_at":at(12),"last_result":r.get::<_,Option<String>>(13),
+            "next_run_at":at(11),"retry_at":at(18),"last_run_at":at(12),"last_result":r.get::<_,Option<String>>(13),
             "conversation_id":r.get::<_,Option<String>>(14),"message_status":r.get::<_,Option<String>>(15),
             "app":r.get::<_,String>(16),"company_name":r.get::<_,Option<String>>(17)})
     }).collect())
@@ -251,8 +251,8 @@ impl Request {
                         sql.execute(
                             "UPDATE core_agent_standing_requests
                              SET deleted_at=CASE WHEN $4 THEN now() END, next_run_at=$5, version=version+1,
-                                 uncollected_at=NULL, missed_at=NULL,
-                                 last_result=CASE WHEN last_result IN ('away','queued','company_unavailable')
+                                 retry_at=NULL, uncollected_at=NULL, missed_at=NULL,
+                                 last_result=CASE WHEN last_result IN ('away','queued','company_unavailable','queue_full')
                                      THEN NULL ELSE last_result END
                              WHERE tenant_id=$1 AND user_id=$2 AND id=$3",
                             &[&tenant, &user, &id, &delete, &next],
@@ -261,9 +261,9 @@ impl Request {
                         sql.execute(
                             "UPDATE core_agent_standing_requests
                              SET request_text=$4, frequency=$5, at_minute=$6, weekday=$7, monthday=$8,
-                                 timezone=$9, paused=$10, next_run_at=$11, version=version+1, uncollected_at=NULL,
+                                 timezone=$9, paused=$10, next_run_at=$11, version=version+1, retry_at=NULL, uncollected_at=NULL,
                                  missed_at=NULL,
-                                 last_result=CASE WHEN last_result IN ('away','queued','company_unavailable') OR (NOT $10 AND last_result IN
+                                 last_result=CASE WHEN last_result IN ('away','queued','company_unavailable','queue_full') OR (NOT $10 AND last_result IN
                                      ('access_lost','connection_off','conversation_limit'))
                                      THEN NULL ELSE last_result END
                              WHERE tenant_id=$1 AND user_id=$2 AND id=$3",

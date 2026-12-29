@@ -338,6 +338,11 @@ pub struct ChatMessage {
     pub created_at: SystemTime,
 }
 
+pub(crate) enum Thread<'a> {
+    Existing(&'a str),
+    New(&'a str),
+}
+
 pub(crate) struct Destination<'a> {
     pub connection_id: i64,
     pub handle: &'a str,
@@ -723,21 +728,24 @@ impl AgentAccess {
             .begin_send(client, scope, "agent_chat.conversation.start")
             .await?;
         let target = addressed_app(&addressable, handle)?;
-        let tenant = scope.tenant();
-        let user = scope.user();
-        self.reserve_conversation_slot(tx.sql(), tenant, user)
-            .await?;
         let moved = self
             .bring_here(&mut tx, scope, target, session.as_deref())
             .await?;
-        let conv_id = self.new_chat(&mut tx, scope, trimmed).await?;
-        self.insert_staff_message(&mut tx, scope, &conv_id, target.into(), trimmed, None)
+        let message = self
+            .insert_staff_message(
+                &mut tx,
+                scope,
+                Thread::New(trimmed),
+                target.into(),
+                trimmed,
+                None,
+            )
             .await?;
         tx.commit().await?;
         if let Some(moved) = moved {
             self.finish_move(db, moved).await;
         }
-        Ok(conv_id)
+        Ok(message.conversation_id)
     }
 
     /// Loads one conversation and a bounded page of its messages for the owning
@@ -898,7 +906,7 @@ impl AgentAccess {
             .insert_staff_message(
                 &mut tx,
                 scope,
-                conversation_id,
+                Thread::Existing(conversation_id),
                 target.into(),
                 trimmed,
                 None,
@@ -987,7 +995,7 @@ impl AgentAccess {
         Ok(tx)
     }
 
-    pub(crate) async fn new_chat(
+    async fn new_chat(
         &self,
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
@@ -1022,7 +1030,7 @@ impl AgentAccess {
         Ok(conv_id)
     }
 
-    pub(crate) async fn reserve_conversation_slot(
+    async fn reserve_conversation_slot(
         &self,
         sql: &Transaction<'_>,
         tenant: i64,
@@ -1062,13 +1070,27 @@ impl AgentAccess {
         Ok(())
     }
 
+    pub(crate) async fn chat_queue_limit(
+        &self,
+        sql: &dyn bilibi_tenancy::ProofClient,
+        tenant: i64,
+    ) -> Result<i64> {
+        Ok(self
+            .settings
+            .get_tenant(sql, tenant, CHAT_MAX_QUEUED)
+            .await?
+            .as_i64()
+            .unwrap_or(50)
+            .clamp(1, 1000))
+    }
+
     /// Rechecks `target` and its queue depth under lock, then queues the staff
     /// message in the caller's send transaction.
     pub(crate) async fn insert_staff_message(
         &self,
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
-        conversation_id: &str,
+        thread: Thread<'_>,
         target: Destination<'_>,
         body: &str,
         execution: Option<&bilibi_queue::Execution>,
@@ -1111,14 +1133,7 @@ impl AgentAccess {
         if !conn_ok {
             return Err(no_longer_on(target.handle));
         }
-        let max_queued = self
-            .settings
-            .get_tenant(tx.sql(), tenant, CHAT_MAX_QUEUED)
-            .await
-            .map_err(ChatError::Backend)?
-            .as_i64()
-            .unwrap_or(50)
-            .clamp(1, 1000);
+        let max_queued = self.chat_queue_limit(tx.sql(), tenant).await?;
         let queued_count: i64 = tx
             .sql()
             .query_one(
@@ -1151,7 +1166,15 @@ impl AgentAccess {
                 .and_then(|ctx| serde_json::to_value(ctx).ok())
         };
         let msg_id = random_hex_id();
-        let conv_id = conversation_id.to_owned();
+        // A full queue must not consume a conversation slot for an unsent request.
+        let conv_id = match thread {
+            Thread::Existing(id) => id.to_owned(),
+            Thread::New(title) => {
+                self.reserve_conversation_slot(tx.sql(), tenant, user)
+                    .await?;
+                self.new_chat(tx, scope, title).await?
+            }
+        };
         let conn_id = target.connection_id;
         let char_count = body.chars().count();
         let body_owned = body.to_owned();

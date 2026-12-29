@@ -2,7 +2,7 @@
 //! transaction that queues the message or records why it could not run.
 use super::{AgentAccess, CHAT_VIEW, KIND};
 use crate::{
-    chat::{Destination, REASON_TENANT_MOVED},
+    chat::{Destination, Thread, REASON_TENANT_MOVED},
     tenant_switch,
     working::PROVIDER_CLIENT,
     OAuthError,
@@ -119,22 +119,29 @@ impl Sweep {
             .await?
             .as_i64()
             .unwrap_or(4) as i32;
+        // Skip blocked retries before LIMIT so other requests still get a turn.
+        // The send checks capacity again under the connection lock.
+        let limit = self.access.chat_queue_limit(&**client, tenant).await?;
         let rows = client
             .query(
                 "SELECT r.id,r.user_id,r.company_id FROM core_agent_standing_requests r
              JOIN core_agent_connections c ON c.id=r.connection_id
              LEFT JOIN core_agent_chat_messages m ON m.tenant_id=r.tenant_id AND m.id=r.message_id
              WHERE r.tenant_id=$1 AND NOT r.paused AND r.deleted_at IS NULL AND
-             (r.next_run_at<=now()
+             ((COALESCE(r.retry_at,r.next_run_at)<=now()
+                 AND (r.last_result IS DISTINCT FROM 'queue_full' OR
+                     (SELECT count(*) FROM core_agent_chat_messages q
+                      WHERE q.tenant_id=r.tenant_id AND q.connection_id=r.connection_id
+                        AND q.direction='staff' AND q.status IN ('queued','delivered') AND q.erased_at IS NULL)<$4))
                 OR ((r.last_result='away' OR (r.last_result='queued' AND m.status='not_delivered'
                         AND m.delivered_at IS NULL AND m.failure_reason=$3))
                     AND COALESCE(c.acting_tenant_id,c.tenant_id)=r.tenant_id
                     AND COALESCE(c.acting_user_id,c.user_id)=r.user_id)
                 OR (r.uncollected_at IS NOT NULL AND m.delivered_at IS NOT NULL)
-                OR (r.missed_at IS NULL AND r.uncollected_at<=now()-make_interval(hours=>$2)
+                OR (m.status='queued' AND r.missed_at IS NULL AND r.uncollected_at<=now()-make_interval(hours=>$2)
                     AND m.delivered_at IS NULL))
-             ORDER BY LEAST(r.next_run_at, CASE WHEN r.missed_at IS NULL THEN r.uncollected_at + make_interval(hours=>$2) END),r.id LIMIT 100",
-                &[&tenant, &hours, &REASON_TENANT_MOVED],
+             ORDER BY LEAST(COALESCE(r.retry_at,r.next_run_at), CASE WHEN r.missed_at IS NULL THEN r.uncollected_at + make_interval(hours=>$2) END),r.id LIMIT 100",
+                &[&tenant, &hours, &REASON_TENANT_MOVED, &limit],
             )
             .await?;
         let mut failed = false;
@@ -190,10 +197,10 @@ impl Sweep {
             .sql()
             .query_opt("SELECT r.connection_id,r.frequency,r.at_minute,r.weekday,r.monthday,r.timezone,
                     r.request_text,r.conversation_id,r.message_id,r.next_run_at,r.last_result,
-                    r.next_run_at<=now(),r.missed_at IS NULL AND r.uncollected_at<=now()-make_interval(hours=>$4),
+                    COALESCE(r.retry_at,r.next_run_at)<=now(),r.missed_at IS NULL AND r.uncollected_at<=now()-make_interval(hours=>$4),
                     m.status,COALESCE(c.display_label,c.agent_id),r.last_run_at,r.uncollected_at,
                     m.delivered_at IS NOT NULL,c.chat_push_url IS NOT NULL AND c.chat_push_secret IS NOT NULL,
-                    r.last_result='queued' AND m.status='not_delivered' AND m.delivered_at IS NULL AND m.failure_reason=$5
+                    r.last_result='queued' AND m.status='not_delivered' AND m.delivered_at IS NULL AND m.failure_reason=$5,r.retry_at
              FROM core_agent_standing_requests r
              JOIN core_agent_connections c ON c.id=r.connection_id
              LEFT JOIN core_agent_chat_messages m ON m.id=r.message_id AND m.tenant_id=r.tenant_id
@@ -225,11 +232,12 @@ impl Sweep {
         let collected = row.get::<_, Option<bool>>(17) == Some(true);
         let has_push: bool = row.get(18);
         let waiting = status.as_deref() == Some("queued");
-        let alert = !collected && missed.unwrap_or(false);
+        let alert = waiting && !collected && missed.unwrap_or(false);
         let settle = collected && uncollected.is_some();
         // Returning to the original tenant makes the missed request eligible
         // immediately. Keep its original time and its one reminder.
         let lost = row.get::<_, Option<bool>>(19) == Some(true);
+        let mut retry_at: Option<SystemTime> = row.get(20);
         let retry = !run && (lost || last.as_deref() == Some("away")) && last_run.is_some();
         if !run && !alert && !retry && !settle {
             return tx.rollback().await;
@@ -249,6 +257,7 @@ impl Sweep {
         let mut paused = !allowed;
         let mut result = last.clone();
         let mut next = due;
+        let last_at = if run { Some(due) } else { last_run };
         if !allowed {
             result = Some("access_lost".into());
         } else {
@@ -279,12 +288,12 @@ impl Sweep {
                     .await?;
             }
             if run || retry {
+                // A retry of a message lost during a tenant move also keeps its original date.
+                next = last_at.unwrap_or(due);
+                retry_at = None;
                 if !waiting {
                     message = None;
                 }
-                next = bilibi_schedule::next_run(Timestamp::now(), &plan, &zone)
-                    .ok_or(Error::Invalid)?
-                    .into();
                 let connection = access
                     .connection(tx.sql(), conn, true)
                     .await
@@ -344,11 +353,10 @@ impl Sweep {
                         handle: connection.handle.as_deref().unwrap_or_default(),
                         label: &label,
                     };
-                    let date =
-                        Timestamp::try_from(if retry { last_run.unwrap_or(due) } else { due })
-                            .map_err(|_| Error::Invalid)?
-                            .in_tz(&zone)
-                            .map_err(|_| Error::Invalid)?;
+                    let date = Timestamp::try_from(next)
+                        .map_err(|_| Error::Invalid)?
+                        .in_tz(&zone)
+                        .map_err(|_| Error::Invalid)?;
                     let local_time = date.strftime("%a, %d %b %Y at %H:%M");
                     let previous = match status.as_deref().or(last.as_deref()) {
                         None => "first run",
@@ -422,27 +430,15 @@ impl Sweep {
                         }
                         result = Some("queued".into());
                     } else {
-                        let sent = async {
-                            if conversation.is_none() {
-                                access
-                                    .reserve_conversation_slot(tx.sql(), tenant, user)
-                                    .await?;
-                                conversation = Some(access.new_chat(&mut tx, actor, &words).await?);
-                            }
-                            access
-                                .insert_staff_message(
-                                    &mut tx,
-                                    actor,
-                                    conversation.as_deref().ok_or(ChatError::NotFound)?,
-                                    target,
-                                    &body,
-                                    Some(job),
-                                )
-                                .await
-                        }
-                        .await;
-                        match sent {
+                        let thread = conversation
+                            .as_deref()
+                            .map_or(Thread::New(&words), Thread::Existing);
+                        match access
+                            .insert_staff_message(&mut tx, actor, thread, target, &body, Some(job))
+                            .await
+                        {
                             Ok(m) => {
+                                conversation = Some(m.conversation_id);
                                 message = Some(m.id);
                                 result = Some("queued".into());
                             }
@@ -451,27 +447,45 @@ impl Sweep {
                                 paused = true;
                                 result = Some("conversation_limit".into());
                             }
-                            Err(_) => {
+                            Err(ChatError::Refusal(r)) if r.code == "queue_full" => {
+                                // An earlier request in this batch may have taken the last slot.
+                                if last.as_deref() == Some("queue_full") {
+                                    return tx.rollback().await;
+                                }
                                 result = Some("queue_full".into());
                             }
+                            Err(_) => return Err(Error::Conflict),
                         }
                     }
                 }
             }
         }
-        let last_at = if run { Some(due) } else { last_run };
         if collected {
             uncollected = None;
         }
-        if (run || retry) && result.as_deref() == Some("queued") {
-            uncollected = uncollected.or(if run { Some(due) } else { last_run });
+        if (run || retry) && !paused {
+            // Only a queued message consumes the occurrence. Keep the next
+            // company or tenant check separate from the pending due time.
+            let following = || {
+                bilibi_schedule::next_run(Timestamp::now(), &plan, &zone)
+                    .map(SystemTime::from)
+                    .ok_or(Error::Invalid)
+            };
+            match result.as_deref() {
+                Some("queued") => {
+                    next = following()?;
+                    uncollected = uncollected.or(last_at);
+                }
+                Some("company_unavailable" | "away") => retry_at = Some(following()?),
+                _ => (),
+            }
         }
         tx.mutate(move |sql| {
             Box::pin(async move {
                 sql.execute(
                     "UPDATE core_agent_standing_requests SET next_run_at=$3,last_run_at=$4,last_result=$5,conversation_id=$6,message_id=$7,paused=$8,
                 uncollected_at=$9,missed_at=CASE WHEN $10 THEN NULL WHEN $11 THEN now() ELSE missed_at END,
-                version=version+CASE WHEN paused<>$8 THEN 1 ELSE 0 END WHERE tenant_id=$1 AND id=$2",
+                retry_at=$12,version=version+CASE WHEN paused<>$8 THEN 1 ELSE 0 END WHERE tenant_id=$1 AND id=$2",
                     &[
                         &tenant,
                         &id,
@@ -484,6 +498,7 @@ impl Sweep {
                         &uncollected,
                         &collected,
                         &alert,
+                        &retry_at,
                     ],
                 )
                 .await?;
