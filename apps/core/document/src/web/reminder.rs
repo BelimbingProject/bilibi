@@ -9,7 +9,7 @@ use crate::{
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    error_sentence, params, ActionLink, Attrs, Badge, BadgeKind, Button, ButtonVariant, Choice,
+    error_sentence, params, Attrs, Badge, BadgeKind, Button, ButtonVariant, Choice, Cluster,
     Combobox, Form, Html, Modal, StatusKind,
 };
 use jiff::Timestamp;
@@ -299,7 +299,7 @@ pub(super) fn record_facts(
     if reminder.status == ReminderStatus::None {
         return Ok(Vec::new());
     }
-    let mut status_html = match reminder.status {
+    let status_html = match reminder.status {
         ReminderStatus::None => Html::EMPTY,
         ReminderStatus::Active if reminder.alerts_can_run => {
             render(Badge::status(BadgeKind::Success, "Active"))?
@@ -330,13 +330,14 @@ pub(super) fn record_facts(
         }
     };
 
+    let mut parts = vec![status_html];
+
     if let Some(activity_id) = reminder.activity_id {
-        status_html.push(&Html::text(" "));
-        status_html.push(&render(ActionLink {
+        parts.push(render(Button {
             id: "document-expiry-reminder-task",
             href: &format!("/activities/{activity_id}"),
             body: Html::text("Open task"),
-            ..ActionLink::default()
+            ..Button::default()
         })?);
     }
 
@@ -345,8 +346,7 @@ pub(super) fn record_facts(
             reminder.status,
             ReminderStatus::Missing | ReminderStatus::Stale | ReminderStatus::Completed
         ) {
-            status_html.push(&Html::text(" "));
-            status_html.push(&render(Button {
+            parts.push(render(Button {
                 id: "document-set-reminder",
                 button_type: "button",
                 event: "set_reminder",
@@ -355,8 +355,7 @@ pub(super) fn record_facts(
                 ..Button::default()
             })?);
         }
-        status_html.push(&Html::text(" "));
-        status_html.push(&render(Button {
+        parts.push(render(Button {
             id: "document-assign-cover",
             button_type: "button",
             event: "open_cover",
@@ -365,7 +364,7 @@ pub(super) fn record_facts(
         })?);
     }
 
-    let mut rows = vec![("Reminder", "expiry-reminder", status_html)];
+    let mut rows = vec![("Reminder", "expiry-reminder", render(Cluster { parts })?)];
     if matches!(
         reminder.status,
         ReminderStatus::Active | ReminderStatus::Completed

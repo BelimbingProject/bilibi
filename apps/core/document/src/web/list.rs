@@ -763,6 +763,13 @@ impl Index {
         let mut table = FlexTable::new("documents", self.columns.flex_columns(), rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
             .pagination(Pagination::new("documents-pagination", counts, &SIZES));
+        if self
+            .query()
+            .get("expiry")
+            .is_some_and(|value| value != "all")
+        {
+            table = table.phone_columns(&["name", "status", "expires", "reminder"]);
+        }
         table.event = "grid";
         table.sort_event = "sort";
         self.columns.apply_to(&mut table);

@@ -150,6 +150,7 @@ pub(crate) struct BounceDesk {
     pub mutations: Arc<MutationBoundary>,
     pub authentication: Arc<Authentication>,
     pub notifications: Arc<NotificationBoundary>,
+    pub changes: tokio::sync::broadcast::Sender<bilibi_ui::page::Change>,
 }
 
 static BOUNCE_DESK: OnceLock<BounceDesk> = OnceLock::new();
@@ -266,6 +267,9 @@ impl BounceDesk {
                 .await?;
         }
         tx.commit().await?;
+        let _ = self
+            .changes
+            .send(bilibi_ui::page::Change { tenant, user: None });
         Ok(true)
     }
 }
@@ -273,7 +277,9 @@ impl BounceDesk {
 /// Queue's ending hook for [`WORKER`]: settles any still-queued attempts as
 /// `failed` and winds back unsettled `invited_at` on the guest rows so nobody
 /// stays pending forever.
-pub(crate) struct InvitesEnded;
+pub(crate) struct InvitesEnded {
+    pub changes: tokio::sync::broadcast::Sender<bilibi_ui::page::Change>,
+}
 impl Ending for InvitesEnded {
     fn ended<'a>(
         &'a self,
@@ -285,6 +291,11 @@ impl Ending for InvitesEnded {
             if scope.principal() != Some(MAIL_MONITOR) {
                 return Err(Error::Forbidden);
             }
+            let changes = self.changes.clone();
+            let tenant = scope.tenant();
+            tx.after_commit(move || {
+                let _ = changes.send(bilibi_ui::page::Change { tenant, user: None });
+            });
             if let Some(send_id) = job.args.get("send_id").and_then(Value::as_i64) {
                 let reason = match job.state {
                     bilibi_queue::State::Discarded => "retries_exhausted",
@@ -556,6 +567,7 @@ pub(crate) struct InviteJob {
     pub templates: Arc<bilibi_templates::Templates>,
     pub settings: Arc<Settings>,
     pub directory: Arc<PrincipalDirectory>,
+    pub changes: tokio::sync::broadcast::Sender<bilibi_ui::page::Change>,
 }
 impl Handler for InviteJob {
     fn perform<'a>(
@@ -661,7 +673,11 @@ impl InviteJob {
         })
         .await?;
         clear_unsent(&mut tx, scope, activity_id, send.requested_at).await?;
-        tx.commit().await
+        tx.commit().await?;
+        let _ = self
+            .changes
+            .send(bilibi_ui::page::Change { tenant, user: None });
+        Ok(())
     }
 
     async fn settle_attempt(
@@ -707,7 +723,11 @@ impl InviteJob {
             })
         })
         .await?;
-        tx.commit().await
+        tx.commit().await?;
+        let _ = self
+            .changes
+            .send(bilibi_ui::page::Change { tenant, user: None });
+        Ok(())
     }
 
     async fn run_send(
@@ -939,6 +959,9 @@ impl InviteJob {
                     .await?;
                 if claimed {
                     tx.commit().await?;
+                    let _ = self
+                        .changes
+                        .send(bilibi_ui::page::Change { tenant, user: None });
                 } else {
                     tx.rollback().await?;
                 }
@@ -1018,6 +1041,9 @@ impl InviteJob {
                     })
                     .await?;
                     tx.commit().await?;
+                    let _ = self
+                        .changes
+                        .send(bilibi_ui::page::Change { tenant, user: None });
                 }
                 Err(error) => {
                     bilibi_module_registry::server_log!(
@@ -1074,6 +1100,10 @@ impl InviteJob {
                 send.requested_at,
             )
             .await?;
+            let _ = self.changes.send(bilibi_ui::page::Change {
+                tenant: scope.tenant(),
+                user: None,
+            });
         }
         Ok(!retry_needed)
     }

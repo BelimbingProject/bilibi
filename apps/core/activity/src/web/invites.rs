@@ -383,26 +383,32 @@ impl InviteModal {
             id: "activity-invites-cancel",
             button_type: "button",
             event: "close_invites",
-            body: Html::text("Cancel"),
+            body: Html::text(if eligible_count == 0 {
+                "Close"
+            } else {
+                "Cancel"
+            }),
             ..Button::default()
         })?;
-        let submit_label = match (selected_email, selected_bell) {
-            (0, 0) => "Send invitations".to_owned(),
-            (1, 0) => "Send 1 email".to_owned(),
-            (n, 0) => format!("Send {n} emails"),
-            (0, 1) => "Notify 1 colleague".to_owned(),
-            (0, m) => format!("Notify {m} colleagues"),
-            (1, 1) => "Send 1 email & notify 1".to_owned(),
-            (n, m) => format!("Send {n} emails & notify {m}"),
-        };
-        actions.push(&render(Button {
-            id: "activity-invites-submit",
-            button_type: "submit",
-            variant: ButtonVariant::Primary,
-            working: "Sending…",
-            body: Html::text(&submit_label),
-            ..Button::default()
-        })?);
+        if eligible_count > 0 {
+            let submit_label = match (selected_email, selected_bell) {
+                (0, 0) => "Send invitations".to_owned(),
+                (1, 0) => "Send 1 email".to_owned(),
+                (n, 0) => format!("Send {n} emails"),
+                (0, 1) => "Notify 1 colleague".to_owned(),
+                (0, m) => format!("Notify {m} colleagues"),
+                (1, 1) => "Send 1 email & notify 1".to_owned(),
+                (n, m) => format!("Send {n} emails & notify {m}"),
+            };
+            actions.push(&render(Button {
+                id: "activity-invites-submit",
+                button_type: "submit",
+                variant: ButtonVariant::Primary,
+                working: "Sending…",
+                body: Html::text(&submit_label),
+                ..Button::default()
+            })?);
+        }
 
         let form = Form {
             id: "activity-invites-form",
