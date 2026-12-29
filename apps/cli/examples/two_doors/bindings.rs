@@ -106,7 +106,7 @@ pub(super) async fn prove(
     let mut out_of_range = request.clone();
     out_of_range["review_rows"] = json!([2]);
     let mut duplicate = request.clone();
-    duplicate["review_rows"] = json!([0,0]);
+    duplicate["review_rows"] = json!([0, 0]);
     duplicate["operations"] = json!([request["operations"][0], request["operations"][0]]);
     for args in [out_of_range, duplicate] {
         let (refused, failed) = mcp(addr, token, "plan", args).await?;

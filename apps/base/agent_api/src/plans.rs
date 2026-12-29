@@ -826,7 +826,10 @@ impl Plans {
                     json!(Receipt::issue(&tx, &identity, &encoded, &plan_scope, &captured).await?)
             }
             PreviewReceipt::Batch {
-                selection: selection @ ReviewRows { rows: Some(rows), .. },
+                selection:
+                    selection @ ReviewRows {
+                        rows: Some(rows), ..
+                    },
                 submitted,
             } if valid => {
                 if !captured.is_empty() {

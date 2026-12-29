@@ -543,9 +543,10 @@ pub(crate) fn accepts(
             schema["x-bilibi-reference"]
                 .as_str()
                 .or_else(|| {
-                    CORE_IDS.iter().map(|(_, kind)| *kind).find(|kind| {
-                        takes(input, key, path, "core.record.create", kind)
-                    })
+                    CORE_IDS
+                        .iter()
+                        .map(|(_, kind)| *kind)
+                        .find(|kind| takes(input, key, path, "core.record.create", kind))
                 })
                 .or_else(|| {
                     siblings.iter().find_map(|(source, kind)| {

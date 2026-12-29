@@ -52,7 +52,7 @@ Each connection has one permission level. Change the level under **Permissions**
 
 ### Approve a change
 
-At **Ask before saving**, your AI bot shows a review of each change. Check every record and value, then choose **Approve**. A large review saves in batches. If a later batch stops, earlier saves stay in the **Receipt**.
+At **Ask before saving**, your AI bot shows a review of each change. Check every record and value, then choose **Approve**. A large review saves in batches. If a later batch stops, earlier saves stay in the **Receipt**. If a record changed after you reviewed it, Bilibi may stop the save and ask you to review the updated details. Check the new values before approving again.
 
 If your AI program cannot show the review, your AI bot gives you a link. Open **To do** in the bell to see recent reviews. Choose **See all AI reviews** when shown, or search for **AI reviews** to open the full list. From a review page, choose **AI reviews** to open the list.
 
