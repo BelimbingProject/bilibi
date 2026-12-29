@@ -517,21 +517,24 @@ pub(crate) const NEXT_OPEN: &str = "(a.series_id IS NULL OR a.id IN (SELECT DIST
 /// through its own index: joined by an OR, PostgreSQL reads every open
 /// activity of the tenant. A series keeps its next open occurrence, as
 /// [`NEXT_OPEN`] does for the lists. `$1` tenant, `$2` user, `$3` company, `$4` since.
+/// A guest account occurs once per activity. Exclude the assignee from
+/// that branch so UNION ALL can feed the badge limit without first hashing
+/// every row. Filter only after choosing the next occurrence of each series.
 const TODO: &str = "WITH mine AS MATERIALIZED (
-        SELECT a.id, a.series_id, COALESCE(a.starts_at, a.due_at) AS at FROM core_activities a
+        SELECT a.id, a.series_id, COALESCE(a.starts_at, a.due_at) AS at, a.company_id, a.created_at FROM core_activities a
         WHERE a.tenant_id=$1 AND a.assignee_user_id=$2 AND a.deleted_at IS NULL AND a.closed_at IS NULL AND a.status IS NOT NULL
-        UNION
-        SELECT a.id, a.series_id, a.starts_at FROM core_activity_guests g JOIN core_activities a ON a.tenant_id=g.tenant_id AND a.id=g.activity_id
-        WHERE g.tenant_id=$1 AND g.guest_user_id=$2 AND g.response<>'declined' AND a.starts_at IS NOT NULL AND a.deleted_at IS NULL AND a.closed_at IS NULL AND a.status IS NOT NULL
-    ), upcoming AS (
-        SELECT id, at FROM mine WHERE series_id IS NULL
         UNION ALL
-        (SELECT DISTINCT ON (series_id) id, at FROM mine WHERE series_id IS NOT NULL ORDER BY series_id, at NULLS LAST, id)
+        SELECT a.id, a.series_id, a.starts_at, a.company_id, a.created_at FROM core_activity_guests g JOIN core_activities a ON a.tenant_id=g.tenant_id AND a.id=g.activity_id
+        WHERE g.tenant_id=$1 AND g.guest_user_id=$2 AND g.response<>'declined' AND a.assignee_user_id IS DISTINCT FROM $2
+          AND a.starts_at IS NOT NULL AND a.deleted_at IS NULL AND a.closed_at IS NULL AND a.status IS NOT NULL
+    ), upcoming AS (
+        SELECT * FROM mine WHERE series_id IS NULL
+        UNION ALL
+        (SELECT DISTINCT ON (series_id) * FROM mine WHERE series_id IS NOT NULL ORDER BY series_id, at NULLS LAST, id)
     ), filtered AS (
-        SELECT u.id, u.at FROM upcoming u
-        JOIN core_activities a ON a.tenant_id=$1 AND a.id=u.id
-        WHERE ($3::bigint IS NULL OR a.company_id=$3)
-          AND ($4::timestamptz IS NULL OR a.created_at >= $4)
+        SELECT id, at FROM upcoming
+        WHERE ($3::bigint IS NULL OR company_id=$3)
+          AND ($4::timestamptz IS NULL OR created_at >= $4)
     )";
 
 const PREVIEW: &str = ", shown AS (
