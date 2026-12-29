@@ -5,7 +5,7 @@ use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_grid::{PageColumns, PageViews};
 use bilibi_tenancy::Scope;
-use bilibi_ui::*;
+use bilibi_ui::{list_state::FILTERS_FORM, *};
 use serde_json::Value;
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
@@ -325,19 +325,11 @@ pub(super) async fn list(
             choices(&roles),
         ));
     }
+    controls.extend(field_filter_controls(&extension_fields, data));
     let filters = FilterToolbar::new("companies-filters", controls);
-    let mut words = filters.words();
-    words.extend(extension_fields.filters.iter().filter_map(|filter| {
-        let mut fields = extension_fields.available.iter();
-        let field = fields.find(|field| field.id == filter.field)?;
-        Some(
-            format!("{} {}", field.label, filter.value)
-                .trim()
-                .to_owned(),
-        )
-    }));
+    let words = filters.words();
     let mut toolbar = render(&filters)?;
-    toolbar.push(&field_filter_controls(&extension_fields, data)?);
+    toolbar.push(&field_filter_notices(&extension_fields, data)?);
     let ids: Vec<i64> = data.rows.iter().map(|row| row.id).collect();
     let choice_labels = extension_choice_labels(client, scope, &extension_fields).await?;
     let facts=client.query("SELECT c.id,p.name,(t.company_id IS NOT NULL) FROM companies c LEFT JOIN companies p ON p.id=c.parent_id AND p.tenant_id=c.tenant_id AND p.deleted_at IS NULL LEFT JOIN tenant_primary_companies t ON t.tenant_id=c.tenant_id AND t.company_id=c.id WHERE c.tenant_id=$1 AND c.id=ANY($2)",&[&scope.tenant(),&ids]).await?;
@@ -1048,9 +1040,7 @@ pub(super) fn department_builtins() -> Vec<BuiltinColumn> {
     ]
 }
 
-// List filters use shared forms; each condition stays
-// together at narrow widths instead of being reordered as a search control.
-fn field_filter_controls(state: &ExtensionListFields<'_>, page: &crate::Page) -> Result<Html> {
+fn field_filter_notices(state: &ExtensionListFields<'_>, page: &crate::Page) -> Result<Html> {
     let mut result = Html::EMPTY;
     for (index, message) in [state.filter_notice, page.notice.as_str()]
         .into_iter()
@@ -1065,51 +1055,50 @@ fn field_filter_controls(state: &ExtensionListFields<'_>, page: &crate::Page) ->
             })?);
         }
     }
-    for (index, filter) in state.filters.iter().enumerate() {
-        let prefix = format!("company-field-filter-{index}");
-        let selected = state
+    Ok(result)
+}
+
+/// The field conditions as toolbar filters, then the box that adds one. Each
+/// posts `filters[c<index>_field|operator|value]`, and `filters[add_field]`.
+fn field_filter_controls(
+    state: &ExtensionListFields<'_>,
+    page: &crate::Page,
+) -> Vec<ToolbarControl> {
+    let filterable = || {
+        state
             .available
             .iter()
-            .find(|field| field.id == filter.field && field.kind.filterable());
-        let mut choices = vec![Choice::new("Choose a field", "")];
-        choices.extend(
-            state
-                .available
-                .iter()
-                .filter(|field| field.kind.filterable())
-                .map(|field| Choice::new(&field.label, &field.id)),
-        );
+            .filter(|field| field.kind.filterable())
+    };
+    let mut controls = Vec::new();
+    for (index, filter) in state.filters.iter().enumerate() {
+        let prefix = format!("company-field-filter-{index}");
+        let selected = filterable().find(|field| field.id == filter.field);
+        let mut choices = vec![Choice::new("No field filter", "")];
+        choices.extend(filterable().map(|field| Choice::new(&field.label, &field.id)));
         if selected.is_none() && !filter.field.is_empty() {
             choices.push(Choice::new("Unavailable field", &filter.field));
         }
-        let mut body = render(
-            &Field::in_form("condition", "index")
-                .id(format!("{prefix}-index"))
-                .kind(InputKind::Hidden)
-                .value(index.to_string()),
-        )?;
-        body.push(&render(
-            &Field::in_form("condition", "field")
-                .id(format!("{prefix}-field"))
-                .label("Field")
+        let chosen = Field::in_form(FILTERS_FORM, &format!("c{index}_field"))
+            .id(format!("{prefix}-field"))
+            .label("Field")
+            .kind(InputKind::Select)
+            .value(&filter.field)
+            .options(choices);
+        let operator = selected.map(|field| {
+            Field::in_form(FILTERS_FORM, &format!("c{index}_operator"))
+                .id(format!("{prefix}-operator"))
+                .label("Condition")
                 .kind(InputKind::Select)
-                .value(&filter.field)
-                .options(choices),
-        )?);
-        if let Some(field) = selected {
-            let ops = crate::list_fields::operators(&field.kind);
-            body.push(&render(
-                &Field::in_form("condition", "operator")
-                    .id(format!("{prefix}-operator"))
-                    .label("Condition")
-                    .kind(InputKind::Select)
-                    .value(&filter.operator)
-                    .options(
-                        ops.iter()
-                            .map(|(key, label)| Choice::new(*label, *key))
-                            .collect(),
-                    ),
-            )?);
+                .value(&filter.operator)
+                .options(
+                    crate::list_fields::operators(&field.kind)
+                        .iter()
+                        .map(|(key, label)| Choice::new(*label, *key))
+                        .collect(),
+                )
+        });
+        let value = selected.map(|field| {
             let errors = page
                 .filter_errors
                 .get(index)
@@ -1117,12 +1106,12 @@ fn field_filter_controls(state: &ExtensionListFields<'_>, page: &crate::Page) ->
                 .cloned()
                 .into_iter()
                 .collect();
-            let mut value = Field::in_form("condition", "value")
+            let value = Field::in_form(FILTERS_FORM, &format!("c{index}_value"))
                 .id(format!("{prefix}-value"))
                 .label("Value")
                 .value(&filter.value)
                 .errors(errors);
-            value = match &field.kind {
+            match &field.kind {
                 crate::list_fields::ListKind::Text => value.attr("maxlength", "256"),
                 crate::list_fields::ListKind::Number => value.attr("inputmode", "decimal"),
                 crate::list_fields::ListKind::Date => {
@@ -1157,37 +1146,27 @@ fn field_filter_controls(state: &ExtensionListFields<'_>, page: &crate::Page) ->
                     value.kind(InputKind::Select).options(choices)
                 }
                 crate::list_fields::ListKind::Reference => value,
-            };
-            body.push(&render(&value)?);
-        }
-        let remove = render(&Button {
-            event: "field_filter_remove",
-            name: "index",
-            value: &index.to_string(),
-            body: Html::text("Remove filter"),
-            ..Button::default()
-        })?;
-        result.push(&render(&Form {
-            id: &prefix,
-            event: "field_filter_change",
-            change: true,
-            class: "",
-            body: render(&Actions {
-                class: "grid grid-cols-1 gap-2 sm:grid-cols-3",
-                body,
-            })?,
-            actions: remove,
-        })?);
+            }
+        });
+        controls.push(ToolbarControl::condition(
+            &prefix,
+            chosen,
+            operator,
+            value,
+            "field_filter_remove",
+            index,
+        ));
     }
-    if state.available.iter().any(|field| field.kind.filterable())
-        && state.filters.len() < crate::list_fields::MAX_FILTERS
-    {
-        result.push(&render(&Button {
-            id: "company-field-filter-add",
-            event: "field_filter_add",
-            body: Html::text("Add field filter"),
-            ..Button::default()
-        })?);
+    if filterable().next().is_some() && state.filters.len() < crate::list_fields::MAX_FILTERS {
+        let mut choices = vec![Choice::new("Add field filter", "")];
+        choices.extend(filterable().map(|field| Choice::new(&field.label, &field.id)));
+        controls.push(ToolbarControl::select(
+            "company-field-filter-add",
+            "add_field",
+            "Add field filter",
+            "",
+            choices,
+        ));
     }
-    Ok(result)
+    controls
 }

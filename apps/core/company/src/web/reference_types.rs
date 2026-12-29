@@ -22,10 +22,11 @@ use bilibi_agent_api::{
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
+    list_state::FILTERS_FORM,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Choice,
-    ConfirmDialog, CreateButton, EmptyState, FlashMap, FlexRow, FlexTable, Header, Html,
-    IconButton, ListColumns, Modal, Restricted, StatusKind, TableEmpty,
+    params, BackLink, Badge, BadgeKind, BuiltinColumn, Button, Card, Choice, ConfirmDialog,
+    CreateButton, EmptyState, FilterToolbar, FlashMap, FlexRow, FlexTable, Header, Html,
+    IconButton, ListColumns, Modal, Restricted, StatusKind, TableEmpty, ToolbarControl,
 };
 use serde_json::Value;
 use std::{
@@ -214,7 +215,7 @@ struct View<'a> {
     flash: FlashMap<'a>,
     page_id: &'a str,
     header: Html,
-    categories: Vec<Html>,
+    toolbar: Html,
     card: Html,
     modal: Html,
     confirm: Html,
@@ -728,28 +729,25 @@ impl ReferenceTypes {
             ..Header::default()
         })?;
 
-        let mut categories = Vec::new();
-        if spec.category() {
-            for (key, label) in std::iter::once(("all", "All".to_owned())).chain(
-                CATEGORIES
-                    .iter()
-                    .map(|category| (*category, capitalize(category))),
-            ) {
-                categories.push(render(&Button {
-                    variant: if self.category == key {
-                        ButtonVariant::Primary
-                    } else {
-                        ButtonVariant::Secondary
-                    },
-                    button_type: "button",
-                    event: "filter_category",
-                    name: "category",
-                    value: key,
-                    body: Html::text(&label),
-                    ..Button::default()
-                })?);
-            }
-        }
+        let toolbar = if spec.category() {
+            let mut options = vec![Choice::new("All categories", "all")];
+            options.extend(category_options());
+            render(&FilterToolbar {
+                event: "filter_category",
+                ..FilterToolbar::new(
+                    "department-types-filters",
+                    vec![ToolbarControl::select(
+                        "department-types-category",
+                        "category",
+                        "Category",
+                        &self.category,
+                        options,
+                    )],
+                )
+            })?
+        } else {
+            Html::EMPTY
+        };
 
         let mut rows = Vec::with_capacity(self.rows.len());
         for row in &self.rows {
@@ -925,7 +923,7 @@ impl ReferenceTypes {
             flash: self.flash.map(),
             page_id: spec.dom_page,
             header,
-            categories,
+            toolbar,
             card,
             modal,
             confirm,
@@ -957,7 +955,18 @@ impl LiveState<Scope, Error> for ReferenceTypes {
                             requery = false;
                         }
                         Some("filter_category") if self.spec.category() => {
-                            let category = get("category").unwrap_or("all");
+                            // The toolbar posts its form; the empty state's button one value.
+                            let posted = params::form_values_checked(
+                                event,
+                                FILTERS_FORM,
+                                params::FIELD_LIMIT,
+                            )
+                            .map_err(Error::refused)?;
+                            let category = posted
+                                .get("category")
+                                .map(String::as_str)
+                                .or_else(|| get("category"))
+                                .unwrap_or("all");
                             if category == "all" || CATEGORIES.contains(&category) {
                                 self.category = category.into();
                             }
