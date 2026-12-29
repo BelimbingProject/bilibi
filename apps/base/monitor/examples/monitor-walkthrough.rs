@@ -8,7 +8,7 @@ bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
 
 const STUCK: &str = "Background jobs are stuck";
-const NO_MAIL: &str = "Bilibi cannot send email";
+const NO_MAIL: &str = "Email cannot be sent";
 
 async fn open(db: &Db) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     Ok(open_problems(&**db.get().await?).await?)

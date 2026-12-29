@@ -93,7 +93,7 @@ impl Check for Jobs {
             Ok((waiting > 0).then(|| Problem {
                 title: "Background jobs are stuck".into(),
                 body: format!(
-                    "{waiting} {} waited more than {minutes} minutes. Restart Bilibi if this does not clear.",
+                    "{waiting} {} waited more than {minutes} minutes. Restart the server if this does not clear.",
                     if waiting == 1 { "job has" } else { "jobs have" }
                 ),
             }))
@@ -117,13 +117,13 @@ impl Check for Email {
                                 "warning: the mail server check failed" => "warning: the mail server check failed: {error}",
                                 detail: bilibi_module_registry::log_detail(&error.to_string())
                             );
-                            "The mail server is not accepting messages from Bilibi."
+                            "The mail server is refusing messages."
                         }
                     }
                 }
             };
             Ok(Some(Problem {
-                title: "Bilibi cannot send email".into(),
+                title: "Email cannot be sent".into(),
                 body: format!("{why} Check the mail settings on the server."),
             }))
         })

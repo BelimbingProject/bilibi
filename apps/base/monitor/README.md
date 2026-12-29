@@ -10,7 +10,7 @@ The server runs every check each five minutes. A problem found twice running goe
 | --- | --- |
 | The server disk is almost full | The data folder or the system disk has less free than `monitor.disk_free_percent`. It clears with 2 points to spare. |
 | Background jobs are stuck | A job has been due longer than `monitor.job_wait_minutes` and no slot took it. Jobs waiting their turn in a per-tenant order are not counted. |
-| Bilibi cannot send email | No mail server is set up, or it refuses the connection or sign-in. |
+| Email cannot be sent | No mail server is set up, or it refuses the connection or sign-in. |
 
 ## Settings
 
