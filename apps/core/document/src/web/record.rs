@@ -5,7 +5,7 @@
 use super::{
     customers::{self, Sharing},
     dialog::{self, NewRevision},
-    event, file_path, path, render, size, Clock, Pages, Refusal, Region, INDEX,
+    event, file_path, path, reminder, render, size, Clock, Pages, Refusal, Region, INDEX,
 };
 use crate::{
     store, Document, Duplicate, Link, Marks, Reference, Revision, Source, LIST_CATEGORY,
@@ -102,6 +102,7 @@ pub(crate) struct Detail {
     hits: Vec<Hit>,
     flash: Option<(StatusKind, String)>,
     staff_sharing: super::sharing::StaffSharing,
+    cover: reminder::CoverState,
     customers: Sharing,
     references: HashMap<String, String>,
 }
@@ -149,6 +150,7 @@ impl Detail {
             hits: Vec::new(),
             flash: None,
             staff_sharing: super::sharing::StaffSharing::default(),
+            cover: reminder::CoverState::default(),
             customers: Sharing::default(),
             references: HashMap::new(),
         })
@@ -211,7 +213,22 @@ impl Detail {
             )
             .await?
         {
-            Ok(_) => CommitStatus::Saved,
+            Ok(result) => {
+                if field == "expires_on"
+                    && !submitted.trim().is_empty()
+                    && result["result"]["expiry_reminder"]["status"] == "missing"
+                {
+                    let reason = result["result"]["expiry_reminder"]["reason"].as_str();
+                    let note = match reason {
+                        Some(crate::REASON_NO_ACTIVITY_ACCESS) => {
+                            "Expiry date saved without a reminder. Ask someone with Activities access to set one."
+                        }
+                        _ => "Expiry date saved without a reminder.",
+                    };
+                    self.flash = Some((StatusKind::Info, note.into()));
+                }
+                CommitStatus::Saved
+            }
             Err(Refusal::Fields(fields)) => {
                 let reasons: Vec<&str> = fields.values().flatten().map(String::as_str).collect();
                 CommitStatus::refusal(label(field), submitted, &reasons)
@@ -441,6 +458,34 @@ impl Detail {
                 .event(db, &self.pages, scope, name, value, &mut self.uploads)
                 .await?
             {
+                return Ok(None);
+            }
+        }
+        match self
+            .cover
+            .handle(db, &self.pages, scope, credential, self.id, name, value)
+            .await?
+        {
+            reminder::Outcome::NotMine => {}
+            reminder::Outcome::Handled(flash) => {
+                if flash.is_some() {
+                    self.flash = flash;
+                }
+                return Ok(None);
+            }
+            reminder::Outcome::OpenShare => {
+                let _ = self
+                    .staff_sharing
+                    .handle(
+                        db,
+                        &self.pages,
+                        scope,
+                        credential,
+                        self.id,
+                        "open_share",
+                        &json!({}),
+                    )
+                    .await?;
                 return Ok(None);
             }
         }
@@ -1276,6 +1321,37 @@ impl Detail {
             html
         };
         items.push(("Expires", "expires-on", expiry));
+        let reminder_rows = if d.expires_on.is_some() {
+            let map = pages
+                .documents
+                .reminders(db, scope, std::slice::from_ref(d))
+                .await?;
+            let state = map
+                .get(&d.id)
+                .cloned()
+                .unwrap_or_else(crate::ExpiryReminder::none);
+            let assignee_name = match state.assignee_user_id {
+                Some(uid) => pages.names(db, scope, &[uid]).await?.remove(&uid),
+                None => None,
+            };
+            let can_manage_activities = if editable {
+                pages.documents.may_manage_activities(db, scope).await?
+            } else {
+                false
+            };
+            reminder::record_facts(
+                clock,
+                &state,
+                assignee_name.as_deref(),
+                editable,
+                can_manage_activities,
+            )?
+        } else {
+            Vec::new()
+        };
+        for (title, key, html) in reminder_rows {
+            items.push((title, key, html));
+        }
         let custom_rows = self.custom_rows(db, scope, d, editable).await?;
         for (title, key, html) in &custom_rows {
             items.push((title.as_str(), key.as_str(), html.clone()));
@@ -1865,6 +1941,7 @@ impl Detail {
                 }
             });
         }
+        body.push(&self.cover.render_modal()?);
         if let Some(dialog) = &self.dialog {
             body.push(&dialog.render(
                 &self.uploads,

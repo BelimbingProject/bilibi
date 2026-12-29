@@ -15,6 +15,7 @@ mod imminent;
 mod invitations;
 mod lists;
 mod model;
+mod related_tasks;
 mod reminder_defaults;
 mod reminders;
 mod series;
@@ -49,6 +50,7 @@ pub use model::{
     Common, Direction, Draft, EventInput, Guest, Patch, Priority, Response, Shape, Status,
     MAX_GUESTS, MAX_REMINDERS, MAX_REMINDER_MINUTES, MAX_TAGS,
 };
+pub use related_tasks::{RelatedTaskDetails, RelatedTaskState};
 pub use reminder_defaults::{ReminderDefaults, DEFAULT_EMAIL, DEFAULT_MINUTES};
 pub use series::{
     weekday, weekday_code, Apply, Frequency, Repeat, Series, MAX_OCCURRENCES, WEEKDAYS,
@@ -413,7 +415,8 @@ impl Activities {
     }
     /// Whether the reminder sweep can run in `tenant`
     /// (`Schedule::runs_here`). The bell's To do does not wait for this.
-    pub(crate) async fn site_reminders_on(
+    /// Whether the site's activity reminder sweep can run in `tenant`.
+    pub async fn site_reminders_on(
         &self,
         client: &(impl tokio_postgres::GenericClient + Sync),
         tenant: i64,
@@ -421,6 +424,44 @@ impl Activities {
         self.schedule
             .runs_here(client, reminders::DEFINITION, tenant)
             .await
+    }
+    /// Batch-inspects tasks linked to another module's records on the caller's
+    /// connection, returning link integrity, caller visibility, current
+    /// assignee, due time and whether alerts can run.
+    pub async fn related_tasks_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        items: &[(i64, Reference)],
+    ) -> Result<std::collections::HashMap<i64, RelatedTaskState>> {
+        related_tasks::inspect(client, scope, &self.settings, &self.schedule, items).await
+    }
+    /// Whether the caller's own reminder defaults (or the tenant setting) would
+    /// give a newly created task at least one alert offset.
+    pub async fn new_task_offsets_on(
+        &self,
+        client: &dyn ReadClient,
+        scope: &Scope,
+    ) -> Result<Vec<i32>> {
+        let defaults = reminder_defaults::read(&self.settings, client, scope).await?;
+        if let Some(minutes) = defaults.minutes {
+            return Ok(minutes);
+        }
+        let lead = self
+            .settings
+            .get(
+                client,
+                scope,
+                bilibi_settings::Target::Tenant,
+                contributions::REMINDER_MINUTES,
+            )
+            .await?
+            .value
+            .as_i64()
+            .and_then(|minutes| i32::try_from(minutes).ok())
+            .filter(|minutes| *minutes >= 0)
+            .unwrap_or(15);
+        Ok(vec![lead])
     }
     /// The guests of an activity the reader may see.
     pub async fn guests(&self, db: &Db, scope: &Scope, id: i64) -> Result<Vec<GuestRow>> {

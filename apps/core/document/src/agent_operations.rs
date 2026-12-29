@@ -393,52 +393,19 @@ pub(crate) fn record(d: &Document) -> Value {
         "path": crate::web::path(d.id),
     })
 }
-// A stored task ID alone cannot tell us whether the task is still open or
-// who now owns it. Only resolve it on single records, never in a list or plan.
+/// Resolves the document's live renewal reminder state in one batch read.
 async fn with_reminder(
     client: &(impl tokio_postgres::GenericClient + Sync),
     scope: &Scope,
     document: &Document,
 ) -> bilibi_agent_api::Result<Value> {
     let mut value = record(document);
-    value["expiry_reminder"] = match (document.expires_on, document.expiry_activity_id) {
-        (None, _) => Value::Null,
-        (Some(_), None) => json!({"status":"missing"}),
-        (_, Some(id)) => {
-            let restricted = bilibi_authz::fields::restricted_read(client, scope).await?;
-            let hidden = bilibi_authz::fields::for_table("activities", &restricted)?;
-            let withheld = [
-                "id",
-                "kind",
-                "related_kind",
-                "related_id",
-                "closed_at",
-                "due_at",
-                "assignee_user_id",
-            ]
-            .iter()
-            .any(|key| hidden.contains(*key));
-            match owner()?.activities.get_on(client, scope, id).await {
-                Err(Error::Forbidden) => json!({"status":"unavailable"}),
-                Err(Error::NotFound) => json!({"status":"missing"}),
-                Err(error) => return Err(error.into()),
-                Ok(_) if withheld => json!({"status":"unavailable"}),
-                Ok(task)
-                    if task.shape() == bilibi_activity::Shape::Task
-                        && task.related
-                            == Some(Reference::new(crate::RECORD, document.id.to_string())) =>
-                {
-                    json!({
-                        "status": if task.is_closed() { "closed" } else { "open" },
-                        "activity_id": id,
-                        "assignee_user_id": task.assignee_user_id,
-                        "due_at": task.due_at.map(|time| time.to_string()),
-                    })
-                }
-                Ok(_) => json!({"status":"missing"}),
-            }
-        }
-    };
+    let reminders = owner()?
+        .reminders_on(client, scope, std::slice::from_ref(document))
+        .await?;
+    value["expiry_reminder"] = reminders
+        .get(&document.id)
+        .map_or(Value::Null, crate::ExpiryReminder::to_json);
     Ok(value)
 }
 
@@ -596,12 +563,16 @@ impl ReadHandler for List {
             let ids: Vec<i64> = page.entries.iter().map(|d| d.id).collect();
             let marks = owner.marks(db, scope, &ids).await?;
             let latest = owner.latest_revisions(db, scope, &page.entries).await?;
+            let reminders = owner.reminders(db, scope, &page.entries).await?;
             let documents: Vec<Value> = page
                 .entries
                 .iter()
                 .map(|d| {
                     let mut value =
                         with_marks(record(d), marks.get(&d.id).copied().unwrap_or_default());
+                    value["expiry_reminder"] = reminders
+                        .get(&d.id)
+                        .map_or(Value::Null, crate::ExpiryReminder::to_json);
                     if let Some(revision) = latest.get(&d.id) {
                         value["latest_scan_status"] = json!(revision.scan_status.code());
                     }
@@ -970,7 +941,20 @@ impl WriteHandler for Create {
                 }
                 creates["file"] = file.clone();
             }
-            Ok(json!({"creates": creates}).into())
+            let mut result = json!({"creates": creates});
+            if let Some(plan) = owner()?
+                .preview_expiry_plan(
+                    client,
+                    scope,
+                    None,
+                    checked.expires_on,
+                    checked.expires_on.is_some(),
+                )
+                .await?
+            {
+                result["expiry_reminder_plan"] = plan.to_json();
+            }
+            Ok(result.into())
         })
     }
     fn commit<'a>(
@@ -1028,7 +1012,20 @@ impl WriteHandler for Update {
                 .preview_update(client, scope, id, version, &patch)
                 .await
                 .map_err(|e| invalid(e, "patch", "patch"))?;
-            Ok(json!({"before": record(&before), "after": record(&after)}).into())
+            let mut result = json!({"before": record(&before), "after": record(&after)});
+            if let Some(plan) = owner()?
+                .preview_expiry_plan(
+                    client,
+                    scope,
+                    Some(&before),
+                    after.expires_on,
+                    patch.expires_on.is_some(),
+                )
+                .await?
+            {
+                result["expiry_reminder_plan"] = plan.to_json();
+            }
+            Ok(result.into())
         })
     }
     fn commit<'a>(
@@ -1727,7 +1724,7 @@ fn list_schema() -> Value {
         "status":{"type":"string","maxLength":64},
         "related":reference_schema("Only documents linked to this record."),
         "mark":{"type":"string","enum":["favourites","following"],"description":"Only your own favourites or the documents you follow."},
-        "expiry":{"type":"string","enum":["expired","soon"],"description":"Only documents past their expiry date, or expiring within 30 days."},
+        "expiry":{"type":"string","enum":["expired","soon","needs_reminder"],"description":"Only documents past their expiry date, expiring within 30 days, or needing a renewal reminder."},
         "retention_due":{"type":"boolean","description":"Only private documents you may manage where every file revision is clean and past its retention window, and no revision is pinned or under legal hold. Returns the latest elapsed deadline as retention_due_at."},
         "sort":{"type":"string","enum":["last_revision","name","publish_date","created"],"description":"Newest revision first by default."},
         "page":{"type":"integer","minimum":1},
@@ -1735,10 +1732,17 @@ fn list_schema() -> Value {
     }})
 }
 fn document_output() -> Value {
-    json!({"type":"object","description":"A document: id, name, publish_date, source, external_url, category, sub_category, document_type, status, expires_on, sync_id, related_document_id, related_revision_id, relation, revision, last_revision_at, company_id, created_by, created_by_principal (set when a system principal filed it; created_by is then 0), created_at, updated_at, version and path. expiry_reminder is null without a date, otherwise its status is missing, unavailable, open or closed. Visible tasks include activity_id, assignee_user_id and due_at. get adds revisions (newest first, each with scan_status; download_path for browser download on clean files, and manager-visible Base retention state; use core.document.read_file to read a clean file inline) and related records {kind, id, label, path}."})
+    json!({"type":"object","description":"A document: id, name, publish_date, source, external_url, category, sub_category, document_type, status, expires_on, sync_id, related_document_id, related_revision_id, relation, revision, last_revision_at, company_id, created_by, created_by_principal (set when a system principal filed it; created_by is then 0), created_at, updated_at, version and path. expiry_reminder is null without a date, otherwise its status is missing, stale, private, unavailable, open or closed (with optional reason on missing/stale; visible tasks include activity_id, assignee_user_id, due_at, reminder_minutes, alerts_can_run and site_reminders_off). get adds revisions (newest first, each with scan_status; download_path for browser download on clean files, and manager-visible Base retention state; use core.document.read_file to read a clean file inline) and related records {kind, id, label, path}."})
 }
 fn list_output() -> Value {
-    json!({"type":"object","description":"documents (each with latest_scan_status and, when due, retention_due_at), total, page and page_size."})
+    json!({"type":"object","description":"documents (each with expiry_reminder, latest_scan_status and, when due, retention_due_at), total, page and page_size."})
+}
+fn set_reminder_schema() -> Value {
+    json!({"type":"object","required":["id","version"],"properties":{
+        "id":{"type":"integer","minimum":1,"description":"The document's ID."},
+        "version":{"type":"integer","minimum":1,"description":"The document's stored version."},
+        "assignee_user_id":{"type":"integer","minimum":1,"description":"Active staff account with access to this document. Defaults to you."}
+    }})
 }
 fn upload_link_schema() -> Value {
     json!({"type":"object","properties":{
@@ -1803,6 +1807,62 @@ impl WriteHandler for CreateUploadLink {
     }
 }
 
+struct SetReminder;
+impl WriteHandler for SetReminder {
+    fn owner(&self) -> &'static str {
+        crate::MODULE
+    }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record_input(
+            "/documents/{id}",
+            "/id",
+        ))
+    }
+    fn preview<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let assignee = input.get("assignee_user_id").and_then(Value::as_i64);
+            let plan = owner()?
+                .preview_set_reminder(client, scope, id(input)?, version(input)?, assignee)
+                .await
+                .map_err(|e| invalid(e, "", "assignee_user_id"))?;
+            let mut result = json!({
+                "document_id": plan.document.id,
+                "expires_on": plan.document.expires_on.map(|d| d.to_string()),
+                "assignee_user_id": plan.assignee_user_id,
+                "due_at": plan.due_at.to_string(),
+                "replaces_existing": plan.replaces_existing,
+            });
+            if let Some(alerts) = plan.alerts_can_run {
+                result["alerts_can_run"] = json!(alerts);
+            }
+            if let Some(off) = plan.site_reminders_off {
+                result["site_reminders_off"] = json!(off);
+            }
+            Ok(result.into())
+        })
+    }
+    fn commit<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let assignee = input.get("assignee_user_id").and_then(Value::as_i64);
+            let document = owner()?
+                .set_reminder(tx, scope, id(input)?, version(input)?, assignee)
+                .await
+                .map_err(|e| invalid(e, "", "assignee_user_id"))?;
+            Ok(with_reminder(tx.sql(), scope, &document).await?.into())
+        })
+    }
+}
+
 static LIST: List = List;
 static GET: Get = Get;
 static READ_FILE: ReadFile = ReadFile;
@@ -1820,6 +1880,7 @@ static MARK: Mark = Mark;
 static COPY: Copy = Copy;
 static MERGE_HANDLER: Merge = Merge;
 static CREATE_UPLOAD_LINK: CreateUploadLink = CreateUploadLink;
+static SET_REMINDER: SetReminder = SetReminder;
 const KEYWORDS: &[&str] = &[
     "document",
     "file",
@@ -1839,6 +1900,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "core/document.operations", 
         Operation { key: "core.document.create", title: "Create a document", summary: "A document from a file you stored or send, or an external https link, optionally related to records. A system principal may set company_id to a company its grant names.", keywords: &["document", "file", "revision", "agreement", "attachment", "crm", "attach a file", "upload a document", "keep a PDF or photo with a customer"], capability: MANAGE, input: create_schema, output: review_output, handler: Handler::SafeWrite(&CREATE), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.document.upload_link", title: "Make a short-lived upload link", summary: "A single-use URL that accepts one file without the connection's bearer token, for an AI app whose client cannot send raw HTTP. The file still follows the Documents type, size, scan and permission rules.", keywords: KEYWORDS, capability: MANAGE, input: upload_link_schema, output: upload_link_output, handler: Handler::SafeWrite(&CREATE_UPLOAD_LINK), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.document.update", title: "Change a document", summary: "Change the fields named in patch, using the stored version.", keywords: KEYWORDS, capability: MANAGE, input: update_schema, output: review_output, handler: Handler::SafeWrite(&UPDATE), channels: Channels::Every, step_up: &[] },
+        Operation { key: "core.document.reminder.set", title: "Set or assign a renewal reminder", summary: "Create or hand over the renewal reminder task for an expiring document to an active colleague with access to it.", keywords: &["document", "expiry", "renewal", "reminder", "cover", "assign"], capability: MANAGE, input: set_reminder_schema, output: review_output, handler: Handler::SafeWrite(&SET_REMINDER), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.document.add_revision", title: "Add a revision", summary: "A new file (or link) for a document, with a change log.", keywords: KEYWORDS, capability: MANAGE, input: revision_schema, output: review_output, handler: Handler::SafeWrite(&ADD_REVISION), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.document.link", title: "Relate a document to a record", summary: "Link a document to a record in any area, such as a company or a contact.", keywords: KEYWORDS, capability: MANAGE, input: link_schema, output: review_output, handler: Handler::SafeWrite(&LINK), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.document.unlink", title: "Remove a document's link to a record", summary: "The document stays; only its link to the record goes.", keywords: KEYWORDS, capability: MANAGE, input: link_schema, output: review_output, handler: Handler::SafeWrite(&UNLINK), channels: Channels::Every, step_up: &[] },

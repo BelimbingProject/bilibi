@@ -3,7 +3,7 @@
 //! document and New document dialogs, and Export CSV of the filtered metadata.
 use super::{
     dialog::{self, NewDocument, QuickDocument},
-    event, file_path, filter_of, no_desk_alert, no_desk_empty, path, related_of, render,
+    event, file_path, filter_of, no_desk_alert, no_desk_empty, path, related_of, reminder, render,
     BrowserZone, Clock, Pages, Region, INDEX,
 };
 use crate::{
@@ -89,6 +89,7 @@ fn columns() -> Result<ListColumns> {
             BuiltinColumn::new("status", "Status").grid_field("documents.status"),
             BuiltinColumn::new("marks", "Marks"),
             BuiltinColumn::new("expires", "Expires").grid_field("documents.expires_on"),
+            BuiltinColumn::new("reminder", "Reminder"),
             BuiltinColumn::new("retention", "Retention ended"),
             BuiltinColumn::new("revision", "Revision").grid_field("documents.revision"),
             BuiltinColumn::new("publish_date", "Published")
@@ -119,13 +120,14 @@ fn with_all(label: &str, mut options: Vec<Choice>) -> Vec<Choice> {
     options
 }
 
-struct RowState {
+struct RowState<'a> {
     marks: Marks,
     can_delete: bool,
     can_download: bool,
     can_preview: bool,
     retention_due_at: Option<SystemTime>,
     today: Date,
+    reminder: Option<&'a crate::ExpiryReminder>,
 }
 
 enum Notice {
@@ -410,7 +412,7 @@ impl Index {
         clock: &Clock,
         d: &Document,
         latest: Option<&crate::Revision>,
-        state: RowState,
+        state: RowState<'_>,
     ) -> Result<FlexRow> {
         let RowState {
             marks,
@@ -419,6 +421,7 @@ impl Index {
             can_preview,
             retention_due_at,
             today,
+            reminder,
         } = state;
         let id = d.id.to_string();
         let file = match (d.source, latest) {
@@ -493,6 +496,15 @@ impl Index {
                 }),
             )
             .slot(
+                "reminder",
+                reminder::list_cell(
+                    clock,
+                    d.id,
+                    reminder,
+                    self.columns.mode() == bilibi_ui::flex_table::RowMode::Compact,
+                )?,
+            )
+            .slot(
                 "retention",
                 match retention_due_at.and_then(|at| Timestamp::try_from(at).ok()) {
                     Some(at) => clock.html(&format!("documents-{id}-retention"), at)?,
@@ -548,6 +560,11 @@ impl Index {
             .await?;
         let ids: Vec<i64> = page.entries.iter().map(|d| d.id).collect();
         let marks = self.pages.documents.marks(db, scope, &ids).await?;
+        let reminders = self
+            .pages
+            .documents
+            .reminders(db, scope, &page.entries)
+            .await?;
         let may_manage = self.pages.documents.may_manage(db, scope).await?;
         let has_desk = scope.current_company().is_some();
         let can_manage_desks = if may_manage && !has_desk {
@@ -598,6 +615,7 @@ impl Index {
                                 .is_some_and(FileBody::previewable),
                         retention_due_at: page.retention_due_at.get(&d.id).copied(),
                         today: today[&d.company_id],
+                        reminder: reminders.get(&d.id),
                     },
                 )
             })
@@ -723,6 +741,7 @@ impl Index {
                         Choice::new("Any expiry", "all"),
                         Choice::new("Expired", "expired"),
                         Choice::new("Expiring in 30 days", "soon"),
+                        Choice::new("Needs a reminder", "needs_reminder"),
                     ],
                 )
                 .grid_field("documents.expires_on"),

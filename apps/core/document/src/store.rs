@@ -33,7 +33,7 @@ use std::{
 };
 use tokio_postgres::{types::ToSql, Row, Transaction};
 
-pub(crate) const COLUMNS: &str = "d.id,d.company_id,d.name,d.publish_date::text AS publish_date,d.source,d.external_url,d.category,d.sub_category,d.document_type,d.status,d.expires_on::text AS expires_on,d.expiry_activity_id,d.expiry_user_id,d.custom_fields,d.sync_id,d.related_document_id,d.related_revision_id,d.relation,d.revision,d.last_revision_at,d.created_by,d.created_by_principal,d.created_at,d.updated_at,d.deleting_at,d.version";
+pub(crate) const COLUMNS: &str = "d.id,d.company_id,d.name,d.publish_date::text AS publish_date,d.source,d.external_url,d.category,d.sub_category,d.document_type,d.status,d.expires_on::text AS expires_on,d.expiry_activity_id,d.expiry_user_id,d.expiry_reminder_reason,d.custom_fields,d.sync_id,d.related_document_id,d.related_revision_id,d.relation,d.revision,d.last_revision_at,d.created_by,d.created_by_principal,d.created_at,d.updated_at,d.deleting_at,d.version";
 pub(crate) const REVISION_COLUMNS: &str = "r.id,r.document_id,r.revision,r.name,r.artifact_id,r.file_name,r.content_type,r.byte_size,r.sha256,r.external_url,r.change_log,r.label,r.replaces_revision_id,r.scan_status,r.created_by,r.created_by_principal,r.created_at";
 pub(crate) const LINK_COLUMNS: &str =
     "l.id,l.record_kind,l.record_id,l.linked_by,l.linked_by_principal,l.linked_at";
@@ -84,6 +84,7 @@ pub(crate) fn from_row(row: &Row) -> Result<Document> {
         expires_on: date(row.get("expires_on"))?,
         expiry_activity_id: row.get("expiry_activity_id"),
         expiry_user_id: row.get("expiry_user_id"),
+        expiry_reminder_reason: row.get("expiry_reminder_reason"),
         custom: row
             .get::<_, Value>("custom_fields")
             .as_object()
@@ -166,6 +167,7 @@ pub(crate) fn audit_values(d: &Document) -> Value {
         "expires_on": d.expires_on.map(|d| d.to_string()),
         "expiry_activity_id": d.expiry_activity_id,
         "expiry_user_id": d.expiry_user_id,
+        "expiry_reminder_reason": d.expiry_reminder_reason,
         "custom_fields": d.custom,
         "sync_id": d.sync_id,
         "related_document_id": d.related_document_id,
@@ -1037,13 +1039,22 @@ impl Store<'_> {
         } else {
             "$10::text IS NULL"
         };
-        let (days, expiry_condition) = if filter.expiry.is_some() {
-            (
+        let needs_reminder_ids: Option<Vec<i64>> =
+            if filter.expiry == Some(crate::ExpiryFilter::NeedsReminder) {
+                Some(self.needs_reminder_ids_on(client, scope).await?)
+            } else {
+                None
+            };
+        let (days, expiry_condition) = match filter.expiry {
+            Some(crate::ExpiryFilter::Expired | crate::ExpiryFilter::Soon) => (
                 "WITH days AS MATERIALIZED (SELECT company_id, base_company_today($1, company_id) AS today FROM (SELECT DISTINCT company_id FROM core_documents WHERE tenant_id=$1) filing)",
                 "EXISTS (SELECT 1 FROM days f WHERE f.company_id=d.company_id AND (($11::text = 'expired' AND d.expires_on < f.today) OR ($11::text = 'soon' AND d.expires_on >= f.today AND d.expires_on <= f.today + 30)))",
-            )
-        } else {
-            ("", "$11::text IS NULL")
+            ),
+            Some(crate::ExpiryFilter::NeedsReminder) => (
+                "",
+                "($11::text = 'needs_reminder' AND d.id = ANY($13::bigint[]))",
+            ),
+            None => ("", "$11::text IS NULL AND $13::bigint[] IS NULL"),
         };
         let conditions = format!("d.tenant_id=$1 AND d.deleting_at IS NULL
              AND EXISTS (SELECT 1 FROM core_document_access a WHERE a.tenant_id=d.tenant_id AND a.document_id=d.id AND a.can_view AND (a.expires_at IS NULL OR a.expires_at > now()) AND a.user_id=$2)
@@ -1057,7 +1068,7 @@ impl Store<'_> {
              AND ($12::bigint[] IS NULL OR d.id=ANY($12))");
         let marked = filter.marked.map(|m| m.code());
         let expiry = filter.expiry.map(|e| e.code());
-        let params: [&(dyn ToSql + Sync); 12] = [
+        let params: [&(dyn ToSql + Sync); 13] = [
             &reader.tenant,
             &reader.user,
             &related_kind,
@@ -1070,6 +1081,7 @@ impl Store<'_> {
             &marked,
             &expiry,
             &due_ids,
+            &needs_reminder_ids,
         ];
         let total: i64 = client
             .query_opt(
@@ -1709,7 +1721,8 @@ impl Store<'_> {
         .await?;
         self.scan_attached(tx, scope, &revision).await?;
         let document = if document.expires_on.is_some() {
-            self.refresh_reminder(tx, scope, &document, None).await?
+            self.refresh_reminder(tx, scope, &document, None, None, true)
+                .await?
         } else {
             document
         };
@@ -1879,12 +1892,12 @@ impl Store<'_> {
         }
         let tenant = scope.tenant();
         let before_activity = before.expiry_activity_id;
+        let before_owner = before.expiry_user_id;
+        let date_changed = after.expires_on != before.expires_on;
         // A rename must not replace another person's private task. An explicit
-        // repeat of the date can retry a task that was never created.
-        let refresh = after.expires_on != before.expires_on
-            || (patch.expires_on.is_some()
-                && after.expires_on.is_some()
-                && before_activity.is_none());
+        // repeat of the date retries a missing or stale reminder without
+        // replacing a live open or completed task.
+        let refresh = date_changed || (patch.expires_on.is_some() && after.expires_on.is_some());
         let updated = tx.mutate(move |sql| {
             Box::pin(async move {
                 let row = sql
@@ -1911,7 +1924,14 @@ impl Store<'_> {
         }
         if refresh {
             return self
-                .refresh_reminder(tx, scope, &updated, before_activity)
+                .refresh_reminder(
+                    tx,
+                    scope,
+                    &updated,
+                    before_activity,
+                    before_owner,
+                    date_changed,
+                )
                 .await;
         }
         Ok(updated)

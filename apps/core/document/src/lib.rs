@@ -58,6 +58,11 @@ pub(crate) use model::FieldError;
 pub use model::{
     Custom, Draft, Patch, RevisionInput, ScanStatus, Source, Upload, FILE_TYPES, FIRST_CHANGE_LOG,
 };
+pub use reminders::{
+    ExpiryReminder, ReminderPlan, ReminderStatus, SetReminderPlan, REASON_ACCESS_ENDED,
+    REASON_ASSIGNEE_INELIGIBLE, REASON_NO_ACTIVITY_ACCESS, REASON_SYSTEM_FILER,
+    REASON_TASK_MISSING, REASON_TASK_UNLINKED,
+};
 
 pub const MODULE: &str = "core/document";
 pub const SERVICE: &str = "core/document.documents";
@@ -101,8 +106,10 @@ pub struct Document {
     pub expires_on: Option<Date>,
     /// The Core Activity task that reminds of the expiry, when there is one.
     pub expiry_activity_id: Option<i64>,
-    /// Whose task that is: the person who set the expiry date.
+    /// Whose task that is: the person who set or covers the renewal reminder.
     pub expiry_user_id: Option<i64>,
+    /// Why an automatic reminder task was skipped or dropped, when known.
+    pub expiry_reminder_reason: Option<String>,
     /// The tenant's custom field values (`base/custom_fields`).
     pub custom: Custom,
     pub sync_id: Option<String>,
@@ -289,18 +296,22 @@ pub enum ExpiryFilter {
     Expired,
     /// Expires within the next 30 days.
     Soon,
+    /// Has an expiry date without a live linked reminder whose owner still has access.
+    NeedsReminder,
 }
 impl ExpiryFilter {
     pub fn code(self) -> &'static str {
         match self {
             Self::Expired => "expired",
             Self::Soon => "soon",
+            Self::NeedsReminder => "needs_reminder",
         }
     }
     pub fn parse(code: &str) -> Option<Self> {
         match code {
             "expired" => Some(Self::Expired),
             "soon" => Some(Self::Soon),
+            "needs_reminder" => Some(Self::NeedsReminder),
             _ => None,
         }
     }
@@ -1601,6 +1612,90 @@ impl Documents {
         self.store().unshare_customer(tx, &scope, id, share).await
     }
 
+    /// Resolves renewal reminder state for `documents` in one batch.
+    pub async fn reminders(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        documents: &[Document],
+    ) -> Result<HashMap<i64, ExpiryReminder>> {
+        let client = db.get().await?;
+        self.reminders_on(&**client, scope, documents).await
+    }
+
+    /// [`Documents::reminders`] on the caller's connection or transaction.
+    pub async fn reminders_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        documents: &[Document],
+    ) -> Result<HashMap<i64, ExpiryReminder>> {
+        let scope = self.fresh(client, scope).await?;
+        self.store()
+            .resolve_reminders_on(client, &scope, documents)
+            .await
+    }
+
+    /// Describes what creating or updating `expires_on` would do to the
+    /// document's renewal reminder, without writing.
+    pub async fn preview_expiry_plan(
+        &self,
+        client: &dyn ReadClient,
+        scope: &Scope,
+        before: Option<&Document>,
+        after_expires_on: Option<Date>,
+        explicit_date_in_patch: bool,
+    ) -> Result<Option<ReminderPlan>> {
+        self.store()
+            .preview_expiry_plan(
+                client,
+                scope,
+                before,
+                after_expires_on,
+                explicit_date_in_patch,
+            )
+            .await
+    }
+
+    /// Checks `set_reminder` without writing.
+    pub async fn preview_set_reminder(
+        &self,
+        client: &dyn ReadClient,
+        scope: &Scope,
+        id: i64,
+        version: i64,
+        assignee_user_id: Option<i64>,
+    ) -> WriteResult<SetReminderPlan> {
+        self.store()
+            .preview_set_reminder(client, scope, id, version, assignee_user_id)
+            .await
+    }
+
+    /// Sets or hands over a document's renewal reminder atomically under the
+    /// document lock and version fence.
+    pub async fn set_reminder(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        id: i64,
+        version: i64,
+        assignee_user_id: Option<i64>,
+    ) -> WriteResult<Document> {
+        let scope = self.fresh(tx.sql(), scope).await?;
+        self.store()
+            .set_reminder(tx, &scope, id, version, assignee_user_id)
+            .await
+    }
+
+    /// Whether the reader holds `core.activity.manage` (for offering Set
+    /// reminder and Assign cover on the page).
+    pub async fn may_manage_activities(&self, db: &Db, scope: &Scope) -> Result<bool> {
+        let client = db.get().await?;
+        let scope = self.fresh(&**client, scope).await?;
+        Ok(scope.principal().is_none()
+            && bilibi_authz::holds_proof(&**client, &scope, bilibi_activity::MANAGE).await?)
+    }
+
     /// The customer share `unshare_customer` would revoke, without writing.
     pub async fn preview_unshare_customer(
         &self,
@@ -1681,6 +1776,7 @@ inventory::submit! { Module {
         ("core-document-019-upload-links", include_str!("../migrations/019-upload-links.sql")),
         ("core-document-020-duplicate-lookups", include_str!("../migrations/020-duplicate-lookups.sql")),
         ("core-document-021-system-filer", include_str!("../migrations/021-system-filer.sql")),
+        ("core-document-022-expiry-reminder-reason", include_str!("../migrations/022-expiry-reminder-reason.sql")),
     ],
     services: &[Service { id: SERVICE, factory: |s| {
         files::bind(s.get("base/tenancy.parties")?)?;
@@ -1772,5 +1868,6 @@ bilibi_table_columns::owned_table! { "core/document",
         ])
         .exclude(&[
             ("sync_id", "An internal key of the program"),
+            ("expiry_reminder_reason", "Shown as part of the renewal reminder status"),
         ])
 }
