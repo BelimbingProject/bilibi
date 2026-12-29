@@ -325,7 +325,7 @@ impl Actor {
     pub fn user(&self) -> i64 {
         self.user
     }
-    /// The named system principal this scope runs as (`sbg.ax_import`,
+    /// The named system principal this scope runs as (`acme.ledger_import`,
     /// `scheduler`), sealed by `Authentication::for_principal`; `None` for an
     /// account. Audit shows it as `System · <principal>`.
     pub fn principal(&self) -> Option<&str> {

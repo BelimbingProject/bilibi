@@ -1,6 +1,6 @@
 //! How much of one person each tenant holds, so a person who works in several
-//! tenants is never offered more than a whole person of work between them
-//! (cx2027/bilibi-dom-cx#560). A staff sign-in is one installation-wide
+//! tenants is never offered more than a whole person of work between them.
+//! A staff sign-in is one installation-wide
 //! identity with one membership per tenant (ADR 21); each tenant reports a
 //! total share for its own membership and learns only whether the rest of the
 //! person still has room, never what the other tenants hold.

@@ -1,4 +1,4 @@
-//! Manual proof of cx2027/bilibi-dom-cx#560: one staff sign-in with a
+//! Manual proof that one staff sign-in with a
 //! membership in two tenants is never given more than a whole person of work
 //! between them, a tenant learns only a yes or no about the other, and each
 //! tenant's change is audited in that tenant alone. Run it against a migrated

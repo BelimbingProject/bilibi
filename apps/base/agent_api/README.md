@@ -217,7 +217,7 @@ Steps that name an existing record need no reference. A multi-step preview runs 
 [
   {"key":"core.company.create","input":{"name":"Acme Supplies","status":"active"}},
   {"key":"core.company.relationship.assign","input":{"source_organisation_id":42,"target_kind":"organisation","target_id":{"$ref":"1.id"},"role_id":7}},
-  {"key":"core.person.create","input":{"name":"Kam Pui Yue","kind":"human"}},
+  {"key":"core.person.create","input":{"name":"Tan Mei Lin","kind":"human"}},
   {"key":"core.affiliation.create","input":{"person_id":{"$ref":"3.id"},"organisation_id":{"$ref":"1.id"},"title":"Office contact"}},
   {"key":"core.address.company.create_and_attach","input":{"company_id":{"$ref":"1.id"},"address":{"line1":"12 Example Street"},"attachment":{"kinds":["headquarters"]}}}
 ]

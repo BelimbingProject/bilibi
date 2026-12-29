@@ -117,7 +117,7 @@ The same refusal mapping is shared by bulk updates: a `Refused` answer from the 
 
 The action count in the finish notice, the run's action fact and its **Action** result filter appear only for record types whose owner contributes `ImportResults`, or for a run that already recorded actions; the Imports list's **Actions completed** column appears only when a mounted record type contributes it, with `—` on other types' rows. Ordinary imports keep their created/updated/skipped/not-imported wording.
 
-This seam supports [CX lead import 117](https://github.com/cx2027/bilibi-dom-cx/issues/117); consumer registration and its application adoption remain separate.
+Each record type's owner registers its own consumer and adopts the seam in its application.
 
 ## A run
 
