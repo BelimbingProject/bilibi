@@ -271,7 +271,17 @@ async fn send(socket: &mut Socket, frame: Value) -> Result<Vec<Value>> {
         .send(Message::text(frame.to_string()))
         .await
         .map_err(internal)?;
-    Ok(frames(socket, 2).await)
+    let mut reply = Vec::new();
+    // A busy machine can take over 2 s to start answering, so wait up to 30 s.
+    for _ in 0..15 {
+        reply.extend(frames(socket, 2).await);
+        // The host also refreshes the page every 15 s; that answers no request.
+        reply.retain(|frame| !frame["request_id"].is_null());
+        if !reply.is_empty() {
+            break;
+        }
+    }
+    Ok(reply)
 }
 /// What a reply holds, by frame: `page`, `<panel>` for a rendered panel,
 /// `<panel>:empty` for an empty anchor and `error:<target>` for an error.
