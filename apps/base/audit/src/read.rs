@@ -215,18 +215,6 @@ pub struct RecentMutation {
     pub occurred_at: SystemTime,
 }
 
-/// Search text is literal: `%`, `_` and `\` match themselves.
-fn escape_like(text: &str) -> String {
-    let mut escaped = String::with_capacity(text.len());
-    for character in text.chars() {
-        if matches!(character, '%' | '_' | '\\') {
-            escaped.push('\\');
-        }
-        escaped.push(character);
-    }
-    escaped
-}
-
 /// Refuses an actor ID without the actor type that makes it one identity.
 fn check_actor(actor_type: &str, actor_id: Option<i64>) -> Result<()> {
     if actor_id.is_some_and(|id| id < 0 || !ACTOR_TYPES.contains(&actor_type)) {
@@ -259,7 +247,7 @@ pub async fn list_actions(
         return Err(Error::Invalid);
     }
     let tenant = scope.tenant();
-    let pattern = format!("%{}%", escape_like(search));
+    let pattern = bilibi_database::like_contains(search);
     let review_label = format!(
         "AI Connect · {}",
         bilibi_tenancy::AgentPermission::Review.saved_label()
@@ -647,7 +635,7 @@ pub async fn list_mutations(
     let tenant = scope.tenant();
     let prepared = (!search.is_empty()).then(|| {
         crate::search::PreparedSearch::new(
-            format!("%{}%", escape_like(search)),
+            bilibi_database::like_contains(search),
             &query.search_matches,
         )
     });

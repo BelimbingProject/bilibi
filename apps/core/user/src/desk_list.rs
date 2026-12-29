@@ -5,7 +5,7 @@ use bilibi_agent_api::{
     json::{Data, Output, Page},
     OperationClient, OperationFuture, ReadHandler,
 };
-use bilibi_database::{escape_like, Error, Result};
+use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use tokio_postgres::GenericClient;
@@ -77,7 +77,7 @@ async fn search(
             return Ok((Vec::new(), 0));
         }
     }
-    let pattern = (!query.search.is_empty()).then(|| format!("%{}%", escape_like(query.search)));
+    let pattern = (!query.search.is_empty()).then(|| bilibi_database::like_contains(query.search));
     let order = "lower(display_name) ASC, lower(COALESCE(company_name, '')) ASC, sort_id ASC";
     let matching = format!(
         "WITH selected_company AS ( \

@@ -42,13 +42,7 @@ impl Listing {
     ) -> Result<Self> {
         let reader = reader(client, scope).await?;
         let search = filter.search.trim().chars().take(200).collect::<String>();
-        let pattern = format!(
-            "%{}%",
-            search
-                .replace('\\', "\\\\")
-                .replace('%', "\\%")
-                .replace('_', "\\_")
-        );
+        let pattern = bilibi_database::like_contains(&search);
         Ok(Self {
             reader,
             shared: related_readable && filter.related.is_some(),

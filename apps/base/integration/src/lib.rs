@@ -668,13 +668,7 @@ impl Integration {
         let tenant = visible_tenant(client, scope).await?;
         let pattern = {
             let search = filter.search.trim();
-            (!search.is_empty()).then(|| {
-                let escaped = search
-                    .replace('\\', "\\\\")
-                    .replace('%', "\\%")
-                    .replace('_', "\\_");
-                format!("%{escaped}%")
-            })
+            (!search.is_empty()).then(|| bilibi_database::like_contains(search))
         };
         let actor = Some(filter.actor.trim()).filter(|actor| !actor.is_empty());
         let outcome = filter.outcome.map(Outcome::as_str);

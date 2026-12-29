@@ -154,7 +154,7 @@ impl ReadHandler for List {
             let plan = plan_for_target(bound, client, scope, target).await?;
             let area = text_field(input, "area");
             let module = text_field(input, "module");
-            let search = text_field(input, "search").to_lowercase();
+            let search = text_field(input, "search");
             let overridden_only = input
                 .get("overridden_only")
                 .and_then(Value::as_bool)
@@ -167,11 +167,15 @@ impl ReadHandler for List {
                 .filter(|field| module.is_empty() || field.module == module)
                 .filter(|field| !overridden_only || field.overridden)
                 .filter(|field| {
-                    search.is_empty()
-                        || field.key.to_lowercase().contains(&search)
-                        || field.editor.label.to_lowercase().contains(&search)
-                        || field.editor.help.to_lowercase().contains(&search)
-                        || field.editor.group.to_lowercase().contains(&search)
+                    bilibi_ui::matches_search(
+                        &search,
+                        &[
+                            field.key,
+                            field.editor.label,
+                            field.editor.help,
+                            field.editor.group,
+                        ],
+                    )
                 })
                 .map(|field| setting_json(bound, field))
                 .collect();

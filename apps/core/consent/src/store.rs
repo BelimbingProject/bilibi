@@ -599,13 +599,7 @@ pub(crate) async fn suppressions(
     filter: &SuppressionFilter,
 ) -> Result<SuppressionPage> {
     let search = filter.search.trim().to_lowercase();
-    let pattern = format!(
-        "%{}%",
-        search
-            .replace('\\', "\\\\")
-            .replace('%', "\\%")
-            .replace('_', "\\_")
-    );
+    let pattern = bilibi_database::like_contains(&search);
     let pattern = (!search.is_empty()).then_some(pattern);
     let channel = filter.channel.map(Channel::code);
     let reason = filter.reason.map(Reason::code);
@@ -668,13 +662,7 @@ pub(crate) async fn suppressions_in(
         });
     }
     let search = filter.search.trim().to_lowercase();
-    let pattern = format!(
-        "%{}%",
-        search
-            .replace('\\', "\\\\")
-            .replace('%', "\\%")
-            .replace('_', "\\_")
-    );
+    let pattern = bilibi_database::like_contains(&search);
     let pattern = (!search.is_empty()).then_some(pattern);
     let channel = filter.channel.map(Channel::code);
     let reason = filter.reason.map(Reason::code);

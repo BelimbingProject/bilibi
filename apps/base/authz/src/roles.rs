@@ -8,7 +8,6 @@
 //! are the user ids holding the role; Base does not join Core account names.
 //! Callers must already hold the route's capability (`admin.authz.role.list`
 //! or `.view`), which the host checks on every request and live event.
-use crate::decision_logs::escape_like;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::{ProofClient, Scope};
 use tokio_postgres::{types::ToSql, GenericClient};
@@ -135,7 +134,7 @@ pub async fn list(
         return Err(Error::Invalid);
     }
     let tenant = scope.tenant();
-    let pattern = format!("%{}%", escape_like(search));
+    let pattern = bilibi_database::like_contains(search);
     let mut filter = format!("r.tenant_id=$1 AND {VISIBLE}");
     let mut params: Vec<&(dyn ToSql + Sync)> = vec![&tenant, &companies];
     if !search.is_empty() {
@@ -638,7 +637,7 @@ pub async fn search_ids(
     if search.is_empty() || search.len() > MAX_SEARCH || !(1..=2000).contains(&limit) {
         return Ok(Vec::new());
     }
-    let pattern = format!("%{}%", escape_like(search));
+    let pattern = bilibi_database::like_contains(search);
     Ok(client
         .query(
             "SELECT id FROM roles WHERE tenant_id=$1 AND (name ILIKE $2 OR coalesce(code, '') ILIKE $2) ORDER BY id LIMIT $3",

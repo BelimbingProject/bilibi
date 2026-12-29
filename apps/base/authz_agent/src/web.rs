@@ -383,7 +383,7 @@ impl State {
     }
 
     fn schedule_card(&mut self, group: &Value) -> Result<(Html, usize)> {
-        let search = self.schedules.search.trim().to_lowercase();
+        let search = self.schedules.search.clone();
         let (sort, dir) = sort_of(&self.schedules, "name");
         let mut rows: Vec<ScheduleRow> = group["items"]
             .as_array()
@@ -462,7 +462,7 @@ impl State {
     }
 
     fn events_card(&mut self, group: &Value) -> Result<(Html, usize)> {
-        let search = self.events.search.trim().to_lowercase();
+        let search = self.events.search.clone();
         let (sort, dir) = sort_of(&self.events, "subscriber");
         let mut rows: Vec<EventRow> = group["items"]
             .as_array()

@@ -3,7 +3,7 @@
 //! for, on the caller's sealed connection.
 use crate::{
     contributions::TENANT_WIDE,
-    organisation::{display_name, escape_like, reaches, ARCHIVED},
+    organisation::{display_name, reaches, ARCHIVED},
 };
 use bilibi_authz::{authorize_proof, decide_proof};
 use bilibi_database::{Error, Result};
@@ -78,7 +78,7 @@ async fn named_matching(
     let pattern = search
         .map(|search| search.text.trim())
         .filter(|text| !text.is_empty())
-        .map(|text| format!("%{}%", escape_like(text)));
+        .map(bilibi_database::like_contains);
     let limit = search.map(|search| i64::try_from(search.limit).unwrap_or(i64::MAX));
     // The proof connection answers one row; a tenant's companies arrive as
     // one JSON array of tenant-scoped rows, never as client input.

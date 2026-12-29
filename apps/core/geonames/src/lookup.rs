@@ -156,7 +156,7 @@ impl Geonames {
     /// A bounded, searchable, sortable page of the Countries index.
     pub async fn page_countries(&self, db: &Db, query: &IndexQuery) -> Result<Page<CountryIndex>> {
         let n = Normal::<CountrySort>::of(query)?;
-        let pattern = n.search.as_deref().map(contains_pattern);
+        let pattern = n.search.as_deref().map(bilibi_database::like_contains);
         let filter = "($1::text IS NULL OR c.country ILIKE $1 OR c.iso ILIKE $1)";
         let client = db.get().await?;
         let total: i64 = client
@@ -186,7 +186,7 @@ impl Geonames {
     /// malformed value matches nothing rather than widening the query.
     pub async fn page_admin1(&self, db: &Db, query: &IndexQuery) -> Result<Page<Admin1Index>> {
         let n = Normal::<Admin1Sort>::of(query)?;
-        let pattern = n.search.as_deref().map(contains_pattern);
+        let pattern = n.search.as_deref().map(bilibi_database::like_contains);
         let (filter_iso, impossible) = match query.country_iso.as_deref().map(str::trim) {
             None | Some("") => (None, false),
             Some(value) => match normalize_iso(value) {
@@ -351,7 +351,7 @@ impl Geonames {
     /// country), each row with its provenance and revision.
     pub async fn page_postcodes(&self, db: &Db, query: &IndexQuery) -> Result<Page<PostcodeIndex>> {
         let n = Normal::<PostcodeSort>::of(query)?;
-        let pattern = n.search.as_deref().map(contains_pattern);
+        let pattern = n.search.as_deref().map(bilibi_database::like_contains);
         let from = format!(
             "{} WHERE ($1::text IS NULL OR p.postcode ILIKE $1 OR p.place_name ILIKE $1 \
              OR p.country_iso ILIKE $1 OR c.country ILIKE $1)",
@@ -435,7 +435,7 @@ impl Geonames {
         if prefix.chars().count() > MAX_POSTCODE {
             return Ok(Vec::new());
         }
-        let pattern = format!("{}%", escape_like(prefix));
+        let pattern = format!("{}%", bilibi_database::escape_like(prefix));
         let rows = self
             .lookup_rows(
                 client,
@@ -501,7 +501,7 @@ impl Geonames {
                 },
             },
         };
-        let escaped = escape_like(query);
+        let escaped = bilibi_database::escape_like(query);
         let (prefix, contains) = if query.is_empty() {
             (None, None)
         } else {

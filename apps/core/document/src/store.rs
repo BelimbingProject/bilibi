@@ -1006,13 +1006,7 @@ impl Store<'_> {
         let page_size = filter.page_size.clamp(1, 300);
         let offset = (filter.page.max(1) - 1).saturating_mul(page_size);
         let search = filter.search.trim().chars().take(200).collect::<String>();
-        let pattern = format!(
-            "%{}%",
-            search
-                .replace('\\', "\\\\")
-                .replace('%', "\\%")
-                .replace('_', "\\_")
-        );
+        let pattern = bilibi_database::like_contains(&search);
         let (related_kind, related_id) = related.as_ref().map_or((None, None), |r| {
             (Some(r.kind.as_str()), Some(r.id.as_str()))
         });

@@ -294,7 +294,7 @@ impl Narrow {
         Ok(Self {
             history,
             persons: Some(persons),
-            pattern: Some(format!("%{}%", organisation::escape_like(search))),
+            pattern: Some(bilibi_database::like_contains(search)),
         })
     }
 }

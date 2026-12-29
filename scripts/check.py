@@ -158,6 +158,11 @@ RULES = [
         "`PageContracts::submit`, so agents, bulk runs and rules pass the same checks (ADR 01).",
         # These define and consume the variants.
         ("apps/base/module_registry/", "apps/base/agent_api/src/page.rs"))),
+    ("hand-written LIKE escaping", pattern(
+        r"""replace\(\s*'%',\s*"\\\\%"|matches!\(\w+, '%' \| '_'""", (".rs",),
+        "Use `bilibi_database::like_contains(text)` (or `escape_like` for a prefix). Hand-written copies forgot `\\` "
+        "or dropped `%` and `_`, so people could not search for them (#1672).",
+        ("apps/base/database/",))),
 ]
 
 

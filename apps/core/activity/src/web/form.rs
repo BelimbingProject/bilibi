@@ -513,9 +513,7 @@ impl Dialog {
                     .await?
                     .into_iter()
                     .filter(|choice| {
-                        query.is_empty()
-                            || choice.label.to_lowercase().contains(&query.to_lowercase())
-                            || choice.value.to_lowercase().contains(&query.to_lowercase())
+                        bilibi_ui::matches_search(&query, &[&choice.label, &choice.value])
                     })
                     .take(20)
                     .map(|choice| (choice.value, choice.label))

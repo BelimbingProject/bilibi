@@ -412,13 +412,7 @@ pub(crate) async fn list(
     let page_size = filter.page_size.clamp(1, 100);
     let offset = (filter.page.max(1) - 1).saturating_mul(page_size);
     let search = filter.search.trim().chars().take(200).collect::<String>();
-    let pattern = format!(
-        "%{}%",
-        search
-            .replace('\\', "\\\\")
-            .replace('%', "\\%")
-            .replace('_', "\\_")
-    );
+    let pattern = bilibi_database::like_contains(&search);
     let related = filter.related.as_ref().filter(|r| {
         !r.kind.is_empty() && r.kind.len() <= 100 && !r.id.is_empty() && r.id.len() <= 64
     });

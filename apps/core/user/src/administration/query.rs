@@ -17,19 +17,6 @@ fn order(sort: Sort, descending: bool, prefix: &str) -> String {
     format!("{column} {direction} NULLS LAST, {prefix}id DESC")
 }
 
-/// `%`, `_` and `\` in the typed text match themselves (Bilibi's lists
-/// search for what was typed).
-fn escape_like(text: &str) -> String {
-    let mut escaped = String::with_capacity(text.len());
-    for character in text.chars() {
-        if matches!(character, '%' | '_' | '\\') {
-            escaped.push('\\');
-        }
-        escaped.push(character);
-    }
-    escaped
-}
-
 // Inline the two reads so the count skips display fields and PostgreSQL can
 // defer desk names until after LIMIT unless the reader sorts by them.
 const STATEMENT: &str = "WITH filtered_users AS NOT MATERIALIZED (
@@ -93,7 +80,7 @@ pub async fn list(
     let pattern = options
         .search
         .as_deref()
-        .map(|text| format!("%{}%", escape_like(text)));
+        .map(bilibi_database::like_contains);
     let limit = i64::try_from(options.page_size).map_err(|_| Error::Invalid)?;
     let offset = i64::try_from((options.page - 1).saturating_mul(options.page_size))
         .map_err(|_| Error::Invalid)?;

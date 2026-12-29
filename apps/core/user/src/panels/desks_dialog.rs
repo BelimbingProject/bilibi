@@ -2,7 +2,6 @@
 use super::render;
 use crate::desk_list::ACCOUNTS;
 use bilibi_agent_api::Error as ContractError;
-use bilibi_database::escape_like;
 use bilibi_database::{Error, Result};
 use bilibi_party_ids::OrganisationId;
 use bilibi_security::Scope;
@@ -132,7 +131,7 @@ async fn search_candidates(
 ) -> Result<Vec<PickedItem>> {
     if company {
         let trimmed = picker_query.trim();
-        let pattern = (!trimmed.is_empty()).then(|| format!("%{}%", escape_like(trimmed)));
+        let pattern = (!trimmed.is_empty()).then(|| bilibi_database::like_contains(trimmed));
         let limit = PICKER_LIMIT as i64;
         let rows = client
             .query(
@@ -166,16 +165,11 @@ async fn search_candidates(
             .into_iter()
             .map(|row| row.get(0))
             .collect();
-        let needle = picker_query.trim().to_ascii_lowercase();
         Ok(crate::desks::manageable_operating_companies(client, scope)
             .await?
             .into_iter()
             .filter(|entry| !assigned.contains(&entry.id))
-            .filter(|entry| {
-                needle.is_empty()
-                    || entry.name.to_ascii_lowercase().contains(&needle)
-                    || entry.code.to_ascii_lowercase().contains(&needle)
-            })
+            .filter(|entry| bilibi_ui::matches_search(picker_query, &[&entry.name, &entry.code]))
             .take(PICKER_LIMIT)
             .map(|entry| PickedItem {
                 id: entry.id,
