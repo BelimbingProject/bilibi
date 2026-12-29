@@ -512,9 +512,17 @@ impl Work<'_> {
             [] => Ok(create(input)),
             [candidate] => {
                 if structured {
-                    if let Err(error) = self.bulk.jobs.validate_supplied_fields(
-                        client, self.execution, import.create, &create_input(input.clone()),
-                    ).await {
+                    if let Err(error) = self
+                        .bulk
+                        .jobs
+                        .validate_supplied_fields(
+                            client,
+                            self.execution,
+                            import.create,
+                            &create_input(input.clone()),
+                        )
+                        .await
+                    {
                         return match refusal(&error, &self.offered) {
                             Some(message) => Ok(Planned::Refused(message)),
                             None => Err(error_of(error)),
@@ -557,7 +565,9 @@ impl Work<'_> {
                 }
                 let mut fields = Map::new();
                 for name in &self.registered.update_fields {
-                    if self.registered.custom.is_some_and(|binding| binding.update_field.rsplit('.').next() == Some(name.as_str())) {
+                    if self.registered.custom.is_some_and(|binding| {
+                        binding.update_field.rsplit('.').next() == Some(name.as_str())
+                    }) {
                         continue;
                     }
                     let value = input.get(name).cloned().or_else(|| {
@@ -577,7 +587,10 @@ impl Work<'_> {
                     }
                 }
                 update.insert(duplicates.update_id.into(), candidate[id_key].clone());
-                update.insert(duplicates.update_version.into(), candidate["version"].clone());
+                update.insert(
+                    duplicates.update_version.into(),
+                    candidate["version"].clone(),
+                );
                 if duplicates.update_fields.is_empty() {
                     update.extend(fields);
                 } else {
@@ -586,7 +599,10 @@ impl Work<'_> {
                 if let (Some(binding), Some(custom)) = (self.registered.custom, custom) {
                     if !custom.is_empty() {
                         match binding.update_field.split_once('.') {
-                            Some((holder, name)) => update.entry(holder).or_insert_with(|| json!({}))[name] = json!(custom),
+                            Some((holder, name)) => {
+                                update.entry(holder).or_insert_with(|| json!({}))[name] =
+                                    json!(custom)
+                            }
                             None => {
                                 update.insert(binding.update_field.into(), json!(custom));
                             }
@@ -603,9 +619,10 @@ impl Work<'_> {
                     {
                         continue;
                     }
-                    if input.get(&field.name).is_some_and(|value| {
-                        !value.is_null() && value.as_str() != Some("")
-                    }) {
+                    if input
+                        .get(&field.name)
+                        .is_some_and(|value| !value.is_null() && value.as_str() != Some(""))
+                    {
                         unapplied.push(&field.label);
                     }
                 }
