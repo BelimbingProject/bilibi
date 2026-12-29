@@ -1207,7 +1207,10 @@
   function following(el) {
     return ['INPUT', 'SELECT', 'TEXTAREA'].includes(el.tagName) && !!el.form
       && el.form.hasAttribute('data-change') && !preservedForms.has(el.form)
-      && !submitPassword(el) && !unanswered(el) && el !== document.activeElement;
+      && !submitPassword(el) && !unanswered(el)
+      // A touch selection can leave the scan box focused. Follow a cleared
+      // search after its reply, but never overwrite a newer code being typed.
+      && (el !== document.activeElement || (el.hasAttribute('data-scan') && !el.defaultValue && !protectDraft(el.form)));
   }
 
   function follow(el) {
