@@ -349,10 +349,14 @@ def released_on(slug, tag_object, commit):
 def require_gates(slug, commit):
     """The repository's own CI passed the mounted gates on the tagged commit."""
     runs = json.loads(github(['api', f'repos/{slug}/commits/{commit}/check-runs?per_page=100']))['check_runs']
-    gates = [run for run in runs if run['name'] == GATES_CHECK]
-    if any(run['conclusion'] == 'success' for run in gates):
+    gates = {}
+    for run in runs:
+        # A job that calls the shared workflow reports as `<job> / <called job>`.
+        if run['name'] == GATES_CHECK or run['name'].startswith(f'{GATES_CHECK} / '):
+            gates.setdefault(run['name'], []).append(run)
+    if gates and all(any(run['conclusion'] == 'success' for run in same) for same in gates.values()):
         return
-    if not gates or any(run['status'] != 'completed' for run in gates):
+    if not gates or any(run['status'] != 'completed' for same in gates.values() for run in same):
         raise Pending(f'the "{GATES_CHECK}" check has not finished on {commit[:12]}; it is tried again at the next run')
     raise Refused(f'the "{GATES_CHECK}" check did not pass on {commit[:12]}. Release a commit whose CI is green')
 
