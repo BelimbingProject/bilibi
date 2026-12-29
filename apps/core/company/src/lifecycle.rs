@@ -8,6 +8,7 @@ use crate::{organisation, Company, CompanyService, FieldError, WriteError, UPDAT
 use bilibi_audit::{record_action, Attribution};
 use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction};
+use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::Scope;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -211,6 +212,10 @@ pub async fn apply(
         };
         Ok((updated, vec![change]))
     })).await?;
+    if operation == Operation::Archive {
+        let company = OrganisationId::new(id).map_err(|_| Error::Internal)?;
+        crate::work_access::archived(tx, scope, company).await?;
+    }
     Ok(updated)
 }
 

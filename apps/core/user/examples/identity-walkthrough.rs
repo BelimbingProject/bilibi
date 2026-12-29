@@ -487,6 +487,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !bilibi_authz::has_effective_role(&**sql, &manager, 2, contractor.user()).await? {
         return Err("Provider-sourced role fixture was not effective".into());
     }
+    // Account 3 holds no desk, so it reaches company 2 only through All desks.
+    sql.batch_execute(
+        "UPDATE users SET all_desks=true WHERE tenant_id=1 AND id=3;
+         INSERT INTO authz_identity_roles(tenant_id,source,user_id,role_id)
+         VALUES(1,'walkthrough:archive',3,2)",
+    )
+    .await?;
     let other_desk_login = users
         .login(
             &mut *db,
@@ -769,6 +776,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         bilibi_authz::has_effective_role(&**sql, &manager, 2, contractor.user()).await?;
     let manual_role =
         bilibi_authz::has_effective_role(&**sql, &manager, 3, contractor.user()).await?;
+    let all_desks_role: bool = sql
+        .query_one(
+            "SELECT EXISTS(SELECT 1 FROM authz_identity_roles WHERE tenant_id=1 AND source='walkthrough:archive' AND user_id=3)",
+            &[],
+        )
+        .await?
+        .get(0);
     let reaches_archived =
         bilibi_company::reachable(&**sql, &archived_session, OrganisationId::new(2)?).await?;
     if other_desk.current_company().map(|id| id.get()) != Some(1)
@@ -779,14 +793,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         || !archived_desk
         || remembered_desk != Some(2)
         || !provider_role
+        || all_desks_role
         || !manual_role
         || !impersonation_audited
     {
         return Err("Company archive changed workplace access".into());
     }
     println!(
-        "Archive and opposite-company write completed; the archived company kept its desks, remembered choice, provider and manual roles and the sessions working there (read-only), other workplace access stayed, and the impersonation entry audit was kept: true"
+        "Archive and opposite-company write completed; the archived company kept its desks, remembered choice, desk holders' provider and manual roles and the sessions working there (read-only), other workplace access stayed, and the impersonation entry audit was kept: true"
     );
+    println!("An account with All desks and no desk there kept no provider role from the archived company: true");
+    // The later All desks checks start from an account without the grant.
+    sql.execute(
+        "UPDATE users SET all_desks=false WHERE tenant_id=1 AND id=3",
+        &[],
+    )
+    .await?;
     // Access to an archived company only narrows: a desk there can be
     // removed, and no new desk is given.
     users

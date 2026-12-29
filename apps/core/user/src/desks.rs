@@ -89,6 +89,40 @@ pub(crate) async fn holds_desk(
 }
 
 impl bilibi_company::WorkAccess for crate::UserService {
+    fn archived<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        company: OrganisationId,
+    ) -> ProofFuture<'a, ()> {
+        Box::pin(async move {
+            let holders = bilibi_authz::grants::Grants::company_identity_role_holders(
+                tx.sql(),
+                scope,
+                &[company.get()],
+            )
+            .await?;
+            if holders.is_empty() {
+                return Ok(());
+            }
+            let without_desk: Vec<i64> = tx
+                .sql()
+                .query(
+                    "SELECT holder FROM unnest($3::bigint[]) AS holder
+                     WHERE NOT EXISTS(SELECT 1 FROM user_desks d
+                     WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.user_id=holder)",
+                    &[&scope.tenant(), &company.get(), &holders],
+                )
+                .await?
+                .into_iter()
+                .map(|row| row.get(0))
+                .collect();
+            self.sso_grants
+                .revoke_company_identity_roles_in(tx, scope, company, &without_desk)
+                .await?;
+            Ok(())
+        })
+    }
     fn staffed<'a>(
         &'a self,
         client: &'a dyn ProofClient,
