@@ -394,7 +394,7 @@ setting!(
         validator: None,
         editor: editor(
             "Disk space warning (% free)",
-            "Warns when less of the disk is free.",
+            "Warns when the disk has less than this free.",
         ),
     }
 );
@@ -411,7 +411,7 @@ setting!(
         validator: None,
         editor: editor(
             "Stuck job warning (minutes)",
-            "Warns when a background job waits longer.",
+            "Warns when a job has waited this long.",
         ),
     }
 );
