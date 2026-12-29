@@ -4,6 +4,8 @@
 //! Opening a link never approves anything: only an explicit submit decides,
 //! approval records a non-expiring connection. The host proves the session before any adapter call and
 //! `AgentAccess` keeps the self-service gate; this file owns only page state.
+mod receipt;
+
 use crate::{
     connect_log::{self, Trail, Who},
     device_page::{DevicePage, DEVICE_TITLE},
@@ -265,7 +267,7 @@ impl BrowserReviewPage {
         }
     }
 
-    async fn html(&self, db: &Db, scope: &Scope, review: &BrowserReview) -> Result<String> {
+    async fn html(&self, db: &mut Db, scope: &Scope, review: &BrowserReview) -> Result<String> {
         let mut open = review.pending();
         let mut tenant_off = false;
         if open {
@@ -290,10 +292,23 @@ impl BrowserReviewPage {
                 .tenant_ai_enabled(db, review.tenant)
                 .await?;
         }
-        self.render(review, open, tenant_off)
+        let receipt = if review.pending() {
+            Html::EMPTY
+        } else {
+            self.pages
+                .review_receipt(db, scope, Some(&self.review), None)
+                .await?
+        };
+        self.render(review, open, tenant_off, receipt)
     }
 
-    fn render(&self, review: &BrowserReview, open: bool, tenant_off: bool) -> Result<String> {
+    fn render(
+        &self,
+        review: &BrowserReview,
+        open: bool,
+        tenant_off: bool,
+        receipt: Html,
+    ) -> Result<String> {
         let content = if open {
             let src = bilibi_ui::Assets::url("/assets/review-entries-v1.html");
             Html::render(&bilibi_ui::AppFrame {
@@ -302,6 +317,8 @@ impl BrowserReviewPage {
                 title: "Review entries",
             })
             .map_err(|_| Error::Internal)?
+        } else if !receipt.is_empty() {
+            receipt
         } else {
             let (title, reason) = if tenant_off {
                 (
@@ -354,12 +371,11 @@ impl BrowserReviewPage {
             Html::EMPTY
         };
         let header = Html::render(&bilibi_ui::Header {
-            title: Html::text("Review entries"),
-            subtitle: if open {
-                "Changes are checked as you edit."
-            } else {
-                "This review is no longer waiting for a decision."
-            },
+            title: Html::text(match review.status.as_str() {
+                "saved" | "edited_and_saved" => "Review complete",
+                "uncertain" => "Review receipt",
+                _ => "Review entries",
+            }),
             ..Default::default()
         })
         .map_err(|_| Error::Internal)?;
@@ -375,7 +391,7 @@ impl BrowserReviewPage {
         .map_err(|_| Error::Internal)
     }
 
-    async fn view(&self, db: &Db, scope: &Scope) -> Result<String> {
+    async fn view(&self, db: &mut Db, scope: &Scope) -> Result<String> {
         let review = self
             .pages
             .reviews
@@ -387,7 +403,7 @@ impl BrowserReviewPage {
 
     async fn event(
         &self,
-        db: &Db,
+        db: &mut Db,
         scope: &Scope,
         review: &BrowserReview,
         message: Value,
@@ -396,7 +412,7 @@ impl BrowserReviewPage {
             html: if review.pending() {
                 self.html(db, scope, review).await?
             } else {
-                self.render(review, true, false)?
+                self.render(review, true, false, Html::EMPTY)?
             },
             events: vec![(
                 "app-frame",
@@ -428,7 +444,7 @@ impl BrowserReviewPage {
             ));
         }
         Ok(LiveBody {
-            html: self.render(review, false, true)?,
+            html: self.render(review, false, true, Html::EMPTY)?,
             events,
             ..LiveBody::default()
         })
@@ -619,6 +635,10 @@ impl BrowserReviewPage {
             return Err(Error::Forbidden);
         }
         if message.get("method").and_then(Value::as_str) == Some("open") {
+            let mut card = review.card.clone();
+            if (scope.tenant(), scope.user()) != (review.tenant, review.user) {
+                card["other_tenant"] = json!(true);
+            }
             return self
                 .event(
                     db,
@@ -627,7 +647,7 @@ impl BrowserReviewPage {
                     json!({
                         "jsonrpc":"2.0",
                         "method":"ui/notifications/tool-result",
-                        "params":mcp::tool_result(review.card.clone(), false)
+                        "params":mcp::tool_result(card, false)
                     }),
                 )
                 .await;

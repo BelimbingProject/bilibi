@@ -256,7 +256,7 @@ addEventListener('message', event => {
             'The recheck must send the still-selected edit.');
         }
         const submission={rows:review_rows,browser:true,digest:'a'.repeat(64)};
-        reply({structuredContent:{valid:true,instance,submission,results:operations.map((_,index)=>({index,valid:true,preview:{}}))}});
+        reply({structuredContent:{valid:true,instance,submission,results:operations.map(({input},index)=>({index,valid:true,preview:{record:{name:input.name},path:'/activities'}}))}});
         if(input.name==='First')when('#approve[aria-disabled="false"]', approve => {
           if(liveSave) {
             const doc=frame.contentDocument;
@@ -694,6 +694,9 @@ addEventListener('message', event => {
             const receipt=link.closest('.receipt');
             expect(receipt.querySelector('p')?.textContent.startsWith('1 of 5') &&
               receipt.querySelector('li:nth-child(1)')?.textContent.includes('Not confirmed') &&
+              receipt.querySelector('li:nth-child(1)')?.textContent.includes('First') &&
+              receipt.querySelector('li:nth-child(3)')?.textContent.includes('Not attempted') &&
+              !frame.contentDocument.querySelector('#reviews article a, #editor input') &&
               link.pathname==='/companies/105',
               'A status check must restore only saved positions and their authorised links.');
             next();

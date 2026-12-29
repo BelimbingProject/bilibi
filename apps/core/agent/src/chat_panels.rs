@@ -105,9 +105,15 @@ pub(crate) async fn aside(
     scope: &Scope,
     presence: Html,
     bot_states: Option<&BotStates>,
+    uncertain_frame: Option<&str>,
 ) -> Result<Html> {
     let mut html = presence;
     html.push(&reviews(pages, db, scope).await?);
+    html.push(
+        &pages
+            .review_receipt(db, scope, None, uncertain_frame)
+            .await?,
+    );
     html.push(&offers(scope));
     if let Some(states) = bot_states {
         if states.has_any_connection() {
@@ -160,6 +166,7 @@ pub(crate) async fn turn_on(
 /// Answers one review card on the chat page. The returned events go to that
 /// card; the caller renders the chat page itself.
 pub(crate) async fn review_bridge(
+    uncertain_frame: &mut Option<String>,
     pages: &Pages,
     db: &mut Db,
     scope: &Scope,
@@ -177,7 +184,20 @@ pub(crate) async fn review_bridge(
         return Err(Error::Invalid);
     }
     let page = BrowserReviewPage::for_frame(pages.clone(), review.to_owned(), frame.to_owned());
-    page.answer(db, scope, payload).await
+    let answer = page.answer(db, scope, payload).await?;
+    // Keep the actual card through acknowledgement and subsequent live
+    // refreshes. A new mount has no checked draft and gets the receipt.
+    if answer.events.iter().any(|(_, event)| {
+        event
+            .pointer("/message/result/structuredContent/status")
+            .and_then(Value::as_str)
+            == Some("uncertain")
+    }) {
+        *uncertain_frame = Some(review.to_owned());
+    } else if answer.events.is_empty() && uncertain_frame.as_deref() == Some(review) {
+        *uncertain_frame = None;
+    }
+    Ok(answer)
 }
 
 struct OtherTenantRow {

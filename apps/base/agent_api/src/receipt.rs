@@ -405,7 +405,8 @@ impl Plans {
                 let (workplace, reference) = records.remove(&row)?;
                 Some((index, workplace, reference))
             });
-            self.resolve_review_receipt(tx, &live.scope, refs).await?
+            self.resolve_review_receipt(tx, &live.scope, refs, false)
+                .await?
         } else {
             let Some(scope) = self
                 .receipt_scope(tx, &live.scope, workplace, operations)
@@ -428,7 +429,7 @@ impl Plans {
                     Some((index, reference))
                 })
                 .collect();
-            self.resolve_receipt(tx, &scope, &refs, saved.answer.get("results"))
+            self.resolve_receipt(tx, &scope, &refs, saved.answer.get("results"), false)
                 .await?
         };
         if !results.is_empty() {
@@ -463,6 +464,7 @@ impl Plans {
         tx: &Transaction<'_>,
         live: &Scope,
         refs: impl Iterator<Item = (usize, Workplace, Value)>,
+        browser_labels: bool,
     ) -> Result<(Vec<Value>, Vec<Value>)> {
         let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
         for (index, workplace, reference) in refs {
@@ -483,8 +485,10 @@ impl Plans {
             let Some(scope) = self.receipt_scope(tx, live, workplace, &[]).await? else {
                 continue;
             };
-            let Some((group_results, group_links)) =
-                receipt_access(self.resolve_receipt(tx, &scope, &group, None).await)?
+            let Some((group_results, group_links)) = receipt_access(
+                self.resolve_receipt(tx, &scope, &group, None, browser_labels)
+                    .await,
+            )?
             else {
                 continue;
             };
@@ -507,6 +511,7 @@ impl Plans {
         scope: &Scope,
         refs: &[(usize, Value)],
         original: Option<&Value>,
+        browser_labels: bool,
     ) -> Result<(Vec<Value>, Vec<Value>)> {
         let mut results = Vec::new();
         let mut links = Vec::new();
@@ -541,6 +546,9 @@ impl Plans {
                     && original.is_none_or(|items| record["path"] == items[*index]["path"])
                 {
                     result["path"] = record["path"].clone();
+                    if browser_labels {
+                        result["label"] = record["label"].clone();
+                    }
                 }
                 results.push(result);
             }
