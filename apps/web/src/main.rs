@@ -335,6 +335,7 @@ async fn serve() -> Result<()> {
             // trail through the owning module, not through the workers.
             let software: Arc<bilibi_base::software::Software> =
                 app.services.get(bilibi_base::software::SERVICE)?;
+            let monitor = bilibi_base::monitor::Monitor::from_services(&app.services, &app.origin)?;
             let (stop, stopped) = tokio::sync::watch::channel(false);
             let loops = (command_name != Some("serve-pages")).then(|| {
                 // Each loop is a unit of work, released between its rounds.
@@ -354,6 +355,8 @@ async fn serve() -> Result<()> {
                     tokio::spawn(async move { perf.run(&pool, stopped).await })
                 };
                 let worker = tokio::spawn(executor.run(stopped.clone()));
+                // Runs beside the queue, which it watches.
+                let watching = tokio::spawn(monitor.run(pool.open(), stopped.clone()));
                 let readers = tokio::spawn(residents.run(stopped.clone()));
                 let ticker = tokio::spawn(scheduler.run(stopped));
                 (
@@ -364,6 +367,7 @@ async fn serve() -> Result<()> {
                     readers,
                     history,
                     ticker,
+                    watching,
                 )
             });
             let signal = stop.clone();
@@ -416,7 +420,16 @@ async fn serve() -> Result<()> {
                 staff_server.await.map_err(|_| Error::Internal)
             };
             let _ = stop.send(true);
-            if let Some((updates, settling, downloading, worker, readers, history, ticker)) = loops
+            if let Some((
+                updates,
+                settling,
+                downloading,
+                worker,
+                readers,
+                history,
+                ticker,
+                watching,
+            )) = loops
             {
                 updates.await.map_err(|_| Error::Internal)?;
                 settling.await.map_err(|_| Error::Internal)??;
@@ -425,6 +438,7 @@ async fn serve() -> Result<()> {
                 readers.await.map_err(|_| Error::Internal)??;
                 history.await.map_err(|_| Error::Internal)??;
                 ticker.await.map_err(|_| Error::Internal)??;
+                watching.await.map_err(|_| Error::Internal)?;
             }
             result?;
         }

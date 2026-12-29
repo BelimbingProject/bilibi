@@ -727,6 +727,7 @@ dependencies = [
  "bilibi-menu",
  "bilibi-menu-order",
  "bilibi-module-registry",
+ "bilibi-monitor",
  "bilibi-notifications",
  "bilibi-party-ids",
  "bilibi-perf",
@@ -1549,6 +1550,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "bilibi-monitor"
+version = "0.3.0"
+dependencies = [
+ "bilibi-base",
+ "bilibi-core",
+ "bilibi-database",
+ "bilibi-database-pool",
+ "bilibi-mail",
+ "bilibi-module-registry",
+ "bilibi-notifications",
+ "bilibi-queue",
+ "bilibi-schedule",
+ "bilibi-settings",
+ "bilibi-tenancy",
+ "bilibi-walkthrough-fixture",
+ "bilibi-web",
+ "inventory",
+ "libc",
+ "serde_json",
+ "tokio",
+ "tokio-postgres",
+]
+
+[[package]]
 name = "bilibi-notifications"
 version = "0.3.0"
 dependencies = [
@@ -2273,6 +2298,7 @@ dependencies = [
  "bilibi-mail",
  "bilibi-menu",
  "bilibi-module-registry",
+ "bilibi-monitor",
  "bilibi-perf",
  "bilibi-queue",
  "bilibi-residents",
