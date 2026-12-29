@@ -28,10 +28,10 @@ use bilibi_ui::{
     list_state::FILTERS_FORM,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Choice,
-    ColumnType, ColumnsOutcome, CreateButton, Field, FilterToolbar, FlashGroup, FlashMap, FlexRow,
-    FlexTable, Header, Html, InputKind, ListColumns, ListSpec, ListState, MultiSelect, NamedKind,
-    PageCounts, PageVariant, Pagination, RecordLink, RecordPicker, RowMode, SectionHeading,
-    SortDir, StatusKind, TableEmpty, ToolbarControl,
+    ColumnType, CreateButton, Field, FilterToolbar, FlashGroup, FlashMap, FlexRow, FlexTable,
+    Header, Html, InputKind, ListColumns, ListSpec, ListState, MultiSelect, NamedKind, PageCounts,
+    PageVariant, Pagination, RecordLink, RecordPicker, RowMode, SectionHeading, SortDir,
+    StatusKind, TableEmpty, ToolbarControl,
 };
 use std::{
     collections::HashMap,
@@ -595,19 +595,11 @@ impl LiveState<Scope, Error> for Roles {
                             }
                         }
                         Some("grid") => {
-                            let values = value
-                                .as_object()
-                                .into_iter()
-                                .flatten()
-                                .filter_map(|(key, value)| {
-                                    Some((key.clone(), value.as_str()?.to_owned()))
-                                })
-                                .collect();
-                            if let ColumnsOutcome::Sort(key) = self.columns.handle(&values) {
-                                if !self.state.next_sort(&key) {
-                                    return Err(Error::Invalid);
-                                }
-                            }
+                            let values = params::string_values_checked(value, params::FIELD_LIMIT)
+                                .map_err(Error::refused)?;
+                            self.columns
+                                .handle_sort(&values, &mut self.state)
+                                .ok_or(Error::Invalid)?;
                         }
                         Some("page") => self.state.put_page(get("page")),
                         _ => return Err(Error::Invalid),

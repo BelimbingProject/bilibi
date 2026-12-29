@@ -451,7 +451,7 @@ pub(crate) async fn calendar(
     page: i64,
     page_size: i64,
 ) -> Result<Calendar> {
-    if !(1..=100_000).contains(&page) || !(1..=MAX_ROWS).contains(&page_size) {
+    if !(1..=1_000_000).contains(&page) || !(1..=MAX_ROWS).contains(&page_size) {
         return Err(Error::Invalid);
     }
     let row = calendar_row(client, tenant, code).await?;
@@ -531,7 +531,7 @@ pub(crate) async fn holiday_set(
     to: Option<Date>,
     page: i64,
 ) -> Result<HolidaySet> {
-    if !(1..=100_000).contains(&page) {
+    if !(1..=1_000_000).contains(&page) {
         return Err(Error::Invalid);
     }
     let row = set_row(client, tenant, code).await?;

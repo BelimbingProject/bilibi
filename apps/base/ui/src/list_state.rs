@@ -336,6 +336,19 @@ impl ListState {
         }
         self.page = 1;
     }
+    /// Back to the unnarrowed list: no search, every filter on its default and
+    /// the first page. The sort and the page size stay, as does whatever the
+    /// owner keeps outside the list (the record a page is about). A list whose
+    /// "cleared" view is wider than a default says so afterwards with
+    /// [`Self::apply_filters`].
+    pub fn reset_filters(&mut self) {
+        self.search.clear();
+        for (key, filter) in &self.spec.filters {
+            self.filters
+                .insert(key.clone(), filter.default_value().to_owned());
+        }
+        self.page = 1;
+    }
     /// Whether the reader narrowed this list. A search, or a filter that is
     /// not its default, counts. The page and the sort do not.
     pub fn has_filters(&self) -> bool {

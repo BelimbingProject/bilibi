@@ -399,9 +399,7 @@ impl LiveState<Scope, Error> for Inbox {
                                     .map_err(Error::refused)?;
                             self.list.apply_filters(&values);
                         }
-                        "clear_filters" => self.list.apply_filters(&HashMap::from(
-                            ["search", "status", "source"].map(|key| (key.into(), String::new())),
-                        )),
+                        "clear_filters" => self.list.reset_filters(),
                         "page" => self.list.put_page(v.get("page").and_then(Value::as_str)),
                         "triage" | "promote" | "dismiss" => {
                             let id = params::positive_id(v.get("value").and_then(Value::as_str))

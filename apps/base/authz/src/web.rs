@@ -28,9 +28,9 @@ use bilibi_ui::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest,
     },
-    params, BadgeKind, BuiltinColumn, Card, ColumnType, ColumnsOutcome, FilterToolbar, FlexRow,
-    FlexTable, Header, Html, ListColumns, ListSpec, ListState, PageCounts, Pagination, RecordState,
-    RelatedRecord, SortDir, TableEmpty, ToolbarControl,
+    params, BadgeKind, BuiltinColumn, Card, ColumnType, FilterToolbar, FlexRow, FlexTable, Header,
+    Html, ListColumns, ListSpec, ListState, PageCounts, Pagination, RecordState, RelatedRecord,
+    SortDir, TableEmpty, ToolbarControl,
 };
 use std::{
     collections::{BTreeMap, HashMap},
@@ -683,19 +683,11 @@ impl LiveState<Scope, Error> for DecisionLogs {
                             }
                         }
                         Some("grid") => {
-                            let values = value
-                                .as_object()
-                                .into_iter()
-                                .flatten()
-                                .filter_map(|(key, value)| {
-                                    Some((key.clone(), value.as_str()?.to_owned()))
-                                })
-                                .collect();
-                            if let ColumnsOutcome::Sort(key) = self.columns.handle(&values) {
-                                if !self.state.next_sort(&key) {
-                                    return Err(Error::Invalid);
-                                }
-                            }
+                            let values = params::string_values_checked(value, params::FIELD_LIMIT)
+                                .map_err(Error::refused)?;
+                            self.columns
+                                .handle_sort(&values, &mut self.state)
+                                .ok_or(Error::Invalid)?;
                         }
                         Some("page") => self.state.put_page(get("page")),
                         _ => return Err(Error::Invalid),

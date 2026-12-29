@@ -1129,7 +1129,7 @@ pub async fn search(
     scope: &Scope,
     query: &SearchQuery,
 ) -> Result<SearchPage> {
-    if !(1..=100_000).contains(&query.page)
+    if !(1..=1_000_000).contains(&query.page)
         || !(1..=300).contains(&query.page_size)
         || query.search.chars().count() > 200
         || query.relationship.chars().count() > 64

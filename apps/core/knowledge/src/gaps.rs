@@ -483,7 +483,7 @@ impl Knowledge {
         query: &GapQuery,
     ) -> Result<GapPage> {
         let scope = self.fresh(client, scope, VIEW).await?;
-        if !(1..=100_000).contains(&query.page)
+        if !(1..=1_000_000).contains(&query.page)
             || !(1..=100).contains(&query.page_size)
             || query.text.chars().count() > 200
         {
