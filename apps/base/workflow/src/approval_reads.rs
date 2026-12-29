@@ -5,6 +5,7 @@ use crate::*;
 use bilibi_agent_api::{OperationClient, OperationFuture, ReadHandler};
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
+use bilibi_principal_directory::{PrincipalDirectory, PrincipalKind, PrincipalRef, Query};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -176,6 +177,20 @@ pub(crate) fn decode_cursor(s: &str) -> Option<PendingCursor> {
     }
 }
 impl ApprovalItem {
+    pub(crate) fn waiting_label(&self) -> &str {
+        self.waiting_label.as_deref().unwrap_or(&self.label)
+    }
+
+    pub(crate) fn amount_text(&self) -> Option<String> {
+        self.amount.as_ref().map(|amount| {
+            format!(
+                "{} {}",
+                bilibi_locale::money_in_full(amount.value, amount.value.scale()),
+                amount.currency
+            )
+        })
+    }
+
     /// The browser and To do propose the same versioned owner operation.
     pub(crate) fn decision_step(
         &self,
@@ -210,7 +225,10 @@ impl ApprovalItem {
     }
 }
 
-pub(crate) struct ApprovalTodos(pub Arc<Engine>);
+pub(crate) struct ApprovalTodos {
+    pub engine: Arc<Engine>,
+    pub directory: Arc<PrincipalDirectory>,
+}
 impl bilibi_notifications::TodoSource for ApprovalTodos {
     fn key(&self) -> &'static str {
         "base.workflow.approvals"
@@ -236,7 +254,7 @@ impl bilibi_notifications::TodoSource for ApprovalTodos {
                 return Err(Error::Forbidden);
             }
             let page = self
-                .0
+                .engine
                 .my_approvals_on(
                     &sql,
                     scope,
@@ -248,7 +266,6 @@ impl bilibi_notifications::TodoSource for ApprovalTodos {
                     query.since,
                 )
                 .await?;
-            sql.commit().await?;
             let mut batch = TodoBatch {
                 count: page.entries.len().min(BELL_APPROVALS),
                 more: page.entries.len() > BELL_APPROVALS || page.next_cursor.is_some(),
@@ -259,14 +276,29 @@ impl bilibi_notifications::TodoSource for ApprovalTodos {
                 ..Default::default()
             };
             if query.counts_only {
+                sql.commit().await?;
                 return Ok(batch);
             }
-            for item in page.entries.into_iter().take(BELL_APPROVALS) {
-                let case = self.0.approval_case(&item.request.case)?;
+            // Resolve only admitted requests, in one batch, never for a badge.
+            let requesters = page
+                .entries
+                .iter()
+                .take(BELL_APPROVALS)
+                .map(|item| PrincipalRef::new(PrincipalKind::User, item.request.initiator))
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(|_| Error::Invalid)?;
+            let names = self
+                .directory
+                .rank(&*sql, scope, &requesters, &Query::default())
+                .await
+                .map_err(|_| Error::Internal)?;
+            sql.commit().await?;
+            for (item, requester) in page.entries.into_iter().zip(requesters) {
+                let case = self.engine.approval_case(&item.request.case)?;
                 let seat = item.seats.first().ok_or(Error::Invalid)?;
                 let next = item.decision_step(case, seat, true)?;
                 batch.items.push(TodoItem {
-                    title: item.label,
+                    title: format!("{} · {}", names.label(requester), item.waiting_label()),
                     url: format!("/workflow/approvals/{}", item.request.id),
                     record_kind: item.request.subject_type,
                     record_id: item.request.subject_id.to_string(),

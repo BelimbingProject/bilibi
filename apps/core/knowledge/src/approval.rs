@@ -399,6 +399,12 @@ impl Reviews {
 }
 
 impl ApprovalAdapter for Reviews {
+    fn already_notifies_requester(&self, subject: &ApprovalSubject, requester: i64) -> bool {
+        // tell_author also says whether the article went live. A manager who
+        // submitted for the author still needs their own decision notice.
+        subject.preparers.accounts.contains(&requester)
+    }
+
     fn optional_approval(&self, case: &str) -> bool {
         case == CASE_KEY
     }

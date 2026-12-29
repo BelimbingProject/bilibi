@@ -39,7 +39,7 @@ impl BellGroup {
         }
         for (currency, value) in list.totals {
             heading.push_str(&format!(
-                " · {currency} {}",
+                " · {} {currency}",
                 bilibi_locale::money_in_full(value, value.scale())
             ));
         }
@@ -54,8 +54,8 @@ impl BellGroup {
                 if let Some(amount) = item.amount {
                     title.push_str(&format!(
                         " · {} {}",
-                        amount.currency,
-                        bilibi_locale::money_in_full(amount.value, amount.value.scale())
+                        bilibi_locale::money_in_full(amount.value, amount.value.scale()),
+                        amount.currency
                     ));
                 }
                 Ok(BellRow {
