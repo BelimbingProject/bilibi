@@ -10,6 +10,7 @@ use bilibi_tenancy::Scope;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{json, Value};
 use std::{
+    collections::HashMap,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -149,40 +150,74 @@ impl BulkData {
         scope: &Scope,
         run: &Run,
     ) -> Result<Availability> {
-        let Some(registered) = self.types.get(run.record_type.as_str()) else {
-            return Ok(Availability {
-                supported: false,
-                available: false,
-                deadline: None,
-            });
-        };
-        let supported = registered.undo.is_some();
+        self.undo_for_runs(client, scope, std::slice::from_ref(run))
+            .await?
+            .remove(&run.id)
+            .ok_or(Error::Internal)
+    }
+
+    pub(crate) async fn undo_for_runs(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        runs: &[Run],
+    ) -> Result<HashMap<i64, Availability>> {
+        let mut result = HashMap::new();
+        let mut candidates = Vec::new();
+        if runs.is_empty() {
+            return Ok(result);
+        }
         let days = self
             .settings
             .get_global(client, crate::UNDO_DAYS)
             .await?
             .as_i64()
             .ok_or(Error::Internal)?;
-        let deadline = run.finished_at.and_then(|at| {
-            at.checked_add(SignedDuration::from_hours(days.saturating_mul(24)))
-                .ok()
-        });
-        let has_created = client.query_opt(
-                "SELECT 1 FROM base_bulk_data_rows WHERE tenant_id=$1 AND run_id=$2 AND pass='run' AND outcome='create' AND record_id IS NOT NULL AND record_version IS NOT NULL AND undo_outcome IS NULL LIMIT 1",
-                &[&scope.tenant(), &run.id],
-            ).await?.is_some();
-        let available = supported
-            && !run.erased
-            && ((matches!(run.state, RunState::Completed | RunState::Cancelled)
-                && run.pass == Some(crate::Pass::Run)
-                && deadline.is_some_and(|at| at > Timestamp::now())
-                && has_created)
-                || (run.state == RunState::Undoing && (run.stopped || run.held)));
-        Ok(Availability {
-            supported,
-            available,
-            deadline,
-        })
+        let window = SignedDuration::from_hours(days.saturating_mul(24));
+        let now = Timestamp::now();
+        for run in runs {
+            let mut status = Availability {
+                supported: false,
+                available: false,
+                deadline: None,
+            };
+            if let Some(registered) = self.types.get(run.record_type.as_str()) {
+                status.supported = registered.undo.is_some();
+                status.deadline = run.finished_at.and_then(|at| at.checked_add(window).ok());
+                if status.supported && !run.erased {
+                    status.available = run.state == RunState::Undoing && (run.stopped || run.held);
+                    if matches!(run.state, RunState::Completed | RunState::Cancelled)
+                        && run.pass == Some(crate::Pass::Run)
+                        && status.deadline.is_some_and(|at| at > now)
+                    {
+                        candidates.push(run.id);
+                    }
+                }
+            }
+            result.insert(run.id, status);
+        }
+        // Keep the first-match index probe per run, in one round trip for the page.
+        if !candidates.is_empty() {
+            for row in client
+                .query(
+                    "SELECT r.id FROM unnest($2::bigint[]) r(id)
+                 CROSS JOIN LATERAL (
+                     SELECT 1 FROM base_bulk_data_rows
+                     WHERE tenant_id=$1 AND run_id=r.id AND pass='run' AND outcome='create'
+                       AND record_id IS NOT NULL AND record_version IS NOT NULL
+                       AND undo_outcome IS NULL LIMIT 1
+                 ) created",
+                    &[&scope.tenant(), &candidates],
+                )
+                .await?
+            {
+                result
+                    .get_mut(&row.get::<_, i64>(0))
+                    .ok_or(Error::Internal)?
+                    .available = true;
+            }
+        }
+        Ok(result)
     }
 
     pub(crate) async fn ready_undo(
