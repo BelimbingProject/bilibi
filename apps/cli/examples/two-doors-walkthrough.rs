@@ -19,6 +19,9 @@
 //! Each line says what was compared; a line starting `FAIL` makes the run
 //! exit non-zero. Environment: BILIBI_TWO_DOORS_DEMO=disposable, DATABASE_URL
 //! (an empty disposable database) and APP_ORIGIN (`http://127.0.0.1:<free port>`).
+#[path = "two-doors/receipt.rs"]
+mod receipt;
+
 use bilibi_agent::{AgentAccess, Decision, CLIENT_ID};
 use bilibi_axi::{run, Invocation};
 use bilibi_database::Db;
@@ -1758,6 +1761,22 @@ async fn main() -> Outcome {
         )
         .await?;
 
+        receipt::check(db, &app, &admin, &mut cli, &mut checks, &http_rev_id).await?;
+        let (status, refusal) = api_json(
+            &addr,
+            "POST",
+            "/api/v1/reviews/status",
+            &http_token,
+            &[],
+            Some(&json!({"review_id":http_rev_id,"wait_seconds":26})),
+        )
+        .await?;
+        checks.expect(
+            "HTTP rejects waits over 25 seconds",
+            status == 422 && refusal["fields"]["wait_seconds"].is_array(),
+            &refusal,
+        );
+
         println!("== To do and paged AI reviews: 6 and 100 pending reviews");
         db.get()
             .await?
@@ -1825,6 +1844,12 @@ async fn main() -> Outcome {
                     .to_owned(),
             );
         }
+        let (foreign, exit) = cli.json(&["review-status", &mcp_review_ids[0]]).await?;
+        checks.expect(
+            "the CLI cannot inspect a review from another connection of the same account",
+            exit == 1 && foreign["code"] == "NOT_FOUND" && foreign.get("status").is_none(),
+            &foreign,
+        );
         let (todos_6_cli, _) = cli.json(&["read", "core.user.todo.list"]).await?;
         let (todos_6_mcp, _) = mcp(
             &addr,

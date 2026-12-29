@@ -1,4 +1,4 @@
-//! Open an editable review through the same operation as MCP.
+//! Open an editable review and check its receipt through the same operations as MCP.
 use super::*;
 use bilibi_base::agent_api::{mcp::Session, open_review};
 
@@ -102,6 +102,40 @@ pub(super) async fn create(State(app): State<App>, request: Request) -> Response
             Some("agent_api.review_entries".into()),
             Vec::new(),
             result,
+        )
+        .await
+}
+
+pub(super) async fn status(State(app): State<App>, request: Request) -> Response {
+    let mut db = app.pool.open();
+    let trace = trace(&request);
+    let headers = request.headers().clone();
+    let fields = body(request).await;
+    let agent = match authenticate(&mut db, &app, &headers, &trace, None).await {
+        Ok(agent) => agent,
+        Err(refusal) => return refusal.into_response(),
+    };
+    let result = async {
+        let authority = Grant {
+            records: &app.api.records,
+            access: &app.api.access,
+            claims: &agent.claims,
+            trace: &agent.trace,
+        };
+        app.api
+            .reviews
+            .status(&mut db, &agent.scope, &fields?, &app.api.plans, &authority)
+            .await
+            .map_err(api_error)
+    }
+    .await;
+    agent
+        .answer(
+            &mut db,
+            &["review_status"],
+            Some("agent_api.review_status".into()),
+            Vec::new(),
+            with_record_urls(&app, result),
         )
         .await
 }

@@ -35,7 +35,7 @@ const DEFAULT_WAIT: u64 = 120;
 const REFRESH_MARGIN: u64 = 60;
 
 const USAGE: &str = "usage: bilibi-axi [command] [args] [flags]
-commands[12]:
+commands[13]:
   (none)                          where this machine is signed in, and what to run next
   login <address> [--name <app>]  start sign-in: prints a code and a link for the person
   login --wait [seconds]          finish sign-in once the person approved (default 120)
@@ -49,6 +49,7 @@ commands[12]:
   commit <ref> [--code-stdin]     write the operations saved under that ref; after it, repeat
                                   plan's arguments when plan says values were not saved
   review <key> [field=value ...] | review --file <path|-> [--replaces <id>]  open a Bilibi review link
+  review-status <id> [--wait seconds]  check the receipt or wait up to 25 seconds for a change
 flags[3]:
   --json           print the server's JSON instead of TOON
   --server <name>  use this saved sign-in instead of the last one
@@ -267,6 +268,7 @@ impl Cli {
             "plan" => self.plan(args).await,
             "commit" => self.commit(args).await,
             "review" => self.review(args).await,
+            "review-status" => self.review_status(args).await,
             other => Err(Problem::usage(format!("`{other}` is not a command"))),
         }
     }

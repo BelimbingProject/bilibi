@@ -115,22 +115,45 @@ impl Reviews {
         result
     }
 
-    pub(crate) async fn status(
+    /// Read the originating connection's receipt over HTTP or MCP. Reprove
+    /// the grant after a wait, without holding a connection while idle.
+    pub async fn status(
         &self,
         db: &mut Db,
         scope: &Scope,
-        id: &str,
-        wait_seconds: u64,
+        args: &serde_json::Map<String, Value>,
         plans: &Plans,
         authority: &dyn PlanAuthority,
     ) -> Result<Value> {
+        if args
+            .keys()
+            .any(|k| !matches!(k.as_str(), "review_id" | "wait_seconds"))
+        {
+            return Err(crate::invalid(
+                "input",
+                "Use only review_id and wait_seconds.",
+            ));
+        }
+        let id = args
+            .get("review_id")
+            .and_then(Value::as_str)
+            .filter(|id| crate::review::valid_review_id(id))
+            .ok_or_else(|| {
+                crate::invalid("review_id", "Use the ID returned when the review opened.")
+            })?;
+        let wait_seconds = match args.get("wait_seconds") {
+            None => 0,
+            Some(value) => value.as_u64().filter(|n| *n <= 25).ok_or_else(|| {
+                crate::invalid("wait_seconds", "Use a whole number from 0 to 25.")
+            })?,
+        };
         let mut receiver = self.changed.subscribe();
         let first = read(db, scope, id, plans, authority).await?;
         if !matches!(first["status"].as_str(), Some("open" | "refused")) || wait_seconds == 0 {
             return Ok(first);
         }
         db.release();
-        let wait = Duration::from_secs(wait_seconds.min(25));
+        let wait = Duration::from_secs(wait_seconds);
         let _ = tokio::time::timeout(wait, async {
             while let Ok(changed) = receiver.recv().await {
                 if changed == id {

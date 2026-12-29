@@ -1,4 +1,4 @@
-//! CLI command for editable write reviews and
+//! CLI commands for editable write reviews and
 //! local plan reference hashing (`input_ref` and `plan_ref`).
 use crate::{option, pairs, toon::Doc, Cli, Done, Problem, Reply};
 use serde_json::{json, Value};
@@ -137,9 +137,47 @@ impl Cli {
             .put("review_id", review_id)
             .put("review_url", review_url)
             .put_some("replaces", card.get("replaces").cloned())
-            .help(&[format!(
-                "Share {review_url} with the person so they can edit and save in Bilibi"
-            )]);
+            .help(&[
+                format!("Share {review_url} with the person so they can edit and save in Bilibi"),
+                wait_command(review_id),
+            ]);
         Ok(Reply { doc, raw: card })
     }
+
+    pub(crate) async fn review_status(&self, mut args: Vec<String>) -> Done {
+        let wait = option(&mut args, "--wait")?;
+        let [id] = args.as_slice() else {
+            return Err(Problem::usage("review-status <id> [--wait seconds]"));
+        };
+        let mut body = json!({"review_id": id});
+        if let Some(wait) = wait {
+            let seconds = wait
+                .parse::<u64>()
+                .ok()
+                .filter(|n| *n <= 25)
+                .ok_or_else(|| Problem::usage("--wait takes a whole number from 0 to 25"))?;
+            body["wait_seconds"] = json!(seconds);
+        }
+        let raw = self
+            .api("/reviews/status", Some(&body))
+            .await
+            .map_err(|mut problem| {
+                if problem.code == "NOT_FOUND" {
+                    problem.message = "This review is unavailable on this connection".into();
+                    problem.help =
+                        vec!["Check the review ID and use the sign-in that opened it".into()];
+                }
+                problem
+            })?;
+        let mut doc =
+            crate::commands::fields(Doc::default(), &raw, &["status", "review_id", "saved_rows"]);
+        if matches!(raw["status"].as_str(), Some("open" | "refused")) {
+            doc = doc.help(&[wait_command(id)]);
+        }
+        Ok(Reply { doc, raw })
+    }
+}
+
+fn wait_command(id: &str) -> String {
+    format!("Check the result with `bilibi-axi review-status {id} --wait 25`")
 }

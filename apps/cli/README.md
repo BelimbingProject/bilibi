@@ -34,13 +34,14 @@ bilibi-axi hello
 | `plan <key> [field=value ...]` or `plan --file <path\|->` | Checks writes without writing; prints the review and a `ref` | `POST /api/v1/plans` |
 | `commit <ref> [--code-stdin] [--without-review]` (plus `plan`'s arguments when values were not saved) | Sends the operations `plan` saved under the ref: asks for their review again, and writes when it is still the one reviewed (`--without-review` sends `without_review: true` when Permissions is **Save without asking** or **Full access**, or when `plan` answers `without_approval`) | `POST /api/v1/plans`, then `POST /api/v1/plans/commit` |
 | `review <key> [field=value ...] [--replaces <id>]` or `review --file <path\|-> [--replaces <id>]` | Opens a Bilibi review link the person can edit and approve | `POST /api/v1/reviews` |
+| `review-status <id> [--wait seconds]` | Reads the receipt immediately or waits up to 25 seconds for a change | `POST /api/v1/reviews/status` |
 
 - **Values.** `field=value` reads the value as JSON when it parses (`3`, `true`, `[1,2]`) and as text otherwise; write `field='"3"'` for the text 3. A `--file` can be a JSON list of `{"key":…,"input":{…}}` steps for `plan`, `read` or `review`. For one review operation applied to multiple entries, `review --file` also accepts a JSON object containing only `key` and `entries`. Pass replacement metadata through `--replaces`.
 - **Output** is [TOON](https://toonformat.dev): `key: value` lines, `name[N]{columns}:` tables and a `help[N]:` list of the next commands. `--json` prints the server's JSON instead.
 - **Exit codes:** 0 done, 1 refused or failed (`error:` and `code:` say why), 2 wrong usage. A list of several exits 0 even when some entries were refused.
 - **Self-report.** Set `BILIBI_AGENT_SELF_REPORT` to `harness/model-version-effort`; it is sent with every request as evidence, never authority (`apps/web/README.md`).
 
-Share the `review_url` from `review` so the person can edit and save in Bilibi. See [editable write reviews](../base/agent_api/README.md#editable-write-reviews) for the status and access rules.
+Share the `review_url` from `review` so the person can edit and save in Bilibi. Run `bilibi-axi review-status <review_id> --wait 25` with the same sign-in. Repeat the status check while the review is open. Report the confirmed rows and links as soon as the person saves. Never repeat the write to check the result. See [editable write reviews](../base/agent_api/README.md#editable-write-reviews) for the status and access rules.
 
 ### Reviewed writes and the ref
 
