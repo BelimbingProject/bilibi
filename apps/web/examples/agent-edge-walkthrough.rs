@@ -6,6 +6,8 @@
 //! loopback proxy would forward them for several senders (`X-Forwarded-For`):
 //! a discovery request that is recorded as before, a flood of unknown paths
 //! with no token, a flood of made-up tokens, the two budgets kept apart, a
+//! made-up token on an endpoint that checks none, a large body announced
+//! behind a made-up token and never sent, a
 //! concurrent load from many senders over their budgets, and the minute's refusals arriving in
 //! the audit log as counted rows. The default
 //! `agent_access.oauth_requests_per_minute` (60) applies. Each line says what
@@ -23,6 +25,7 @@ use tokio::{io::AsyncReadExt, io::AsyncWriteExt, net::TcpStream};
 
 const LIMIT: usize = 60;
 const DISCOVERY: &str = "/.well-known/oauth-authorization-server";
+const MADE_UP: &str = "made-up-token";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -209,6 +212,45 @@ async fn main() -> Result<()> {
     );
     tally(&mut expected, &[reply.status]);
 
+    println!("== a made-up token where no token is checked, from another sender");
+    aligned().await;
+    let before = exchanges(db).await?;
+    db.release();
+    let statuses = burst(
+        &addr,
+        DISCOVERY,
+        "198.51.100.4",
+        Some("Bearer made-up-token"),
+        LIMIT + 10,
+    )
+    .await;
+    let after = exchanges(db).await?;
+    db.release();
+    tally(&mut expected, &statuses);
+    run.expect(
+        "discovery keeps the no-token budget whatever header comes with it",
+        statuses[..LIMIT].iter().all(|s| *s == 200)
+            && statuses[LIMIT..].iter().all(|s| *s == 429)
+            && after - before == LIMIT as i64,
+        format!("{}, {} new rows", summary(&statuses), after - before),
+    );
+
+    println!("== a 1 MB body announced behind a made-up token, and never sent");
+    for (path, sender) in [
+        ("/api/v1/plans", "198.51.100.5"),
+        ("/api/v1/plans/commit", "198.51.100.5"),
+        ("/mcp", "198.51.100.6"),
+    ] {
+        let started = std::time::Instant::now();
+        let status = announce(&addr, path, sender).await;
+        tally(&mut expected, &[status]);
+        run.expect(
+            &format!("{path} answers the token before it waits for the body"),
+            status == 401,
+            format!("{status} in {} ms", started.elapsed().as_millis()),
+        );
+    }
+
     println!("== load: 700 requests, 100 at a time, from 10 senders, no token");
     aligned().await;
     let before = exchanges(db).await?;
@@ -360,6 +402,24 @@ impl Reply {
         self.headers
             .lines()
             .find_map(|l| l.strip_prefix(&format!("{name}: ")))
+    }
+}
+/// A POST that announces a 1 MB body behind a made-up token and sends none
+/// of it: the status answered within three seconds, or 0.
+async fn announce(addr: &str, path: &str, sender: &str) -> u16 {
+    let mut stream = TcpStream::connect(addr).await.expect("connect");
+    let request = format!(
+        "POST {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nX-Forwarded-For: {sender}\r\nAuthorization: Bearer {MADE_UP}\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nContent-Length: 1000000\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).await.expect("write");
+    let mut head = [0; 12];
+    match tokio::time::timeout(Duration::from_secs(3), stream.read_exact(&mut head)).await {
+        Ok(Ok(_)) => String::from_utf8_lossy(&head)
+            .split(' ')
+            .nth(1)
+            .and_then(|status| status.parse().ok())
+            .unwrap_or(0),
+        _ => 0,
     }
 }
 /// One GET on a fresh connection, as a loopback proxy forwards it for

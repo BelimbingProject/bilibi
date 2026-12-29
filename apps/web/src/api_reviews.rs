@@ -36,11 +36,12 @@ pub(super) async fn create(State(app): State<App>, request: Request) -> Response
     let db = &mut unit;
     let trace = trace(&request);
     let headers = request.headers().clone();
-    let fields = body(request).await;
     let agent = match authenticate(db, &app, &headers, &trace, None).await {
         Ok(agent) => agent,
         Err(refusal) => return refusal.into_response(),
     };
+    db.release();
+    let fields = body(request).await;
     let mut named = vec!["review_entries".to_owned()];
     let result = async {
         let fields = fields?;
@@ -110,11 +111,12 @@ pub(super) async fn status(State(app): State<App>, request: Request) -> Response
     let mut db = app.pool.open();
     let trace = trace(&request);
     let headers = request.headers().clone();
-    let fields = body(request).await;
     let agent = match authenticate(&mut db, &app, &headers, &trace, None).await {
         Ok(agent) => agent,
         Err(refusal) => return refusal.into_response(),
     };
+    db.release();
+    let fields = body(request).await;
     let result = async {
         let authority = Grant {
             records: &app.api.records,
