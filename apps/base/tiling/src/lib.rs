@@ -13,8 +13,8 @@ mod show;
 mod web;
 
 pub use show::{
-    admit_page, current_view, deliver, note_page, offers, page_target, queued, subscribe, Admit,
-    CurrentView, Delivery, Desk, Offer, Place, TileRef,
+    admit_page, current_view, deliver, note_page, offers, page_target, queued, subscribe,
+    subscribe_view, Admit, CurrentView, Delivery, Desk, Offer, Place, TileRef,
 };
 
 use bilibi_module_registry::contributions::{Access, Catalog, Method, Route, ROUTES};

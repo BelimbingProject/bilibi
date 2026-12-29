@@ -16,6 +16,8 @@ pub struct ThreadMessage {
     pub id: String,
     pub author: String,
     pub author_meta: String,
+    /// The record the message is about, as its pill; empty for none.
+    pub about: Html,
     pub status_badge: Html,
     pub when: Html,
     pub body: String,

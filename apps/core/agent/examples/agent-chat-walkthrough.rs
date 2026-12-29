@@ -2167,6 +2167,28 @@ async fn main() {
         .get(0)
     };
 
+    // Two messages about the person that hold no email or phone number, and one
+    // about somebody else: only the first two belong to the request.
+    let about_ids = ["1".repeat(32), "2".repeat(32), "3".repeat(32)];
+    {
+        let c = db.get().await.expect("db");
+        for (id, about, body) in [
+            (&about_ids[0], person_id.get(), "Linked question"),
+            (&about_ids[1], person_id.get(), "Linked answer"),
+            (&about_ids[2], person_id.get() + 1, "Unlinked question"),
+        ] {
+            c.execute(
+                "INSERT INTO core_agent_chat_messages \
+                   (id, conversation_id, tenant_id, user_id, direction, connection_id, body, status, about_kind, about_id) \
+                 SELECT $1, conversation_id, tenant_id, user_id, 'app', connection_id, $2, 'sent', 'person', $3::bigint::text \
+                 FROM core_agent_chat_messages WHERE id=$4",
+                &[id, &body, &about, &msg_erase.id],
+            )
+            .await
+            .expect("message about a person");
+        }
+    }
+
     // 10a. Run a real personal-data access (export) request and verify core/agent.chat exports both messages.
     let access_req = {
         let c = db.get_mut().await.expect("db");
@@ -2235,6 +2257,14 @@ async fn main() {
                 records_text.contains(&want_unheld) && records_text.contains(&want_held),
                 &format!("core/agent.chat export must include both subject messages (got={records_text})"),
             );
+            ensure(
+                records_text.contains("Linked question")
+                    && records_text.contains("Linked answer")
+                    && !records_text.contains("Unlinked question"),
+                &format!(
+                    "the export holds the messages about this person only (got={records_text})"
+                ),
+            );
             export_ok = true;
             break;
         }
@@ -2300,6 +2330,16 @@ async fn main() {
         .find(|(store, _, _)| *store == "core/agent.chat")
         .map(|(_, _, loc)| loc.candidates.len())
         .unwrap_or(0);
+    ensure(
+        located.iter().any(|(store, _, loc)| {
+            *store == "core/agent.chat"
+                && loc
+                    .kinds
+                    .iter()
+                    .any(|kind| kind.kind == "core/agent.chat_message" && kind.by_person == 2)
+        }),
+        "locate must count the messages about the person",
+    );
     ensure(
         chat_candidates >= 2,
         "core/agent.chat locate must find both candidate messages",
@@ -2452,6 +2492,26 @@ async fn main() {
                 "erasing a first message replaces the title derived from it",
             );
             println!("title after erasing its first message: {replaced}");
+            let linked: Vec<(String, bool)> = c
+                .query(
+                    "SELECT body, about_id IS NULL FROM core_agent_chat_messages \
+                     WHERE id = ANY($1) ORDER BY id",
+                    &[&about_ids.as_slice()],
+                )
+                .await
+                .expect("messages about a person")
+                .iter()
+                .map(|row| (row.get(0), row.get(1)))
+                .collect();
+            ensure(
+                linked
+                    == [
+                        ("[erased]".to_owned(), true),
+                        ("[erased]".to_owned(), true),
+                        ("Unlinked question".to_owned(), false),
+                    ],
+                &format!("erasure reaches the messages about the person only: {linked:?}"),
+            );
             erased_ok = true;
             break;
         }
@@ -3787,6 +3847,33 @@ async fn main() {
             &format!("other-company bot must not see company 1 workspace page: {cur_ws_other}"),
         );
 
+        // A page opened after the workspace is the current page, except for the
+        // chat tile, which goes with the tiles beside it.
+        bilibi_tiling::note_page(tenant_a, scope_a.user(), company_a, "/companies");
+        let seen = [false, true].map(|framed| {
+            bilibi_tiling::current_view(tenant_a, scope_a.user(), "/ai/chat", framed)
+                .map(|view| view.path)
+        });
+        ensure(
+            seen == [
+                Some("/companies".to_owned()),
+                Some("/companies/1?q=acme&focus=1".to_owned()),
+            ],
+            &format!("the page turned to last is the current one: {seen:?}"),
+        );
+        drop(desk);
+        let desk = bilibi_tiling::Desk::attach_tiles(
+            tenant_a,
+            scope_a.user(),
+            company_a,
+            vec![bilibi_tiling::TileRef {
+                id: "t-comp".into(),
+                path: "/companies/1?q=acme&focus=1".into(),
+                title: "Company 1".into(),
+                focused: true,
+            }],
+        );
+
         // Start fast queue executor to process core/agent-chat-push jobs.
         let (push_stop_tx, push_stop_rx) = tokio::sync::watch::channel(false);
         let push_executor = Executor::from_services(
@@ -3896,6 +3983,34 @@ async fn main() {
             &format!("pushed JSON payload mismatch: {pushed_json}"),
         );
 
+        // The message and its reply are both about the record on that page.
+        let about: Vec<(String, Option<String>, Option<String>)> = db
+            .get()
+            .await
+            .expect("db")
+            .query(
+                "SELECT direction, about_kind, about_id FROM core_agent_chat_messages \
+                 WHERE conversation_id=$1 ORDER BY seq",
+                &[&push_conv_id],
+            )
+            .await
+            .expect("records the messages are about")
+            .iter()
+            .map(|row| (row.get(0), row.get(1), row.get(2)))
+            .collect();
+        ensure(
+            about
+                == ["staff", "app"].map(|direction| {
+                    (
+                        direction.to_owned(),
+                        Some("company".to_owned()),
+                        Some("1".to_owned()),
+                    )
+                }),
+            &format!("a message and its reply are about the open record: {about:?}"),
+        );
+        println!("OK 12d: a message and its reply are about the record beside the chat");
+
         // 12e. Transient 503 retries with identical message_id and then delivers (queued -> delivered),
         //      even when the 2xx reply body exceeds the 4 KB read cap.
         hook_state.hits.lock().unwrap().clear();
@@ -3909,10 +4024,30 @@ async fn main() {
                 &mut db,
                 &scope_push,
                 &push_conv_id,
-                "@demo-push-bot retry check",
+                bilibi_agent::Outgoing {
+                    body: "@demo-push-bot retry check",
+                    with_page: false,
+                    framed: false,
+                },
             )
             .await
             .expect("send retry_msg");
+        let without_page: bool = db
+            .get()
+            .await
+            .expect("db")
+            .query_one(
+                "SELECT about_kind IS NULL AND page_context IS NULL \
+                 FROM core_agent_chat_messages WHERE id=$1",
+                &[&retry_msg.id],
+            )
+            .await
+            .expect("message without its page")
+            .get(0);
+        ensure(
+            without_page && retry_msg.about.is_none(),
+            "a message whose page the person left out carries no page and is about nothing",
+        );
         // Accelerate retryable backoff so the walkthrough completes promptly.
         let mut delivered_after_retry = false;
         for _ in 0..80 {

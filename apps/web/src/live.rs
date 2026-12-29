@@ -2068,10 +2068,12 @@ impl<S: Side> Session<S> {
         {
             return Err(Error::Invalid);
         }
+        let before = self.query.clone();
         self.query
             .retain(|key, _| prefixes.iter().any(|prefix| key.starts_with(prefix)));
         self.query.extend(std::mem::take(&mut body.query));
-        if !self.framed && S::records_opens() {
+        // A tab that only refreshes in the background was not turned to.
+        if self.query != before && !self.framed && S::records_opens() {
             crate::recents::note_page_address(S::scope(scope), &self.path, &self.query);
         }
         let panel_params = !prefixes.is_empty();

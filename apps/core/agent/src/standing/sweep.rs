@@ -416,7 +416,14 @@ impl Sweep {
                             .as_deref()
                             .map_or(Thread::New(&words), Thread::Existing);
                         match access
-                            .insert_staff_message(&mut tx, actor, thread, target, &body, Some(job))
+                            .insert_staff_message(
+                                &mut tx,
+                                actor,
+                                thread,
+                                target,
+                                (&body).into(),
+                                Some(job),
+                            )
                             .await
                         {
                             Ok(m) => {

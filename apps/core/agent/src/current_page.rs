@@ -10,6 +10,7 @@ use bilibi_agent_api::{
 use bilibi_authz::effective_capabilities;
 use bilibi_database::{Db, Error, Result};
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
+use bilibi_records::Reference;
 use bilibi_tenancy::{Channel, ProofClient, Scope};
 use bilibi_tiling::{admit_page, current_view, page_target, Admit};
 use serde::{Deserialize, Serialize};
@@ -172,26 +173,39 @@ pub(crate) fn sanitize_path(raw: &str) -> Option<(String, String, BTreeMap<Strin
 }
 
 impl AgentAccess {
+    /// The page this person has open beside the chat, in the company they work
+    /// in now. `None` for a session that is not the person's own.
+    fn viewed_page(&self, scope: &Scope, framed: bool) -> Option<bilibi_tiling::CurrentView> {
+        if scope.impersonator().is_some()
+            || scope.setup_operator().is_some()
+            || scope.principal().is_some()
+        {
+            return None;
+        }
+        current_view(scope.tenant(), scope.user(), ANCHOR, framed)
+            .filter(|view| view.company == scope.current_company().map(|id| id.get()))
+    }
+
+    /// The record on that page. A name still goes through
+    /// [`bilibi_records::Records::resolve`], which checks access.
+    pub(crate) fn viewed_record(&self, scope: &Scope, framed: bool) -> Option<Reference> {
+        let view = self.viewed_page(scope, framed)?;
+        let (_, pathname, _) = sanitize_path(&view.path)?;
+        let (kind, id) = self.records.record_on_path(&pathname)?;
+        Some(Reference::new(kind, id))
+    }
+
     /// Captures and route-authorizes the page the staff person is currently
     /// viewing in `scope.tenant()`, enriched with `Records::record_on_path`.
     pub(crate) async fn capture_page_context(
         &self,
         client: &(impl GenericClient + ProofClient),
         scope: &Scope,
+        framed: bool,
     ) -> Result<Option<PageContext>> {
-        if scope.impersonator().is_some()
-            || scope.setup_operator().is_some()
-            || scope.principal().is_some()
-        {
-            return Ok(None);
-        }
-        let Some(view) = current_view(scope.tenant(), scope.user(), ANCHOR) else {
+        let Some(view) = self.viewed_page(scope, framed) else {
             return Ok(None);
         };
-        let expected_company = scope.current_company().map(|id| id.get());
-        if view.company != expected_company {
-            return Ok(None);
-        }
         let admitter = LiveAdmitter::load(client, scope).await?;
         let Some((clean_path, pathname, filters)) = sanitize_path(&view.path) else {
             return Ok(None);
@@ -356,7 +370,7 @@ impl ReadHandler for CurrentPage {
                 return Err(AgentError::Forbidden);
             }
             let page = access
-                .capture_page_context(&**client, scope)
+                .capture_page_context(&**client, scope, false)
                 .await
                 .map_err(AgentError::Backend)?;
             match page {

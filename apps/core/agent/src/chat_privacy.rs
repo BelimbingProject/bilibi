@@ -23,7 +23,7 @@ use bilibi_schedule::{
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use std::sync::Arc;
-use tokio_postgres::Client;
+use tokio_postgres::{Client, GenericClient};
 
 pub const KIND: &str = "core/agent.chat_message";
 pub const CONVERSATION_KIND: &str = "core/agent.chat_conversation";
@@ -44,8 +44,38 @@ macro_rules! provenance {
     };
 }
 
+/// The messages about the person `$2` and the replies to them, as Documents
+/// finds a person's documents.
+const LINKED: &str = "tenant_id=$1 AND erased_at IS NULL \
+     AND about_kind='person' AND about_id=$2::bigint::text";
+
+/// The messages a request acts on: those about its person, and those the
+/// operator confirmed.
+async fn message_ids(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    subject: &Subject,
+) -> Result<Vec<i64>> {
+    let mut ids = subject.confirmed_ids(KIND);
+    ids.extend(
+        client
+            .query(
+                &format!("SELECT seq FROM core_agent_chat_messages WHERE {LINKED}"),
+                &[&scope.tenant(), &subject.person.get()],
+            )
+            .await?
+            .iter()
+            .map(|row| row.get::<_, i64>(0)),
+    );
+    ids.sort_unstable();
+    ids.dedup();
+    Ok(ids)
+}
+
+/// Messages that match only an email or phone number, not those about `$4`.
 fn matching() -> &'static str {
-    "tenant_id=$1 AND erased_at IS NULL AND (body ILIKE ANY($2) OR regexp_replace(body,'[^0-9]','','g') LIKE ANY($3))"
+    "tenant_id=$1 AND erased_at IS NULL \
+     AND (about_kind IS DISTINCT FROM 'person' OR about_id<>$4::bigint::text) AND (body ILIKE ANY($2) OR regexp_replace(body,'[^0-9]','','g') LIKE ANY($3))"
 }
 
 fn title_matching() -> &'static str {
@@ -70,16 +100,21 @@ impl Handler for ChatStore {
         Box::pin(async move {
             let client = client.client();
             let (emails, phones) = subject.patterns();
-            if emails.is_empty() && phones.is_empty() {
-                return Ok(Located::default());
-            }
+            let person = subject.person.get();
+            let linked: i64 = client
+                .query_one(
+                    &format!("SELECT count(*) FROM core_agent_chat_messages WHERE {LINKED}"),
+                    &[&scope.tenant(), &person],
+                )
+                .await?
+                .get(0);
             let count: i64 = client
                 .query_one(
                     &format!(
                         "SELECT count(*) FROM core_agent_chat_messages WHERE {}",
                         matching()
                     ),
-                    &[&scope.tenant(), &emails, &phones],
+                    &[&scope.tenant(), &emails, &phones, &person],
                 )
                 .await?
                 .get(0);
@@ -87,10 +122,10 @@ impl Handler for ChatStore {
                 .query(
                     &format!(
                         "SELECT seq, direction, status, to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI') \
-                         FROM core_agent_chat_messages WHERE {} ORDER BY seq LIMIT $4",
+                         FROM core_agent_chat_messages WHERE {} ORDER BY seq LIMIT $5",
                         matching()
                     ),
-                    &[&scope.tenant(), &emails, &phones, &(MAX_CANDIDATES as i64)],
+                    &[&scope.tenant(), &emails, &phones, &person, &(MAX_CANDIDATES as i64)],
                 )
                 .await?;
             let messages = rows.iter().map(|row| Candidate {
@@ -171,7 +206,7 @@ impl Handler for ChatStore {
                     },
                     KindCount {
                         kind: KIND.into(),
-                        by_person: 0,
+                        by_person: linked,
                         by_identifier: count,
                     },
                     KindCount {
@@ -195,7 +230,7 @@ impl Handler for ChatStore {
     ) -> HandlerFuture<'a, Exported> {
         Box::pin(async move {
             grant.check_subject(scope, subject)?;
-            let ids = subject.confirmed_ids(KIND);
+            let ids = message_ids(client, scope, subject).await?;
             let conv_ids = subject.confirmed_ids(CONVERSATION_KIND);
             let request_ids = subject.confirmed_ids(REQUEST_KIND);
             if ids.is_empty() && conv_ids.is_empty() && request_ids.is_empty() {
@@ -283,7 +318,7 @@ impl Handler for ChatStore {
         Box::pin(async move {
             grant.check_subject(scope, subject)?;
             let mut erased = Erased::default();
-            let ids = subject.confirmed_ids(KIND);
+            let ids = message_ids(tx.sql(), scope, subject).await?;
             let conv_ids = subject.confirmed_ids(CONVERSATION_KIND);
             let request_ids = subject.confirmed_ids(REQUEST_KIND);
             if ids.is_empty() && conv_ids.is_empty() && request_ids.is_empty() {
@@ -389,6 +424,8 @@ impl Handler for ChatStore {
                             "UPDATE core_agent_chat_messages \
                              SET body=$3, \
                                  page_context=NULL, \
+                                 about_kind=NULL, \
+                                 about_id=NULL, \
                                  status=CASE WHEN status='queued' THEN 'not_delivered' ELSE status END, \
                                  failure_reason=CASE WHEN status='queued' THEN 'Erased by privacy request.' ELSE failure_reason END, \
                                  ended_at=CASE WHEN status='queued' THEN clock_timestamp() ELSE ended_at END, \
