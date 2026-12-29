@@ -350,7 +350,7 @@ inventory::submit! { Contribution::new(CHECKS, "disk-space", provenance!(), &Ser
 inventory::submit! { Contribution::new(CHECKS, "stuck-jobs", provenance!(), &ServerCheck { service: "base/monitor.jobs" }) }
 inventory::submit! { Contribution::new(CHECKS, "email", provenance!(), &ServerCheck { service: "base/monitor.email" }) }
 
-fn editor(label: &'static str, help: &'static str) -> Option<Editor> {
+const fn editor(label: &'static str, help: &'static str) -> Option<Editor> {
     Some(Editor {
         group: "Server problems",
         label,
