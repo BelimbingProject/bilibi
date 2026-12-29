@@ -136,7 +136,7 @@ pub(crate) async fn submission(
     identity: &PlanIdentity,
     scope: &Scope,
     id: &str,
-    rows: Option<&[usize]>,
+    rows: &[usize],
     browser: bool,
     encoded: &str,
     reviewed: &Bindings,
@@ -149,7 +149,7 @@ pub(crate) async fn submission(
     // Two tabs can check identical inputs against different live facts.
     // Keep those checks independent, even if the older one finishes last.
     let check = (!reviewed.is_empty()).then(|| uuid::Uuid::new_v4().simple().to_string());
-    let key = batch_key(id, session, rows, browser, encoded, check.as_deref());
+    let key = batch_key(id, session, Some(rows), browser, "", check.as_deref());
     let mut receipt = Receipt::new(&key, identity, encoded)?;
     let mut submission =
         json!({"rows":rows,"browser":browser,"digest":submission_digest(&receipt.binding)});
@@ -288,6 +288,12 @@ impl Plans {
     ) -> Result<(Option<Receipt>, Option<Saved>)> {
         let batch;
         let key = if let Some(review) = review {
+            if review.check.is_some() && review.rows.is_none() {
+                return Err(crate::invalid(
+                    "review_rows",
+                    "Send the positions of the checked rows.",
+                ));
+            }
             // A review can contain several independent, even identical, rows.
             // Clients without row indices identify a batch by its exact input.
             let agent = scope.agent().ok_or(Error::Forbidden)?;

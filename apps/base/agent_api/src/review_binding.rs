@@ -8,6 +8,19 @@ use std::{borrow::Cow, collections::BTreeMap};
 // name too, so changing the owner's declaration invalidates pending checks.
 pub(crate) type Bindings = BTreeMap<usize, (String, Value)>;
 
+pub(crate) fn reject_supplied(owner: &dyn WriteHandler, input: &Value) -> Result<()> {
+    if let Some(field) = owner
+        .review_binding()
+        .filter(|field| input.get(*field).is_some())
+    {
+        return Err(crate::invalid(
+            field,
+            format!("Leave `{field}` out of the review."),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) enum Pass<'a> {
     // Pages and jobs supply their own review facts.
     Unbound,
@@ -26,7 +39,6 @@ impl Pass<'_> {
         &mut self,
         index: usize,
         registered: &RegisteredOperation,
-        input: &Value,
         linked: bool,
         mut preview: Value,
     ) -> Result<Value> {
@@ -52,9 +64,7 @@ impl Pass<'_> {
             .and_then(|object| object.remove(field))
             .filter(|value| !value.is_null() && value["restricted"] != true)
             .ok_or_else(changed)?;
-        if input.get(field).is_some_and(|given| given != &value)
-            || crate::schema::validate(&registered.input["properties"][field], &value).is_err()
-        {
+        if crate::schema::validate(&registered.input["properties"][field], &value).is_err() {
             return Err(changed());
         }
         match self {
@@ -85,9 +95,6 @@ impl Pass<'_> {
         };
         if let Some(field) = owner.review_binding() {
             let value = reviewed(values, index, field)?;
-            if input.get(field).is_some_and(|given| given != value) {
-                return Err(changed());
-            }
             resolved.to_mut()[field] = value.clone();
         }
         Ok(resolved)

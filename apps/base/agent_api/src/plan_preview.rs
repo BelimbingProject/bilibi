@@ -482,7 +482,6 @@ impl Plans {
                 Ok(bindings.observe(
                     index,
                     step.registered,
-                    &op.input,
                     !step.references.is_empty(),
                     preview,
                 )?)
@@ -694,7 +693,6 @@ impl Plans {
                 Ok(bindings.observe(
                     index,
                     admitted.registered,
-                    &op.input,
                     !admitted.references.is_empty(),
                     preview,
                 )?)

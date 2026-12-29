@@ -173,7 +173,8 @@ fn review_binding(&self) -> Option<&'static str> {
 ```
 
 - Use an object if several facts must travel together. Keep the decision visible in the other preview fields, including amounts or recipients. Use the binding only for concurrency checks, never for secrets, permissions or selecting the record.
-- CLI, MCP and editable reviews omit the property from discovery and the checked preview. The receipt encrypts the value by step, including repeated operations. The original inputs still identify the request. A card check belongs to that exact draft, even when another tab checks identical rows later.
+- Agent plans and editable reviews omit the property from discovery and the checked preview. Leave the property out of every agent request. The receipt encrypts the value by step, including repeated operations. The original inputs still identify the request.
+- For a card batch with a reviewed value, send `review_rows` on both `plan` and `commit`. Pass the returned `submission.check` as `review_check` on commit. The check belongs to those exact inputs and row positions, even when another tab checks identical rows later.
 - Rechecking and committing compare a fresh preview against the original value. Missing, malformed or changed facts require a new plan. The platform supplies the reviewed value to the owner's resolved commit input, including simulated writes. The owner must still authorize and compare against live data under its write lock. Pages and jobs supply their own values.
 - A successful save clears the facts. Unused receipts expire on the usual schedule. Handlers without a binding need no change.
 

@@ -523,6 +523,7 @@ impl Plans {
     pub(crate) async fn shape(
         &self,
         tx: &Transaction<'_>,
+        scope: &Scope,
         operations: &[PlannedOperation],
     ) -> Result<String> {
         let max = max_operations(&self.settings, tx).await?;
@@ -557,6 +558,18 @@ impl Plans {
             )])));
         }
         self.check_operation_mix(operations)?;
+        if scope.agent().is_some() {
+            for op in operations {
+                if let Some(Handler::SafeWrite(owner)) = self
+                    .registry
+                    .operations
+                    .get(op.key.as_str())
+                    .map(|registered| &registered.definition.handler)
+                {
+                    crate::review_binding::reject_supplied(*owner, &op.input)?;
+                }
+            }
+        }
         let encoded = canonical(
             &serde_json::to_value(operations).map_err(|_| bilibi_database::Error::Invalid)?,
         )
@@ -660,14 +673,20 @@ impl Plans {
         let mut operations = operations.to_vec();
         self.bind_defaults(&mut operations);
         let operations = operations.as_slice();
-        let prepared = self
-            .prepare_previews(db, None, authority, operations, None, &mut source)
-            .await?;
         // Only cards with owner facts to retain write a pending receipt.
         let saves_batch = matches!(receipt, PreviewReceipt::Batch { .. }) && operations.iter().any(|op| {
             self.registry.operations.get(op.key.as_str()).is_some_and(|registered|
                 matches!(registered.definition.handler, Handler::SafeWrite(owner) if owner.review_binding().is_some()))
         });
+        if saves_batch && matches!(receipt, PreviewReceipt::Batch { rows: None, .. }) {
+            return Err(crate::invalid(
+                "review_rows",
+                "Send the positions of the rows to check.",
+            ));
+        }
+        let prepared = self
+            .prepare_previews(db, None, authority, operations, None, &mut source)
+            .await?;
         let client = if matches!(receipt, PreviewReceipt::Issue) || saves_batch {
             db.get_mut().await
         } else {
@@ -737,7 +756,7 @@ impl Plans {
                 authority.verify(&tx).await.map_err(Error::from)
             })
             .await?;
-        let encoded = self.shape(&tx, operations).await?;
+        let encoded = self.shape(&tx, &identity.scope, operations).await?;
         let plan_scope = self
             .workplace_proof(
                 &tx,
@@ -799,10 +818,10 @@ impl Plans {
             }
             PreviewReceipt::Batch {
                 id,
-                rows,
+                rows: Some(rows),
                 browser,
                 encoded,
-            } if valid && (rows.is_some() || !captured.is_empty()) => {
+            } if valid => {
                 response["submission"] = crate::receipt::submission(
                     &tx,
                     &identity,
@@ -977,7 +996,7 @@ impl Plans {
                 authority.verify(&tx).await.map_err(Error::from)
             })
             .await?;
-        let encoded = self.shape(&tx, operations).await?;
+        let encoded = self.shape(&tx, &identity.scope, operations).await?;
         let (receipt, answer) = self
             .receipt(&tx, &identity, scope, &encoded, key, review_commit, false)
             .await?;
@@ -1120,7 +1139,7 @@ impl Plans {
                     .map_err(Error::from)
             })
             .await?;
-        let encoded = self.shape(&tx, request.operations).await?;
+        let encoded = self.shape(&tx, &identity.scope, request.operations).await?;
         let (receipt, answer) = self
             .receipt(
                 &tx,
@@ -1432,7 +1451,6 @@ impl Plans {
                                 reviewed.observe(
                                     index,
                                     registered,
-                                    &input,
                                     false,
                                     output.envelope(&op.key),
                                 )?;
