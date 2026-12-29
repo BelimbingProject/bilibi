@@ -1,11 +1,18 @@
 //! A diary check grants no access to the activity record.
 use super::{get, guests, resolve_filing_company};
-use crate::{Activities, Activity, GuestRow, Response, WriteError, VIEW};
+use crate::{Activities, Activity, Direction, GuestRow, Response, WriteError, VIEW};
 use bilibi_authz::{authorize_proof, fields};
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::{ReadClient, Scope};
 use jiff::Timestamp;
 use std::{collections::BTreeMap, time::SystemTime};
+
+/// Maximum visible diary entries returned for a single account in one check.
+const MAX_ENTRIES_PER_ACCOUNT: usize = 20;
+/// Maximum visible diary entries returned across all accounts in one check.
+const MAX_TOTAL_ENTRIES: usize = 500;
+/// Maximum characters included from a shared description in full details.
+const MAX_DESCRIPTION_CHARS: usize = 500;
 
 /// Busy time and only the entries the reader may see, by staff account.
 pub type Availability = BTreeMap<i64, Diary>;
@@ -14,13 +21,21 @@ pub type Availability = BTreeMap<i64, Diary>;
 pub struct Diary {
     pub busy: bool,
     pub entries: Vec<DiaryEntry>,
+    pub more_entries: bool,
 }
 
-/// No activity IDs, related records, guests or internal notes cross this boundary.
+/// No activity IDs, join links, related records, guests or internal notes cross
+/// this boundary. Detail fields appear only when every participant chose full
+/// details and the field holds no link or meeting credential.
+#[derive(Clone)]
 pub struct DiaryEntry {
     pub title: String,
     pub starts_at: Timestamp,
     pub ends_at: Timestamp,
+    pub location: Option<String>,
+    pub meeting_type: Option<String>,
+    pub direction: Option<Direction>,
+    pub description: Option<String>,
 }
 
 impl Activities {
@@ -163,6 +178,10 @@ impl Activities {
         let can_read_entries = ["subject", "starts_at", "ends_at"]
             .iter()
             .all(|field| !restricted.contains(*field));
+        let can_read_location = !restricted.contains("location");
+        let can_read_meeting_type = !restricted.contains("meeting_type");
+        let can_read_direction = !restricted.contains("direction");
+        let can_read_description = !restricted.contains("description");
         let sharing_default = self
             .settings
             .definitions()
@@ -171,12 +190,15 @@ impl Activities {
             .definition()
             .ok_or(Error::Internal)?
             .default;
-        // Keep the tenant-wide busy check. Only disclose entries filed at a
-        // common workplace. Reduce over *all* participants before projecting to
-        // the requested accounts, even if a guest declined or the creator left.
+        let max_per_account = MAX_ENTRIES_PER_ACCOUNT as i64;
+        let max_total = MAX_TOTAL_ENTRIES as i64;
+        // Keep the tenant-wide busy check unbounded. Only disclose entries filed
+        // at a common workplace. Reduce over *all* participants before projecting
+        // each visible activity once, even if a guest declined or the creator left.
         let rows = client.query(
         "WITH overlapping AS (
-            SELECT a.id, a.assignee_user_id, a.created_by, a.shared AND a.company_id=$6 AS shared
+            SELECT a.id, a.assignee_user_id, a.created_by, a.starts_at,
+                   a.shared AND a.company_id=$6 AS shared
               FROM core_activities a
              WHERE a.tenant_id=$1 AND a.deleted_at IS NULL AND a.status='scheduled'
                AND a.id IS DISTINCT FROM $5 AND a.ends_at > $3 AND a.starts_at < $4
@@ -193,6 +215,8 @@ impl Activities {
               WHERE g.guest_user_id IS NOT NULL
          ), busy AS (
              SELECT DISTINCT id, account FROM participants WHERE attending AND account=ANY($2)
+         ), busy_accounts AS (
+             SELECT DISTINCT account FROM busy
          ), colleagues AS (
              SELECT d.user_id AS id FROM user_desks d
               WHERE d.tenant_id=$1 AND d.company_id=$6
@@ -201,7 +225,14 @@ impl Activities {
                JOIN companies c ON c.tenant_id=u.tenant_id AND c.id=$6 AND c.deleted_at IS NULL AND c.status<>'archived'
               WHERE u.tenant_id=$1 AND u.kind='staff' AND u.deleted_at IS NULL AND u.all_desks
          ), sharing AS (
-             SELECT p.id, array_agg(DISTINCT p.account) AS accounts
+             SELECT p.id,
+                    MIN(CASE
+                        WHEN COALESCE(s.is_encrypted, false) THEN 0
+                        WHEN COALESCE(s.value, $9::jsonb) = to_jsonb('details'::text) THEN 2
+                        WHEN COALESCE(s.value, $9::jsonb) = to_jsonb('title'::text) THEN 1
+                        ELSE 0
+                    END)::smallint AS level,
+                    array_agg(DISTINCT p.account) AS accounts
                FROM participants p JOIN overlapping o ON o.id=p.id AND o.shared
                LEFT JOIN colleagues c ON c.id=p.account
                LEFT JOIN base_settings s ON s.tenant_id=$1 AND s.scope_type='user'
@@ -209,61 +240,140 @@ impl Activities {
               WHERE $10 AND EXISTS (SELECT 1 FROM colleagues WHERE id=$7)
                 AND EXISTS (SELECT 1 FROM busy WHERE id=p.id)
               GROUP BY p.id
-             HAVING bool_and(c.id IS NOT NULL AND COALESCE(s.is_encrypted, false) IS FALSE
-                       AND COALESCE(s.value, $9::jsonb) = to_jsonb('title'::text))
-         ), disclosed AS (
-             SELECT DISTINCT b.account, s.id FROM busy b LEFT JOIN sharing s ON s.id=b.id
+             HAVING bool_and(c.id IS NOT NULL)
+                AND MIN(CASE
+                        WHEN COALESCE(s.is_encrypted, false) THEN 0
+                        WHEN COALESCE(s.value, $9::jsonb) = to_jsonb('details'::text) THEN 2
+                        WHEN COALESCE(s.value, $9::jsonb) = to_jsonb('title'::text) THEN 1
+                        ELSE 0
+                    END) >= 1
+         ), per_account AS (
+             SELECT LEAST($11::bigint, GREATEST(1::bigint, $12::bigint / GREATEST(COUNT(*), 1))) AS max_entries
+               FROM busy_accounts
+         ), ranked AS (
+             SELECT b.account, b.id, s.level, s.accounts,
+                    ROW_NUMBER() OVER (PARTITION BY b.account ORDER BY o.starts_at, b.id) AS rn
+               FROM busy b
+               JOIN sharing s ON s.id=b.id
+               JOIN overlapping o ON o.id=b.id
+         ), kept AS (
+             SELECT r.id, r.level, r.accounts,
+                    array_agg(r.account ORDER BY r.account) AS readers
+               FROM ranked r CROSS JOIN per_account pa
+              WHERE r.rn <= pa.max_entries + 1
+              GROUP BY r.id, r.level, r.accounts
          )
-         SELECT d.account, a.subject, a.starts_at, a.ends_at, s.accounts, a.join_url
-           FROM disclosed d
-           LEFT JOIN sharing s ON s.id=d.id
-           LEFT JOIN core_activities a ON a.tenant_id=$1 AND a.id=d.id
-          ORDER BY d.account, a.starts_at, a.id",
+         SELECT NULL::bigint AS id,
+                NULL::smallint AS level,
+                NULL::bigint[] AS accounts,
+                array_agg(account ORDER BY account) AS readers,
+                NULL::text AS subject,
+                NULL::timestamptz AS starts_at,
+                NULL::timestamptz AS ends_at,
+                NULL::text AS location,
+                NULL::text AS meeting_type,
+                NULL::text AS direction,
+                NULL::text AS description,
+                NULL::text AS join_url
+           FROM busy_accounts
+         HAVING COUNT(*) > 0
+         UNION ALL
+         SELECT k.id, k.level, k.accounts, k.readers,
+                a.subject, a.starts_at, a.ends_at,
+                CASE WHEN k.level = 2 THEN a.location ELSE NULL END,
+                CASE WHEN k.level = 2 THEN a.meeting_type ELSE NULL END,
+                CASE WHEN k.level = 2 THEN a.direction ELSE NULL END,
+                CASE WHEN k.level = 2 THEN a.description ELSE NULL END,
+                a.join_url
+           FROM kept k
+           JOIN core_activities a ON a.tenant_id=$1 AND a.id=k.id
+          ORDER BY starts_at NULLS FIRST, id NULLS FIRST",
         &[&scope.tenant(), &users, &start, &end, &except, &company, &scope.user(),
-          &crate::diary::KEY, &sharing_default(), &can_read_entries],
+          &crate::diary::KEY, &sharing_default(), &can_read_entries, &max_per_account, &max_total],
     ).await?;
-        let mut participants: Vec<_> = rows
-            .iter()
-            .filter_map(|row| row.get::<_, Option<Vec<i64>>>(4))
-            .flatten()
-            .collect();
-        if !participants.is_empty() {
-            participants.push(scope.user());
-            participants.sort_unstable();
-            participants.dedup();
+        let mut result: Availability = users.iter().map(|&user| (user, Diary::default())).collect();
+        let mut busy_count = 0usize;
+        let mut participants = Vec::new();
+        for row in &rows {
+            if row.get::<_, Option<i64>>(0).is_none() {
+                let busy_users: Vec<i64> = row.get(3);
+                busy_count = busy_users.len();
+                for user in busy_users {
+                    if let Some(diary) = result.get_mut(&user) {
+                        diary.busy = true;
+                    }
+                }
+            } else if let Some(accounts) = row.get::<_, Option<Vec<i64>>>(2) {
+                participants.extend(accounts);
+            }
         }
+        if participants.is_empty() {
+            return Ok(result);
+        }
+        participants.push(scope.user());
+        participants.sort_unstable();
+        participants.dedup();
         let live = self
             .authentication
             .live_staff(client, scope, &participants)
             .await?;
-        let reader_is_live = live.binary_search(&scope.user()).is_ok();
-        let mut result: Availability = users.iter().map(|&user| (user, Diary::default())).collect();
+        if live.binary_search(&scope.user()).is_err() {
+            return Ok(result);
+        }
+        let limit = (MAX_TOTAL_ENTRIES / busy_count.max(1)).clamp(1, MAX_ENTRIES_PER_ACCOUNT);
         for row in rows {
-            let diary = result.entry(row.get(0)).or_default();
-            diary.busy = true;
-            if !reader_is_live
-                || !row.get::<_, Option<Vec<i64>>>(4).is_some_and(|accounts| {
-                    accounts
-                        .iter()
-                        .all(|account| live.binary_search(account).is_ok())
-                })
+            if row.get::<_, Option<i64>>(0).is_none() {
+                continue;
+            }
+            let Some(accounts) = row.get::<_, Option<Vec<i64>>>(2) else {
+                continue;
+            };
+            if !accounts
+                .iter()
+                .all(|account| live.binary_search(account).is_ok())
             {
                 continue;
             }
-            diary.entries.push(DiaryEntry {
-                title: diary_title(row.get(1), row.get(5)),
-                starts_at: super::time(row.get(2))?.ok_or(Error::Internal)?,
-                ends_at: super::time(row.get(3))?.ok_or(Error::Internal)?,
-            });
+            let level: i16 = row.get(1);
+            let full = level >= 2;
+            let link: Option<&str> = row.get(11);
+            let entry = DiaryEntry {
+                title: diary_title(row.get(4), link),
+                starts_at: super::time(row.get(5))?.ok_or(Error::Internal)?,
+                ends_at: super::time(row.get(6))?.ok_or(Error::Internal)?,
+                location: (full && can_read_location)
+                    .then(|| diary_text(row.get(7), link, None))
+                    .flatten(),
+                meeting_type: (full && can_read_meeting_type)
+                    .then(|| diary_text(row.get(8), link, None))
+                    .flatten(),
+                direction: (full && can_read_direction)
+                    .then(|| row.get::<_, Option<&str>>(9).and_then(Direction::parse))
+                    .flatten(),
+                description: (full && can_read_description)
+                    .then(|| diary_text(row.get(10), link, Some(MAX_DESCRIPTION_CHARS)))
+                    .flatten(),
+            };
+            let readers: Vec<i64> = row.get(3);
+            for account in readers {
+                let Some(diary) = result.get_mut(&account) else {
+                    continue;
+                };
+                if diary.entries.len() < limit {
+                    diary.entries.push(entry.clone());
+                } else {
+                    diary.more_entries = true;
+                }
+            }
         }
         Ok(result)
     }
 }
 
-// Never project the join URL. Also withhold a title containing a copied link
+// Never project the join URL. Also withhold text containing a copied link
 // or meeting credential, even if a numeric ID was grouped for readability.
-fn diary_title(title: String, link: Option<&str>) -> String {
-    let lower = title.to_lowercase();
+fn has_join_material(text: &str, link: Option<&str>) -> bool {
+    let lower = text.to_lowercase();
     let words: Vec<_> = lower
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -295,9 +405,41 @@ fn diary_title(title: String, link: Option<&str>) -> String {
                 || url.password().is_some_and(matches)
                 || url.fragment().is_some_and(matches)
         });
-    if lower.contains("://") || labelled || copied {
+    lower.contains("://") || labelled || copied
+}
+
+fn diary_title(title: String, link: Option<&str>) -> String {
+    if has_join_material(&title, link) {
         "Scheduled activity".to_owned()
     } else {
         title
     }
+}
+
+fn diary_text(text: Option<&str>, link: Option<&str>, max_chars: Option<usize>) -> Option<String> {
+    let trimmed = text?.trim();
+    if trimmed.is_empty() || has_join_material(trimmed, link) {
+        return None;
+    }
+    match max_chars {
+        Some(limit) => Some(truncate_diary_text(trimmed, limit)),
+        None => Some(trimmed.to_owned()),
+    }
+}
+
+fn truncate_diary_text(text: &str, max_chars: usize) -> String {
+    let mut chars = text.char_indices();
+    if chars.nth(max_chars).is_none() {
+        return text.to_owned();
+    }
+    let cutoff = text
+        .char_indices()
+        .nth(max_chars.saturating_sub(1))
+        .map_or(text.len(), |(idx, _)| idx);
+    let prefix = &text[..cutoff];
+    let trimmed = match prefix.rfind(char::is_whitespace) {
+        Some(ws) if ws > cutoff.saturating_sub(40) => prefix[..ws].trim_end(),
+        _ => prefix.trim_end(),
+    };
+    format!("{trimmed}…")
 }

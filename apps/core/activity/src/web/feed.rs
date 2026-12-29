@@ -170,7 +170,7 @@ impl Feed {
         value: &Value,
     ) -> Result<()> {
         let name = event(value)?;
-        if !matches!(name, "browser_timezone" | "save_diary" | "clear-flash") {
+        if !matches!(name, "save_diary" | "clear-flash") {
             bilibi_authz::authorize_proof(&**db.get().await?, scope, crate::VIEW).await?;
         }
         match name {
@@ -324,8 +324,9 @@ impl Feed {
             "save_diary" => {
                 let form = params::form_values_checked(value, "diary", params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
-                let Some(level) = form.get("level").filter(|level| !level.is_empty()) else {
-                    return Ok(());
+                let input = match form.get("level") {
+                    Some(level) => json!({"level": level}),
+                    None => json!({}),
                 };
                 if self
                     .write(
@@ -334,7 +335,7 @@ impl Feed {
                         credential,
                         "save_diary",
                         crate::diary::SET,
-                        json!({"level":level}),
+                        input,
                     )
                     .await?
                     .is_some()
@@ -387,8 +388,8 @@ impl Feed {
                 ..LiveBody::default()
             });
         }
-        let clock = Clock::new(db, &self.pages, scope, self.zone.zone.as_deref()).await?;
         let (reminders, own, link, everyone, administrator) = if can_view {
+            let clock = Clock::new(db, &self.pages, scope, self.zone.zone.as_deref()).await?;
             let (everyone, administrator) = match self.everyone(db, scope, &clock).await? {
                 Some(everyone) => (everyone, true),
                 None => (Html::EMPTY, false),
@@ -459,14 +460,18 @@ impl Feed {
             everyone,
             dialog,
         })?;
-        let region = render(super::Region {
-            id: "feed-region",
-            target: false,
-            timezone_request: self.zone.request(),
-            body: html,
-        })?;
+        let body = if can_view {
+            render(super::Region {
+                id: "feed-region",
+                target: false,
+                timezone_request: self.zone.request(),
+                body: html,
+            })?
+        } else {
+            html
+        };
         Ok(LiveBody {
-            html: region.to_string(),
+            html: body.to_string(),
             // The list's search, sort and page belong to the address only
             // for the administrator who sees the list.
             query: if administrator {

@@ -12,11 +12,14 @@ use serde_json::{json, Value};
 
 pub(crate) const KEY: &str = "core.activity.diary_sharing";
 pub(crate) const SET: &str = "core.activity.set_diary_sharing";
-pub(crate) const SHARED_ACTIVITY: &str = "Colleagues in the same company may see the title and time of shared calls and meetings in availability checks.";
+pub(crate) const SHARED_ACTIVITY: &str = "Colleagues in the same company may see the title, time and details of shared calls and meetings in availability checks.";
 pub(crate) const PRIVATE_ACTIVITY: &str =
     "Private calls and meetings show only as busy in availability checks.";
-pub(crate) const LEVELS: [(&str, &str); 2] =
-    [("Busy or free", "busy"), ("Title and time", "title")];
+pub(crate) const LEVELS: [(&str, &str); 3] = [
+    ("Busy or free", "busy"),
+    ("Title and time", "title"),
+    ("Full details", "details"),
+];
 const OWN: Target = Target::User { company: None };
 
 pub(crate) fn activity_sharing_hint(can_share: bool) -> String {
@@ -34,7 +37,7 @@ fn accepts(value: &Value) -> bool {
 inventory::submit! { Contribution::new(bilibi_settings::DEFINITIONS, KEY, Provenance { module: crate::MODULE, source: file!(), line: line!() }, &Setting::Definition(Definition {
     value_type: ValueType::String, scopes: &[ScopeKind::User], default: || json!("title"),
     nullable: false, encrypted: false, minimum: None, maximum: None, editor: None,
-    validator: Some(Validator { accepts, message: "choose busy or free, or title and time" }),
+    validator: Some(Validator { accepts, message: "choose busy or free, title and time, or full details" }),
 })) }
 
 impl Activities {
@@ -105,7 +108,7 @@ impl WriteHandler for Sharing {
 fn choice() -> Value {
     json!({"type":"object","required":["level"],"properties":{"level":{"type":"string",
         "enum":LEVELS.map(|(_,code)|code),
-        "description":"Title and time (default) or busy or free for colleagues in the same company. Private activities only show as busy."}}})
+        "description":"Title and time (default), busy or free, or full details for colleagues in the same company. Private activities only show as busy. Join links and internal notes are never shared."}}})
 }
 inventory::submit! { Contribution::new(DEFINITIONS, "core/activity.diary", Provenance { module: crate::MODULE, source: file!(), line: line!() }, &Definitions {
     operations: &[

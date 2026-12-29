@@ -29,6 +29,31 @@ pub(super) fn entries(clock: &Clock, prefix: &str, diary: &Diary) -> Result<Html
         body.push(&render(Cluster {
             parts: vec![Html::text(&entry.title), times],
         })?);
+        let mut details = Vec::new();
+        if let Some(direction) = entry.direction {
+            details.push(format!("Call: {}", direction.label()));
+        }
+        if let Some(meeting_type) = &entry.meeting_type {
+            details.push(format!("Meeting type: {meeting_type}"));
+        }
+        if let Some(location) = &entry.location {
+            details.push(format!("Location: {location}"));
+        }
+        if !details.is_empty() {
+            body.push(&render(Cluster {
+                parts: vec![Html::text(&details.join(" · "))],
+            })?);
+        }
+        if let Some(description) = &entry.description {
+            body.push(&render(Cluster {
+                parts: vec![Html::text(description)],
+            })?);
+        }
+    }
+    if diary.more_entries {
+        body.push(&render(Cluster {
+            parts: vec![Html::text("More overlaps in this time.")],
+        })?);
     }
     Ok(body)
 }
@@ -45,7 +70,7 @@ pub(super) async fn sharing(pages: &super::Pages, db: &Db, scope: &Scope) -> Res
         bilibi_ui::RadioGroup::in_form("diary", "level", bilibi_ui::choices(&crate::diary::LEVELS))
             .label("What colleagues in my company can see")
             .value(level.as_str().ok_or(Error::Internal)?)
-            .hint("Private calls and meetings only show as busy.");
+            .hint("Private calls and meetings only show as busy, and join links are never shared.");
     render(Card {
         id: "diary-sharing",
         title: "Diary sharing",

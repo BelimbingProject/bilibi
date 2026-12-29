@@ -82,6 +82,9 @@ impl ReadHandler for Check {
                         account["entries"] =
                             Value::Array(diary.entries.iter().map(entry).collect());
                     }
+                    if diary.more_entries {
+                        account["more_entries"] = json!(true);
+                    }
                     account
                 })
                 .collect();
@@ -91,7 +94,20 @@ impl ReadHandler for Check {
 }
 
 fn entry(item: &crate::DiaryEntry) -> Value {
-    json!({"title":item.title, "starts_at":item.starts_at.to_string(), "ends_at":item.ends_at.to_string()})
+    let mut value = json!({"title":item.title, "starts_at":item.starts_at.to_string(), "ends_at":item.ends_at.to_string()});
+    if let Some(location) = &item.location {
+        value["location"] = json!(location);
+    }
+    if let Some(meeting_type) = &item.meeting_type {
+        value["meeting_type"] = json!(meeting_type);
+    }
+    if let Some(direction) = item.direction {
+        value["direction"] = json!(direction.code());
+    }
+    if let Some(description) = &item.description {
+        value["description"] = json!(description);
+    }
+    value
 }
 
 fn input() -> Value {
@@ -104,7 +120,7 @@ fn input() -> Value {
     }})
 }
 fn output() -> Value {
-    json!({"type":"object","description":"Each account has user_id and busy. The optional entries array lists visible overlaps with title, starts_at and ends_at. Busy time can be private."})
+    json!({"type":"object","description":"Each account has user_id and busy. The optional entries array lists visible overlaps with title, starts_at and ends_at, plus location, meeting_type, direction and description when every participant shares full details (never join links or internal notes). more_entries is true when further visible overlaps were omitted. Busy time can be private."})
 }
 
 inventory::submit! { Contribution::new(DEFINITIONS, "core/activity.availability", Provenance { module: crate::MODULE, source: file!(), line: line!() }, &Definitions {
