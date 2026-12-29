@@ -1712,11 +1712,19 @@ async fn main() -> Result<()> {
         &[&connection],
     ).await?.get(0);
     let scim_token = "a".repeat(64);
-    let settings = app.services.get::<bilibi_base::settings::Settings>("base/settings.store")?;
-    let sealed = settings
-        .seal_owned("core/user.scim.token", 1, scim_provider, &json!({"token":scim_token}))?;
+    let settings = app
+        .services
+        .get::<bilibi_base::settings::Settings>("base/settings.store")?;
+    let sealed = settings.seal_owned(
+        "core/user.scim.token",
+        1,
+        scim_provider,
+        &json!({"token":scim_token}),
+    )?;
     let runtime = settings.seal_owned(
-        "core/user.sso.connection", 1, scim_provider,
+        "core/user.sso.connection",
+        1,
+        scim_provider,
         &json!({"configuration":bilibi_core::user::IdentityConfiguration::default()}),
     )?;
     client.execute(
@@ -1792,20 +1800,29 @@ async fn main() -> Result<()> {
         )?;
         db.release();
     }
-    let result = app.user.scim_request(db, bilibi_core::user::ScimRequest {
-        connection: &connection,
-        bearer: &scim_token,
-        method: "POST",
-        resource: "Users",
-        id: None,
-        query: &Default::default(),
-        body: json!({
-            "schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],
-            "userName":"closed-workplace@example.test",
-            "displayName":"Closed workplace"
-        }),
-    }).await;
-    require(matches!(result, Err(error) if error.status == 403), "SCIM cannot reopen the closed workplace")?;
+    let result = app
+        .user
+        .scim_request(
+            db,
+            bilibi_core::user::ScimRequest {
+                connection: &connection,
+                bearer: &scim_token,
+                method: "POST",
+                resource: "Users",
+                id: None,
+                query: &Default::default(),
+                body: json!({
+                    "schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],
+                    "userName":"closed-workplace@example.test",
+                    "displayName":"Closed workplace"
+                }),
+            },
+        )
+        .await;
+    require(
+        matches!(result, Err(error) if error.status == 403),
+        "SCIM cannot reopen the closed workplace",
+    )?;
 
     db.get().await?.batch_execute(
         "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,94,9001);
