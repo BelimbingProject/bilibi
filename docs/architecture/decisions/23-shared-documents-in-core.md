@@ -29,7 +29,7 @@ Core owns the facts needed to identify, find, revise and control a business docu
 | Links to registered records | Find the same document from different work without duplicating it. |
 | Explicit document access and sharing | Control who can discover, view, download or manage it. |
 
-Move the generic foundation from [the CX document proposal](https://github.com/cx2027/bilibi-dom-cx/pull/31): document, revision, link and mark records; file ledger and Artifact owner; public operations, record kind, capabilities, settings and pick-lists. Personal favourites and follows remain library preferences, separate from document access.
+Move the generic foundation from the CX document proposal: document, revision, link and mark records; file ledger and Artifact owner; public operations, record kind, capabilities, settings and pick-lists. Personal favourites and follows remain library preferences, separate from document access.
 
 Core supplies one Documents list, one record page and one set of operations. Search, metadata CSV, revision actions and permission-checked sharing use the same access rules. Planned copy/merge and email-link actions also belong here, preserving provenance and restrictions; they must not disappear from the requirements when ownership moves. Keep an office suite, cloud-drive synchronization and template merging out of this initial scope.
 

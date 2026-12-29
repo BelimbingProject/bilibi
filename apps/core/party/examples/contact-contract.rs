@@ -17,11 +17,11 @@ fn default_codes() {
         ("Muhammad Hafiz bin Ismail", CodeKind::Person, "muhammad"),
         ("Kamala a/p Muthu", CodeKind::Person, "kamala_muthu"),
         (
-            "PONG CODAN RUBBER (M) SDN. BHD.",
+            "BLUE HERON RUBBER (M) SDN. BHD.",
             CodeKind::Company,
-            "pong_codan",
+            "blue_heron",
         ),
-        ("Scicom (MSC) Berhad", CodeKind::Company, "scicom_msc"),
+        ("Globex (MSC) Berhad", CodeKind::Company, "globex_msc"),
         (
             "The Co-operative Group Limited",
             CodeKind::Company,

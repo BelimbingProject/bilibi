@@ -1,4 +1,4 @@
-//! Manual proof of cx2027/bilibi-dom-cx#719: one staff sign-in with a
+//! Manual proof that one staff sign-in with a
 //! membership in two tenants is marked occupied by either tenant, the other
 //! learns only a yes or no, and each tenant's report is audited in that tenant
 //! alone. Run it against a migrated disposable database with

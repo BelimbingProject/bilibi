@@ -1,6 +1,6 @@
 //! Whether one person is occupied in each tenant, so a person who works in
-//! several tenants is offered no work in another while away or busy in one
-//! (cx2027/bilibi-dom-cx#719). A staff sign-in is one installation-wide
+//! several tenants is offered no work in another while away or busy in one.
+//! A staff sign-in is one installation-wide
 //! identity with one membership per tenant (ADR 21); each tenant reports only
 //! whether its own membership is occupied, and another tenant learns only yes
 //! or no, never what the person is doing or where.

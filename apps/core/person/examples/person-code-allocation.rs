@@ -71,14 +71,14 @@ async fn main() -> Result<(), Box<dyn Failure>> {
         names.push(MUHAMMAD.to_owned());
         codes.push(default_code(MUHAMMAD, CodeKind::Person, suffix));
     }
-    // "Kam Pui Yue" has used every one-digit suffix; an explicit upper-case
+    // "Tan Mei Lin" has used every one-digit suffix; an explicit upper-case
     // code and a zero-padded one look like suffixes and are not.
     for suffix in 1..=9 {
-        names.push("Kam Pui Yue".into());
-        codes.push(default_code("Kam Pui Yue", CodeKind::Person, suffix));
+        names.push("Tan Mei Lin".into());
+        codes.push(default_code("Tan Mei Lin", CodeKind::Person, suffix));
     }
-    names.extend(["Kam Pui Yue".into(), "Kam Pui Yue".into()]);
-    codes.extend(["KAM_PUI_10".into(), "kam_pui_05".into()]);
+    names.extend(["Tan Mei Lin".into(), "Tan Mei Lin".into()]);
+    codes.extend(["TAN_MEI_10".into(), "tan_mei_05".into()]);
     setup
         .execute(
             "INSERT INTO persons(tenant_id,name,kind,code) SELECT 1, n, 'human', c FROM unnest($1::text[], $2::text[]) AS t(n, c)",
@@ -141,11 +141,11 @@ async fn main() -> Result<(), Box<dyn Failure>> {
         ),
     );
     let created = people
-        .create(db, &manager, &input("Kam Pui Yue"))
+        .create(db, &manager, &input("Tan Mei Lin"))
         .await
         .map_err(|e| format!("{e:?}"))?;
     check(
-        created.code == "kam_pui_10",
+        created.code == "tan_mei_10",
         &format!(
             "after the last one-digit suffix comes the first two-digit one ({})",
             created.code

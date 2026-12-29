@@ -57,10 +57,10 @@ def ref(step):
     return {"$ref": f"{step}.id"}
 
 
-companies = [("Mono Strategy Sdn Bhd", "MonoStrategy"), ("Bell Hon Sdn Bhd", "BellHon"), ("DES Electronics Sdn Bhd", "DES"),
-             ("epd", "epd"), ("Pong Codan Rubber (M) Sdn Bhd", "PongCodan")]
+companies = [("Red Kite Studio Sdn Bhd", "RedKite"), ("Green Otter Sdn Bhd", "GreenOtter"), ("XYZ Electronics Sdn Bhd", "XYZ"),
+             ("abc", "abc"), ("Blue Heron Rubber (M) Sdn Bhd", "BlueHeron")]
 plan = [{"key": "core.company.create", "input": {"name": name, "code": code}} for name, code in companies]
-for name, company in [("Sin Jin Cheng", 1), ("Evelyne", 3), ("NG Yee Zhing", 4), ("Kam Pui Yue", 5)]:
+for name, company in [("Lee Wei Ming", 1), ("Jasmine", 3), ("ONG Mei Fong", 4), ("Tan Mei Lin", 5)]:
     plan.append({"key": "core.affiliation.contact.create", "input": {"name": name, "organisation_id": ref(company), "title": "Manager"}})
 # The first contact (step 6) also holds a position at the second company.
 plan.append({"key": "core.affiliation.create", "input": {"person_id": ref(6), "organisation_id": ref(2), "title": "Manager"}})

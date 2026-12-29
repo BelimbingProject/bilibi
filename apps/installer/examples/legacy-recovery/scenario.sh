@@ -56,7 +56,7 @@ STUB
 chmod +x "$root_dir"/bin/* "$root_dir/legacy" "$root_dir/archive/bilibi-web"
 export PATH="$root_dir/bin:$PATH"
 for instance in "$root_dir"/{worker,shell}/dev; do
-    sed 's|legacy unpinned|legacy dev/sbg, commit abc123|' "$root_dir/legacy" > "$instance/releases/1/bilibi-web"
+    sed 's|legacy unpinned|legacy dev/acme, commit abc123|' "$root_dir/legacy" > "$instance/releases/1/bilibi-web"
     chmod +x "$instance/releases/1/bilibi-web"
     ln -s releases/current "$instance/current"
     ln -s 1 "$instance/releases/current"
@@ -198,7 +198,7 @@ for instance in "$root_dir"/{worker,shell}/dev; do
     sed 's|  legacy unpinned, modules: legacy/custom, legacy/extra| legacy unpinned, code: reviewed, modules: custom, code: customer|' "$root_dir/legacy" > "$instance/releases/15/bilibi-web"
     sed 's|  legacy unpinned, modules: legacy/custom, legacy/extra| legacy unpinned, modules: legacy/custom, code|' "$root_dir/legacy" > "$instance/releases/16/bilibi-web"
     sed 's|  legacy unpinned, modules: legacy/custom, legacy/extra| legacy unpinned, modules: |' "$root_dir/legacy" > "$instance/releases/17/bilibi-web"
-    sed 's|  legacy unpinned, modules: legacy/custom, legacy/extra|  legacy dev/sbg code:reviewed, commit abc123, modules: legacy/custom|' "$root_dir/legacy" > "$instance/releases/18/bilibi-web"
+    sed 's|  legacy unpinned, modules: legacy/custom, legacy/extra|  legacy dev/acme code:reviewed, commit abc123, modules: legacy/custom|' "$root_dir/legacy" > "$instance/releases/18/bilibi-web"
     chmod +x "$instance/releases/"{5,6,7,8,9,10,11,12,13,14,15,16,17,18}/bilibi-web
     ln -sfn 4 "$instance/releases/current"
 done
