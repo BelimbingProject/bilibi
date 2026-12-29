@@ -165,11 +165,53 @@ impl UserService {
             return Ok((IdentityConfiguration::default(), String::new()));
         };
         let row=client.query_opt("SELECT public_id,sealed_runtime FROM user_identity_providers WHERE tenant_id=$1 AND company_id=$2 AND id=$3",&[&scope.tenant(),&company,&id]).await?.ok_or(Error::NotFound)?;
-        let value = self.open_connection(scope.tenant(), id, row.get(1))?;
-        let config =
-            serde_json::from_value(value["configuration"].clone()).map_err(|_| Error::Invalid)?;
-        Ok((config, row.get(0)))
+        Ok((
+            self.saved_configuration(&scope, id, row.get(1))?,
+            row.get(0),
+        ))
     }
+
+    fn saved_configuration(
+        &self,
+        scope: &Scope,
+        id: i64,
+        sealed: Option<Value>,
+    ) -> Result<IdentityConfiguration> {
+        let value = self.open_connection(scope.tenant(), id, sealed)?;
+        serde_json::from_value(value["configuration"].clone()).map_err(|_| Error::Invalid)
+    }
+
+    /// The label is sealed with the configuration. Keep unreadable connections
+    /// in the picker so the administrator can still open and repair them.
+    pub(super) async fn company_connection_labels(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company: i64,
+    ) -> Result<(String, Vec<(i64, Option<String>)>)> {
+        let client = db.get().await?;
+        let scope = self.authentication.reprove(&**client, scope).await?;
+        let named = self.sso_company(&**client, &scope, company).await?;
+        let rows = client
+            .query(
+                "SELECT id,sealed_runtime FROM user_identity_providers
+             WHERE tenant_id=$1 AND company_id=$2 ORDER BY id LIMIT 100",
+                &[&scope.tenant(), &company],
+            )
+            .await?;
+        let mut labels = Vec::with_capacity(rows.len());
+        for row in rows {
+            let id = row.get(0);
+            let label = match self.saved_configuration(&scope, id, row.get(1)) {
+                Ok(config) => Some(config.label),
+                Err(Error::Invalid) => None,
+                Err(error) => return Err(error),
+            };
+            labels.push((id, label));
+        }
+        Ok((named.name, labels))
+    }
+
     fn open_connection(&self, tenant: i64, id: i64, sealed: Option<Value>) -> Result<Value> {
         self.settings
             .open_owned(SEALED, tenant, id, &sealed.ok_or(Error::Invalid)?)
