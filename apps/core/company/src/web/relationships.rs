@@ -53,10 +53,10 @@ use bilibi_ui::{
         PageFuture, PageRequest,
     },
     params, ActionLink, Alert, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant,
-    Card, Choice, ConfirmDialog, CreateButton, FilterToolbar, FlashGroup, FlashMap, FlexRow,
-    FlexTable, Header, Html, IconButton, IconKind, ListColumns, ListSpec, ListState, Page,
+    Card, Choice, ConfirmDialog, CreateButton, Filter, FilterToolbar, FlashGroup, FlashMap,
+    FlexRow, FlexTable, Header, Html, IconButton, IconKind, ListColumns, ListSpec, ListState, Page,
     PageCounts, PageVariant, Pagination, RecordLink, RowMode, SectionHeading, StatusKind,
-    TableEmpty, Toggle, ToolbarControl,
+    TableEmpty, ToolbarControl,
 };
 use serde_json::{json, Value};
 use std::{
@@ -90,6 +90,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
         page_sizes: PAGE_SIZES.to_vec(),
         default_page_size: PAGE_SIZES[0],
         omit_defaults: true,
+        filters: [("history".into(), Filter::one_of(&["", "yes"], ""))].into(),
         ..ListSpec::default()
     }
     .shared()
@@ -307,7 +308,6 @@ impl RelationshipPages {
                 framed: request.framed,
                 columns: link_columns("company-relationships", true)?,
                 list: ListState::parse(request.query, SPEC.clone()).map_err(|_| Error::Internal)?,
-                history: false,
                 modal: None,
                 pending_unlink: None,
                 flash: Flash::default(),
@@ -589,29 +589,6 @@ struct TextAction<'a> {
     record: i64,
     label: &'a str,
 }
-#[derive(Template)]
-#[template(
-    source = r#"<div class="inline-flex items-center gap-2"><label for="{{ id }}" class="text-xs font-medium text-ink-muted">{{ label }}</label>{{ toggle }}</div>"#,
-    ext = "html"
-)]
-struct LabeledToggle<'a> {
-    id: &'a str,
-    label: &'a str,
-    toggle: Html,
-}
-fn labeled_toggle(id: &str, label: &str, on: bool, event: &str) -> Result<Html> {
-    render(&LabeledToggle {
-        id,
-        label,
-        toggle: render(&Toggle {
-            on,
-            label,
-            id,
-            event,
-            ..Toggle::default()
-        })?,
-    })
-}
 fn format_date(date: &CalendarDate) -> Result<String> {
     let parsed = date.as_str().parse().map_err(|_| Error::Internal)?;
     Ok(bilibi_datetime::DisplayContext::anonymous().render_date(parsed))
@@ -753,14 +730,21 @@ impl RolesPage {
             })?,
             ..Header::default()
         })?);
-        html.push(&render(&Wrap {
-            class: "ui-after flex flex-wrap items-center gap-2",
-            body: labeled_toggle(
-                "relationship-types-retired",
-                "Show retired",
-                self.include_retired,
-                "toggle_retired",
-            )?,
+        html.push(&render(&FilterToolbar {
+            event: "filter_roles",
+            ..FilterToolbar::new(
+                "relationship-types-filters",
+                vec![ToolbarControl::select(
+                    "relationship-types-retired",
+                    "retired",
+                    "Status",
+                    if self.include_retired { "yes" } else { "" },
+                    vec![
+                        Choice::new("Active roles", ""),
+                        Choice::new("Active and retired", "yes"),
+                    ],
+                )],
+            )
         })?);
         let rows = roles
             .iter()
@@ -783,7 +767,7 @@ impl RolesPage {
             table.empty = Some(TableEmpty::Content(Html::text(if self.include_retired {
                 "No relationship roles defined yet."
             } else {
-                "No active relationship roles. Turn on Show retired to see retired ones."
+                "No active relationship roles. Choose Active and retired to see retired ones."
             })));
         }
         html.push(&render(&Card {
@@ -840,7 +824,11 @@ impl RolesPage {
             "grid" => {
                 self.columns.handle(&values_of(value)?);
             }
-            "toggle_retired" => self.include_retired = !self.include_retired,
+            "filter_roles" => {
+                let posted = params::form_values_checked(value, FILTERS_FORM, params::FIELD_LIMIT)
+                    .map_err(Error::refused)?;
+                self.include_retired = posted.get("retired").is_some_and(|v| v == "yes");
+            }
             "new" => {
                 let client = db.get().await?;
                 if !allowed(&**client, scope, CREATE).await? {
@@ -1262,7 +1250,6 @@ struct LinksPage {
     framed: bool,
     columns: ListColumns,
     list: ListState,
-    history: bool,
     modal: Option<LinkModal>,
     pending_unlink: Option<Entry>,
     flash: Flash,
@@ -1283,6 +1270,10 @@ impl LinksPage {
         }
         Ok(choices)
     }
+    /// Whether ended and unlinked links are listed too.
+    fn history(&self) -> bool {
+        self.list.filters["history"] == "yes"
+    }
     async fn links(&self, db: &Db, scope: &Scope) -> Result<Links> {
         self.shared
             .company
@@ -1290,7 +1281,7 @@ impl LinksPage {
                 db,
                 scope,
                 self.company,
-                self.history,
+                self.history(),
                 &self.list.search,
                 window(&self.list),
             )
@@ -1348,12 +1339,7 @@ impl LinksPage {
                 body: Html::text("This company is archived and read-only."),
             })?);
         }
-        let mut actions = labeled_toggle(
-            "relationships-history",
-            "Show history",
-            self.history,
-            "toggle_history",
-        )?;
+        let mut actions = Html::EMPTY;
         if can_add {
             actions.push(&render(&Button {
                 id: "add-rel-btn",
@@ -1379,13 +1365,25 @@ impl LinksPage {
         })?;
         body.push(&render(&FilterToolbar::new(
             "company-relationships-filters",
-            vec![ToolbarControl::search(
-                "company-relationships-search",
-                "search",
-                "Search relationships",
-                &self.list.search,
-                "Search by company or person name...",
-            )],
+            vec![
+                ToolbarControl::search(
+                    "company-relationships-search",
+                    "search",
+                    "Search relationships",
+                    &self.list.search,
+                    "Search by company or person name...",
+                ),
+                ToolbarControl::select(
+                    "relationships-history",
+                    "history",
+                    "History",
+                    &self.list.filters["history"],
+                    vec![
+                        Choice::new("Current only", ""),
+                        Choice::new("Current and past", "yes"),
+                    ],
+                ),
+            ],
         ))?);
         if let Some(message) = &refusal {
             body.push(&render(&Alert {
@@ -1427,10 +1425,10 @@ impl LinksPage {
                 has_row_actions,
                 if !self.list.search.trim().is_empty() {
                     "No relationships match this search."
-                } else if self.history {
+                } else if self.history() {
                     "No relationships recorded for this company, current or past."
                 } else {
-                    "No current relationships. Turn on Show history to see ended or unlinked ones."
+                    "No current relationships. Choose Current and past to see ended or unlinked ones."
                 },
             )
             .pagination(Pagination::new(
@@ -1519,10 +1517,6 @@ impl LinksPage {
         match kind {
             "grid" => {
                 self.columns.handle(&values_of(value)?);
-            }
-            "toggle_history" => {
-                self.history = !self.history;
-                self.list.put_page(None);
             }
             "new" => {
                 let client = db.get().await?;
