@@ -133,6 +133,7 @@ async fn extract(bytes: &[u8]) -> Result<String> {
 fn sandbox(program: &str, args: &[&str]) -> Command {
     // Fixed paths only. Bubblewrap's PID namespace exits with its parent,
     // including on cancellation. A host without isolation has no fallback.
+    // A change here must still run under scripts/server/bilibi@.service.
     let mut command = Command::new("/usr/bin/prlimit");
     command
         .env_clear()
