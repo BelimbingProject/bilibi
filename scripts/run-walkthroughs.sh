@@ -370,6 +370,7 @@ WALKTHROUGHS=(
   'web|tenant-ai-switch|apps/web|tenant-ai-switch-walkthrough|migrate|BILIBI_DISPOSABLE_TENANT_AI_SWITCH_DEMO=yes|-'
   'web|ai-connect-where-to-see|apps/web|ai-connect-where-to-see-walkthrough|migrate|BILIBI_DISPOSABLE_AI_CONNECT_WHERE_TO_SEE=yes|-'
   'web|hold-ai-jobs|apps/web|hold-ai-jobs-walkthrough|fixture-seed|BILIBI_DISPOSABLE_HOLD_AI_JOBS_DEMO=yes|-'
+  'web|revoke-ai-jobs|apps/web|revoke-ai-jobs-walkthrough|fixture-seed|BILIBI_DISPOSABLE_REVOKE_AI_JOBS_DEMO=yes|-'
   'web|two-doors|apps/cli|two-doors-walkthrough|migrate|BILIBI_TWO_DOORS_DEMO=disposable|-'
   'web|tenant-settings|apps/web|tenant-settings-walkthrough|migrate|BILIBI_TENANT_SETTINGS_DEMO=disposable|-'
   'web|company-settings|apps/web|company-settings-walkthrough|migrate|BILIBI_COMPANY_SETTINGS_DEMO=disposable|-'

@@ -26,7 +26,7 @@
 {{ table }}
 {{ history }}
 {% if pending.is_some() %}
-{% call dialog::confirm_dialog(id="revoke-connection-dialog", consequence="Disconnect this app?", detail="The app loses access at once.", confirm="Revoke", working="Revoking…", confirm_event="confirm_revoke", cancel_event="cancel_revoke") %}{% endcall %}
+{% call dialog::confirm_dialog(id="revoke-connection-dialog", consequence="Disconnect this app?", detail="The app loses access at once. Imports and bulk updates the app started wait until you resume them.", confirm="Revoke", working="Revoking…", confirm_event="confirm_revoke", cancel_event="cancel_revoke") %}{% endcall %}
 {% endif %}
 {% if pending_tenant_ai_off %}
 {% call dialog::confirm_dialog(id="tenant-ai-off-dialog", consequence="Turn AI Connect off in this tenant?", detail="AI stops at once: queued bulk imports and updates wait for you to resume or cancel them, and other queued AI jobs are cancelled.", confirm="Turn off", working="Turning off…", confirm_event="confirm_tenant_ai_off", cancel_event="cancel_tenant_ai_off") %}{% endcall %}

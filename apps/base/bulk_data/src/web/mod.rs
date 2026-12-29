@@ -160,6 +160,21 @@ fn status(run: &Run) -> Result<Html> {
     status_parts(run.state, run.stopped, run.held)
 }
 
+/// Why a held run waits, to finish "is waiting because ...": the reason Queue
+/// held its job for.
+fn held_because(reason: Option<&str>) -> &'static str {
+    use bilibi_queue::AiConnectionEnd;
+    match reason {
+        Some(code) if code == AiConnectionEnd::Revoked.code() => {
+            "the AI bot that started it was disconnected"
+        }
+        Some(code) if code == AiConnectionEnd::SwitchedOff.code() => {
+            "the AI bot that started it was switched off"
+        }
+        _ => "AI Connect was turned off",
+    }
+}
+
 /// Whether the run's current or latest pass writes records rather than checking them.
 fn is_run(run: &Run) -> bool {
     run.pass == Some(crate::Pass::Run) || run.state == RunState::Running
@@ -349,6 +364,6 @@ inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, provenance!(), &PageW
     ],
     pending: Pending::Multiple(&[
         Pending::Temporary { events: &["receive"], reason: "Receiving a CSV stores it as a private artifact and opens its run: Artifacts takes bytes outside a contract, whose input is bounded at 1 MiB. Agent-supplied files come later (issue 133).", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
-        Pending::HumanOnly { events: &["resume_update"], reason: "Resuming a held AI-queued bulk update is browser-only after AI Connect was turned off." },
+        Pending::HumanOnly { events: &["resume_update"], reason: "Resuming a held AI-queued bulk update is browser-only." },
     ]),
 }) }

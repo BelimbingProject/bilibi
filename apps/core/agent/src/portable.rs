@@ -477,6 +477,7 @@ impl AgentAccess {
             (owner.tenant(), owner.user(), owner.portable_identity());
         let updated_session = session.clone();
         let settings = self.settings.clone();
+        let queue = self.queue.clone();
         let (previous_session, conn_tenant, conn_user, conn_identity, cancelled) = tx
             .mutate(move |sql| {
                 Box::pin(async move {
@@ -547,7 +548,16 @@ impl AgentAccess {
                         )
                         .await?;
                         changes.extend(chat_changes);
+                        let (_, job_changes) = queue
+                            .hold_ai_for_connections_in(
+                                sql,
+                                &[id],
+                                bilibi_queue::AiConnectionEnd::SwitchedOff,
+                            )
+                            .await?;
+                        changes.extend(job_changes);
                     } else {
+                        queue.clear_ai_hold_for_connections_in(sql, &[id]).await?;
                         if tenant_changed {
                             let (_, chat_changes) =
                                 crate::chat_shutoff::fail_queued_for_connections_in(
@@ -956,8 +966,15 @@ impl CredentialRevoker for AgentAccess {
                 })
                 .collect::<Vec<_>>();
             let keep = account.keep();
-            let (revoked, _) =
-                revoke_rows(sql, tenant, user, Revoked::All { keep }, reason).await?;
+            let (revoked, _) = revoke_rows(
+                &self.queue,
+                sql,
+                tenant,
+                user,
+                Revoked::All { keep },
+                reason,
+            )
+            .await?;
             changes.extend(revoked);
             Ok(changes)
         })
