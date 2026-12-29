@@ -810,6 +810,7 @@ dependencies = [
  "bilibi-ui",
  "bilibi-walkthrough-fixture",
  "bilibi-web",
+ "futures-util",
  "inventory",
  "jiff",
  "serde",
