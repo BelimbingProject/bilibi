@@ -212,7 +212,7 @@ async fn check_deskless_contact_review(
         plans,
         Some(session()),
         &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
-            "name":"review_entries","arguments":{"key":key,"entries":entries}
+            "name":"review_entries","arguments":{"key":key,"entries":[entries[0]]}
         }}),
     )
     .await
@@ -222,6 +222,15 @@ async fn check_deskless_contact_review(
     let review_id = open["result"]["structuredContent"]["review_id"]
         .as_str()
         .ok_or("deskless contact review did not return an ID")?;
+    let ids = [review_id.to_owned()];
+    for (reader, expected) in [(&actor, Some("Deskless Review Contact 1")), (&scope, None)] {
+        let pending = reviews
+            .list_pending(&**db.get().await?, reader, 1, 0, Some(&ids))
+            .await?;
+        if pending.len() != 1 || pending[0].draft_name.as_deref() != expected {
+            return Err("only the browser should receive the proposed contact name".into());
+        }
+    }
     // Simulate losing the first response to a correction. Commit using the
     // recovered card, then retry again before the client reports completion.
     let correction = json!({"key":key,"entries":entries,"replaces":review_id});

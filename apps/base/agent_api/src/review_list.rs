@@ -16,7 +16,7 @@ pub struct PendingReview {
     pub linked: bool,
     pub entry_count: usize,
     pub target_steps: Value,
-    pub draft_company: Option<String>,
+    pub draft_name: Option<String>,
 }
 
 impl Reviews {
@@ -70,7 +70,7 @@ impl Reviews {
                                AND length(btrim(value #>> '{}')) BETWEEN 1 AND 64)))
                          FROM jsonb_array_elements(original_operations) AS steps(step)),
                         CASE WHEN $6 AND jsonb_array_length(original_operations) = 1
-                                  AND original_operations#>>'{0,key}' = 'core.company.create'
+                                  AND original_operations#>>'{0,key}' IN ('core.company.create', 'core.person.create')
                                   AND jsonb_typeof(original_operations#>'{0,input,name}') = 'string'
                                   AND length(btrim(original_operations#>>'{0,input,name}')) BETWEEN 1 AND 160
                              THEN btrim(original_operations#>>'{0,input,name}') END
@@ -93,7 +93,7 @@ impl Reviews {
                 linked: row.get(5),
                 entry_count: row.get::<_, i32>(6).max(1) as usize,
                 target_steps: row.get::<_, Option<Value>>(7).unwrap_or(Value::Null),
-                draft_company: row.get(8),
+                draft_name: row.get(8),
             })
             .collect())
     }
