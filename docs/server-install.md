@@ -450,6 +450,21 @@ While the service is stopped, Caddy answers every request with status 503 and th
 
 The page is rendered once per instance from `scripts/waiting-page.html` into `site/waiting.html`, so the development launcher and the server share one page.
 
+## Watching that it is up
+
+Point an uptime service at `https://bilibi.example.com/health` and let it mail you when the address stops answering. A check from outside is the only one that notices the whole server or its network going away.
+
+| Answer | Meaning |
+| --- | --- |
+| `200` `{"status":"ok"}` | Bilibi answers and reaches its database. |
+| `503` | The database does not answer, or Bilibi is stopped or updating. |
+| No answer | The server, its network or its name is down. |
+
+- No sign-in or key is needed.
+- A release switch answers 503 for about a minute, so alert after two or three failures in a row.
+- If the staff site is private, check `/health` on the public site's address.
+- Behind Cloudflare or another firewall, let `/health` past browser checks ([below](#a-firewall-identity-proxy-or-cdn-in-front-of-bilibi)).
+
 ## Build releases
 
 [ADR 02](architecture/decisions/02-build-in-development-keep-everything-in-step.md) records why builds stay separate from the running application, Production only installs tested releases, and official software is kept in step.
@@ -598,6 +613,7 @@ It asks as several kinds of program, because a browser check can admit one AI ap
 
 The staff-site machine paths are:
 
+- `/health` (also on the public site)
 - `/mcp`
 - `/api/v1/` and everything under it
 - `/oauth/token`, `/oauth/device_authorization` and `/oauth/register`
@@ -612,7 +628,7 @@ The pages people open (`/oauth/device`, `/oauth/authorize`, sign-in) keep the br
 On Cloudflare, add a custom rule under **Security › WAF › Custom rules** with the action **Skip** and Browser Integrity Check ticked (add the bot and managed-rule products your plan shows, if they also challenge these paths):
 
 ```text
-(http.request.uri.path eq "/mcp")
+(http.request.uri.path in {"/health" "/mcp"})
 or starts_with(http.request.uri.path, "/api/v1/")
 or (http.request.uri.path in {"/oauth/token" "/oauth/device_authorization" "/oauth/register"})
 or starts_with(http.request.uri.path, "/.well-known/")

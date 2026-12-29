@@ -9,6 +9,7 @@ mod composition;
 mod create_owner;
 mod errors;
 mod form_post;
+mod health;
 mod identity_lifecycle;
 mod impersonation;
 mod landing;
@@ -467,6 +468,7 @@ pub fn staff_router(app: App) -> Router {
         .route("/api/pins/reorder", post(shell::reorder_pins))
         .route("/api/feedback", post(shell::submit_feedback))
         .route("/live", get(upgrade))
+        .route(health::PATH, get(health::check))
         .route(media::STREAM, get(media::stream))
         .route(media::ATTACHMENT, get(media::attachment))
         .route(pdf::RENDER, get(pdf::render))
@@ -519,6 +521,7 @@ pub fn public_router(app: App) -> Router {
         .route(media::STREAM, get(media::stream))
         .route("/portal/sign-out", post(portal::sign_out))
         .route("/portal/live", get(portal::upgrade))
+        .route(health::PATH, get(health::check))
         .route("/fonts/{name}", get(embedded_asset))
         .route("/assets/{name}", get(embedded_asset))
         .route("/favicon.svg", get(embedded_asset))
