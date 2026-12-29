@@ -10,8 +10,8 @@ use bilibi_datetime::DisplayContext;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     list_state::FILTERS_FORM,
-    page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, ActionLink, BuiltinColumn, Button, ButtonVariant, Card, ColumnsOutcome, ConfirmDialog,
+    page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, Subscription},
+    params, BuiltinColumn, Button, ButtonVariant, Card, ColumnsOutcome, ConfirmDialog,
     CreateButton, EmptyState, FilterToolbar, FlexRow, FlexTable, Header, Html, ListColumns,
     ListSpec, ListState, PageCounts, Pagination, RecordLink, SortDir, Tab, TableEmpty, Tabs,
     ToolbarControl,
@@ -269,7 +269,7 @@ impl Index {
                 ConfirmDialog {
                     id: "telemetry-broker-delete",
                     consequence: &format!("Delete “{}”?", broker.name),
-                    detail: "Its machines and their history are deleted for good.",
+                    detail: "Machines and history from this broker are deleted for good.",
                     confirm: "Delete",
                     working: "Deleting…",
                     confirm_event: "remove",
@@ -352,22 +352,23 @@ impl Index {
         table.caption = "Machines";
         table.framed = false;
         if total == 0 {
-            let content = match check {
-                _ if !search.trim().is_empty() => Html::text("No machine matches this search."),
-                None => Html::text("Machines appear here when they next report."),
+            table.empty = Some(match check {
+                _ if !search.trim().is_empty() => {
+                    TableEmpty::Content(Html::text("No machine matches this search."))
+                }
+                None => TableEmpty::Content(Html::text("Machines appear here when they next report.")),
                 Some(href) => {
-                    let mut content = Html::text("No broker is connected. ");
-                    content.push(&render(ActionLink {
+                    let mut empty = EmptyState::missing("No broker is connected", "");
+                    empty.id = "telemetry-no-broker-connected".into();
+                    empty.action = render(Button {
                         id: "telemetry-check-brokers",
-                        title: "Check brokers",
                         href,
                         body: Html::text("Check brokers"),
-                        ..ActionLink::default()
-                    })?);
-                    content
+                        ..Button::default()
+                    })?;
+                    TableEmpty::State(empty)
                 }
-            };
-            table.empty = Some(TableEmpty::Content(content));
+            });
         }
         parts.push(render(Card {
             id: "telemetry-machines-card",
@@ -406,6 +407,10 @@ impl Index {
 }
 
 impl LiveState<Scope, Error> for Index {
+    fn subscriptions(&mut self) -> Vec<Subscription> {
+        vec![self.pages.telemetry.subscribe()]
+    }
+
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             match request.input {

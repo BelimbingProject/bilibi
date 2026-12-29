@@ -5,10 +5,10 @@ use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     list_state::FILTERS_FORM,
-    page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, BackLink, BuiltinColumn, Card, Chart, ChartKind, ColumnsOutcome, Fact, Facts,
-    FilterToolbar, FlexRow, FlexTable, Header, Html, ListColumns, ListSpec, ListState, Pagination,
-    RecordLink, Series, TableEmpty, ToolbarControl,
+    page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, Subscription},
+    params, ActionLink, BackLink, BuiltinColumn, Card, Chart, ChartKind, ColumnsOutcome, Fact,
+    Facts, FilterToolbar, FlexRow, FlexTable, Header, Html, ListColumns, ListSpec, ListState,
+    Pagination, RecordLink, Series, TableEmpty, ToolbarControl,
 };
 use serde_json::Value;
 use std::{
@@ -177,7 +177,14 @@ impl MachinePage {
         facts.push(Fact {
             title: "Broker",
             id: "telemetry-fact-broker",
-            value: Html::text(&machine.broker),
+            value: render(ActionLink {
+                id: "telemetry-machine-broker-link",
+                icon: "forward",
+                title: "Open Brokers",
+                href: &format!("{INDEX}?tab=brokers"),
+                body: Html::text(&machine.broker),
+                ..ActionLink::default()
+            })?,
         });
         facts.push(Fact {
             title: "Last data",
@@ -381,8 +388,9 @@ impl MetricPage {
                     counts,
                     &PAGE_SIZES,
                 ))
-                .phone_columns(&["at", "value"]);
+                .phone_table();
         self.list.columns.apply_to(&mut table);
+        table.event = "";
         table.caption = "Readings";
         table.framed = false;
         if counts.total_entries == 0 {
@@ -401,6 +409,10 @@ impl MetricPage {
 }
 
 impl LiveState<Scope, Error> for MachinePage {
+    fn subscriptions(&mut self) -> Vec<Subscription> {
+        vec![self.pages.telemetry.subscribe()]
+    }
+
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             self.list.input(request.input)?;
@@ -411,6 +423,10 @@ impl LiveState<Scope, Error> for MachinePage {
 }
 
 impl LiveState<Scope, Error> for MetricPage {
+    fn subscriptions(&mut self) -> Vec<Subscription> {
+        vec![self.pages.telemetry.subscribe()]
+    }
+
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             self.list.input(request.input)?;

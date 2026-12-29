@@ -295,7 +295,12 @@ async fn establish(
     Ok((host, inbox))
 }
 
-async fn flush(db: &mut Db, fence: Fence, inbox: &mut Inbox) -> Result<bool, Code> {
+async fn flush(
+    telemetry: &Telemetry,
+    db: &mut Db,
+    fence: Fence,
+    inbox: &mut Inbox,
+) -> Result<bool, Code> {
     if inbox.waiting.is_empty() {
         return Ok(true);
     }
@@ -321,11 +326,16 @@ async fn flush(db: &mut Db, fence: Fence, inbox: &mut Inbox) -> Result<bool, Cod
     inbox.size = 0;
     // A failed batch drops the connection: the next one starts from new births,
     // so no id cached inside the rolled-back batch survives.
-    stored.map_err(|_| STORE)
+    let ok = stored.map_err(|_| STORE)?;
+    if ok {
+        telemetry.notify(fence.tenant);
+    }
+    Ok(ok)
 }
 
 /// Passes messages until the reading is cancelled or the settings change.
 async fn pump(
+    telemetry: &Telemetry,
     db: &mut Db,
     reading: &Reading,
     fence: Fence,
@@ -338,6 +348,7 @@ async fn pump(
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let start = Instant::now();
     let (mut heard, mut pinged, mut beat) = (start, start, start);
+    let mut last_full: Option<&'static str> = None;
     let mut pruned: Option<Instant> = None;
     let mut pruning = false;
     loop {
@@ -356,7 +367,7 @@ async fn pump(
             let late = inbox.session.expire(now);
             host.queue(inbox, late).await.map_err(|_| LOST)?;
         }
-        if (due || inbox.size >= FLUSH_AT) && !flush(db, fence, inbox).await? {
+        if (due || inbox.size >= FLUSH_AT) && !flush(telemetry, db, fence, inbox).await? {
             return Ok(());
         }
         // Ping on a clock, not on silence, so a busy stream still hears back.
@@ -380,6 +391,10 @@ async fn pump(
             .await;
             db.release();
             let (alive, policy, limits) = alive.map_err(|_| STORE)?;
+            if full != last_full {
+                last_full = full;
+                telemetry.notify(fence.tenant);
+            }
             // Changed limits start over, so every node declares again.
             if !alive || limits != inbox.kept.limits {
                 return Ok(());
@@ -509,6 +524,7 @@ impl Listener {
                 db.release();
                 let mut ended = nodes.map_err(|_| STORE);
                 if let Ok(nodes) = &ended {
+                    self.0.notify(fence.tenant);
                     // Quiet nodes send no data to be noticed by: ask them all.
                     for (group, node) in nodes {
                         if host.rebirth(group, node).await.is_err() {
@@ -520,12 +536,13 @@ impl Listener {
                 let ended = match ended {
                     Ok(_) => {
                         let settings = &self.0.settings;
-                        pump(db, reading, fence, settings, &broker, &mut host, &mut inbox).await
+                        pump(&self.0, db, reading, fence, settings, &broker, &mut host, &mut inbox)
+                            .await
                     }
                     Err(code) => Err(code),
                 };
                 if ended.is_ok() {
-                    let _ = flush(db, fence, &mut inbox).await;
+                    let _ = flush(&self.0, db, fence, &mut inbox).await;
                     host.leave().await;
                 }
                 // A failed connection is dropped, so the server sends the Will.
@@ -537,6 +554,7 @@ impl Listener {
             async { store::disconnected(db.get().await?, fence, ended.err()).await }.await;
         db.release();
         recorded.map_err(|_| STORE)?;
+        self.0.notify(fence.tenant);
         ended
     }
 }
