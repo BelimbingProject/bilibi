@@ -55,6 +55,7 @@ pub fn preview_path(id: i64, revision: i32) -> String {
 }
 pub struct Pages {
     pub documents: Arc<Documents>,
+    pub views: Arc<bilibi_grid::PageViews>,
     pub users: Arc<bilibi_user::UserService>,
     pub records: Arc<Records>,
     pub picklists: Arc<PickLists>,
@@ -67,6 +68,7 @@ impl Pages {
     pub fn new(s: &Services) -> bilibi_module_registry::Result<Self> {
         Ok(Self {
             documents: s.get(crate::SERVICE)?,
+            views: s.get(bilibi_grid::PAGE_VIEWS)?,
             users: s.get("core/user.accounts")?,
             records: s.get(bilibi_records::SERVICE)?,
             picklists: s.get(bilibi_picklists::SERVICE)?,
@@ -79,6 +81,7 @@ impl Pages {
     fn shared(&self) -> Self {
         Self {
             documents: self.documents.clone(),
+            views: self.views.clone(),
             users: self.users.clone(),
             records: self.records.clone(),
             picklists: self.picklists.clone(),

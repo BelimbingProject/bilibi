@@ -5,6 +5,7 @@ use super::{
 };
 use crate::{Reference, ARTICLE_RECORD};
 use bilibi_database::{Db, Error, Result};
+use bilibi_grid::KeptColumns;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::*, params, BuiltinColumn, Button, ButtonVariant, Card, Cluster, FlexRow, FlexTable, Form,
@@ -12,6 +13,7 @@ use bilibi_ui::{
     SectionHeading, StatusKind, TableEmpty, Uploads,
 };
 use serde_json::{json, Value};
+use std::collections::HashMap;
 
 fn parse_panel_record(operation: &str, request: &PageRequest<'_, Scope>) -> Result<Reference> {
     let positive = |keys: &[&str]| {
@@ -41,7 +43,7 @@ pub(crate) struct RecordKnowledgePanel {
     record: Reference,
     anchor: String,
     framed: bool,
-    columns: ListColumns,
+    columns: KeptColumns,
     linking: bool,
     link_query: String,
     create_modal: Option<NewArticleModal>,
@@ -50,7 +52,12 @@ pub(crate) struct RecordKnowledgePanel {
 }
 
 impl RecordKnowledgePanel {
-    pub async fn new(pages: Pages, request: &PageRequest<'_, Scope>) -> Result<Self> {
+    pub async fn new(
+        db: &Db,
+        pages: Pages,
+        scope: &Scope,
+        request: &PageRequest<'_, Scope>,
+    ) -> Result<Self> {
         let anchor = request.path.get("panel").ok_or(Error::Invalid)?;
         if anchor.is_empty()
             || anchor.len() > 100
@@ -60,22 +67,32 @@ impl RecordKnowledgePanel {
         {
             return Err(Error::Invalid);
         }
+        // columns: REVISIONS
+        let columns = ListColumns::mount(
+            &format!("{anchor}-table"),
+            vec![
+                BuiltinColumn::new("title", "Article"),
+                BuiltinColumn::new("audience", "Audience"),
+                BuiltinColumn::new("status", "Status"),
+                BuiltinColumn::new("actions", "Actions"),
+            ],
+        )
+        .map_err(|_| Error::Internal)?;
+        let columns = KeptColumns::open(
+            pages.views.clone(),
+            db,
+            scope,
+            "core-knowledge-panel",
+            columns,
+            &HashMap::new(),
+        )
+        .await?;
         Ok(Self {
             pages,
             record: parse_panel_record(request.operation, request)?,
             anchor: anchor.clone(),
             framed: request.framed,
-            // columns: REVISIONS
-            columns: ListColumns::mount(
-                &format!("{anchor}-table"),
-                vec![
-                    BuiltinColumn::new("title", "Article"),
-                    BuiltinColumn::new("audience", "Audience"),
-                    BuiltinColumn::new("status", "Status"),
-                    BuiltinColumn::new("actions", "Actions"),
-                ],
-            )
-            .map_err(|_| Error::Internal)?,
+            columns,
             linking: false,
             link_query: String::new(),
             create_modal: None,
@@ -288,7 +305,7 @@ impl RecordKnowledgePanel {
             "panel_grid" => {
                 let vals = params::string_values_checked(value, params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
-                self.columns.handle(&vals);
+                self.columns.handle(db, scope, &vals).await;
             }
             "toggle_link_picker" => {
                 self.linking = !self.linking;

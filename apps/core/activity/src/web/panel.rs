@@ -9,6 +9,7 @@ use super::{
 };
 use crate::{Activity, Filter, Reference, Shape, State};
 use bilibi_database::{Db, Error, Result};
+use bilibi_grid::KeptColumns;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     choices, list_state::FILTERS_FORM, lists::RecordLink, page::*, params, ActionLink,
@@ -40,7 +41,7 @@ pub(crate) struct Panel {
     framed: bool,
     kind: Option<Shape>,
     just_created: Option<i64>,
-    columns: ListColumns,
+    columns: KeptColumns,
     zone: BrowserZone,
     dialog: Option<Dialog>,
     notice: Option<(NoticeKind, String, Option<i64>)>,
@@ -70,7 +71,12 @@ fn record(operation: &str, path: &HashMap<String, String>) -> Result<Reference> 
 }
 
 impl Panel {
-    pub fn new(pages: Pages, request: &PageRequest<'_, Scope>) -> Result<Self> {
+    pub async fn new(
+        db: &Db,
+        pages: Pages,
+        scope: &Scope,
+        request: &PageRequest<'_, Scope>,
+    ) -> Result<Self> {
         let anchor = request.path.get("panel").ok_or(Error::Invalid)?;
         if anchor.is_empty()
             || !anchor
@@ -79,6 +85,28 @@ impl Panel {
         {
             return Err(Error::Invalid);
         }
+        // columns: ACTIVITIES
+        let columns = ListColumns::mount(
+            &format!("{anchor}-activities"),
+            vec![
+                BuiltinColumn::new("title", "Subject").grid_field("activities.subject"),
+                BuiltinColumn::new("kind", "Kind").grid_field("activities.kind"),
+                BuiltinColumn::new("status", "Status").grid_field("activities.status"),
+                BuiltinColumn::new("when", "When"),
+                BuiltinColumn::new("assignee", "Assigned to")
+                    .grid_field("activities.assignee_user_id"),
+            ],
+        )
+        .map_err(|_| Error::Internal)?;
+        let columns = KeptColumns::open(
+            pages.views.clone(),
+            db,
+            scope,
+            "core-activity-panel",
+            columns,
+            &HashMap::new(),
+        )
+        .await?;
         Ok(Self {
             pages,
             record: record(request.operation, request.path)?,
@@ -86,19 +114,7 @@ impl Panel {
             framed: request.framed,
             kind: None,
             just_created: None,
-            // columns: ACTIVITIES
-            columns: ListColumns::mount(
-                &format!("{anchor}-activities"),
-                vec![
-                    BuiltinColumn::new("title", "Subject").grid_field("activities.subject"),
-                    BuiltinColumn::new("kind", "Kind").grid_field("activities.kind"),
-                    BuiltinColumn::new("status", "Status").grid_field("activities.status"),
-                    BuiltinColumn::new("when", "When"),
-                    BuiltinColumn::new("assignee", "Assigned to")
-                        .grid_field("activities.assignee_user_id"),
-                ],
-            )
-            .map_err(|_| Error::Internal)?,
+            columns,
             zone: BrowserZone::new(),
             dialog: None,
             notice: None,
@@ -137,7 +153,7 @@ impl Panel {
             "grid" => {
                 let values = params::string_values_checked(value, params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
-                self.columns.handle(&values);
+                self.columns.handle(db, scope, &values).await;
             }
             "new" => {
                 if !self.pages.activities.may_create(db, scope).await? {
