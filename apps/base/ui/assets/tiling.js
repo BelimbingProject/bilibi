@@ -767,10 +767,10 @@
       if (!tile || event.button !== 0) return;
 
       this.focusTile(tile.dataset.tile);
-      if (!event.target.closest('[data-role="tile-grip"]')) return;
+      const grip = event.target.closest('[data-role="tile-grip"]');
+      if (!grip) return;
 
-      event.preventDefault();
-      this.tileDrag = {id: tile.dataset.tile, x: event.clientX, y: event.clientY, active: false, over: null};
+      this.tileDrag = {id: tile.dataset.tile, grip, x: event.clientX, y: event.clientY, active: false, over: null};
       window.addEventListener('pointermove', this.onTilePointerMove);
       window.addEventListener('pointerup', this.onTilePointerUp);
     },
@@ -781,7 +781,9 @@
 
       if (!drag.active) {
         if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < DRAG_THRESHOLD) return;
+        event.preventDefault();
         drag.active = true;
+        if (document.activeElement === drag.grip) drag.grip.blur();
         this.el.dataset.tileDrag = drag.id;
         this.tileElement(drag.id)?.setAttribute('data-dragging', 'true');
         this.freezeFrames(true);
