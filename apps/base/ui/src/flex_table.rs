@@ -1036,6 +1036,15 @@ impl<'a> FlexTable<'a> {
         self.zoom() >= ZOOM_STEPS[ZOOM_STEPS.len() - 1]
     }
 
+    /// Only these lenses need a new projection when the display clock changes.
+    pub fn dated_lens(&self) -> bool {
+        !self.event.is_empty()
+            && self
+                .columns
+                .iter()
+                .any(|column| matches!(column.lens, Lens::Trend | Lens::Delta))
+    }
+
     /// Whether a change-since lens is worn, which shows its date control.
     pub fn delta(&self) -> bool {
         self.columns.iter().any(|column| column.lens == Lens::Delta)

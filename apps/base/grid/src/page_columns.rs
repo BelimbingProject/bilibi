@@ -62,8 +62,7 @@ use std::sync::Arc;
 /// What one `grid` op did.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Outcome {
-    /// The arrangement changed and was remembered for the account: load
-    /// the rows again and patch the URL with [`PageColumns::params`].
+    /// Load the rows again and patch the URL with [`PageColumns::params`].
     Patch,
     /// Only the on-screen state changed, for example the saved views bar.
     Update,
@@ -100,6 +99,7 @@ pub struct PageColumns {
     pub rows: Vec<FlexRow>,
     pub cost: Option<Cost>,
     since: String,
+    browser_zone: Option<String>,
     pub suggestions: Vec<FlexColumn>,
     order: ColumnOrder,
     scalar_sorts: BTreeMap<String, String>,
@@ -163,6 +163,7 @@ impl PageColumns {
             rows: Vec::new(),
             cost: None,
             since: String::new(),
+            browser_zone: None,
             suggestions: Vec::new(),
             order: ColumnOrder::default(),
             scalar_sorts: BTreeMap::new(),
@@ -495,6 +496,9 @@ impl PageColumns {
                 .map(|column| column.spec.clone())
                 .collect()
         };
+        let clock = display.clock(self.browser_zone.as_deref(), jiff::Timestamp::now());
+        // company-day: show the same comparison date the list projection uses.
+        let since = view.since(clock.today);
         let visible = catalog.table(&self.table).is_some();
         let (projection, stats) = if extras.is_empty() || !visible || keys.is_empty() {
             (None, Stats::default())
@@ -502,7 +506,8 @@ impl PageColumns {
             let request = Lenses {
                 trend: with(&[Lens::Trend]),
                 delta: with(&[Lens::Delta]),
-                since: Some(view.since()),
+                clock,
+                since: Some(since),
             };
             let specs: Vec<&str> = shown.clone();
             let projection =
@@ -566,7 +571,7 @@ impl PageColumns {
             }
         }
         self.cost = lens::cost(stats.estimated_cost);
-        self.since = view.since().to_string();
+        self.since = since.to_string();
         self.extras = extras;
         self.catalog = Some(catalog);
         self.refresh_picker();
@@ -750,7 +755,7 @@ impl PageColumns {
     }
 
     /// Applies one `flex_table` op (the event's values as strings). A
-    /// [`Outcome::Patch`] has already been remembered for the account.
+    /// changed arrangement has already been remembered for the account.
     pub async fn handle(
         &mut self,
         db: &mut Db,
@@ -765,6 +770,13 @@ impl PageColumns {
         )
         .await?;
         let get = |key: &str| params.get(key).map(String::as_str).unwrap_or("");
+        if get("op") == "browser_timezone" {
+            self.browser_zone = params
+                .get("timezone")
+                .filter(|zone| bilibi_datetime::valid_timezone(zone))
+                .cloned();
+            return Ok(Outcome::Patch);
+        }
         let spec = get("spec");
         if get("op") == "sort" {
             let catalog = {

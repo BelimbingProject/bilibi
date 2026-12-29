@@ -3,6 +3,7 @@
 use crate::lens::{self, Range, TREND_MONTHS};
 use crate::{Agg, Bounds, Catalog, Column, ColumnError, Join, Link, LinkKind, Table, MAX_COLUMNS};
 use bilibi_database::{Db, Error};
+use bilibi_datetime::{Clock, DisplayContext};
 use bilibi_tenancy::Scope;
 use jiff::{civil, ToSpan};
 use serde_json::Value;
@@ -114,15 +115,17 @@ pub struct Projection {
     /// Authorized roots only, in the caller's page order; duplicate IDs collapse.
     pub rows: Vec<Row>,
     pub estimated_cost: Option<f64>,
-    /// The first day of each trend month, oldest first (UTC calendar).
+    /// The first day of each trend month, oldest first in the lens clock.
     pub months: Vec<civil::Date>,
 }
 
 /// What the trend and change-since lenses add to a projection. Specs name
 /// projected columns; one that is not a count or sum over a dated many-link
 /// ([`lens::trends`]) gains nothing.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Lenses {
+    /// The same clock supplies the month labels and the SQL day boundaries.
+    pub clock: Clock,
     /// Columns whose last twelve calendar months are projected.
     pub trend: Vec<String>,
     /// Columns whose aggregate before `since` is projected.
@@ -132,12 +135,16 @@ pub struct Lenses {
     pub since: Option<civil::Date>,
 }
 
-/// Today's date on the UTC calendar every lens month and date is read in.
-pub fn today() -> civil::Date {
-    // company-day: lens months are cut in UTC in SQL, so their first day is too.
-    jiff::Timestamp::now()
-        .to_zoned(jiff::tz::TimeZone::UTC)
-        .date()
+impl Default for Lenses {
+    /// A projection without lenses has no display context.
+    fn default() -> Self {
+        Self {
+            clock: DisplayContext::anonymous().clock(None, jiff::Timestamp::now()),
+            trend: Vec::new(),
+            delta: Vec::new(),
+            since: None,
+        }
+    }
 }
 
 /// The change-since date a view without one compares against.
@@ -184,7 +191,7 @@ pub async fn project<S: AsRef<str>>(
 
 /// [`project`] plus each trend column's monthly series and each delta column's
 /// aggregate before the date, from the same statement under the same bounds.
-/// Months and dates are UTC calendar days (`TimeZone` is UTC for the read).
+/// Timestamp boundaries follow the lens clock. Calendar dates stay as stored.
 pub async fn project_lenses<S: AsRef<str>>(
     db: &mut Db,
     scope: &Scope,
@@ -323,7 +330,8 @@ pub(crate) async fn project_catalog<S: AsRef<str>>(
             column.reference = None;
         }
     }
-    let today = today();
+    // company-day: the period a reader compares follows their display clock.
+    let today = lenses.clock.today;
     let months = trend_months(today);
     // A series or an earlier total of a masked value would show it.
     let wanted = |specs: &[String], column: &Column| {
@@ -388,6 +396,7 @@ pub(crate) async fn project_catalog<S: AsRef<str>>(
         &trend_to,
         &since,
         &subjects,
+        &lenses.clock.timezone,
     ];
     let mut workplaces = Vec::new();
     let sql =
@@ -671,8 +680,8 @@ fn masked(kind: &str, column: &Column, cell: Value) -> Value {
 }
 
 /// Every Grid read, and every read through an owner's Grid source (Base
-/// Search): bounded locally, and on the UTC calendar so a trend month or a
-/// change-since date means the same day whatever the pool's zone.
+/// Search): bounded locally, with stable UTC timestamp output regardless of
+/// the pool's zone. Calendar calculations name the reader's zone explicitly.
 pub const BOUNDS: &str = "SET LOCAL statement_timeout = '2000ms'; SET LOCAL lock_timeout = '500ms'; SET LOCAL TimeZone = 'UTC'";
 
 // Only catalog-owned identifiers enter SQL. Quote them even though declaration
@@ -937,14 +946,24 @@ fn aggregate(catalog: &Catalog, column: &Column, alias: &str, table: &Table) -> 
     }
 }
 
+/// Keep the time field bare in predicates so its index can bound the read.
+fn lens_time(w: &Walked<'_>, column: &Column) -> (String, crate::FieldType) {
+    let id = column.time_field.expect("dated rollup");
+    let ty = w.table.field(id).expect("resolved time field").ty;
+    (field(&w.alias, w.table, id), ty)
+}
+
 /// A trend: the aggregate per calendar month of the many-link target's time
 /// field, from `actor.trend_from` up to `actor.trend_to`, as a JSON object
 /// keyed `YYYY-MM`. A lens column ends on its dated many-link target.
 fn trend(catalog: &Catalog, root: &Table, column: &Column) -> String {
     let w = walk(catalog, root, column).expect("rollup walks a link");
-    let time = field(&w.alias, w.table, column.time_field.expect("dated rollup"));
+    let (time, ty) = lens_time(&w, column);
+    let local = crate::summary::local(&time, ty);
+    let from = crate::summary::day_start("actor.trend_from", ty);
+    let to = crate::summary::day_start("actor.trend_to", ty);
     format!(
-        "(SELECT COALESCE(jsonb_object_agg(m, v), '{{}}'::jsonb) FROM (SELECT to_char(date_trunc('month', {time}), 'YYYY-MM') AS m, ({})::float8 AS v {} AND {time} >= actor.trend_from AND {time} < actor.trend_to GROUP BY 1) months)",
+        "(SELECT COALESCE(jsonb_object_agg(m, v), '{{}}'::jsonb) FROM (SELECT to_char(date_trunc('month', {local}), 'YYYY-MM') AS m, ({})::float8 AS v {} AND {time} >= {from} AND {time} < {to} GROUP BY 1) months)",
         aggregate(catalog, column, &w.alias, w.table),
         w.suffix
     )
@@ -953,9 +972,10 @@ fn trend(catalog: &Catalog, root: &Table, column: &Column) -> String {
 /// A change since a date: the same aggregate over rows dated before it.
 fn before(catalog: &Catalog, root: &Table, column: &Column) -> String {
     let w = walk(catalog, root, column).expect("rollup walks a link");
-    let time = field(&w.alias, w.table, column.time_field.expect("dated rollup"));
+    let (time, ty) = lens_time(&w, column);
+    let since = crate::summary::day_start("actor.since", ty);
     format!(
-        "(SELECT {} {} AND {time} < actor.since)",
+        "(SELECT {} {} AND {time} < {since})",
         aggregate(catalog, column, &w.alias, w.table),
         w.suffix
     )
@@ -1050,7 +1070,7 @@ fn statement(
     // key bare, allowing its index to bound the page lookup. Type identifiers
     // come from PostgreSQL metadata, never from a request.
     format!(
-        "WITH input AS (SELECT (id #>> '{{}}')::{key_cast} AS key, min(ord) AS ord FROM jsonb_array_elements($4::jsonb) WITH ORDINALITY AS x(id,ord) GROUP BY 1), actor AS (SELECT $1::bigint AS tenant, $2::bigint AS usr, $3::bigint AS company, $5::text::date AS trend_from, $6::text::date AS trend_to, $7::text::date AS since, $8::jsonb AS subjects) SELECT {select} FROM input JOIN {} r ON {} = input.key CROSS JOIN actor ORDER BY input.ord LIMIT 101",
+        "WITH input AS (SELECT (id #>> '{{}}')::{key_cast} AS key, min(ord) AS ord FROM jsonb_array_elements($4::jsonb) WITH ORDINALITY AS x(id,ord) GROUP BY 1), actor AS (SELECT $1::bigint AS tenant, $2::bigint AS usr, $3::bigint AS company, $5::text::date AS trend_from, $6::text::date AS trend_to, $7::text::date AS since, $8::jsonb AS subjects, $9::text AS zone) SELECT {select} FROM input JOIN {} r ON {} = input.key CROSS JOIN actor ORDER BY input.ord LIMIT 101",
         source(root),
         field("r", root, root.key())
     )

@@ -900,7 +900,7 @@ fn unsupported(column: &Column, why: &'static str) -> QueryError {
 }
 
 /// A date-time as a wall-clock timestamp in the reader's zone; a date as is.
-fn local(value: &str, ty: FieldType) -> String {
+pub(crate) fn local(value: &str, ty: FieldType) -> String {
     match ty {
         FieldType::DateTime => format!("(({value}) AT TIME ZONE actor.zone)"),
         _ => format!("({value})"),
@@ -1248,6 +1248,14 @@ fn test(
     })
 }
 
+/// A civil date, or the instant it begins for a timestamp comparison.
+pub(crate) fn day_start(day: &str, ty: FieldType) -> String {
+    match ty {
+        FieldType::DateTime => format!("(({day})::timestamp AT TIME ZONE actor.zone)"),
+        _ => day.to_owned(),
+    }
+}
+
 /// Whole days, both ends included. A date-time compares against the
 /// instants those days start and end at in the reader's zone, so the
 /// owner's index on the instant still bounds the read.
@@ -1263,7 +1271,10 @@ fn days(
         let day = binds.push(from.to_string());
         parts.push(match ty {
             FieldType::DateTime => {
-                format!("({value}) >= ({day}::text::date)::timestamp AT TIME ZONE actor.zone")
+                format!(
+                    "({value}) >= {}",
+                    day_start(&format!("{day}::text::date"), ty)
+                )
             }
             _ => format!("({value})::date >= {day}::text::date"),
         });
@@ -1272,7 +1283,10 @@ fn days(
         let day = binds.push(to.to_string());
         parts.push(match ty {
             FieldType::DateTime => {
-                format!("({value}) < ({day}::text::date + 1)::timestamp AT TIME ZONE actor.zone")
+                format!(
+                    "({value}) < {}",
+                    day_start(&format!("{day}::text::date + 1"), ty)
+                )
             }
             _ => format!("({value})::date <= {day}::text::date"),
         });
