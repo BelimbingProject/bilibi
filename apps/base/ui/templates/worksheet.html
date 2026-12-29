@@ -50,7 +50,7 @@
 {% endfor %}
 </tr>
 {% endfor %}
-{% if !readonly %}
+{% if !readonly && rows.len() < max_rows %}
 <tr data-grid-row data-grid-ghost class="bg-surface-sunken/20 hover:bg-surface-muted/30">
 <td class="align-top border border-line/70 px-1.5 py-1.5 text-center text-xs text-ink-faint select-none" data-grid-index>+</td>
 {% for col in columns %}
