@@ -277,10 +277,8 @@ pub(crate) fn icon(kind: Shape) -> &'static str {
     }
 }
 
-/// An open activity's timing: overdue once its start or due time has
-/// passed, imminent inside `window` (the tenant's
-/// `Activities::imminent_window`). A closed one, a note and one with no time
-/// are neither.
+/// A call or meeting is due soon before it starts and overdue only after
+/// it ends. An open task uses its due time for both marks.
 pub(crate) fn urgency(
     activity: &Activity,
     now: Timestamp,
@@ -291,9 +289,9 @@ pub(crate) fn urgency(
         return None;
     }
     let when = activity.starts_at.or(activity.due_at)?;
-    if when < now {
+    if activity.ends_at.or(activity.due_at)? < now {
         Some(Urgency::Overdue)
-    } else if when < now + window {
+    } else if when >= now && when < now + window {
         Some(Urgency::Imminent)
     } else {
         None

@@ -232,7 +232,9 @@ pub(crate) async fn day_counts(
     let sql = format!(
         "SELECT d.day::int,
                 count(*),
-                count(*) FILTER (WHERE a.closed_at IS NULL AND COALESCE(a.starts_at, a.due_at) < now())
+                count(*) FILTER (WHERE a.closed_at IS NULL
+                                  AND COALESCE(a.ends_at, a.due_at) < now()
+                                  AND ($18::timestamptz[])[d.day] <= now())
            FROM core_activities a
           CROSS JOIN LATERAL generate_series(
                 GREATEST(width_bucket(COALESCE(a.starts_at, a.due_at), $18::timestamptz[]), 1),
