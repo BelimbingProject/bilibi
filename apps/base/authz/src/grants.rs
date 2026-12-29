@@ -26,6 +26,9 @@ use serde_json::json;
 use std::sync::Arc;
 use tokio_postgres::GenericClient;
 
+/// Changing roles and direct rules, and clearing a direct deny, all need this key.
+const ROLE_UPDATE: &str = "admin.authz.role.update";
+
 /// A rule set directly on one account for one key.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Direct {
@@ -151,9 +154,9 @@ impl Grants {
         scope: &Scope,
         search: bilibi_tenancy::OrganisationSearch<'_>,
     ) -> Result<Vec<bilibi_tenancy::NamedOrganisation>> {
-        authorize_key(client, scope, "admin.authz.role.update").await?;
+        authorize_key(client, scope, ROLE_UPDATE).await?;
         self.parties
-            .selectable_organisations(client, scope, "admin.authz.role.update", search)
+            .selectable_organisations(client, scope, ROLE_UPDATE, search)
             .await
     }
     /// Live company names for `ids` in the actor's tenant, via `PartyProofs`.
@@ -252,7 +255,7 @@ impl Grants {
     ) -> Result<()> {
         bounds.validate()?;
         self.verify_actor(client, actor).await?;
-        authorize_key(client, actor, "admin.authz.role.update").await?;
+        authorize_key(client, actor, ROLE_UPDATE).await?;
         self.verify_role_target(client, actor, user).await?;
         let row = client.query_opt("SELECT grant_all,requires_engagement,COALESCE(is_system AND code='tenant_owner',false) FROM roles WHERE tenant_id=$1 AND id=$2 FOR SHARE", &[&actor.tenant(), &role]).await?.ok_or(Error::Invalid)?;
         let grant_all: bool = row.get(0);
@@ -267,7 +270,7 @@ impl Grants {
         if let Some(company) = bounds.company_id {
             let company = OrganisationId::new(company).map_err(|_| Error::Invalid)?;
             self.parties
-                .organisation_target(client, actor, company, "admin.authz.role.update")
+                .organisation_target(client, actor, company, ROLE_UPDATE)
                 .await?;
             self.parties.organisation(client, actor, company).await?;
             if grant_all {
@@ -524,7 +527,7 @@ impl Grants {
         // Keep the rule read by validate_direct stable through the write.
         lock_tenant_grants(tx, actor.tenant()).await?;
         self.verify_actor(tx.sql(), actor).await?;
-        authorize_key(tx.sql(), actor, "admin.authz.role.update").await?;
+        authorize_key(tx.sql(), actor, ROLE_UPDATE).await?;
         self.verify_user(tx.sql(), actor, user).await?;
         if rule == Some(Direct::Deny) {
             self.require_full_access_for(tx.sql(), actor, user).await?;
@@ -559,6 +562,8 @@ impl Grants {
     /// Review and commit both limit an allow to the actor's own reach (#683).
     /// Clearing a rule requires the resulting reach, even on the actor's own
     /// account. For keys without record reach, lifting a deny requires the key.
+    /// A deny of the key that sets and clears these rules must leave another
+    /// account holding it (`keep_a_rule_administrator`).
     pub async fn validate_direct(
         &self,
         client: &(impl GenericClient + Sync),
@@ -574,7 +579,12 @@ impl Grants {
             self.refuse_own_setup_grant(client, actor, user).await?;
         }
         let needed = match rule {
-            Some(Direct::Deny) => return Ok(()),
+            Some(Direct::Deny) => {
+                if key == ROLE_UPDATE {
+                    self.keep_a_rule_administrator(client, actor, user).await?;
+                }
+                return Ok(());
+            }
             Some(Direct::Allow(reach)) => {
                 self.reach_supported(key, reach)?;
                 reach
@@ -603,6 +613,32 @@ impl Grants {
             Ok(())
         } else {
             Err(Error::Forbidden)
+        }
+    }
+    /// A direct deny beats every role, and clearing one needs
+    /// `ROLE_UPDATE`. So a deny of that key is refused when no other
+    /// live staff account of the tenant would still hold it: nobody inside the
+    /// tenant could clear the deny afterwards. The same reason keeps the last
+    /// full-access assignment (`validate_removal`).
+    async fn keep_a_rule_administrator(
+        &self,
+        client: &(impl GenericClient + Sync),
+        actor: &Scope,
+        user: i64,
+    ) -> Result<()> {
+        let another: bool = client
+            .query_one(
+                "SELECT EXISTS(SELECT 1 FROM (SELECT user_id FROM principal_capabilities WHERE tenant_id=$1 AND capability=$2 AND is_allowed UNION SELECT p.user_id FROM authz_roles_for($1,NULL,NULL) p JOIN roles r ON r.tenant_id=p.tenant_id AND r.id=p.role_id WHERE p.tenant_id=$1 AND r.grant_all AND p.company_id IS NULL UNION SELECT p.user_id FROM authz_roles_for($1,NULL,NULL) p JOIN role_capabilities r ON r.tenant_id=p.tenant_id AND r.role_id=p.role_id WHERE p.tenant_id=$1 AND r.capability=$2 AND p.company_id IS NULL) h JOIN users u ON u.tenant_id=$1 AND u.id=h.user_id AND u.kind='staff' AND u.status='active' AND u.deleted_at IS NULL WHERE h.user_id<>$3 AND NOT EXISTS (SELECT 1 FROM principal_capabilities d WHERE d.tenant_id=$1 AND d.user_id=h.user_id AND d.capability=$2 AND NOT d.is_allowed))",
+                &[&actor.tenant(), &ROLE_UPDATE, &user],
+            )
+            .await?
+            .get(0);
+        if another {
+            Ok(())
+        } else {
+            Err(Error::refused(
+                "This is the last account that can change roles and permissions in this tenant. Give another person that permission first.",
+            ))
         }
     }
     /// Give `key` on a custom role with `grant` reach, change how far it
@@ -663,7 +699,7 @@ impl Grants {
             self.reach_supported(key, reach)?;
         }
         self.verify_actor(tx.sql(), actor).await?;
-        authorize_key(tx.sql(), actor, "admin.authz.role.update").await?;
+        authorize_key(tx.sql(), actor, ROLE_UPDATE).await?;
         tx.sql()
             .query_opt(
                 "SELECT id FROM roles WHERE tenant_id=$1 AND id=$2 FOR UPDATE",

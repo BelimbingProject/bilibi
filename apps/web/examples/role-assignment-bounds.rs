@@ -547,6 +547,85 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     assert!(matches!(last, Err(Error::Refused(_))), "{last:?}");
     println!("A narrower role administrator cannot remove a full-access role or deny a full-access account; the last full-access assignment stays.");
 
+    // The key that sets and clears direct rules keeps a holder as well. For
+    // a moment every other holder is denied it: the administrator cannot deny
+    // it on their own account, because nobody could clear that deny. With
+    // another holder the deny saves.
+    const ROLE_UPDATE: &str = "admin.authz.role.update";
+    let client = db.get().await?;
+    let other_holders: Vec<i64> = authz::holders(&**client, 1, ROLE_UPDATE, 500)
+        .await?
+        .into_iter()
+        .filter(|user| *user != proof.admin.user())
+        .collect();
+    assert!(!other_holders.is_empty());
+    let kept_rules = client
+        .query(
+            "SELECT user_id,is_allowed,reach FROM principal_capabilities WHERE tenant_id=1 AND capability=$1 AND user_id=ANY($2)",
+            &[&ROLE_UPDATE, &other_holders],
+        )
+        .await?;
+    client
+        .execute(
+            "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed,reach) SELECT 1,id,$1,false,'all' FROM unnest($2::bigint[]) id ON CONFLICT(tenant_id,user_id,capability) DO UPDATE SET is_allowed=false",
+            &[&ROLE_UPDATE, &other_holders],
+        )
+        .await?;
+    db.release();
+    let alone = grants
+        .set_direct(
+            db,
+            &proof.admin,
+            proof.admin.user(),
+            ROLE_UPDATE,
+            Some(bilibi_authz::grants::Direct::Deny),
+        )
+        .await;
+    let client = db.get().await?;
+    client
+        .execute(
+            "DELETE FROM principal_capabilities WHERE tenant_id=1 AND capability=$1 AND user_id=ANY($2)",
+            &[&ROLE_UPDATE, &other_holders],
+        )
+        .await?;
+    for row in &kept_rules {
+        client
+            .execute(
+                "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed,reach) VALUES(1,$1,$2,$3,$4)",
+                &[
+                    &row.get::<_, i64>(0),
+                    &ROLE_UPDATE,
+                    &row.get::<_, bool>(1),
+                    &row.get::<_, String>(2),
+                ],
+            )
+            .await?;
+    }
+    db.release();
+    assert!(
+        matches!(&alone, Err(Error::Refused(reason)) if reason.contains("last account that can change roles and permissions")),
+        "{alone:?}"
+    );
+    let shared = grants
+        .set_direct(
+            db,
+            &proof.admin,
+            proof.admin.user(),
+            ROLE_UPDATE,
+            Some(bilibi_authz::grants::Direct::Deny),
+        )
+        .await;
+    let client = db.get().await?;
+    client
+        .execute(
+            "DELETE FROM principal_capabilities WHERE tenant_id=1 AND user_id=$1 AND capability=$2",
+            &[&proof.admin.user(), &ROLE_UPDATE],
+        )
+        .await?;
+    db.release();
+    assert!(shared.is_ok(), "{shared:?}");
+    println!("The only account that can change roles and permissions cannot deny itself that; with another such account it can.");
+
     // The last Tenant Owner stays too. For a moment the tenant has no
     // full-access account and one Tenant Owner, who cannot remove their own
     // role; once another person holds it, they can.
