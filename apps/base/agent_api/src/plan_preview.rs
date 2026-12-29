@@ -7,6 +7,7 @@ use crate::{
         created_ids, lock_before_plan, name_links, resolve, runs_ahead, supported, Linked,
     },
     plans::{PlannedOperation, Plans},
+    review_binding::Pass,
     DoorError, Error, Handler, MissingCapability, PlanReferences, PreviewReservations,
     RegisteredOperation, Result, WriteHandler,
 };
@@ -421,6 +422,7 @@ impl Plans {
         scope: &Scope,
         operations: &[PlannedOperation],
         prepared: &[PreviewFacts],
+        bindings: &mut Pass<'_>,
     ) -> Result<(Value, bool, PreviewReservations<'static>, bool)> {
         let reservations = PreviewReservations::default();
         let for_commit = matches!(tx, PreviewTransaction::Mutation(_));
@@ -476,7 +478,14 @@ impl Plans {
             };
             let reserved_credentials = reservations.take_account_credentials_touched();
             let reserved_plan_locks = reservations.take_plan_locks_touched();
-            match result {
+            match result.and_then(|preview| {
+                Ok(bindings.observe(
+                    index,
+                    step.registered,
+                    !step.references.is_empty(),
+                    preview,
+                )?)
+            }) {
                 Ok(preview) => {
                     results
                         .push(json!({"index":index,"key":op.key,"valid":true,"preview":preview}));
@@ -519,10 +528,12 @@ impl Plans {
         scope: &Scope,
         operations: &[PlannedOperation],
         prepared: &[PreviewFacts],
+        bindings: &mut Pass<'_>,
     ) -> Result<(Value, bool, PreviewReservations<'static>)> {
         if operations.len() <= 1 {
-            let (results, valid, reservations, _) =
-                self.previews_plain(tx, scope, operations, prepared).await?;
+            let (results, valid, reservations, _) = self
+                .previews_plain(tx, scope, operations, prepared, bindings)
+                .await?;
             return Ok((results, valid, reservations));
         }
         let reservations = PreviewReservations::default();
@@ -566,13 +577,13 @@ impl Plans {
             PreviewTransaction::Plain(plain_tx) => {
                 self.boundary
                     .simulate(plain_tx, sim_context, async |sim_tx| {
-                        self.previews_simulated(sim_tx, &plan).await
+                        self.previews_simulated(sim_tx, &plan, bindings).await
                     })
                     .await?
             }
             PreviewTransaction::Mutation(mut_tx) => {
                 mut_tx
-                    .simulate(async |sim_tx| self.previews_simulated(sim_tx, &plan).await)
+                    .simulate(async |sim_tx| self.previews_simulated(sim_tx, &plan, bindings).await)
                     .await?
             }
         }?;
@@ -638,6 +649,7 @@ impl Plans {
         &self,
         sim_tx: &mut bilibi_database::MutationTransaction<'_>,
         plan: &SimulatedPreview<'_>,
+        bindings: &mut Pass<'_>,
     ) -> Result<(Vec<Value>, bool)> {
         let mut results = Vec::with_capacity(plan.operations.len());
         let mut simulated_committed: Vec<Value> = Vec::with_capacity(plan.operations.len());
@@ -677,7 +689,14 @@ impl Plans {
 
             let reserved_credentials = plan.reservations.take_account_credentials_touched();
             let reserved_plan_locks = plan.reservations.take_plan_locks_touched();
-            match preview_result {
+            match preview_result.and_then(|preview| {
+                Ok(bindings.observe(
+                    index,
+                    admitted.registered,
+                    !admitted.references.is_empty(),
+                    preview,
+                )?)
+            }) {
                 Ok(preview) => {
                     results
                         .push(json!({"index":index,"key":op.key,"valid":true,"preview":preview}));
@@ -696,8 +715,14 @@ impl Plans {
                             carry_enabled = self.lock_before_simulation(sim_tx, plan).await?;
                         }
                         if carry_enabled {
-                            self.carry_step_forward(sim_tx, plan.scope, &step, &simulated_committed)
-                                .await?
+                            self.carry_step_forward(
+                                sim_tx,
+                                plan.scope,
+                                &step,
+                                &simulated_committed,
+                                bindings,
+                            )
+                            .await?
                         } else {
                             Value::Null
                         }
@@ -749,6 +774,7 @@ impl Plans {
         scope: &Scope,
         step: &CarryStep<'_>,
         simulated_committed: &[Value],
+        bindings: &Pass<'_>,
     ) -> Result<Value> {
         let resolved = if step.admitted.references.is_empty() {
             step.op.input.clone()
@@ -772,6 +798,7 @@ impl Plans {
             &resolved,
             "base.agent_api.write",
         )?;
+        let input = bindings.commit_input(step.index, step.admitted.owner, &resolved)?;
         let outcome = sim_tx
             .simulate_step(context, async |child| {
                 child
@@ -782,7 +809,7 @@ impl Plans {
                 let output = step
                     .admitted
                     .owner
-                    .commit_prepared(child, scope, &resolved, step.prepared)
+                    .commit_prepared(child, scope, &input, step.prepared)
                     .await?;
                 child
                     .sql()

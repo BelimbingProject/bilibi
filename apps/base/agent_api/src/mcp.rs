@@ -768,6 +768,11 @@ async fn run_tool(
                 Some(_) => return Err(mismatch()),
             };
             let request_key = args.remove("request_key");
+            let check = match args.remove("review_check") {
+                None => None,
+                Some(Value::String(check)) if crate::review::valid_review_id(&check) => Some(check),
+                Some(_) => return Err(mismatch()),
+            };
             let review_id = match args.remove("review_id") {
                 None => None,
                 Some(Value::String(id)) => Some(id),
@@ -789,6 +794,9 @@ async fn run_tool(
                 Some(_) => return Err(mismatch()),
             };
             if unchanged.is_some() && review_rows.is_none() {
+                return Err(mismatch());
+            }
+            if check.is_some() && review_id.is_none() {
                 return Err(mismatch());
             }
             if review_id.is_some() && request_key.is_some() {
@@ -817,17 +825,20 @@ async fn run_tool(
                 return Err(Invoke::Protocol(
                     -32_602,
                     format!(
-                        "Unknown field(s) for `commit`: {}. Accepted fields are operations, request_key, step_up_code, without_review, review_id, review_rows and tenant_id.",
+                        "Unknown field(s) for `commit`: {}. Accepted fields are operations, request_key, step_up_code, without_review, review_id, review_rows, review_check and tenant_id.",
                         names.join(", ")
                     ),
                 ));
             }
             if let Some(id) = review_id {
                 let claim = crate::review_batches::ReviewCommit {
-                    id: &id,
+                    selection: crate::review_batches::ReviewRows {
+                        id: &id,
+                        trusted_card,
+                        rows: review_rows.as_deref(),
+                    },
                     reviews: session.reviews,
-                    trusted_card,
-                    rows: review_rows.as_deref(),
+                    check: check.as_deref(),
                     unchanged: unchanged.as_deref().unwrap_or_default(),
                 };
                 return Ok(plans
@@ -1247,6 +1258,7 @@ pub fn tools() -> Vec<Value> {
                 "step_up_code": {"type": "string", "description": "Optional current authenticator code passed by the inline review card or direct API clients when a commit answered step_up_required. Never ask the person to type a 2FA code into chat; use confirm_url instead."},
                 "without_review": {"type": "boolean", "description": "Set true to commit directly when hello or plan reports Save without asking or Full access, or when plan answers without_approval. Otherwise refused with review_required."},
                 "review_id": {"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "Passed by the review_entries card when the person approves in the card."},
+                "review_check": {"type":"string","pattern":"^[0-9a-f]{32}$","description":"The card sends submission.check from the approved batch when present."},
                 "review_rows": {"type": "array", "items": {"type": "integer", "minimum": 0}, "description": "Passed by the review_entries card to record which rows a batch saves."},
                 "tenant_id": tenant_argument()
             }),
@@ -1284,6 +1296,7 @@ pub fn tools() -> Vec<Value> {
             json!({"review_id":{"type":"string","pattern":"^[0-9a-f]{32}$","description":"Required. The review this outcome ends."},"status":{"type":"string","enum":["saved","edited_and_saved","cancelled","refused","uncertain"],"description":"Required. What happened to the review."},"outcome":{"type":"object","additionalProperties":false,"properties":{
                 "submission":{"type":"object","additionalProperties":false,"required":["rows","digest","browser"],"properties":{
                     "rows":{"type":"array","items":{"type":"integer","minimum":0},"maxItems":crate::review::MAX_REVIEW_ENTRIES},
+                    "check":{"type":"string","pattern":"^[0-9a-f]{32}$"},
                     "digest":{"type":"string","pattern":"^[0-9a-f]{64}$"},
                     "browser":{"type":"boolean"}
                 }},
@@ -1312,6 +1325,7 @@ fn tool(name: &str, description: &str, mut properties: Value, read: bool) -> Val
                             | "without_review"
                             | "review_id"
                             | "review_rows"
+                            | "review_check"
                             | "wait_seconds"
                             | "ack"
                             | "limit"

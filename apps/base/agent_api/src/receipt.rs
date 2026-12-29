@@ -1,12 +1,14 @@
-//! One receipt per plan, or per batch of a review. The plan holds no input
-//! values. The commit locks the receipt before running owners and fills it
-//! before the same transaction commits, including after a simulation rollback.
+//! One receipt per plan or review batch. It holds a fingerprint of the
+//! request and encrypts any declared preview facts until save. Commit locks
+//! the receipt before running owners and fills it in the same transaction,
+//! including after a simulation rollback.
 //! A daily task deletes unused receipts after one day and saved answers after
 //! 30 days.
 use crate::{
     plan_work_company::{Workplace, WorkplaceSource},
     plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
     review_batches::ReviewCommit,
+    review_binding::Bindings,
     Error, Result,
 };
 use bilibi_database::{Db, Error as Database};
@@ -29,6 +31,7 @@ pub(crate) struct Receipt {
     binding: Vec<u8>,
     cipher: Encryption,
     pub(crate) workplace: Option<Workplace>,
+    pub(crate) reviewed: Bindings,
 }
 
 pub(crate) struct Saved {
@@ -98,10 +101,12 @@ fn batch_key(
     rows: Option<&[usize]>,
     browser: bool,
     encoded: &str,
+    check: Option<&str>,
 ) -> String {
     let context = json!(["review", id, session, rows, browser]);
     Sha256::new()
         .chain_update(context.to_string())
+        .chain_update(check.unwrap_or_default())
         .chain_update(if rows.is_none() { encoded } else { "" })
         .finalize()
         .iter()
@@ -126,21 +131,34 @@ fn submission_digest(binding: &[u8]) -> String {
         .collect()
 }
 
-pub(crate) fn submission(
+pub(crate) async fn submission(
+    tx: &Transaction<'_>,
     identity: &PlanIdentity,
+    scope: &Scope,
     id: &str,
     rows: &[usize],
     browser: bool,
     encoded: &str,
+    reviewed: &Bindings,
 ) -> Result<Value> {
     let session = identity
         .scope
         .agent()
         .and_then(|agent| agent.browser_session_fingerprint())
         .ok_or(Error::Forbidden)?;
-    let key = batch_key(id, session, Some(rows), browser, encoded);
-    let receipt = Receipt::new(&key, identity, encoded)?;
-    Ok(json!({"rows":rows,"browser":browser,"digest":submission_digest(&receipt.binding)}))
+    // Two tabs can check identical inputs against different live facts.
+    // Keep those checks independent, even if the older one finishes last.
+    let check = (!reviewed.is_empty()).then(|| uuid::Uuid::new_v4().simple().to_string());
+    let key = batch_key(id, session, Some(rows), browser, "", check.as_deref());
+    let mut receipt = Receipt::new(&key, identity, encoded)?;
+    let mut submission =
+        json!({"rows":rows,"browser":browser,"digest":submission_digest(&receipt.binding)});
+    if let Some(check) = check {
+        receipt.hash = batch_hash(&key);
+        receipt.insert(tx, scope, reviewed).await?;
+        submission["check"] = json!(check);
+    }
+    Ok(submission)
 }
 
 pub(crate) async fn matches_submission(
@@ -160,7 +178,14 @@ pub(crate) async fn matches_submission(
         return Ok(true);
     }
     let browser = submission["browser"].as_bool().ok_or(Error::Forbidden)?;
-    let key = batch_key(id, session, Some(&rows), browser, "");
+    let key = batch_key(
+        id,
+        session,
+        Some(&rows),
+        browser,
+        "",
+        submission["check"].as_str(),
+    );
     let row = tx.query_opt(
         "SELECT binding FROM base_agent_api_commits WHERE tenant_id=$1 AND request_hash=$2 AND answer IS NOT NULL",
         &[&tenant, &batch_hash(&key)],
@@ -184,6 +209,7 @@ impl Receipt {
             binding,
             cipher,
             workplace: None,
+            reviewed: Bindings::new(),
         })
     }
 
@@ -192,6 +218,7 @@ impl Receipt {
         identity: &PlanIdentity,
         encoded: &str,
         scope: &Scope,
+        reviewed: &Bindings,
     ) -> Result<String> {
         let key = format!(
             "{}{}",
@@ -199,13 +226,23 @@ impl Receipt {
             uuid::Uuid::new_v4().simple()
         );
         let receipt = Self::new(&key, identity, encoded)?;
+        receipt.insert(tx, scope, reviewed).await?;
+        Ok(key)
+    }
+
+    async fn insert(&self, tx: &Transaction<'_>, scope: &Scope, reviewed: &Bindings) -> Result<()> {
+        let sealed = if reviewed.is_empty() {
+            None
+        } else {
+            Some(self.cipher.encrypt(&json!(reviewed), &self.binding)?)
+        };
         tx.execute(
-            "INSERT INTO base_agent_api_commits(tenant_id,request_hash,binding,workplace) VALUES($1,$2,$3,$4)",
-            &[&identity.scope.tenant(), &receipt.hash, &receipt.binding, &json!(Workplace::capture(scope))],
+            "INSERT INTO base_agent_api_commits(tenant_id,request_hash,binding,workplace,review_bindings) VALUES($1,$2,$3,$4,$5)",
+            &[&scope.tenant(), &self.hash, &self.binding, &json!(Workplace::capture(scope)), &sealed],
         )
         .await
         .map_err(Database::from)?;
-        Ok(key)
+        Ok(())
     }
 
     pub(crate) async fn save(
@@ -215,7 +252,7 @@ impl Receipt {
         answer: &Value,
     ) -> Result<()> {
         let sealed = self.cipher.encrypt(answer, &self.binding)?;
-        let rows = tx.execute("UPDATE base_agent_api_commits SET answer=$4,workplace=$5,answered_at=clock_timestamp() WHERE tenant_id=$1 AND request_hash=$2 AND binding=$3 AND answer IS NULL",
+        let rows = tx.execute("UPDATE base_agent_api_commits SET answer=$4,workplace=$5,review_bindings=NULL,answered_at=clock_timestamp() WHERE tenant_id=$1 AND request_hash=$2 AND binding=$3 AND answer IS NULL",
             &[&scope.tenant(), &self.hash, &self.binding, &sealed, &json!(Workplace::capture(scope))]).await.map_err(Database::from)?;
         if rows != 1 {
             return Err(Database::Conflict.into());
@@ -251,6 +288,12 @@ impl Plans {
     ) -> Result<(Option<Receipt>, Option<Saved>)> {
         let batch;
         let key = if let Some(review) = review {
+            if review.check.is_some() && review.selection.rows.is_none() {
+                return Err(crate::invalid(
+                    "review_rows",
+                    "Send the positions of the checked rows.",
+                ));
+            }
             // A review can contain several independent, even identical, rows.
             // Clients without row indices identify a batch by its exact input.
             let agent = scope.agent().ok_or(Error::Forbidden)?;
@@ -258,11 +301,12 @@ impl Plans {
                 .browser_session_fingerprint()
                 .ok_or(Error::Forbidden)?;
             batch = batch_key(
-                review.id,
+                review.selection.id,
                 session,
-                review.rows,
-                review.trusted_card,
+                review.selection.rows,
+                review.selection.trusted_card,
                 encoded,
+                review.check,
             );
             &batch
         } else if let Some(key) = key {
@@ -275,24 +319,26 @@ impl Plans {
             receipt.hash = batch_hash(key);
         }
         let tenant = identity.scope.tenant();
-        if review.is_some() && lock {
+        let unbound_batch = review.is_some_and(|review| review.check.is_none());
+        if unbound_batch && lock {
             tx.execute("INSERT INTO base_agent_api_commits(tenant_id,request_hash,binding) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",
                 &[&tenant,&receipt.hash,&receipt.binding]).await.map_err(Database::from)?;
         }
         // The key finds the tenant it was planned in: the write may since have
         // moved the connection to another one.
         let sql = if lock {
-            "SELECT tenant_id,binding,answer,workplace FROM base_agent_api_commits WHERE request_hash=$1 FOR UPDATE"
+            "SELECT tenant_id,binding,answer,workplace,review_bindings FROM base_agent_api_commits WHERE request_hash=$1 FOR UPDATE"
         } else {
-            "SELECT tenant_id,binding,answer,workplace FROM base_agent_api_commits WHERE request_hash=$1"
+            "SELECT tenant_id,binding,answer,workplace,review_bindings FROM base_agent_api_commits WHERE request_hash=$1"
         };
         let row = tx
             .query_opt(sql, &[&receipt.hash])
             .await
             .map_err(Database::from)?;
         let Some(row) = row else {
-            if review.is_some() && !lock {
-                return Ok((None, None));
+            if unbound_batch && !lock {
+                // Preflight must also refuse a missing check before staging.
+                return Ok((Some(receipt), None));
             }
             return Err(mismatch());
         };
@@ -307,7 +353,11 @@ impl Plans {
             if row.get::<_, i64>(0) != tenant {
                 return Err(mismatch());
             }
-            if review.is_none() {
+            if let Some(sealed) = row.get::<_, Option<Value>>(4) {
+                let values = receipt.cipher.decrypt(&sealed, &receipt.binding)?;
+                receipt.reviewed = serde_json::from_value(values).map_err(|_| mismatch())?;
+            }
+            if !unbound_batch {
                 receipt.workplace = Some(Workplace::load(row.get(3))?);
             }
             return Ok((Some(receipt), None));
@@ -319,7 +369,7 @@ impl Plans {
         Ok((
             None,
             Some(Saved {
-                review: review.map(|r| r.id.to_owned()),
+                review: review.map(|r| r.selection.id.to_owned()),
                 workplace,
                 answer,
                 binding: identity.credential_binding.clone(),

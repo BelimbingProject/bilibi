@@ -35,6 +35,9 @@ use tokio::{
     net::TcpStream,
 };
 
+#[path = "two_doors/bindings.rs"]
+mod bindings;
+
 /// Fixture scanner, not a production adapter: every file is clean, so the
 /// walkthrough proves the upload path, not a malware verdict.
 struct Clean;
@@ -651,6 +654,8 @@ async fn main() -> Outcome {
             .cloned()
             .unwrap_or(json!("refused before review")),
     );
+
+    bindings::prove(db, &mut cli, &addr, &token, &viewer_token).await?;
 
     println!("== the command line commits only what was reviewed");
     let (stale, exit) = cli.json(&["commit", &"0".repeat(64)]).await?;

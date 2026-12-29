@@ -134,7 +134,7 @@ impl Plans {
                     .await?
                 }
             };
-            self.shape(&tx, operations).await?;
+            self.shape(&tx, &identity.scope, operations).await?;
             let work_scope = self
                 .workplace_proof(
                     &tx,
@@ -227,8 +227,8 @@ impl Plans {
                 .transaction()
                 .await
                 .map_err(bilibi_database::Error::from)?;
-            self.verified(&tx, scope, authority).await?;
-            self.shape(&tx, operations).await?;
+            let identity = self.verified(&tx, scope, authority).await?;
+            self.shape(&tx, &identity.scope, operations).await?;
             let eligible =
                 self.registry
                     .operations
@@ -274,6 +274,7 @@ impl Plans {
         review_commit: Option<&crate::review_batches::ReviewCommit<'_>>,
         preview_prepared: &[PreviewFacts],
         source: WorkplaceSource<'_>,
+        reviewed: Option<&crate::review_binding::Bindings>,
     ) -> Result<Vec<Option<Value>>> {
         let stagers = self.stagers(operations);
         let mut prepared = vec![None; operations.len()];
@@ -293,7 +294,7 @@ impl Plans {
             {
                 return Err(bilibi_database::Error::Conflict.into());
             }
-            self.shape(&tx, operations).await?;
+            self.shape(&tx, &identity.scope, operations).await?;
             let work_scope = self
                 .workplace_proof(
                     &tx,
@@ -314,17 +315,20 @@ impl Plans {
                     &self.registry,
                     &work_scope,
                     operations,
-                    claim,
+                    &claim.selection,
                     false,
                 )
                 .await?;
             }
+            use crate::review_binding::Pass;
+            let mut bindings = reviewed.map_or(Pass::Unbound, Pass::Verify);
             let (results, valid, _) = self
                 .previews(
                     PreviewTransaction::Plain(&mut tx),
                     &work_scope,
                     operations,
                     preview_prepared,
+                    &mut bindings,
                 )
                 .await?;
             if !valid {
@@ -406,7 +410,7 @@ impl Plans {
             {
                 return Err(bilibi_database::Error::Conflict.into());
             }
-            self.shape(&tx, operations).await?;
+            self.shape(&tx, &identity.scope, operations).await?;
             let reservations = crate::PreviewReservations::default();
             self.preview_one(
                 &mut PreviewTransaction::Plain(&mut tx),

@@ -319,7 +319,7 @@ function reviewSummary() {
   for(const row of state.rows)states[row.state]=(states[row.state]||0)+1;
   return {total:state.rows.length,states};
 }
-function status(text,tone='info') { $('status').textContent=text;$('status').dataset.tone=tone;$('status').setAttribute('role',tone==='danger'||tone==='warning'?'alert':'status'); }
+function status(text,tone='info') { $('status').hidden=!text;$('status').textContent=text;$('status').dataset.tone=tone;$('status').setAttribute('role',tone==='danger'||tone==='warning'?'alert':'status'); }
 function applyHost(context) {
   host={...host,...context};
   document.documentElement.dataset.theme=host.theme|| (matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');
@@ -367,6 +367,10 @@ const inputSignature=input=>JSON.stringify(input,(_,value)=>
 const duplicateReasonHelp=()=>browserReview?'Enter a reason and select Review reason.':'Open this review in Bilibi to enter a duplicate reason.';
 const needsDuplicateReason=row=>row.state==='draft'&&companyCreate(row)&&previewFor(row).duplicate_confirmation_required===true;
 // Why Approve cannot save now, and what to do next; ready only for the exact checked revision.
+function singleSaveError() {
+  const row=state.rows.length===1?state.rows[0]:null;
+  return row?.state==='draft'?row.saveError:null;
+}
 function approveState() {
   if(!state.data)return {ready:false,reason:'Connecting to Bilibi…'};
   if(state.replaced)return {ready:false,reason:'Replaced by a newer review. Open that review instead.'};
@@ -399,6 +403,7 @@ function approveState() {
     companyCreate(batch.rows[index])&&inputSignature(op.input)!==batch.rows[index].originalInput))) {
     return {ready:false,problem:true,reason:'Open this review in Bilibi to make and approve changes to this Company.'};
   }
+  if(singleSaveError())return {ready:true,reason:''};
   const count=state.plans.reduce((n,p)=>n+p.rows.length,0);
   return {ready:true,reason:'Ready: saves '+count+' '+(count===1?'entry':'entries')+' on '+'Bilibi'+(state.data.linked||state.plans.length===1?' in one step.':' in '+state.plans.length+' batches.')};
 }
@@ -406,6 +411,7 @@ function buttons() {
   const done=terminal(),approval=approveState(),approve=$('approve'),reason=$('approve-reason');
   approve.setAttribute('aria-disabled',String(!approval.ready));approve.disabled=false;
   const tone=approval.ready?'ready':approval.problem?'problem':'blocked';
+  reason.hidden=!approval.reason;
   if(reason.textContent!==approval.reason)reason.textContent=approval.reason;
   if(reason.dataset.tone!==tone)reason.dataset.tone=tone;
   const checkSaved=canCheckSavedEntries();
@@ -1153,6 +1159,10 @@ function checkedTarget(row) {
 }
 // What happened to every entry: saved (with links), not saved, not confirmed or still waiting.
 function receipt() {
+  const saveError=singleSaveError();
+  if(saveError) {
+    return el('div',{class:'receipt row'},[el('span',{class:'badge','data-tone':'danger',text:'Not saved'}),errorText(saveError)]);
+  }
   if(!state.rows.some(row=>['done','uncertain','cancelled'].includes(row.state))&&!state.rows.some(row=>row.saveError))return null;
   const items=state.rows.map((row,index)=>{
     const title=(index+1)+'. '+(state.data.linked?stepTitle(row):row.operation?.title||state.data.operation.title);
@@ -1287,7 +1297,9 @@ async function check() {
       const refusal=JSON.stringify(contextRows(state.rows));
       if(refusal!==state.lastRefusal){state.lastRefusal=refusal;context('Review entries were refused on '+'Bilibi'+(state.data.linked?'. Correct the linked steps before planning again.':'. Correct or exclude them before planning again.'),{rows:contextRows(state.rows)});}
     }
-    if(!refused&&!needsReason&&state.rows.some(row=>row.state==='done')) {
+    if(!refused&&!needsReason&&singleSaveError()) {
+      status('');
+    } else if(!refused&&!needsReason&&state.rows.some(row=>row.state==='done')) {
       status(state.rows.some(row=>row.state==='excluded')?'Check unticked rows for missing edits before including them.':'Review the remaining entries.');
     } else status(refused?refused+' '+(refused===1?(state.data.linked?'step needs':'entry needs'):(state.data.linked?'steps need':'entries need'))+' a change. '+(state.rows.some(row=>row.error&&Object.keys(row.fields||{}).length)?'Fix the marked fields':'Correct the values')+(state.data.linked?'':' or untick the entry')+'; the review checks again as you edit.':needsReason?duplicateReasonHelp():rows.length+' '+(rows.length===1?'entry is':'entries are')+' ready on '+'Bilibi'+(importing()?'. Review, edit, and import.':'. Review every change below, then approve.'),refused?'warning':importing()&&!needsReason?'ready':'info');
   }catch(error){
@@ -1439,6 +1451,7 @@ async function approve(stepUpCode) {
       status('Saving batch '+(state.next+1)+' / '+state.plans.length+' on '+'Bilibi'+'…');
       const args={operations:batch.operations};
       if(state.data?.review_id){args.review_id=state.data.review_id;if(batch.rows.every(row=>Number.isInteger(row.index)))args.review_rows=batch.rows.map(row=>row.index);}
+      if(batch.submission?.check)args.review_check=batch.submission.check;
       if(browserReview&&args.review_rows&&!state.data.linked) {
         args.review_unchanged=unchanged.slice(savedThisRun+batch.rows.length).filter(index=>index!==null);
       }
@@ -1467,6 +1480,7 @@ async function approve(stepUpCode) {
         for(const result of answer.body.results||[])if(result.valid===false){const row=batch.rows[result.index];if(row){row.error=result.error;row.saveError=result.error;row.fields=result.error?.fields||{};marked=true;}}
         if(!marked)for(const row of batch.rows)row.saveError=answer.body;
         scrubRows(state.rows);discardPlans();
+        $('progress').hidden=true;$('progress-label').textContent='';
         status('Not saved: '+errorText(answer.body)+'. Nothing in this '+(state.plans.length>1?'batch':'review')+' was saved'+(state.next>0?'; earlier batches stay saved':'')+'. Your edits are kept: fix the marked fields and try again.','danger');
         context('Review stopped on '+'Bilibi'+'. Earlier saved batches remain saved.',{rows:contextRows(batch.rows,positions),summary:reviewSummary()});
         await outcome('refused',{submission:batch.submission});

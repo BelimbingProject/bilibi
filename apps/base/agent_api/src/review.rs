@@ -845,6 +845,7 @@ pub async fn open(
                 )
                 .into());
             };
+            crate::review_binding::reject_supplied(owner, &op.input)?;
             let review_schema = review_schemas
                 .entry(&op.key)
                 .or_insert_with(|| description["input"].clone());
