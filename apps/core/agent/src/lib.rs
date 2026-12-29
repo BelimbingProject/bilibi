@@ -464,7 +464,11 @@ pub struct CodeExchange {
     pub resource: String,
 }
 
-// Revoke only the live, matching grants the person reviewed, in the approval transaction.
+/// Revoke only the live, matching grants the person reviewed, in the approval
+/// transaction. The third value is the permission the replacement starts
+/// with: the lowest the person had left a replaced connection at, so
+/// connecting again never raises what they lowered; `Full` when nothing is
+/// replaced (ADR 43).
 async fn replace_connections(
     sql: &Transaction<'_>,
     tenant: i64,
@@ -472,14 +476,19 @@ async fn replace_connections(
     identity: Option<i64>,
     name: &str,
     ids: &[i64],
-) -> Result<(Vec<Change>, Vec<String>)> {
+) -> Result<(Vec<Change>, Vec<String>, bilibi_tenancy::AgentPermission)> {
     let rows = sql.query(
-        "UPDATE core_agent_connections SET revoked_at=now(),end_reason='replaced',enabled_session_id=NULL,permission_level='review',chat_push_url=NULL,chat_push_secret=NULL,updated_at=now() WHERE (($5::bigint IS NOT NULL AND identity_id=$5) OR (identity_id IS NULL AND tenant_id=$1 AND user_id=$2)) AND agent_id=$3 AND id=ANY($4) AND revoked_at IS NULL RETURNING id",
+        "WITH replaced AS (SELECT id,permission_level FROM core_agent_connections WHERE (($5::bigint IS NOT NULL AND identity_id=$5) OR (identity_id IS NULL AND tenant_id=$1 AND user_id=$2)) AND agent_id=$3 AND id=ANY($4) AND revoked_at IS NULL FOR UPDATE) UPDATE core_agent_connections c SET revoked_at=now(),end_reason='replaced',enabled_session_id=NULL,permission_level='review',chat_push_url=NULL,chat_push_secret=NULL,updated_at=now() FROM replaced WHERE c.id=replaced.id RETURNING c.id,replaced.permission_level",
         &[&tenant, &user, &name, &ids, &identity],
     ).await?;
     let revoked_ids: Vec<i64> = rows.iter().map(|row| row.get(0)).collect();
+    let mut level = bilibi_tenancy::AgentPermission::Full;
+    for row in &rows {
+        let kept = permission_from_code(row.get(1)).map_err(|_| Error::Internal)?;
+        level = level.min(kept);
+    }
     if revoked_ids.is_empty() {
-        return Ok((Vec::new(), Vec::new()));
+        return Ok((Vec::new(), Vec::new(), level));
     }
     bilibi_agent_api::Reviews::end_connections_in(
         sql,
@@ -505,7 +514,7 @@ async fn replace_connections(
             json!({"revoked":true,"reason":"replaced"}),
         )
     }));
-    Ok((changes, cancelled))
+    Ok((changes, cancelled, level))
 }
 enum GrantLock {
     None,
@@ -750,12 +759,33 @@ pub(crate) fn change(kind: &str, id: i64, old: Value, new: Value) -> Change {
         new,
     }
 }
-/// A label is self-reported and grants no authority; it only has to be showable.
+/// A label is self-reported and grants no authority; it only has to be
+/// showable as what it is: a short name on one line, read in the order it
+/// was typed. So no control character, no character that reorders or hides
+/// text (the bidirectional marks, overrides and isolates, the zero-width
+/// space, the word joiner and the byte order mark), and at most
+/// [`LABEL_CHARS`] characters. The joiners that scripts and emoji need
+/// (U+200C, U+200D) stay.
 pub fn valid_label(label: &str) -> bool {
-    (1..=255).contains(&label.len())
+    (1..=LABEL_CHARS).contains(&label.chars().count())
         && !label.trim().is_empty()
-        && !label.chars().any(char::is_control)
+        && !label.chars().any(|c| {
+            c.is_control()
+                || matches!(
+                    c,
+                    '\u{061C}'
+                        | '\u{200B}'
+                        | '\u{200E}'
+                        | '\u{200F}'
+                        | '\u{202A}'..='\u{202E}'
+                        | '\u{2060}'
+                        | '\u{2066}'..='\u{2069}'
+                        | '\u{FEFF}'
+                )
+        })
 }
+/// The most characters an app name or connection label holds.
+pub const LABEL_CHARS: usize = 64;
 /// Impersonated, delegated, setup-operator and non-staff scopes are refused
 /// from managing a person's own connections (ADR 16). Shared AI Connect
 /// operations allow a staff agent facet here; `self_service` below also
@@ -1123,12 +1153,12 @@ impl AgentAccess {
             let replace = pending.replace.clone();
             let (connection_id, cancelled) = tx.mutate(move |sql| {
                 Box::pin(async move {
-                    let (mut changes, cancelled) =
+                    let (mut changes, cancelled, level) =
                         replace_connections(sql, tenant, user, identity, &agent_id, &replace).await?;
                     let handle = crate::chat::allocate_handle_in(sql, tenant, user, identity, &agent_id).await?;
                     let row = sql.query_one(
-                        "INSERT INTO core_agent_connections(tenant_id,user_id,identity_id,organisation_id,person_id,agent_id,handle,client_id,resource,oauth_scope,expires_at,approved_client,enabled_session_id,permission_level,sign_in_link_id) VALUES($1,$2,$11,$3,$4,$5,$12,$6,$7,$8,'infinity',$9,$10,'full',$13) RETURNING id",
-                        &[&tenant,&user,&organisation,&person,&agent_id,&client_id,&resource,&oauth_scope,&approved_client,&enabled_session,&identity,&handle,&sign_in_link],
+                        "INSERT INTO core_agent_connections(tenant_id,user_id,identity_id,organisation_id,person_id,agent_id,handle,client_id,resource,oauth_scope,expires_at,approved_client,enabled_session_id,permission_level,sign_in_link_id) VALUES($1,$2,$11,$3,$4,$5,$12,$6,$7,$8,'infinity',$9,$10,$14,$13) RETURNING id",
+                        &[&tenant,&user,&organisation,&person,&agent_id,&client_id,&resource,&oauth_scope,&approved_client,&enabled_session,&identity,&handle,&sign_in_link,&level.code()],
                     ).await?;
                     let connection_id: i64 = row.get(0);
                     sql.execute(
@@ -1404,12 +1434,12 @@ impl AgentAccess {
                         )],
                     ));
                 }
-                let (mut changes, cancelled) =
+                let (mut changes, cancelled, level) =
                     replace_connections(sql, tenant, user, identity, &agent_id, &replace).await?;
                 let handle = crate::chat::allocate_handle_in(sql, tenant, user, identity, &agent_id).await?;
                 let row = sql.query_one(
-                    "INSERT INTO core_agent_connections(tenant_id,user_id,identity_id,organisation_id,person_id,agent_id,handle,client_id,resource,oauth_scope,expires_at,approved_client,enabled_session_id,permission_level,sign_in_link_id) VALUES($1,$2,$11,$3,$4,$5,$12,$6,$7,$8,'infinity',$9,$10,'full',$13) RETURNING id,expires_at::text",
-                    &[&tenant,&user,&organisation,&person,&agent_id,&client_id,&resource,&oauth_scope,&browser.name,&enabled_session,&identity,&handle,&sign_in_link],
+                    "INSERT INTO core_agent_connections(tenant_id,user_id,identity_id,organisation_id,person_id,agent_id,handle,client_id,resource,oauth_scope,expires_at,approved_client,enabled_session_id,permission_level,sign_in_link_id) VALUES($1,$2,$11,$3,$4,$5,$12,$6,$7,$8,'infinity',$9,$10,$14,$13) RETURNING id,expires_at::text",
+                    &[&tenant,&user,&organisation,&person,&agent_id,&client_id,&resource,&oauth_scope,&browser.name,&enabled_session,&identity,&handle,&sign_in_link,&level.code()],
                 ).await?;
                 let connection: i64 = row.get(0);
                 sql.execute(

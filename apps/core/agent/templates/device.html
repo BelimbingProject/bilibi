@@ -9,8 +9,7 @@
 <div data-shared-ui{% if !code.is_empty() && completed.is_none() %} data-secret-shown{% endif %}>
 {% call feedback::flash_group() %}{% endcall %}
 {% if let Some(device) = device %}
-{% let summary = "{} wants to connect to this workspace."|format(device.agent_id) %}
-{% call ui::header(subtitle=summary, actions=connections, pin=false) %}{{ title }}{% endcall %}
+{% call ui::header(subtitle="An app is asking to connect as you.", actions=connections, pin=false) %}{{ title }}{% endcall %}
 {% else %}
 {% call ui::header(actions=connections, pin=false) %}{{ title }}{% endcall %}
 {% endif %}
@@ -26,15 +25,16 @@
 {% call ui::facts(id="device-details") %}
 {% call ui::fact(title="App name (self-declared)", id="device-app-name") %}{{ device.agent_id }}{% endcall %}
 {% call ui::fact(title="Code (must match the app)", id="device-code") %}{{ code }}{% endcall %}
-{% call ui::fact(title="Address", id="device-bilibi-address") %}{{ origin }}{% endcall %}
+{% call ui::fact(title="Signed in as", id="device-approver") %}{{ approver }}{% endcall %}
+{% call ui::fact(title="Tenant", id="device-tenant") %}{{ tenant }}{% endcall %}
 {% endcall %}
 {% if !duplicates.is_empty() %}
 {% for duplicate in duplicates %}
-{% call ui::facts() %}{% call ui::fact(title="Already connected") %}{{ duplicate.name }} · approved {% call time::datetime(instant=duplicate.approved) %}{% endcall %} · from {{ duplicate.approved_from }} · {{ duplicate.last_used }}{% endcall %}{% endcall %}
+{% call ui::facts() %}{% call ui::fact(title="Already connected") %}{{ duplicate.name }} · {{ duplicate.permission }} · approved {% call time::datetime(instant=duplicate.approved) %}{% endcall %} · from {{ duplicate.approved_from }} · {{ duplicate.last_used }}{% endcall %}{% endcall %}
 {% endfor %}
 {% call forms::radio_group(group=replacement) %}{% endcall %}
 {% endif %}
-{% call ui::section_heading(title="What this app can do", description="This app can do what you can do. Change that in AI Connect.") %}{% endcall %}
+{% call ui::section_heading(title="What this app can do", description=can_do) %}{% endcall %}
 <p id="device-approval-caution" class="text-sm text-ink">Approve only a code you asked for, or someone else gets this access.</p>
 {% endcall %}
 <p id="device-approval-ai" class="mt-2 text-xs text-ink-muted">It stays connected after you sign out.</p>
