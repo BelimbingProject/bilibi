@@ -108,14 +108,15 @@ impl UserService {
         let client = db.get_mut().await.map_err(Error::from)?;
         let row = client
             .query_opt(
-                "SELECT i.id,u.tenant_id,u.id,u.name,i.email FROM user_identities i
+                "SELECT i.id,u.tenant_id,u.id,u.name,i.email,u.has_membership,u.active FROM user_identities i
                  JOIN LATERAL (
-                   SELECT u.tenant_id,u.id,u.name FROM users u
+                   SELECT u.tenant_id,u.id,u.name,u.deleted_at IS NULL AS has_membership,
+                          (u.deleted_at IS NULL AND u.status='active' AND t.deleted_at IS NULL AND t.status='active') AS active
+                   FROM users u
                    JOIN tenants t ON t.id=u.tenant_id
                    LEFT JOIN platform_operator o ON o.singleton AND o.tenant_id=u.tenant_id
                    WHERE u.identity_id=i.id
-                   ORDER BY (u.deleted_at IS NULL AND u.status='active' AND t.deleted_at IS NULL AND t.status='active') DESC,
-                            (u.deleted_at IS NULL) DESC,
+                   ORDER BY active DESC,has_membership DESC,
                             (o.tenant_id IS NOT NULL) DESC,
                             (u.tenant_id=i.last_tenant_id) DESC,
                             u.tenant_id,u.id LIMIT 1
@@ -127,6 +128,8 @@ impl UserService {
             .await
             .map_err(Error::from)?
             .ok_or(IdentityLifecycleError::NotFound)?;
+        let has_membership: bool = row.get(5);
+        let active: bool = row.get(6);
         let target = Target {
             identity: row.get(0),
             tenant: row.get(1),
@@ -182,10 +185,21 @@ impl UserService {
         let sessions = self.sessions.clone();
         let mailer = self.mailer.clone();
         let background = self.background.clone();
+        let next = if active {
+            format!(
+                "Request a new password here.\n{}/forgot-password",
+                self.origin
+            )
+        } else if has_membership {
+            "Ask your administrator to restore workspace access before you request a new password."
+                .to_owned()
+        } else {
+            "Ask your workspace administrator to invite you at this address.".to_owned()
+        };
         let message = Message::text(
             Address::new(Some(&target.name), &new_email).map_err(|_| IdentityLifecycleError::Invalid)?,
             "Your Bilibi sign-in email was recovered",
-            format!("A server administrator changed your Bilibi sign-in email to this address. Every existing session was signed out and the old password was removed.\n\nSet a new password with Forgot your password:\n{}/forgot-password\n", self.origin),
+            format!("A server administrator changed your Bilibi sign-in email to this address. Every existing session was signed out and the old password was removed.\n\n{next}\n"),
         );
         tx.after_commit(move || {
             sessions.announce(ended);

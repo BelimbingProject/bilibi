@@ -26,16 +26,16 @@ pub(super) fn prepend(
         return Ok(details);
     }
     let next = if account.company_sign_in_pending {
-        "Ask them to sign in with company sign-in once to set up recovery email"
+        "Ask them to use company sign-in if it verifies their email"
     } else {
-        "Invite them at a different email"
+        "Invite them at a different email address"
     };
     let note = Alert {
         kind: StatusKind::Info,
         id: "user-recovery-unavailable",
-        class: "",
+        class: "wrap-anywhere",
         body: Html::text(&format!(
-            "Recovery email is unavailable. {next}, or ask the server owner to recover sign-in {sign_in}."
+            "{next}, or ask the server owner to recover {sign_in}."
         )),
     };
     let mut noted = render(&note)?;

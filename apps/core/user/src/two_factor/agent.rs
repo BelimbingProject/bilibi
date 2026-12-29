@@ -180,7 +180,7 @@ impl UserService {
         let client = db.get().await.map_err(Error::from)?;
         let rows = client
             .query(
-                &format!("{TARGET_SQL} AND (lower(i.email)=$1 OR EXISTS(SELECT 1 FROM user_company_sign_ins c WHERE c.user_id=u.id AND c.recovery_email=$1 AND lower(u.work_email)=$1)) AND u.deleted_at IS NULL ORDER BY i.id,(t.deleted_at IS NULL AND t.status='active' AND u.status='active') DESC,(o.tenant_id IS NOT NULL) DESC,(u.tenant_id=i.last_tenant_id) DESC,u.tenant_id"),
+                &format!("{TARGET_SQL} AND (lower(i.email)=$1 OR EXISTS(SELECT 1 FROM user_company_sign_ins c WHERE c.user_id=u.id AND c.recovery_email=$1)) AND u.deleted_at IS NULL ORDER BY i.id,(t.deleted_at IS NULL AND t.status='active' AND u.status='active') DESC,(o.tenant_id IS NOT NULL) DESC,(u.tenant_id=i.last_tenant_id) DESC,u.tenant_id"),
                 &[&email],
             )
             .await
