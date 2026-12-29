@@ -4,7 +4,9 @@ use super::{article::ArticlePage, event, event_revision, render};
 use crate::{Revision, MAX_TAGS, MAX_TAG_CHARS};
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
-use bilibi_ui::{Button, ButtonVariant, Choice, CommitStatus, Form, Html, InlineForm, MultiSelect};
+use bilibi_ui::{
+    Attrs, Button, ButtonVariant, Choice, CommitStatus, Form, Html, InlineForm, MultiSelect,
+};
 use serde_json::{json, Value};
 
 /// The open editor. The choice stays here until Save, across searches.
@@ -53,6 +55,10 @@ impl TagsEdit {
             .in_fact()
             .wrap_chips()
             .wrapper_class("mb-0")
+            .attrs(Attrs {
+                autofocus: true,
+                ..Attrs::default()
+            })
     }
 }
 
