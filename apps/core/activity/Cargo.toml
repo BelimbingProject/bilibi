@@ -45,6 +45,7 @@ jiff.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
 tokio-postgres.workspace = true
 url.workspace = true
 uuid.workspace = true
@@ -56,7 +57,6 @@ bilibi-records.workspace = true
 bilibi-walkthrough-fixture = { path = "../../../fixtures/walkthrough" }
 bilibi-web = { path = "../../web" }
 jiff.workspace = true
-tokio.workspace = true
 
 [lints]
 workspace = true

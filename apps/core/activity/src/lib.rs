@@ -367,8 +367,17 @@ pub struct Activities {
     public: Arc<bilibi_public::Public>,
     /// The tenant's tag vocabulary (`TAGS`).
     picklists: Arc<bilibi_picklists::PickLists>,
+    changes: tokio::sync::broadcast::Sender<bilibi_ui::page::Change>,
 }
 impl Activities {
+    pub(crate) fn subscribe(&self) -> bilibi_ui::page::Subscription {
+        bilibi_ui::page::Subscription {
+            receiver: self.changes.subscribe(),
+        }
+    }
+    pub(crate) fn changes(&self) -> tokio::sync::broadcast::Sender<bilibi_ui::page::Change> {
+        self.changes.clone()
+    }
     async fn fresh(
         &self,
         client: &(impl tokio_postgres::GenericClient + Sync),
@@ -1100,11 +1109,13 @@ inventory::submit! { Module {
             people: s.get(bilibi_person::SERVICE)?,
             public: s.get(bilibi_public::SERVICE)?,
             picklists: s.get(bilibi_picklists::SERVICE)?,
+            changes: tokio::sync::broadcast::channel(256).0,
         });
         invitations::bind_bounce_desk(invitations::BounceDesk {
             mutations: s.get("base/database.mutations")?,
             authentication: s.get("base/tenancy.authentication")?,
             notifications: s.get("base/notifications.sink")?,
+            changes: activities.changes(),
         })?;
         agent_operations::bind(activities.clone())?;
         follow_up::bind(activities.clone())?;
@@ -1144,14 +1155,19 @@ inventory::submit! { Module {
         }))))
     }}, Service { id: guest_reminders::ENDED, factory: |_| {
         Ok(Arc::new(bilibi_queue::EndingService(Arc::new(guest_reminders::GuestRemindersEnded))))
-    }}, Service { id: invitations::ENDED, factory: |_| {
-        Ok(Arc::new(bilibi_queue::EndingService(Arc::new(invitations::InvitesEnded))))
+    }}, Service { id: invitations::ENDED, factory: |s| {
+        let activities: Arc<Activities> = s.get(SERVICE)?;
+        Ok(Arc::new(bilibi_queue::EndingService(Arc::new(invitations::InvitesEnded {
+            changes: activities.changes(),
+        }))))
     }}, Service { id: invitations::HANDLER, factory: |s| {
+        let activities: Arc<Activities> = s.get(SERVICE)?;
         Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(invitations::InviteJob {
             mailer: s.get("base/mail.mailer")?,
             templates: s.get(bilibi_templates::SERVICE)?,
             settings: s.get("base/settings.store")?,
             directory: s.get("base/principal_directory.directory")?,
+            changes: activities.changes(),
         }))))
     }}, Service { id: FEED_SERVICE, factory: |s| {
         Ok(Arc::new(bilibi_public::LinkService::<Error>(Arc::new(feed::FeedLink(s.get(SERVICE)?)))))

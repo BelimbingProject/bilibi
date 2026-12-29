@@ -1958,6 +1958,10 @@ impl Detail {
 }
 
 impl LiveState<Scope, Error> for Detail {
+    fn subscriptions(&mut self) -> Vec<Subscription> {
+        vec![self.pages.activities.subscribe()]
+    }
+
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             if let LiveInput::Event(value) = request.input {
