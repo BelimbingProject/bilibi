@@ -370,12 +370,22 @@ impl Software {
         Ok(json!({"job": job.id, "backup_at": backup_at, "count": count}))
     }
 
-    /// The published catalogue, or why it could not be read.
+    /// The application catalogue in local development, otherwise the published catalogue.
     pub async fn catalogue(&self, db: &mut Db, scope: &Scope) -> Result<Value> {
         let url = {
             let client = db.get().await?;
             authorize_operator(&**client, scope, VIEW).await?;
-            self.catalogue_url(&**client).await?
+            let url = self.catalogue_url(&**client).await?;
+            if url == DEFAULT_CATALOGUE_URL
+                && std::env::var_os("BILIBI_MAKER_PINS").is_some()
+                && Instance::resolve(&self.settings, &**client).await?.role
+                    == bilibi_system_instance::Role::Dev
+            {
+                if let Some(value) = discovery::maker(&self.composition)? {
+                    return Ok(value);
+                }
+            }
+            url
         };
         // The catalogue is read over the network: no connection is held
         // meanwhile (ADR 38).

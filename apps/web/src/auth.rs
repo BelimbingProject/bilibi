@@ -653,6 +653,11 @@ pub async fn home(
         form.sso_label = app.user.identity_label(db, public).await?;
         form.sso_public = public.clone();
     }
+    if target.is_none() && form.sso_public.is_empty() {
+        if let Some(email) = crate::seed::launcher_login(db, &app).await? {
+            form.email = email.into();
+        }
+    }
     let flash = FlashMap {
         success: if key == Some(FLASH_RESET) {
             PASSWORD_RESET_AND_AI_DISCONNECTED
@@ -1195,7 +1200,19 @@ pub async fn forgot(
     match app.user.request_password_reset(db, &form.email).await {
         // The confirmation is the same whether or not the account exists.
         Ok(()) | Err(CredentialError::Other(Error::Invalid)) => {
-            form.confirmation = RESET_REQUESTED.into();
+            let mailer = app
+                .services
+                .get::<bilibi_base::mail::Mailer>(bilibi_base::mail::SERVICE)?;
+            let local = std::env::var_os("BILIBI_DEV_ASSETS").is_some()
+                && app.instance(db).await?.role == bilibi_system_instance::Role::Dev;
+            form.confirmation = if let Some(mailbox) = mailer.dev_mailbox().filter(|_| local) {
+                format!(
+                    "If the account exists, look for the reset email in {}.",
+                    mailbox.dir().display()
+                )
+            } else {
+                RESET_REQUESTED.into()
+            };
             forgot_card(db, &app, &form, StatusCode::OK).await
         }
         Err(CredentialError::Other(error)) => Err(error.into()),

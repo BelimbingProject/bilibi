@@ -198,7 +198,7 @@ if [[ -t 1 && -z ${NO_COLOR-} ]]; then
 else
     highlight() { printf '%s%s' "$1" "$2"; }
 fi
-echo "$(highlight 'Open ' "$APP_ORIGIN") — sign in as ai@agent.my / bilibi-dev (the platform operator's administrator)."
+echo "$(highlight 'Open ' "$APP_ORIGIN")"
 echo "$(highlight 'Public site ' "$PUBLIC_ORIGIN")"
 echo "After changing BILIBI_DEV_HOST in $BILIBI_DEV_ENV_FILE, restart the launcher to use the new address."
 # Open the sign-in page in the browser once the app answers, on the first start

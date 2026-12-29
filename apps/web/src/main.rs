@@ -305,6 +305,12 @@ async fn serve() -> Result<()> {
                     println!("Public site listening at {public_origin}");
                 }
             }
+            if let Some(email) = bilibi_web::seed::launcher_login(db, &app).await? {
+                println!(
+                    "Sign in as {email}. Initial password: {}",
+                    bilibi_web::seed::DEVELOPMENT_PASSWORD
+                );
+            }
             // The start-up checks' unit ends before the server opens its own.
             drop(command);
             let executor = bilibi_base::queue::Executor::from_services(

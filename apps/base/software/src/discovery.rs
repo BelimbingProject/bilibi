@@ -11,6 +11,49 @@ pub const NEXT_STEP: &str =
 /// checked against every Platform release, so they only need a plain status.
 const OFFICIAL: &str = "https://github.com/BelimbingProject/";
 
+/// The maker offers commits, including unpublished ones. A pin is neither
+/// a release nor evidence that a different Platform revision was tested.
+pub fn maker(made: &Composition) -> bilibi_database::Result<Option<Value>> {
+    let Some(pins) = std::env::var("BILIBI_MAKER_PINS")
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .filter(|pins| made.commit.is_some_and(|commit| pins["platform"] == commit))
+    else {
+        return Ok(None);
+    };
+    let local = Catalogue::parse(include_bytes!("../../../../catalogue.json"))?;
+    let mut value = catalogue(&local, made);
+    value["available"] = json!(true);
+    value["url"] = json!("composition/catalogue.toml");
+    const ADD: &str = "Run the add command in your application folder.";
+    value["next_step"] = json!(ADD);
+    for kind in ["domains", "extensions"] {
+        for item in value[kind].as_array_mut().into_iter().flatten() {
+            let id = item["id"].as_str().unwrap_or_default();
+            let Some(commit) = pins[kind][id].as_str() else {
+                continue;
+            };
+            let repo = item["repository"].as_str().unwrap_or_default();
+            if !safe_source(repo, id, commit) {
+                continue;
+            }
+            let command = format!("./bilibi add {id}");
+            item["maker_commit"] = json!(commit);
+            item["compatibility"] = json!("Pinned for this app");
+            item["warning"] = Value::Null;
+            item["recommended_version"] = Value::Null;
+            item["latest_version"] = Value::Null;
+            if item["status"] == "update_available" {
+                item["status"] = json!("installed");
+            }
+            item["local_steps"] = json!([command]);
+            item["next_step"] = json!(ADD);
+        }
+    }
+    value["uncatalogued"] = uncatalogued(&value, made);
+    Ok(Some(value))
+}
+
 pub fn catalogue(catalogue: &Catalogue, made: &Composition) -> Value {
     let installed = crate::review::installed_json(made);
     let mut value = catalogue.json();
@@ -103,10 +146,12 @@ pub fn catalogue(catalogue: &Catalogue, made: &Composition) -> Value {
     value
 }
 
-fn local_steps(repository: &str, id: &str, kind: &str, commit: &str) -> Option<Vec<String>> {
+fn safe_source(repository: &str, id: &str, commit: &str) -> bool {
     // The catalogue is remote data. Only official repositories, safe folder
     // names and full commit IDs may enter commands an operator will run.
-    let repo = repository.strip_prefix("https://github.com/BelimbingProject/")?;
+    let Some(repo) = repository.strip_prefix(OFFICIAL) else {
+        return false;
+    };
     if repo.is_empty()
         || !repo
             .bytes()
@@ -121,6 +166,13 @@ fn local_steps(repository: &str, id: &str, kind: &str, commit: &str) -> Option<V
         || commit.len() != 40
         || !commit.bytes().all(|c| c.is_ascii_hexdigit())
     {
+        return false;
+    }
+    true
+}
+
+fn local_steps(repository: &str, id: &str, kind: &str, commit: &str) -> Option<Vec<String>> {
+    if !safe_source(repository, id, commit) {
         return None;
     }
     Some(vec![
