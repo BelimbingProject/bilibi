@@ -166,6 +166,7 @@ WALKTHROUGHS=(
   'base|queue-retention|apps/base/queue|retention-walkthrough|none|BILIBI_DISPOSABLE_QUEUE_DEMO=yes|-'
   'base|queue-throughput|apps/base/queue|throughput-walkthrough|none|BILIBI_DISPOSABLE_QUEUE_DEMO=yes|-'
   'base|residents|apps/base/residents|residents-walkthrough|none|BILIBI_DISPOSABLE_RESIDENTS_DEMO=yes|-'
+  'base|telemetry|apps/base/telemetry|telemetry-walkthrough|none|BILIBI_DISPOSABLE_TELEMETRY_DEMO=yes BILIBI_SETTINGS_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef|-'
   'base|schedule|apps/base/schedule|schedule-walkthrough|seed|BILIBI_DISPOSABLE_SCHEDULE_DEMO=yes|dst;timing;disable;prepare;coalesce;race 2026-06-03T10:00:00Z;overlap;execute 2026-06-04T12:00:10Z;heartbeat-proof;reconcile;inspect'
   'base|schedule-agent|apps/base/schedule_agent|schedule-agent-walkthrough|seed|BILIBI_DISPOSABLE_SCHEDULE_AGENT_DEMO=yes|-'
   'base|settings|apps/base/settings|settings-walkthrough|operator|BILIBI_DISPOSABLE_SETTINGS_DEMO=yes|-;inspect'
