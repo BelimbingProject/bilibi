@@ -17,7 +17,7 @@ use bilibi_system_instance::Instance;
 use bilibi_tenancy::{Authentication, Channel, PartyProofs, ProofFuture, ReadClient, Scope};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{future::Future, sync::Arc};
+use std::{borrow::Cow, future::Future, sync::Arc};
 use tokio_postgres::Transaction;
 
 pub(crate) const WORKPLACE_PROOF_BOUNDS: &str = "SET LOCAL lock_timeout = '150ms'";
@@ -641,7 +641,9 @@ impl Plans {
         rows: Option<&[usize]>,
         trusted_card: bool,
     ) -> Result<Value> {
-        // Commit keys cover the submitted operations before preview defaults.
+        // Commit keys cover the submitted operations before the owner's own
+        // defaults, which depend on when they are read.
+        let operations = &*self.with_schema_defaults(operations);
         if rows.is_some_and(|rows| rows.len() != operations.len()) {
             return Err(Error::Forbidden);
         }
@@ -710,15 +712,36 @@ impl Plans {
     }
     pub(crate) fn bind_defaults(&self, operations: &mut [PlannedOperation]) {
         for op in operations {
-            if let Some(Handler::SafeWrite(owner)) = self
-                .registry
-                .operations
-                .get(op.key.as_str())
-                .map(|registered| &registered.definition.handler)
-            {
+            let Some(registered) = self.registry.operations.get(op.key.as_str()) else {
+                continue;
+            };
+            crate::schema::fill_defaults(&registered.input, &mut op.input);
+            if let Handler::SafeWrite(owner) = registered.definition.handler {
                 owner.bind_defaults(&mut op.input);
             }
         }
+    }
+    /// `operations` with every left-out required field that declares a default
+    /// filled in, as the plan filled it, so a commit of the caller's own words
+    /// is the write that was planned.
+    fn with_schema_defaults<'a>(
+        &self,
+        operations: &'a [PlannedOperation],
+    ) -> Cow<'a, [PlannedOperation]> {
+        let schema = |op: &PlannedOperation| {
+            let registered = self.registry.operations.get(op.key.as_str())?;
+            crate::schema::lacks_default(&registered.input, &op.input).then_some(&registered.input)
+        };
+        if operations.iter().all(|op| schema(op).is_none()) {
+            return Cow::Borrowed(operations);
+        }
+        let mut filled = operations.to_vec();
+        for op in &mut filled {
+            if let Some(schema) = schema(op) {
+                crate::schema::fill_defaults(schema, &mut op.input);
+            }
+        }
+        Cow::Owned(filled)
     }
     async fn on_connection_door<T>(
         &self,
@@ -978,6 +1001,7 @@ impl Plans {
         operations: &[PlannedOperation],
         key: &str,
     ) -> Result<Value> {
+        let operations = &*self.with_schema_defaults(operations);
         let (receipt, answer) = self
             .previous(db, scope, authority, operations, Some(key), None)
             .await?;
@@ -1041,6 +1065,11 @@ impl Plans {
         db: &mut Db,
         request: CommitRequest<'_>,
     ) -> std::result::Result<Value, DoorError> {
+        let filled = self.with_schema_defaults(request.operations);
+        let request = CommitRequest {
+            operations: &filled,
+            ..request
+        };
         let CommitRequest {
             scope,
             authority,

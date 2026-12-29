@@ -71,6 +71,38 @@ pub(crate) fn scrub_input(schema: &Value, value: &mut Value) {
     }
 }
 
+/// The input's own required fields that declare a default.
+fn required_defaults(schema: &Value) -> impl Iterator<Item = (&str, &Value)> {
+    schema["required"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|name| {
+            let name = name.as_str()?;
+            Some((name, schema["properties"][name].get("default")?))
+        })
+}
+
+/// Whether `input` leaves out a required field that declares a default.
+pub(crate) fn lacks_default(schema: &Value, input: &Value) -> bool {
+    input
+        .as_object()
+        .is_some_and(|input| required_defaults(schema).any(|(name, _)| !input.contains_key(name)))
+}
+
+/// Fills each required field `input` leaves out with its declared default, as
+/// Bulk Data does for a row. A value that was sent is never replaced, and an
+/// optional field stays out: its owner decides what leaving it out means.
+pub(crate) fn fill_defaults(schema: &Value, input: &mut Value) {
+    if let Some(input) = input.as_object_mut() {
+        for (name, default) in required_defaults(schema) {
+            input
+                .entry(name.to_owned())
+                .or_insert_with(|| default.clone());
+        }
+    }
+}
+
 pub fn check(schema: &Value) -> Result<(), String> {
     if schema.get("type").and_then(Value::as_str) != Some("object") {
         return Err("input must be an object schema".into());
@@ -396,6 +428,17 @@ fn compare(a: &Value, b: &Value) -> Option<Ordering> {
 pub fn validate(schema: &Value, input: &Value) -> Result<(), FieldErrors> {
     validate_plan(schema, input, &Default::default())
 }
+const UNKNOWN_FIELD: &str = "is not a field of this operation";
+/// The input's fields that `schema` does not have, each with the refusal
+/// `validate` gives it. No form shows them, so no person can correct them.
+pub(crate) fn unknown_fields(schema: &Value, input: &Value) -> FieldErrors {
+    let mut errors = validate(schema, input).err().unwrap_or_default();
+    errors.retain(|_, messages| {
+        messages.retain(|message| message == UNKNOWN_FIELD);
+        !messages.is_empty()
+    });
+    errors
+}
 pub(crate) fn validate_plan(
     schema: &Value,
     input: &Value,
@@ -459,11 +502,7 @@ fn errors_at(
                 continue;
             }
             if child.is_null() {
-                add(
-                    errors,
-                    &child_path,
-                    "is not a field of this operation".into(),
-                );
+                add(errors, &child_path, UNKNOWN_FIELD.into());
             } else {
                 errors_at(child, value, &child_path, errors, references, false);
             }
