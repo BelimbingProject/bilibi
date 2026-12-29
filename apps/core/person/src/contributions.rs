@@ -140,7 +140,7 @@ fn contact_email_conflict(
     let existing_name = normalized_name(Some(existing_raw))?;
     (incoming_name != existing_name).then(|| {
         format!(
-            "Email \"{incoming_email}\" already belongs to another contact ({existing_raw}). Use a different email or import with \"Create anyway\" if they share it."
+            "Email \"{incoming_email}\" already belongs to another contact ({existing_raw}). Check the name and email in the file."
         )
     })
 }

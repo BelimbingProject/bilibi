@@ -846,15 +846,16 @@ struct StoreRow {
     result: String,
     attempts: i32,
 }
-/// The most identifier-only candidates the verify dialog lists to tick by hand.
-const MAX_CONFIRM: usize = 60;
+/// Matches shown at a time in the verification form.
+const MATCH_BATCH: usize = 60;
 enum Dialog {
     Verify {
         values: HashMap<String, String>,
         errors: BTreeMap<String, Vec<String>>,
         /// The candidates offered, held here so a forged index confirms nothing.
         candidates: Vec<(ConfirmedRecord, String)>,
-        more: bool,
+        shown: usize,
+        partial: Vec<String>,
     },
     /// A reader with restricted fields gives a reason before the export.
     Export {
@@ -1023,7 +1024,11 @@ impl RequestPage {
                     self.located = Some(self.pages.privacy.locate(db, scope, id).await?);
                 }
                 let mut candidates = Vec::new();
+                let mut partial = Vec::new();
                 for (store, label, found) in self.located.iter().flatten() {
+                    if found.truncated {
+                        partial.push(label.clone());
+                    }
                     for candidate in &found.candidates {
                         candidates.push((
                             ConfirmedRecord {
@@ -1035,13 +1040,12 @@ impl RequestPage {
                         ));
                     }
                 }
-                let more = candidates.len() > MAX_CONFIRM;
-                candidates.truncate(MAX_CONFIRM);
                 self.dialog = Some(Dialog::Verify {
                     values: HashMap::new(),
                     errors: BTreeMap::new(),
+                    shown: MATCH_BATCH.min(candidates.len()),
                     candidates,
-                    more,
+                    partial,
                 })
             }
             "open_export" => {
@@ -1080,6 +1084,19 @@ impl RequestPage {
                 let verify = value["type"] == "verify";
                 let values = params::form_values_checked(value, NOTE_FORM, params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
+                if verify && value["more_matches"] == "true" {
+                    if let Some(Dialog::Verify {
+                        values: draft,
+                        candidates,
+                        shown,
+                        ..
+                    }) = &mut self.dialog
+                    {
+                        *draft = values;
+                        *shown = (*shown + MATCH_BATCH).min(candidates.len());
+                    }
+                    return Ok(());
+                }
                 let note = values.get("note").cloned().unwrap_or_default();
                 if note.trim().is_empty() {
                     let errors = BTreeMap::from([(
@@ -1113,8 +1130,11 @@ impl RequestPage {
                     return Ok(());
                 }
                 let confirm: Vec<&ConfirmedRecord> = match &self.dialog {
-                    Some(Dialog::Verify { candidates, .. }) if verify => candidates
+                    Some(Dialog::Verify {
+                        candidates, shown, ..
+                    }) if verify => candidates
                         .iter()
+                        .take(*shown)
                         .enumerate()
                         .filter(|(index, _)| {
                             values.get(&format!("c{index}")).map(String::as_str) == Some("true")
@@ -1164,12 +1184,16 @@ impl RequestPage {
                         }
                         self.dialog = Some(match self.dialog.take() {
                             Some(Dialog::Verify {
-                                candidates, more, ..
+                                candidates,
+                                shown,
+                                partial,
+                                ..
                             }) if verify => Dialog::Verify {
                                 values,
                                 errors,
                                 candidates,
-                                more,
+                                shown,
+                                partial,
                             },
                             _ => Dialog::Refuse { values, errors },
                         });
@@ -1489,7 +1513,6 @@ impl RequestPage {
         let title = format!("{} request #{}", request.kind.label(), request.id);
         let header = render(Header {
             title: Html::text(&title),
-            subtitle: "A data-subject request and every store's answer.",
             actions,
             ..Header::default()
         })?;
@@ -1621,13 +1644,6 @@ impl RequestPage {
         body.push(&render(SectionHeading {
             title: "Stores",
             id: "privacy-request-stores-heading",
-            description: if open {
-                "What each store held about the person when last searched; Find again searches now. Verifying confirms the email and phone matches; approving runs every store."
-            } else if request.status == "failed" {
-                "Run again asks every store that has not answered, and any store installed since; the others keep their answers."
-            } else {
-                "Every store the request runs in must answer before it completes."
-            },
             actions: find_again,
             ..SectionHeading::default()
         })?);
@@ -1719,21 +1735,26 @@ impl RequestPage {
                 values,
                 errors,
                 candidates,
-                more,
+                shown,
+                partial,
             }) => {
                 let mut body = Html::EMPTY;
-                if !candidates.is_empty() {
+                if self.located.as_ref().is_some_and(Vec::is_empty) {
+                    body.push(&Html::text(
+                        "Search failed. Cancel and select Find again before verifying.",
+                    ));
+                }
+                if !candidates.is_empty() || !partial.is_empty() {
                     body.push(&render(SectionHeading {
                         title: "Found only by email or phone",
                         id: "privacy-verify-candidates",
-                        description: if *more {
-                            "Tick each record that is this person's. Only ticked records are acted on. More were found than can be listed here; confirm the rest through the agent operation."
-                        } else {
-                            "Tick each record that is this person's. Only ticked records are acted on."
-                        },
+                        description: "Tick only records that belong to this person.",
                         ..SectionHeading::default()
                     })?);
-                    for (index, (_, summary)) in candidates.iter().enumerate() {
+                    for label in partial {
+                        body.push(&Html::text(&format!("More matches may exist in {label}.")));
+                    }
+                    for (index, (_, summary)) in candidates.iter().take(*shown).enumerate() {
                         let key = format!("c{index}");
                         body.push(&render(
                             Field::in_form(NOTE_FORM, &key)
@@ -1743,12 +1764,31 @@ impl RequestPage {
                                 .checked(values.get(&key).map(String::as_str) == Some("true")),
                         )?);
                     }
+                    if *shown < candidates.len() {
+                        let count = if partial.is_empty() {
+                            format!("Showing {shown} of {} matches.", candidates.len())
+                        } else {
+                            format!("Showing {shown} matches.")
+                        };
+                        body.push(&Html::text(&count));
+                        body.push(&render(Button {
+                            id: "privacy-more-matches",
+                            button_type: "submit",
+                            name: "more_matches",
+                            value: "true",
+                            body: Html::text("Show more"),
+                            ..Button::default()
+                        })?);
+                    }
+                    body.push(&Html::text(
+                        "You cannot change your selection after verification.",
+                    ));
                 }
                 // The ticks are part of the form, so they post with the note.
                 let body = note_form(
                     "verify",
                     "How the identity was checked",
-                    "For example: matched NRIC against the account holder, in person.",
+                    "",
                     values,
                     errors,
                     "Verify",
@@ -1758,7 +1798,7 @@ impl RequestPage {
                     id: "privacy-verify-modal",
                     title: "Verify identity",
                     cancel_event: "close_modal",
-                    description: "Record how you checked that the requester is this person, and confirm any records found only by email or phone.",
+                    description: "Record how you checked the person’s identity.",
                     flash: Some(flash_map(&self.flash)),
                     body,
                     ..Modal::default()

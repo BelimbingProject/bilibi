@@ -1119,6 +1119,8 @@ impl Show {
             as_rows: self.as_rows,
             background: false,
         };
+        let can_prepare = can.export && report.can_prepare(&input);
+        let mut fits_prepared = true;
         let run = match match report.builtin {
             Some(key) => self.pages.reports.run_builtin(db, scope, key, &input).await,
             None => self.pages.reports.run(db, scope, report.id, &input).await,
@@ -1149,8 +1151,8 @@ impl Show {
                     StatusKind::Warning,
                     &error.to_string(),
                 )?);
-                if can.export && report.builtin.is_none() {
-                    out.push(&self.exports(db, scope, report).await?);
+                if can_prepare {
+                    out.push(&self.exports(db, scope, report, fits_prepared).await?);
                 }
                 return Ok(out);
             }
@@ -1187,7 +1189,7 @@ impl Show {
                 page_size,
                 totals,
             } => {
-                if can.export && !self.as_rows {
+                if can.export {
                     let cap = self
                         .pages
                         .reports
@@ -1195,9 +1197,20 @@ impl Show {
                         .await
                         .map_err(page_error)?;
                     if *total as usize > cap {
-                        let message = format!(
-                            "{total} rows is more than a download holds ({cap}). Prepare it as an export instead; you get a notice when it is ready."
-                        );
+                        let prepared = if can_prepare {
+                            Some(
+                                self.pages
+                                    .reports
+                                    .queued_rows(db, scope)
+                                    .await
+                                    .map_err(page_error)?,
+                            )
+                        } else {
+                            None
+                        };
+                        fits_prepared = prepared.is_some_and(|limit| *total as usize <= limit);
+                        let message =
+                            report.export_hint(*total, cap, prepared, can.author && report.owned);
                         out.push(&alert("report-export-cap", StatusKind::Info, &message)?);
                     }
                 }
@@ -1262,8 +1275,8 @@ impl Show {
             body,
             ..Card::default()
         })?);
-        if can.export && !self.as_rows && report.builtin.is_none() {
-            out.push(&self.exports(db, scope, report).await?);
+        if can_prepare {
+            out.push(&self.exports(db, scope, report, fits_prepared).await?);
         }
         Ok(out)
     }
@@ -1318,14 +1331,13 @@ impl Show {
 
     /// The reader's prepared exports of this report, and the buttons that
     /// ask for one.
-    async fn exports(&mut self, db: &mut Db, scope: &Scope, report: &Report) -> Result<Html> {
-        if report.definition.oversight {
-            return alert(
-                "report-oversight-live",
-                StatusKind::Info,
-                "Download only. You cannot schedule another tenant's data.",
-            );
-        }
+    async fn exports(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        report: &Report,
+        fits_prepared: bool,
+    ) -> Result<Html> {
         let display = self.pages.display(db, scope).await?;
         let list = self
             .pages
@@ -1389,8 +1401,20 @@ impl Show {
         table.caption = "Your exports of this report";
         table.framed = false;
         table.empty = Some(bilibi_ui::TableEmpty::Content(Html::text(
-            "Prepare large results in the background (kept for a few days).",
+            "No prepared exports yet.",
         )));
+        if !fits_prepared {
+            return if list.is_empty() {
+                Ok(Html::EMPTY)
+            } else {
+                render(Card {
+                    id: "report-exports-card",
+                    title: "Exports",
+                    body: render(table)?,
+                    ..Card::default()
+                })
+            };
+        }
         let mut actions = render(Button {
             id: "report-prepare-csv",
             button_type: "button",

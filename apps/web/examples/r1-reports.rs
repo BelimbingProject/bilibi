@@ -1857,12 +1857,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .run(db, &manager, heavy_id, &RunInput::default())
         .await;
     checks.check(
-        "a report over the interactive cost bound is refused with the export offer",
+        "a cost refusal names the limit without promising a prepared export",
         matches!(&refused, Err(ReportError::TooHeavy(_)))
-            && refused
-                .as_ref()
-                .err()
-                .is_some_and(|e| e.to_string().contains("Prepare it as an export")),
+            && refused.as_ref().err().is_some_and(|e| {
+                e.to_string().contains("reading limit") && !e.to_string().contains("Prepare")
+            }),
         refused
             .as_ref()
             .err()

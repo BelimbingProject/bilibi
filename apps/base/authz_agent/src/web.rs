@@ -244,6 +244,12 @@ impl State {
             "request-consent" => {
                 let kind =
                     Kind::from_input(&json!({"kind":get("kind")})).map_err(|_| Error::Invalid)?;
+                if !matches!(
+                    (self.tab, kind),
+                    ("events", Kind::Events) | ("schedules", Kind::Schedule)
+                ) {
+                    return Ok(());
+                }
                 let facts = self.pages.facts(request.db, request.scope).await?;
                 let group = &facts[match kind {
                     Kind::Schedule => "schedule",
@@ -301,12 +307,16 @@ impl State {
                     Ok(_) => self.flash(
                         StatusKind::Success,
                         match (pending.kind, pending.granted) {
-                            (Kind::Schedule, true) => "Cron jobs can now run for this tenant.",
-                            (Kind::Schedule, false) => "Cron jobs will stop running.",
+                            (Kind::Schedule, true) => {
+                                "Shared cron jobs can now run for this tenant."
+                            }
+                            (Kind::Schedule, false) => "Access withdrawn for all shared cron jobs.",
                             (Kind::Events, true) => {
                                 "Event subscriptions can now act for this tenant."
                             }
-                            (Kind::Events, false) => "Event subscriptions will stop delivering.",
+                            (Kind::Events, false) => {
+                                "Access withdrawn for all event subscriptions."
+                            }
                         },
                     ),
                     Err(ContractError::Backend(
@@ -372,7 +382,7 @@ impl State {
         }
     }
 
-    fn schedule_card(&mut self, group: &Value) -> Result<Html> {
+    fn schedule_card(&mut self, group: &Value) -> Result<(Html, usize)> {
         let search = self.schedules.search.trim().to_lowercase();
         let (sort, dir) = sort_of(&self.schedules, "name");
         let mut rows: Vec<ScheduleRow> = group["items"]
@@ -387,8 +397,9 @@ impl State {
                     text(&item["owner"]),
                 )
             })
-            .filter(|row| row.matches(&search))
             .collect();
+        let total = rows.len();
+        rows.retain(|row| row.matches(&search));
         rows.sort_by(|a, b| {
             order(dir, a.sort_key(&sort), b.sort_key(&sort)).then_with(|| a.key.cmp(&b.key))
         });
@@ -447,10 +458,10 @@ impl State {
             body: render(table)?,
             ..Card::default()
         })?);
-        Ok(body)
+        Ok((body, total - rows.len()))
     }
 
-    fn events_card(&mut self, group: &Value) -> Result<Html> {
+    fn events_card(&mut self, group: &Value) -> Result<(Html, usize)> {
         let search = self.events.search.trim().to_lowercase();
         let (sort, dir) = sort_of(&self.events, "subscriber");
         let mut rows: Vec<EventRow> = group["items"]
@@ -466,8 +477,9 @@ impl State {
                     .collect();
                 EventRow::new(text(&item["key"]), events, text(&item["owner"]))
             })
-            .filter(|row| row.matches(&search))
             .collect();
+        let total = rows.len();
+        rows.retain(|row| row.matches(&search));
         rows.sort_by(|a, b| {
             order(dir, a.sort_key(&sort), b.sort_key(&sort)).then_with(|| a.key.cmp(&b.key))
         });
@@ -523,7 +535,7 @@ impl State {
             body: render(table)?,
             ..Card::default()
         })?);
-        Ok(body)
+        Ok((body, total - rows.len()))
     }
 
     fn tabs(&self) -> Result<Html> {
@@ -562,73 +574,52 @@ impl State {
         let facts = self.pages.facts(db, scope).await?;
         let header = render(Header {
             title: Html::text("Automation access"),
-            subtitle: DESCRIPTION,
             actions: render(LivePanelAnchor { id: HISTORY_PANEL })?,
             ..Header::default()
         })?;
         let tabs = self.tabs()?;
-        let card = match self.tab {
+        let (card, hidden) = match self.tab {
             "events" => self.events_card(&facts["events"])?,
-            "principals" => self.principal_card(db, scope).await?,
+            "principals" => (self.principal_card(db, scope).await?, 0),
             _ => self.schedule_card(&facts["schedule"])?,
         };
         let principal_dialog = self.principal_dialog().await?;
-        let dialog = match self.pending {
-            Some(Pending {
-                kind: Kind::Schedule,
-                granted: true,
-            }) => render(ConfirmDialog {
+        let dialog = if let Some(Pending { kind, granted }) = self.pending {
+            let consequence = match (kind, granted) {
+                (Kind::Schedule, true) => "Allow all shared cron jobs for this tenant?",
+                (Kind::Schedule, false) => {
+                    "Withdraw access for all shared cron jobs in this tenant?"
+                }
+                (Kind::Events, true) => "Allow all event subscriptions for this tenant?",
+                (Kind::Events, false) => {
+                    "Withdraw access for all event subscriptions in this tenant?"
+                }
+            };
+            let detail = if hidden > 0 {
+                format!("This includes {hidden} hidden by your search.")
+            } else {
+                String::new()
+            };
+            let confirm = ConfirmDialog {
                 id: "automation-consent-confirm",
-                consequence: "Allow cron jobs for this tenant?",
-                detail: "Every cron job listed here can run for this tenant.",
-                confirm: "Grant",
-                working: "Granting…",
+                consequence,
+                detail: &detail,
+                confirm: if granted { "Grant" } else { "Withdraw" },
+                working: if granted {
+                    "Granting…"
+                } else {
+                    "Withdrawing…"
+                },
                 confirm_event: "confirm-consent",
                 cancel_event: "cancel-consent",
-            })?,
-            Some(Pending {
-                kind: Kind::Schedule,
-                granted: false,
-            }) => render(
-                ConfirmDialog {
-                    id: "automation-consent-confirm",
-                    consequence: "Withdraw cron job access?",
-                    detail: "Cron jobs will stop running.",
-                    confirm: "Withdraw",
-                    working: "Withdrawing…",
-                    confirm_event: "confirm-consent",
-                    cancel_event: "cancel-consent",
-                }
-                .destructive(),
-            )?,
-            Some(Pending {
-                kind: Kind::Events,
-                granted: true,
-            }) => render(ConfirmDialog {
-                id: "automation-consent-confirm",
-                consequence: "Allow event subscriptions for this tenant?",
-                detail: "Every subscription listed here can act on events for this tenant.",
-                confirm: "Grant",
-                working: "Granting…",
-                confirm_event: "confirm-consent",
-                cancel_event: "cancel-consent",
-            })?,
-            Some(Pending {
-                kind: Kind::Events,
-                granted: false,
-            }) => render(
-                ConfirmDialog {
-                    id: "automation-consent-confirm",
-                    consequence: "Withdraw event subscription access?",
-                    detail: "Event deliveries will stop until access is granted again.",
-                    confirm: "Withdraw",
-                    working: "Withdrawing…",
-                    confirm_event: "confirm-consent",
-                    cancel_event: "cancel-consent",
-                }
-                .destructive(),
-            )?,
-            None => Html::EMPTY,
+            };
+            if granted {
+                render(confirm)?
+            } else {
+                render(confirm.destructive())?
+            }
+        } else {
+            Html::EMPTY
         };
         let mut flash = NO_FLASH;
         if let Some((kind, message)) = &self.flash {
@@ -669,6 +660,7 @@ impl LiveState<Scope, Error> for State {
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => {
+                    self.pending = None;
                     self.tab = tab(values);
                     self.schedules = ListState::parse(values, SCHEDULE_SPEC.clone())
                         .map_err(|_| Error::Internal)?;
@@ -712,11 +704,12 @@ impl LiveState<Scope, Error> for State {
     }
 }
 
-/// The line under the page title, shared with `Page::description` so page search matches it.
-const DESCRIPTION: &str = "Choose which automatic work may run for this tenant.";
 impl Page<Scope, Error> for Pages {
-    fn description(&self, operation: &str) -> Option<&'static str> {
-        (operation == "index").then_some(DESCRIPTION)
+    fn keywords(&self, operation: &str) -> &'static [&'static str] {
+        match operation {
+            "index" => &["automatic work", "cron jobs", "event subscriptions"],
+            _ => &[],
+        }
     }
     fn title(&self, operation: &str) -> Option<&'static str> {
         (operation == "index").then_some("Automation access")

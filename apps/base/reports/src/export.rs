@@ -75,8 +75,7 @@ pub(crate) struct Tabled {
 
 impl Reports {
     /// The whole result as a file, within the interactive export cap.
-    /// Needs `reports.export`. A larger result is refused with the queued
-    /// export as the way on.
+    /// Needs `reports.export`.
     pub async fn export(
         &self,
         db: &mut Db,
@@ -263,7 +262,21 @@ impl Reports {
                 ..
             } => {
                 if *total as usize > cap {
-                    return Err(too_many(*total, cap, background));
+                    let prepared = if !background && report.can_prepare(&input) {
+                        Some(self.queued_rows(db, scope).await?)
+                    } else {
+                        None
+                    };
+                    let author = report.owned
+                        && bilibi_authz::holds(
+                            &**db.get().await.map_err(Error::from)?,
+                            scope,
+                            crate::AUTHOR,
+                        )
+                        .await?;
+                    return Err(ReportError::Refused(
+                        report.export_hint(*total, cap, prepared, author),
+                    ));
                 }
                 table.empty = *total == 0;
                 table.headers = columns.iter().map(|c| c.label.clone()).collect();
@@ -446,16 +459,33 @@ fn push_rows(table: &mut Tabled, rows: Vec<(Value, Vec<Value>)>, types: &[&str])
     }
 }
 
-fn too_many(total: i64, cap: usize, background: bool) -> ReportError {
-    ReportError::Refused(if background {
-        format!(
-            "This report has {total} rows; a prepared export holds at most {cap}. Add a filter."
-        )
-    } else {
-        format!(
-            "This report has {total} rows; a download holds at most {cap}. Prepare it as an export instead, or add a filter."
-        )
-    })
+impl Report {
+    // Prepared files repeat the report answers, but cannot repeat a drill-down.
+    pub(crate) fn can_prepare(&self, input: &RunInput) -> bool {
+        self.builtin.is_none()
+            && !self.definition.oversight
+            && !input.as_rows
+            && input.drill.is_empty()
+    }
+
+    pub(crate) fn export_hint(
+        &self,
+        total: i64,
+        limit: usize,
+        prepared: Option<usize>,
+        author: bool,
+    ) -> String {
+        if prepared.is_some_and(|limit| total as usize <= limit) {
+            return format!("For all {total} rows, choose Prepare CSV.");
+        }
+        if self.definition.filters.iter().any(|filter| filter.ask) {
+            format!("Use Ask when run to narrow {total} rows to {limit} or fewer.")
+        } else if author {
+            format!("Filter these {total} rows to {limit} or fewer in Definition.")
+        } else {
+            format!("Ask the report author to narrow {total} rows to {limit} or fewer.")
+        }
+    }
 }
 
 /// The table in `format`. A PDF holds 20 columns and Latin-1 text; anything

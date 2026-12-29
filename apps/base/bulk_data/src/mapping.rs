@@ -36,8 +36,7 @@ pub struct FieldMap {
     pub parent_run: Option<i64>,
 }
 
-/// What a row matching one existing record does. Several matches are always
-/// a row error, never a guess.
+/// Skip and Update reject ambiguous matches. Create skips the lookup.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Policy {
@@ -329,4 +328,21 @@ pub fn convert(field: &Field, text: &str) -> Result<Option<Value>, String> {
         },
     };
     Ok(Some(value))
+}
+
+pub(crate) fn match_labels(fields: &[crate::Field], keys: &[&str]) -> String {
+    let labels: Vec<_> = keys
+        .iter()
+        .filter_map(|key| {
+            fields
+                .iter()
+                .find(|field| field.name == *key)
+                .map(|field| field.label.as_str())
+        })
+        .collect();
+    if labels.is_empty() {
+        "the matching fields".into()
+    } else {
+        labels.join(" or ")
+    }
 }

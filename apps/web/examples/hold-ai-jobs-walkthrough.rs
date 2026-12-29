@@ -1710,14 +1710,14 @@ async fn main() -> Result<()> {
     )
     .await?;
     checks.check(
-        "Import run page shows Held badge, AI Connect off explanation, Resume and Cancel",
+        "Import run page shows Held badge, AI Connect off explanation, Resume and Stop import",
         import_page.status == 200
             && import_page.body.contains("Held")
             && import_page
                 .body
                 .contains("waiting because AI Connect was turned off")
             && import_page.body.contains("import-resume")
-            && import_page.body.contains("import-cancel"),
+            && import_page.body.contains("Stop import"),
         format!("status={}", import_page.status),
     );
 

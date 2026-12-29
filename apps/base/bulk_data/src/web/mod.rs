@@ -185,7 +185,7 @@ impl Page<Scope, Error> for Pages {
     fn description(&self, operation: &str) -> Option<&'static str> {
         match operation {
             "index" | "exports" | "updates" => {
-                index::History::operation(operation).map(index::History::description)
+                index::History::operation(operation).and_then(index::History::description)
             }
             "new" => Some(new::DESCRIPTION),
             _ => None,
@@ -193,7 +193,8 @@ impl Page<Scope, Error> for Pages {
     }
     fn keywords(&self, operation: &str) -> &'static [&'static str] {
         match operation {
-            "index" | "new" => &["import csv", "bulk import"],
+            "index" => &["import csv", "bulk import", "import results", "undo import"],
+            "new" => &["import csv", "bulk import"],
             "exports" => &["export csv"],
             _ => &[],
         }

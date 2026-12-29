@@ -431,6 +431,24 @@ async fn page_locates(
         })
         .await?;
     }
+    let more = json!({"type": "verify", "more_matches": "true", "note[c0]": "true", "note[note]": "Compared in person"});
+    let expanded = live
+        .update(LiveRequest {
+            db,
+            scope: &account.scope,
+            credential: &account.token,
+            input: LiveInput::Event(&more),
+        })
+        .await?;
+    check(
+        expanded.html.contains("privacy-verify-candidate-60")
+            && expanded
+                .html
+                .contains("More matches may exist in Probe records")
+            && expanded.html.contains("Compared in person")
+            && !expanded.html.contains("of 200 matches"),
+        "Show more keeps the note and names the partial source without claiming a total",
+    )?;
     live.update(LiveRequest {
         db,
         scope: &account.scope,

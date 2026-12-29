@@ -85,7 +85,7 @@ bound!(
     100,
     bilibi_grid::MAX_OFFSET,
     "Most rows in a download",
-    "A larger list report is prepared in the background instead, and the reader is told when it is ready."
+    "Larger reports need a prepared export where available."
 );
 // A prepared export pages through Grid too, so it stops at the same offset bound.
 bound!(
@@ -94,7 +94,7 @@ bound!(
     100,
     bilibi_grid::MAX_OFFSET,
     "Most rows in a prepared export",
-    "A larger result is refused even in the background; the reader adds a filter first."
+    "Filter larger reports before exporting."
 );
 bound!(
     EXPORT_DAYS_KEY,
@@ -140,7 +140,7 @@ bound!(
     1_000,
     bilibi_grid::MAX_COST_BOUND,
     "Report cost bound",
-    "The planner cost above which a report on a page is refused before it runs; the reader can prepare it as an export instead.",
+    "The highest estimated cost for a report on a page.",
     "Reports · Interactive reads"
 );
 bound!(
