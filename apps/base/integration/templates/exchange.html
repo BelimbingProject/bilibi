@@ -7,7 +7,8 @@
 {%- import "lists.html" as lists -%}
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="exchange-detail", variant=bilibi_ui::PageVariant::Detail) %}
-{% call ui::header(subtitle=exchange_id, actions=all_link) %}API Exchange{% endcall %}
+{% call ui::back_link(href=back_href, id="exchange-back", title="All API exchanges") %}{% endcall %}
+{% call ui::header(subtitle=exchange_id) %}API exchange{% endcall %}
 {% call ui::card(id="exchange-summary", role="region", labelledby="exchange-heading") %}
 {% call ui::section_heading(title="Exchange", id="exchange-heading") %}{% endcall %}
 {{ facts|safe }}
