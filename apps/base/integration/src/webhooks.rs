@@ -1,6 +1,6 @@
 //! Inbound webhook contract.
 //!
-//! A module registers `Webhook { identifier, service, receives_deliveries,
+//! A module registers `Webhook { identifier, name, service, receives_deliveries,
 //! default_verified_delivery_limit }`
 //! with the `WEBHOOKS` consumer; the service resolves to a
 //! `WebhookService` wrapping its `WebhookHandler`. The host
@@ -27,6 +27,9 @@ pub const WEBHOOKS: &str = "base/integration.webhooks";
 /// for unregistered identifiers and cannot be claimed.
 pub struct Webhook {
     pub identifier: &'static str,
+    /// What staff call the sender, such as the messaging service's name. It
+    /// labels the callback address on the Public site page.
+    pub name: &'static str,
     pub service: &'static str,
     /// Whether verified POST deliveries reach `handle`, as the system
     /// principal named `identifier`. That principal is declared by this
@@ -148,6 +151,7 @@ fn validate(entries: &[Entry]) -> bilibi_module_registry::Result<()> {
     for entry in entries {
         let webhook = entry.get::<Webhook>()?;
         if !valid_identifier(webhook.identifier)
+            || webhook.name.trim().is_empty()
             || webhook.service.is_empty()
             || webhook
                 .default_verified_delivery_limit

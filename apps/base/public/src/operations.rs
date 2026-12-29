@@ -22,6 +22,7 @@ pub const SITE_GET: &str = "base.public.site.get";
 pub const SITE_SET: &str = "base.public.site.set";
 pub const HOSTNAME_ADD: &str = "base.public.hostname.add";
 pub const HOSTNAME_REMOVE: &str = "base.public.hostname.remove";
+const CALLBACK_LIST: &str = "base.public.callback.list";
 
 static BOUND: OnceLock<Arc<Public>> = OnceLock::new();
 pub(crate) fn bind(public: Arc<Public>) -> bilibi_module_registry::Result<()> {
@@ -72,6 +73,27 @@ impl ReadHandler for Read {
             let site = public.site_of(client, scope).await.map_err(found)?;
             Ok(Output::Data(Data::Json(json!({
                 "site": site.map(|site| site.to_json()),
+            }))))
+        })
+    }
+}
+
+struct Callbacks;
+impl ReadHandler for Callbacks {
+    fn owner(&self) -> &'static str {
+        "base/public"
+    }
+    fn call<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        _input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let client = client.sql_client().await?;
+            let callbacks = public()?.callbacks(client, scope).await.map_err(found)?;
+            Ok(Output::Data(Data::Json(json!({
+                "callbacks": callbacks.iter().map(|callback| callback.to_json()).collect::<Vec<_>>(),
             }))))
         })
     }
@@ -257,6 +279,9 @@ fn remove_schema() -> Value {
 fn site_output() -> Value {
     json!({"type":"object","description":"site: address, title, enabled, logo_asset_id, version and hostnames (hostname, primary), or null when none is set."})
 }
+fn callbacks_output() -> Value {
+    json!({"type":"object","description":"callbacks: one per installed service that sends messages here, with service, address (null while the site is off or has no hostname), address_checked_at (when the provider last confirmed the address), last_received_at (the last signed message accepted) and latest_refusal (at and reason) while nothing newer succeeded. Times are UTC."})
+}
 fn record_output() -> Value {
     json!({"type":"object","description":"The saved record."})
 }
@@ -268,9 +293,10 @@ inventory::submit! { Contribution::new(DEFINITIONS, "base/public.agent", Provena
         Operation { key: SITE_SET, title: "Set the public site", summary: "Set the public site's address and title, its logo, and whether it is on. A new site starts off; while off, every page of it answers 404.", keywords: &["public", "site", "title", "logo", "enable"], capability: MANAGE, input: site_schema, output: record_output, handler: Handler::SafeWrite(&Write::Site), channels: Channels::Every, step_up: &[] },
         Operation { key: HOSTNAME_ADD, title: "Add a public site hostname", summary: "Serve the public site at a hostname such as shop.example.com, or make one of its hostnames primary. The hostname names this workspace on the public listener, so it is unique across the installation.", keywords: &["public", "site", "hostname", "domain", "primary"], capability: MANAGE, input: hostname_schema, output: record_output, handler: Handler::SafeWrite(&Write::Add), channels: Channels::Every, step_up: &[] },
         Operation { key: HOSTNAME_REMOVE, title: "Remove a public site hostname", summary: "Stop serving the public site at one of its hostnames. Links already sent to it stop working.", keywords: &["public", "site", "hostname", "domain", "remove"], capability: MANAGE, input: remove_schema, output: record_output, handler: Handler::SafeWrite(&Write::Remove), channels: Channels::Every, step_up: &[] },
+        Operation { key: CALLBACK_LIST, title: "List callback addresses", summary: "The webhook address to give each outside service that sends messages here, when the service last checked it, when the last signed message arrived, and why the latest one was refused.", keywords: &["webhook", "callback", "url", "provider", "verify", "signature"], capability: VIEW, input: empty_schema, output: callbacks_output, handler: Handler::Read(&Callbacks), channels: Channels::Every, step_up: &[] },
     ],
     guides: &[Guide { key: "base.public", title: "The public site", summary: "How a workspace's public site is named and turned on: its address, title, hostnames and whether it is on.", keywords: &["public", "site", "hostname", "portal"], capability: VIEW,
-        body: "A workspace's customers, visitors and the people its emails reach use its public site, never the staff site. Set it with base.public.site.set: an address such as acme, the title people see, and enabled true to turn it on; it is off until then, and while off every page of it answers 404. Give it at least one hostname with base.public.hostname.add, such as shop.example.com, after its DNS points at the installation's public address: the hostname alone names this workspace on the public listener. The first hostname is primary, and emailed links (customer invitations, password resets, calendar feeds) use the primary one. Remove one with base.public.hostname.remove. Read everything with base.public.site.get. For each write, run the dry-run check, show the complete preview, wait for explicit approval, then commit the unchanged operations." }],
+        body: "A workspace's customers, visitors and the people its emails reach use its public site, never the staff site. Set it with base.public.site.set: an address such as acme, the title people see, and enabled true to turn it on; it is off until then, and while off every page of it answers 404. Give it at least one hostname with base.public.hostname.add, such as shop.example.com, after its DNS points at the installation's public address: the hostname alone names this workspace on the public listener. The first hostname is primary, and emailed links (customer invitations, password resets, calendar feeds) use the primary one. Remove one with base.public.hostname.remove. Read everything with base.public.site.get. An outside service that sends messages here needs its callback address: base.public.callback.list gives it, with whether the service has checked it and why the latest message was refused. For each write, run the dry-run check, show the complete preview, wait for explicit approval, then commit the unchanged operations." }],
 }) }
 
 /// Public site logos for `base.media.image.upload`, stored as the Public

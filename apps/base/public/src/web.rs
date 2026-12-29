@@ -1,6 +1,7 @@
 //! The Public site page, [`crate::PAGE_PATH`] (`base/public.pages`,
 //! operation `site`): the tenant's public site (its address, title, logo and
-//! whether it is on) and the hostnames it answers at. The site card reads
+//! whether it is on), the hostnames it answers at and the address each
+//! provider's callbacks go to. The site card reads
 //! first and opens its form in place; the hostnames are a list with an add
 //! dialog, a primary action and a confirmed remove.
 //!
@@ -22,7 +23,7 @@ use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::page::{
     LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
-    PageFuture, PageRequest,
+    PageFuture, PageRequest, Subscription,
 };
 use bilibi_ui::{
     forbidden, params, stale_record, Badge, BadgeKind, BuiltinColumn, CommitStates, CreateButton,
@@ -30,6 +31,7 @@ use bilibi_ui::{
     ListColumns, ListSpec, ListState, StatusKind, TableEmpty, NO_FLASH,
 };
 
+mod callbacks;
 mod inline;
 use serde_json::{json, Value};
 use std::{
@@ -75,6 +77,8 @@ fn builtins() -> Vec<BuiltinColumn> {
 pub struct Pages {
     pub public: Arc<Public>,
     pub contracts: Arc<PageContracts>,
+    pub display: Arc<bilibi_datetime::DisplayPolicy>,
+    pub locales: Arc<bilibi_locale::Locales>,
 }
 
 fn render(fragment: impl Template) -> Result<Html> {
@@ -127,6 +131,7 @@ struct View<'a> {
     logo_modal: Html,
     hostnames: Html,
     hostname_actions: Html,
+    callbacks: Html,
     add: Option<HostnameForm>,
     remove: bool,
     remove_detail: &'a str,
@@ -136,6 +141,7 @@ struct SitePage {
     pages: Pages,
     list: ListState,
     columns: ListColumns,
+    callbacks: ListColumns,
     site: Option<SiteDraft>,
     logo: Option<inline::LogoDraft>,
     statuses: CommitStates,
@@ -167,6 +173,9 @@ impl SitePage {
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
             // columns: HOSTNAMES
             columns: ListColumns::mount("public-site-hostnames", builtins())
+                .map_err(|_| Error::Internal)?,
+            // no table: the receivers the installed modules declare in code
+            callbacks: ListColumns::mount("public-site-callbacks", callbacks::builtins())
                 .map_err(|_| Error::Internal)?,
             site: None,
             logo: None,
@@ -368,6 +377,7 @@ impl SitePage {
             .collect();
         HOSTNAMES.load(db, scope, &mut self.columns, names).await?;
         let hostnames = self.hostnames(site.as_ref(), can_manage)?;
+        let callbacks = self.callback_list(db, scope, site.as_ref()).await?;
         let hostname_actions = if can_manage && site.is_some() {
             render(CreateButton {
                 noun: "Hostname",
@@ -399,6 +409,7 @@ impl SitePage {
             logo_modal: self.logo_modal()?,
             hostnames,
             hostname_actions,
+            callbacks,
             add: self.add_form(),
             remove: self.remove.is_some(),
             remove_detail,
@@ -513,18 +524,14 @@ impl SitePage {
         }
         match kind {
             "clear-flash" => self.flash = None,
-            "grid" => {
-                let params: HashMap<String, String> = value
-                    .as_object()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|(key, value)| match value {
-                        Value::String(text) => Some((key.clone(), text.clone())),
-                        Value::Number(number) => Some((key.clone(), number.to_string())),
-                        _ => None,
-                    })
-                    .collect();
-                self.columns.handle(&params);
+            kind @ ("grid" | "callbacks-grid") => {
+                let params = params::string_values_checked(value, params::FIELD_LIMIT)
+                    .map_err(Error::refused)?;
+                if kind == "grid" {
+                    self.columns.handle(&params);
+                } else {
+                    self.callbacks.handle(&params);
+                }
             }
             "edit_site" => {
                 if !self.can_manage(db, scope).await? {
@@ -733,6 +740,9 @@ impl Page<Scope, Error> for Pages {
 }
 
 impl LiveState<Scope, Error> for SitePage {
+    fn subscriptions(&mut self) -> Vec<Subscription> {
+        vec![self.pages.public.integration.subscribe_callbacks()]
+    }
     fn uploads(&mut self) -> Option<&mut bilibi_ui::Uploads> {
         Some(&mut self.uploads)
     }
