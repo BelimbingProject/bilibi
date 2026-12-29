@@ -1545,10 +1545,11 @@ async fn main() -> Result<()> {
             format!("{case} does not mention company sign-in: {hint}"),
         )?;
     }
+    let router_app = app.clone();
     tokio::spawn(async move {
         let _ = axum::serve(
             listener,
-            bilibi_web::staff_router(app)
+            bilibi_web::staff_router(router_app)
                 .into_make_service_with_connect_info::<std::net::SocketAddr>(),
         )
         .await;
@@ -1687,5 +1688,70 @@ async fn main() -> Result<()> {
         notice["title"] == "About the withheld company team" && notice["path"] == page.as_str(),
         format!("a connection that may open the record reads its title and page: {told}"),
     )?;
+
+    db.get()
+        .await?
+        .batch_execute(
+            "UPDATE users SET all_desks=true WHERE tenant_id=1 AND id=94;
+             INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,94,9001),(1,92,9001);
+             INSERT INTO authz_identity_policies(tenant_id,source,company_id,role_ids)
+             SELECT 1,'walkthrough-desk',9001,ARRAY[role_id] FROM principal_roles
+             WHERE tenant_id=1 AND user_id=94 LIMIT 1;
+             INSERT INTO authz_identity_roles(tenant_id,source,user_id,role_id)
+             SELECT 1,source,94,unnest(role_ids) FROM authz_identity_policies
+             WHERE tenant_id=1 AND source='walkthrough-desk';",
+        )
+        .await?;
+    db.release();
+    let removal_token = app
+        .user
+        .login(db, "two-desks@example.test", password)
+        .await?
+        .token;
+    for remaining_staff in [true, false] {
+        let client = db.get().await?;
+        if !remaining_staff {
+            client
+                .batch_execute(
+                    "DELETE FROM user_desks WHERE tenant_id=1 AND user_id=92 AND company_id=9001;
+                     INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,94,9001);",
+                )
+                .await?;
+        }
+        client
+            .execute(
+                "UPDATE users SET last_desk_id=9001 WHERE tenant_id=1 AND id=94",
+                &[],
+            )
+            .await?;
+        db.release();
+        app.user
+            .set_desk(db, &admin_browser, 9001, 94, false)
+            .await?;
+
+        let client = db.get().await?;
+        let state = client
+            .query_one(
+                "SELECT last_desk_id, EXISTS(SELECT 1 FROM authz_identity_roles r
+                 WHERE r.tenant_id=u.tenant_id AND r.user_id=u.id AND r.source='walkthrough-desk')
+                 FROM users u WHERE u.tenant_id=1 AND u.id=94",
+                &[],
+            )
+            .await?;
+        let session = app.security.sessions.check(&**client, &removal_token).await;
+        let session_matches = if remaining_staff {
+            session.is_ok()
+        } else {
+            matches!(session, Err(Error::Unauthorized))
+        };
+        require(
+            state.get::<_, Option<i64>>(0) == remaining_staff.then_some(9001)
+                && state.get::<_, bool>(1) == remaining_staff
+                && session_matches
+                && bilibi_company::is_operating_in(&**client, 1, 9001).await? == remaining_staff,
+            format!("desk removal preserves access only while someone staffs the customer (remaining staff: {remaining_staff})"),
+        )?;
+        db.release();
+    }
     Ok(())
 }

@@ -30,8 +30,25 @@ const PARTNER_LINKS_SQL: &str = "SELECT COALESCE(ARRAY(SELECT DISTINCT r.target_
 /// The primary hierarchy and companies staffed by the tenant stay operating
 /// even when linked. Invitation acceptance needs the same proof before sign-in.
 async fn workplaces_in(client: &dyn ProofClient, tenant: i64) -> Result<Vec<i64>> {
-    let staffed = crate::work_access::staffed_for_work(client, tenant).await?;
+    let staffed = crate::work_access::staffed_for_work(client, tenant, None).await?;
     crate::setup::own_ids(client, tenant, staffed).await
+}
+
+async fn is_workplace(
+    client: &dyn ProofClient,
+    tenant: i64,
+    company: OrganisationId,
+) -> Result<bool> {
+    if !crate::work_access::staffed_for_work(client, tenant, Some(company))
+        .await?
+        .is_empty()
+    {
+        return Ok(true);
+    }
+    Ok(crate::setup::own_ids(client, tenant, Vec::new())
+        .await?
+        .binary_search(&company.get())
+        .is_ok())
 }
 
 async fn workplaces(client: &dyn ProofClient, scope: &Scope) -> Result<Vec<i64>> {
@@ -113,8 +130,7 @@ pub async fn operating_standing(
         if Directory.lookup(client, scope, id).await?.is_none() {
             return Ok(OperatingStanding::Missing);
         }
-        let internal = workplaces(client, scope).await?;
-        if internal.binary_search(&company).is_ok() {
+        if is_workplace(client, scope.tenant(), id).await? {
             return Ok(OperatingStanding::Operating);
         }
         let trading = trading_targets(client, scope).await?;
@@ -161,13 +177,9 @@ pub async fn is_operating_in(
     tenant: i64,
     company: i64,
 ) -> Result<bool> {
-    if company <= 0 {
+    let Ok(id) = OrganisationId::new(company) else {
         return Ok(false);
-    }
-    let internal = workplaces_in(client, tenant).await?;
-    if internal.binary_search(&company).is_ok() {
-        return Ok(true);
-    }
+    };
     if client
         .query_opt(
             "SELECT 1 FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL",
@@ -177,6 +189,9 @@ pub async fn is_operating_in(
         .is_none()
     {
         return Ok(false);
+    }
+    if is_workplace(client, tenant, id).await? {
+        return Ok(true);
     }
     let trading: Vec<i64> = client
         .query_one(TRADING_SQL, &[&tenant, &TRADING])

@@ -44,11 +44,10 @@ pub trait WorkAccess: Send + Sync {
     /// from partner edits (`staffed`), but cannot grant operational access.
     fn staffed_for_work<'a>(
         &'a self,
-        _client: &'a dyn ProofClient,
-        _tenant: WorkTenant,
-    ) -> ProofFuture<'a, Vec<OrganisationId>> {
-        Box::pin(async { Ok(Vec::new()) })
-    }
+        client: &'a dyn ProofClient,
+        tenant: WorkTenant,
+        company: Option<OrganisationId>,
+    ) -> ProofFuture<'a, Vec<OrganisationId>>;
     /// Whether `scope`'s staff account holds an explicit all-desks grant
     /// (every live operating company of the tenant). The default is `false`.
     fn has_all_desks<'a>(
@@ -94,9 +93,10 @@ pub(crate) async fn staffed(
 pub(crate) async fn staffed_for_work(
     client: &dyn ProofClient,
     tenant: i64,
+    company: Option<OrganisationId>,
 ) -> Result<Vec<OrganisationId>> {
     match ACCESS.get() {
-        Some(access) => access.staffed_for_work(client, WorkTenant(tenant)).await,
+        Some(access) => access.staffed_for_work(client, WorkTenant(tenant), company).await,
         None => Ok(Vec::new()),
     }
 }

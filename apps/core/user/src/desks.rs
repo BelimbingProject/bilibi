@@ -112,17 +112,23 @@ impl bilibi_company::WorkAccess for crate::UserService {
         &'a self,
         client: &'a dyn ProofClient,
         tenant: bilibi_company::WorkTenant,
+        company: Option<OrganisationId>,
     ) -> ProofFuture<'a, Vec<OrganisationId>> {
         Box::pin(async move {
-            let row = client
-                .query_opt(
-                    "SELECT ARRAY(SELECT DISTINCT d.company_id FROM user_desks d
-                     JOIN users u ON u.tenant_id=d.tenant_id AND u.id=d.user_id
-                     WHERE d.tenant_id=$1 AND u.kind='staff' AND u.deleted_at IS NULL)",
-                    &[&tenant.id()],
-                )
-                .await?
-                .ok_or(Error::Internal)?;
+            let tenant = tenant.id();
+            let staffed = "SELECT ARRAY(SELECT DISTINCT d.company_id FROM user_desks d
+                           JOIN users u ON u.tenant_id=d.tenant_id AND u.id=d.user_id
+                           WHERE d.tenant_id=$1 AND u.kind='staff' AND u.deleted_at IS NULL";
+            let row = match company {
+                Some(id) => client
+                    .query_opt(
+                        &format!("{staffed} AND d.company_id=$2)"),
+                        &[&tenant, &id.get()],
+                    )
+                    .await?,
+                None => client.query_opt(&format!("{staffed})"), &[&tenant]).await?,
+            }
+            .ok_or(Error::Internal)?;
             row.get::<_, Vec<i64>>(0)
                 .into_iter()
                 .map(|id| OrganisationId::new(id).map_err(|_| Error::Internal))
@@ -589,43 +595,44 @@ async fn remove_desk_in(
     if rows.is_empty() {
         return Ok(false);
     }
-    let retains_access = crate::desks_all::all_desks_enabled(tx.sql(), scope, user_id).await?
-        && bilibi_company::operating_standing(tx.sql(), scope, company_id).await?
-            == bilibi_company::OperatingStanding::Operating
+    let can_use_all_desks = crate::desks_all::all_desks_enabled(tx.sql(), scope, user_id).await?
         && Directory
             .lookup(tx.sql(), scope, company)
             .await?
             .is_some_and(|company| !company.archived);
     let removed_desks: Vec<i64> = rows.iter().map(|row| row.get(0)).collect();
-    tx.mutate(move |sql| {
-        Box::pin(async move {
-            sql.execute(
-                "DELETE FROM user_desks WHERE tenant_id=$1 AND company_id=$2 AND user_id=$3",
-                &[&tenant, &company_id, &user_id],
-            )
-            .await?;
-            if !retains_access {
+    let retains_access = tx
+        .mutate(move |sql| {
+            Box::pin(async move {
                 sql.execute(
-                    "UPDATE users SET last_desk_id=NULL WHERE tenant_id=$1 AND id=$2 AND last_desk_id=$3",
-                    &[&tenant, &user_id, &company_id],
+                    "DELETE FROM user_desks WHERE tenant_id=$1 AND company_id=$2 AND user_id=$3",
+                    &[&tenant, &company_id, &user_id],
                 )
                 .await?;
-            }
-            Ok((
-                (),
-                removed_desks
-                    .into_iter()
-                    .map(|id| Change {
-                        kind: "user.desk".into(),
-                        id,
-                        old: json!({"user_id": user_id, "company_id": company_id}),
-                        new: Value::Null,
-                    })
-                    .collect(),
-            ))
+                let retains_access = can_use_all_desks
+                    && bilibi_company::is_operating_in(sql, tenant, company_id).await?;
+                if !retains_access {
+                    sql.execute(
+                        "UPDATE users SET last_desk_id=NULL WHERE tenant_id=$1 AND id=$2 AND last_desk_id=$3",
+                        &[&tenant, &user_id, &company_id],
+                    )
+                    .await?;
+                }
+                Ok((
+                    retains_access,
+                    removed_desks
+                        .into_iter()
+                        .map(|id| Change {
+                            kind: "user.desk".into(),
+                            id,
+                            old: json!({"user_id": user_id, "company_id": company_id}),
+                            new: Value::Null,
+                        })
+                        .collect(),
+                ))
+            })
         })
-    })
-    .await?;
+        .await?;
     if retains_access {
         return Ok(true);
     }
