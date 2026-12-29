@@ -1289,6 +1289,7 @@ struct ConnectionStatus<'a> {
 struct ConnectionsView<'a> {
     connected: bool,
     needs_timer: bool,
+    needs_sign_in: bool,
     jobs: Vec<(&'static str, String, Html)>,
     flash: FlashMap<'a>,
     header: Html,
@@ -1451,10 +1452,27 @@ impl ConnectionsPage {
             )
             .await?;
         let company = scope.current_company().map(|id| id.get());
-        let apps = rows
-            .iter()
-            .filter(|app| can_save && crate::standing::eligible(app, company))
-            .collect::<Vec<_>>();
+        let mut apps = Vec::new();
+        let mut needs_sign_in = false;
+        if can_save {
+            let client = db.get().await?;
+            for app in &rows {
+                if crate::standing::can_run(&self.pages.access, &**client, app, company).await? {
+                    apps.push(app);
+                }
+            }
+            if apps.is_empty() {
+                for app in &rows {
+                    needs_sign_in |= crate::standing::needs_company_sign_in(
+                        &self.pages.access,
+                        &**client,
+                        app,
+                        company,
+                    )
+                    .await?;
+                }
+            }
+        }
         let connected = !apps.is_empty();
         let needs_timer = apps.iter().any(|app| !app.chat_push_configured);
         let context = crate::standing::ui::job_context(db, scope).await?;
@@ -1780,6 +1798,7 @@ impl ConnectionsPage {
         html(ConnectionsView {
             connected,
             needs_timer,
+            needs_sign_in,
             jobs,
             flash: flash_map(self.flash.as_ref()),
             header: render(Html::render(&bilibi_ui::Header {

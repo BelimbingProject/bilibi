@@ -3,15 +3,12 @@
 use super::{AgentAccess, CHAT_VIEW, KIND};
 use crate::{
     chat::{Destination, Thread, REASON_TENANT_MOVED},
-    tenant_switch,
-    working::PROVIDER_CLIENT,
-    OAuthError,
+    tenant_switch, OAuthError,
 };
 use bilibi_agent_api::ChatError;
 use bilibi_database::{Change, Db, Error, Result};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_notifications::Notice;
-use bilibi_party_ids::OrganisationId;
 use bilibi_queue::{
     Execution, Handler, HandlerBinding, HandlerFuture, Outcome, Worker, CAPABILITY_POLICIES,
     HANDLERS, WORKERS,
@@ -310,30 +307,9 @@ impl Sweep {
                     false
                 } else {
                     match access.working_for_connection(tx.sql(), &connection).await {
-                        Ok(s) if s.tenant() == tenant && s.user() == user => match company {
-                            None => true,
-                            Some(company) if connection.client_id == PROVIDER_CLIENT => {
-                                s.current_company().map(|c| c.get()) == Some(company)
-                            }
-                            Some(company) => {
-                                let company =
-                                    OrganisationId::new(company).map_err(|_| Error::Internal)?;
-                                match access
-                                    .authentication
-                                    .choose_work_company(tx.sql(), &s, company)
-                                    .await
-                                {
-                                    Ok(chosen) => {
-                                        chosen.current_company() == Some(company)
-                                            && chosen.withheld_company().is_none()
-                                    }
-                                    Err(
-                                        Error::Unauthorized | Error::Forbidden | Error::NotFound,
-                                    ) => false,
-                                    Err(error) => return Err(error),
-                                }
-                            }
-                        },
+                        Ok(s) if s.tenant() == tenant && s.user() == user => {
+                            super::works_in(access, tx.sql(), &connection, &s, company).await?
+                        }
                         Ok(_) => false,
                         Err(OAuthError::Other(error)) => return Err(error),
                         Err(_) => false,

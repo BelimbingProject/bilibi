@@ -6,7 +6,9 @@ pub(crate) mod ui;
 pub(crate) use operations::{CREATE, DELETE, RESTORE, UPDATE};
 pub(crate) use sweep::{Sweep, SERVICE};
 
-use crate::{contributions::CHAT_VIEW, AgentAccess};
+use crate::{
+    contributions::CHAT_VIEW, working::PROVIDER_CLIENT, AgentAccess, Connection, OAuthError,
+};
 use bilibi_agent_api::{self as api, invalid};
 use bilibi_database::{Change, Error, MutationTransaction};
 use bilibi_party_ids::OrganisationId;
@@ -59,13 +61,98 @@ pub(crate) async fn list(
     }).collect())
 }
 
-pub(crate) fn eligible(app: &crate::ConnectionSummary, company: Option<i64>) -> bool {
+fn eligible(app: &crate::ConnectionSummary) -> bool {
     app.enabled
         && app.revoked_at.is_none()
         && app.working_available
         && app.working_tenant_ai_enabled
         && app.working_in.is_none()
-        && app.pinned_company.is_none_or(|id| Some(id) == company)
+}
+
+/// Whether `connection`, working as `working`, can take a request saved in
+/// `company`. The sweep sends on this answer.
+async fn works_in(
+    access: &AgentAccess,
+    client: &(impl GenericClient + Sync),
+    connection: &Connection,
+    working: &Scope,
+    company: Option<i64>,
+) -> Result<bool, Error> {
+    if connection.client_id == PROVIDER_CLIENT {
+        return Ok(company.is_some() && working.current_company().map(|c| c.get()) == company);
+    }
+    let Some(company) = company else {
+        return Ok(true);
+    };
+    let company = OrganisationId::new(company).map_err(|_| Error::Internal)?;
+    match access
+        .authentication
+        .choose_work_company(client, working, company)
+        .await
+    {
+        Ok(chosen) => {
+            Ok(chosen.current_company() == Some(company) && chosen.withheld_company().is_none())
+        }
+        Err(Error::Unauthorized | Error::Forbidden | Error::NotFound) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether `app` can run a request saved in `company`: the app choices and
+/// saving ask the same company question as the send.
+pub(crate) async fn can_run(
+    access: &AgentAccess,
+    client: &(impl GenericClient + Sync),
+    app: &crate::ConnectionSummary,
+    company: Option<i64>,
+) -> Result<bool, Error> {
+    match working(access, client, app).await? {
+        Some((connection, working)) => {
+            works_in(access, client, &connection, &working, company).await
+        }
+        None => Ok(false),
+    }
+}
+
+/// Whether `app` is kept out of `company` only by that company's own sign-in,
+/// so the page can say to connect the app again from this session.
+pub(crate) async fn needs_company_sign_in(
+    access: &AgentAccess,
+    client: &(impl GenericClient + bilibi_tenancy::ProofClient),
+    app: &crate::ConnectionSummary,
+    company: Option<i64>,
+) -> Result<bool, Error> {
+    let Some(company) = company else {
+        return Ok(false);
+    };
+    let company = OrganisationId::new(company).map_err(|_| Error::Internal)?;
+    match working(access, client, app).await? {
+        Some((connection, working)) if connection.client_id != PROVIDER_CLIENT => {
+            Ok(!bilibi_tenancy::satisfies_sign_in(client, &working, company).await?)
+        }
+        _ => Ok(false),
+    }
+}
+
+/// An eligible app's connection and the scope it works in now.
+async fn working(
+    access: &AgentAccess,
+    client: &(impl GenericClient + Sync),
+    app: &crate::ConnectionSummary,
+) -> Result<Option<(Connection, Scope)>, Error> {
+    if !eligible(app) {
+        return Ok(None);
+    }
+    let connection = match access.connection(client, app.id, false).await {
+        Ok(connection) => connection,
+        Err(OAuthError::Other(error)) => return Err(error),
+        Err(_) => return Ok(None),
+    };
+    match access.working_for_connection(client, &connection).await {
+        Ok(working) => Ok(Some((connection, working))),
+        Err(OAuthError::Other(error)) => Err(error),
+        Err(_) => Ok(None),
+    }
 }
 
 struct Request {
@@ -134,7 +221,7 @@ impl Request {
                 .live_connection_summary_on(client, scope, connection)
                 .await
                 .map_err(|_| api::Error::Forbidden)?;
-            if !eligible(&app, company) {
+            if !can_run(access, client, &app, company).await? {
                 return Err(invalid(
                     "connection_id",
                     "Connect an AI app in the saved company and tenant.",
