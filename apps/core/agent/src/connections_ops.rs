@@ -85,7 +85,13 @@ pub(crate) async fn save_request(
         )
         .await
         .map(|_| ())
-        .map_err(map_page_error)
+        .map_err(|error| match error {
+            AgentError::InvalidInput(fields) if event == "update_schedule" => {
+                let message = fields.into_values().flatten().collect::<Vec<_>>().join(" ");
+                Error::refused(message)
+            }
+            other => map_page_error(other),
+        })
 }
 
 fn map_oauth_error(error: OAuthError) -> AgentError {

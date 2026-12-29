@@ -188,6 +188,13 @@ pub(super) fn form(
         ..Form::default()
     })
 }
+#[derive(Default)]
+struct CoverDraft {
+    delegate: String,
+    starts: String,
+    ends: String,
+}
+
 pub(super) struct State {
     pages: Pages,
     mode: &'static str,
@@ -224,6 +231,7 @@ pub(super) struct State {
     pub(super) error: String,
     browser_zone: Option<String>,
     cover_zone: Option<String>,
+    cover_draft: CoverDraft,
     timezone_request: String,
     email_pref: Option<crate::approval_email::EmailPreferenceView>,
 }
@@ -321,6 +329,7 @@ impl State {
             error: String::new(),
             browser_zone: None,
             cover_zone: None,
+            cover_draft: CoverDraft::default(),
             timezone_request: uuid::Uuid::new_v4().to_string(),
             email_pref: None,
         })
@@ -757,7 +766,7 @@ impl State {
                                 select(
                                     "delegate",
                                     "Cover account",
-                                    "",
+                                    &self.cover_draft.delegate,
                                     std::iter::once(Choice::from(("Choose a person", "")))
                                         .chain(
                                             self.routes
@@ -778,16 +787,22 @@ impl State {
                                         )
                                         .collect(),
                                 ),
-                                field("starts", &format!("From ({zone})"), "")
-                                    .kind(InputKind::DatetimeLocal),
-                                field("ends", &format!("Until ({zone})"), "")
+                                field(
+                                    "starts",
+                                    &format!("From ({zone})"),
+                                    &self.cover_draft.starts,
+                                )
+                                .kind(InputKind::DatetimeLocal),
+                                field("ends", &format!("Until ({zone})"), &self.cover_draft.ends)
                                     .kind(InputKind::DatetimeLocal),
                             ],
                             button("Review cover", "", "", "")?,
                             false,
                         )?);
                     } else {
-                        parts.push(Html::text("Waiting for browser time zone."));
+                        parts.push(Html::text(
+                            "Reload the page if your time zone does not appear.",
+                        ));
                     }
                 }
                 let principals = self
@@ -1519,6 +1534,7 @@ impl State {
                             "Approval rules were published."
                         }
                     } else if dialog.contract == dialog.case.delegation_contract {
+                        self.cover_draft = CoverDraft::default();
                         "Cover was arranged."
                     } else if dialog.contract == dialog.case.revoke_contract {
                         "Cover was ended."
@@ -1846,34 +1862,37 @@ impl State {
                 });
             }
             "cover_review" => {
+                self.cover_draft = CoverDraft {
+                    delegate: input.get("delegate").cloned().unwrap_or_default(),
+                    starts: input.get("starts").cloned().unwrap_or_default(),
+                    ends: input.get("ends").cloned().unwrap_or_default(),
+                };
                 self.selected = input.get("case").cloned().unwrap_or_default();
                 let case = self.selected_case()?;
                 let Some(company) = self.chosen_work_company(&input) else {
                     self.error = "Choose a company.".into();
                     return Ok(());
                 };
-                let Some(delegate) = input
-                    .get("delegate")
-                    .and_then(|v| v.parse::<i64>().ok())
-                    .filter(|id| *id > 0)
+                let Some(delegate) =
+                    bilibi_ui::params::positive_id(Some(&self.cover_draft.delegate))
                 else {
                     self.error = "Choose a cover account.".into();
                     return Ok(());
                 };
-                let Some(zone_name) = self.cover_zone.as_deref() else {
-                    self.error = "Waiting for browser time zone. Try again in a moment.".into();
+                let Some(zone) = self
+                    .cover_zone
+                    .as_deref()
+                    .and_then(|name| jiff::tz::TimeZone::get(name).ok())
+                else {
+                    self.error = "Reload the page to get your time zone.".into();
                     return Ok(());
                 };
-                let Ok(zone) = jiff::tz::TimeZone::get(zone_name) else {
-                    self.error = "Waiting for browser time zone. Try again in a moment.".into();
-                    return Ok(());
-                };
-                let starts_raw = input.get("starts").map(|v| v.trim()).unwrap_or_default();
+                let starts_raw = self.cover_draft.starts.trim();
                 if starts_raw.is_empty() {
                     self.error = "Enter a start date and time.".into();
                     return Ok(());
                 }
-                let ends_raw = input.get("ends").map(|v| v.trim()).unwrap_or_default();
+                let ends_raw = self.cover_draft.ends.trim();
                 if ends_raw.is_empty() {
                     self.error = "Enter an end date and time.".into();
                     return Ok(());

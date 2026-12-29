@@ -125,6 +125,9 @@ impl LiveState<Scope, Error> for PageState {
         Box::pin(async move {
             if let LiveInput::Event(event) = request.input {
                 match event["type"].as_str() {
+                    Some("refused") => return Err(Error::Forbidden),
+                    Some("missing") => return Err(Error::NotFound),
+                    Some("failed") => return Err(Error::Internal),
                     Some("open") => self.open = true,
                     Some("cancel") => self.open = false,
                     Some("write") => {
@@ -410,16 +413,37 @@ async fn main() -> Result<()> {
         saw.join(", "),
     );
 
+    // Errors invalidate the panel cache. Exercise them after the checks
+    // for unchanged anchors, then write on the same connection.
+    for (id, event) in [(5, "refused"), (6, "missing"), (7, "failed")] {
+        let reply = send(
+            &mut socket,
+            json!({"type": "event", "target": "page", "payload": {"type": event}, "request_id": id}),
+        )
+        .await?;
+        run.expect(
+            "a failed action leaves the page open on the same socket",
+            answered(&reply, id)
+                && reply.iter().any(|frame| {
+                    frame["type"] == "error"
+                        && frame["target"] == "page"
+                        && frame["clear"] == false
+                        && frame["message"] != "Sign in again"
+                }),
+            summary(&reply).join(", "),
+        );
+    }
+
     println!("== a page action that may have written");
     let reply = send(
         &mut socket,
-        json!({"type": "event", "target": "page", "payload": {"type": "write"}, "request_id": 5}),
+        json!({"type": "event", "target": "page", "payload": {"type": "write"}, "request_id": 8}),
     )
     .await?;
     let saw = summary(&reply);
     run.expect(
         "the page comes with the shell and the permitted panel",
-        answered(&reply, 5) && has(&saw, "page") && !body_only(&reply) && has(&saw, SHOWN),
+        answered(&reply, 8) && has(&saw, "page") && !body_only(&reply) && has(&saw, SHOWN),
         saw.join(", "),
     );
 

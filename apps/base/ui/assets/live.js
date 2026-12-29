@@ -678,18 +678,17 @@
     preservedForms.set(form, Math.max(preservedForms.get(form) || 0, id));
   }
 
-  function showError(message, link = null) {
-    if (showFlash('error', message, link)) return;
+  function showError(message, form = null) {
+    if (showFlash('error', message, form)) return;
     feedback.setAttribute('role', 'alert');
     feedback.textContent = message;
-    if (link) feedback.append(' ', link);
   }
 
   // Render through the shared flash outlet (which forwards to the outer shell's
   // single toast rail when running inside a framed workspace tile).
   // False where the document has no flash group.
-  function showFlash(kind, message, link = null) {
-    if (window.BilibiUI?.flash) return Boolean(window.BilibiUI.flash(kind, message, {link}));
+  function showFlash(kind, message, form = null) {
+    if (window.BilibiUI?.flash) return Boolean(window.BilibiUI.flash(kind, message, {form}));
     const region = document.getElementById('live-feedback');
     const template = region?.querySelector(`[data-local-flash-template="${kind}"]`);
     const outlet = region?.querySelector('[data-local-flash-outlet]');
@@ -699,7 +698,6 @@
     if (root) root.removeAttribute('id');
     const text = flash.querySelector('[data-flash-message]');
     text.textContent = message;
-    if (link) text.append(' ', link);
     outlet.append(flash);
     return true;
   }
@@ -937,31 +935,17 @@
       // The upload hook that streams this entry reads its progress or error.
       window.dispatchEvent(new CustomEvent('bilibi:upload', {detail: message}));
     } else if (message.type === 'error') {
-      const clearsPage = message.clear
-        && !(message.target && !['app', 'page', 'shell'].includes(message.target));
-      let signIn = null;
-      if (clearsPage) {
-        signIn = document.createElement('a');
-        signIn.href = '/login';
-        signIn.textContent = 'Sign in again';
-      }
-      showError(message.message, signIn);
-      if (message.clear) {
-        if (message.target && !['app', 'page', 'shell'].includes(message.target)) {
-          // A refused panel keeps an empty anchor so the parent stays usable.
-          const placeholder = document.createElement('div');
-          placeholder.id = message.target;
-          const current = document.getElementById(message.target);
-          if (current) {
-            const slot = current.closest(slotSelector);
-            current.replaceWith(placeholder);
-            if (slot) markPanel(slot);
-          }
-        } else {
-          stopped = true;
-          const app = document.getElementById('app');
-          if (app) app.remove();
-          if (socket) socket.close();
+      // A preserved form keeps its own error until a complete reply replaces the draft.
+      showError(message.message, entry?.form?.matches(draftSelector) ? entry.form : null);
+      if (message.clear && message.target && !['app', 'page', 'shell'].includes(message.target)) {
+        // A refused panel keeps an empty anchor so the parent stays usable.
+        const placeholder = document.createElement('div');
+        placeholder.id = message.target;
+        const current = document.getElementById(message.target);
+        if (current) {
+          const slot = current.closest(slotSelector);
+          current.replaceWith(placeholder);
+          if (slot) markPanel(slot);
         }
       }
     }

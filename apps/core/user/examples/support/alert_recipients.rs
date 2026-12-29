@@ -95,3 +95,52 @@ pub(super) async fn run(
     )?;
     Ok(())
 }
+
+/// Moving from the picker into the title dismisses only the picker.
+pub(super) async fn draft(db: &mut Db, app: &bilibi_web::App, sender: &Account) -> Result<()> {
+    let page = app
+        .services
+        .get::<PageService<Scope, Error>>("core/user.pages")?;
+    let mut live = page
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "notifications",
+            scope: Some(&sender.scope),
+            path: &Default::default(),
+            query: &Default::default(),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or("mounted notifications page")?;
+    for event in [
+        json!({"type":"open_alert"}),
+        json!({"type":"cancel_recipient"}),
+        json!({"type":"send_alert","title":"Late delivery","details":"Due on Friday","path":"/activities"}),
+    ] {
+        let reply = live
+            .update(LiveRequest {
+                db,
+                scope: &sender.scope,
+                credential: &sender.token,
+                input: LiveInput::Event(&event),
+            })
+            .await?;
+        ensure(reply.html.contains("alert-dialog"), "the alert stays open")?;
+        if event["type"] == "send_alert" {
+            ensure(
+                [
+                    "Choose a colleague.",
+                    "Late delivery",
+                    "Due on Friday",
+                    "value=\"/activities\"",
+                ]
+                .iter()
+                .all(|text| reply.html.contains(*text)),
+                "a missing recipient leaves all three alert fields intact",
+            )?;
+        }
+    }
+    Ok(())
+}

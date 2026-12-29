@@ -44,6 +44,8 @@ pub(super) struct Slot {
     pub(super) clock: Clock,
     pub start: jiff::Timestamp,
     pub end: jiff::Timestamp,
+    start_text: String,
+    end_text: String,
     /// How far after Starts the pre-filled Ends stays; `None` once the person
     /// edits Ends.
     pub follows: Option<jiff::SignedDuration>,
@@ -71,6 +73,8 @@ impl Slot {
         assignee: Option<(i64, String)>,
     ) -> Self {
         Self {
+            start_text: clock.local(Some(start)),
+            end_text: clock.local(Some(end)),
             clock,
             start,
             end,
@@ -95,7 +99,7 @@ impl Slot {
     }
     /// Reads the compact draft's fields: its title, kind, all-day box and its
     /// start and end (a date in a zone, or the date the all-day box keeps).
-    pub(super) fn read(&mut self, form: &std::collections::HashMap<String, String>) -> Result<()> {
+    pub(super) fn read(&mut self, form: &std::collections::HashMap<String, String>) {
         self.errors.clear();
         self.notice.clear();
         if let Some(company_id) = form.get("company_id") {
@@ -107,35 +111,34 @@ impl Slot {
         if let Some(kind) = form.get("kind").and_then(|kind| Shape::parse(kind)) {
             self.kind = kind;
         }
-        let mut time = |key: &str| -> Result<Option<jiff::Timestamp>> {
-            match self
-                .clock
-                .parse(form.get(key).map(String::as_str).unwrap_or_default())
-            {
-                Ok(at) => Ok(at),
-                Err(()) => {
+        let mut time = |key: &str, draft: &mut String| {
+            if let Some(text) = form.get(key) {
+                draft.clone_from(text);
+            }
+            match self.clock.parse(draft) {
+                Ok(Some(at)) => Some(at),
+                _ => {
                     self.errors
                         .entry(key.to_owned())
                         .or_default()
-                        .push("is not a date and time".to_owned());
-                    Ok(None)
+                        .push("Enter a date and time.".into());
+                    None
                 }
             }
         };
-        if let Some(start) = time("start")? {
-            self.start = start;
-        }
-        match time("end")? {
-            Some(end) if end > self.start => self.end = end,
-            Some(_) => {
+        let start = time("start", &mut self.start_text);
+        let end = time("end", &mut self.end_text);
+        if let (Some(start), Some(end)) = (start, end) {
+            if end <= start {
                 self.errors
-                    .entry("end".to_owned())
+                    .entry("end".into())
                     .or_default()
-                    .push("must be after the start".to_owned());
+                    .push("Choose an end time after the start.".into());
+            } else {
+                self.start = start;
+                self.end = end;
             }
-            None => {}
         }
-        Ok(())
     }
 }
 
@@ -355,6 +358,9 @@ impl Index {
             summary.push(&Html::text(&format!(", assigned to {name}")));
         }
         summary.push(&Html::text("."));
+        if slot.errors.contains_key("start") || slot.errors.contains_key("end") {
+            summary = Html::EMPTY;
+        }
         let mut body = Html::EMPTY;
         if !slot.notice.is_empty() {
             body.push(&render(Alert {
@@ -410,14 +416,15 @@ impl Index {
                 .id("activities-slot-start")
                 .label("Starts")
                 .kind(InputKind::DatetimeLocal)
-                .value(slot.clock.local(Some(slot.start)))
+                .value(&slot.start_text)
+                .errors(slot.errors.get("start").cloned().unwrap_or_default())
                 .hint(slot.clock.hint()),
         )?);
         let mut ends = Field::in_form("slot", "end")
             .id("activities-slot-end")
             .label("Ends")
             .kind(InputKind::DatetimeLocal)
-            .value(slot.clock.local(Some(slot.end)))
+            .value(&slot.end_text)
             .errors(slot.errors.get("end").cloned().unwrap_or_default())
             .attr("data-edited-marker", "ends_typed");
         if let Some(length) = slot.follows {

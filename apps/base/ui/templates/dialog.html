@@ -20,6 +20,7 @@
 {%- if !description.is_empty() || !description_html.is_empty() -%}
 <p id="{{ id }}-description" class="mt-1 mb-3 text-xs text-ink-subtle">{% if description_html.is_empty() %}{{ description }}{% else %}{{ description_html|safe }}{% endif %}</p>
 {%- endif -%}
+<div data-modal-error class="empty:hidden mb-3"></div>
 {{ caller() }}</div></dialog>
 {% endmacro %}
 
