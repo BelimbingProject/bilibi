@@ -2,9 +2,9 @@
 
 **Document Type:** Architecture Decision Record
 **Status:** Accepted. The first Platform slice is built (contracts for every caller, page callers, the page-write check, step-up on the contract); the rest is in "Status of each door today".
-**Agents:** claude-cloud/sonnet-5.5-default (author), amp/gpt-6-luna-default (review), oracle amp/gpt-6-astra, grok-build/grok-4.7-medium, codex/gpt-6 (request keys)
+**Agents:** claude-cloud/sonnet-5.5-default (author), amp/gpt-6-luna-default (review), oracle amp/gpt-6-astra, grok-build/grok-4.7-medium, codex/gpt-6 (request keys), codex/gpt-6.3-astra-high (plan approval)
 **Scope:** How a business action is defined once and reached from the GUI, a CLI, an HTTP API and MCP, with the same rules for a human and for an agent acting for a human
-**Last Updated:** 2026-12-25
+**Last Updated:** 2026-12-29
 
 > The `Agents` value is self-reporting: what the agent reports about itself.
 >
@@ -29,7 +29,7 @@ What this needs from the platform:
 
 - An agent finds what it can do without a hand-kept list. The mounted modules differ per installation.
 - An agent searches and reads as much as it writes. Most clerical work is lookup: does this vendor exist, which invoice is this, what was posted last month.
-- A write is previewed before it is committed, and a human approves it in the harness (the operating rule in section 2). Bilibi does not verify that approval.
+- The agent previews each write. When the plan requires approval, the harness waits for the person to approve the exact changes. Bilibi does not attest to approval in the harness.
 - The agent can do whatever the person can do, and never more.
 - Every door gives the same answer for the same action. A rule fixed in one door must not stay broken in another.
 
@@ -71,7 +71,7 @@ A contract declares:
 - **Step-up protects sensitive actions** (section 4), for agents and humans alike. A capability alone is not the guard on a sensitive action.
 - **Some actions remain human-only.** Impersonation would break the audit trail because the actor would no longer be the person who granted the connection. Consent, review decisions and certain credential actions also require the person to act directly. See the [browser action inventory](../../../apps/base/agent_api/README.md#browser-action-inventory) for exceptions and their follow-up issues.
 - **Reads and searches are first-class.** Search, describe, guide and read are contracts too. They are cheap, fresh and capability-filtered.
-- **Writes are dry run, then commit.** The connection's permission determines whether the person reviews each write or the agent may save directly. [Agent API owns the plan and rollback contract](../../../apps/base/agent_api/README.md#reviewed-safe-writes); [ADR 37](37-save-without-asking-on-ai-connections.md) owns the permission choices.
+- **Writes are dry run, then commit.** A valid plan reports `may_skip_review` based on the connection’s effective permission and whether every step allows saving without approval. [Agent API owns the plan and rollback contract](../../../apps/base/agent_api/README.md#reviewed-safe-writes); [ADR 37](37-save-without-asking-on-ai-connections.md) owns the permission choices.
 - **Accountability.** The person the agent acts for is accountable for each write it commits. The audit trail names that person as the actor.
 - **Audit evidence is append-only.** Every change leaves an audit record that cannot be altered. Each module defines its own correction behaviour. Financial and other evidentiary records (ledger entries, posted documents) are corrected by reversal: a new, dated, audited record that reverses or replaces the old one. Ordinary master data may be deleted, with the change audited. Today's code already deletes some master data and keeps the old value in a `Change` (for example department delete, `apps/core/company/src/departments.rs`).
 - **Tenant and actor come from the credential**, never from input.
@@ -125,7 +125,7 @@ The registry is `base/agent_api` (`apps/base/agent_api/README.md`):
 - **Step-up.** A contract lists the step-up operations its commit may ask for (`step_up`), checked at boot and shown by `describe`. The owner's write calls `StepUp::require`. The database tables pages and secret reveal use Base Step-up; their password prompts are gone.
 - **Agent reach** is the person's live capabilities and operator/owner standing, administration included. Tenancy re-reads the account, operator marker and grant on every proof; owner proof also re-reads the bootstrap receipt. Impersonated scopes never hold owner standing. Impersonation stays refused (`apps/base/agent_api/src/reach.rs`).
 - Use discovery to see the registered operations and guides available to the current account. See the [Agent API contract](../../../apps/base/agent_api/README.md).
-- The [plan service](../../../apps/base/agent_api/README.md#reviewed-safe-writes) gives each proposed write its own request key. A retry and a second intentional entry can have identical fields, so the key identifies the request and owner version checks still protect edits. The commit saves its receipt in the same transaction as the records.
+- The [plan service](../../../apps/base/agent_api/README.md#reviewed-safe-writes) gives each proposed write its own request key. A retry and a second intentional entry can have identical fields, so the key identifies the request and owner version checks still protect edits. The commit saves its receipt in the same transaction as the records. To check an uncertain save, call `plan` with the original operations and `request_key`. For review cards, use `review_status`.
 
 ## Consequences
 

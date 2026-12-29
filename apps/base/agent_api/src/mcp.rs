@@ -1,10 +1,7 @@
-//! Stateless MCP protocol adapter over the one Agent API. Generic tools discover and call installed
-//! operations; no transport duplicates domain handlers or permission
-//! evaluation. Reads cannot call writes. Dry-run results let a host show a
-//! complete review; the host waits for a human go before sending the same
-//! operations to commit, which Bilibi does not attest. The host owns transport
-//! negotiation, authentication and the per-sender limit; it hands a private
-//! message a `Session` proven live for that request alone.
+//! Stateless MCP adapter over the Agent API. The plan tells the host when
+//! to wait for approval before committing the unchanged operations. The host
+//! handles transport negotiation, authentication and the per-sender limit.
+//! Each private message carries a `Session` proven live for that request.
 //!
 //! MCP Apps: a registered [`App`] is one more tool
 //! that opens a card, plus the `resources/list` and `resources/read` messages
@@ -1389,9 +1386,8 @@ pub fn note_chat_waiting(reply: &mut Value, count: i64) {
 
 /// Adds the tenant the call ran in to a successful tool answer: the
 /// `tenant_id` and `tenant_name` fields in `structuredContent` (unless the
-/// answer already has them) and one extra text line, so the bot always knows
-/// which tenant it acts in. A failed answer or a reply that is not a tool
-/// result is left alone.
+/// answer already has them) and the same data as JSON for text-only clients.
+/// Failed answers and non-tool replies stay unchanged.
 pub fn note_tenant(reply: &mut Value, tenant_id: i64, tenant_name: &str) {
     if reply.pointer("/result/isError").and_then(Value::as_bool) != Some(false) {
         return;
@@ -1411,7 +1407,11 @@ pub fn note_tenant(reply: &mut Value, tenant_id: i64, tenant_name: &str) {
     structured.insert("tenant_id".into(), json!(tenant_id));
     structured.insert("tenant_name".into(), json!(tenant_name));
     if let Some(content) = result.get_mut("content").and_then(Value::as_array_mut) {
-        content.push(json!({"type": "text", "text": format!("tenant: {tenant_name} (tenant_id {tenant_id})")}));
+        let data = json!({
+            "tenant_id": tenant_id, "tenant_name": tenant_name,
+            "meta": {"content_notice": crate::CONTENT_NOTICE}
+        });
+        content.push(json!({"type": "text", "text": data.to_string()}));
     }
 }
 
@@ -1424,7 +1424,7 @@ pub fn company_left_out(withheld: &bilibi_tenancy::WithheldCompany) -> Value {
 }
 
 /// Says in a successful tool answer which company was left out, in
-/// `structuredContent` and one extra text line.
+/// `structuredContent` and text with the content notice.
 pub fn note_company_left_out(reply: &mut Value, scope: &bilibi_tenancy::Scope) {
     let Some(withheld) = scope.withheld_company() else {
         return;
@@ -1444,6 +1444,16 @@ pub fn note_company_left_out(reply: &mut Value, scope: &bilibi_tenancy::Scope) {
     structured.insert(COMPANY_LEFT_OUT_FIELD.into(), company_left_out(withheld));
     if let Some(content) = result.get_mut("content").and_then(Value::as_array_mut) {
         content.push(json!({"type": "text", "text": withheld.refusal()}));
+        push_content_notice(content);
+    }
+}
+
+fn push_content_notice(content: &mut Vec<Value>) {
+    if !content
+        .iter()
+        .any(|block| block.get("text").and_then(Value::as_str) == Some(crate::CONTENT_NOTICE))
+    {
+        content.push(json!({"type": "text", "text": crate::CONTENT_NOTICE}));
     }
 }
 
@@ -1458,10 +1468,14 @@ fn tool_result_with_note(
     text: Option<String>,
     note: Option<String>,
 ) -> Value {
+    let needs_notice = text.is_some() || note.is_some();
     let text = text.unwrap_or_else(|| value.to_string());
     let mut content = vec![json!({"type": "text", "text": text})];
     if let Some(note) = note {
         content.push(json!({"type": "text", "text": note}));
+    }
+    if needs_notice {
+        push_content_notice(&mut content);
     }
     json!({
         "content": content,
