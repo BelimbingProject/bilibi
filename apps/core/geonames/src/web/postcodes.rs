@@ -21,6 +21,7 @@ use crate::{
     DownloadStatus, FieldError, ImportError, PostcodeCountrySummary, PostcodeDraft, PostcodeIndex,
     PostcodeWriteError, Provenance, Target,
 };
+use bilibi_grid::KeptColumns;
 use bilibi_ui::{
     field_base_class,
     list_state::FILTERS_FORM,
@@ -317,8 +318,8 @@ pub(super) struct Postcodes {
     pages: Pages,
     list: ListState,
     summary: ListState,
-    columns: ListColumns,
-    summary_columns: ListColumns,
+    columns: KeptColumns,
+    summary_columns: KeptColumns,
     flash: Flash,
     statuses: CommitStates,
     shown: Option<Shown>,
@@ -330,20 +331,29 @@ pub(super) struct Postcodes {
 
 impl Postcodes {
     pub fn new(pages: Pages, query: &HashMap<String, String>) -> Result<Self> {
+        // columns: POSTCODES
+        let columns = KeptColumns::later(
+            pages.views.clone(),
+            "core-geonames-postcodes",
+            ListColumns::mount("postcodes-table", builtins())
+                .map(|columns| columns.with_record_fields(fields::ALL.iter().copied()))
+                .map_err(|_| Error::Internal)?,
+            query,
+        );
+        // columns: COUNTRIES
+        let summary_columns = KeptColumns::later(
+            pages.views.clone(),
+            "core-geonames-postcode-countries",
+            ListColumns::mount("postcodes-country-summary-rows", summary_builtins())
+                .map_err(|_| Error::Internal)?,
+            &HashMap::new(),
+        );
         Ok(Self {
             pages,
             list: parse(query, &SPEC)?,
             summary: parse_summary(query)?,
-            // columns: POSTCODES
-            columns: ListColumns::mount("postcodes-table", builtins())
-                .map(|columns| columns.with_record_fields(fields::ALL.iter().copied()))
-                .map_err(|_| Error::Internal)?,
-            // columns: COUNTRIES
-            summary_columns: ListColumns::mount(
-                "postcodes-country-summary-rows",
-                summary_builtins(),
-            )
-            .map_err(|_| Error::Internal)?,
+            columns,
+            summary_columns,
             flash: Flash::default(),
             statuses: CommitStates::default(),
             shown: None,
@@ -1237,6 +1247,8 @@ impl Postcodes {
     }
 
     pub async fn view(&mut self, db: &mut Db, scope: &Scope, requery: bool) -> Result<String> {
+        self.columns.ready(db, scope).await?;
+        self.summary_columns.ready(db, scope).await?;
         if requery || self.shown.is_none() {
             self.load(db, scope).await?;
         }
@@ -1481,6 +1493,7 @@ impl LiveState<Scope, Error> for Postcodes {
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => {
+                    self.columns.at_address(values);
                     self.list = parse(values, &SPEC)?;
                     self.summary = parse_summary(values)?;
                 }
@@ -1502,7 +1515,11 @@ impl LiveState<Scope, Error> for Postcodes {
                                 return Err(Error::Invalid);
                             }
                         }
-                        Some("grid") => match self.columns.handle(&grid_values(event)) {
+                        Some("grid") => match self
+                            .columns
+                            .handle(request.db, request.scope, &grid_values(event))
+                            .await
+                        {
                             ColumnsOutcome::Sort(key) => {
                                 if !self.list.next_sort(&key) {
                                     return Err(Error::Invalid);
@@ -1511,7 +1528,11 @@ impl LiveState<Scope, Error> for Postcodes {
                             ColumnsOutcome::Update | ColumnsOutcome::Noop => requery = false,
                         },
                         Some("summary_grid") => {
-                            match self.summary_columns.handle(&grid_values(event)) {
+                            match self
+                                .summary_columns
+                                .handle(request.db, request.scope, &grid_values(event))
+                                .await
+                            {
                                 ColumnsOutcome::Sort(key) => {
                                     if !self.summary.next_sort(&key) {
                                         return Err(Error::Invalid);
@@ -1596,7 +1617,9 @@ impl LiveState<Scope, Error> for Postcodes {
                 .await?;
             Ok(LiveBody {
                 html,
-                query: postcodes_query(&self.list, &self.summary),
+                query: self
+                    .columns
+                    .query(postcodes_query(&self.list, &self.summary)),
                 ..LiveBody::default()
             })
         })

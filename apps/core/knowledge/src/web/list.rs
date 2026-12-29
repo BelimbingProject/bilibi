@@ -12,6 +12,7 @@ use super::{
 };
 use crate::{Category, Search};
 use bilibi_database::{Db, Error, Result};
+use bilibi_grid::KeptColumns;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     flex_table::Cell,
@@ -102,13 +103,12 @@ impl KnowledgeIndex {
         let list = ListState::parse(query, ARTICLES_SPEC.clone()).unwrap_or_else(|_| {
             ListState::parse(&HashMap::new(), ARTICLES_SPEC.clone()).expect("default list state")
         });
-        let tabs_state = TabsState::new(query)?;
-        Ok(Self {
-            pages,
-            tab,
-            list,
-            // columns: REVISIONS
-            columns: ListColumns::mount(
+        let tabs_state = TabsState::new(&pages.views, query)?;
+        // columns: REVISIONS
+        let columns = KeptColumns::later(
+            pages.views.clone(),
+            "core-knowledge-articles",
+            ListColumns::mount(
                 "knowledge-articles",
                 vec![
                     BuiltinColumn::new("title", "Title")
@@ -127,6 +127,13 @@ impl KnowledgeIndex {
                 ],
             )
             .map_err(|_| Error::Internal)?,
+            query,
+        );
+        Ok(Self {
+            pages,
+            tab,
+            list,
+            columns,
             tabs_state,
             framed,
             uploads: uploads(),
@@ -139,6 +146,7 @@ impl KnowledgeIndex {
     fn apply_params(&mut self, query: &HashMap<String, String>) -> Result<()> {
         self.tab = KnowledgeTab::parse(query.get("tab").map(String::as_str));
         if self.tab == KnowledgeTab::Articles {
+            self.columns.at_address(query);
             self.list =
                 ListState::parse(query, ARTICLES_SPEC.clone()).map_err(|_| Error::Invalid)?;
         }
@@ -147,7 +155,7 @@ impl KnowledgeIndex {
 
     fn current_params(&self) -> HashMap<String, String> {
         match self.tab {
-            KnowledgeTab::Articles => self.list.to_params(),
+            KnowledgeTab::Articles => self.columns.query(self.list.to_params()),
             KnowledgeTab::Unanswered => {
                 let mut p = self.tabs_state.gap_list.to_params();
                 p.insert("tab".into(), "unanswered".into());
@@ -182,6 +190,7 @@ impl KnowledgeIndex {
     }
 
     async fn render_page(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
+        self.columns.ready(db, scope).await?;
         let (can_author, can_publish, can_approve, can_manage) =
             self.pages.capabilities(db, scope).await?;
         let governed = self
@@ -613,7 +622,7 @@ impl KnowledgeIndex {
             "articles_grid" => {
                 let vals = params::string_values_checked(value, params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
-                self.columns.handle(&vals);
+                self.columns.handle(db, scope, &vals).await;
             }
             "open_create" => {
                 let langs = self.pages.knowledge.languages(db, scope).await?;

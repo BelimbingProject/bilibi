@@ -6,6 +6,7 @@ use bilibi_agent_api::page::{Call, PageContracts};
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy, Format, Precision};
+use bilibi_grid::KeptColumns;
 use bilibi_module_registry::{contributions::*, Contribution, Provenance};
 use bilibi_tenancy::{Scope, OVERSIGHT_MANAGE, OVERSIGHT_READ};
 use bilibi_ui::page::Page;
@@ -46,12 +47,14 @@ struct Pages {
     locales: Arc<bilibi_locale::Locales>,
     contracts: Arc<PageContracts>,
     step_up: Arc<bilibi_step_up::StepUp>,
+    /// Where each account's arrangement of a list is kept.
+    views: Arc<bilibi_grid::PageViews>,
 }
 struct State {
     pages: Pages,
     received: bool,
     list: ListState,
-    columns: ListColumns,
+    columns: KeptColumns,
     selected: String,
     current: Value,
     pending: Option<Value>,
@@ -132,12 +135,11 @@ fn status(grant: &Value) -> &'static str {
 
 impl State {
     fn new(pages: &Pages, operation: &str, query: &HashMap<String, String>) -> Result<Self> {
-        Ok(Self {
-            pages: pages.clone(),
-            received: operation == "received",
-            list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
-            // no table: each row is one record type inside a grant, not a record
-            columns: ListColumns::mount(
+        // no table: each row is one record type inside a grant, not a record
+        let columns = KeptColumns::later(
+            pages.views.clone(),
+            "core-tenant-oversight",
+            ListColumns::mount(
                 "oversight",
                 COLUMNS
                     .iter()
@@ -145,6 +147,13 @@ impl State {
                     .collect(),
             )
             .map_err(|_| Error::Internal)?,
+            &HashMap::new(),
+        );
+        Ok(Self {
+            pages: pages.clone(),
+            received: operation == "received",
+            list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
+            columns,
             selected: String::new(),
             current: Value::Null,
             pending: None,
@@ -163,6 +172,7 @@ impl State {
             .clone())
     }
     async fn body(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        self.columns.ready(db, scope).await?;
         let current = self
             .read(db, scope, if self.received { RECEIVED } else { GIVEN })
             .await?;
@@ -537,10 +547,9 @@ impl State {
             return Ok(());
         }
         if event == "grid" {
-            self.columns.handle(
-                &params::string_values_checked(value, params::FIELD_LIMIT)
-                    .map_err(Error::refused)?,
-            );
+            let values = params::string_values_checked(value, params::FIELD_LIMIT)
+                .map_err(Error::refused)?;
+            self.columns.handle(db, scope, &values).await;
             return Ok(());
         }
         if event == "page" {
@@ -726,6 +735,7 @@ pub(super) fn service(
         locales: s.get("base/locale.locales")?,
         contracts: s.get(bilibi_agent_api::page::SERVICE)?,
         step_up: s.get(bilibi_step_up::SERVICE)?,
+        views: s.get(bilibi_grid::PAGE_VIEWS)?,
     }))))
 }
 macro_rules! route {($id:literal,$path:literal,$operation:literal,$cap:expr,$title:literal)=>{

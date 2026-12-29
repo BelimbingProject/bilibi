@@ -32,6 +32,7 @@ use bilibi_agent_api::{
     Error as ContractError,
 };
 use bilibi_database::{Db, Error, Result};
+use bilibi_grid::{KeptColumns, PageViews};
 use bilibi_menu::{MenuItem, Requirement};
 use bilibi_module_registry::{
     contributions::{
@@ -180,6 +181,7 @@ bilibi_menu::contribute!(
 /// The page service (`core/company.relationship_pages`).
 pub struct RelationshipPages {
     pub company: Arc<CompanyService>,
+    pub views: Arc<PageViews>,
     pub records: Arc<Records>,
     pub contracts: Arc<PageContracts>,
 }
@@ -295,7 +297,12 @@ impl RelationshipPages {
         Ok(match request.operation {
             "roles" => Box::new(RolesPage {
                 shared: self.shared(),
-                columns: role_columns()?,
+                columns: KeptColumns::later(
+                    self.views.clone(),
+                    "core-company-relationship-roles",
+                    role_columns()?,
+                    &HashMap::new(),
+                ),
                 include_retired: false,
                 modal: None,
                 pending_retire: None,
@@ -305,7 +312,12 @@ impl RelationshipPages {
                 shared: self.shared(),
                 company: OrganisationId::new(id("id")?).map_err(|_| Error::Invalid)?,
                 framed: request.framed,
-                columns: link_columns("company-relationships", true)?,
+                columns: KeptColumns::later(
+                    self.views.clone(),
+                    "core-company-relationships",
+                    link_columns("company-relationships", true)?,
+                    request.query,
+                ),
                 list: ListState::parse(request.query, SPEC.clone()).map_err(|_| Error::Internal)?,
                 history: false,
                 modal: None,
@@ -341,7 +353,12 @@ impl RelationshipPages {
                 Box::new(Panel {
                     shared: self.shared(),
                     framed: request.framed,
-                    columns: link_columns(&format!("{panel}-table"), false)?,
+                    columns: KeptColumns::later(
+                        self.views.clone(),
+                        "core-company-relationship-panel",
+                        link_columns(&format!("{panel}-table"), false)?,
+                        &HashMap::new(),
+                    ),
                     list: ListState::parse(&HashMap::new(), SPEC.clone())
                         .map_err(|_| Error::Internal)?,
                     id: panel,
@@ -643,7 +660,7 @@ struct RoleModal {
 }
 struct RolesPage {
     shared: Arc<Shared>,
-    columns: ListColumns,
+    columns: KeptColumns,
     include_retired: bool,
     modal: Option<RoleModal>,
     pending_retire: Option<RelationshipRole>,
@@ -720,6 +737,7 @@ fn role_row(role: &RelationshipRole, mode: RowMode, can_update: bool) -> Result<
 }
 impl RolesPage {
     async fn draw(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
+        self.columns.ready(db, scope).await?;
         let client = db.get().await?;
         let can_create = bilibi_authz::holds(&**client, scope, CREATE).await?;
         let can_update = bilibi_authz::holds(&**client, scope, UPDATE).await?;
@@ -838,7 +856,7 @@ impl RolesPage {
         }
         match kind {
             "grid" => {
-                self.columns.handle(&values_of(value)?);
+                self.columns.handle(db, scope, &values_of(value)?).await;
             }
             "toggle_retired" => self.include_retired = !self.include_retired,
             "new" => {
@@ -1260,7 +1278,7 @@ struct LinksPage {
     shared: Arc<Shared>,
     company: OrganisationId,
     framed: bool,
-    columns: ListColumns,
+    columns: KeptColumns,
     list: ListState,
     history: bool,
     modal: Option<LinkModal>,
@@ -1297,6 +1315,7 @@ impl LinksPage {
             .await
     }
     async fn draw(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
+        self.columns.ready(db, scope).await?;
         let client = db.get().await?;
         let company = organisation::heading(&**client, scope, self.company.get())
             .await?
@@ -1465,7 +1484,7 @@ impl LinksPage {
         }
         Ok(LiveBody {
             html: page("company-relationships-page", PageVariant::Detail, html)?,
-            query: self.list.to_params(),
+            query: self.columns.query(self.list.to_params()),
             rows: 1,
             ..LiveBody::default()
         })
@@ -1518,7 +1537,7 @@ impl LinksPage {
         }
         match kind {
             "grid" => {
-                self.columns.handle(&values_of(value)?);
+                self.columns.handle(db, scope, &values_of(value)?).await;
             }
             "toggle_history" => {
                 self.history = !self.history;
@@ -1918,6 +1937,7 @@ impl LiveState<Scope, Error> for LinksPage {
                         .await?
                 }
                 LiveInput::Params(values) => {
+                    self.columns.at_address(values);
                     self.list =
                         ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?
                 }
@@ -1936,7 +1956,7 @@ struct Panel {
     framed: bool,
     id: String,
     party: PartyId,
-    columns: ListColumns,
+    columns: KeptColumns,
     list: ListState,
 }
 impl Panel {
@@ -1957,6 +1977,7 @@ impl Panel {
         }
     }
     async fn draw(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
+        self.columns.ready(db, scope).await?;
         let can_view_person =
             bilibi_authz::holds(&**db.get().await?, scope, bilibi_person::VIEW).await?;
         let mut links = self.links(db, scope).await?;
@@ -2086,7 +2107,9 @@ impl LiveState<Scope, Error> for Panel {
                     if kind != "grid" {
                         return Err(Error::Invalid);
                     }
-                    self.columns.handle(&values_of(value)?);
+                    self.columns
+                        .handle(request.db, request.scope, &values_of(value)?)
+                        .await;
                 }
             }
             self.draw(request.db, request.scope).await

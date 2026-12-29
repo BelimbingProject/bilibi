@@ -360,7 +360,8 @@ Do not host walked columns through `ListColumns` plus your own projection:
 A list that draws only its own columns (and its database table's, through
 `TableColumns`) holds `KeptColumns` in place of `ListColumns`, so the account
 keeps its arrangement too: `KeptColumns::open` at mount and the `grid` event to
-its `handle`. The page's own list also calls `reopen` on each new address and
+its `handle`. A page built before it can read the database holds
+`KeptColumns::later` instead and calls `ready` each time it draws. The page's own list also calls `reopen` on each new address and
 answers its own query through `query` as `LiveBody.query`; any other table on
 the page opens with an empty query and stays out of the address
 (`src/kept_columns.rs`).

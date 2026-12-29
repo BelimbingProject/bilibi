@@ -226,10 +226,12 @@ struct List {
 }
 impl List {
     fn new(documents: Arc<Documents>, query: &HashMap<String, String>) -> Result<Self> {
+        let mut columns = columns("portal-documents-table", true)?;
+        columns.from_params(query);
         Ok(Self {
             documents,
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
-            columns: columns("portal-documents-table", true)?,
+            columns,
         })
     }
     fn filter(&self) -> PortalFilter {
@@ -329,6 +331,7 @@ impl LiveState<PortalScope, Error> for List {
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => {
+                    self.columns.from_params(values);
                     self.list =
                         ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?;
                 }
@@ -360,7 +363,11 @@ impl LiveState<PortalScope, Error> for List {
             }
             Ok(LiveBody {
                 html: self.view(request.db, request.scope).await?,
-                query: self.list.to_params(),
+                query: {
+                    let mut query = self.list.to_params();
+                    query.extend(self.columns.to_params());
+                    query
+                },
                 ..LiveBody::default()
             })
         })

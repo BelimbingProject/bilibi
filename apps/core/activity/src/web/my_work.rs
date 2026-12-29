@@ -6,6 +6,7 @@ use crate::contributions::CALENDAR_ADDRESS;
 use crate::Reference;
 use bilibi_dashboard::{PanelArgs, PanelCache};
 use bilibi_database::{Db, Error, Result};
+use bilibi_grid::KeptColumns;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     lists::RecordLink, page::*, params, ActionLink, BuiltinColumn, FlexRow, FlexTable, Html,
@@ -28,7 +29,7 @@ pub(crate) struct MyWork {
     pages: Pages,
     args: PanelArgs,
     cache: PanelCache,
-    columns: ListColumns,
+    columns: KeptColumns,
     zone: BrowserZone,
     notice: Option<(NoticeKind, String, Option<i64>)>,
     framed: bool,
@@ -36,12 +37,11 @@ pub(crate) struct MyWork {
 
 impl MyWork {
     pub fn new(pages: Pages, request: &PageRequest<'_, Scope>) -> Result<Self> {
-        Ok(Self {
-            pages,
-            args: PanelArgs::from_request(request)?,
-            cache: PanelCache::default(),
-            // columns: WORK
-            columns: ListColumns::mount(
+        // columns: WORK
+        let columns = KeptColumns::later(
+            pages.views.clone(),
+            "core-activity-my-work",
+            ListColumns::mount(
                 "my-work",
                 vec![
                     BuiltinColumn::new("when", "When"),
@@ -50,6 +50,13 @@ impl MyWork {
                 ],
             )
             .map_err(|_| Error::Internal)?,
+            &Default::default(),
+        );
+        Ok(Self {
+            pages,
+            args: PanelArgs::from_request(request)?,
+            cache: PanelCache::default(),
+            columns,
             zone: BrowserZone::new(),
             notice: None,
             framed: request.framed,
@@ -68,7 +75,7 @@ impl MyWork {
             "grid" => {
                 let values = params::string_values_checked(value, params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
-                self.columns.handle(&values);
+                self.columns.handle(db, scope, &values).await;
             }
             "close" => {
                 self.notice = Some(
@@ -93,6 +100,7 @@ impl MyWork {
     }
 
     async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<Html> {
+        self.columns.ready(db, scope).await?;
         let clock = Clock::new(db, &self.pages, scope, self.zone.zone.as_deref()).await?;
         let until = window_end(Timestamp::now(), &clock.zone);
         let work = match self.pages.activities.my_work(db, scope, until).await {

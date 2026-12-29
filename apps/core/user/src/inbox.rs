@@ -15,6 +15,7 @@ use bilibi_agent_api::{page::Call, Error as ContractError};
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_datetime::{DisplayContext, Format, Precision};
+use bilibi_grid::KeptColumns;
 use bilibi_security::Scope;
 use bilibi_ui::{
     list_state::FILTERS_FORM,
@@ -426,6 +427,15 @@ pub(crate) async fn render_page(
     query: &HashMap<String, String>,
 ) -> Result<PageBody> {
     let mut list = parse(query)?;
+    let mut columns = KeptColumns::open(
+        pages.views.clone(),
+        db,
+        scope,
+        KEPT,
+        inbox_columns()?,
+        query,
+    )
+    .await?;
     Ok(PageBody {
         html: render_inbox(
             db,
@@ -433,7 +443,7 @@ pub(crate) async fn render_page(
             scope,
             STAFF_PATH,
             &mut list,
-            &mut inbox_columns()?,
+            &mut columns,
             (FlashMap::default(), Html::EMPTY),
         )
         .await?,
@@ -450,7 +460,12 @@ pub(crate) fn mount_page(
         door: Door::Staff(pages.contracts.clone()),
         users: pages.users.clone(),
         list: parse(query)?,
-        columns: inbox_columns()?,
+        columns: InboxColumns::Kept(KeptColumns::later(
+            pages.views.clone(),
+            KEPT,
+            inbox_columns()?,
+            query,
+        )),
         all_read: false,
         compose: None,
         sent: false,
@@ -464,11 +479,30 @@ enum Door {
     Portal,
 }
 
+/// The inbox's columns: a staff account keeps what it arranged, a customer's
+/// stay in the page's address.
+enum InboxColumns {
+    Kept(KeptColumns),
+    Address(ListColumns),
+}
+
+impl InboxColumns {
+    fn list(&mut self) -> &mut ListColumns {
+        match self {
+            Self::Kept(columns) => columns,
+            Self::Address(columns) => columns,
+        }
+    }
+}
+
+/// The key the staff inbox's columns are kept under.
+const KEPT: &str = "core-user-notifications";
+
 struct Inbox {
     door: Door,
     users: Arc<UserService>,
     list: ListState,
-    columns: ListColumns,
+    columns: InboxColumns,
     /// The "all marked as read" flash, shown until dismissed.
     all_read: bool,
     compose: Option<compose::Compose>,
@@ -608,10 +642,16 @@ impl Inbox {
             ),
             "page" => self.list.put_page(get("page")),
             "grid" => {
-                self.columns.handle(
-                    &params::string_values_checked(value, params::FIELD_LIMIT)
-                        .map_err(Error::refused)?,
-                );
+                let values = params::string_values_checked(value, params::FIELD_LIMIT)
+                    .map_err(Error::refused)?;
+                match &mut self.columns {
+                    InboxColumns::Kept(columns) => {
+                        columns.handle(db, scope, &values).await;
+                    }
+                    InboxColumns::Address(columns) => {
+                        columns.handle(&values);
+                    }
+                }
             }
             "clear-flash" => {
                 self.all_read = false;
@@ -630,7 +670,13 @@ impl LiveState<Scope, Error> for Inbox {
             let mut redirect = None;
             match request.input {
                 LiveInput::Refresh => {}
-                LiveInput::Params(values) => self.list = parse(values)?,
+                LiveInput::Params(values) => {
+                    match &mut self.columns {
+                        InboxColumns::Kept(columns) => columns.at_address(values),
+                        InboxColumns::Address(columns) => columns.from_params(values),
+                    }
+                    self.list = parse(values)?
+                }
                 LiveInput::Event(value) => {
                     redirect = self
                         .event(request.db, request.scope, request.credential, value)
@@ -651,6 +697,9 @@ impl LiveState<Scope, Error> for Inbox {
                 Some(c) => c.render(request.db, request.scope).await?,
                 None => Html::EMPTY,
             };
+            if let InboxColumns::Kept(columns) = &mut self.columns {
+                columns.ready(request.db, request.scope).await?;
+            }
             let html = render_inbox(
                 request.db,
                 &self.users,
@@ -660,13 +709,20 @@ impl LiveState<Scope, Error> for Inbox {
                     Door::Portal => PORTAL_PATH,
                 },
                 &mut self.list,
-                &mut self.columns,
+                self.columns.list(),
                 (flash, compose),
             )
             .await?;
             Ok(LiveBody {
                 html,
-                query: self.list.to_params(),
+                query: match &self.columns {
+                    InboxColumns::Kept(columns) => columns.query(self.list.to_params()),
+                    InboxColumns::Address(columns) => {
+                        let mut query = self.list.to_params();
+                        query.extend(columns.to_params());
+                        query
+                    }
+                },
                 notice: if self.all_read && !notice_before {
                     Some((bilibi_ui::StatusKind::Success, ALL_READ.into()))
                 } else {
@@ -690,11 +746,13 @@ impl LiveState<Scope, Error> for Inbox {
 pub struct PortalNotifications(Inbox);
 impl PortalNotifications {
     pub fn new(users: Arc<UserService>, query: &HashMap<String, String>) -> Result<Self> {
+        let mut columns = inbox_columns()?;
+        columns.from_params(query);
         Ok(Self(Inbox {
             door: Door::Portal,
             users,
             list: parse(query)?,
-            columns: inbox_columns()?,
+            columns: InboxColumns::Address(columns),
             all_read: false,
             compose: None,
             sent: false,

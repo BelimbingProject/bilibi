@@ -5,6 +5,7 @@
 //! which refreshes the Admin1 dataset from GeoNames in the background.
 use super::{update::Update, *};
 use crate::{refresh, Admin1Index};
+use bilibi_grid::KeptColumns;
 use bilibi_ui::{
     list_state::FILTERS_FORM,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, Subscription},
@@ -83,7 +84,7 @@ struct Shown {
 pub(super) struct Admin1 {
     pages: Pages,
     list: ListState,
-    columns: ListColumns,
+    columns: KeptColumns,
     flash: Flash,
     statuses: CommitStates,
     shown: Option<Shown>,
@@ -92,11 +93,17 @@ pub(super) struct Admin1 {
 
 impl Admin1 {
     pub fn new(pages: Pages, query: &HashMap<String, String>) -> Result<Self> {
+        // columns: DIVISIONS
+        let columns = KeptColumns::later(
+            pages.views.clone(),
+            "core-geonames-admin1",
+            ListColumns::mount("admin1-table", builtins()).map_err(|_| Error::Internal)?,
+            query,
+        );
         Ok(Self {
             pages,
             list: parse_index(query)?,
-            // columns: DIVISIONS
-            columns: ListColumns::mount("admin1-table", builtins()).map_err(|_| Error::Internal)?,
+            columns,
             flash: Flash::default(),
             statuses: CommitStates::default(),
             shown: None,
@@ -220,6 +227,7 @@ impl Admin1 {
     }
 
     pub async fn view(&mut self, db: &mut Db, scope: &Scope, requery: bool) -> Result<String> {
+        self.columns.ready(db, scope).await?;
         if requery || self.shown.is_none() {
             self.load(db, scope).await?;
         }
@@ -348,7 +356,10 @@ impl LiveState<Scope, Error> for Admin1 {
             let mut requery = true;
             match request.input {
                 LiveInput::Refresh => {}
-                LiveInput::Params(values) => self.list = parse_index(values)?,
+                LiveInput::Params(values) => {
+                    self.columns.at_address(values);
+                    self.list = parse_index(values)?;
+                }
                 LiveInput::Event(event) => {
                     let get = |key: &str| event.get(key).and_then(Value::as_str);
                     match get("type") {
@@ -362,7 +373,11 @@ impl LiveState<Scope, Error> for Admin1 {
                                 return Err(Error::Invalid);
                             }
                         }
-                        Some("grid") => match self.columns.handle(&grid_values(event)) {
+                        Some("grid") => match self
+                            .columns
+                            .handle(request.db, request.scope, &grid_values(event))
+                            .await
+                        {
                             ColumnsOutcome::Sort(key) => {
                                 if !self.list.next_sort(&key) {
                                     return Err(Error::Invalid);
@@ -407,7 +422,7 @@ impl LiveState<Scope, Error> for Admin1 {
                 .await?;
             Ok(LiveBody {
                 html,
-                query: admin1_query(&self.list),
+                query: self.columns.query(admin1_query(&self.list)),
                 ..LiveBody::default()
             })
         })

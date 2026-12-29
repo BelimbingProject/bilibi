@@ -1,4 +1,5 @@
 use super::*;
+use bilibi_grid::KeptColumns;
 use bilibi_ui::{
     list_columns::{BuiltinColumn, ColumnsOutcome, ListColumns},
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest},
@@ -47,7 +48,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 pub(super) struct Index {
     pages: Pages,
     list: ListState,
-    columns: ListColumns,
+    columns: KeptColumns,
     pending: Option<DeleteTarget>,
     success: String,
     /// What the page a redirect lands on shows.
@@ -56,11 +57,11 @@ pub(super) struct Index {
 }
 impl Index {
     pub fn new(pages: Pages, query: &HashMap<String, String>) -> Result<Self> {
-        Ok(Self {
-            pages,
-            list: parse(query, SPEC.clone())?,
-            // columns: QUERIES
-            columns: ListColumns::mount(
+        // columns: QUERIES
+        let columns = KeptColumns::later(
+            pages.views.clone(),
+            "core-user-database-queries",
+            ListColumns::mount(
                 "database-queries-table",
                 [
                     ("name", "Label"),
@@ -80,6 +81,12 @@ impl Index {
             )
             .map(|columns| columns.with_record_fields(super::fields::ALL.iter().copied()))
             .map_err(|_| Error::Internal)?,
+            query,
+        );
+        Ok(Self {
+            pages,
+            list: parse(query, SPEC.clone())?,
+            columns,
             pending: None,
             success: String::new(),
             landing: None,
@@ -111,7 +118,9 @@ impl Index {
                 self.list.next_sort(get("sort").unwrap_or(""));
             }
             "grid" => {
-                if let ColumnsOutcome::Sort(key) = self.columns.handle(&values(value)) {
+                if let ColumnsOutcome::Sort(key) =
+                    self.columns.handle(db, scope, &values(value)).await
+                {
                     self.list.next_sort(&key);
                 }
             }
@@ -188,7 +197,10 @@ impl LiveState<Scope, Error> for Index {
             let editor = self.pages.editor(request.db, request.scope).await?;
             let mut redirect = None;
             match request.input {
-                LiveInput::Params(query) => self.list = parse(query, SPEC.clone())?,
+                LiveInput::Params(query) => {
+                    self.columns.at_address(query);
+                    self.list = parse(query, SPEC.clone())?
+                }
                 LiveInput::Event(value) => {
                     redirect = self
                         .event(request.db, request.scope, request.credential, value, editor)
@@ -235,6 +247,7 @@ impl LiveState<Scope, Error> for Index {
                     .await
                     .map_err(database_error)?;
             }
+            self.columns.ready(request.db, request.scope).await?;
             let ids = found.entries.iter().map(|query| query.id);
             QUERIES
                 .load(request.db, request.scope, &mut self.columns, ids)
@@ -254,7 +267,7 @@ impl LiveState<Scope, Error> for Index {
             .await?;
             Ok(LiveBody {
                 html,
-                query: self.list.to_params(),
+                query: self.columns.query(self.list.to_params()),
                 flash: redirect.as_ref().and(self.landing.take()),
                 redirect,
                 ..LiveBody::default()

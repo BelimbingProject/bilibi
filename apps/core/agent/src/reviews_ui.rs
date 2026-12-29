@@ -10,6 +10,7 @@ use bilibi_agent_api::{
 };
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayPolicy, Format, Precision, Rendered};
+use bilibi_grid::KeptColumns;
 use bilibi_locale::Locales;
 use bilibi_module_registry::{Contribution, Provenance, Services};
 use bilibi_notifications::{NotificationBoundary, TodoFuture, TodoQuery, TodoRole, TodoSource};
@@ -345,21 +346,27 @@ fn render_fragment(rendered: askama::Result<Html>) -> Result<Html> {
 pub(crate) struct ReviewsListPage {
     pages: Pages,
     list: ListState,
-    columns: ListColumns,
+    columns: KeptColumns,
 }
 
 impl ReviewsListPage {
     pub(crate) fn new(pages: Pages, query: &HashMap<String, String>) -> Result<Self> {
+        // columns: REVIEWS
+        let columns = KeptColumns::later(
+            pages.views.clone(),
+            "core-agent-reviews",
+            ListColumns::mount("ai-reviews-list", builtins()).map_err(|_| Error::Internal)?,
+            query,
+        );
         Ok(Self {
             pages,
             list: parse_list(query)?,
-            // columns: REVIEWS
-            columns: ListColumns::mount("ai-reviews-list", builtins())
-                .map_err(|_| Error::Internal)?,
+            columns,
         })
     }
 
     pub(crate) async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        self.columns.ready(db, scope).await?;
         let svc = ReviewServices {
             access: self.pages.access.clone(),
             reviews: self.pages.reviews.clone(),
@@ -487,7 +494,7 @@ impl ReviewsListPage {
         .map_err(|_| Error::Internal)
     }
 
-    fn handle_event(&mut self, value: &Value) -> Result<()> {
+    async fn handle_event(&mut self, db: &mut Db, scope: &Scope, value: &Value) -> Result<()> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
         match get("type").ok_or(Error::Invalid)? {
             "filters" => self.list.apply_filters(
@@ -496,10 +503,9 @@ impl ReviewsListPage {
             ),
             "page" => self.list.put_page(get("page")),
             "grid" => {
-                self.columns.handle(
-                    &params::string_values_checked(value, params::FIELD_LIMIT)
-                        .map_err(Error::refused)?,
-                );
+                let values = params::string_values_checked(value, params::FIELD_LIMIT)
+                    .map_err(Error::refused)?;
+                self.columns.handle(db, scope, &values).await;
             }
             "clear-flash" => {}
             _ => return Err(Error::Invalid),
@@ -513,12 +519,17 @@ impl LiveState<Scope, Error> for ReviewsListPage {
         Box::pin(async move {
             match request.input {
                 LiveInput::Refresh => {}
-                LiveInput::Params(values) => self.list = parse_list(values)?,
-                LiveInput::Event(value) => self.handle_event(value)?,
+                LiveInput::Params(values) => {
+                    self.columns.at_address(values);
+                    self.list = parse_list(values)?
+                }
+                LiveInput::Event(value) => {
+                    self.handle_event(request.db, request.scope, value).await?
+                }
             }
             Ok(LiveBody {
                 html: self.view(request.db, request.scope).await?,
-                query: self.list.to_params(),
+                query: self.columns.query(self.list.to_params()),
                 ..LiveBody::default()
             })
         })

@@ -42,6 +42,8 @@ pub(crate) struct Pages {
     pub contracts: Arc<PageContracts>,
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
+    /// Where each account's arrangement of a list is kept.
+    pub views: Arc<bilibi_grid::PageViews>,
 }
 
 impl Pages {

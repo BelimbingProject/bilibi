@@ -24,6 +24,7 @@ bilibi-privacy.workspace = true
 bilibi-principal-directory.workspace = true
 bilibi-records.workspace = true
 bilibi-settings.workspace = true
+bilibi-grid.workspace = true
 bilibi-tenancy.workspace = true
 bilibi-ui.workspace = true
 bilibi-user.workspace = true

@@ -18,6 +18,7 @@ use super::{
 use crate::{
     contributions::UPDATE, AddressInput, Detail as Record, FieldError, LinkedOwner, Location,
 };
+use bilibi_grid::KeptColumns;
 use bilibi_ui::{
     Alert, BackLink, Badge, BuiltinColumn, Button, ButtonVariant, Card, Choice, ColumnsOutcome,
     CommitOutcome, CommitStates, CommitStatus, Fact, Facts, Field, FlexRow, FlexTable, Header,
@@ -132,7 +133,7 @@ pub(super) struct Detail {
     query: HashMap<String, String>,
     sort_by: String,
     sort_dir: SortDir,
-    columns: ListColumns,
+    columns: KeptColumns,
     statuses: CommitStates,
     editing: Option<Editing>,
     countries: Vec<Choice>,
@@ -141,15 +142,21 @@ pub(super) struct Detail {
 }
 impl Detail {
     pub fn new(pages: Pages, id: AddressId, query: &HashMap<String, String>) -> Result<Self> {
+        // columns: LINKED
+        let columns = KeptColumns::later(
+            pages.views.clone(),
+            "core-address-linked",
+            ListColumns::mount("address-linked-entities-table", linked_columns())
+                .map_err(|_| Error::Internal)?,
+            &HashMap::new(),
+        );
         let mut detail = Self {
             pages,
             id,
             query: HashMap::new(),
             sort_by: "type".into(),
             sort_dir: SortDir::Asc,
-            // columns: LINKED
-            columns: ListColumns::mount("address-linked-entities-table", linked_columns())
-                .map_err(|_| Error::Internal)?,
+            columns,
             statuses: CommitStates::default(),
             editing: None,
             countries: Vec::new(),
@@ -401,10 +408,19 @@ impl Detail {
                     );
                 }
             }
-            "grid" => match self.columns.handle(
-                &bilibi_ui::params::string_values_checked(value, bilibi_ui::params::FIELD_LIMIT)
+            "grid" => match self
+                .columns
+                .handle(
+                    db,
+                    scope,
+                    &bilibi_ui::params::string_values_checked(
+                        value,
+                        bilibi_ui::params::FIELD_LIMIT,
+                    )
                     .map_err(bilibi_database::Error::refused)?,
-            ) {
+                )
+                .await
+            {
                 ColumnsOutcome::Sort(key) => {
                     self.sort_dir = if key == self.sort_by && self.sort_dir == SortDir::Asc {
                         SortDir::Desc
@@ -821,6 +837,7 @@ impl Detail {
         })
     }
     async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
+        self.columns.ready(db, scope).await?;
         let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "addresses").await?;
         let record = self.pages.addresses.detail(db, scope, self.id).await?;

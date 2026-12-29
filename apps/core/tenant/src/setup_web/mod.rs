@@ -12,6 +12,7 @@
 //! invitations, Authz's roles, Core Company's own fields and the tenant
 //! settings contracts. Business records are not shown and stay refused.
 use crate::{web::MoveDraft, GET, SETUP_PAGES};
+use bilibi_grid::KeptColumns;
 
 mod lifecycle;
 mod sections;
@@ -112,6 +113,8 @@ const COMPANY_FIELDS: [(&str, &str); 4] = [
 /// The page adapter; every field is shared by mounted states.
 #[derive(Clone)]
 pub struct Pages {
+    /// Where each account's arrangement of a list is kept.
+    pub views: Arc<bilibi_grid::PageViews>,
     pub contracts: Arc<PageContracts>,
     pub display: Arc<bilibi_datetime::DisplayPolicy>,
     pub mailer: Arc<bilibi_mail::Mailer>,
@@ -156,10 +159,10 @@ struct SetupPage {
     tenant: i64,
     members: ListState,
     companies: ListState,
-    member_columns: ListColumns,
-    owner_columns: ListColumns,
-    role_columns: ListColumns,
-    company_columns: ListColumns,
+    member_columns: KeptColumns,
+    owner_columns: KeptColumns,
+    role_columns: KeptColumns,
+    company_columns: KeptColumns,
     inviting: Option<InviteDraft>,
     revoking: Option<Revoking>,
     resending: Option<Resending>,
@@ -176,7 +179,13 @@ impl SetupPage {
     fn new(pages: &Pages, tenant: i64, query: &HashMap<String, String>) -> Result<Self> {
         let mount = |id: &str, columns: Vec<BuiltinColumn>| {
             // columns: ACCOUNTS, ROLE_ROWS, COMPANY_ROWS
-            ListColumns::mount(id, columns).map_err(|_| Error::Internal)
+            let columns = ListColumns::mount(id, columns).map_err(|_| Error::Internal)?;
+            Ok::<_, Error>(KeptColumns::later(
+                pages.views.clone(),
+                &format!("core-{id}"),
+                columns,
+                &HashMap::new(),
+            ))
         };
         let mut company_columns = vec![column("code", "Code")];
         company_columns.extend(COMPANY_FIELDS.iter().map(|(key, label)| column(key, label)));
@@ -376,6 +385,10 @@ impl SetupPage {
 
     /// The whole page and the tenant's name for the document title.
     async fn body(&mut self, db: &mut Db, scope: &Scope) -> Result<(String, String)> {
+        self.owner_columns.ready(db, scope).await?;
+        self.member_columns.ready(db, scope).await?;
+        self.role_columns.ready(db, scope).await?;
+        self.company_columns.ready(db, scope).await?;
         let setup = match self.setup(db, scope).await {
             Ok(setup) => setup,
             Err(Error::Invalid) => {
@@ -463,7 +476,7 @@ impl SetupPage {
                     _ => &mut self.company_columns,
                 };
                 // None of these tables sorts: they read in name order.
-                if let ColumnsOutcome::Sort(_) = columns.handle(&posted) {
+                if let ColumnsOutcome::Sort(_) = columns.handle(db, scope, &posted).await {
                     return Err(Error::Invalid);
                 }
             }

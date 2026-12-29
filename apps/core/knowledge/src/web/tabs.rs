@@ -9,6 +9,7 @@ use super::{
 };
 use crate::GapQuery;
 use bilibi_database::{Db, Error, Result};
+use bilibi_grid::{KeptColumns, PageViews};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     flex_table::Cell, list_state::InvalidPageSize, params, status_badge, ActionLink, BadgeKind,
@@ -74,23 +75,25 @@ pub(crate) enum ConfirmTarget {
 
 pub(crate) struct TabsState {
     pub gap_list: ListState,
-    pub gap_columns: ListColumns,
-    pub template_columns: ListColumns,
-    pub language_columns: ListColumns,
+    pub gap_columns: KeptColumns,
+    pub template_columns: KeptColumns,
+    pub language_columns: KeptColumns,
     pub template_modal: Option<TemplateModal>,
     pub language_modal: Option<LanguageModal>,
     pub confirm: Option<ConfirmTarget>,
 }
 
 impl TabsState {
-    pub fn new(query: &HashMap<String, String>) -> Result<Self> {
+    pub fn new(views: &Arc<PageViews>, query: &HashMap<String, String>) -> Result<Self> {
+        let kept =
+            |page, columns| KeptColumns::later(views.clone(), page, columns, &HashMap::new());
         let gap_list = ListState::parse(query, GAPS_SPEC.clone()).unwrap_or_else(|_| {
             ListState::parse(&HashMap::new(), GAPS_SPEC.clone()).expect("default gaps list")
         });
-        Ok(Self {
-            gap_list,
-            // columns: GAPS
-            gap_columns: ListColumns::mount(
+        // columns: GAPS
+        let gap_columns = kept(
+            "core-knowledge-gaps",
+            ListColumns::mount(
                 "knowledge-gaps",
                 vec![
                     BuiltinColumn::new("question", "Question"),
@@ -103,8 +106,11 @@ impl TabsState {
                 ],
             )
             .map_err(|_| Error::Internal)?,
-            // columns: TEMPLATES
-            template_columns: ListColumns::mount(
+        );
+        // columns: TEMPLATES
+        let template_columns = kept(
+            "core-knowledge-templates",
+            ListColumns::mount(
                 "knowledge-templates",
                 vec![
                     BuiltinColumn::new("name", "Name"),
@@ -114,8 +120,11 @@ impl TabsState {
                 ],
             )
             .map_err(|_| Error::Internal)?,
-            // columns: LANGUAGES
-            language_columns: ListColumns::mount(
+        );
+        // columns: LANGUAGES
+        let language_columns = kept(
+            "core-knowledge-languages",
+            ListColumns::mount(
                 "knowledge-languages",
                 vec![
                     BuiltinColumn::new("name", "Language"),
@@ -125,6 +134,12 @@ impl TabsState {
                 ],
             )
             .map_err(|_| Error::Internal)?,
+        );
+        Ok(Self {
+            gap_list,
+            gap_columns,
+            template_columns,
+            language_columns,
             template_modal: None,
             language_modal: None,
             confirm: None,
@@ -152,6 +167,7 @@ impl TabsState {
         can_author: bool,
         can_manage: bool,
     ) -> Result<(Html, usize)> {
+        self.gap_columns.ready(db, scope).await?;
         let status_filter = match self.gap_list.filters["status"].as_str() {
             "all" => None,
             other => Some(other.to_owned()),
@@ -330,17 +346,17 @@ impl TabsState {
             "gaps_grid" => {
                 let vals = params::string_values_checked(value, params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
-                self.gap_columns.handle(&vals);
+                self.gap_columns.handle(db, scope, &vals).await;
             }
             "templates_grid" => {
                 let vals = params::string_values_checked(value, params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
-                self.template_columns.handle(&vals);
+                self.template_columns.handle(db, scope, &vals).await;
             }
             "languages_grid" => {
                 let vals = params::string_values_checked(value, params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
-                self.language_columns.handle(&vals);
+                self.language_columns.handle(db, scope, &vals).await;
             }
             "cancel_confirm" => {
                 self.confirm = None;

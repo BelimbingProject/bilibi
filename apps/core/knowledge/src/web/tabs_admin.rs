@@ -193,6 +193,7 @@ impl TabsState {
         clock: &Clock,
         can_manage: bool,
     ) -> Result<Html> {
+        self.template_columns.ready(db, scope).await?;
         let mut rows = Vec::with_capacity(templates.len());
         for tpl in templates {
             let mut actions = Vec::new();
@@ -265,6 +266,7 @@ impl TabsState {
         can_manage: bool,
         framed: bool,
     ) -> Result<Html> {
+        self.language_columns.ready(db, scope).await?;
         let mut rows = Vec::with_capacity(languages.len());
         for lang in languages {
             let mut actions = Vec::new();
@@ -396,6 +398,7 @@ impl TabsState {
             out_table.framed = false;
             out_table.class = "ui-before";
             out_table.caption = "Translations due for review";
+            out_table.event = "";
             body.push(&render(out_table)?);
             out.push(&render(Card {
                 id: "knowledge-outdated-card",

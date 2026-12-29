@@ -18,6 +18,7 @@ mod views;
 use crate::{lifecycle::Operation, list_fields::SearchFields, FieldError, Params};
 use bilibi_agent_api::page::{Call, PageContracts};
 use bilibi_database::{Db, Error, Result};
+use bilibi_grid::KeptColumns;
 use bilibi_grid::{PageColumns, PageViews};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -98,11 +99,13 @@ impl Pages {
         Ok(Some(match request.operation {
             "legal_entity_types" => Box::new(reference_types::ReferenceTypes::new(
                 self.contracts.clone(),
+                self.views.clone(),
                 &reference_types::LEGAL_ENTITY_TYPES,
                 request.query,
             )?),
             "department_types" => Box::new(reference_types::ReferenceTypes::new(
                 self.contracts.clone(),
+                self.views.clone(),
                 &reference_types::DEPARTMENT_TYPES,
                 request.query,
             )?),
@@ -111,6 +114,7 @@ impl Pages {
             "dashboard_company" => Box::new(dashboard::CurrentCompany::new(request)?),
             "departments" => Box::new(departments::Departments::new(
                 self.contracts.clone(),
+                self.views.clone(),
                 record_id(request)?,
             )?),
             _ => return Ok(None),
@@ -168,17 +172,21 @@ impl Pages {
             views: self.views.clone(),
             masked: masked.clone(),
             // columns: detail_tabs::DEPARTMENTS
-            departments_columns: ListColumns::mount(
-                "company-departments-table",
-                views::department_builtins(),
-            )
-            .map_err(|_| Error::Internal)?,
+            departments_columns: KeptColumns::later(
+                self.views.clone(),
+                "core-company-record-departments",
+                ListColumns::mount("company-departments-table", views::department_builtins())
+                    .map_err(|_| Error::Internal)?,
+                &HashMap::new(),
+            ),
             // columns: detail_tabs::SUBSIDIARIES
-            children_columns: ListColumns::mount(
-                "company-subsidiaries",
-                views::children_builtins(),
-            )
-            .map_err(|_| Error::Internal)?,
+            children_columns: KeptColumns::later(
+                self.views.clone(),
+                "core-company-subsidiaries",
+                ListColumns::mount("company-subsidiaries", views::children_builtins())
+                    .map_err(|_| Error::Internal)?,
+                &HashMap::new(),
+            ),
             form: HashMap::from([("status".into(), "active".into())]),
             code_edited: false,
             errors: Vec::new(),
@@ -186,11 +194,13 @@ impl Pages {
             duplicate_review_revision: 0,
             duplicate_review_input: None,
             // columns: create::DUPLICATES
-            duplicate_columns: ListColumns::mount(
-                "company-duplicates",
-                create::duplicate_builtins(),
-            )
-            .map_err(|_| Error::Internal)?,
+            duplicate_columns: KeptColumns::later(
+                self.views.clone(),
+                "core-company-duplicates",
+                ListColumns::mount("company-duplicates", create::duplicate_builtins())
+                    .map_err(|_| Error::Internal)?,
+                &HashMap::new(),
+            ),
             duplicate_reason: String::new(),
             confirming_duplicate: false,
             duplicate_likely: false,
@@ -468,16 +478,16 @@ struct CompanyPage {
     views: Arc<PageViews>,
     masked: std::collections::HashSet<String>,
     /// The detail page's Departments table arrangement.
-    departments_columns: ListColumns,
+    departments_columns: KeptColumns,
     /// The independent `children_grid` of the detail page.
-    children_columns: ListColumns,
+    children_columns: KeptColumns,
     form: HashMap<String, String>,
     code_edited: bool,
     errors: Vec<FieldError>,
     duplicate_candidates: Vec<crate::DuplicateCandidate>,
     duplicate_review_revision: u64,
     duplicate_review_input: Option<Value>,
-    duplicate_columns: ListColumns,
+    duplicate_columns: KeptColumns,
     duplicate_reason: String,
     confirming_duplicate: bool,
     duplicate_likely: bool,
@@ -865,6 +875,9 @@ impl CompanyPage {
     async fn draw(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
         self.columns.refresh_views(db, scope).await?;
         if self.operation != "list" {
+            self.departments_columns.ready(db, scope).await?;
+            self.children_columns.ready(db, scope).await?;
+            self.duplicate_columns.ready(db, scope).await?;
             let definitions = {
                 let client = db.get().await?;
                 crate::field_contributions::custom_fields()?
@@ -1296,22 +1309,16 @@ impl CompanyPage {
                 }
             }
             "departments_grid" if self.operation == "detail" => {
-                self.departments_columns.handle(
-                    &bilibi_ui::params::string_values_checked(
-                        value,
-                        bilibi_ui::params::FIELD_LIMIT,
-                    )
-                    .map_err(Error::refused)?,
-                );
+                let values =
+                    bilibi_ui::params::string_values_checked(value, bilibi_ui::params::FIELD_LIMIT)
+                        .map_err(Error::refused)?;
+                self.departments_columns.handle(db, scope, &values).await;
             }
             "children_grid" if self.operation == "detail" => {
-                self.children_columns.handle(
-                    &bilibi_ui::params::string_values_checked(
-                        value,
-                        bilibi_ui::params::FIELD_LIMIT,
-                    )
-                    .map_err(Error::refused)?,
-                );
+                let values =
+                    bilibi_ui::params::string_values_checked(value, bilibi_ui::params::FIELD_LIMIT)
+                        .map_err(Error::refused)?;
+                self.children_columns.handle(db, scope, &values).await;
             }
             "sort" => self.sort(if get("sort").is_empty() {
                 get("field")
@@ -1904,13 +1911,10 @@ impl CompanyPage {
                 }
             }
             "duplicate_grid" if self.operation == "create" => {
-                self.duplicate_columns.handle(
-                    &bilibi_ui::params::string_values_checked(
-                        value,
-                        bilibi_ui::params::FIELD_LIMIT,
-                    )
-                    .map_err(Error::refused)?,
-                );
+                let values =
+                    bilibi_ui::params::string_values_checked(value, bilibi_ui::params::FIELD_LIMIT)
+                        .map_err(Error::refused)?;
+                self.duplicate_columns.handle(db, scope, &values).await;
             }
             "cancel_duplicate_create" => self.confirming_duplicate = false,
             "duplicate_reason" if self.operation == "create" => {

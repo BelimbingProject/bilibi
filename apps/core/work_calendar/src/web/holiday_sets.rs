@@ -4,6 +4,7 @@
 //! country, and lands on it to enter its holidays.
 use super::*;
 use crate::{contributions::SETS_PATH, HolidaySetEntry, Listing, Order, MANAGE, VIEW};
+use bilibi_grid::KeptColumns;
 use bilibi_ui::{
     list_state::FILTERS_FORM, params, BuiltinColumn, Card, Choice, ColumnsOutcome, Combobox,
     CreateButton, Field, FilterToolbar, FlexRow, FlexTable, Header, ListColumns, ListSpec,
@@ -86,7 +87,7 @@ pub(super) fn shown(choices: &[Choice], value: &str) -> String {
 pub(super) struct Sets {
     pages: Pages,
     list: ListState,
-    columns: ListColumns,
+    columns: KeptColumns,
     rows_changed: bool,
     entries: Vec<HolidaySetEntry>,
     total: u64,
@@ -100,11 +101,17 @@ pub(super) struct Sets {
 }
 impl Sets {
     pub fn new(pages: Pages, request: &PageRequest<'_, Scope>) -> Result<Self> {
+        // columns: SETS
+        let columns = KeptColumns::later(
+            pages.views.clone(),
+            "core-work-holiday-sets",
+            ListColumns::mount("holiday-sets", columns()).map_err(|_| Error::Internal)?,
+            request.query,
+        );
         Ok(Self {
             pages,
             list: ListState::parse(request.query, SPEC.clone()).map_err(|_| Error::Internal)?,
-            // columns: SETS
-            columns: ListColumns::mount("holiday-sets", columns()).map_err(|_| Error::Internal)?,
+            columns,
             rows_changed: true,
             entries: Vec::new(),
             total: 0,
@@ -178,10 +185,16 @@ impl Sets {
             "page" => self
                 .list
                 .put_page(value.get("page").and_then(Value::as_str)),
-            "grid" => match self.columns.handle(
-                &params::string_values_checked(value, params::FIELD_LIMIT)
-                    .map_err(Error::refused)?,
-            ) {
+            "grid" => match self
+                .columns
+                .handle(
+                    db,
+                    scope,
+                    &params::string_values_checked(value, params::FIELD_LIMIT)
+                        .map_err(Error::refused)?,
+                )
+                .await
+            {
                 ColumnsOutcome::Sort(key) => {
                     if !self.list.next_sort(&key) {
                         return Err(Error::Invalid);
@@ -353,6 +366,7 @@ impl Sets {
     }
 
     async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        self.columns.ready(db, scope).await?;
         let (can_view, can_manage) = {
             let client = db.get().await?;
             let held = effective_capabilities(&**client, scope).await?;
@@ -487,7 +501,10 @@ impl LiveState<Scope, Error> for Sets {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => {
                     self.list =
-                        ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?
+                        ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?;
+                    self.columns
+                        .reopen(request.db, request.scope, values)
+                        .await?;
                 }
                 LiveInput::Event(value) => {
                     self.event(request.db, request.scope, request.credential, value)
@@ -503,7 +520,8 @@ impl LiveState<Scope, Error> for Sets {
             }
             self.load(request.db, request.scope).await?;
             let html = self.view(request.db, request.scope).await?;
-            Ok(body(html, self.list.to_params(), self.entries.len(), None))
+            let query = self.columns.query(self.list.to_params());
+            Ok(body(html, query, self.entries.len(), None))
         })
     }
 }

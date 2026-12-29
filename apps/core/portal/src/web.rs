@@ -28,6 +28,7 @@ use bilibi_agent_api::{
 };
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, Format, Precision};
+use bilibi_grid::KeptColumns;
 use bilibi_party_ids::{AffiliationId, PersonId};
 use bilibi_records as records;
 use bilibi_tenancy::{PartyProofs, Scope};
@@ -144,6 +145,8 @@ bilibi_ui::record_fields! { "core/portal", pub(crate) mod fields {
 #[derive(Clone)]
 pub struct Pages {
     pub access: Arc<PortalService>,
+    /// Where each account's arrangement of a list is kept.
+    pub views: Arc<bilibi_grid::PageViews>,
     pub users: Arc<bilibi_user::UserService>,
     pub persons: Arc<bilibi_person::PersonService>,
     pub records: Arc<bilibi_records::Records>,
@@ -204,14 +207,14 @@ struct View<'a> {
 struct PortalPage {
     pages: Pages,
     list: ListState,
-    columns: ListColumns,
+    columns: KeptColumns,
     accounts: ListState,
-    account_columns: ListColumns,
+    account_columns: KeptColumns,
     linked_recovery: Option<(i64, i64)>,
     reset_account: Option<(i64, i64, String)>,
     reset_error: Option<String>,
     requests: ListState,
-    request_columns: ListColumns,
+    request_columns: KeptColumns,
     /// The request a rejection waits to confirm.
     reject: Option<i64>,
     invite: Option<InviteDraft>,
@@ -235,17 +238,25 @@ fn approval(field: Field, draft: &InviteDraft) -> Field {
 type SubmitOutcome = Option<std::result::Result<(), BTreeMap<String, Vec<String>>>>;
 impl PortalPage {
     fn new(pages: &Pages, query: &HashMap<String, String>) -> Result<Self> {
+        // Staff keep each list's arrangement on their account.
+        let kept =
+            |page, columns| KeptColumns::later(pages.views.clone(), page, columns, &HashMap::new());
+        // columns: INVITATIONS
+        let columns =
+            ListColumns::mount("customer-invitations", builtins()).map_err(|_| Error::Internal)?;
+        // columns: ACCOUNTS
+        let account_columns = ListColumns::mount("customer-accounts", account_builtins())
+            .map_err(|_| Error::Internal)?;
+        // columns: REGISTRATIONS
+        let request_columns = ListColumns::mount("customer-requests", request_builtins())
+            .map_err(|_| Error::Internal)?;
         Ok(Self {
             pages: pages.clone(),
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
-            // columns: INVITATIONS
-            columns: ListColumns::mount("customer-invitations", builtins())
-                .map_err(|_| Error::Internal)?,
+            columns: kept("core-portal-invitations", columns),
             accounts: ListState::parse(query, ACCOUNTS_SPEC.clone())
                 .map_err(|_| Error::Internal)?,
-            // columns: ACCOUNTS
-            account_columns: ListColumns::mount("customer-accounts", account_builtins())
-                .map_err(|_| Error::Internal)?,
+            account_columns: kept("core-portal-accounts", account_columns),
             linked_recovery: query
                 .get("recoveryTenant")
                 .and_then(|tenant| params::positive_id(Some(tenant)))
@@ -258,9 +269,7 @@ impl PortalPage {
             reset_error: None,
             requests: ListState::parse(query, REQUESTS_SPEC.clone())
                 .map_err(|_| Error::Internal)?,
-            // columns: REGISTRATIONS
-            request_columns: ListColumns::mount("customer-requests", request_builtins())
-                .map_err(|_| Error::Internal)?,
+            request_columns: kept("core-portal-requests", request_columns),
             reject: None,
             invite: None,
             revoke: None,
@@ -902,6 +911,9 @@ impl PortalPage {
     }
 
     async fn body(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        self.columns.ready(db, scope).await?;
+        self.account_columns.ready(db, scope).await?;
+        self.request_columns.ready(db, scope).await?;
         let can_manage = bilibi_authz::holds(&**db.get().await?, scope, MANAGE).await?;
         let site = self.site(db, scope).await?;
         let invitable = can_manage && site.as_ref().is_some_and(|site| site.enabled);
@@ -1283,7 +1295,7 @@ impl PortalPage {
                     Some("requests_grid") => &mut self.request_columns,
                     _ => &mut self.columns,
                 };
-                columns.handle(&params);
+                columns.handle(db, scope, &params).await;
             }
             "save_options" => {
                 let registration = get("registration")

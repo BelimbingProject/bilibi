@@ -18,6 +18,7 @@ use bilibi_agent_api::{
 };
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, Format, Precision};
+use bilibi_grid::KeptColumns;
 use bilibi_tenancy::{
     Authorization, Move, OperatorProof, Scope, Suspension, TenantErrors, TenantStatus,
 };
@@ -134,6 +135,8 @@ fn own_builtins() -> Vec<BuiltinColumn> {
 pub struct Pages {
     pub contracts: Arc<PageContracts>,
     pub authorization: Arc<Authorization>,
+    /// Where each account's arrangement of a list is kept.
+    pub views: Arc<bilibi_grid::PageViews>,
     pub users: Arc<bilibi_user::UserService>,
 }
 
@@ -411,8 +414,8 @@ struct TenantsView<'a> {
 struct TenantsPage {
     pages: Pages,
     list: ListState,
-    columns: ListColumns,
-    own_columns: ListColumns,
+    columns: KeptColumns,
+    own_columns: KeptColumns,
     create: Option<Draft>,
     moving: Option<MoveDraft>,
     owning: Option<OwnerDialogDraft>,
@@ -438,14 +441,25 @@ pub(crate) async fn display_operator(db: &Db, scope: &Scope, key: &str) -> Resul
 
 impl TenantsPage {
     fn new(pages: &Pages, query: &HashMap<String, String>) -> Result<Self> {
+        // columns: TENANTS
+        let columns = KeptColumns::later(
+            pages.views.clone(),
+            "core-tenant-list",
+            ListColumns::mount("tenants", builtins()).map_err(|_| Error::Internal)?,
+            query,
+        );
+        // columns: OWN_TENANT
+        let own_columns = KeptColumns::later(
+            pages.views.clone(),
+            "core-tenant-own",
+            ListColumns::mount("own-tenant", own_builtins()).map_err(|_| Error::Internal)?,
+            &HashMap::new(),
+        );
         Ok(Self {
             pages: pages.clone(),
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
-            // columns: TENANTS
-            columns: ListColumns::mount("tenants", builtins()).map_err(|_| Error::Internal)?,
-            // columns: OWN_TENANT
-            own_columns: ListColumns::mount("own-tenant", own_builtins())
-                .map_err(|_| Error::Internal)?,
+            columns,
+            own_columns,
             create: None,
             moving: None,
             owning: None,
@@ -521,7 +535,7 @@ impl TenantsPage {
     /// The canonical address: the list's parameters and, while the dialog is
     /// open, `new=1`.
     fn query(&self) -> HashMap<String, String> {
-        let mut query = self.list.to_params();
+        let mut query = self.columns.query(self.list.to_params());
         if self.create.is_some() {
             query.insert(NEW.into(), "1".into());
         }
@@ -593,6 +607,7 @@ impl TenantsPage {
     }
 
     async fn own_body(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        self.own_columns.ready(db, scope).await?;
         let result = self
             .pages
             .contracts
@@ -855,6 +870,7 @@ impl TenantsPage {
     }
 
     async fn body(&mut self, db: &mut Db, scope: &Scope, rows_changed: bool) -> Result<String> {
+        self.columns.ready(db, scope).await?;
         if !display_operator(db, scope, bilibi_tenancy::LIST).await? {
             return self.own_body(db, scope).await;
         }
@@ -1104,7 +1120,7 @@ impl TenantsPage {
                 } else {
                     &mut self.own_columns
                 };
-                match columns.handle(&params) {
+                match columns.handle(db, scope, &params).await {
                     ColumnsOutcome::Sort(column) => Ok(self.list.next_sort(&column)),
                     ColumnsOutcome::Update | ColumnsOutcome::Noop => Ok(false),
                 }
@@ -1482,6 +1498,7 @@ impl LiveState<Scope, Error> for TenantsPage {
             let rows_changed = match request.input {
                 LiveInput::Refresh => true,
                 LiveInput::Params(values) => {
+                    self.columns.at_address(values);
                     self.list =
                         ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?;
                     self.open_from(request.db, request.scope, values).await?;

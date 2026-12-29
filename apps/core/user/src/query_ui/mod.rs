@@ -66,6 +66,7 @@ bilibi_menu::contribute!(
 
 #[derive(Clone)]
 pub(crate) struct Pages {
+    pub views: Arc<bilibi_grid::PageViews>,
     pub queries: Arc<QueryService>,
     pub contracts: Arc<PageContracts>,
     pub display: Arc<bilibi_datetime::DisplayPolicy>,

@@ -226,10 +226,19 @@ impl Panel {
                     }
                 }
             }
-            "grid" => match self.columns.handle(
-                &bilibi_ui::params::string_values_checked(value, bilibi_ui::params::FIELD_LIMIT)
+            "grid" => match self
+                .columns
+                .handle(
+                    db,
+                    scope,
+                    &bilibi_ui::params::string_values_checked(
+                        value,
+                        bilibi_ui::params::FIELD_LIMIT,
+                    )
                     .map_err(bilibi_database::Error::refused)?,
-            ) {
+                )
+                .await
+            {
                 bilibi_ui::ColumnsOutcome::Sort(key) => {
                     self.sort_dir = if key == self.sort_by && self.sort_dir == SortDir::Asc {
                         SortDir::Desc

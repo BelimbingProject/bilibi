@@ -12,6 +12,7 @@ use super::{
 use crate::{Activity, Filter, Mine, Reference, Shape, Sort, State};
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
+use bilibi_grid::KeptColumns;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     board::{self, BoardMove, BoardState},
@@ -180,7 +181,7 @@ enum CalendarNotice {
 pub(crate) struct Index {
     pages: Pages,
     list: ListState,
-    columns: ListColumns,
+    columns: KeptColumns,
     related: Option<Reference>,
     series: Option<i64>,
     display: Display,
@@ -211,10 +212,12 @@ pub(crate) struct Index {
 }
 impl Index {
     pub fn new(pages: Pages, query: &HashMap<String, String>, framed: bool) -> Result<Self> {
+        let columns =
+            KeptColumns::later(pages.views.clone(), "core-activity-list", columns()?, query);
         Ok(Self {
             pages,
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
-            columns: columns()?,
+            columns,
             related: related(query),
             series: series(query),
             display: Display::parse(query),
@@ -513,7 +516,7 @@ impl Index {
             "grid" => {
                 let values = params::string_values_checked(value, params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
-                if let ColumnsOutcome::Sort(key) = self.columns.handle(&values) {
+                if let ColumnsOutcome::Sort(key) = self.columns.handle(db, scope, &values).await {
                     self.list.next_sort(&key);
                 }
             }
@@ -937,6 +940,7 @@ impl Index {
     }
 
     async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
+        self.columns.ready(db, scope).await?;
         let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "activities").await?;
         db.release();
@@ -1152,7 +1156,7 @@ impl Index {
     /// The list's own address: its filters, sort and page, and the record
     /// or series it is narrowed to.
     fn address(&self) -> HashMap<String, String> {
-        let mut query = self.list.to_params();
+        let mut query = self.columns.query(self.list.to_params());
         if let Some(related) = &self.related {
             query.insert("related".into(), format!("{}:{}", related.kind, related.id));
         }
@@ -1337,6 +1341,9 @@ impl LiveState<Scope, Error> for Index {
                 LiveInput::Params(query) => {
                     self.list =
                         ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?;
+                    self.columns
+                        .reopen(request.db, request.scope, query)
+                        .await?;
                     self.related = related(query);
                     self.series = series(query);
                     self.display = Display::parse(query);

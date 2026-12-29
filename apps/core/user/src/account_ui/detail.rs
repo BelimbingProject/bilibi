@@ -22,6 +22,7 @@ use bilibi_authz::{
 };
 use bilibi_database::Db;
 use bilibi_database::Error;
+use bilibi_grid::KeptColumns;
 use bilibi_tenancy::OrganisationDirectory;
 use bilibi_tenancy::OrganisationSearch;
 use bilibi_ui::{
@@ -261,7 +262,7 @@ pub(crate) struct Detail {
     flash: Flash,
     pending: Option<Pending>,
     access: AccessUi,
-    assignment_columns: ListColumns,
+    assignment_columns: KeptColumns,
     history: bool,
     show_desks: bool,
     /// The Person picker is open: the typed search, and the account version
@@ -271,16 +272,11 @@ pub(crate) struct Detail {
 
 impl Detail {
     pub fn new(pages: Pages, id: i64, framed: bool) -> Result<Self> {
-        Ok(Self {
-            pages,
-            id,
-            framed,
-            statuses: CommitStates::default(),
-            flash: Flash::default(),
-            pending: None,
-            access: AccessUi::default(),
-            // columns: ASSIGNMENTS
-            assignment_columns: ListColumns::mount(
+        // columns: ASSIGNMENTS
+        let assignment_columns = KeptColumns::later(
+            pages.views.clone(),
+            "core-user-role-assignments",
+            ListColumns::mount(
                 "user-role-assignments",
                 vec![
                     BuiltinColumn::new("role", "Role"),
@@ -292,6 +288,17 @@ impl Detail {
                 ],
             )
             .map_err(|_| Error::Internal)?,
+            &Default::default(),
+        );
+        Ok(Self {
+            pages,
+            id,
+            framed,
+            statuses: CommitStates::default(),
+            flash: Flash::default(),
+            pending: None,
+            access: AccessUi::default(),
+            assignment_columns,
             history: false,
             show_desks: false,
             person_search: None,
@@ -1010,6 +1017,7 @@ impl Detail {
     }
 
     async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
+        self.assignment_columns.ready(db, scope).await?;
         let loaded = self.load(db, scope).await?;
         self.history =
             bilibi_authz::holds(&**db.get().await?, scope, "admin.audit.log.list").await?;
@@ -1538,13 +1546,10 @@ impl Detail {
                 self.read_assignment(value);
             }
             "assignment_grid" => {
-                self.assignment_columns.handle(
-                    &bilibi_ui::params::string_values_checked(
-                        value,
-                        bilibi_ui::params::FIELD_LIMIT,
-                    )
-                    .map_err(Error::refused)?,
-                );
+                let values =
+                    bilibi_ui::params::string_values_checked(value, bilibi_ui::params::FIELD_LIMIT)
+                        .map_err(Error::refused)?;
+                self.assignment_columns.handle(db, scope, &values).await;
             }
             "assign_selected_roles" => {
                 self.read_assignment(value);

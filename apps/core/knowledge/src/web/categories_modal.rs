@@ -140,6 +140,7 @@ pub(crate) fn render_category_modal(
         let mut table =
             bilibi_ui::FlexTable::new("knowledge-categories-table", cols.flex_columns(), rows);
         table.caption = "Categories";
+        table.event = "";
         body.push(&render(table)?);
     }
 

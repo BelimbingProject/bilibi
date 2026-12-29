@@ -6,6 +6,7 @@ use crate::{Channel, Reason, State, Suppression, SuppressionFilter, MANAGE};
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_datetime::{DisplayContext, Format, Precision};
+use bilibi_grid::KeptColumns;
 use bilibi_records::Reference;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -94,7 +95,7 @@ fn instant(display: &DisplayContext, at: jiff::Timestamp) -> bilibi_ui::flex_tab
 pub(crate) struct Index {
     pages: Pages,
     list: ListState,
-    columns: ListColumns,
+    columns: KeptColumns,
     framed: bool,
     confirm: Option<LiftDraft>,
     flash: Option<(StatusKind, String)>,
@@ -102,10 +103,16 @@ pub(crate) struct Index {
 }
 impl Index {
     pub fn new(pages: Pages, query: &HashMap<String, String>, framed: bool) -> Result<Self> {
+        let columns = KeptColumns::later(
+            pages.views.clone(),
+            "core-consent-suppressions",
+            columns()?,
+            query,
+        );
         Ok(Self {
             pages,
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
-            columns: columns()?,
+            columns,
             framed,
             confirm: None,
             flash: None,
@@ -155,7 +162,7 @@ impl Index {
             "grid" => {
                 let values = params::string_values_checked(value, params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
-                if let ColumnsOutcome::Sort(key) = self.columns.handle(&values) {
+                if let ColumnsOutcome::Sort(key) = self.columns.handle(db, scope, &values).await {
                     self.list.next_sort(&key);
                 }
             }
@@ -282,6 +289,7 @@ impl Index {
     }
 
     async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
+        self.columns.ready(db, scope).await?;
         let client = db.get().await?;
         let named =
             bilibi_company::work_companies(&**client, scope, &[crate::SUPPRESSIONS_VIEW]).await?;
@@ -498,7 +506,7 @@ impl Index {
         .to_string();
         Ok(LiveBody {
             html,
-            query: self.list.to_params(),
+            query: self.columns.query(self.list.to_params()),
             rows: row_count,
             ..LiveBody::default()
         })
@@ -510,6 +518,7 @@ impl LiveState<Scope, Error> for Index {
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(query) => {
+                    self.columns.at_address(query);
                     self.list =
                         ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?;
                 }

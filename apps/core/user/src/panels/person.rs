@@ -14,6 +14,7 @@ use askama::Template;
 use bilibi_agent_api::{page::Call, Error as ContractError};
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
+use bilibi_grid::KeptColumns;
 use bilibi_party_ids::PersonId;
 use bilibi_security::Scope;
 use bilibi_ui::{
@@ -50,7 +51,7 @@ pub(crate) struct PersonAccounts {
     anchor: String,
     person: PersonId,
     framed: bool,
-    columns: ListColumns,
+    columns: KeptColumns,
     sort: (String, SortDir),
     rows_changed: bool,
     notice: Option<(NoticeKind, String)>,
@@ -86,6 +87,12 @@ impl PersonAccounts {
             ],
         )
         .map_err(|_| Error::Internal)?;
+        let columns = KeptColumns::later(
+            pages.views.clone(),
+            "core-user-person-accounts",
+            columns,
+            &Default::default(),
+        );
         Ok(Self {
             pages,
             anchor,
@@ -146,6 +153,7 @@ impl PersonAccounts {
         self.notice = Some((kind, message.into()));
     }
     async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
+        self.columns.ready(db, scope).await?;
         self.pages.require(db, scope, VIEW).await?;
         let person = self
             .pages
@@ -471,10 +479,16 @@ impl PersonAccounts {
                     .and_then(serde_json::Value::as_str)
                     .unwrap_or(""),
             ),
-            "accounts_grid" => match self.columns.handle(
-                &params::string_values_checked(value, params::FIELD_LIMIT)
-                    .map_err(Error::refused)?,
-            ) {
+            "accounts_grid" => match self
+                .columns
+                .handle(
+                    db,
+                    scope,
+                    &params::string_values_checked(value, params::FIELD_LIMIT)
+                        .map_err(Error::refused)?,
+                )
+                .await
+            {
                 ColumnsOutcome::Sort(column) => self.next_sort(&column),
                 ColumnsOutcome::Update | ColumnsOutcome::Noop => self.rows_changed = false,
             },
