@@ -434,25 +434,47 @@
 
     submitFeedbackForm(form) {
       const dialog = document.getElementById('app-feedback-modal');
+      const send = form.querySelector('#app-feedback-submit');
+      if (send.disabled) return;
       const data = new FormData(form);
       const summary = String(data.get('summary') || '').trim();
-      if (!summary) return;
+      if (!summary) {
+        this.feedback('Enter a summary.', 'error');
+        return;
+      }
+      // Match system::feedback::submit, which truncates longer details.
+      const details = String(data.get('details') || '').trim();
+      if ([...summary].length > 200) {
+        this.feedback('Shorten the summary to 200 characters or fewer.', 'error');
+        return;
+      }
+      if ([...details].length > 4000) {
+        this.feedback('Shorten the details to 4,000 characters or fewer.', 'error');
+        return;
+      }
       const payload = {
         kind: String(data.get('kind') || 'friction'),
         area: form.dataset.area || window.location.pathname,
         summary,
-        details: String(data.get('details') || '').trim(),
+        details,
       };
-      if (dialog?.open) dialog.close();
-      form.reset();
+      send.disabled = true;
+      form.querySelector('[data-modal-error]').replaceChildren();
       accountRequest('/api/feedback', {method: 'POST', body: JSON.stringify(payload)})
         .then((response) => (response.ok ? response.json() : Promise.reject(response.status)))
         .then(() => {
-          this.feedback('Feedback sent — thank you.', 'success');
+          // A slow reply must not discard a newer draft.
+          const current = new FormData(form);
+          if (form.dataset.area === payload.area && [...data].every(([key, value]) => current.get(key) === value)) {
+            if (dialog?.open) dialog.close();
+            form.reset();
+          }
+          this.feedback('Feedback sent.', 'success');
         })
         .catch(() => {
-          this.feedback('Could not send feedback. Please try again.', 'error');
-        });
+          this.feedback('Could not send feedback. Try again.', 'error');
+        })
+        .finally(() => { send.disabled = false; });
     }
 
     openChatWorkspace(chat) {

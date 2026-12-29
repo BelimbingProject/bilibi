@@ -86,13 +86,14 @@
 </span>
 {% endif %}
 </div></footer>
-<dialog id="app-feedback-modal" aria-modal="true" aria-labelledby="app-feedback-title" class="mx-auto mt-16 mb-4 max-h-[calc(100%-5rem)] w-[calc(100%-2rem)] max-w-md flex-col overflow-hidden rounded-xl border border-line bg-surface p-0 text-sm text-ink shadow-lg open:flex backdrop:bg-ink/40">
+<dialog id="app-feedback-modal" data-live-ignore aria-modal="true" aria-labelledby="app-feedback-title" class="mx-auto mt-16 mb-4 max-h-[calc(100%-5rem)] w-[calc(100%-2rem)] max-w-md flex-col overflow-hidden rounded-xl border border-line bg-surface p-0 text-sm text-ink shadow-lg open:flex backdrop:bg-ink/40">
 <form id="app-feedback-form" class="flex min-h-0 flex-col">
 <div class="flex items-center justify-between border-b border-line px-panel py-2.5">
 <h2 id="app-feedback-title" class="text-base font-semibold tracking-tight text-ink-strong">Send feedback</h2>
 <span id="app-feedback-area-label" class="max-w-48 truncate text-xs text-ink-subtle"></span>
 </div>
 <div class="space-y-3 overflow-y-auto px-panel py-3">
+<div data-modal-error class="empty:hidden"></div>
 {% call forms::input(field=context.feedback_kind()) %}{% endcall %}
 {% call forms::input(field=context.feedback_summary()) %}{% endcall %}
 {% call forms::input(field=context.feedback_details()) %}{% endcall %}
