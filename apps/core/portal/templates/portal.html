@@ -39,7 +39,7 @@
 {% call dialog::confirm_dialog(id="customer-reject-dialog", consequence="Reject this request?", detail="The person is not told and may ask again.", confirm="Reject", working="Rejecting…", confirm_event="confirm_reject", cancel_event="cancel_reject") %}{% endcall %}
 {% endif %}
 {% if revoke %}
-{% call dialog::confirm_dialog(id="customer-revoke-dialog", consequence="Revoke invitation?", detail="Its link stops working. You can invite the address again later.", confirm="Revoke", working="Revoking…", confirm_event="confirm_revoke", cancel_event="cancel_revoke") %}{% endcall %}
+{% call dialog::confirm_dialog(id="customer-revoke-dialog", consequence="Revoke invitation?", detail="The link stops working. You can invite the address again later.", confirm="Revoke", working="Revoking…", confirm_event="confirm_revoke", cancel_event="cancel_revoke") %}{% endcall %}
 {% endif %}
 
 {{ reset_dialog }}

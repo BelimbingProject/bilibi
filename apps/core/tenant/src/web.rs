@@ -51,7 +51,7 @@ bilibi_table_columns::table_columns! { "core/tenant",
 }
 
 /// The line under the page title, shared with `Page::description` so page search matches it.
-const DESCRIPTION: &str = "A tenant is a separate customer with separate data.";
+const DESCRIPTION: &str = "A tenant is one customer's own people and data, kept apart from others.";
 const DENIED: &str = "create a tenant";
 /// The address parameter that says the Add Tenant dialog is open. The dialog
 /// lives in the mounted state, which a dropped socket's remount and a step-up

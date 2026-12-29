@@ -2943,7 +2943,7 @@ impl LiveState<Scope, Error> for State {
 const REQUESTS_DESCRIPTION: &str =
     "Access, portability and erasure requests, answered in every store.";
 /// The line under the page title, shared with `Page::description` so page search matches it.
-const HOLDS_DESCRIPTION: &str = "People and records erasure and retention sweeps must keep.";
+const HOLDS_DESCRIPTION: &str = "People and records that erasure and retention must keep.";
 impl Page<Scope, Error> for Pages {
     fn description(&self, operation: &str) -> Option<&'static str> {
         match operation {

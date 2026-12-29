@@ -432,7 +432,7 @@ fn watcher_id(request: &PageRequest<'_, Scope>) -> Result<i64> {
 }
 
 /// The line under the page title, shared with `Page::description` so page search matches it.
-const DESCRIPTION: &str = "A watcher runs an action when its event occurs.";
+const DESCRIPTION: &str = "A watcher runs an action when an event happens.";
 impl Page<Scope, Error> for Pages {
     fn description(&self, operation: &str) -> Option<&'static str> {
         (operation == "index").then_some(DESCRIPTION)
