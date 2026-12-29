@@ -21,10 +21,10 @@ use bilibi_ui::{
     forbidden,
     list_state::FILTERS_FORM,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, stale_record, BadgeKind, BuiltinColumn, Button, Card, ColumnsOutcome, CommitStates,
-    CommitStatus, ConfirmDialog, Fact, Facts, FilterToolbar, FlashGroup, FlashMap, FlexRow,
-    FlexTable, Header, Html, InlineEdit, InlineField, ListColumns, ListSpec, ListState, Pagination,
-    SectionHeading, SortDir, StatusKind, Tab, TableEmpty, Tabs, ToolbarControl,
+    params, stale_record, BadgeKind, BuiltinColumn, Button, Card, CommitStates, CommitStatus,
+    ConfirmDialog, Fact, Facts, FilterToolbar, FlashGroup, FlashMap, FlexRow, FlexTable, Header,
+    Html, InlineEdit, InlineField, ListColumns, ListSpec, ListState, Pagination, SectionHeading,
+    SortDir, StatusKind, Tab, TableEmpty, Tabs, ToolbarControl,
 };
 use std::{
     collections::HashMap,
@@ -850,14 +850,11 @@ impl LiveState<Scope, Error> for StepUpPolicy {
                             }
                         }
                         Some("grid") => {
-                            if let ColumnsOutcome::Sort(key) = self.columns.handle(
-                                &params::string_values_checked(value, params::FIELD_LIMIT)
-                                    .map_err(Error::refused)?,
-                            ) {
-                                if !self.state.next_sort(&key) {
-                                    return Err(Error::Invalid);
-                                }
-                            }
+                            let values = params::string_values_checked(value, params::FIELD_LIMIT)
+                                .map_err(Error::refused)?;
+                            self.columns
+                                .handle_sort(&values, &mut self.state)
+                                .ok_or(Error::Invalid)?;
                         }
                         Some("page") => self.state.put_page(get("page")),
                         Some("clear-flash") => self.flash = None,

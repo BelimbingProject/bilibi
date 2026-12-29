@@ -528,7 +528,7 @@ impl WriteHandler for Write {
 fn list_schema() -> Value {
     json!({"type":"object","properties":{
         "search":{"type":"string","maxLength":120,"description":"Only reports whose name or description holds this text, any case. Left out: every report you can run."},
-        "page":{"type":"integer","minimum":1,"maximum":100000,"description":"The page, from 1. meta.page.total says how many reports match."},
+        "page":{"type":"integer","minimum":1,"maximum":1000000,"description":"The page, from 1. meta.page.total says how many reports match."},
         "page_size":{"type":"integer","minimum":1,"maximum":100,"description":"Reports per page. Left out: 25."},
         "built_in":{"type":"boolean","description":"true: the built-in reports modules supply (by builtin key) instead of saved ones."}
     }})

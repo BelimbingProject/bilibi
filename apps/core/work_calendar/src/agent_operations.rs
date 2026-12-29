@@ -93,7 +93,7 @@ fn number(
     }
 }
 fn page(input: &Value) -> bilibi_agent_api::Result<i64> {
-    number(input, "page", 1, 100_000, 1)
+    number(input, "page", 1, 1_000_000, 1)
 }
 fn listing(input: &Value) -> bilibi_agent_api::Result<Listing> {
     let search = match input.get("search") {
@@ -432,11 +432,11 @@ fn code_schema(description: &str) -> Value {
     json!({"type":"string","maxLength":64,"description":description})
 }
 fn read_schema(operation: Read) -> Value {
-    let page = json!({"type":"integer","minimum":1,"maximum":100_000,"description":format!("Default 1; {MAX_ROWS} a page")});
+    let page = json!({"type":"integer","minimum":1,"maximum":1_000_000,"description":format!("Default 1; {MAX_ROWS} a page")});
     match operation {
         Read::List | Read::HolidaySets => json!({"type":"object","properties":{
             "search":{"type":"string","maxLength":200,"description":"Part of a code or name; default all"},
-            "page":{"type":"integer","minimum":1,"maximum":100_000,"description":"Default 1"},
+            "page":{"type":"integer","minimum":1,"maximum":1_000_000,"description":"Default 1"},
             "page_size":{"type":"integer","minimum":1,"maximum":MAX_PAGE_SIZE,"description":format!("Default {MAX_PAGE_SIZE}")}
         }}),
         Read::Get => {

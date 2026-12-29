@@ -18,7 +18,7 @@
 use crate::{view::View, PageViews};
 use bilibi_database::{Db, Result};
 use bilibi_tenancy::Scope;
-use bilibi_ui::{list_columns::DEFAULT_ZOOM, ColumnsOutcome, ListColumns};
+use bilibi_ui::{list_columns::DEFAULT_ZOOM, ColumnsOutcome, ListColumns, ListState};
 use std::{
     collections::HashMap,
     ops::{Deref, DerefMut},
@@ -90,6 +90,21 @@ impl KeptColumns {
             let _ = self.views.remember(db, scope, &view).await;
         }
         outcome
+    }
+
+    /// [`ListColumns::handle_sort`] through [`Self::handle`], so a list that
+    /// keeps its sort in a [`ListState`] keeps its columns too.
+    pub async fn handle_sort(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        values: &HashMap<String, String>,
+        list: &mut ListState,
+    ) -> Option<ColumnsOutcome> {
+        match self.handle(db, scope, values).await {
+            ColumnsOutcome::Sort(key) if !list.next_sort(&key) => None,
+            outcome => Some(outcome),
+        }
     }
 
     /// `query` (the list's own, for `LiveBody.query`) with [`Self::params`].

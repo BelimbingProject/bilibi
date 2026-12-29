@@ -1316,7 +1316,7 @@ impl Record {
 /// `?page=` of the exceptions, from 1 (the contract's bound).
 fn page(query: &HashMap<String, String>) -> i64 {
     params::positive_id(query.get("page").map(String::as_str))
-        .filter(|page| *page <= 100_000)
+        .filter(|page| *page <= 1_000_000)
         .unwrap_or(1)
 }
 

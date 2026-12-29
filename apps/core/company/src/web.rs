@@ -1399,12 +1399,7 @@ impl CompanyPage {
             "clear_filters" if self.operation == "list" => {
                 self.field_filters.clear();
                 self.filter_notice.clear();
-                self.params.apply_filters(&HashMap::from([
-                    ("search".into(), "".into()),
-                    ("status".into(), "".into()),
-                    ("own".into(), "".into()),
-                    ("relationship".into(), "".into()),
-                ]))
+                self.params.reset_filters();
             }
             "save_field" | "save_contributed_field" if self.operation == "detail" => {
                 let id = get("id").parse().map_err(|_| Error::Invalid)?;

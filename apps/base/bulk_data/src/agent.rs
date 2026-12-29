@@ -772,7 +772,7 @@ fn no_input() -> Value {
     json!({"type": "object", "properties": {}})
 }
 fn list_schema() -> Value {
-    json!({"type": "object", "properties": {"page": {"type": "integer", "minimum": 1, "maximum": 100000}, "page_size": {"type": "integer", "minimum": 1, "maximum": 100}}})
+    json!({"type": "object", "properties": {"page": {"type": "integer", "minimum": 1, "maximum": 1000000}, "page_size": {"type": "integer", "minimum": 1, "maximum": 100}}})
 }
 fn get_schema() -> Value {
     json!({"type": "object", "properties": {"run_id": crate::import_run_id_schema(), "id": alias_id_schema("run_id")}})
@@ -784,7 +784,7 @@ fn rows_schema() -> Value {
         "pass": {"type": "string", "enum": ["preview", "run"]},
         "outcome": {"type": "string", "enum": ["create", "update", "action", "skip", "error"]},
         "undo": {"type": "string", "enum": ["left", "removed", "edited", "error"], "description": "After undo: records left behind, removed, edited or not removable."},
-        "page": {"type": "integer", "minimum": 1, "maximum": 100000},
+        "page": {"type": "integer", "minimum": 1, "maximum": 1000000},
         "page_size": {"type": "integer", "minimum": 1, "maximum": 100}
     }})
 }
@@ -830,7 +830,7 @@ fn update_rows_schema() -> Value {
         "update_id": id_schema(),
         "id": alias_id_schema("update_id"),
         "outcome": {"type": "string", "enum": ["update", "skip", "error"]},
-        "page": {"type": "integer", "minimum": 1, "maximum": 100000},
+        "page": {"type": "integer", "minimum": 1, "maximum": 1000000},
         "page_size": {"type": "integer", "minimum": 1, "maximum": 100}
     }})
 }

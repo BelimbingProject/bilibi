@@ -297,14 +297,7 @@ impl Index {
             }
             "clear" => {
                 self.related = None;
-                self.list.apply_filters(&HashMap::from([
-                    ("search".into(), String::new()),
-                    ("category".into(), "all".into()),
-                    ("type".into(), "all".into()),
-                    ("status".into(), "all".into()),
-                    ("show".into(), "all".into()),
-                    ("expiry".into(), "all".into()),
-                ]));
+                self.list.reset_filters();
             }
             "page" => self
                 .list
