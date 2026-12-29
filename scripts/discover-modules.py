@@ -186,9 +186,12 @@ COMPOSITION_CRATE = 'bilibi-core'
 # through the composition crate, or the module's own crate. A bare
 # `"core/<module>"` elsewhere is a record kind or slot owner, an optional
 # coupling that simply stays empty when the module is absent.
-CORE_REFERENCE = re.compile(r'"core/([a-z][a-z0-9_]*)\.|\bbilibi_core::([a-z][a-z0-9_]*)|\b(bilibi_[a-z0-9_]+)\b')
+# The launcher runs this on every save, over every source file. Both patterns
+# start with plain text and check the word boundary behind it: a leading `\b`
+# makes `re` try every character, which is over ten times slower.
+CORE_REFERENCE = re.compile(r'"core/([a-z][a-z0-9_]*)\.|bilibi_(?<!\wbilibi_)(?:core::([a-z][a-z0-9_]*)|([a-z0-9_]+)\b)')
 # A descriptor's `dependencies: &[...]` list, which boot also checks.
-DESCRIPTOR_DEPENDENCIES = re.compile(r'\bdependencies\s*:\s*&\[([^\]]*)\]')
+DESCRIPTOR_DEPENDENCIES = re.compile(r'dependencies(?<!\wdependencies)\s*:\s*&\[([^\]]*)\]')
 ADR = 'docs/architecture/decisions/25-core-modules-on-demand.md'
 
 
@@ -256,13 +259,15 @@ def core_uses(folder):
             number = text.count('\n', 0, match.start()) + 1
             for module in re.findall(r'"core/([a-z][a-z0-9_]*)"', match.group(1)):
                 yield source, number, 'id', module
-        for number, line in enumerate(text.splitlines(), 1):
-            if line.lstrip().startswith('//'):
+        number, counted = 1, 0
+        for match in CORE_REFERENCE.finditer(text):
+            start = text.rfind('\n', 0, match.start()) + 1
+            if text[start:match.start()].lstrip().startswith('//'):
                 continue
-            for match in CORE_REFERENCE.finditer(line):
-                service, through_core, ident = match.groups()
-                yield source, number, *(('id', service) if service else ('id', through_core) if through_core
-                                        else ('crate', ident))
+            number, counted = number + text.count('\n', counted, start), start
+            service, through_core, crate = match.groups()
+            yield source, number, *(('id', service) if service else ('id', through_core) if through_core
+                                    else ('crate', 'bilibi_' + crate))
 
 
 def check_core_use(root, modules):
