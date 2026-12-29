@@ -104,7 +104,7 @@ struct Time {
 }
 #[derive(Template)]
 #[template(
-    source = r#"{% import "dialog.html" as dialog %}{% call dialog::confirm_dialog(id="oversight-revoke-confirm", consequence="End your parent's oversight access?", detail="The next read will no longer include your data. No second-factor check is needed.", confirm="Revoke", working="Revoking…", confirm_event="confirm_grant", cancel_event="cancel_review", body=body) %}{% endcall %}"#,
+    source = r#"{% import "dialog.html" as dialog %}{% call dialog::confirm_dialog(id="oversight-revoke-confirm", consequence="End your parent's oversight access?", detail="The next read will no longer include your data.", confirm="Revoke", working="Revoking…", confirm_event="confirm_grant", cancel_event="cancel_review", body=body) %}{% endcall %}"#,
     ext = "html"
 )]
 struct Revoke {

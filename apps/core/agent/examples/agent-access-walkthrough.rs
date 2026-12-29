@@ -3662,135 +3662,55 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         "set_handle over agent API verified (describe, validation, uniqueness, audit, list, page)"
     );
 
-    let self_switch = [PlannedOperation {
-        key: SWITCH_OFF_CONNECTION.into(),
-        input: json!({"id": conn_a_id}),
-    }];
-    let self_switch_plan = plans.preview(db, &auth_a, &self_switch).await?;
-    if self_switch_plan["valid"] != false
-        || self_switch_plan["results"][0]["error"]["fields"]["id"]
-            .as_array()
-            .is_none_or(|arr| arr.is_empty())
-    {
-        return Err(Error::Internal.into());
-    }
-    let foreign_switch = [PlannedOperation {
-        key: SWITCH_OFF_CONNECTION.into(),
-        input: json!({"id": foreign_id}),
-    }];
-    let foreign_switch_plan = plans.preview(db, &auth_a, &foreign_switch).await?;
-    if foreign_switch_plan["valid"] != false
-        || foreign_switch_plan["results"][0]["error"]["code"] != "not_found"
-    {
-        return Err(Error::Internal.into());
-    }
-
-    let switch_b = [PlannedOperation {
-        key: SWITCH_OFF_CONNECTION.into(),
-        input: json!({"id": conn_b_id}),
-    }];
-    let switch_plan = plans.preview(db, &auth_a, &switch_b).await?;
-    if switch_plan["valid"] != true {
-        return Err(Error::Internal.into());
-    }
-    let switch_committed = plans
-        .commit_with_review(
-            db,
-            &agent_scope_a,
-            &auth_a,
-            &switch_b,
-            CommitReview::ReviewedCard,
-        )
-        .await?;
-    let sw_res = &switch_committed["results"][0]["result"]["result"];
-    if sw_res["enabled"] != false || sw_res["status"] != "off" {
-        return Err(Error::Internal.into());
+    // Switching off and revoking are the person's to do. An AI connection is
+    // refused for its own connection, the person's other one and a
+    // stranger's alike, and told where the person does it.
+    for key in [SWITCH_OFF_CONNECTION, REVOKE_CONNECTION] {
+        for id in [conn_a_id, conn_b_id, foreign_id] {
+            let ops = [PlannedOperation {
+                key: key.into(),
+                input: json!({"id": id}),
+            }];
+            let plan = plans.preview(db, &auth_a, &ops).await?;
+            let told = plan["results"][0]["error"]["fields"]["id"][0]
+                .as_str()
+                .unwrap_or_default();
+            if plan["valid"] != false
+                || !told.starts_with("Only a person can ")
+                || !told.ends_with("/settings/ai-connections.")
+            {
+                return Err(format!("{key} of {id} by an AI connection: {plan}").into());
+            }
+            // A commit without a plan is refused the same way.
+            let committed = plans
+                .commit_with_review(
+                    db,
+                    &agent_scope_a,
+                    &auth_a,
+                    &ops,
+                    CommitReview::ReviewedCard,
+                )
+                .await;
+            if committed.is_ok_and(|done| !done["results"][0]["result"]["result"].is_null()) {
+                return Err(format!("{key} of {id} by an AI connection was saved").into());
+            }
+        }
     }
     let claims_b = grants.authenticate(db, &conn_b.access_token, None).await?;
-    if !matches!(
-        grants.seal(db, &claims_b, "after-switch-off", None).await,
-        Err(OAuthError::InvalidToken)
-    ) {
-        return Err(Error::Internal.into());
-    }
-    let after_sw = registry
+    grants
+        .seal(db, &claims_b, "after-refused-end", None)
+        .await?;
+    let still = registry
         .read(db, &agent_scope_a, LIST_CONNECTIONS, &json!({}))
         .await?;
-    if after_sw["result"]["entries"]
+    if still["result"]["entries"]
         .as_array()
         .and_then(|rows| rows.iter().find(|r| r["id"] == conn_b_id))
-        .is_none_or(|r| r["status"] != "off" || r["enabled"] != false)
+        .is_none_or(|r| r["status"] != "on" || r["enabled"] != true)
     {
         return Err(Error::Internal.into());
     }
-    println!("switch_off of other live connection via plan+commit verified");
-
-    let self_revoke = [PlannedOperation {
-        key: REVOKE_CONNECTION.into(),
-        input: json!({"id": conn_a_id}),
-    }];
-    let self_revoke_plan = plans.preview(db, &auth_a, &self_revoke).await?;
-    if self_revoke_plan["valid"] != false
-        || self_revoke_plan["results"][0]["error"]["fields"]["id"]
-            .as_array()
-            .is_none_or(|arr| arr.is_empty())
-    {
-        return Err(Error::Internal.into());
-    }
-    let revoke_b = [PlannedOperation {
-        key: REVOKE_CONNECTION.into(),
-        input: json!({"id": conn_b_id}),
-    }];
-    let revoke_plan = plans.preview(db, &auth_a, &revoke_b).await?;
-    if revoke_plan["valid"] != true {
-        return Err(Error::Internal.into());
-    }
-    let revoke_committed = plans
-        .commit_with_review(
-            db,
-            &agent_scope_a,
-            &auth_a,
-            &revoke_b,
-            CommitReview::ReviewedCard,
-        )
-        .await?;
-    let rev_res = &revoke_committed["results"][0]["result"]["result"];
-    if rev_res["revoked"] != true
-        || rev_res["status"] != "revoked"
-        || rev_res["end_reason"] != "turned_off"
-    {
-        return Err(Error::Internal.into());
-    }
-    if !matches!(
-        grants.authenticate(db, &conn_b.access_token, None).await,
-        Err(OAuthError::ConnectionEnded {
-            ref end_reason,
-            ..
-        }) if end_reason.as_deref() == Some("turned_off")
-    ) {
-        return Err(Error::Internal.into());
-    }
-    let repeat_revoke = plans.preview(db, &auth_a, &revoke_b).await?;
-    if repeat_revoke["valid"] != false
-        || repeat_revoke["results"][0]["error"]["code"] != "not_found"
-    {
-        return Err(Error::Internal.into());
-    }
-    let only_live = registry
-        .read(
-            db,
-            &agent_scope_a,
-            LIST_CONNECTIONS,
-            &json!({"include_revoked": false}),
-        )
-        .await?;
-    if only_live["result"]["entries"]
-        .as_array()
-        .is_none_or(|rows| rows.iter().any(|r| r["id"] == conn_b_id))
-    {
-        return Err(Error::Internal.into());
-    }
-    println!("revoke of switched-off connection via plan+commit verified");
+    println!("an AI connection switches off and revokes nothing: refused with the AI Connect address, the other connection still works");
 
     let (conn_c_id, _) = connect(db, &grants, &actor, "Page contracts MCP").await?;
     let mut ai_status_live = pages
@@ -3871,6 +3791,14 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     );
 
     let (replaced_id, replaced_tokens) = connect(db, &grants, &actor, "Replaced MCP").await?;
+    // The person had lowered this connection before the app asks to connect again.
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_agent_connections SET permission_level='review' WHERE id=$1",
+            &[&replaced_id],
+        )
+        .await?;
     let replacement_start = grants.start_device(db, CLIENT_ID, "Replaced MCP").await?;
     let mut replace_query = std::collections::HashMap::new();
     replace_query.insert("user_code".into(), replacement_start.user_code.clone());
@@ -3887,6 +3815,29 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         })
         .await?
         .ok_or(Error::Internal)?;
+    let card = device_live
+        .update(bilibi_ui::page::LiveRequest {
+            scope: &actor,
+            credential: "walkthrough-1-1",
+            input: bilibi_ui::page::LiveInput::Refresh,
+            db,
+        })
+        .await?
+        .html;
+    for expected in [
+        "An app is asking to connect as you.",
+        "id=\"device-approver\"",
+        "id=\"device-tenant\"",
+        "Replaced MCP · Ask before saving · approved",
+        "A replacement keeps the lowest permission it replaces: Ask before saving.",
+    ] {
+        if !card.contains(expected) {
+            return Err(format!("the approval card does not show: {expected}").into());
+        }
+    }
+    if card.contains("wants to connect") {
+        return Err("the approval card puts the app's own name in its sentence".into());
+    }
     let approve_replace = json!({"type": "approve", "replacement": "replace"});
     device_live
         .update(bilibi_ui::page::LiveRequest {
@@ -3938,6 +3889,21 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         Ok(_) => return Err(Error::Internal.into()),
     }
     println!("replaced connection clears enabled_session_id and lists enabled=false");
+    let kept_level: String = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT permission_level FROM core_agent_connections WHERE agent_id='Replaced MCP' AND revoked_at IS NULL",
+            &[],
+        )
+        .await?
+        .get(0);
+    if kept_level != "review" {
+        return Err(
+            format!("the replacement started at {kept_level}, not the lowered level").into(),
+        );
+    }
+    println!("the card names the account, the tenant and the kept permission; the replacement starts at: {kept_level}");
 
     println!("\n== cross-tenant portable AI Connect continuity ==");
     let sessions = services.get::<bilibi_base::session::Sessions>(bilibi_base::session::SERVICE)?;

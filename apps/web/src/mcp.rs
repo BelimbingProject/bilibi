@@ -45,6 +45,7 @@ use std::{
     io,
     pin::Pin,
     task::{Context, Poll},
+    time::Duration,
 };
 use tokio::io::{AsyncRead, ReadBuf};
 
@@ -63,6 +64,12 @@ fn single_or_absent(headers: &HeaderMap, name: &str, accept: impl Fn(&str) -> bo
         _ => false,
     }
 }
+
+/// The most a message may weigh before a live token is proven. The public
+/// messages (`initialize`, `ping`, the tool list) are far smaller.
+const PUBLIC_BODY_LIMIT: usize = 64 << 10;
+/// How long such a message may take to arrive.
+const PUBLIC_BODY_WAIT: Duration = Duration::from_secs(10);
 
 async fn handle(State(app): State<App>, request: Request) -> Response {
     // This request's unit of work (ADR 38).
@@ -114,9 +121,33 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
         Err(error) => return api::unavailable(&error).into_response(),
     }
     let mut trace = api::trace(&request);
+    // The token before the body. Without a live one only a public message
+    // is served, and those are small: nothing larger is read, or waited for.
+    let proven = api::prove(db, &app, &headers, Some(&api::mcp_resource(&app))).await;
     db.release();
-    let Ok(bytes) = axum::body::to_bytes(request.into_body(), api::API_BODY_LIMIT).await else {
-        return api::error(StatusCode::PAYLOAD_TOO_LARGE, "request_too_large").into_response();
+    let declared = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<usize>().ok());
+    let bytes = match &proven {
+        Ok(_) => axum::body::to_bytes(request.into_body(), api::API_BODY_LIMIT)
+            .await
+            .ok(),
+        Err(_) if declared.is_some_and(|length| length > PUBLIC_BODY_LIMIT) => None,
+        Err(_) => tokio::time::timeout(
+            PUBLIC_BODY_WAIT,
+            axum::body::to_bytes(request.into_body(), PUBLIC_BODY_LIMIT),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok),
+    };
+    let Some(bytes) = bytes else {
+        return match proven {
+            Ok(_) => api::error(StatusCode::PAYLOAD_TOO_LARGE, "request_too_large").into_response(),
+            // The token is what is wrong: say so, so the app signs in again.
+            Err(refused) => unproven(&app, refused.answer(&app, db).await, None, None),
+        };
     };
     let Ok(message) = serde_json::from_slice::<Value>(&bytes) else {
         let mut response = api::reply(
@@ -184,27 +215,14 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
         }
         return response;
     }
-    let agent =
-        match api::authenticate(db, &app, &headers, &trace, Some(&api::mcp_resource(&app))).await {
-            Ok(agent) => agent,
-            Err(refusal) => {
-                let mut response = refusal.into_response();
-                if response.status() == StatusCode::UNAUTHORIZED {
-                    response = challenge(&app, response);
-                }
-                response.extensions_mut().insert(Exchange {
-                    scope: None,
-                    operation: Some(operation),
-                    reported: Some(trace.reported),
-                    client_identity: None,
-                    targets: Vec::new(),
-                    refusal: None,
-                    error_class: None,
-                    idle_poll: false,
-                });
-                return response;
-            }
-        };
+    let agent = match proven {
+        Ok(proven) => api::seal(db, &app, &headers, &trace, proven).await,
+        Err(refused) => Err(refused.answer(&app, db).await),
+    };
+    let agent = match agent {
+        Ok(agent) => agent,
+        Err(refusal) => return unproven(&app, refusal, Some(operation), Some(trace.reported)),
+    };
     let api::Agent {
         scope,
         claims,
@@ -542,6 +560,30 @@ async fn page_hits(
         }
     }
     outcome
+}
+
+/// The answer to a message that needed a live token and had none.
+fn unproven(
+    app: &App,
+    refusal: api::Refusal,
+    operation: Option<String>,
+    reported: Option<Reported>,
+) -> Response {
+    let mut response = refusal.into_response();
+    if response.status() == StatusCode::UNAUTHORIZED {
+        response = challenge(app, response);
+    }
+    response.extensions_mut().insert(Exchange {
+        scope: None,
+        operation,
+        reported,
+        client_identity: None,
+        targets: Vec::new(),
+        refusal: None,
+        error_class: None,
+        idle_poll: false,
+    });
+    response
 }
 
 async fn allowed(db: &Db, app: &App, address: Option<std::net::IpAddr>) -> Result<bool, Error> {

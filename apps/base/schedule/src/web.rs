@@ -915,6 +915,7 @@ impl Board {
         let form = self.tasks.filters_form();
         let toolbar = render(FilterToolbar {
             event: "filter_tasks",
+            class: "mb-0",
             ..FilterToolbar::new(
                 "schedule-task-filters",
                 vec![

@@ -336,7 +336,7 @@ impl WriteHandler for Rename {
             let connection = calling_connection(access, sql, scope, false).await?;
             let label = bilibi_agent_api::text_field(input, "label");
             if !crate::valid_label(&label) {
-                return Err(invalid("label", "Use 1 to 255 printable characters."));
+                return Err(invalid("label", "Use 1 to 64 printable characters."));
             }
             Ok(Output::from(
                 json!({"summary": format!("Rename {} to {label}", connection.agent_id), "label": label}),
@@ -354,7 +354,7 @@ impl WriteHandler for Rename {
             let connection = calling_connection(access, tx.sql(), scope, true).await?;
             let label = bilibi_agent_api::text_field(input, "label");
             if !crate::valid_label(&label) {
-                return Err(invalid("label", "Use 1 to 255 printable characters."));
+                return Err(invalid("label", "Use 1 to 64 printable characters."));
             }
             let _ = access
                 .rename_connection_in(tx, &connection, None, &label)

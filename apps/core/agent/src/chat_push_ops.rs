@@ -1,10 +1,13 @@
 //! Shared write operation `core.agent.connection.set_chat_push` for setting,
 //! rotating, or clearing an AI connection's signed chat push address and
-//! optional app link (available to browser, API, and MCP callers).
+//! optional app link (available to browser, API, and MCP callers). Where
+//! chat messages are sent, and where the Open button leads, are the person's
+//! to choose: an AI connection may clear either, keep what is stored and
+//! rotate its secret, and is sent to AI Connect for a new address or link.
 use crate::chat_push::{
     sanitize_push_url_display, validate_app_url, validate_push_url, SetChatPushInput,
 };
-use crate::{AgentAccess, OAuthError};
+use crate::{AgentAccess, ConnectionSummary, OAuthError};
 use bilibi_agent_api::{
     invalid,
     json::Output,
@@ -14,9 +17,11 @@ use bilibi_agent_api::{
 };
 use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
+use bilibi_system_instance::Instance;
 use bilibi_tenancy::{ReadClient, Scope};
 use serde_json::{json, Value};
 use std::sync::{Arc, OnceLock};
+use tokio_postgres::GenericClient;
 
 const ID: &str = "core/agent";
 const PAGES_SERVICE: &str = "core/agent.pages";
@@ -157,6 +162,58 @@ async fn parse_and_validate(
     })
 }
 
+/// Sending chat messages to an outside address, and the link Bilibi shows
+/// behind its own Open button, are the person's decisions. An AI connection
+/// keeps or clears what is stored; a new address or link is refused with the
+/// page where the person enters it. Keeping the address keeps it exactly as
+/// stored, so `parsed` is rewritten to the stored form.
+async fn refuse_agent_new_address(
+    access: &AgentAccess,
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    stored: &ConnectionSummary,
+    parsed: &mut SetChatPushInput,
+) -> bilibi_agent_api::Result<()> {
+    if scope.agent().is_none() {
+        return Ok(());
+    }
+    let new_push = match parsed.push_url.as_deref().map(sanitize_push_url_display) {
+        Some(display) if stored.chat_push_url.as_deref() == Some(display.as_str()) => {
+            parsed.push_url = Some(display);
+            false
+        }
+        Some(_) => true,
+        None => false,
+    };
+    let new_link = matches!(
+        &parsed.app_url,
+        Some(Some(link)) if stored.chat_app_url.as_deref() != Some(link.as_str())
+    );
+    if !new_push && !new_link {
+        return Ok(());
+    }
+    let instance = Instance::resolve(&access.settings, client).await?;
+    let page = format!(
+        "{}/settings/ai-connections",
+        instance.origin.trim_end_matches('/')
+    );
+    Err(if new_push {
+        invalid(
+            "push_url",
+            format!(
+                "Only a person can choose where chat messages are sent. Ask them to enter this address under Chat delivery at {page}, then send it again with rotate_secret: true to receive the signing secret."
+            ),
+        )
+    } else {
+        invalid(
+            "app_url",
+            format!(
+                "Only a person can set the link behind the Open button. Ask them to enter it under Chat delivery at {page}."
+            ),
+        )
+    })
+}
+
 struct SetChatPush;
 
 impl WriteHandler for SetChatPush {
@@ -180,11 +237,12 @@ impl WriteHandler for SetChatPush {
             let access = &ready()?.access;
             crate::own_connection_access(scope).map_err(map_oauth_error)?;
             let sql = client.sql_client().await?;
-            let parsed = parse_and_validate(access, sql, scope, input).await?;
+            let mut parsed = parse_and_validate(access, sql, scope, input).await?;
             let summary = access
                 .live_connection_summary_on(sql, scope, parsed.id)
                 .await
                 .map_err(map_oauth_error)?;
+            refuse_agent_new_address(access, sql, scope, &summary, &mut parsed).await?;
             let will_generate_secret = parsed.push_url.is_some()
                 && (!summary.chat_push_configured || parsed.rotate_secret);
             let sanitized = parsed.push_url.as_deref().map(sanitize_push_url_display);
@@ -224,7 +282,14 @@ impl WriteHandler for SetChatPush {
         Box::pin(async move {
             let access = &ready()?.access;
             crate::own_connection_access(scope).map_err(map_oauth_error)?;
-            let parsed = parse_and_validate(access, tx.sql(), scope, input).await?;
+            let mut parsed = parse_and_validate(access, tx.sql(), scope, input).await?;
+            if scope.agent().is_some() {
+                let stored = access
+                    .live_connection_summary_on(tx.sql(), scope, parsed.id)
+                    .await
+                    .map_err(map_oauth_error)?;
+                refuse_agent_new_address(access, tx.sql(), scope, &stored, &mut parsed).await?;
+            }
             let result = access
                 .set_chat_push_in_tx(tx, scope, parsed)
                 .await
@@ -257,13 +322,13 @@ fn input_schema() -> Value {
                 "type": "string",
                 "nullable": true,
                 "maxLength": 2048,
-                "description": "HTTPS webhook URL that receives signed chat.message POST events, or null to clear push delivery and its secret."
+                "description": "HTTPS webhook URL that receives signed chat.message POST events, or null to clear push delivery and its secret. Only a person sets a new address, under Chat delivery on AI Connect; on API/MCP calls send the stored address to keep it (with rotate_secret to receive a fresh secret) or null to clear it."
             },
             "app_url": {
                 "type": "string",
                 "nullable": true,
                 "maxLength": 2048,
-                "description": "Optional https://, claude://, or claude-cli:// deep link used for the Open button when push delivery is not configured."
+                "description": "Optional https://, claude://, or claude-cli:// deep link used for the Open button when push delivery is not configured. Only a person sets a new link, under Chat delivery on AI Connect; on API/MCP calls leave it out to keep it or send null to clear it."
             },
             "rotate_secret": {
                 "type": "boolean",
@@ -311,7 +376,7 @@ inventory::submit! {
             operations: &[Operation {
                 key: SET_CHAT_PUSH,
                 title: "Configure AI Chat push delivery",
-                summary: "Set, rotate, or clear the signed webhook push URL and optional app link for an AI connection. Returns a one-time HMAC-SHA256 signing_secret when enabling push or when rotate_secret is true.",
+                summary: "Keep, rotate, or clear the signed webhook push URL and optional app link for an AI connection. A person enters a new address or link under Chat delivery on AI Connect. Returns a one-time HMAC-SHA256 signing_secret when rotate_secret is true.",
                 keywords: &["ai", "chat", "push", "webhook", "signing secret", "connection"],
                 capability: SIGNED_IN,
                 input: input_schema,

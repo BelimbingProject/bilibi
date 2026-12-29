@@ -257,7 +257,7 @@ struct IndexView {
 struct ShowView<'a> {
     flash: FlashMap<'a>,
     exchange_id: &'a str,
-    all_link: Html,
+    back_href: &'a str,
     facts: Html,
     can_payload: bool,
     can_delete: bool,
@@ -408,7 +408,7 @@ impl Index {
                 .any(|field| field.column == Some(shown.id.as_str()))
                 && !row.slots.contains_key(&shown.id)
         }) {
-            for (field, value) in exchange_facts(display, exchange, "exchange-time")? {
+            for (field, value) in exchange_facts(display, exchange, None, "exchange-time")? {
                 if let Some(column) = field.column {
                     row.slots.entry(column.into()).or_insert(value);
                 }
@@ -691,30 +691,40 @@ impl Show {
         self.flash = Some((kind, message));
     }
 
-    fn facts(display: &DisplayContext, exchange: &Summary) -> Result<Html> {
+    fn facts(
+        display: &DisplayContext,
+        exchange: &Summary,
+        names: Option<&BTreeMap<String, String>>,
+    ) -> Result<Html> {
         render(Facts {
             id: "exchange-facts",
-            items: exchange_facts(display, exchange, "exchange-time")?
+            items: exchange_facts(display, exchange, names, "exchange-time")?
                 .into_iter()
                 .map(|(field, value)| field.fact(value))
                 .collect(),
         })
     }
 
-    async fn render(&mut self, db: &Db, scope: &Scope) -> Result<String> {
-        let client = db.get().await?;
-        let exchange = self
-            .pages
-            .integration
-            .get(&**client, scope, &self.id)
+    async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        let (exchange, display, can_payload, can_delete) = {
+            let client = db.get().await?;
+            let exchange = self
+                .pages
+                .integration
+                .get(&**client, scope, &self.id)
+                .await?;
+            let display = self.pages.context(&**client, scope).await?;
+            let can_payload = bilibi_authz::decide(&**client, scope, PAYLOAD)
+                .await?
+                .allowed;
+            let can_delete = bilibi_authz::decide(&**client, scope, DELETE)
+                .await?
+                .allowed;
+            (exchange, display, can_payload, can_delete)
+        };
+        let names = EXCHANGES
+            .names(db, scope, &REFERENCES, std::slice::from_ref(&exchange.id))
             .await?;
-        let display = self.pages.context(&**client, scope).await?;
-        let can_payload = bilibi_authz::decide(&**client, scope, PAYLOAD)
-            .await?
-            .allowed;
-        let can_delete = bilibi_authz::decide(&**client, scope, DELETE)
-            .await?
-            .allowed;
         let mut flash = NO_FLASH;
         if let Some((kind, message)) = &self.flash {
             match kind {
@@ -744,8 +754,8 @@ impl Show {
         ShowView {
             flash,
             exchange_id: &exchange.id,
-            all_link: Html::raw(format!(r#"<a href="{INDEX_PATH}">All exchanges</a>"#)),
-            facts: Self::facts(&display, &exchange)?,
+            back_href: INDEX_PATH,
+            facts: Self::facts(&display, &exchange, names.get(&exchange.id))?,
             can_payload,
             can_delete,
             payload: self.payload.as_deref(),
@@ -876,7 +886,7 @@ impl Page<Scope, Error> for Pages {
     fn title(&self, operation: &str) -> Option<&'static str> {
         Some(match operation {
             "exchanges" => "API exchanges",
-            "exchange" => "API Exchange",
+            "exchange" => "API exchange",
             _ => return None,
         })
     }
@@ -946,8 +956,10 @@ bilibi_ui::record_fields! { "base/integration", pub(crate) mod fields {
 fn exchange_facts(
     display: &DisplayContext,
     exchange: &Summary,
+    names: Option<&BTreeMap<String, String>>,
     time_id: &str,
 ) -> Result<Vec<(bilibi_ui::RecordField, Html)>> {
+    let named = |column: &str| names.and_then(|map| map.get(column)).map(String::as_str);
     let owner = match (&exchange.owner_type, exchange.owner_id) {
         (None, None) => "—".to_owned(),
         (kind, id) => format!(
@@ -983,19 +995,25 @@ fn exchange_facts(
         (
             fields::TENANT,
             Html::text(
-                &exchange
-                    .tenant_id
-                    .map_or_else(|| "Unknown / system".to_owned(), |id| id.to_string()),
+                named("tenant_id").unwrap_or(
+                    &exchange
+                        .tenant_id
+                        .map_or_else(|| "Unknown / system".to_owned(), |id| id.to_string()),
+                ),
             ),
         ),
         (fields::OWNER, Html::text(&owner)),
         (
             fields::USER_ID,
-            text(exchange.user_id.map(|v| v.to_string())),
+            named("user_id")
+                .map(Html::text)
+                .unwrap_or_else(|| text(exchange.user_id.map(|v| v.to_string()))),
         ),
         (
             fields::IMPERSONATOR,
-            text(exchange.impersonator_id.map(|v| v.to_string())),
+            named("impersonator_id")
+                .map(Html::text)
+                .unwrap_or_else(|| text(exchange.impersonator_id.map(|v| v.to_string()))),
         ),
         (fields::CONNECTION, dash(exchange.connection_id.as_deref())),
         (fields::AGENT, dash(exchange.agent_id.as_deref())),
