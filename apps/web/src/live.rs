@@ -1323,7 +1323,7 @@ impl<S: Side> Session<S> {
                 }
                 self.sent.insert(target.to_owned(), digest);
             }
-            // The browser replaced the target with the refusal.
+            // A failed render may not match the last digest.
             Some("error") => {
                 self.sent.remove(target);
             }
@@ -2302,12 +2302,12 @@ impl<S: Side> Session<S> {
                             crate::redacted(&app.credential_paths, &self.path)
                         );
                     }
-                    self.panels.remove(&id);
                     // A refused panel is not the parent's failure: it becomes
                     // an empty anchor, quietly, beside the parent's own reply.
                     // A notice here would repeat on every parent event and
                     // refresh, for a panel the person did not touch.
                     if matches!(error, Error::Forbidden | Error::NotFound) {
+                        self.panels.remove(&id);
                         messages.push(fragment(
                             &id,
                             LiveBody {
@@ -2316,7 +2316,7 @@ impl<S: Side> Session<S> {
                             },
                         ));
                     } else {
-                        messages.push(json!({"type":"error", "target":id, "message":error.to_string(), "clear":true}));
+                        messages.push(json!({"type":"error", "target":id, "message":live_error(&error), "clear":false}));
                     }
                 }
             }
@@ -3021,16 +3021,15 @@ fn events(pushes: &[(&'static str, Value)]) -> Value {
         .map(|(name, detail)| json!({"name":name, "detail":detail}))
         .collect()
 }
-fn fatal(error: &Error) -> bool {
-    matches!(
-        error,
-        Error::Unauthorized
-            | Error::Forbidden
-            | Error::NotFound
-            | Error::Database(_)
-            | Error::Pool(_)
-            | Error::Internal
-    )
+fn live_error(error: &Error) -> String {
+    match error {
+        Error::Forbidden => bilibi_ui::forbidden("perform this action"),
+        Error::NotFound => "This item is no longer available. Check your selection.".into(),
+        _ if crate::server_fault(error) => {
+            "The server could not confirm the result. Check the record before trying again.".into()
+        }
+        _ => error.to_string(),
+    }
 }
 
 /// Sends the browser back through the address it holds: the page's own guard
@@ -3377,8 +3376,8 @@ pub async fn run<S: Side>(
             reload(&mut socket, &session.reload_address()).await;
             break;
         }
-        let (messages, close) = match result {
-            Ok(messages) => (messages, false),
+        let messages = match result {
+            Ok(messages) => messages,
             Err(error) => {
                 if crate::server_fault(&error) {
                     bilibi_module_registry::server_log!(
@@ -3387,27 +3386,37 @@ pub async fn run<S: Side>(
                         crate::redacted(&app.credential_paths, &session.path)
                     );
                 }
-                let panel = target != "page" && target != "shell";
-                let clear = fatal(&error);
-                let parent_denied =
-                    session.page.is_some() && session.scope(db, &app, &token).await.is_err();
-                if session.stale {
+                // Refusing a write does not withdraw access to the page. Only
+                // a denied route or a lost session goes back through HTTP.
+                let parent_denied = session.page.is_some()
+                    && matches!(
+                        session.scope(db, &app, &token).await,
+                        Err(Error::Forbidden | Error::Unauthorized | Error::NotFound)
+                    );
+                // A background read can also discover that the record
+                // itself is no longer visible under a still-allowed route.
+                let lost_record = session.background
+                    && target == "page"
+                    && matches!(error, Error::Forbidden | Error::NotFound);
+                if session.stale || parent_denied || lost_record {
                     keep = false;
                     drop(unit);
                     reload(&mut socket, &session.reload_address()).await;
                     break;
                 }
-                let close = clear && (!panel || parent_denied);
-                if panel && clear {
+                let clear = target != "page"
+                    && target != "shell"
+                    && matches!(error, Error::Forbidden | Error::NotFound);
+                if clear {
                     session.panels.remove(&target);
                     session.shell.remove(&target);
                 }
-                (
-                    vec![
-                        json!({"type":"error", "target":if close {"app"} else {&target}, "message":error.to_string(), "clear":clear}),
-                    ],
-                    close,
-                )
+                let message = if session.page.is_none() && crate::server_fault(&error) {
+                    "The page could not connect. Reload to try again.".into()
+                } else {
+                    live_error(&error)
+                };
+                vec![json!({"type":"error", "target":target, "message":message, "clear":clear})]
             }
         };
         // The unit ends before the answer goes out: a slow browser never
@@ -3470,10 +3479,6 @@ pub async fn run<S: Side>(
                     break;
                 }
             }
-        }
-        if close {
-            keep = false;
-            break;
         }
     }
     // A page that is still usable waits briefly for its browser to reconnect;

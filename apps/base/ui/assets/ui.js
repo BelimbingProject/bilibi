@@ -187,7 +187,7 @@
     }
   }
 
-  function showLocalFlash({kind = 'info', title = '', message = '', link = null, autoDismiss = null, binding = null, forwarded = false} = {}) {
+  function showLocalFlash({kind = 'info', title = '', message = '', link = null, autoDismiss = null, binding = null, forwarded = false, modal = null} = {}) {
     const normalizedKind = TOAST_KINDS.includes(kind) ? kind : 'info';
     const text = String(message || '').trim();
     if (!text) return false;
@@ -196,7 +196,7 @@
     const dedupKey = toastDedupKey(normalizedKind, heading, text, safeLink);
 
     const pageGroup = document.getElementById('flash-group');
-    if (pageGroup && !isToastDelegated()) {
+    if (!modal && pageGroup && !isToastDelegated()) {
       for (const node of pageGroup.querySelectorAll('[data-flash]:not([hidden]):not([data-dismissing="true"])')) {
         const info = extractFlash(node);
         if (info && toastDedupKey(info.kind, info.title, info.message, info.link) === dedupKey) {
@@ -208,7 +208,7 @@
 
     const region = document.getElementById('live-feedback');
     const template = region?.querySelector(`[data-local-flash-template="${normalizedKind}"]`);
-    const outlet = region?.querySelector('[data-local-flash-outlet]');
+    const outlet = modal || region?.querySelector('[data-local-flash-outlet]');
     if (!template || !outlet) return false;
 
     for (const node of outlet.querySelectorAll('[data-flash]:not([hidden]):not([data-dismissing="true"])')) {
@@ -246,8 +246,13 @@
       }
     }
     attachBinding(el, binding);
-    outlet.append(el);
-    scheduleToastAlignment();
+    if (modal) {
+      modal.replaceChildren(el);
+      modal.scrollIntoView({block: 'nearest'});
+    } else {
+      outlet.append(el);
+      scheduleToastAlignment();
+    }
     return true;
   }
 
@@ -1035,8 +1040,11 @@
       const normalizedKind = TOAST_KINDS.includes(kind) ? kind : 'info';
       const text = String(message || '').trim();
       if (!text) return false;
+      // The page behind an open dialog is inert, including its toast rail.
+      const modal = normalizedKind === 'error' && (document.activeElement?.closest('dialog:modal')
+        ?.querySelector('[data-modal-error]') || document.querySelector('dialog:modal [data-modal-error]'));
       const host = framedHost();
-      if (host) {
+      if (host && !modal) {
         return postToastToHost(host, {
           flashId: '',
           kind: normalizedKind,
@@ -1049,6 +1057,7 @@
         });
       }
       return showLocalFlash({
+        modal,
         kind: normalizedKind,
         title: typeof options.title === 'string' ? options.title : '',
         message: text,

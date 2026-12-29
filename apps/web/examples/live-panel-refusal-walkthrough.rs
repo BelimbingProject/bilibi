@@ -125,6 +125,9 @@ impl LiveState<Scope, Error> for PageState {
         Box::pin(async move {
             if let LiveInput::Event(event) = request.input {
                 match event["type"].as_str() {
+                    Some("refused") => return Err(Error::Forbidden),
+                    Some("missing") => return Err(Error::NotFound),
+                    Some("failed") => return Err(Error::Internal),
                     Some("open") => self.open = true,
                     Some("cancel") => self.open = false,
                     Some("write") => {
@@ -363,16 +366,35 @@ async fn main() -> Result<()> {
         saw.join(", "),
     );
 
+    for (id, event) in [(2, "refused"), (3, "missing"), (4, "failed")] {
+        let reply = send(
+            &mut socket,
+            json!({"type": "event", "target": "page", "payload": {"type": event}, "request_id": id}),
+        )
+        .await?;
+        run.expect(
+            "a failed action leaves the page open on the same socket",
+            answered(&reply, id)
+                && reply.iter().any(|frame| {
+                    frame["type"] == "error"
+                        && frame["target"] == "page"
+                        && frame["clear"] == false
+                        && frame["message"] != "Sign in again"
+                }),
+            summary(&reply).join(", "),
+        );
+    }
+
     println!("== the page's own action beside a refusing panel");
     let reply = send(
         &mut socket,
-        json!({"type": "event", "target": "page", "payload": {"type": "open"}, "request_id": 2}),
+        json!({"type": "event", "target": "page", "payload": {"type": "open"}, "request_id": 5}),
     )
     .await?;
     let saw = summary(&reply);
     run.expect(
         "the action is answered under its request with its confirmation",
-        answered(&reply, 2) && confirming(&reply),
+        answered(&reply, 5) && confirming(&reply),
         saw.join(", "),
     );
     run.expect(
@@ -387,7 +409,7 @@ async fn main() -> Result<()> {
     );
     send(
         &mut socket,
-        json!({"type": "event", "target": "page", "payload": {"type": "cancel"}, "request_id": 3}),
+        json!({"type": "event", "target": "page", "payload": {"type": "cancel"}, "request_id": 6}),
     )
     .await?;
 
@@ -395,13 +417,13 @@ async fn main() -> Result<()> {
     WITHDRAWN.store(true, Ordering::SeqCst);
     let reply = send(
         &mut socket,
-        json!({"type": "event", "target": "page", "payload": {"type": "open"}, "request_id": 4}),
+        json!({"type": "event", "target": "page", "payload": {"type": "open"}, "request_id": 7}),
     )
     .await?;
     let saw = summary(&reply);
     run.expect(
         "the action still opens its confirmation",
-        answered(&reply, 4) && confirming(&reply),
+        answered(&reply, 7) && confirming(&reply),
         saw.join(", "),
     );
     run.expect(
@@ -413,13 +435,13 @@ async fn main() -> Result<()> {
     println!("== a page action that may have written");
     let reply = send(
         &mut socket,
-        json!({"type": "event", "target": "page", "payload": {"type": "write"}, "request_id": 5}),
+        json!({"type": "event", "target": "page", "payload": {"type": "write"}, "request_id": 8}),
     )
     .await?;
     let saw = summary(&reply);
     run.expect(
         "the page comes with the shell and the permitted panel",
-        answered(&reply, 5) && has(&saw, "page") && !body_only(&reply) && has(&saw, SHOWN),
+        answered(&reply, 8) && has(&saw, "page") && !body_only(&reply) && has(&saw, SHOWN),
         saw.join(", "),
     );
 
