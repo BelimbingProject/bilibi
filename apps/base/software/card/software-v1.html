@@ -301,10 +301,22 @@ function installedLine() {
     '.',
   ]);
 }
+function nightlyLine(nightly) {
+  if (!nightly) return null;
+  const good = nightly.last_good;
+  const problem = {
+    not_set_up: 'This server has no nightly backup.',
+    failed: 'The last backup failed.' + (nightly.reason ? ' ' + nightly.reason : ''),
+    late: 'This server has no backup from the last two days.',
+    off: 'Nightly backup is off.',
+  }[nightly.state];
+  return el('p', { class: 'small', text: 'Last good nightly backup: ' + (good ? good.at + ', ' + good.bytes + ' bytes' : 'none yet') + '.' + (problem ? ' ' + problem : '') });
+}
 function backupView() {
   const data = state.data;
   return el('div', { class: 'card stack', id: 'backups' }, [
     el('h2', { text: 'Backups' }),
+    nightlyLine(data.nightly_backup),
     el('p', { class: 'small', text: data.backup_rule || '' }),
     ...(data.backups || []).map((b) => el('p', { class: 'small', text: 'Backup before ' + b.kind + ' job ' + b.job + ': ' + (b.at || 'time not recorded') + ', ' + (b.bytes == null ? 'size not recorded' : b.bytes + ' bytes') + (b.file ? '. File on this server: ' + b.file : '') })),
     !(data.backups || []).length ? el('p', { class: 'small muted', text: 'No backup has been recorded for the ten most recent jobs.' }) : null,

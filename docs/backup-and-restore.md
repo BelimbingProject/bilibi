@@ -44,6 +44,8 @@ To change these, open **Administration › System › Settings** and search for 
 
 Older backups are deleted after each good backup, but the last good one is never deleted. The disk needs room for one more copy of the database while a backup is checked; a backup that would not fit stops first and says how much space it needs.
 
+**Administration › System › Software › Releases** shows the last good backup. The page warns you when a backup failed, or when there is none from the last two days.
+
 To see the last runs: `journalctl -u bilibi-backup@production`.
 
 ## Restore
