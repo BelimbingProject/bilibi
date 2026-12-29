@@ -12,6 +12,7 @@ mod list;
 mod panel;
 mod portal;
 mod record;
+mod reminder;
 mod sharing;
 
 pub use export::Files;

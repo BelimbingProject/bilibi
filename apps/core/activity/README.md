@@ -84,6 +84,7 @@ Every write runs in the caller's `MutationTransaction` with its sealed scope and
 | `close_and_create_new` | Closes, and returns an unsaved copy with the same values and guests |
 | `delete` | Soft delete, fenced on `version` |
 | `delete_related(id, related)` | For the owner of `related` (Core Document's expiry reminder), after its own authorization: removes task `id` when it is still about `related`, whoever created it; a task already gone is left alone |
+| `related_tasks_on(client, scope, items)` | Batch-checks linked tasks on the caller's connection for link integrity, caller visibility, current assignee, due time and whether alerts can run without disclosing private task details |
 | `create_person_guest(id, guest_id, name)` | Creates a Core person from an email-address guest (`core/person` creation, under the actor's own right to create people) and makes the guest that person instead of the address, keeping their answer and invitation. Refused when a person already has the address |
 | `reminder_defaults`, `set_reminder_defaults` | The reader's own default offsets and email choice ([Reminders](#reminders)) |
 | `add_guest`, `remove_guest` | Invites an active account, a person the actor may view or an email address (at most 50 guests); removes anyone but the assignee (`AssigneeNotRemovable`). No version; the activity is locked |

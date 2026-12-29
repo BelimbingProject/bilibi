@@ -278,8 +278,19 @@ async fn main() -> Result<()> {
         .await?;
     assert_eq!(
         read["result"]["expiry_reminder"],
-        json!({"status":"missing"})
+        json!({"status":"missing","reason":"no_activity_access"})
     );
+    let needs = registry
+        .read(
+            db,
+            &scope_c1,
+            "core.document.list",
+            &json!({"expiry":"needs_reminder"}),
+        )
+        .await?;
+    assert!(needs["result"]["documents"]
+        .as_array()
+        .is_some_and(|rows| rows.iter().any(|row| row["id"] == doc_d.id)));
     db.get().await?.execute(
         "UPDATE principal_capabilities SET is_allowed=true WHERE tenant_id=$1 AND user_id=$2 AND capability='core.activity.manage'",
         &[&scope_c1.tenant(), &scope_c1.user()],
@@ -297,12 +308,26 @@ async fn main() -> Result<()> {
         )
         .await?);
     let task = retried.expiry_activity_id.ok_or("no task after retry")?;
-    let renamed = write!(db, app, scope_c1, "core.document.update", |tx| documents
+    // A second retry of the same date must not create a second reminder.
+    let retried_again = write!(db, app, scope_c1, "core.document.update", |tx| documents
         .update(
             &mut tx,
             &scope_c1,
             doc_d.id,
             retried.version,
+            &Patch {
+                expires_on: Some(Some(tomorrow)),
+                ..Patch::default()
+            }
+        )
+        .await?);
+    assert_eq!(retried_again.expiry_activity_id, Some(task));
+    let renamed = write!(db, app, scope_c1, "core.document.update", |tx| documents
+        .update(
+            &mut tx,
+            &scope_c1,
+            doc_d.id,
+            retried_again.version,
             &Patch {
                 name: Some("Future expiry renamed".into()),
                 ..Patch::default()
@@ -318,6 +343,235 @@ async fn main() -> Result<()> {
     assert_eq!(reminder["activity_id"], task);
     assert_eq!(reminder["assignee_user_id"], scope_c1.user());
     assert!(reminder["due_at"].is_string());
+    assert_eq!(reminder["alerts_can_run"], true);
+
+    // Turn off alerts on the task: open with due_at and alerts_can_run=false can both be true.
+    let activities = app
+        .services
+        .get::<bilibi_activity::Activities>(bilibi_activity::SERVICE)?;
+    let stored_task = activities.get(db, &scope_c1, task).await?;
+    let muted_task = write!(db, app, scope_c1, "core.activity.update", |tx| activities
+        .update(
+            &mut tx,
+            &scope_c1,
+            task,
+            stored_task.version,
+            &bilibi_activity::Patch {
+                reminder_minutes: Some(Some(Vec::new())),
+                ..bilibi_activity::Patch::default()
+            },
+        )
+        .await?);
+    let read_muted = registry
+        .read(db, &scope_c1, "core.document.get", &json!({"id":doc_d.id}))
+        .await?;
+    assert_eq!(read_muted["result"]["expiry_reminder"]["status"], "open");
+    assert_eq!(
+        read_muted["result"]["expiry_reminder"]["alerts_can_run"],
+        false
+    );
+    assert!(read_muted["result"]["expiry_reminder"]["due_at"].is_string());
+
+    // Complete the task: status becomes closed, and retrying the same date respects it.
+    let _closed_task = write!(db, app, scope_c1, "core.activity.close", |tx| activities
+        .close(&mut tx, &scope_c1, task, muted_task.version)
+        .await?);
+    let read_closed = registry
+        .read(db, &scope_c1, "core.document.get", &json!({"id":doc_d.id}))
+        .await?;
+    assert_eq!(read_closed["result"]["expiry_reminder"]["status"], "closed");
+    let after_closed_retry = write!(db, app, scope_c1, "core.document.update", |tx| documents
+        .update(
+            &mut tx,
+            &scope_c1,
+            doc_d.id,
+            renamed.version,
+            &Patch {
+                expires_on: Some(Some(tomorrow)),
+                ..Patch::default()
+            },
+        )
+        .await?);
+    assert_eq!(after_closed_retry.expiry_activity_id, Some(task));
+
+    // Create a second staff colleague without Activity manage rights to verify
+    // Private reminder, rename preservation, Assign cover, date-correction owner
+    // preservation, and revocation.
+    let colleague_id: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT u.id FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=1 AND i.email='staff@example.test'",
+            &[],
+        )
+        .await?
+        .get(0);
+    db.get()
+        .await?
+        .batch_execute(
+            "WITH p AS (INSERT INTO persons(tenant_id,code,name,kind) SELECT 1,'expiry_staff','Sam Staff','human' WHERE NOT EXISTS (SELECT 1 FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=1 AND i.email='staff@example.test' AND u.person_id IS NOT NULL) RETURNING id)
+             UPDATE users SET person_id=p.id FROM p, user_identities i WHERE users.identity_id=i.id AND users.tenant_id=1 AND i.email='staff@example.test';",
+        )
+        .await?;
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,$1,1) ON CONFLICT DO NOTHING",
+            &[&colleague_id],
+        )
+        .await?;
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed)
+             VALUES(1,$1,'core.document.view',true),(1,$1,'core.document.manage',true),(1,$1,'core.activity.manage',false),(1,$1,'core.activity.view',false)
+             ON CONFLICT(tenant_id,user_id,capability) DO UPDATE SET is_allowed=EXCLUDED.is_allowed",
+            &[&colleague_id],
+        )
+        .await?;
+    // Assign cover before sharing must be refused (never silently grant access).
+    let refused_cover = documents
+        .preview_set_reminder(
+            &**db.get().await?,
+            &scope_c1,
+            doc_d.id,
+            after_closed_retry.version,
+            Some(colleague_id),
+        )
+        .await;
+    assert!(refused_cover.is_err());
+    db.release();
+    // Share the document with the colleague (view + manage).
+    let shared = write!(db, app, scope_c1, "core.document.share", |tx| documents
+        .share(
+            &mut tx,
+            &scope_c1,
+            doc_d.id,
+            &bilibi_document::ShareInput {
+                user_id: colleague_id,
+                can_download: false,
+                can_manage: true,
+                can_share: false,
+                until: None,
+                email: false,
+            },
+        )
+        .await?);
+    let colleague_login = app
+        .user
+        .login(
+            db,
+            "staff@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await?;
+    let colleague_scope: Scope = app.security.guard(db, &colleague_login.token).await?;
+    // Colleague (a document manager without Activity access) sees Private reminder,
+    // and renaming preserves the existing task and owner.
+    let colleague_read = registry
+        .read(
+            db,
+            &colleague_scope,
+            "core.document.get",
+            &json!({"id":doc_d.id}),
+        )
+        .await?;
+    assert_eq!(
+        colleague_read["result"]["expiry_reminder"],
+        json!({"status":"private"})
+    );
+    let colleague_renamed = write!(db, app, colleague_scope, "core.document.update", |tx| {
+        documents
+            .update(
+                &mut tx,
+                &colleague_scope,
+                doc_d.id,
+                after_closed_retry.version,
+                &Patch {
+                    name: Some("Future expiry renamed by colleague".into()),
+                    ..Patch::default()
+                },
+            )
+            .await?
+    });
+    assert_eq!(colleague_renamed.expiry_activity_id, Some(task));
+    assert_eq!(colleague_renamed.expiry_user_id, Some(scope_c1.user()));
+
+    // Assign cover to the colleague via core.document.reminder.set.
+    let covered = write!(db, app, scope_c1, "core.document.reminder.set", |tx| {
+        documents
+            .set_reminder(
+                &mut tx,
+                &scope_c1,
+                doc_d.id,
+                colleague_renamed.version,
+                Some(colleague_id),
+            )
+            .await?
+    });
+    let cover_task = covered.expiry_activity_id.ok_or("no cover task")?;
+    assert_ne!(cover_task, task);
+    assert_eq!(covered.expiry_user_id, Some(colleague_id));
+    // Correcting the expiry date preserves the chosen cover owner where eligible.
+    let next_week = tomorrow
+        .checked_add(jiff::Span::new().days(7))
+        .map_err(|_| "next week")?;
+    let date_fixed = write!(db, app, scope_c1, "core.document.update", |tx| documents
+        .update(
+            &mut tx,
+            &scope_c1,
+            doc_d.id,
+            covered.version,
+            &Patch {
+                expires_on: Some(Some(next_week)),
+                ..Patch::default()
+            },
+        )
+        .await?);
+    assert_eq!(date_fixed.expiry_user_id, Some(colleague_id));
+    assert!(date_fixed.expiry_activity_id.is_some());
+    // Revoking the colleague's access drops the task and surfaces the gap in Needs a reminder.
+    write!(db, app, scope_c1, "core.document.unshare", |tx| documents
+        .unshare(&mut tx, &scope_c1, doc_d.id, shared.grant.id)
+        .await?);
+    let after_revoke = registry
+        .read(db, &scope_c1, "core.document.get", &json!({"id":doc_d.id}))
+        .await?;
+    assert_eq!(
+        after_revoke["result"]["expiry_reminder"],
+        json!({"status":"missing","reason":"access_ended"})
+    );
+    let needs_after = registry
+        .read(
+            db,
+            &scope_c1,
+            "core.document.list",
+            &json!({"expiry":"needs_reminder"}),
+        )
+        .await?;
+    assert!(needs_after["result"]["documents"]
+        .as_array()
+        .is_some_and(|rows| rows.iter().any(|row| row["id"] == doc_d.id)));
+    // Clearing the expiry date clears expiry_reminder to null.
+    let after_revoke_doc = documents.get(db, &scope_c1, doc_d.id).await?;
+    let cleared = write!(db, app, scope_c1, "core.document.update", |tx| documents
+        .update(
+            &mut tx,
+            &scope_c1,
+            doc_d.id,
+            after_revoke_doc.version,
+            &Patch {
+                expires_on: Some(None),
+                ..Patch::default()
+            },
+        )
+        .await?);
+    assert!(cleared.expiry_activity_id.is_none());
+    let read_cleared = registry
+        .read(db, &scope_c1, "core.document.get", &json!({"id":doc_d.id}))
+        .await?;
+    assert!(read_cleared["result"]["expiry_reminder"].is_null());
+    println!("ok   renewal reminders: missing reason, retry idempotency, alerts off, completed, private, cover, revoke, clear");
 
     // Switch session to Company 2 in tenant 1 to file Doc B there.
     app.security

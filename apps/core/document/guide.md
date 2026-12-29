@@ -35,9 +35,9 @@ Use `core.document.customer_share` to let a customer see a document that keeps a
 
 ## Expiry and custom fields
 
-Set `expires_on` in `core.document.create` or `core.document.update`. An empty string clears the date and reminder. Filter the list by `expiry` (`expired` or `soon`).
+Set `expires_on` in `core.document.create` or `core.document.update`. An empty string clears the date and reminder. Filter the list by `expiry` (`expired`, `soon`, or `needs_reminder`).
 
-Check `expiry_reminder` in the saved result or `core.document.get`. A date alone does not guarantee a task. For `open` or `closed`, check `assignee_user_id` and `due_at`. Use `activity_id` with `core.activity.get` for details. A task is not proof of notification. If the status is `unavailable`, ask the person who set the date to check. If it is `missing`, someone who can create tasks can retry a skipped reminder by updating the same date. Check the result again.
+Check `expiry_reminder` in the saved result, `core.document.get`, or `core.document.list`. A date alone does not guarantee a task. For `open` or `closed`, check `assignee_user_id`, `due_at`, and `alerts_can_run` (a task can have a due time while alerts are off). Use `activity_id` with `core.activity.get` for details. A task is not proof of notification. If the status is `private` or `unavailable`, another person owns the task. If it is `missing` or `stale`, use `core.document.reminder.set` with the document's `version` (and optional `assignee_user_id` to assign cover to an active colleague who already has access to the document). Share the document first with `core.document.share` if that colleague does not yet have access.
 
 Tenant-defined custom fields travel as `custom` pairs on create and in `patch`: `{key, value}` with text (null clears), or `{key, values}` with the codes of a several-choices field (an empty list clears). A record field's value is the record's ID, found with `base.records.search`. `core.document.get` returns them with labels, types and, for a record field, its `target` kind; it never names the record, so use `base.records.resolve`.
 
