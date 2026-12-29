@@ -3,6 +3,7 @@
 //!
 //! Against a disposable database on Staging (ordinary step-up is off in Dev):
 //!
+//! - before enrolment, the form offers setup and disables Send;
 //! - outside the window the invite form renders the six-box field;
 //! - a missing code and a wrong code send nothing and keep the typed name;
 //! - Cancel sends nothing;
@@ -143,6 +144,35 @@ async fn main() -> Result<()> {
         .await
         .map_err(internal)?;
     let owner = app.security.guard(db, &login.token).await?;
+    db.release();
+    let router = bilibi_web::staff_router(app.clone());
+    tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await;
+    });
+    let mut run = Run { failures: 0 };
+    {
+        let mut socket = connect(&addr, &host, &login.token).await?;
+        let mounted = ask(
+            &mut socket,
+            json!({"type":"mount","path":PATH,"params":{},"request_id":1}),
+        )
+        .await?;
+        let page = html(&mounted);
+        run.expect(
+            "before enrolment the inviter can set up 2FA and cannot send yet",
+            page.contains("data-step-up-setup")
+                && page.contains("Set up 2FA before you can send this invitation.")
+                && page
+                    .split_once("id=\"invitation-send\"")
+                    .and_then(|(_, rest)| rest.split_once('>'))
+                    .is_some_and(|(attrs, _)| attrs.contains(" disabled")),
+            format!("type {}", mounted["type"]),
+        );
+    }
     let enrollment = app
         .user
         .begin_two_factor(db, &owner, bilibi_walkthrough_fixture::PASSWORD)
@@ -174,15 +204,6 @@ async fn main() -> Result<()> {
         &[&session],
     ).await?;
     db.release();
-    tokio::spawn(async move {
-        let _ = axum::serve(
-            listener,
-            bilibi_web::staff_router(app)
-                .into_make_service_with_connect_info::<std::net::SocketAddr>(),
-        )
-        .await;
-    });
-    let mut run = Run { failures: 0 };
     let mut socket = connect(&addr, &host, &token).await?;
     let mut request_id = 1i64;
     let mounted = ask(

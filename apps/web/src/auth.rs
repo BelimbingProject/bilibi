@@ -28,7 +28,7 @@ use serde::Deserialize;
 use std::{collections::HashMap, net::SocketAddr};
 
 const PASSWORD_RESET_AND_AI_DISCONNECTED: &str =
-    "Your password has been reset. This also disconnects your AI bots.";
+    "Your password has been reset. Sign in with the new one.";
 
 const BLANK: &str = "can't be blank";
 const EMAIL_FORMAT: &str = "must be a valid email address";

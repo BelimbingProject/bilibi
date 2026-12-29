@@ -21,6 +21,7 @@ struct Form<'a> {
     email: Html,
     company: Html,
     roles: Html,
+    setup_required: bool,
     step_up: Html,
     submit: Html,
     cancel: Html,
@@ -248,7 +249,9 @@ impl Invite {
             .placeholder("e.g. alex@example.com")
             .required();
         if self.replacing.is_some() {
-            email_field = email_field.readonly();
+            email_field = email_field.readonly().hint(
+                "To use a different email address, revoke this invitation and send a new one.",
+            );
         }
         let email = render(&email_field)?;
         let company_label = self
@@ -328,6 +331,7 @@ impl Invite {
         if matches!(prompt, InlinePrompt::Hidden) {
             self.step_up_error.clear();
         }
+        let setup_required = matches!(prompt, InlinePrompt::Setup { .. });
         let step_up = render_step_up(&prompt, &self.step_up_error)?;
         let replacing = self.replacing.as_ref().map(|(_, name, _)| {
             format!("{name} has not accepted yet. Change the roles and send again: the new invitation replaces the open one, and its earlier link stops working.")
@@ -349,12 +353,16 @@ impl Invite {
             email,
             company,
             roles,
+            setup_required,
             step_up,
             submit: render(&Button {
                 id: "invitation-send",
                 button_type: "submit",
                 variant: ButtonVariant::Primary,
-                disabled: !can_invite || self.invited || !self.withheld.is_empty(),
+                disabled: !can_invite
+                    || self.invited
+                    || !self.withheld.is_empty()
+                    || setup_required,
                 working: "Sending…",
                 body: Html::text("Send invitation"),
                 ..Button::default()
