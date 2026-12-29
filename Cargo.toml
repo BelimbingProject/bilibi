@@ -63,6 +63,8 @@ rustls-native-certs = "0.8"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "http2"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1.0.9"
+prost = "0.14"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 # Authenticator two-factor (Core User): RFC 6238 over RustCrypto SHA-1, the
 # base32 key, the otpauth label and the QR code drawn server-side as SVG.
 sha1 = "0.11"
@@ -147,6 +149,7 @@ bilibi-system = { path = "apps/base/system" }
 bilibi-system-instance = { path = "apps/base/system/instance" }
 bilibi-table-columns = { path = "apps/base/table_columns" }
 bilibi-system-agent = { path = "apps/base/system_agent" }
+bilibi-telemetry = { path = "apps/base/telemetry" }
 bilibi-tenancy = { path = "apps/base/tenancy" }
 bilibi-tiling = { path = "apps/base/tiling" }
 bilibi-personal-data = { path = "apps/base/personal_data" }

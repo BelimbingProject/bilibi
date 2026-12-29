@@ -58,7 +58,8 @@ pub(super) enum Block {
 pub(super) struct Column {
     pub field: String,
     pub heading: Option<String>,
-    #[serde(skip)]
+    /// Right-align this column even when the fact is text the owner already worded.
+    #[serde(default)]
     pub numeric: bool,
 }
 
@@ -307,7 +308,10 @@ fn validate_table(table: &PrintField, language: &str, columns: &mut [Column]) ->
     for column in columns {
         let field = scalar(fields, &column.field)?;
         resolve_label(field, language, &mut column.heading)?;
-        column.numeric = matches!(
+        // Integer, decimal and money columns align right on their own.
+        // A text column aligns right only when the layout says so, and
+        // the fact is still printed as the owner wrote it.
+        column.numeric |= matches!(
             field.kind,
             PrintKind::Integer | PrintKind::Decimal | PrintKind::Money
         );

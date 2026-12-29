@@ -4,10 +4,20 @@ Every Domain or Extension repository runs the Platform's gates with itself mount
 
 | Where | Workflow | Platform | Domain or Extension |
 | --- | --- | --- | --- |
-| Domain or Extension repository | `ci.yml` here, copied to `.github/workflows/ci.yml` | pinned in `.github/bilibi-revision` | the change |
+| Domain or Extension repository | `ci.yml` here, copied to `.github/workflows/ci.yml`; it calls the shared [`domain.yml`](../../.github/workflows/domain.yml) on `main` | pinned in `.github/bilibi-revision` | the change |
 | Domain or Extension repository | `platform-reuse.yml` here, copied unchanged to `.github/workflows/platform-reuse.yml` | `main` (the reuse rules only) | the change |
 | Domain or Extension repository | `interface-copy.yml` here, copied unchanged to `.github/workflows/interface-copy.yml` | `main` (the copy check only) | the change |
 | Bilibi | `.github/workflows/domains.yml` (stable check `Official compatibility`) | the change | selected `main`, companion branch, or release commit |
+
+- **The copied `ci.yml` only says what to mount.** The steps are in the shared `domain.yml`, so a fix to them reaches every repository without a copy. Gates belong in `scripts/domain-ci.sh`, which each repository runs at its pinned Platform revision.
+
+| `with:` input | Use it to |
+| --- | --- |
+| `container_id` | Name the folder this repository mounts as (required) |
+| `container_role` | Say `extensions` for an Extension |
+| `beside` | Mount official containers next to yours, as `domains/people` |
+| `build_args` | Build your own proof binaries with the app |
+| `after` | Run them after the gates; binaries are in `$BILIBI_BUILD_DIR` |
 
 - Both workflows call `scripts/domain-ci.sh`. Each phase checks module discovery and CSS compilation and coverage (the stylesheet it builds is compiled in through `BILIBI_DEV_CSS`, as `./bilibi` does), then resolves and pins `Cargo.lock`. `DOMAIN_CI_PHASE=lint` runs the [source rules](#what-the-check-refuses), fmt and Clippy (`-D warnings`) without PostgreSQL; when a mounted container provides `fixtures/walkthrough/Cargo.toml`, the lint phase also format-checks and Clippy-checks that walkthrough workspace (`--locked` when it carries its own `Cargo.lock`, otherwise seeded from the composed `Cargo.lock` against the Platform pin) without running the walkthroughs against PostgreSQL. `DOMAIN_CI_PHASE=build` builds the binary, migrates a fresh database, applies production seeds, boots the app, loads `GET /` and runs the [page budget](#page-budget). The default `all` phase combines lint and build. Set `DATABASE_URL` to an empty PostgreSQL 18 database for `all` or `build`.
 - `DOMAIN_CI_BUILD=release` is the script default and builds the composed release `bilibi-web` (`cargo build --release --locked -p bilibi-web`), skipping disposable walkthrough fixtures that Clippy (`--all-targets`) already checked. `DOMAIN_CI_BUILD=check` builds the composed debug `bilibi-web` for the boot check.
@@ -17,7 +27,7 @@ Every Domain or Extension repository runs the Platform's gates with itself mount
 - A Bilibi pull request declares `Breaking: no` or `Breaking: yes` in its body. `Breaking: no` passes **Official compatibility** without mounting, whatever it changes: a non-breaking Platform change is never checked against a Domain or Extension. `Breaking: yes` needs a `Bilibi-Companion:` branch for every official entry and mounts each one; a change whose files cannot affect a mount is still skipped. The paths are in [`docs/versions.md`](../versions.md#tested-sets), and companion branches in [Platform changes and companion PRs](../versions.md#platform-changes-and-companion-prs). The nightly run on `main` runs at 18:47 UTC in `Asia/Kuala_Lumpur` (where it is already tomorrow) and reports drift without blocking a pull request.
 - If a Platform change breaks an official Domain or Extension, follow the [companion-PR convention](../versions.md#platform-changes-and-companion-prs). Keep every entry required. The Connector pull request can also use `Bilibi-Companion: domains/people=<branch>` for its check with People mounted. Pushes and release tags use People `main`.
 - See [tested-set recording](../versions.md#tested-sets) for manual and Release workflow runs.
-- A Domain or Extension tag `vX.Y.Z` runs these gates. Bilibi's daily Catalogue workflow then lists the release when the `Mounted in Bilibi` job passed on the tagged commit; the repository needs no secret and opens no pull request. Write `.github/bilibi-platform` (one line, for example `>=0.1.0, <0.2.0`) only when the Platform requirement changes. A repository that is not in the catalogue is never listed. Keep the job named `Mounted in Bilibi`: the Catalogue workflow looks for that check.
+- A Domain or Extension tag `vX.Y.Z` runs these gates. Bilibi's daily Catalogue workflow then lists the release when the `Mounted in Bilibi` check passed on the tagged commit; the repository needs no secret and opens no pull request. Write `.github/bilibi-platform` (one line, for example `>=0.1.0, <0.2.0`) only when the Platform requirement changes. A repository that is not in the catalogue is never listed. Keep the calling job named `Mounted in Bilibi`: GitHub reports it as `Mounted in Bilibi / Gates`, and the Catalogue workflow looks for that check.
 - **Platform reuse** flags added code that looks like what a Base module already does (an approvals table, an HTTP client crate, local time, a timer loop; rules in `scripts/platform-reuse.toml`). It fails until the pull request body says, under `## Platform reuse`, one line per flagged rule: `<id>: uses <base module> (how)` or `<id>: no fit: <reason>`. It reads the script and rules from Bilibi `main`, so a new rule reaches every repository without a copy; the Platform runs the same check in `.github/workflows/platform-reuse.yml`. Map of Base: [`apps/base/CAPABILITIES.md`](../../apps/base/CAPABILITIES.md).
 - **Interface copy** warns on added lines whose user-facing text looks like AI-speak, jargon, glossary synonyms, US spelling, Title Case, dotted internal keys or hand-typed permission refusals (`scripts/interface-copy.py --warn-only`). It reads the script from Bilibi `main` and exits 0 while rolling out across Domains and Extensions; answer warnings under `## Interface copy` in the pull request body. The Platform runs the same script in `.github/workflows/guard-rails.yml` (failing on newly added hand-typed `"You do not have permission"` strings).
 
@@ -39,7 +49,7 @@ A source rule fails only on a problem your change adds. Old problems are counted
 | `Html::raw(` or `\|safe` | A shared component, `Html::text`, or an `Html` value |
 | `Pending::Temporary` | A write declared in `PageWrites` |
 
-The check compares your change with the commit it starts from; for a push to `main`, the commit before the push. A Platform run that mounts your repository only reports these problems. Keep `fetch-depth: 0` on the checkout step in `ci.yml`: without that commit, the check fails in CI.
+The check compares your change with the commit it starts from; for a push to `main`, the commit before the push. A Platform run that mounts your repository only reports these problems. The shared workflow checks out full history for this; a workflow of your own needs `fetch-depth: 0` on its checkout step, or the check fails in CI.
 
 ## Page budget
 
