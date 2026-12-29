@@ -122,7 +122,11 @@ pub(crate) fn arguments(args: Value) -> Result<Value> {
     }
 }
 
-fn require_undo_run(scope: &Scope, registered: &crate::record::Registered, run: &Run) -> Result<()> {
+fn require_undo_run(
+    scope: &Scope,
+    registered: &crate::record::Registered,
+    run: &Run,
+) -> Result<()> {
     if run.record_type != registered.key
         || crate::access::outside_company(scope, registered.company_scoped, run.company)
     {

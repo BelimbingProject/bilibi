@@ -125,7 +125,10 @@ impl BulkData {
         field: &str,
     ) -> std::result::Result<Scope, WriteError> {
         match work_company {
-            None => Err(crate::refused(field, "The original workplace is unavailable.")),
+            None => Err(crate::refused(
+                field,
+                "The original workplace is unavailable.",
+            )),
             Some(0) => Ok(self
                 .authentication
                 .reprove_without_work_company(client, scope)
@@ -135,7 +138,10 @@ impl BulkData {
                 self.reprove_scope(client, scope, company)
                     .await?
                     .ok_or_else(|| {
-                        crate::refused(field, "You need access to the desk where this work started.")
+                        crate::refused(
+                            field,
+                            "You need access to the desk where this work started.",
+                        )
                     })
             }
         }

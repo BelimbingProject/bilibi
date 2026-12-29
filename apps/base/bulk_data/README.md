@@ -65,9 +65,10 @@ inventory::submit! { Contribution::new(bilibi_bulk_data::KEEP_DESK, "core.compan
 ```
 
 - Boot accepts only a tenant-wide type owned by the contributor. Each key has its own declaration.
-- Each pass captures the desk selected when it starts. Continuing, reassigning or undoing it uses that same workplace. With no desk selected, `Scope::current_company()` stays empty. The company that stores the file supplies no authority. Desk-retaining types refuse `company_id`.
+- New import passes, exports and bulk updates capture the selected desk. Continuing or reassigning an import pass or bulk update uses its saved desk. Undo uses the import pass's desk. If the work starts without a desk, `Scope::current_company()` stays empty. The company that stores the file supplies no authority. Desk-retaining types refuse `company_id`.
 - [Queue](../queue/README.md) checks access to that desk on every attempt and before writes. A desk switch leaves queued work in place. Losing access stops the job and prevents continuing it from another desk. The owner still checks its own permissions for each operation.
-- The records, run history and files keep their tenant-wide access rules. Company-scoped jobs use their authorised target company. Older runs with an unknown workplace keep their history. Continuing or undoing a desk-retaining run requires a recorded workplace.
+- The records, run history and files keep their tenant-wide access rules. Company-scoped jobs use their authorised target company.
+- Older desk-retaining runs with an unknown workplace keep their history. Continue and Undo are refused for those runs. An undo already queued for one of those runs stops before processing any more rows, preserving its position and recorded outcomes.
 
 ## Upgrade notes for agents
 
@@ -98,7 +99,7 @@ The create result must return `created_version` (either a top-level property nam
 
 Boot refuses an undo contribution that names another module, a removal operation that a queued job cannot call, or an input without the configured run, id and version properties. Owners should version every edit and check their own dependencies before deletion. See [Records deletion guards](../records/README.md#protect-a-referenced-record-from-deletion) for references from other modules. A version conflict is listed as **Changed; left in place**. Another owner refusal is listed as **Could not remove**, with the reason from the owner.
 
-The undo starts only while the completed or cancelled run is inside `bulk_data.import_undo_days`, which defaults to 7 days. Each created record is removed through the owner operation in one audited transaction. Updated, skipped and action rows are never removed. People can trigger **Undo** either from the `/imports` table's row actions or from the `/imports/{id}` run page (both confirm with `ConfirmDialog`). If a job stops, the run page offers **Resume undo**; records already removed stay removed, and the next job continues with the remaining rows. Core adopters: `core/person` (`core/person.contacts`), `core/affiliation` (`core/affiliation.affiliations`), `core/company` (`core.company.create`), and `core/product` (`core.product.create`).
+The undo starts only while the completed or cancelled run is inside `bulk_data.import_undo_days`, which defaults to 7 days. Each created record is removed through the owner operation in one audited transaction. Updated, skipped and action rows are never removed. People can trigger **Undo** either from the `/imports` table's row actions or from the `/imports/{id}` run page (both confirm with `ConfirmDialog`). If a job stops, the run page offers **Resume undo**; records already removed stay removed, and the next job continues with the remaining rows. For desk-retaining imports, see [Keeping the starter's desk](#keeping-the-starters-desk). Core adopters: `core/person` (`core/person.contacts`), `core/affiliation` (`core/affiliation.affiliations`), `core/company` (`core.company.create`), and `core/product` (`core.product.create`).
 
 ## Owner business results
 
