@@ -1107,10 +1107,15 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
  * notch and leaves 14 px of air below a card header border or preceding
  * sibling; under a page header (`pb-3`, 12 px) the 16 px (`--spacing(4)`)
  * step gives the same 14 px of air. Screen-reader-only headings take no room.
- * The component marks its frame `data-unframed`; no page carries the notch's
- * height. */
+ * The component marks its frame `data-unframed` only when it draws a notch or
+ * a record count there; no page carries the notch's height. */
 [data-table-frame][data-unframed] {
   margin-top: --spacing(7);
+}
+
+/* A table with neither keeps the field gap under a form's buttons. */
+.ui-form + [data-table-frame]:not([data-unframed]) {
+  margin-top: --spacing(3);
 }
 
 /* A titleless card wrapping an unframed table puts the table flush with the
