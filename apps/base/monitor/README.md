@@ -11,6 +11,8 @@ The server runs every check each five minutes. A problem found twice running goe
 | The server disk is almost full | The data folder or the system disk has less free than `monitor.disk_free_percent`. It clears with 2 points to spare. |
 | Background jobs are stuck | A job has been due longer than `monitor.job_wait_minutes` and no slot took it. Jobs waiting their turn in a per-tenant order are not counted. |
 | Email cannot be sent | No mail server is set up, or it refuses the connection or sign-in. |
+| The last backup failed | A server install's nightly backup could not be taken ([`base/software`](../software/README.md)). |
+| No backup in the last two days | The nightly backup is on and has not succeeded for 48 hours. |
 
 ## Settings
 
@@ -24,7 +26,7 @@ All three are under **Server problems** in System Settings, for the server owner
 
 ## Add a check
 
-A module that owns something that can fail unseen, such as a backup, contributes it here. Do not send your own mail about it.
+A module that owns something that can fail unseen contributes it here, as `base/software` does for backups. Do not send your own mail about it.
 
 1. Implement `Check`: return `Some(Problem)` while it is wrong and `None` when it is fine. A `Problem` is a short title and one sentence on what to do.
 2. Register it as a service holding `CheckService`.
