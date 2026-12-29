@@ -419,6 +419,15 @@ async fn main() -> Outcome<()> {
             .await?
             .get(0))
     };
+    let sign_in_of = async |user: i64| -> Outcome<String> {
+        Ok(client
+            .query_one(
+                "SELECT i.email FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.id=$1",
+                &[&user],
+            )
+            .await?
+            .get(0))
+    };
     let recovery_of = async |user: i64| -> Outcome<Option<String>> {
         Ok(client
             .query_one("SELECT recovery_email FROM users WHERE id=$1", &[&user])
@@ -519,13 +528,7 @@ async fn main() -> Outcome<()> {
         recipients(&sent) == [SHARED],
         "one mail, to the verified company address",
     )?;
-    let internal: String = client
-        .query_one(
-            "SELECT i.email FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.id=$1",
-            &[&pat],
-        )
-        .await?
-        .get(0);
+    let internal = sign_in_of(pat).await?;
     check(
         users
             .reset_link_valid(db, &internal, &token(&sent[0])?)
@@ -746,6 +749,22 @@ async fn main() -> Outcome<()> {
         "the authenticator entry shows the work email",
     )?;
     let team = account_of("team").await?;
+    client
+        .execute(
+            "UPDATE users SET work_email='team-contact@company.test' WHERE id=$1",
+            &[&team],
+        )
+        .await?;
+    check(
+        !users.account(db, &scope, team).await?.email_verified
+            && matches!(
+                users
+                    .reset_two_factor_by_email(db, "team-contact@company.test")
+                    .await,
+                Err(TwoFactorEmailError::NotFound)
+            ),
+        "the directory contact is still unverified and cannot select the account",
+    )?;
     check(
         matches!(
             users
@@ -753,7 +772,7 @@ async fn main() -> Outcome<()> {
                 .await,
             Ok(TwoFactorEmailReset::AlreadyOff)
         ),
-        "the server reset finds a verified company address",
+        "the server reset finds the provider-verified address even when the contact differs",
     )?;
     check(
         matches!(
@@ -771,13 +790,7 @@ async fn main() -> Outcome<()> {
         ),
         "an unverified address selects nobody",
     )?;
-    let team_sign_in: String = client
-        .query_one(
-            "SELECT i.email FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.id=$1",
-            &[&team],
-        )
-        .await?
-        .get(0);
+    let team_sign_in = sign_in_of(team).await?;
     client
         .execute(
             "INSERT INTO users(tenant_id,name,status,identity_id) SELECT 2,name,'active',identity_id FROM users WHERE id=$1",
@@ -956,6 +969,40 @@ async fn main() -> Outcome<()> {
             .await
             .is_ok(),
         "the new holder sets a password and signs in",
+    )?;
+
+    // The command exits when recovery returns. Check the mailbox without polling.
+    let notice = |address: &str| -> Outcome<String> {
+        for entry in mailbox.entries()? {
+            let wire = mailbox.read(&entry.id)?;
+            let mail = parse(wire.as_bytes(), &ParseLimits::default())?;
+            if mail.to.iter().any(|to| to.email == address) {
+                return mail.text.ok_or_else(|| "no recovery instructions".into());
+            }
+        }
+        Err("no recovery notice before the command exits".into())
+    };
+    let sky_sign_in = sign_in_of(sky).await?;
+    users
+        .recover_identity_email(db, &sky_sign_in, "sky-contact@company.test")
+        .await?;
+    check(
+        notice("sky-contact@company.test")?.contains("/forgot-password"),
+        "an active member gets the password reset page",
+    )?;
+    let account = users.account(db, &scope, sky).await?;
+    check(
+        account.email == "sky-contact@company.test" && account.email_verified,
+        "recovery to the existing work email shows it as verified",
+    )?;
+    users.remove_membership(db, &scope, sky).await?;
+    users
+        .recover_identity_email(db, "sky-contact@company.test", "sky-new@company.test")
+        .await?;
+    let body = notice("sky-new@company.test")?;
+    check(
+        body.contains("invite you") && !body.contains("/forgot-password"),
+        "after the last membership is removed, the notice asks for an invitation",
     )?;
     Ok(())
 }
