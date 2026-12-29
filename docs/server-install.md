@@ -41,7 +41,7 @@ sudo scripts/install-server.sh release production /path/to/bilibi-nightly-2026-1
 
 The third verifies and copies the program into `releases/1`, updates the database, points `current` at it and starts the service. The remaining commands set mail, create the first account and enable the installer for later owner-reviewed Software jobs. Open `https://app.example.com`, sign in with the owner's claimed account and Caddy serves the staff site. `https://shop.example.com` is the public listener's name: it serves a workspace's public site once that workspace gives its site the hostname, on **Administration › Public site** (which also turns the site on), or with `sudo scripts/install-server.sh public-hostname production --tenant 1 --hostname shop.example.com --on`. Until then it answers 404.
 
-Letting an AI assistant do the install? Give it [the Install Bilibi skill](install-with-ai/SKILL.md). The installation commands (`create`, `trust`, `release`, `installer`, `verify`, `mail`, `create-owner`, `switch`, `status`) take `--json` for one machine-readable line per step, with a stable error code and what to do next.
+Letting an AI assistant do the install? Give it [the Install Bilibi skill](install-with-ai/SKILL.md). The installation commands (`create`, `trust`, `release`, `installer`, `verify`, `mail`, `create-owner`, `switch`, `status`, `backup`, `restore`) take `--json` for one machine-readable line per step, with a stable error code and what to do next.
 
 ### Verify the server tools first
 
@@ -119,6 +119,7 @@ Each instance lives in one folder:
     releases/current -> 2        the release in service; the installer moves this link
     current -> releases/current  fixed, so the service always starts current/bilibi-web
     backups/job-<n>/  the database backup the installer took before job <n> changed anything
+    backup.json       when the last good backup was taken, and whether the last try worked (root and the instance’s group, 0640)
     incoming/         a release on its way in, plus installer-jobs/job-<n>.ready activation markers
     installer         the verified installer for this instance (root:root)
     trust/release.json        the instance’s pinned release proof policy (root:bilibi, 0640)
@@ -255,6 +256,12 @@ sudo scripts/install-server.sh switch production 1
 > Migrations are forward-only. Switching back to an older release after a newer one changed tables leaves those changes in place; the older program may not expect them. That case is the Software page's Undo, which restores the backup the installer took first and says what would be lost, with a count. Use `switch` only for releases that share the same database shape.
 
 `status` names the server's GitHub App, if any, then lists every instance, its role, address, service, installer and mail states, and releases. Installer state `idle` means its service is stopped normally while its path unit is waiting. It says so first when another run is still working: only one run goes at a time, a rerun waits for the earlier one, and a dropped connection does not stop a run on the server.
+
+## Backup and restore
+
+**The database, uploaded files and keys are backed up every night to `/var/backups/bilibi/<instance>/`.** `create` starts the timer; there is nothing to set up. `sudo bilibi restore <instance> latest` brings the last good backup back. See [Backup and restore](backup-and-restore.md), including how to copy a backup off the server.
+
+A server made before this feature gets the timer when you rerun `create` or `installer` for each instance with the current server tools.
 
 ## Private application repositories
 
@@ -524,6 +531,8 @@ Script commands:
 | `github-app --client-id <id> --repo <owner/name>` (key on standard input), `github-app --check`, `github-app --remove` | [The server's GitHub App](#private-application-repositories) for a private application repository |
 | `verify <instance> <file> --kind server-tools\|installer\|setup --tag <app-vX.Y.Z\|setup-vX.Y.Z\|nightly-YYYY-MM-DD[-HHMM]> [--proof <proof.json>]` | Check a file with the pinned proof policy without installing it |
 | `switch <instance> <n>` | Put a kept release in service |
+| `backup <instance>` | [Back up](backup-and-restore.md) the database, uploaded files and keys now |
+| `restore <instance> [<backup> [--without-safety-backup]]` | List the backups, or [restore one](backup-and-restore.md#restore) by name, `latest`, folder or copied file |
 | `status [<instance>]` | The GitHub App, then each instance's role, address, service and installer states, releases |
 
 Keys in `env` (the service's environment; `README.md` explains each):

@@ -1,0 +1,16 @@
+# The nightly backup of one Bilibi instance: database, uploaded files and keys.
+# The timer asks every hour; the command does nothing until one is due.
+# What it does, and how to restore, is in docs/backup-and-restore.md.
+[Unit]
+Description=Bilibi backup of instance %i
+Documentation=https://github.com/BelimbingProject/bilibi/blob/main/docs/backup-and-restore.md
+After=postgresql.service postgresql-18.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/bilibi/install-server.sh backup %i --if-due
+# People using Bilibi come first.
+Nice=15
+IOSchedulingClass=idle
+PrivateTmp=yes
+ProtectHome=yes
