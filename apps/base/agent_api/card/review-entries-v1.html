@@ -882,7 +882,7 @@ function sizeGrid(table) {
   const share=Math.min(1,Math.max(0,total(wanted)-$('editor').clientWidth)/(total(spare)||1));
   columns.forEach((column,index)=>{column.style.width=Math.floor(wanted[index]-spare[index]*share)+'px';});
 }
-addEventListener('resize',()=>{const table=$('editor').querySelector('.import-grid');if(table)sizeGrid(table);});
+window.addEventListener('resize',()=>{const table=$('editor').querySelector('.import-grid');if(table)sizeGrid(table);});
 function renderEditorNow() {
   applyHost({});
   if(terminal()){
