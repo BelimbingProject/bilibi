@@ -82,7 +82,7 @@ pub(crate) struct KnowledgeIndex {
     pub(crate) pages: Pages,
     pub(crate) tab: KnowledgeTab,
     pub(crate) list: ListState,
-    pub(crate) columns: ListColumns,
+    pub(crate) columns: KeptColumns,
     pub(crate) tabs_state: TabsState,
     pub(crate) framed: bool,
     pub(crate) uploads: Uploads,
