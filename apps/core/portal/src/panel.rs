@@ -402,7 +402,7 @@ impl PersonPortalAccess {
                 &(ConfirmDialog {
                     id: &self.dom("revoke-confirm"),
                     consequence: "Revoke invitation?",
-                    detail: "Its link stops working. You can invite the address again later.",
+                    detail: "The link stops working. You can invite the address again later.",
                     confirm: "Revoke",
                     working: "Revoking…",
                     confirm_event: "confirm_revoke",

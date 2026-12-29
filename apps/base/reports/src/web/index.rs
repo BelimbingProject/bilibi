@@ -35,9 +35,6 @@ bilibi_table_columns::table_columns! { "base/reports",
         ]);
 }
 
-/// The line under the page title, shared with `Page::description` so page search matches it.
-pub(super) const DESCRIPTION: &str =
-    "People who run a report see only the records they already have access to.";
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
 /// Own columns a new rows report starts with.
 const STARTER_COLUMNS: usize = 5;
@@ -435,7 +432,6 @@ impl Index {
         };
         let header = render(Header {
             title: Html::text("Reports"),
-            subtitle: DESCRIPTION,
             actions,
             ..Header::default()
         })?;

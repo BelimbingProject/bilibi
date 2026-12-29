@@ -71,8 +71,6 @@ bilibi_table_columns::table_columns! { "base/schedule",
         .exclude(&[("output_excerpt", "Raw job output; the page never reads it")]);
 }
 
-/// The line under the page title, shared with `Page::description` so page search matches it.
-const DESCRIPTION: &str = "See every scheduled task and how its last runs went.";
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
 const PERIOD_KEYS: [&str; 3] = ["period", "from", "to"];
 const DENIED: &str = "change schedules";
@@ -1864,9 +1862,6 @@ fn render(fragment: impl Template) -> Result<Html> {
 }
 
 impl Page<Scope, Error> for SchedulePage {
-    fn description(&self, operation: &str) -> Option<&'static str> {
-        (operation == "board").then_some(DESCRIPTION)
-    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         (operation == "board").then_some("Schedule")
     }

@@ -43,7 +43,6 @@ pub const INDEX: &str = "/workflow/definitions";
 pub(crate) const EDITOR: &str = "/workflow/definitions/{id}";
 pub(crate) const PAGES: &str = "base/workflow.definition-pages";
 const TITLE: &str = "Workflow";
-const DESCRIPTION: &str = "The steps your automated processes follow.";
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
 
 macro_rules! provenance {
@@ -327,7 +326,6 @@ impl Index {
         }
         let header = render(Header {
             title: Html::text(TITLE),
-            subtitle: DESCRIPTION,
             ..Header::default()
         })?;
         let form = self.state.filters_form();
@@ -460,9 +458,6 @@ impl LiveState<Scope, Error> for Index {
 impl Page<Scope, Error> for Pages {
     fn title(&self, operation: &str) -> Option<&'static str> {
         matches!(operation, "index" | "editor").then_some(TITLE)
-    }
-    fn description(&self, operation: &str) -> Option<&'static str> {
-        matches!(operation, "index" | "editor").then_some(DESCRIPTION)
     }
     fn render<'a>(&'a self, request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
