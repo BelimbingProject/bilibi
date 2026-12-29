@@ -564,8 +564,12 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         .availability(&**db.get().await?, &manager, None, None)
         .await?;
     checks.check(
-        "installation off: availability",
-        available == Availability::Unavailable(Reason::Disabled),
+        "installation off: no available destination",
+        available == Availability::Unavailable(Reason::Disabled)
+            && ai
+                .default_destination(&**db.get().await?, &manager)
+                .await?
+                .is_none(),
         format!("{available:?}"),
     );
     let answer = ai.generate(db, &manager, request(None, second)).await;
@@ -577,8 +581,12 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     set(db, Target::Global, ENABLED, json!(true)).await?;
     let answer = ai.generate(db, &manager, request(None, second)).await;
     checks.check(
-        "installation on, company off: unavailable",
-        reason(&answer) == Some(Reason::Disabled),
+        "installation on, company off: no available destination",
+        reason(&answer) == Some(Reason::Disabled)
+            && ai
+                .default_destination(&**db.get().await?, &manager)
+                .await?
+                .is_none(),
         format!("{answer:?}"),
     );
     set(db, Target::Company(first), COMPANY_ENABLED, json!(true)).await?;
@@ -674,7 +682,32 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     );
 
     println!("== calls through the fake OpenAI-compatible server");
-    let answer = ai.generate(db, &manager, request(None, five)).await?;
+    let destination = ai
+        .default_destination(&**db.get().await?, &manager)
+        .await?
+        .ok_or("missing enabled default")?;
+    let before = calls();
+    set(
+        db,
+        Target::Global,
+        PROVIDERS,
+        json!([provider("local", "error")]),
+    )
+    .await?;
+    let stale = ai
+        .generate_at(db, &manager, request(None, five), &destination.revision)
+        .await;
+    checks.check(
+        "changing the address under the same name stops a pending disclosure",
+        destination.provider == "local"
+            && reason(&stale) == Some(Reason::NotConfigured)
+            && calls() == before,
+        format!("{} calls", calls() - before),
+    );
+    set(db, Target::Global, PROVIDERS, listed.clone()).await?;
+    let answer = ai
+        .generate_at(db, &manager, request(None, five), &destination.revision)
+        .await?;
     let generated_id = match &answer {
         Answer::Generated(generated) => generated.interaction_id.clone(),
         Answer::Unavailable { .. } => String::new(),
@@ -830,13 +863,13 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
             .any(|column| texty.iter().any(|word| column.contains(word))),
         columns.join(","),
     );
-    // 6 refused before a call, 2 generated, 4 provider errors, 1 redirect,
+    // 7 refused before a call, 2 generated, 4 provider errors, 1 redirect,
     // 3 hosted or local refusals, 2 timeouts.
     let total = rows(&**db.get().await?).await?;
     checks.check(
         "one row per valid call",
-        total == 18,
-        format!("{total} rows for 18 calls"),
+        total == 19,
+        format!("{total} rows for 19 calls"),
     );
     let dumped: Vec<String> = db
         .get()

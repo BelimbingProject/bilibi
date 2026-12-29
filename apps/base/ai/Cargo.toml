@@ -27,6 +27,7 @@ data-encoding.workspace = true
 inventory.workspace = true
 jiff.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tokio.workspace = true
 tokio-postgres.workspace = true
 url.workspace = true

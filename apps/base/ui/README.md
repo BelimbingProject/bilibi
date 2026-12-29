@@ -387,7 +387,7 @@ For staff assignments use [StaffInlinePicker](../../core/user/README.md#staff-ch
 
 **Show it beside the form with `BesideUpload { id, preview, body }`**, where `preview` is `uploads.preview("<input name>", "<id>")` and `body` is the form.
 
-- The browser draws the file from its own copy as soon as the server accepts the choice. No route serves an unsaved file, and closing the page forgets it.
+- The browser draws the file from its own copy as soon as the server accepts the choice. No route serves an unsaved file. For a background read, use [`UploadEntry::share`](../../../docs/live-pages.md#file-uploads) so the same buffer stays within the upload budget until the reader releases it.
 - From 1024 px the file sits left of the form and stays in view while the form scrolls. On anything narrower it is one line above the form, always in reach, with **Show file** and **Open**.
 - It shows a PDF, PNG, JPEG, GIF or WebP, told by the file's first bytes and never by its name or claimed type. Any other file says it has no preview and still uploads.
 - Render `BesideUpload` with `preview: None` too, so choosing a file does not rebuild the form. In a dialog, use `ModalWidth::Document` while there is a preview and the form's own width otherwise.

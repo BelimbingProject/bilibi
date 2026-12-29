@@ -16,6 +16,7 @@ mod contributions;
 mod images;
 mod install;
 mod owner;
+mod pdf_text;
 mod quarantine;
 mod reconcile;
 mod response;

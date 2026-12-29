@@ -99,6 +99,8 @@ Rocky Linux and RHEL keep SELinux enforcing. The installer labels Bilibi's writa
 
 On Rocky Linux and RHEL, the installer starts firewalld without removing or changing existing services. It adds only the standard `http` and `https` services. The Bilibi backend remains bound to `127.0.0.1` and is not opened in the firewall.
 
+For applications that read text from unsaved PDFs, install [the Media reader dependencies](../apps/base/media/README.md#text-from-an-unsaved-pdf) on each application server. Check that the service account can run Bubblewrap with user namespaces. The reader refuses the file if the sandbox cannot start.
+
 ## What the script creates
 
 Each instance lives in one folder:

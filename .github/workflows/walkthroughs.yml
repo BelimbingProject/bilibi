@@ -293,7 +293,7 @@ jobs:
       - name: Install the programs the walkthroughs call
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends qpdf poppler-utils zip
+          sudo apt-get install -y -qq --no-install-recommends qpdf poppler-utils bubblewrap zip
           # Ubuntu 24.04 refuses Chrome's sandbox to an unprivileged process by default.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           echo "WALKTHROUGH_CHROMIUM=$(command -v google-chrome)" >> "$GITHUB_ENV"

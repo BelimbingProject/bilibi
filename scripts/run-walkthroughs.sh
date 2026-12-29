@@ -61,7 +61,8 @@
 #   WALKTHROUGH_CHROMIUM   a sandbox-capable Chromium or Chrome (PDF and privacy exports)
 #   WALKTHROUGH_QPDF       qpdf (protected PDFs)
 #   WALKTHROUGH_LANGUAGE_MODEL  the pinned fastText file (scripts/provision-language-model.py)
-#   pdftotext              poppler-utils (privacy exports are read back)
+#   pdftotext, pdfinfo     poppler-utils (privacy exports and PDF text)
+#   bwrap, prlimit         bubblewrap and util-linux (isolated PDF text)
 #   node                   runs the tenant settings review-card probe
 set -euo pipefail
 
@@ -154,7 +155,7 @@ WALKTHROUGHS=(
   'base|media-attachments|apps/base/media|attachments-walkthrough|migrate|BILIBI_DISPOSABLE_MEDIA_DEMO=yes BILIBI_MEDIA_DEMO_ROOT=@/media|-'
   'base|media-playback|apps/base/media|playback-walkthrough|migrate|BILIBI_DISPOSABLE_MEDIA_DEMO=yes BILIBI_MEDIA_DEMO_ROOT=@/media|-'
   # No-scanner first: its exact quarantine counts assume no earlier assets on the database.
-  'base|media-scan|apps/base/media|scan-walkthrough|migrate|BILIBI_DISPOSABLE_MEDIA_DEMO=yes BILIBI_MEDIA_DEMO_ROOT=@/media|no-scanner;-'
+  'base|media-scan|apps/base/media|scan-walkthrough|migrate|BILIBI_DISPOSABLE_MEDIA_DEMO=yes BILIBI_MEDIA_DEMO_ROOT=@/media|no-scanner;-;pdf-text'
   'base|media-image-upload|apps/base/media|image-upload-walkthrough|seed|BILIBI_DISPOSABLE_MEDIA_DEMO=yes BILIBI_MEDIA_DEMO_ROOT=@/media|-'
   'base|media-contract-uploads|apps/base/media|contract-uploads-walkthrough|seed|BILIBI_DISPOSABLE_MEDIA_DEMO=yes BILIBI_MEDIA_DEMO_ROOT=@/media|-'
   'base|media-reconcile|apps/base/media|reconcile-walkthrough|migrate|BILIBI_DISPOSABLE_MEDIA_DEMO=yes BILIBI_MEDIA_DEMO_ROOT=@/media|-'

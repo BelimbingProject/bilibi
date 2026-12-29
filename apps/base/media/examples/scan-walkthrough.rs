@@ -56,6 +56,9 @@ use tokio_postgres::Client;
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
 
+#[path = "support/pdf_text.rs"]
+mod pdf_text;
+
 const TICKET: &str = "walkthrough.ticket";
 /// The fixture's mail import: a declared principal the ticket owner accepts.
 const MAILBOX: &str = "walkthrough-mailbox";
@@ -417,6 +420,7 @@ async fn main() -> DbResult<()> {
     let db = &mut unit;
     match std::env::args().nth(1).as_deref() {
         Some("serve") => serve(&pool, db).await,
+        Some("pdf-text") => pdf_text::run(&pool, db).await,
         Some("no-scanner") => no_scanner(&pool, db).await,
         None | Some("prepare") => prepare(&pool, db).await,
         Some(_) => Err(bilibi_database::Error::Invalid),
