@@ -421,19 +421,12 @@ impl Index {
                 .await?
                 .0;
         }
-        let mut undoable = std::collections::HashSet::new();
-        if may_create {
-            for run in &runs {
-                if pages
-                    .bulk
-                    .undo_availability(client, scope, run)
-                    .await?
-                    .available
-                {
-                    undoable.insert(run.id);
-                }
-            }
-        }
+        let undoable = if may_create {
+            pages.bulk.undo_for_runs(client, scope, &runs).await?
+        } else {
+            Default::default()
+        };
+        let can_undo = |id: &i64| undoable.get(id).is_some_and(|status| status.available);
         let companies = pages.bulk.run_companies(client, scope, &runs).await?;
         db.release();
         self.runs = runs.clone();
@@ -501,7 +494,7 @@ impl Index {
                 .slot("skipped", count(counts.skip))
                 .slot("errors", count(counts.error))
                 .slot("started", when(&display, &started_id, run.created_at)?);
-            row.actions = self.row_actions(run, may_create, undoable.contains(&run.id))?;
+            row.actions = self.row_actions(run, may_create, can_undo(&run.id))?;
             row.dom_id = Some(format!("imports-{key}"));
             rows.push(row);
         }
@@ -533,7 +526,7 @@ impl Index {
                 run.id == id
                     && match confirm {
                         RowConfirm::Cancel => is_run(run),
-                        RowConfirm::Undo => undoable.contains(&id),
+                        RowConfirm::Undo => can_undo(&id),
                     }
             }) {
                 let (consequence, detail, confirm_label, working, event) = match confirm {
