@@ -89,8 +89,8 @@ def cosmetic(path):
 GATE_SCRIPTS = {
     'scripts/base-capabilities.py', 'scripts/catalogue.py', 'scripts/check.py', 'scripts/cli-door.py', 'scripts/company-day.py',
     'scripts/contrast.py', 'scripts/db-hosts.py', 'scripts/domain-ci.sh',
-    'scripts/exceptions.py', 'scripts/file-length-ratchet.py', 'scripts/forbidden-code.py',
-    'scripts/merge-live-base.sh', 'scripts/money-rounding.py', 'scripts/oauth-issuer-check.py', 'scripts/page-spacing.py',
+    'scripts/exceptions.py', 'scripts/file-length-ratchet.py', 'scripts/forbidden-code.py', 'scripts/ingress-check.py',
+    'scripts/merge-live-base.sh', 'scripts/money-rounding.py', 'scripts/page-spacing.py',
     'scripts/platform-reuse.py', 'scripts/platform-reuse.toml',
     'scripts/release.py', 'scripts/rendered-page-checks.mjs', 'scripts/shared-helpers.py',
 }
