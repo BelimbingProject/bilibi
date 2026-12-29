@@ -1,12 +1,12 @@
 //! Live event handlers and `LiveState` implementation for `/knowledge/articles/{id}`.
 use super::{
     article::{
-        can_edit_revision, field_label, format_items, parse_items, ArticlePage, LocalizeModal,
-        HISTORY_ANCHOR, INLINE_FIELDS,
+        can_edit_revision, field_label, format_questions, parse_questions, ArticlePage,
+        LocalizeModal, HISTORY_ANCHOR, INLINE_FIELDS,
     },
     article_path, event, event_revision, parse_revision_key, Refusal, INDEX, UPLOAD_FILES,
 };
-use crate::ARTICLE_RECORD;
+use crate::{Revision, ARTICLE_RECORD};
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{page::*, params, CommitStatus, StatusKind, Uploads};
@@ -78,28 +78,18 @@ impl ArticlePage {
                     return Ok(None);
                 }
                 let base = event_revision(value)?;
-                let (can_author, _, _, can_manage) = self.pages.capabilities(db, scope).await?;
-                if !can_author {
-                    self.notice = Some((StatusKind::Error, bilibi_ui::forbidden("edit articles")));
+                let Some(rev) = self.open_revision(db, scope, base).await? else {
                     return Ok(None);
-                }
-                let rev = self
-                    .pages
-                    .knowledge
-                    .revision(db, scope, self.article_id, None)
-                    .await?;
-                if base != self.shown
-                    || base != (rev.id, rev.version)
-                    || !can_edit_revision(&rev, scope.user(), can_author, can_manage)
-                {
-                    self.notice = Some((StatusKind::Error, bilibi_ui::stale_record().into()));
-                    return Ok(None);
-                }
+                };
                 self.body_draft = rev.body_markdown.clone();
-                self.questions_draft = format_items(&rev.questions, '\n');
+                self.questions_draft = format_questions(&rev.questions);
                 self.body_error = None;
                 self.edit_base = base;
                 self.editing_body = true;
+            }
+            "edit_tags" | "cancel_tags" | "save_tags" | "tag_search" | "tag_pick"
+            | "tag_remove" | "tag_create" => {
+                self.handle_tags(db, scope, credential, value).await?;
             }
             "cancel_edit_body" => {
                 self.editing_body = false;
@@ -135,7 +125,7 @@ impl ArticlePage {
                     "body_markdown": body_md,
                 });
                 if form.contains_key("questions") {
-                    let Some(questions) = parse_items(&questions_raw, '\n') else {
+                    let Some(questions) = parse_questions(&questions_raw) else {
                         self.body_draft = body_md;
                         self.questions_draft = questions_raw;
                         self.body_error =
@@ -515,6 +505,34 @@ impl ArticlePage {
         Ok(None)
     }
 
+    /// The revision an editor opens on, or `None` with a notice when the reader
+    /// may not edit it or it is no longer the one shown.
+    pub(super) async fn open_revision(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        base: (i64, i64),
+    ) -> Result<Option<Revision>> {
+        let (can_author, _, _, can_manage) = self.pages.capabilities(db, scope).await?;
+        if !can_author {
+            self.notice = Some((StatusKind::Error, bilibi_ui::forbidden("edit articles")));
+            return Ok(None);
+        }
+        let rev = self
+            .pages
+            .knowledge
+            .revision(db, scope, self.article_id, None)
+            .await?;
+        if base != self.shown
+            || base != (rev.id, rev.version)
+            || !can_edit_revision(&rev, scope.user(), can_author, can_manage)
+        {
+            self.notice = Some((StatusKind::Error, bilibi_ui::stale_record().into()));
+            return Ok(None);
+        }
+        Ok(Some(rev))
+    }
+
     async fn save_inline_field(
         &mut self,
         db: &mut Db,
@@ -583,16 +601,6 @@ impl ArticlePage {
                         }
                     }
                 };
-            }
-            "tags" => {
-                let Some(tags) = parse_items(submitted, ',') else {
-                    self.statuses.put(
-                        field,
-                        CommitStatus::Error("Check the double quotes in Tags.".into()),
-                    );
-                    return Ok(());
-                };
-                payload["tags"] = json!(tags);
             }
             _ => {
                 payload[field] = json!(submitted);

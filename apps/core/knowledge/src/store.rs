@@ -7,7 +7,7 @@ use crate::{
     localizations::{self, valid_code},
     passages::{self, SectionOutline},
     portal, Knowledge, Reference, AUDIENCES, MAX_BODY_CHARS, MAX_QUESTIONS, MAX_SUMMARY_CHARS,
-    MAX_TAGS, VIEW,
+    MAX_TAGS, MAX_TAG_CHARS, VIEW,
 };
 use bilibi_database::{Db, Error, Result};
 use bilibi_settings::Settings;
@@ -323,7 +323,7 @@ pub(crate) fn clean_draft(raw: &Draft) -> Result<Draft> {
         if cleaned.is_empty() {
             continue;
         }
-        if cleaned.chars().count() > 50 || cleaned.contains('\0') {
+        if cleaned.chars().count() > MAX_TAG_CHARS || cleaned.contains('\0') {
             return Err(Error::refused("Keep each tag within 50 characters."));
         }
         if !tags.contains(&cleaned) {

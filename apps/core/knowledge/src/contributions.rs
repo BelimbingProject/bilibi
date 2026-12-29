@@ -471,6 +471,7 @@ inventory::submit! {
             contracts: &[
                 ("create_article", "core.knowledge.article.create"),
                 ("save_field", "core.knowledge.article.save"),
+                ("save_tags", "core.knowledge.article.save"),
                 ("toggle_support", "core.knowledge.article.save"),
                 ("save_article", "core.knowledge.article.save"),
                 ("upload_files", "core.knowledge.article.save"),

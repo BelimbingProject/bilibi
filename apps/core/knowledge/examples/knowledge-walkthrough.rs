@@ -2429,26 +2429,119 @@ async fn main() -> Result<(), BoxError> {
             )?;
         }
         let latest = knowledge.revision(db, &manager, draft_id, None).await?;
-        let tag_edit = json!({
-            "type": "save_field",
-            "field": "tags",
-            "id": latest.id.to_string(),
-            "version": latest.version.to_string(),
-            "value": r#""billing, refunds", parcel"#,
-        });
-        editor
-            .update(LiveRequest {
-                db,
-                scope: &manager,
-                credential: &mgr_tok,
-                input: LiveInput::Event(&tag_edit),
-            })
-            .await?;
+        let open_tags =
+            json!({"type": "edit_tags", "key": format!("{}:{}", latest.id, latest.version)});
+        let limit: Vec<Value> = (0..20)
+            .map(|n| json!({"type": "tag_create", "query": format!("extra {n}")}))
+            .collect();
+        for (events, shows, why) in [
+            (
+                vec![
+                    open_tags.clone(),
+                    json!({"type": "tag_search", "query": "MF"}),
+                ],
+                r#"data-label="mfa""#,
+                "tag search finds a tag of another article, whatever its capitals",
+            ),
+            (
+                vec![json!({"type": "save_tags"})],
+                "Add “MF” or clear it, then save.",
+                "text still in the box is not dropped by Save",
+            ),
+            (
+                vec![json!({"type": "tag_create", "query": "x".repeat(51)})],
+                "Keep each tag within 50 characters.",
+                "a tag that is too long is refused beside the field",
+            ),
+            (
+                limit,
+                "Add at most 20 tags to an article.",
+                "the twenty-first tag is refused beside the field",
+            ),
+            (
+                vec![
+                    json!({"type": "cancel_tags"}),
+                    open_tags,
+                    json!({"type": "tag_create", "query": " Parcel "}),
+                    json!({"type": "tag_create", "query": "PARCEL"}),
+                    json!({"type": "tag_pick", "value": "mfa"}),
+                    json!({"type": "tag_remove", "value": "mfa"}),
+                    json!({"type": "save_tags"}),
+                ],
+                "billing, refunds · parcel",
+                "the saved tags show on the article",
+            ),
+        ] {
+            let mut html = String::new();
+            for event in events {
+                html = editor
+                    .update(LiveRequest {
+                        db,
+                        scope: &manager,
+                        credential: &mgr_tok,
+                        input: LiveInput::Event(&event),
+                    })
+                    .await?
+                    .html;
+            }
+            ensure(html.contains(shows), why)?;
+        }
         ensure(
             knowledge.revision(db, &manager, draft_id, None).await?.tags
                 == ["billing, refunds", "parcel"],
             "adding a browser tag keeps the API-authored tag with a comma intact",
         )?;
+        let open = knowledge.revision(db, &manager, draft_id, None).await?;
+        for event in [
+            json!({"type": "edit_tags", "key": format!("{}:{}", open.id, open.version)}),
+            json!({"type": "tag_create", "query": "late"}),
+        ] {
+            editor
+                .update(LiveRequest {
+                    db,
+                    scope: &manager,
+                    credential: &mgr_tok,
+                    input: LiveInput::Event(&event),
+                })
+                .await?;
+        }
+        write(
+            db,
+            &plans,
+            &app,
+            &mgr_tok,
+            &manager,
+            "core.knowledge.article.save",
+            json!({
+                "article_id": draft_id,
+                "revision_id": open.id,
+                "version": open.version,
+                "tags": ["billing, refunds", "policy"]
+            }),
+        )
+        .await?;
+        let refused = editor
+            .update(LiveRequest {
+                db,
+                scope: &manager,
+                credential: &mgr_tok,
+                input: LiveInput::Event(&json!({"type": "save_tags"})),
+            })
+            .await?;
+        ensure(
+            refused.html.contains(bilibi_ui::stale_record())
+                && knowledge.revision(db, &manager, draft_id, None).await?.tags
+                    == ["billing, refunds", "policy"],
+            "saving tags does not replace tags someone else changed meanwhile",
+        )?;
+        editor
+            .update(LiveRequest {
+                db,
+                scope: &manager,
+                credential: &mgr_tok,
+                input: LiveInput::Event(&json!({"type": "cancel_tags"})),
+            })
+            .await?;
 
         let displayed = knowledge.revision(db, &manager, draft_id, None).await?;
         let publish_key = format!("publish:{}:{}", displayed.id, displayed.version);

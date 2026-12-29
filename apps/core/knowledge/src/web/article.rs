@@ -4,8 +4,8 @@
 //! usefulness votes, private attachments, related records, translations,
 //! revisions, and `audit.record-history`.
 use super::{
-    audience_badge_for, audience_label, render, revision_path, status_badge_for, uploads, Clock,
-    DetailShell, Pages, INDEX,
+    audience_badge_for, audience_label, render, revision_path, status_badge_for, tags::TagsEdit,
+    uploads, Clock, DetailShell, Pages, INDEX,
 };
 use crate::{Category, RatingSummary, Revision};
 
@@ -42,6 +42,7 @@ pub(crate) struct ArticlePage {
     pub(crate) body_draft: String,
     pub(crate) questions_draft: String,
     pub(crate) body_error: Option<String>,
+    pub(super) tags_edit: Option<TagsEdit>,
     pub(crate) confirm_delete: Option<(i64, i64)>,
     pub(crate) localize_modal: Option<LocalizeModal>,
     pub(crate) record_query: String,
@@ -54,7 +55,6 @@ pub(crate) const INLINE_FIELDS: &[(&str, &str)] = &[
     ("audience", "Audience"),
     ("category_id", "Category"),
     ("summary", "Summary"),
-    ("tags", "Tags"),
     ("review_due_on", "Review due"),
     ("expires_at", "Expires"),
 ];
@@ -66,41 +66,42 @@ pub(crate) fn field_label(key: &str) -> &'static str {
         .map_or("Field", |(_, label)| label)
 }
 
-pub(super) fn format_items(items: &[String], separator: char) -> String {
-    items
+/// Sample questions as one per line; one that spans lines is quoted.
+pub(super) fn format_questions(questions: &[String]) -> String {
+    questions
         .iter()
-        .map(|item| {
-            if item.starts_with('"') || item.contains([separator, '\r', '\n']) {
-                serde_json::Value::String(item.clone()).to_string()
+        .map(|question| {
+            if question.starts_with('"') || question.contains(['\r', '\n']) {
+                serde_json::Value::String(question.clone()).to_string()
             } else {
-                item.clone()
+                question.clone()
             }
         })
         .collect::<Vec<_>>()
-        .join(if separator == ',' { ", " } else { "\n" })
+        .join("\n")
 }
 
-pub(super) fn parse_items(mut input: &str, separator: char) -> Option<Vec<String>> {
-    let mut items = Vec::new();
+pub(super) fn parse_questions(mut input: &str) -> Option<Vec<String>> {
+    let space = |c: char| c != '\n' && c.is_whitespace();
+    let mut questions = Vec::new();
     loop {
-        input = input.trim_start_matches(|c: char| c != separator && c.is_whitespace());
+        input = input.trim_start_matches(space);
         if input.starts_with('"') {
             let mut quoted = serde_json::Deserializer::from_str(input).into_iter::<String>();
-            items.push(quoted.next()?.ok()?);
-            input = input[quoted.byte_offset()..]
-                .trim_start_matches(|c: char| c != separator && c.is_whitespace());
+            questions.push(quoted.next()?.ok()?);
+            input = input[quoted.byte_offset()..].trim_start_matches(space);
             if input.is_empty() {
-                return Some(items);
+                return Some(questions);
             }
-            input = input.strip_prefix(separator)?;
+            input = input.strip_prefix('\n')?;
         } else {
-            let (item, rest) = input.split_once(separator).unwrap_or((input, ""));
-            let item = item.trim();
-            if !item.is_empty() {
-                items.push(item.to_owned());
+            let (question, rest) = input.split_once('\n').unwrap_or((input, ""));
+            let question = question.trim();
+            if !question.is_empty() {
+                questions.push(question.to_owned());
             }
             if rest.is_empty() {
-                return Some(items);
+                return Some(questions);
             }
             input = rest;
         }
@@ -177,6 +178,7 @@ impl ArticlePage {
             body_draft: String::new(),
             questions_draft: String::new(),
             body_error: None,
+            tags_edit: None,
             confirm_delete: None,
             localize_modal: None,
             record_query: String::new(),
@@ -234,6 +236,9 @@ impl ArticlePage {
         let is_active_view = rev.id == active_rev.id;
         let editable =
             is_active_view && can_edit_revision(rev, scope.user(), can_author, can_manage);
+        if !editable {
+            self.tags_edit = None;
+        }
 
         let languages = self.pages.knowledge.languages(db, scope).await?;
         let localizations = self
@@ -612,14 +617,7 @@ impl ArticlePage {
             Fact {
                 title: "Tags",
                 id: "knowledge-fact-cell-tags",
-                value: render(InlineEdit {
-                    field: self
-                        .inline_field(rev, "tags", "Tags", format_items(&rev.tags, ','), editable)
-                        .display_value(rev.tags.join(", "))
-                        .allow_empty()
-                        .placeholder("Add comma-separated tags")
-                        .hint("Put double quotes around a tag that contains a comma."),
-                })?,
+                value: self.tags_fact(rev, editable)?,
             },
             Fact {
                 title: "Review due",

@@ -24,6 +24,7 @@ mod portal_web;
 mod publishing;
 mod ratings;
 mod store;
+mod tags;
 mod templates;
 mod transitions;
 mod web;
@@ -105,6 +106,7 @@ pub const MAX_BODY_CHARS: usize = 32_000;
 pub const MAX_SUMMARY_CHARS: usize = 500;
 pub const MAX_QUESTIONS: usize = 10;
 pub const MAX_TAGS: usize = 20;
+pub const MAX_TAG_CHARS: usize = 50;
 pub const MAX_FILES: usize = 20;
 
 /// Facade for the shared tenant knowledge base (`core/knowledge.articles`).
