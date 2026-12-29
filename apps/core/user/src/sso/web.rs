@@ -187,29 +187,21 @@ impl State {
             parts.push(render(&summary)?);
         }
         if let Some(company) = self.company {
-            let client = db.get().await?;
-            let named = self.users.sso_company(&**client, scope, company).await?;
-            let back_title = format!("Back to {}", named.name);
-            header.title = Html::text(&format!("{} — Company sign-in", named.name));
+            let (name, connections) = self
+                .users
+                .company_connection_labels(db, scope, company)
+                .await?;
+            let back_title = format!("Back to {name}");
+            header.title = Html::text(&format!("{name} — Company sign-in"));
             header.actions = render(&BackLink {
                 id: "sso-back",
                 href: &format!("/companies/{company}"),
                 title: &back_title,
                 ..BackLink::default()
             })?;
-            let rows=client.query("SELECT id FROM user_identity_providers WHERE tenant_id=$1 AND company_id=$2 ORDER BY id LIMIT 100",&[&scope.tenant(),&company]).await?;
             let mut choices = vec![Choice::new("New connection", "")];
-            for row in rows {
-                let id: i64 = row.get(0);
-                let label = match self
-                    .users
-                    .identity_configuration(db, scope, company, Some(id))
-                    .await
-                {
-                    Ok((c, _)) => c.label,
-                    Err(Error::Invalid) => format!("Connection {id} (unreadable)"),
-                    Err(error) => return Err(error),
-                };
+            for (id, label) in connections {
+                let label = label.unwrap_or_else(|| format!("Connection {id} (unreadable)"));
                 choices.push(Choice::new(label, id.to_string()));
             }
             let picker = render(
