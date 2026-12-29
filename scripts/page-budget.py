@@ -64,6 +64,10 @@ class Relay:
         while True:
             client, _ = self.server.accept()
             database = socket.create_connection(self.upstream)
+            # Without this each forwarded packet can wait for the last one's
+            # acknowledgement, which made a page take ten times as long.
+            for end in (client, database):
+                end.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             threading.Thread(target=self.forward, args=(client, database), daemon=True).start()
             threading.Thread(target=self.answer, args=(database, client), daemon=True).start()
 
