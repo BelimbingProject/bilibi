@@ -260,7 +260,6 @@ impl Node {
 impl Node {
     /// One message of this edge node or one of its devices. `room` is what the
     /// broker's limits leave for this node.
-    #[allow(clippy::too_many_arguments)]
     fn handle(
         &mut self,
         topic: &Topic<'_>,
@@ -269,9 +268,8 @@ impl Node {
         now: Instant,
         reorder: Duration,
         room: Held,
-        out: &mut Vec<Effect>,
-    ) -> Full {
-        let mut full = Full::default();
+    ) -> (Vec<Effect>, Full) {
+        let (mut out, mut full) = (Vec::new(), Full::default());
         let machine = Machine {
             group: topic.group.to_owned(),
             node: topic.node.to_owned(),
@@ -298,7 +296,7 @@ impl Node {
                     && self.birth_sequence.is_some()
                     && birth_sequence(payload) != self.birth_sequence
                 {
-                    return full;
+                    return (out, full);
                 }
                 *self = Node {
                     asked: self.asked,
@@ -306,7 +304,7 @@ impl Node {
                 };
                 out.push(Effect::Death { machine });
             }
-            _ if !self.born => ask(self, topic.group, topic.node, now, out),
+            _ if !self.born => ask(self, topic.group, topic.node, now, &mut out),
             kind => {
                 self.sequence(payload.seq, reorder, now);
                 match kind {
@@ -326,7 +324,7 @@ impl Node {
                     Kind::DeviceData if !known_device => {
                         // A device there is no room for is not asked for.
                         if self.devices.len() < room.devices {
-                            ask(self, topic.group, topic.node, now, out);
+                            ask(self, topic.group, topic.node, now, &mut out);
                         } else {
                             full.machines = true;
                         }
@@ -337,13 +335,13 @@ impl Node {
                             out.push(Effect::Data { machine, samples });
                         }
                         if !known && !self.cut {
-                            ask(self, topic.group, topic.node, now, out);
+                            ask(self, topic.group, topic.node, now, &mut out);
                         }
                     }
                 }
             }
         }
-        full
+        (out, full)
     }
 }
 
@@ -365,19 +363,18 @@ impl Session {
         received: SystemTime,
         now: Instant,
     ) -> Vec<Effect> {
-        let mut out = Vec::new();
         let key = (topic.group.to_owned(), topic.node.to_owned());
         // Edge nodes and devices are machines alike.
         if !self.nodes.contains_key(&key)
             && self.nodes.len() + self.held.devices >= self.limits.machines
         {
             self.full.machines = true;
-            return out;
+            return Vec::new();
         }
         self.nodes.entry(key.clone()).or_default();
         let nodes = self.nodes.len();
         let Some(node) = self.nodes.get_mut(&key) else {
-            return out;
+            return Vec::new();
         };
         let own = node.held();
         let others = Held {
@@ -391,7 +388,7 @@ impl Session {
             // Aliases also name templates and the protocol's own metrics.
             aliases: (2 * self.limits.values).saturating_sub(others.aliases),
         };
-        let full = node.handle(topic, payload, received, now, self.reorder, room, &mut out);
+        let (out, full) = node.handle(topic, payload, received, now, self.reorder, room);
         let own = node.held();
         self.held = Held {
             devices: others.devices + own.devices,

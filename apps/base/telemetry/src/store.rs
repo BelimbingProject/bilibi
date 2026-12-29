@@ -2,7 +2,9 @@
 //! are machine measurements, not anyone's business change, so they are not
 //! audited (as Integration's exchange log and Perf are not). Every batch is
 //! fenced by the broker's version, so a listener that holds changed or removed
-//! settings writes nothing more.
+//! settings writes nothing more. `brokers.readings` counts a broker's history
+//! rows for the history limit: whatever adds or deletes readings of a listed
+//! broker moves it in the same transaction.
 use crate::{
     limits::{Full, Limits},
     session::{Effect, Machine, Sample},
