@@ -108,6 +108,27 @@ impl bilibi_company::WorkAccess for crate::UserService {
                 .collect()
         })
     }
+    fn staffed_for_work<'a>(
+        &'a self,
+        client: &'a dyn ProofClient,
+        tenant: bilibi_company::WorkTenant,
+    ) -> ProofFuture<'a, Vec<OrganisationId>> {
+        Box::pin(async move {
+            let row = client
+                .query_opt(
+                    "SELECT ARRAY(SELECT DISTINCT d.company_id FROM user_desks d
+                     JOIN users u ON u.tenant_id=d.tenant_id AND u.id=d.user_id
+                     WHERE d.tenant_id=$1 AND u.kind='staff' AND u.deleted_at IS NULL)",
+                    &[&tenant.id()],
+                )
+                .await?
+                .ok_or(Error::Internal)?;
+            row.get::<_, Vec<i64>>(0)
+                .into_iter()
+                .map(|id| OrganisationId::new(id).map_err(|_| Error::Internal))
+                .collect()
+        })
+    }
     fn companies<'a>(
         &'a self,
         client: &'a dyn ProofClient,

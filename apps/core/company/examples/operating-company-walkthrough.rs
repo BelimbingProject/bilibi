@@ -435,18 +435,23 @@ async fn main() -> Result<()> {
         "a tenant-wide role without a desk or all_desks is refused",
     )?;
     // Give `one` (user 91) an explicit desk at company 2, and `wide` (user 92)
-    // an explicit desk ONLY at company 1.
+    // an explicit desk ONLY at company 1. Company 2 sits outside the primary
+    // hierarchy. Trading with it must neither remove nor grant a desk.
     client
         .batch_execute(
-            "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,91,2),(1,92,1);",
+            "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,91,2),(1,92,1);
+             INSERT INTO company_relationships(tenant_id,source_organisation_id,target_organisation_id,role_id)
+             SELECT 1, 1, 2, id FROM company_relationship_roles WHERE tenant_id=1 AND code='vendor';",
         )
         .await?;
     let one_scope = app.security.sessions.check(&**client, &one).await?;
     let wide_scope = app.security.sessions.check(&**client, &wide).await?;
     let one_companies = bilibi_company::work_companies(&**client, &one_scope, &[key]).await?;
     require(
-        one_companies.len() == 1 && one_companies[0].id.get() == 2,
-        format!("one-company role with desk reaches {one_companies:?}"),
+        one_scope.current_company().map(|id| id.get()) == Some(2)
+            && one_companies.len() == 1
+            && one_companies[0].id.get() == 2,
+        format!("a vendor link must preserve the staff desk at company 2, got {one_companies:?}"),
     )?;
     require(
         bilibi_company::authorize_work_target(&**client, &one_scope, 2, key)
@@ -460,6 +465,12 @@ async fn main() -> Result<()> {
             Err(Error::Forbidden)
         ),
         "the one-company role does not reach another operating company",
+    )?;
+    let choices = bilibi_company::writable_operating_companies(&**client, &wide_scope).await?;
+    require(
+        choices.iter().any(|company| company.id == 2)
+            && !choices.iter().any(|company| company.id == 9001),
+        "a staffed vendor remains a desk choice and an outside customer does not",
     )?;
     let wide_single_desk = bilibi_company::work_companies(&**client, &wide_scope, &[key]).await?;
     require(
@@ -718,6 +729,34 @@ async fn main() -> Result<()> {
         "tenant 2 has one operating company plus a customer so sole_writable_operating_company must be 100",
     )?;
     db.release();
+
+    // An explicit desk outside the primary hierarchy also counts before sign-in.
+    // Roll back the fixture changes before using this account for the AI checks.
+    let tx = db.get_mut().await?.transaction().await?;
+    tx.execute(
+        "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(2,93,9003)",
+        &[],
+    )
+    .await?;
+    require(
+        bilibi_company::is_operating_in(&*tx, 2, 9003).await?
+            && bilibi_company::sole_writable_operating_company(&*tx, 2)
+                .await?
+                .is_none(),
+        "a staffed customer counts as a second workplace for invitations",
+    )?;
+    tx.execute(
+        "UPDATE users SET deleted_at=now(),status='deleted' WHERE tenant_id=2 AND id=93",
+        &[],
+    )
+    .await?;
+    require(
+        !bilibi_company::is_operating_in(&*tx, 2, 9003).await?
+            && !bilibi_company::is_operating_in(&*tx, 1, 9003).await?
+            && bilibi_company::sole_writable_operating_company(&*tx, 2).await? == Some(100),
+        "a deleted account's desks and another tenant's companies cannot open a workplace",
+    )?;
+    tx.rollback().await?;
 
     // Full access AI connections without desks (ADR 19 + ADR 43):
     let registry = app.services.get::<Registry>("base/agent_api.registry")?;

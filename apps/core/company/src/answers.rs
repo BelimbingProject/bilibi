@@ -3,10 +3,10 @@
 use crate::operating::OperatingStanding;
 use bilibi_tenancy::{AccessQuestion, NamedOrganisation};
 
-/// The primary company's group.
+/// The primary hierarchy and companies with explicit staff desks.
 #[derive(Eq, Hash, PartialEq)]
-pub(crate) struct Hierarchy;
-impl AccessQuestion for Hierarchy {
+pub(crate) struct Workplaces;
+impl AccessQuestion for Workplaces {
     type Answer = Vec<i64>;
 }
 /// The tenant's own companies ([`crate::setup::tenant_own`]).

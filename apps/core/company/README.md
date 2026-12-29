@@ -80,6 +80,8 @@ company reach. The generic field editor never accepts `status`.
 
 **Contacts you trade with, workplaces you work in.** The top bar’s **Switch desk** lists reachable operating companies. Core User owns [staff desk assignments](../user/README.md#desks) and their audit. Workplace access grants no action capabilities.
 
+A customer, vendor or prospect link keeps an outside partner out of the desk list. The primary company, its ancestors and descendants, and companies where a non-deleted staff account holds an explicit desk remain workplaces even when they trade with each other. **All desks** and desks left by deleted accounts do not qualify a linked company. The same rule applies to invitations before sign-in.
+
 `Scope::current_company()` is the chosen desk while the user still reaches it, else their remembered or first valid desk, or none. It is the default company on a create form and a list filter. Tenant-wide management still permits managing company records but adds no desks. Use the record and setup checks in [Capabilities and reach](#capabilities-and-reach) for a company itself, and `authorize_work_target` plus the owner's capability for company-owned operational records. `authorize_work_target` implements the [work-access rules in ADR 19](../../../docs/architecture/decisions/19-company-work-access-and-page-scope.md). It accepts the caller’s object-safe `ProofClient`, so owner transactions and proof callbacks keep the same connection. Use `work_companies`, `reaches_work` and `work_keys` to check role grants across the eligible workplaces.
 
 | Piece | Owner | Contract |
