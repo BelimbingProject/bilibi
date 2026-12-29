@@ -416,9 +416,8 @@ fn diary_title(title: String, link: Option<&str>) -> String {
     }
 }
 
-fn diary_text(text: Option<String>, link: Option<&str>, max_chars: Option<usize>) -> Option<String> {
-    let value = text?;
-    let trimmed = value.trim();
+fn diary_text(text: Option<&str>, link: Option<&str>, max_chars: Option<usize>) -> Option<String> {
+    let trimmed = text?.trim();
     if trimmed.is_empty() || has_join_material(trimmed, link) {
         return None;
     }

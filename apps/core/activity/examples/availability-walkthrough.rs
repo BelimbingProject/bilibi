@@ -407,20 +407,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await?;
     }
     client
-        .execute("DELETE FROM core_activities WHERE tenant_id=1 AND id=509", &[])
+        .execute(
+            "DELETE FROM core_activities WHERE tenant_id=1 AND id=509",
+            &[],
+        )
         .await?;
 
     // More than 20 visible overlaps bound the returned entries and set more_entries while keeping busy=true.
-    client.batch_execute(
-        "INSERT INTO core_activities(id,tenant_id,company_id,subject,status,starts_at,ends_at,
+    client
+        .batch_execute(
+            "INSERT INTO core_activities(id,tenant_id,company_id,subject,status,starts_at,ends_at,
             assignee_user_id,created_by,shared,related_kind,related_id)
          OVERRIDING SYSTEM VALUE
          SELECT 510+n,1,1,'Slot '||n,'scheduled','2030-01-01 10:00Z','2030-01-01 10:15Z',
                 101,101,true,'company','1'
            FROM generate_series(1,22) n;
          INSERT INTO core_activity_tags(tenant_id,activity_id,code)
-         SELECT 1,510+n,'meeting' FROM generate_series(1,22) n;"
-    ).await?;
+         SELECT 1,510+n,'meeting' FROM generate_series(1,22) n;",
+        )
+        .await?;
     let reply = registry.read(&mut db, &scope, key, &explicit).await?;
     let capped = &reply["result"]["accounts"][0];
     assert_eq!(capped["busy"], true);
