@@ -1929,13 +1929,20 @@ inventory::submit! { Consumer::new::<App>(APPS,"base/agent_api",Registry::valida
 inventory::submit! { Consumer::new::<job::PrincipalWrite>(job::PRINCIPAL_WRITES,"base/agent_api",|entries| entries.iter().try_for_each(|entry| entry.get::<job::PrincipalWrite>().map(|_| ()))) }
 inventory::submit! { bilibi_module_registry::Module {
     id:"base/agent_api",layer:bilibi_module_registry::Layer::Base,
-    dependencies:&["base/datetime","base/module_registry","base/audit","base/authz","base/database","base/party_ids","base/settings","base/tenancy","base/step_up","base/session","base/queue","base/schedule","base/ui","base/notifications","base/personal_data"], migrations:&[("agent-api-plans-v1",include_str!("../migrations/001-plans.sql")),("base-agent-api-002-plan-work-company",include_str!("../migrations/002-plan-work-company.sql")),("base-agent-api-003-reviews",include_str!("../migrations/003-reviews.sql")),("base-agent-api-004-drop-plans",include_str!("../migrations/004-drop-plans.sql")),("base-agent-api-005-replaced-reviews",include_str!("../migrations/005-replaced-reviews.sql")),("base-agent-api-006-review-batch-progress",include_str!("../migrations/006-review-batch-progress.sql")),("base-agent-api-007-commits",include_str!("../migrations/007-commits.sql")),("base-agent-api-008-reviewed-workplace",include_str!("../migrations/008-reviewed-workplace.sql"))],
+    dependencies:&["base/datetime","base/module_registry","base/audit","base/authz","base/database","base/party_ids","base/settings","base/tenancy","base/step_up","base/session","base/queue","base/schedule","base/ui","base/notifications","base/personal_data"], migrations:&[("agent-api-plans-v1",include_str!("../migrations/001-plans.sql")),("base-agent-api-002-plan-work-company",include_str!("../migrations/002-plan-work-company.sql")),("base-agent-api-003-reviews",include_str!("../migrations/003-reviews.sql")),("base-agent-api-004-drop-plans",include_str!("../migrations/004-drop-plans.sql")),("base-agent-api-005-replaced-reviews",include_str!("../migrations/005-replaced-reviews.sql")),("base-agent-api-006-review-batch-progress",include_str!("../migrations/006-review-batch-progress.sql")),("base-agent-api-007-commits",include_str!("../migrations/007-commits.sql")),("base-agent-api-008-reviewed-workplace",include_str!("../migrations/008-reviewed-workplace.sql")),("base-agent-api-009-review-cancellation",include_str!("../migrations/009-review-cancellation.sql"))],
     services:&[bilibi_module_registry::Service {id:"base/agent_api.registry",factory:|services|{
         let catalog = Catalog::discover(&bilibi_module_registry::discover()?)?;
         Ok(Arc::new(Registry::from_catalog(&catalog, services.get("base/settings.store")?)?))
     }},
     bilibi_module_registry::Service {id:"base/agent_api.plans",factory:|services|Ok(Arc::new(plans::Plans::new(services.get("base/database.mutations")?,services.get("base/agent_api.registry")?,services.get("base/settings.store")?,services.get("base/tenancy.authentication")?,services.get("base/tenancy.parties")?,services.get("base/session.sessions")?)))},
-    bilibi_module_registry::Service {id:"base/agent_api.reviews",factory:|services|Ok(Arc::new(Reviews::with_notices(services.get("base/notifications.sink")?)))},
+    bilibi_module_registry::Service {id:"base/agent_api.reviews",factory:|services|{
+        let reviews = Arc::new(Reviews::with_notices(services.get("base/notifications.sink")?));
+        if let Ok(source) = services.get(bilibi_database::NOTIFICATIONS) {
+            let background = services.get::<bilibi_database::Background>(bilibi_database::BACKGROUND)?;
+            reviews.listen(&background, source);
+        }
+        Ok(reviews)
+    }},
     bilibi_module_registry::Service {id:receipt::PURGE_SERVICE,factory:|services|Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(receipt::Purge { schedule: services.get("base/schedule.store")? }))))},
     bilibi_module_registry::Service {id:job::SERVICE,factory:|services|Ok(Arc::new(job::JobContracts::new(services.get("base/agent_api.registry")?,services.get("base/database.mutations")?)))},
     bilibi_module_registry::Service {id:page::SERVICE,factory:|services|Ok(Arc::new(page::PageContracts::new(services.get("base/agent_api.registry")?,services.get("base/agent_api.plans")?,services.get("base/session.sessions")?,Catalog::discover(&bilibi_module_registry::discover()?)?.as_ref())?))}],

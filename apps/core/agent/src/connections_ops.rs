@@ -701,16 +701,6 @@ inventory::submit! {
     )
 }
 
-struct EndReview {
-    id: i64,
-    recipients: Vec<(i64, i64)>,
-    previous: Option<String>,
-    cancelled: Vec<String>,
-    at: SystemTime,
-    task_name: &'static str,
-    reason: &'static str,
-}
-
 impl AgentAccess {
     pub(crate) async fn switch_off_in_tx(
         &self,
@@ -729,6 +719,7 @@ impl AgentAccess {
             ).await?.ok_or(Error::NotFound)?;
             let (conn_t, conn_u, conn_id, previous, old_permission, new_permission, agent_id, label): (i64, i64, Option<i64>, Option<String>, String, String, String, String) =
                 (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4), row.get(5), row.get(6), row.get(7));
+            bilibi_agent_api::Reviews::end_connections_in(sql, &[id], "The AI connection switch changed.").await?;
             let cancelled = confirmations::cancel_pending_in(sql, &[id]).await?;
             let (_, chat_changes) = crate::chat_shutoff::fail_queued_for_connections_in(
                 sql,
@@ -739,9 +730,9 @@ impl AgentAccess {
             .await?;
             let mut changes = vec![change("agent_connection", id, json!({"enabled":previous.is_some(),"permission":old_permission}), json!({"enabled":false,"session_bound":false,"permission":new_permission}))];
             changes.extend(chat_changes);
-            Ok(((conn_t, conn_u, conn_id, previous.clone(), cancelled, agent_id, label), changes))
+            Ok(((conn_t, conn_u, conn_id, cancelled, agent_id, label), changes))
         })).await;
-        let (conn_t, conn_u, conn_id, previous, cancelled, agent_id, label) = match outcome {
+        let (conn_t, conn_u, conn_id, cancelled, agent_id, label) = match outcome {
             Ok(v) => v,
             Err(Error::NotFound) => return Err(OAuthError::NotFound),
             Err(e) => return Err(e.into()),
@@ -749,23 +740,7 @@ impl AgentAccess {
         let recipients = self
             .connection_owner_recipients(tx.sql(), conn_t, conn_u, conn_id)
             .await?;
-        let at: SystemTime = tx
-            .sql()
-            .query_one("SELECT clock_timestamp()", &[])
-            .await?
-            .get(0);
-        self.notify_connection_end(
-            tx,
-            EndReview {
-                id,
-                recipients,
-                previous,
-                cancelled,
-                at,
-                task_name: "ending the switched-off connection's reviews",
-                reason: "The AI connection switch changed.",
-            },
-        );
+        self.notify_connection_end(tx, recipients, cancelled);
         Ok(ConnectionWriteOutcome {
             id,
             agent_id,
@@ -788,14 +763,14 @@ impl AgentAccess {
                 "SELECT tenant_id,user_id,identity_id,agent_id,COALESCE(display_label,agent_id),enabled_session_id FROM core_agent_connections WHERE id=$1 AND (($4::bigint IS NOT NULL AND identity_id=$4) OR (identity_id IS NULL AND tenant_id=$2 AND user_id=$3)) AND revoked_at IS NULL FOR UPDATE",
                 &[&id, &owner_t, &owner_u, &owner_id],
             ).await?.ok_or(Error::NotFound)?;
-            let (conn_t, conn_u, conn_id, agent_id, label, previous): (i64, i64, Option<i64>, String, String, Option<String>) =
-                (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4), row.get(5));
+            let (conn_t, conn_u, conn_id, agent_id, label): (i64, i64, Option<i64>, String, String) =
+                (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4));
             let (changes, cancelled) =
                 revoke_rows(sql, conn_t, conn_u, Revoked::One(id), "turned_off").await?;
             if changes.is_empty() { return Err(Error::NotFound); }
-            Ok(((conn_t, conn_u, conn_id, agent_id, label, previous, cancelled), changes))
+            Ok(((conn_t, conn_u, conn_id, agent_id, label, cancelled), changes))
         })).await;
-        let (conn_t, conn_u, conn_id, agent_id, label, previous, cancelled) = match outcome {
+        let (conn_t, conn_u, conn_id, agent_id, label, cancelled) = match outcome {
             Ok(v) => v,
             Err(Error::NotFound) => return Err(OAuthError::NotFound),
             Err(e) => return Err(e.into()),
@@ -803,23 +778,7 @@ impl AgentAccess {
         let recipients = self
             .connection_owner_recipients(tx.sql(), conn_t, conn_u, conn_id)
             .await?;
-        let at: SystemTime = tx
-            .sql()
-            .query_one("SELECT clock_timestamp()", &[])
-            .await?
-            .get(0);
-        self.notify_connection_end(
-            tx,
-            EndReview {
-                id,
-                recipients,
-                previous,
-                cancelled,
-                at,
-                task_name: "ending the revoked connection's reviews",
-                reason: "The AI connection was revoked.",
-            },
-        );
+        self.notify_connection_end(tx, recipients, cancelled);
         Ok(ConnectionWriteOutcome {
             id,
             agent_id,
@@ -827,28 +786,22 @@ impl AgentAccess {
         })
     }
 
-    fn notify_connection_end(&self, tx: &mut MutationTransaction<'_>, end: EndReview) {
-        let (confirmations, connections, reviews, background) = (
-            self.confirmations.clone(),
-            self.connections.clone(),
-            self.reviews.clone(),
-            self.background.clone(),
-        );
+    fn notify_connection_end(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        recipients: Vec<(i64, i64)>,
+        cancelled: Vec<String>,
+    ) {
+        let confirmations = self.confirmations.clone();
+        let connections = self.connections.clone();
         tx.after_commit(move || {
-            for cid in end.cancelled {
+            for cid in cancelled {
                 let _ = confirmations.send(cid);
             }
-            for (tenant, user) in end.recipients {
+            for (tenant, user) in recipients {
                 let _ = connections.send(bilibi_ui::page::Change {
                     tenant,
                     user: Some(user),
-                });
-            }
-            if let Some(session) = end.previous {
-                background.spawn(end.task_name, move |db| async move {
-                    let _ = reviews
-                        .cancel_connection_session(&db, end.id, &session, Some(end.at), end.reason)
-                        .await;
                 });
             }
         });
