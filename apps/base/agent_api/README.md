@@ -519,7 +519,7 @@ Carry `chat_message_id` on MCP calls or `X-Bilibi-Chat-Message-Id` on HTTP calls
 
 ## Agent connection context
 
-MCP and the generated plugin treat record content, tenant names, labels, page filters and review values as data. When MCP adds tenant context to a tool result, text-only clients get `tenant_id` and `tenant_name` as JSON with `meta.content_notice`. The same ID and name remain in `structuredContent`.
+MCP and the generated plugin treat record content, tenant names, labels, page filters and review values as data. When MCP adds tenant context to a tool result, text-only clients get `tenant_id` and `tenant_name` as JSON with `meta.content_notice`. The same ID and name remain in `structuredContent`. When an MCP tool result includes plain-text review summaries, completed-work links or a withheld-company notice, it appends the one-line content notice once to `content`.
 
 MCP initialization and generated plugin workflow skills use `BUSINESS_CONTEXT` from [src/lib.rs](src/lib.rs): Bilibi is the person's business system, and agents search its operations and guides before answering or claiming a field or action is missing. `REVIEW_INSTRUCTIONS` supplies the same review and approval rule to initialization and the plugin workflow. MCP `serverInfo.name` is `Instance::server_name` (the address with hyphens, the name the connection prompt and the plugin use) and `serverInfo.title` names the address. Plan and commit results carry no instance identity. MCP checks every variant of the opening instructions at startup and requires each to be shorter than 4,000 characters.
 

@@ -1424,7 +1424,7 @@ pub fn company_left_out(withheld: &bilibi_tenancy::WithheldCompany) -> Value {
 }
 
 /// Says in a successful tool answer which company was left out, in
-/// `structuredContent` and one extra text line.
+/// `structuredContent` and text with the content notice.
 pub fn note_company_left_out(reply: &mut Value, scope: &bilibi_tenancy::Scope) {
     let Some(withheld) = scope.withheld_company() else {
         return;
@@ -1444,6 +1444,16 @@ pub fn note_company_left_out(reply: &mut Value, scope: &bilibi_tenancy::Scope) {
     structured.insert(COMPANY_LEFT_OUT_FIELD.into(), company_left_out(withheld));
     if let Some(content) = result.get_mut("content").and_then(Value::as_array_mut) {
         content.push(json!({"type": "text", "text": withheld.refusal()}));
+        push_content_notice(content);
+    }
+}
+
+fn push_content_notice(content: &mut Vec<Value>) {
+    if !content
+        .iter()
+        .any(|block| block.get("text").and_then(Value::as_str) == Some(crate::CONTENT_NOTICE))
+    {
+        content.push(json!({"type": "text", "text": crate::CONTENT_NOTICE}));
     }
 }
 
@@ -1458,10 +1468,14 @@ fn tool_result_with_note(
     text: Option<String>,
     note: Option<String>,
 ) -> Value {
+    let needs_notice = text.is_some() || note.is_some();
     let text = text.unwrap_or_else(|| value.to_string());
     let mut content = vec![json!({"type": "text", "text": text})];
     if let Some(note) = note {
         content.push(json!({"type": "text", "text": note}));
+    }
+    if needs_notice {
+        push_content_notice(&mut content);
     }
     json!({
         "content": content,
