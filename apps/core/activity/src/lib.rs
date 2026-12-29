@@ -1158,6 +1158,7 @@ inventory::submit! { Module {
     }}, Service { id: web::SERVICE, factory: |s| {
         Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
             activities: s.get(SERVICE)?,
+            views: s.get(bilibi_grid::PAGE_VIEWS)?,
             users: s.get("core/user.accounts")?,
             records: s.get(bilibi_records::SERVICE)?,
             contracts: s.get(bilibi_agent_api::page::SERVICE)?,

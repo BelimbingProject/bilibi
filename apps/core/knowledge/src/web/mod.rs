@@ -152,6 +152,7 @@ pub(crate) fn audience_badge_for(audience: &str, for_support: bool) -> Html {
 #[derive(Clone)]
 pub struct Pages {
     pub knowledge: Arc<Knowledge>,
+    pub views: Arc<bilibi_grid::PageViews>,
     pub contracts: Arc<PageContracts>,
     pub records: Arc<Records>,
     pub directory: Arc<PrincipalDirectory>,
@@ -163,6 +164,7 @@ impl Pages {
     pub fn new(s: &Services) -> bilibi_module_registry::Result<Self> {
         Ok(Self {
             knowledge: s.get(crate::SERVICE)?,
+            views: s.get(bilibi_grid::PAGE_VIEWS)?,
             contracts: s.get(bilibi_agent_api::page::SERVICE)?,
             records: s.get(bilibi_records::SERVICE)?,
             directory: s.get("base/principal_directory.directory")?,
@@ -519,9 +521,9 @@ impl Pages {
             "citation" => Box::new(
                 citation::CitationPage::new(request.db, self.clone(), scope, request).await?,
             ),
-            "company_panel" | "person_panel" | "record_panel" => {
-                Box::new(panel::RecordKnowledgePanel::new(self.clone(), request).await?)
-            }
+            "company_panel" | "person_panel" | "record_panel" => Box::new(
+                panel::RecordKnowledgePanel::new(request.db, self.clone(), scope, request).await?,
+            ),
             _ => return Err(Error::NotFound),
         })
     }

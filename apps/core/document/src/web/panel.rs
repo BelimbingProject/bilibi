@@ -18,12 +18,14 @@ use super::{
 use crate::{Filter, Reference, LIST_CATEGORY};
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
+use bilibi_grid::KeptColumns;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     flex_table::Cell, lists::RecordLink, page::*, params, ActionLink, BuiltinColumn, Button, Card,
     FlexRow, FlexTable, Html, ListColumns, NoticeKind, PanelNotice, SectionHeading, TableEmpty,
 };
 use serde_json::Value;
+use std::collections::HashMap;
 
 bilibi_table_columns::table_columns! { "core/document",
     static DOCUMENTS = bilibi_table_columns::TableColumns::new("core_documents")
@@ -66,7 +68,7 @@ pub(crate) struct Panel {
     record: Reference,
     anchor: String,
     framed: bool,
-    columns: ListColumns,
+    columns: KeptColumns,
     quick: Option<QuickDocument>,
     dialog: Option<NewDocument>,
     uploads: Uploads,
@@ -89,23 +91,33 @@ impl Panel {
             return Err(Error::Invalid);
         }
         let uploads = dialog::uploads(pages.documents.upload_limit(db, scope).await?);
+        // columns: DOCUMENTS
+        let columns = ListColumns::mount(
+            &format!("{anchor}-table"),
+            vec![
+                BuiltinColumn::new("name", "Name").grid_field("documents.name"),
+                BuiltinColumn::new("category", "Category").grid_field("documents.category"),
+                BuiltinColumn::new("revision", "Revision").grid_field("documents.revision"),
+                BuiltinColumn::new("publish_date", "Published")
+                    .grid_field("documents.publish_date"),
+            ],
+        )
+        .map_err(|_| Error::Internal)?;
+        let columns = KeptColumns::open(
+            pages.views.clone(),
+            db,
+            scope,
+            "core-document-panel",
+            columns,
+            &HashMap::new(),
+        )
+        .await?;
         Ok(Self {
             pages,
             record: record(request.operation, request)?,
             anchor: anchor.clone(),
             framed: request.framed,
-            // columns: DOCUMENTS
-            columns: ListColumns::mount(
-                &format!("{anchor}-table"),
-                vec![
-                    BuiltinColumn::new("name", "Name").grid_field("documents.name"),
-                    BuiltinColumn::new("category", "Category").grid_field("documents.category"),
-                    BuiltinColumn::new("revision", "Revision").grid_field("documents.revision"),
-                    BuiltinColumn::new("publish_date", "Published")
-                        .grid_field("documents.publish_date"),
-                ],
-            )
-            .map_err(|_| Error::Internal)?,
+            columns,
             quick: None,
             dialog: None,
             uploads,
@@ -355,7 +367,7 @@ impl Panel {
             "grid" => {
                 let values = params::string_values_checked(value, params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
-                self.columns.handle(&values);
+                self.columns.handle(db, scope, &values).await;
             }
             "quick" => self.open_quick(db, scope).await?,
             "close_quick" => {

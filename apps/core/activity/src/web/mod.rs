@@ -34,6 +34,7 @@ pub const SERVICE: &str = "core/activity.pages";
 
 pub struct Pages {
     pub activities: Arc<Activities>,
+    pub views: Arc<bilibi_grid::PageViews>,
     pub users: Arc<bilibi_user::UserService>,
     pub records: Arc<Records>,
     pub contracts: Arc<PageContracts>,
@@ -47,6 +48,7 @@ impl Pages {
     fn shared(&self) -> Self {
         Self {
             activities: self.activities.clone(),
+            views: self.views.clone(),
             users: self.users.clone(),
             records: self.records.clone(),
             contracts: self.contracts.clone(),
@@ -600,7 +602,9 @@ impl Pages {
                 .await?,
             ),
             "feed" => Box::new(feed::Feed::new(self.shared(), request.query)?),
-            "company" | "person" | "record" => Box::new(panel::Panel::new(self.shared(), request)?),
+            "company" | "person" | "record" => {
+                Box::new(panel::Panel::new(db, self.shared(), scope, request).await?)
+            }
             "my_work" => Box::new(my_work::MyWork::new(self.shared(), request)?),
             _ => return Err(Error::NotFound),
         })
