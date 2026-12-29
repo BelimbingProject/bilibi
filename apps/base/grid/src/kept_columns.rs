@@ -6,7 +6,9 @@
 //! The list holds one [`KeptColumns`] in its live state, uses it as it would a
 //! [`ListColumns`] (it dereferences to one) and:
 //!
-//! 1. opens it with [`KeptColumns::open`];
+//! 1. opens it with [`KeptColumns::open`], or, where the constructor cannot
+//!    read the database, holds [`KeptColumns::later`] and calls
+//!    [`KeptColumns::ready`] each time it draws;
 //! 2. passes its `grid` event to [`KeptColumns::handle`].
 //!
 //! The table the address describes (a page's own list) also calls
@@ -32,6 +34,8 @@ pub struct KeptColumns {
     page: String,
     /// The address named the arrangement, so it goes on naming it.
     carried: bool,
+    /// The address of a list not yet [`ready`](Self::ready).
+    pending: Option<HashMap<String, String>>,
 }
 
 impl KeptColumns {
@@ -46,14 +50,42 @@ impl KeptColumns {
         columns: ListColumns,
         query: &HashMap<String, String>,
     ) -> Result<Self> {
-        let mut kept = Self {
+        let mut kept = Self::later(views, page, columns, query);
+        kept.ready(db, scope).await?;
+        Ok(kept)
+    }
+
+    /// [`Self::open`] in two steps, for a page that is built before it can read
+    /// the database: the arrangement is taken at the first [`Self::ready`].
+    pub fn later(
+        views: Arc<PageViews>,
+        page: &str,
+        columns: ListColumns,
+        query: &HashMap<String, String>,
+    ) -> Self {
+        Self {
             columns,
             views,
             page: page.into(),
             carried: false,
-        };
-        kept.reopen(db, scope, query).await?;
-        Ok(kept)
+            pending: Some(query.clone()),
+        }
+    }
+
+    /// Takes the arrangement a [`Self::later`] list is still waiting for. Does
+    /// nothing after the first time, so a page calls it wherever it draws.
+    pub async fn ready(&mut self, db: &Db, scope: &Scope) -> Result<()> {
+        if let Some(query) = &self.pending {
+            let query = query.clone();
+            self.reopen(db, scope, &query).await?;
+        }
+        Ok(())
+    }
+
+    /// [`Self::reopen`] for a caller that cannot read the database where the
+    /// address arrives: the next [`Self::ready`] takes it.
+    pub fn at_address(&mut self, query: &HashMap<String, String>) {
+        self.pending = Some(query.clone());
     }
 
     /// Takes the arrangement of a new address, or the kept one when the address
@@ -72,6 +104,7 @@ impl KeptColumns {
             self.columns
                 .from_params(&kept.map(|view| view.to_params()).unwrap_or_default());
         }
+        self.pending = None;
         Ok(())
     }
 
@@ -83,6 +116,11 @@ impl KeptColumns {
         scope: &Scope,
         values: &HashMap<String, String>,
     ) -> ColumnsOutcome {
+        // A list not yet drawn takes what was kept first, so the change lands
+        // on it. When that cannot be read, nothing kept is written over.
+        if self.ready(db, scope).await.is_err() {
+            return self.columns.handle(values);
+        }
         let outcome = self.columns.handle(values);
         if outcome == ColumnsOutcome::Update {
             self.carried = false;

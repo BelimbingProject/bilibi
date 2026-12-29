@@ -201,6 +201,7 @@ impl Panel {
         })
     }
     pub(super) async fn view(&mut self, db: &Db, scope: &Scope) -> Result<String> {
+        self.columns.ready(db, scope).await?;
         let modal_open = self.attach.is_some() || self.create.is_some();
         let dialog = if let Some(pending) = &self.pending {
             render(ConfirmDialog {

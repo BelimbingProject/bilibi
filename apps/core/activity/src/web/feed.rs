@@ -11,6 +11,7 @@ use askama::Template;
 use bilibi_agent_api::Error as ContractError;
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
+use bilibi_grid::KeptColumns;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     list_state::{InvalidPageSize, FILTERS_FORM},
@@ -96,7 +97,7 @@ pub(crate) struct Feed {
     zone: BrowserZone,
     /// Everyone's links: the search, sort and page in the address.
     list: ListState,
-    columns: ListColumns,
+    columns: KeptColumns,
     /// The link made by this visit, shown until the page is left.
     link: Option<String>,
     confirm: Option<Confirm>,
@@ -107,12 +108,11 @@ pub(crate) struct Feed {
 
 impl Feed {
     pub fn new(pages: Pages, query: &HashMap<String, String>) -> Result<Self> {
-        Ok(Self {
-            pages,
-            zone: BrowserZone::new(),
-            list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
-            // columns: LINKS
-            columns: ListColumns::mount(
+        // columns: LINKS
+        let columns = KeptColumns::later(
+            pages.views.clone(),
+            "core-activity-feed-keys",
+            ListColumns::mount(
                 "feed-keys",
                 vec![
                     BuiltinColumn::new("person", "Person"),
@@ -121,6 +121,13 @@ impl Feed {
                 ],
             )
             .map_err(|_| Error::Internal)?,
+            query,
+        );
+        Ok(Self {
+            pages,
+            zone: BrowserZone::new(),
+            list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
+            columns,
             link: None,
             confirm: None,
             code_error: None,
@@ -315,7 +322,7 @@ impl Feed {
             "grid" => {
                 let values = params::string_values_checked(value, params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
-                if let ColumnsOutcome::Sort(key) = self.columns.handle(&values) {
+                if let ColumnsOutcome::Sort(key) = self.columns.handle(db, scope, &values).await {
                     self.list.next_sort(&key);
                 }
             }
@@ -354,6 +361,7 @@ impl Feed {
     }
 
     async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
+        self.columns.ready(db, scope).await?;
         let can_view =
             match bilibi_authz::authorize_proof(&**db.get().await?, scope, crate::VIEW).await {
                 Ok(()) => true,
@@ -382,7 +390,7 @@ impl Feed {
                     .code_dialog(scope, event, title, description, submit)
                     .await?
                     .to_string(),
-                query: self.list.to_params(),
+                query: self.columns.query(self.list.to_params()),
                 ..LiveBody::default()
             });
         }
@@ -473,7 +481,7 @@ impl Feed {
             // The list's search, sort and page belong to the address only
             // for the administrator who sees the list.
             query: if administrator {
-                self.list.to_params()
+                self.columns.query(self.list.to_params())
             } else {
                 HashMap::new()
             },
@@ -812,6 +820,9 @@ impl LiveState<Scope, Error> for Feed {
                 LiveInput::Params(query) => {
                     self.list =
                         ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?;
+                    self.columns
+                        .reopen(request.db, request.scope, query)
+                        .await?;
                 }
                 LiveInput::Event(value) => {
                     self.handle(request.db, request.scope, request.credential, value)

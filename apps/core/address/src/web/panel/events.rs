@@ -230,7 +230,10 @@ impl Panel {
                 let values =
                     bilibi_ui::params::string_values_checked(value, bilibi_ui::params::FIELD_LIMIT)
                         .map_err(bilibi_database::Error::refused)?;
-                let outcome = self.columns.handle_sort(&values, &mut self.list);
+                let outcome = self
+                    .columns
+                    .handle_sort(db, scope, &values, &mut self.list)
+                    .await;
                 if !matches!(outcome, Some(bilibi_ui::ColumnsOutcome::Sort(_))) {
                     return Ok(());
                 }

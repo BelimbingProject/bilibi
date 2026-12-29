@@ -361,6 +361,7 @@ inventory::submit! {
                 settings: services.get("base/settings.store")?,
                 geonames: services.get(bilibi_geonames::SERVICE)?,
                 contracts: services.get(bilibi_agent_api::page::SERVICE)?,
+                views: services.get(bilibi_grid::PAGE_VIEWS)?,
             }))))},
         ],
     }

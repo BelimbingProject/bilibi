@@ -13,6 +13,7 @@ use super::{event, render};
 use crate::web::Pages;
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
+use bilibi_grid::KeptColumns;
 use bilibi_party_ids::OrganisationId;
 use bilibi_security::Scope;
 use bilibi_tenancy::{OrganisationDirectory, OrganisationSearch};
@@ -82,7 +83,7 @@ pub(crate) struct Desks {
     company: bool,
     framed: bool,
     list: ListState,
-    columns: ListColumns,
+    columns: KeptColumns,
     repair: Option<crate::missing_desks::Repairs>,
     notice: Option<(NoticeKind, String)>,
     modal_error: Option<String>,
@@ -121,6 +122,17 @@ impl Desks {
                     .grid_field("companies.status"),
             ]
         };
+        // columns: COMPANIES, USERS
+        let columns = KeptColumns::later(
+            pages.views.clone(),
+            if company {
+                "core-user-company-desks"
+            } else {
+                "core-user-desks"
+            },
+            ListColumns::mount(&table_id, builtins).map_err(|_| Error::Internal)?,
+            &Default::default(),
+        );
         Ok(Self {
             pages,
             anchor,
@@ -128,8 +140,7 @@ impl Desks {
                 .ok_or(Error::Invalid)?,
             company,
             framed: request.framed,
-            // columns: COMPANIES, USERS
-            columns: ListColumns::mount(&table_id, builtins).map_err(|_| Error::Internal)?,
+            columns,
             list: ListState::parse(request.query, SPEC.clone()).map_err(|_| Error::Internal)?,
             repair: None,
             notice: None,
@@ -218,6 +229,7 @@ impl Desks {
     }
 
     async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
+        self.columns.ready(db, scope).await?;
         self.pages.require(db, scope, bilibi_company::VIEW).await?;
         if !self.company {
             self.pages
@@ -653,10 +665,16 @@ impl LiveState<Scope, Error> for Desks {
                                 },
                             );
                         }
-                        "desk_grid" => match self.columns.handle(
-                            &params::string_values_checked(value, params::FIELD_LIMIT)
-                                .map_err(Error::refused)?,
-                        ) {
+                        "desk_grid" => match self
+                            .columns
+                            .handle(
+                                request.db,
+                                request.scope,
+                                &params::string_values_checked(value, params::FIELD_LIMIT)
+                                    .map_err(Error::refused)?,
+                            )
+                            .await
+                        {
                             ColumnsOutcome::Sort(column) => {
                                 self.list.next_sort(&column);
                             }

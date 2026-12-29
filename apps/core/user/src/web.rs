@@ -173,6 +173,8 @@ impl PasswordView {
 #[derive(Clone)]
 pub struct Pages {
     pub users: Arc<UserService>,
+    /// Where each account's arrangement of a list is kept.
+    pub views: Arc<bilibi_grid::PageViews>,
     pub display: Arc<bilibi_datetime::DisplayPolicy>,
     pub locales: Arc<bilibi_locale::Locales>,
     pub grants: Arc<bilibi_authz::grants::Grants>,

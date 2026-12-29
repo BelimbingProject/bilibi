@@ -16,6 +16,7 @@ use bilibi_agent_api::{
 use bilibi_authz::effective_capabilities;
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy};
+use bilibi_grid::KeptColumns;
 use bilibi_locale::Locales;
 use bilibi_module_registry::contributions::{PageWrites, Pending, PAGE_WRITES};
 use bilibi_principal_directory::PrincipalDirectory;
@@ -91,6 +92,8 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 
 #[derive(Clone)]
 pub struct Pages {
+    /// Where each account's arrangement of a list is kept.
+    pub views: Arc<bilibi_grid::PageViews>,
     pub affiliations: Arc<AffiliationService>,
     pub persons: Arc<bilibi_person::PersonService>,
     pub contracts: Arc<PageContracts>,
@@ -226,7 +229,7 @@ struct Panel {
     host: Host,
     framed: bool,
     list: ListState,
-    columns: ListColumns,
+    columns: KeptColumns,
     rows_changed: bool,
     statuses: CommitStates,
     adding: bool,
@@ -337,6 +340,12 @@ impl Panel {
             ],
         )
         .map_err(|_| Error::Internal)?;
+        let columns = KeptColumns::later(
+            pages.views.clone(),
+            "core-affiliation-panel",
+            columns,
+            &HashMap::new(),
+        );
         Ok(Self {
             pages,
             anchor,
@@ -725,6 +734,7 @@ impl Panel {
         })
     }
     async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
+        self.columns.ready(db, scope).await?;
         let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "person_affiliations").await?;
 
@@ -1203,10 +1213,16 @@ impl Panel {
             "sort" => {
                 self.list.next_sort(get("sort"));
             }
-            "grid" => match self.columns.handle(
-                &params::string_values_checked(value, params::FIELD_LIMIT)
-                    .map_err(Error::refused)?,
-            ) {
+            "grid" => match self
+                .columns
+                .handle(
+                    db,
+                    scope,
+                    &params::string_values_checked(value, params::FIELD_LIMIT)
+                        .map_err(Error::refused)?,
+                )
+                .await
+            {
                 ColumnsOutcome::Sort(column) => {
                     self.list.next_sort(&column);
                 }

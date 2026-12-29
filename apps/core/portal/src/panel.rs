@@ -345,6 +345,7 @@ impl PersonPortalAccess {
         );
         self.columns.apply_to(&mut table);
         table.caption = "Portal access of this person";
+        table.event = "";
         table.framed = false;
         table.actions = can_manage;
         if rows.is_empty() {

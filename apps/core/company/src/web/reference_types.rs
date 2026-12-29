@@ -20,6 +20,7 @@ use bilibi_agent_api::{
     Error as ContractError,
 };
 use bilibi_database::{Db, Error, Result};
+use bilibi_grid::{KeptColumns, PageViews};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     list_state::FILTERS_FORM,
@@ -224,7 +225,7 @@ struct View<'a> {
 pub(super) struct ReferenceTypes {
     contracts: Arc<PageContracts>,
     spec: &'static Spec,
-    columns: ListColumns,
+    columns: KeptColumns,
     /// `all` or one of `CATEGORIES`; department types only.
     category: String,
     rows: Vec<TypeRow>,
@@ -272,6 +273,7 @@ fn category_options() -> Vec<Choice> {
 impl ReferenceTypes {
     pub fn new(
         contracts: Arc<PageContracts>,
+        views: Arc<PageViews>,
         spec: &'static Spec,
         query: &HashMap<String, String>,
     ) -> Result<Self> {
@@ -279,8 +281,12 @@ impl ReferenceTypes {
             contracts,
             spec,
             // columns: DEPARTMENT_KINDS, LEGAL_KINDS
-            columns: ListColumns::mount(spec.dom_table, builtins(spec))
-                .map_err(|_| Error::Internal)?,
+            columns: KeptColumns::later(
+                views,
+                &format!("core-{}", spec.dom_table),
+                ListColumns::mount(spec.dom_table, builtins(spec)).map_err(|_| Error::Internal)?,
+                &HashMap::new(),
+            ),
             category: "all".into(),
             rows: Vec::new(),
             restricted: HashSet::new(),
@@ -691,6 +697,7 @@ impl ReferenceTypes {
     }
 
     pub async fn view(&mut self, db: &mut Db, scope: &Scope, requery: bool) -> Result<String> {
+        self.columns.ready(db, scope).await?;
         if requery {
             self.load(db, scope).await?;
         }
@@ -948,10 +955,11 @@ impl LiveState<Scope, Error> for ReferenceTypes {
                     let get = |key: &str| event.get(key).and_then(Value::as_str);
                     match get("type") {
                         Some("grid") => {
-                            self.columns.handle(
-                                &params::string_values_checked(event, params::FIELD_LIMIT)
-                                    .map_err(Error::refused)?,
-                            );
+                            let values = params::string_values_checked(event, params::FIELD_LIMIT)
+                                .map_err(Error::refused)?;
+                            self.columns
+                                .handle(request.db, request.scope, &values)
+                                .await;
                             requery = false;
                         }
                         Some("filter_category") if self.spec.category() => {

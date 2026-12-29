@@ -16,6 +16,7 @@ use bilibi_agent_api::{
     Error as ContractError,
 };
 use bilibi_database::{Db, Error, Result};
+use bilibi_grid::{KeptColumns, PageViews};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
@@ -120,7 +121,7 @@ struct Shown {
 pub(super) struct Departments {
     contracts: Arc<PageContracts>,
     company_id: i64,
-    columns: ListColumns,
+    columns: KeptColumns,
     flash: Flash,
     shown: Option<Shown>,
     dialog: Option<Dialog>,
@@ -144,13 +145,22 @@ fn status_options() -> Vec<Choice> {
 }
 
 impl Departments {
-    pub fn new(contracts: Arc<PageContracts>, company_id: i64) -> Result<Self> {
+    pub fn new(
+        contracts: Arc<PageContracts>,
+        views: Arc<PageViews>,
+        company_id: i64,
+    ) -> Result<Self> {
         Ok(Self {
             contracts,
             company_id,
             // columns: DEPARTMENTS
-            columns: ListColumns::mount("company-departments", builtins())
-                .map_err(|_| Error::Internal)?,
+            columns: KeptColumns::later(
+                views,
+                "core-company-departments",
+                ListColumns::mount("company-departments", builtins())
+                    .map_err(|_| Error::Internal)?,
+                &HashMap::new(),
+            ),
             flash: Flash::default(),
             shown: None,
             dialog: None,
@@ -603,6 +613,7 @@ impl Departments {
     }
 
     pub async fn view(&mut self, db: &mut Db, scope: &Scope, requery: bool) -> Result<String> {
+        self.columns.ready(db, scope).await?;
         if requery || self.shown.is_none() {
             self.load(db, scope).await?;
         }
@@ -898,10 +909,11 @@ impl LiveState<Scope, Error> for Departments {
                     }
                     match kind {
                         "grid" => {
-                            self.columns.handle(
-                                &params::string_values_checked(event, params::FIELD_LIMIT)
-                                    .map_err(Error::refused)?,
-                            );
+                            let values = params::string_values_checked(event, params::FIELD_LIMIT)
+                                .map_err(Error::refused)?;
+                            self.columns
+                                .handle(request.db, request.scope, &values)
+                                .await;
                             requery = false;
                         }
                         "new" => {

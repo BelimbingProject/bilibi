@@ -13,6 +13,7 @@ mod view;
 
 use super::{location::LocationDraft, *};
 use crate::{AddressInput, AttachedAddress, FieldError, Location};
+use bilibi_grid::KeptColumns;
 use bilibi_ui::{Choice, ListColumns, ListSpec, ListState, NoticeKind, SortDir};
 use std::sync::{Arc, LazyLock};
 
@@ -115,7 +116,7 @@ pub(super) struct Panel {
     owner: PartyId,
     profile: Profile,
     anchor: String,
-    columns: ListColumns,
+    columns: KeptColumns,
     /// The attached addresses' order.
     list: ListState,
     attached: Vec<AttachedAddress>,
@@ -152,13 +153,19 @@ impl Panel {
                 }
             })
             .collect();
+        // columns: ATTACHED
+        let columns = KeptColumns::later(
+            pages.views.clone(),
+            "core-address-panel",
+            ListColumns::mount("addresses-table", columns).map_err(|_| Error::Internal)?,
+            &Default::default(),
+        );
         let mut panel = Self {
             pages,
             owner,
             profile: profile(owner),
             anchor,
-            // columns: ATTACHED
-            columns: ListColumns::mount("addresses-table", columns).map_err(|_| Error::Internal)?,
+            columns,
             list: ListState::parse(&Default::default(), SORT.clone())
                 .map_err(|_| Error::Internal)?,
             attached: Vec::new(),

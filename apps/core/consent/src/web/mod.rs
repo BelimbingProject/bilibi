@@ -21,6 +21,8 @@ use std::{collections::HashMap, sync::Arc};
 pub const SERVICE: &str = "core/consent.pages";
 
 pub struct Pages {
+    /// Where each account's arrangement of a list is kept.
+    pub views: Arc<bilibi_grid::PageViews>,
     pub consent: Arc<Consent>,
     pub records: Arc<Records>,
     pub contracts: Arc<PageContracts>,
@@ -31,6 +33,7 @@ pub struct Pages {
 impl Pages {
     fn shared(&self) -> Self {
         Self {
+            views: self.views.clone(),
             consent: self.consent.clone(),
             records: self.records.clone(),
             contracts: self.contracts.clone(),

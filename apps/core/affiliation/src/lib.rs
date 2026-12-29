@@ -250,6 +250,7 @@ inventory::submit! {
             }))
         }}, bilibi_module_registry::Service { id: web::SERVICE, factory: |services| {
             Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
+                views: services.get(bilibi_grid::PAGE_VIEWS)?,
                 affiliations: services.get(SERVICE)?,
                 persons: services.get(bilibi_person::SERVICE)?,
                 contracts: services.get(bilibi_agent_api::page::SERVICE)?,

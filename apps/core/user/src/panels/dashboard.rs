@@ -7,6 +7,7 @@ use askama::Template;
 use bilibi_dashboard::PanelArgs;
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
+use bilibi_grid::KeptColumns;
 use bilibi_security::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PageRequest},
@@ -146,16 +147,15 @@ pub(crate) struct People {
     pages: Pages,
     args: PanelArgs,
     cache: Cache,
-    columns: ListColumns,
+    columns: KeptColumns,
 }
 impl People {
     pub fn new(pages: Pages, request: &PageRequest<'_, Scope>) -> Result<Self> {
-        Ok(Self {
-            pages,
-            args: PanelArgs::from_request(request)?,
-            cache: Cache { read: None },
-            // columns: USERS
-            columns: ListColumns::mount(
+        // columns: USERS
+        let columns = KeptColumns::later(
+            pages.views.clone(),
+            "core-user-dashboard",
+            ListColumns::mount(
                 "dashboard-users",
                 vec![
                     BuiltinColumn::new("name", "Name").grid_field("users.name"),
@@ -166,6 +166,13 @@ impl People {
                 ],
             )
             .map_err(|_| Error::Internal)?,
+            &Default::default(),
+        );
+        Ok(Self {
+            pages,
+            args: PanelArgs::from_request(request)?,
+            cache: Cache { read: None },
+            columns,
         })
     }
 }
@@ -178,10 +185,13 @@ impl LiveState<Scope, Error> for People {
                 LiveInput::Params(_) => return Err(Error::Invalid),
                 LiveInput::Event(value) => match event(value)? {
                     "people_grid" => {
-                        if let ColumnsOutcome::Update | ColumnsOutcome::Noop = self.columns.handle(
-                            &params::string_values_checked(value, params::FIELD_LIMIT)
-                                .map_err(Error::refused)?,
-                        ) {
+                        let values = params::string_values_checked(value, params::FIELD_LIMIT)
+                            .map_err(Error::refused)?;
+                        if let ColumnsOutcome::Update | ColumnsOutcome::Noop = self
+                            .columns
+                            .handle(request.db, request.scope, &values)
+                            .await
+                        {
                             rows_changed = false;
                         }
                     }
@@ -194,6 +204,7 @@ impl LiveState<Scope, Error> for People {
                 .await?;
             let accounts = read.accounts();
             let users: &[Listed] = accounts.map_or(&[], |s| s.users.as_slice());
+            self.columns.ready(request.db, request.scope).await?;
             if rows_changed {
                 self.columns.load(users, Listed::key);
             }

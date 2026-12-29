@@ -14,6 +14,7 @@ use crate::{
 use askama::Template;
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
+use bilibi_grid::KeptColumns;
 use bilibi_records::Hit;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -97,7 +98,7 @@ pub(crate) struct Detail {
     confirm: Option<Confirm>,
     dialog: Option<NewRevision>,
     uploads: Uploads,
-    revisions: ListColumns,
+    revisions: KeptColumns,
     query: String,
     hits: Vec<Hit>,
     flash: Option<(StatusKind, String)>,
@@ -119,16 +120,11 @@ impl Detail {
         // The page opens only for a document the reader may see.
         pages.documents.get(db, scope, id).await?;
         let uploads = dialog::uploads(pages.documents.upload_limit(db, scope).await?);
-        Ok(Self {
-            pages,
-            id,
-            framed,
-            statuses: CommitStates::default(),
-            confirm: None,
-            dialog: None,
-            uploads,
-            // columns: REVISIONS
-            revisions: ListColumns::mount(
+        // columns: REVISIONS
+        let revisions = KeptColumns::later(
+            pages.views.clone(),
+            "core-document-revisions",
+            ListColumns::mount(
                 "document-revisions",
                 vec![
                     BuiltinColumn::new("revision", "Revision")
@@ -146,6 +142,17 @@ impl Detail {
                 ],
             )
             .map_err(|_| Error::Internal)?,
+            &Default::default(),
+        );
+        Ok(Self {
+            pages,
+            id,
+            framed,
+            statuses: CommitStates::default(),
+            confirm: None,
+            dialog: None,
+            uploads,
+            revisions,
             query: String::new(),
             hits: Vec::new(),
             flash: None,
@@ -802,7 +809,7 @@ impl Detail {
             "grid" => {
                 let values = params::string_values_checked(value, params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
-                self.revisions.handle(&values);
+                self.revisions.handle(db, scope, &values).await;
             }
             "clear-flash" => self.flash = None,
             _ => return Err(Error::Invalid),
@@ -1748,6 +1755,7 @@ impl Detail {
     }
 
     async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
+        self.revisions.ready(db, scope).await?;
         let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "documents").await?;
         let revision_words =

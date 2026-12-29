@@ -9,6 +9,7 @@ use crate::{
     contributions::{CALENDARS_PATH, SETS_PATH},
     Holiday, HolidaySet, MANAGE,
 };
+use bilibi_grid::KeptColumns;
 use bilibi_ui::{
     params, ActionLink, BackLink, BuiltinColumn, Card, Choice, ColumnsOutcome, Combobox,
     CommitStates, ConfirmDialog, CreateButton, Fact, Facts, Field, FlexRow, FlexTable, Header,
@@ -74,7 +75,7 @@ pub(super) struct Record {
     confirm: Option<Removal>,
     copy: Option<Draft>,
     redirect: Option<String>,
-    columns: ListColumns,
+    columns: KeptColumns,
     rows_changed: bool,
     framed: bool,
     /// The place choices of the in-place editors, read on the first load
@@ -84,6 +85,14 @@ pub(super) struct Record {
 }
 impl Record {
     pub fn new(pages: Pages, request: &PageRequest<'_, Scope>) -> Result<Self> {
+        // columns: HOLIDAYS
+        let columns = KeptColumns::later(
+            pages.views.clone(),
+            "core-work-holiday-set",
+            ListColumns::mount("holiday-set-holidays", holiday_columns())
+                .map_err(|_| Error::Internal)?,
+            &HashMap::new(),
+        );
         Ok(Self {
             pages,
             code: code(request.path)?,
@@ -96,9 +105,7 @@ impl Record {
             confirm: None,
             copy: None,
             redirect: None,
-            // columns: HOLIDAYS
-            columns: ListColumns::mount("holiday-set-holidays", holiday_columns())
-                .map_err(|_| Error::Internal)?,
+            columns,
             rows_changed: true,
             framed: request.framed,
             countries: None,
@@ -170,10 +177,9 @@ impl Record {
         match name {
             "holidays_grid" => {
                 self.rows_changed = false;
-                return match self.columns.handle(
-                    &params::string_values_checked(value, params::FIELD_LIMIT)
-                        .map_err(Error::refused)?,
-                ) {
+                let values = params::string_values_checked(value, params::FIELD_LIMIT)
+                    .map_err(Error::refused)?;
+                return match self.columns.handle(db, scope, &values).await {
                     ColumnsOutcome::Sort(_) => Err(Error::Invalid),
                     ColumnsOutcome::Update | ColumnsOutcome::Noop => Ok(()),
                 };
@@ -698,6 +704,7 @@ impl Record {
     }
 
     async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        self.columns.ready(db, scope).await?;
         let set = self.set()?;
         let id = crate::store::set_id(&**db.get().await?, scope, &set.code).await?;
         let holidays: Vec<(String, String)> = set

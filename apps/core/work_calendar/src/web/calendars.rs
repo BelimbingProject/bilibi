@@ -4,6 +4,7 @@
 //! and holiday substitution) and lands on it.
 use super::*;
 use crate::{contributions::CALENDARS_PATH, CalendarEntry, Listing, Order, MANAGE, VIEW};
+use bilibi_grid::KeptColumns;
 use bilibi_ui::{
     list_state::FILTERS_FORM, params, Badge, BadgeKind, BuiltinColumn, Card, ColumnsOutcome,
     CreateButton, Field, FilterToolbar, FlexRow, FlexTable, Header, InputKind, ListColumns,
@@ -74,7 +75,7 @@ pub(super) fn status_badge(status: &str) -> Result<Html> {
 pub(super) struct Calendars {
     pages: Pages,
     list: ListState,
-    columns: ListColumns,
+    columns: KeptColumns,
     framed: bool,
     rows_changed: bool,
     entries: Vec<CalendarEntry>,
@@ -85,12 +86,17 @@ pub(super) struct Calendars {
 }
 impl Calendars {
     pub fn new(pages: Pages, request: &PageRequest<'_, Scope>) -> Result<Self> {
+        // columns: CALENDARS
+        let columns = KeptColumns::later(
+            pages.views.clone(),
+            "core-work-calendars",
+            ListColumns::mount("work-calendars", columns()).map_err(|_| Error::Internal)?,
+            request.query,
+        );
         Ok(Self {
             pages,
             list: ListState::parse(request.query, SPEC.clone()).map_err(|_| Error::Internal)?,
-            // columns: CALENDARS
-            columns: ListColumns::mount("work-calendars", columns())
-                .map_err(|_| Error::Internal)?,
+            columns,
             framed: request.framed,
             rows_changed: true,
             entries: Vec::new(),
@@ -152,10 +158,16 @@ impl Calendars {
             "page" => self
                 .list
                 .put_page(value.get("page").and_then(Value::as_str)),
-            "grid" => match self.columns.handle(
-                &params::string_values_checked(value, params::FIELD_LIMIT)
-                    .map_err(Error::refused)?,
-            ) {
+            "grid" => match self
+                .columns
+                .handle(
+                    db,
+                    scope,
+                    &params::string_values_checked(value, params::FIELD_LIMIT)
+                        .map_err(Error::refused)?,
+                )
+                .await
+            {
                 ColumnsOutcome::Sort(key) => {
                     if !self.list.next_sort(&key) {
                         return Err(Error::Invalid);
@@ -368,6 +380,7 @@ impl Calendars {
     }
 
     async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        self.columns.ready(db, scope).await?;
         let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "work_calendars").await?;
 
@@ -499,7 +512,10 @@ impl LiveState<Scope, Error> for Calendars {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => {
                     self.list =
-                        ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?
+                        ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?;
+                    self.columns
+                        .reopen(request.db, request.scope, values)
+                        .await?;
                 }
                 LiveInput::Event(value) => {
                     self.event(request.db, request.scope, request.credential, value)
@@ -515,7 +531,8 @@ impl LiveState<Scope, Error> for Calendars {
             }
             self.load(request.db, request.scope).await?;
             let html = self.view(request.db, request.scope).await?;
-            Ok(body(html, self.list.to_params(), self.entries.len(), None))
+            let query = self.columns.query(self.list.to_params());
+            Ok(body(html, query, self.entries.len(), None))
         })
     }
 }

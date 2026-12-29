@@ -14,6 +14,7 @@ use bilibi_agent_api::Error as ContractError;
 use bilibi_authz::effective_capabilities;
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
+use bilibi_grid::KeptColumns;
 use bilibi_settings::Target;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -138,7 +139,7 @@ enum Side {
 pub(super) struct Rates {
     pages: Pages,
     state: ListState,
-    columns: ListColumns,
+    columns: KeptColumns,
     rows_changed: bool,
     shown: usize,
     /// Every rate of the page as last read.
@@ -156,7 +157,7 @@ impl Rates {
     pub(super) fn query(&self) -> HashMap<String, String> {
         let mut query = self.state.to_params();
         query.remove("search");
-        query.extend(self.columns.to_params());
+        query.extend(self.columns.params());
         query
     }
     pub(super) fn flash(&self) -> &Option<(StatusKind, String)> {
@@ -174,15 +175,18 @@ impl Rates {
     pub(super) fn params(&mut self, values: &HashMap<String, String>) -> Result<()> {
         self.rows_changed = true;
         self.state = ListState::parse(values, RATES_SPEC.clone()).map_err(|_| Error::Internal)?;
-        self.columns.from_params(values);
+        self.columns.at_address(values);
         Ok(())
     }
 
     pub(super) fn new(pages: Pages, query: &HashMap<String, String>) -> Result<Self> {
         // columns: RATES
-        let mut columns =
-            ListColumns::mount("currency-rates", rate_columns()).map_err(|_| Error::Internal)?;
-        columns.from_params(query);
+        let columns = KeptColumns::later(
+            pages.views.clone(),
+            "core-currency-rates",
+            ListColumns::mount("currency-rates", rate_columns()).map_err(|_| Error::Internal)?,
+            query,
+        );
         Ok(Self {
             pages,
             state: ListState::parse(query, RATES_SPEC.clone()).map_err(|_| Error::Internal)?,
@@ -214,10 +218,16 @@ impl Rates {
         self.rows_changed = true;
         match get("type").ok_or(Error::Invalid)? {
             "page" => self.state.put_page(get("page")),
-            "grid" => match self.columns.handle(
-                &params::string_values_checked(value, params::FIELD_LIMIT)
-                    .map_err(Error::refused)?,
-            ) {
+            "grid" => match self
+                .columns
+                .handle(
+                    db,
+                    scope,
+                    &params::string_values_checked(value, params::FIELD_LIMIT)
+                        .map_err(Error::refused)?,
+                )
+                .await
+            {
                 ColumnsOutcome::Sort(_) => return Err(Error::Invalid),
                 ColumnsOutcome::Update | ColumnsOutcome::Noop => self.rows_changed = false,
             },
@@ -580,6 +590,7 @@ impl Rates {
     }
 
     pub(super) async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<TabBody> {
+        self.columns.ready(db, scope).await?;
         let pages = self.pages.clone();
         let client = db.get().await?;
         let capabilities = effective_capabilities(&**client, scope).await?;

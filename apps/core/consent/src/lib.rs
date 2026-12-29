@@ -758,7 +758,7 @@ impl Consent {
 
 inventory::submit! { Module {
     id: MODULE, layer: Layer::Core,
-    dependencies: &["base/table_columns", "base/agent_api", "base/authz", "base/database", "base/datetime", "base/locale", "base/menu", "base/party_ids", "base/personal_data", "base/picklists", "base/privacy", "base/principal_directory", "base/records", "base/settings", "base/tenancy", "base/ui", "core/company", "core/person", "core/user"],
+    dependencies: &["base/table_columns", "base/agent_api", "base/authz", "base/database", "base/datetime", "base/grid", "base/locale", "base/menu", "base/party_ids", "base/personal_data", "base/picklists", "base/privacy", "base/principal_directory", "base/records", "base/settings", "base/tenancy", "base/ui", "core/company", "core/person", "core/user"],
     migrations: &[
         ("core-consent-001-decisions", include_str!("../migrations/001-decisions.sql")),
         ("core-consent-002-suppressions", include_str!("../migrations/002-suppressions.sql")),
@@ -784,6 +784,7 @@ inventory::submit! { Module {
             directory: s.get("base/principal_directory.directory")?,
             display: s.get("base/datetime.display")?,
             locales: s.get("base/locale.locales")?,
+            views: s.get(bilibi_grid::PAGE_VIEWS)?,
             }))))
     }}],
 } }

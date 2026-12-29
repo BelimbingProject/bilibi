@@ -11,6 +11,7 @@ use crate::{
 };
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
+use bilibi_grid::KeptColumns;
 use bilibi_records::Resolved;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -138,7 +139,7 @@ enum Notice {
 pub(crate) struct Index {
     pages: Pages,
     list: ListState,
-    columns: ListColumns,
+    columns: KeptColumns,
     related: Option<Reference>,
     framed: bool,
     uploads: Uploads,
@@ -173,10 +174,12 @@ impl Index {
         let types = pages.choices(db, scope, LIST_TYPE, None).await?;
         let statuses = pages.choices(db, scope, LIST_STATUS, None).await?;
         let uploads = dialog::uploads(pages.documents.upload_limit(db, scope).await?);
+        let columns =
+            KeptColumns::later(pages.views.clone(), "core-document-list", columns()?, query);
         let mut index = Self {
             pages,
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
-            columns: columns()?,
+            columns,
             related: related_of(query),
             framed,
             uploads,
@@ -308,7 +311,7 @@ impl Index {
             "grid" => {
                 let values = params::string_values_checked(value, params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
-                if let ColumnsOutcome::Sort(key) = self.columns.handle(&values) {
+                if let ColumnsOutcome::Sort(key) = self.columns.handle(db, scope, &values).await {
                     self.list.next_sort(&key);
                 }
             }
@@ -534,6 +537,7 @@ impl Index {
     }
 
     async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
+        self.columns.ready(db, scope).await?;
         let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "documents").await?;
         let revision_words =
@@ -930,6 +934,7 @@ impl LiveState<Scope, Error> for Index {
                     self.list =
                         ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?;
                     self.related = related_of(query);
+                    self.columns.at_address(query);
                     self.reopen(request.db, request.scope, query).await?;
                 }
                 LiveInput::Event(value) => {

@@ -381,6 +381,7 @@ impl ArticlePage {
         let mut table = FlexTable::new("knowledge-revisions-table", cols.flex_columns(), rows);
         table.framed = false;
         table.caption = "Article revisions";
+        table.event = "";
         let summary = if revisions.len() == 1 {
             "1 revision".into()
         } else {

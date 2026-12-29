@@ -10,6 +10,7 @@ use crate::{
     resolve::{in_force, in_force_now},
     Calendar, Exception, Listing, LIST, MANAGE, MAX_PAGE_SIZE, MAX_ROWS,
 };
+use bilibi_grid::KeptColumns;
 use bilibi_ui::{
     params, ActionLink, BackLink, BuiltinColumn, Button, ButtonVariant, Card, ColumnsOutcome,
     CommitStates, Fact, Facts, Field, FlexRow, FlexTable, Header, IconButton, InlineChoice,
@@ -119,15 +120,38 @@ pub(super) struct Record {
     notice: Option<(bilibi_ui::StatusKind, String)>,
     flash: Flash,
     dialog: Dialog,
-    rules: ListColumns,
-    included: ListColumns,
-    exceptions: ListColumns,
+    rules: KeptColumns,
+    included: KeptColumns,
+    exceptions: KeptColumns,
     rows_changed: bool,
 }
 impl Record {
     pub fn new(pages: Pages, request: &PageRequest<'_, Scope>) -> Result<Self> {
         // columns: RULES, SETS, EXCEPTIONS
-        let mount = |id, columns| ListColumns::mount(id, columns).map_err(|_| Error::Internal);
+        let kept = |key, id, columns| {
+            let columns = ListColumns::mount(id, columns).map_err(|_| Error::Internal)?;
+            Ok::<_, Error>(KeptColumns::later(
+                pages.views.clone(),
+                key,
+                columns,
+                &HashMap::new(),
+            ))
+        };
+        let rules = kept(
+            "core-work-calendar-rules",
+            "work-calendar-rules",
+            rule_columns(),
+        )?;
+        let included = kept(
+            "core-work-calendar-sets",
+            "work-calendar-sets",
+            set_columns(),
+        )?;
+        let exceptions = kept(
+            "core-work-calendar-exceptions",
+            "work-calendar-exceptions",
+            exception_columns(),
+        )?;
         Ok(Self {
             pages,
             code: code(request.path)?,
@@ -145,9 +169,9 @@ impl Record {
             notice: None,
             flash: Flash::default(),
             dialog: Dialog::None,
-            rules: mount("work-calendar-rules", rule_columns())?,
-            included: mount("work-calendar-sets", set_columns())?,
-            exceptions: mount("work-calendar-exceptions", exception_columns())?,
+            rules,
+            included,
+            exceptions,
             rows_changed: true,
         })
     }
@@ -215,28 +239,22 @@ impl Record {
     ) -> Result<()> {
         self.notice = None;
         let name = event(value)?;
-        let grid = |columns: &mut ListColumns| -> Result<()> {
-            match columns.handle(
-                &params::string_values_checked(value, params::FIELD_LIMIT)
-                    .map_err(Error::refused)?,
-            ) {
+        let arranged = match name {
+            "rules_grid" => Some(&mut self.rules),
+            "sets_grid" => Some(&mut self.included),
+            "exceptions_grid" => Some(&mut self.exceptions),
+            _ => None,
+        };
+        if let Some(columns) = arranged {
+            self.rows_changed = false;
+            let values = params::string_values_checked(value, params::FIELD_LIMIT)
+                .map_err(Error::refused)?;
+            return match columns.handle(db, scope, &values).await {
                 ColumnsOutcome::Sort(_) => Err(Error::Invalid),
                 ColumnsOutcome::Update | ColumnsOutcome::Noop => Ok(()),
-            }
-        };
+            };
+        }
         match name {
-            "rules_grid" => {
-                self.rows_changed = false;
-                return grid(&mut self.rules);
-            }
-            "sets_grid" => {
-                self.rows_changed = false;
-                return grid(&mut self.included);
-            }
-            "exceptions_grid" => {
-                self.rows_changed = false;
-                return grid(&mut self.exceptions);
-            }
             "clear-flash" => {
                 self.flash.dismiss(text(value, "key"));
                 return Ok(());
@@ -1248,6 +1266,9 @@ impl Record {
     }
 
     async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        self.rules.ready(db, scope).await?;
+        self.included.ready(db, scope).await?;
+        self.exceptions.ready(db, scope).await?;
         self.load_columns(db, scope).await?;
         let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "work_calendars").await?;

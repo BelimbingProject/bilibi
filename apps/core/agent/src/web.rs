@@ -21,6 +21,7 @@ use bilibi_agent_api::{
 };
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy, Format, Precision};
+use bilibi_grid::KeptColumns;
 use bilibi_locale::Locales;
 use bilibi_settings::Settings;
 use bilibi_system_instance::Instance;
@@ -60,6 +61,8 @@ bilibi_table_columns::table_columns! { "core/agent",
 #[derive(Clone)]
 pub struct Pages {
     pub access: Arc<AgentAccess>,
+    /// Where each account's arrangement of a list is kept.
+    pub views: Arc<bilibi_grid::PageViews>,
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
     /// Reads the stored role and address for connection setup guidance.
@@ -1179,8 +1182,8 @@ impl LiveState<Scope, Error> for AuthorizePage {
 struct ConnectionsPage {
     pages: Pages,
     viewer: Option<Scope>,
-    columns: ListColumns,
-    role_cap_columns: ListColumns,
+    columns: KeptColumns,
+    role_cap_columns: KeptColumns,
     pending: Option<i64>,
     pending_permission: Option<crate::save_without_asking_ui::PendingPermission>,
     pending_chat_push: Option<crate::chat_push_ui::PendingChatPush>,
@@ -1365,11 +1368,11 @@ struct Setup {
 impl ConnectionsPage {
     /// The address takes no query. Older links carried `?client_id=` and still open the tab.
     fn new(pages: Pages, viewer: Option<Scope>) -> Result<Self> {
-        Ok(Self {
-            pages,
-            viewer,
-            // columns: CONNECTIONS
-            columns: ListColumns::mount(
+        // columns: CONNECTIONS
+        let columns = KeptColumns::later(
+            pages.views.clone(),
+            "core-agent-connections",
+            ListColumns::mount(
                 "agent-connections",
                 vec![
                     BuiltinColumn::new("agent", "App"),
@@ -1400,13 +1403,25 @@ impl ConnectionsPage {
                     bilibi_ui::RecordFieldType::String,
                 ),
             ]),
+            &Default::default(),
+        );
+        let role_cap_columns = KeptColumns::later(
+            pages.views.clone(),
+            "core-agent-role-caps",
+            crate::role_caps_ui::columns()?,
+            &Default::default(),
+        );
+        Ok(Self {
+            pages,
+            viewer,
+            columns,
             pending: None,
             pending_permission: None,
             pending_chat_push: None,
             rename_statuses: CommitStates::default(),
             pending_role_cap: None,
             pending_tenant_ai_off: false,
-            role_cap_columns: crate::role_caps_ui::columns()?,
+            role_cap_columns,
             flash: None,
             show_earlier: false,
         })
@@ -1427,6 +1442,8 @@ impl ConnectionsPage {
         }))
     }
     async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        self.columns.ready(db, scope).await?;
+        self.role_cap_columns.ready(db, scope).await?;
         let (rows, error) = match self.pages.access.list_connections(db, scope).await {
             Ok(rows) => (rows, None),
             Err(error) => {
@@ -1954,17 +1971,19 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                         }
                         ConnectionsEvent::Grid { fields } => {
                             let value = serde_json::to_value(fields).map_err(|_| Error::Invalid)?;
-                            self.columns.handle(
-                                &params::string_values_checked(&value, params::FIELD_LIMIT)
-                                    .map_err(Error::refused)?,
-                            );
+                            let values = params::string_values_checked(&value, params::FIELD_LIMIT)
+                                .map_err(Error::refused)?;
+                            self.columns
+                                .handle(request.db, request.scope, &values)
+                                .await;
                         }
                         ConnectionsEvent::RoleCapsGrid { fields } => {
                             let value = serde_json::to_value(fields).map_err(|_| Error::Invalid)?;
-                            self.role_cap_columns.handle(
-                                &params::string_values_checked(&value, params::FIELD_LIMIT)
-                                    .map_err(Error::refused)?,
-                            );
+                            let values = params::string_values_checked(&value, params::FIELD_LIMIT)
+                                .map_err(Error::refused)?;
+                            self.role_cap_columns
+                                .handle(request.db, request.scope, &values)
+                                .await;
                         }
                         ConnectionsEvent::Revoke { id } => {
                             self.pending = Some(parse_connection_id(&id)?);

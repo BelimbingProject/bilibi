@@ -55,6 +55,8 @@ pub(crate) struct Pages {
     pub settings: Arc<Settings>,
     pub geonames: Arc<Geonames>,
     pub contracts: Arc<PageContracts>,
+    /// Where each account's arrangement of a list is kept.
+    pub views: Arc<bilibi_grid::PageViews>,
 }
 
 /// Why a contract refused a page's write. Base Step-up and a lost session

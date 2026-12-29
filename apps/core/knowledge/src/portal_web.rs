@@ -175,19 +175,21 @@ struct PortalHelpList {
 impl PortalHelpList {
     fn new(knowledge: Arc<Knowledge>, query: &HashMap<String, String>) -> Result<Self> {
         let list = ListState::parse(query, PORTAL_SPEC.clone()).map_err(|_| Error::Invalid)?;
+        // no table: a customer sees published customer help articles only, never internal revision fields
+        let mut columns = ListColumns::mount(
+            "portal-help",
+            vec![
+                BuiltinColumn::new("title", "Article"),
+                BuiltinColumn::new("summary", "Summary"),
+            ],
+        )
+        .map_err(|_| Error::Internal)?;
+        columns.from_params(query);
         Ok(Self {
             knowledge,
             list,
             last_search: None,
-            // no table: a customer sees published customer help articles only, never internal revision fields
-            columns: ListColumns::mount(
-                "portal-help",
-                vec![
-                    BuiltinColumn::new("title", "Article"),
-                    BuiltinColumn::new("summary", "Summary"),
-                ],
-            )
-            .map_err(|_| Error::Internal)?,
+            columns,
         })
     }
 
@@ -371,7 +373,11 @@ impl PortalHelpList {
 
         Ok(LiveBody {
             html,
-            query: self.list.to_params(),
+            query: {
+                let mut query = self.list.to_params();
+                query.extend(self.columns.to_params());
+                query
+            },
             rows: found.articles.len(),
             ..LiveBody::default()
         })
@@ -385,6 +391,7 @@ impl LiveState<PortalScope, Error> for PortalHelpList {
             match request.input {
                 LiveInput::Params(query) => {
                     self.last_search = None;
+                    self.columns.from_params(query);
                     self.list =
                         ListState::parse(query, PORTAL_SPEC.clone()).map_err(|_| Error::Invalid)?;
                 }

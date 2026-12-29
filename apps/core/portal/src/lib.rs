@@ -155,7 +155,7 @@ inventory::submit! { Contribution::new(CREDENTIAL_PATHS, "core/portal.verify-reg
 inventory::submit! {
     Module {
         id: "core/portal", layer: Layer::Core,
-        dependencies: &["base/table_columns", "base/module_registry", "base/database", "base/events", "base/tenancy", "base/authz", "base/settings", "base/mail", "base/templates", "base/media", "base/notifications", "base/ui", "base/agent_api", "base/menu", "base/party_ids", "base/datetime", "base/locale", "base/records", "base/personal_data", "base/privacy", "base/public", "core/company", "core/person", "core/affiliation", "core/user"],
+        dependencies: &["base/table_columns", "base/module_registry", "base/database", "base/events", "base/grid", "base/tenancy", "base/authz", "base/settings", "base/mail", "base/templates", "base/media", "base/notifications", "base/ui", "base/agent_api", "base/menu", "base/party_ids", "base/datetime", "base/locale", "base/records", "base/personal_data", "base/privacy", "base/public", "core/company", "core/person", "core/affiliation", "core/user"],
         migrations: &[MIGRATION, SITE_ENABLED_MIGRATION, REGISTRATION_MIGRATION, LOGO_MIGRATION, DELIVERY_MIGRATION, PERSONAL_DATA_MIGRATION, REGISTRATION_LIMITS_MIGRATION, INVITATION_PERSONAL_DATA_MIGRATION, CAPABILITY_RENAME_MIGRATION, PUBLIC_SITE_MIGRATION],
         services: &[
             Service { id: SERVICE, factory: |services| {
@@ -184,6 +184,7 @@ inventory::submit! {
             } },
             Service { id: PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<Scope, bilibi_database::Error>(Arc::new(web::Pages {
                 access: services.get(SERVICE)?,
+                views: services.get(bilibi_grid::PAGE_VIEWS)?,
                 users: services.get("core/user.accounts")?,
                 persons: services.get(bilibi_person::SERVICE)?,
                 records: services.get(bilibi_records::SERVICE)?,

@@ -407,10 +407,12 @@ inventory::submit! {
                 contracts:services.get(bilibi_agent_api::page::SERVICE)?,
                 authorization:services.get("base/tenancy.authorization")?,
                 users:services.get("core/user.accounts")?,
+                views:services.get(bilibi_grid::PAGE_VIEWS)?,
             })))) },
             bilibi_module_registry::Service { id:oversight_web::PAGES, factory:oversight_web::service },
             bilibi_module_registry::Service { id:SETUP_PAGES, factory:|services| Ok(Arc::new(bilibi_ui::page::PageService::<Scope,Error>(Arc::new(setup_web::Pages {
                 mailer:services.get(bilibi_mail::SERVICE)?,
+                views:services.get(bilibi_grid::PAGE_VIEWS)?,
                 display:services.get("base/datetime.display")?,
                 locales:services.get("base/locale.locales")?,
                 contracts:services.get(bilibi_agent_api::page::SERVICE)?,

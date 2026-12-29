@@ -68,6 +68,8 @@ pub(crate) struct Pages {
     pub settings: Arc<Settings>,
     pub addresses: Arc<AddressService>,
     pub contracts: Arc<PageContracts>,
+    /// Where each account's arrangement of a list is kept.
+    pub views: Arc<bilibi_grid::PageViews>,
 }
 
 fn render(fragment: impl Template) -> Result<Html> {
