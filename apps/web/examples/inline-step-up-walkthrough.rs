@@ -4,6 +4,7 @@
 //! Against a disposable database on Staging (ordinary step-up is off in Dev):
 //!
 //! - before enrolment, the form offers setup and disables Send;
+//! - changing roles on an open invitation locks the email with its hint;
 //! - outside the window the invite form renders the six-box field;
 //! - a missing code and a wrong code send nothing and keep the typed name;
 //! - Cancel sends nothing;
@@ -335,6 +336,39 @@ async fn main() -> Result<()> {
             .starts_with("/users")
             && invitations(db, "ada-sent@example.test").await? == 1,
         format!("redirect {:?}", sent["redirect"]),
+    );
+
+    let sent_user: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT user_id FROM user_invitations WHERE tenant_id=1 AND email=$1",
+            &[&"ada-sent@example.test"],
+        )
+        .await?
+        .get(0);
+    db.release();
+    let replacing = ask(
+        &mut socket,
+        json!({"type":"mount","path":PATH,"params":{"user":sent_user.to_string()},"request_id":request_id}),
+    )
+    .await?;
+    request_id += 1;
+    let replacing_html = html(&replacing);
+    run.expect(
+        "changing roles on an open invitation locks the email with its hint",
+        replacing["type"] == "page"
+            && replacing_html
+                .split_once("id=\"invitation-email\"")
+                .and_then(|(_, rest)| rest.split_once('>'))
+                .is_some_and(|(attrs, _)| {
+                    attrs.contains("value=\"ada-sent@example.test\"")
+                        && attrs.contains(" readonly")
+                })
+            && replacing_html.contains(
+                "This address stays as it is. To use a different one, revoke this invitation and send a new one.",
+            ),
+        format!("type {}", replacing["type"]),
     );
 
     // The accepted code opened the window. A new mount omits the field.

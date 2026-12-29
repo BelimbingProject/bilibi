@@ -250,7 +250,7 @@ impl Invite {
             .required();
         if self.replacing.is_some() {
             email_field = email_field.readonly().hint(
-                "To use a different email address, revoke this invitation and send a new one.",
+                "This address stays as it is. To use a different one, revoke this invitation and send a new one.",
             );
         }
         let email = render(&email_field)?;
