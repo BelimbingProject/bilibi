@@ -20,7 +20,9 @@ use crate::{
     WorkCalendars, CHANGED, INSTALLATION_MANAGE, MANAGE,
 };
 use bilibi_authz::{authorize_key, authorize_operator};
-use bilibi_database::{Change, Error, MutationTransaction, Result};
+use bilibi_database::{
+    like_contains, Change, Error, ListRead, ListWindow, MutationTransaction, Result,
+};
 use bilibi_events::NewEvent;
 use bilibi_tenancy::Scope;
 use jiff::{civil::Date, Timestamp};
@@ -30,16 +32,15 @@ use tokio_postgres::GenericClient;
 /// Most holidays one write adds or removes.
 const MAX_HOLIDAYS: usize = 400;
 
-/// `search` as an `ILIKE` pattern matching it anywhere, its wildcards escaped.
-fn pattern(search: &str) -> String {
-    let mut escaped = String::new();
-    for c in search.trim().chars() {
-        if matches!(c, '\\' | '%' | '_') {
-            escaped.push('\\');
-        }
-        escaped.push(c);
+/// The rows a listing page asks for, ordered by the column `sort`.
+fn window<'a>(listing: &'a Listing, sort: &'a str) -> ListWindow<'a> {
+    ListWindow {
+        search: &listing.search,
+        sort,
+        descending: listing.descending,
+        limit: listing.page_size,
+        offset: offset(listing.page, listing.page_size),
     }
-    format!("%{escaped}%")
 }
 fn offset(page: i64, size: i64) -> i64 {
     (page - 1) * size
@@ -75,47 +76,44 @@ pub(crate) async fn calendars(
     if !listing.valid() {
         return Err(Error::Invalid);
     }
-    let order = match listing.order {
-        Order::Code => "c.code",
-        Order::Name => "c.name",
-        Order::Status => "c.status",
-        Order::Zone => "4",
+    let sort = match listing.order {
+        Order::Code => "code",
+        Order::Name => "name",
+        Order::Status => "status",
+        Order::Zone => "zone",
         Order::Country => return Err(Error::Invalid),
     };
-    let direction = if listing.descending { "DESC" } else { "ASC" };
-    let pattern = pattern(&listing.search);
-    let total: i64 = client
-        .query_one(
-            "SELECT count(*) FROM core_work_calendars WHERE tenant_id=$1 AND (code ILIKE $2 OR name ILIKE $2)",
-            &[&tenant, &pattern],
-        )
-        .await?
-        .get(0);
-    // The order and direction are fixed words chosen above, never input.
-    let statement = format!(
+    let columns = format!(
         concat!(
-            "SELECT c.code,c.name,c.status,",
+            "c.code,c.name,c.status,",
             zone_in_force!(),
             ",\
-             ARRAY(SELECT s.code FROM core_work_calendar_includes i JOIN core_work_calendar_holiday_sets s ON s.tenant_id=i.set_tenant_id AND s.id=i.holiday_set_id WHERE i.tenant_id=c.tenant_id AND i.calendar_id=c.id ORDER BY s.code LIMIT $5),\
+             ARRAY(SELECT s.code FROM core_work_calendar_includes i JOIN core_work_calendar_holiday_sets s ON s.tenant_id=i.set_tenant_id AND s.id=i.holiday_set_id WHERE i.tenant_id=c.tenant_id AND i.calendar_id=c.id ORDER BY s.code LIMIT {most}),\
              (SELECT count(*) FROM core_work_calendar_includes i WHERE i.tenant_id=c.tenant_id AND i.calendar_id=c.id),\
-             ARRAY(SELECT s.name FROM core_work_calendar_includes i JOIN core_work_calendar_holiday_sets s ON s.tenant_id=i.set_tenant_id AND s.id=i.holiday_set_id WHERE i.tenant_id=c.tenant_id AND i.calendar_id=c.id ORDER BY s.code LIMIT $5) \
-             FROM core_work_calendars c WHERE c.tenant_id=$1 AND (c.code ILIKE $2 OR c.name ILIKE $2) ORDER BY {} {} NULLS LAST,c.code {} LIMIT $3 OFFSET $4"
+             ARRAY(SELECT s.name FROM core_work_calendar_includes i JOIN core_work_calendar_holiday_sets s ON s.tenant_id=i.set_tenant_id AND s.id=i.holiday_set_id WHERE i.tenant_id=c.tenant_id AND i.calendar_id=c.id ORDER BY s.code LIMIT {most})"
         ),
-        order, direction, direction
+        most = MAX_ROWS
     );
-    let rows = client
-        .query(
-            &statement,
-            &[
-                &tenant,
-                &pattern,
-                &listing.page_size,
-                &offset(listing.page, listing.page_size),
-                &MAX_ROWS,
-            ],
-        )
-        .await?
+    let (rows, total) = ListRead {
+        from: "core_work_calendars c",
+        filter: "c.tenant_id=$1",
+        params: &[&tenant],
+        search: &["c.code", "c.name"],
+        sort: &[
+            ("code", "c.code"),
+            ("name", "c.name"),
+            ("status", "c.status"),
+            ("zone", zone_in_force!()),
+        ],
+        tie: if listing.descending {
+            "c.code DESC"
+        } else {
+            "c.code"
+        },
+    }
+    .page(client, &columns, window(listing, sort))
+    .await?;
+    let rows = rows
         .iter()
         .map(|row| CalendarEntry {
             code: row.get(0),
@@ -141,27 +139,35 @@ pub(crate) async fn holiday_sets(
     if !listing.valid() {
         return Err(Error::Invalid);
     }
-    let order = match listing.order {
+    let sort = match listing.order {
         Order::Code => "code",
         Order::Name => "name",
-        Order::Country => "country_iso",
+        Order::Country => "country",
         Order::Status | Order::Zone => return Err(Error::Invalid),
     };
-    let direction = if listing.descending { "DESC" } else { "ASC" };
-    let pattern = pattern(&listing.search);
-    let total: i64 = client
-        .query_one(
-            "SELECT count(*) FROM core_work_calendar_holiday_sets WHERE (tenant_id=$1 OR installation) AND (code ILIKE $2 OR name ILIKE $2)",
-            &[&tenant, &pattern],
-        )
-        .await?
-        .get(0);
-    let rows = client
-        .query(
-            &format!("SELECT code,name,country_iso,admin1_code,installation FROM core_work_calendar_holiday_sets WHERE (tenant_id=$1 OR installation) AND (code ILIKE $2 OR name ILIKE $2) ORDER BY {order} {direction} NULLS LAST,code {direction},tenant_id LIMIT $3 OFFSET $4"),
-            &[&tenant, &pattern, &listing.page_size, &offset(listing.page, listing.page_size)],
-        )
-        .await?
+    let (rows, total) = ListRead {
+        from: "core_work_calendar_holiday_sets",
+        filter: "tenant_id=$1 OR installation",
+        params: &[&tenant],
+        search: &["code", "name"],
+        sort: &[
+            ("code", "code"),
+            ("name", "name"),
+            ("country", "country_iso"),
+        ],
+        tie: if listing.descending {
+            "code DESC,tenant_id"
+        } else {
+            "code,tenant_id"
+        },
+    }
+    .page(
+        client,
+        "code,name,country_iso,admin1_code,installation",
+        window(listing, sort),
+    )
+    .await?;
+    let rows = rows
         .iter()
         .map(|row| HolidaySetEntry {
             code: row.get(0),
@@ -204,7 +210,7 @@ pub(crate) async fn choices(
     Ok(client
         .query(
             "SELECT code,name FROM core_work_calendars WHERE tenant_id=$1 AND status='active' AND (code ILIKE $2 OR name ILIKE $2) ORDER BY name,code LIMIT $3",
-            &[&tenant, &pattern(search), &MAX_CHOICES],
+            &[&tenant, &like_contains(search.trim()), &MAX_CHOICES],
         )
         .await?
         .iter()
