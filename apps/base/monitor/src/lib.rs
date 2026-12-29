@@ -5,9 +5,11 @@
 //! that jobs are stuck, and a queued email cannot report it either.
 mod checks;
 mod problems;
+mod watch;
 
 pub use checks::{disk_space, DiskSpace};
 pub use problems::open_problems;
+pub use watch::{Answer, Memory};
 
 use bilibi_database::{Context, Db, Error, MutationBoundary, Result};
 use bilibi_mail::{Address, Mailer, Message};
@@ -17,7 +19,7 @@ use bilibi_settings::{Definition, Editor, ScopeKind, Setting, Settings, ValueTyp
 use bilibi_tenancy::Authentication;
 use serde_json::json;
 use std::{collections::BTreeSet, future::Future, pin::Pin, sync::Arc, time::Duration};
-use tokio::{sync::watch, time};
+use tokio::{sync::watch::Receiver, time};
 
 /// Where a module adds a problem of its own, as a [`ServerCheck`].
 pub const CHECKS: &str = "base/monitor.checks";
@@ -95,7 +97,7 @@ impl Monitor {
     }
 
     /// `db` is the loop's unit of work (ADR 38), released between rounds.
-    pub async fn run(mut self, mut db: Db, mut stop: watch::Receiver<bool>) {
+    pub async fn run(mut self, mut db: Db, mut stop: Receiver<bool>) {
         let mut ticks = time::interval_at(time::Instant::now() + EVERY, EVERY);
         ticks.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
         while !*stop.borrow() {

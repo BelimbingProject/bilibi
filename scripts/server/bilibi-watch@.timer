@@ -1,0 +1,12 @@
+# Checks bilibi@%i every five minutes. To stop the emails:
+# systemctl disable --now bilibi-watch@%i.timer
+[Unit]
+Description=Bilibi instance %i: check it answers every five minutes
+
+[Timer]
+OnActiveSec=5min
+OnUnitInactiveSec=5min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

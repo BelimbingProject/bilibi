@@ -25,6 +25,12 @@ async fn serve() -> Result<()> {
     }
     let url = std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?;
     let pool = pool(&url)?;
+    // Asks a running instance whether it answers, so it must work when the
+    // database, and so the composition check below, does not.
+    if std::env::args().nth(1).as_deref() == Some("watch") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        return bilibi_web::watch(&pool, &args).await;
+    }
     // A command is one unit of work (ADR 38); the server opens its own per
     // request, event, job and tick from the pool.
     let mut command = pool.open();
