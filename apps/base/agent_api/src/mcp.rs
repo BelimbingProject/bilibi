@@ -872,26 +872,10 @@ async fn run_tool(
                 }
             })
         }
-        "review_status" if (1..=2).contains(&args.len()) => {
-            let review_id = string(&args, "review_id").ok_or_else(mismatch)?;
-            let wait_seconds = args.remove("wait_seconds").map_or(Ok(0), |value| {
-                value
-                    .as_u64()
-                    .filter(|seconds| *seconds <= 25)
-                    .ok_or_else(mismatch)
-            })?;
-            Ok(session
-                .reviews
-                .status(
-                    db,
-                    session.scope,
-                    &review_id,
-                    wait_seconds,
-                    plans,
-                    session.authority,
-                )
-                .await?)
-        }
+        "review_status" => Ok(session
+            .reviews
+            .status(db, session.scope, &args, plans, session.authority)
+            .await?),
         "review_outcome" if args.len() == 3 => {
             let review_id = string(&args, "review_id").ok_or_else(mismatch)?;
             let status = string(&args, "status").ok_or_else(mismatch)?;

@@ -159,6 +159,7 @@ pub fn router(app: App) -> Router<App> {
         .route("/api/v1/plans", post(plan))
         .route("/api/v1/plans/commit", post(commit))
         .route("/api/v1/reviews", post(reviews::create))
+        .route("/api/v1/reviews/status", post(reviews::status))
         .route("/api/v1/bulk-data/uploads", post(bulk_upload))
         .route("/api/v1/chat/next", post(chat_next))
         .route("/api/v1/chat/reply", post(chat_reply))
@@ -662,6 +663,7 @@ async fn descriptor(State(app): State<App>) -> Response {
             "plan_endpoint": format!("{base}/api/v1/plans"),
             "commit_endpoint": format!("{base}/api/v1/plans/commit"),
             "reviews_endpoint": format!("{base}/api/v1/reviews"),
+            "review_status_endpoint": format!("{base}/api/v1/reviews/status"),
             "server_name": instance.server_name(),
             "mcp_endpoint": mcp_resource(&app),
             "device_authorization_endpoint": format!("{base}/oauth/device_authorization"),

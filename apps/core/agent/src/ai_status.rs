@@ -722,6 +722,7 @@ const EXCLUDED_ACTIVITY_OPERATIONS: &[&str] = &[
     "mcp.chat_next",
     "mcp.chat_reply",
     "mcp.review_status",
+    "agent_api.review_status",
     "mcp.search",
     "mcp.describe",
     "mcp.guide",
@@ -753,6 +754,7 @@ fn listed(row: &Summary) -> bool {
         || operation == "agent_api.hello"
         || operation == "agent_api.chat_next"
         || operation == "agent_api.chat_reply"
+        || operation == "agent_api.review_status"
         || operation == "/api/v1/search"
         || operation.starts_with("/api/v1/guides")
         || operation.starts_with("/api/v1/operations") && !operation.ends_with("/call"))
