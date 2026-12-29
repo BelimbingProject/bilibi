@@ -114,7 +114,7 @@ pub struct StaffChoice {
 }
 
 impl StaffChoice {
-    fn picker_label(&self) -> String {
+    pub(crate) fn picker_label(&self) -> String {
         format!("{} (account #{})", self.name, self.id)
     }
 }
@@ -132,10 +132,9 @@ pub(crate) use live_staff_from;
 
 /// The name test is a word-start match through `position`, so typed `%` and
 /// `_` stay literal and no pattern is built.
-const SEARCH: &str = concat!(
-    "SELECT u.id,CASE WHEN $4::bigint IS NULL THEN u.name ELSE concat(u.name,' (',COALESCE(u.work_email,i.email),', account #',u.id,')') END ",
+pub(crate) const MATCHING_STAFF: &str = concat!(
     live_staff_from!(),
-    " AND u.id IS DISTINCT FROM $4 AND ($2='' OR starts_with(lower(u.name),$2) OR position(' '||$2 in lower(u.name))>0) ORDER BY lower(u.name),u.id LIMIT $3"
+    " AND ($2='' OR starts_with(lower(u.name),$2) OR position(' '||$2 in lower(u.name))>0)"
 );
 const AMONG: &str = concat!(
     "SELECT COALESCE(array_agg(u.id ORDER BY u.id),'{}'::bigint[]) ",
@@ -187,7 +186,10 @@ pub(crate) async fn search_live_staff(
 ) -> Result<Vec<StaffChoice>> {
     Ok(client
         .query(
-            SEARCH,
+            &format!(
+                "SELECT u.id,CASE WHEN $4::bigint IS NULL THEN u.name ELSE concat(u.name,' (',COALESCE(u.work_email,i.email),', account #',u.id,')') END \
+                 {MATCHING_STAFF} AND u.id IS DISTINCT FROM $4 ORDER BY lower(u.name),u.id LIMIT $3"
+            ),
             &[
                 &tenant,
                 &text.to_lowercase(),

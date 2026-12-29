@@ -47,14 +47,14 @@ Base Records kind `user` names and links staff accounts through the same tenant,
 
 ## Alerts from Notifications and AI bots
 
-**Choose **Alert** on Notifications to alert a colleague. The page and AI bots use the same operation, recipient search and hourly limit. Success confirms only that the alert was added to notifications.** An alert is a notification of kind `core.user.alert`, so everything above applies to it (`src/alert_agent.rs`).
+Choose **Alert** on Notifications to alert a colleague. The page and AI bots use the same operation, recipient search and hourly limit. A receipt confirms that the notification was recorded. It cannot confirm delivery by email or another channel. An alert is a notification of kind `core.user.alert`, so everything above applies to it (`src/alert_agent.rs`).
 
 | Part | Rule |
 | --- | --- |
 | To its own person | `core.user.notification.alert_me`. Needs no permission, and no approval at any level ([ADR 37](../../../docs/architecture/decisions/37-save-without-asking-on-ai-connections.md)). |
 | Approval | An alert to a colleague, or a plan that also holds any other write, is approved as usual at Ask before saving. |
 | To a colleague | `core.user.notification.alert_colleague`, with `core.user.notification.send`. Alert sender, Tenant Owner, Tenant Admin and User Editor hold it. A direct deny takes it away. The title starts with the sender's name. |
-| Finding a colleague | `core.user.notification.colleague.list`, with the same permission: up to 20 active staff by name, with no email address. |
+| Finding a colleague | `core.user.notification.colleague.list`, with the same permission. Search by name and pass `next_page` as `page` with the same search to see the next 20 matches. Only other active staff appear. The `label` shows the name and account number, as do the review and receipt. Email addresses stay private. |
 | Content | A one-line `title`, optional `details` that stay in Bilibi, and an optional `path` to a Bilibi page. |
 | Limit | `core.user.alerts_per_hour`, 60 for each sender by default, to themselves and colleagues together. An administrator changes it in Settings. A refusal says when the next alert can go. |
 | History | `notifications.sent_by` names the sender, and the audit history records the operation. |
