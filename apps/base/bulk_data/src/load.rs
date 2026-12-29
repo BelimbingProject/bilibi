@@ -610,6 +610,7 @@ impl BulkData {
         prepared: Option<&Value>,
     ) -> std::result::Result<Value, WriteError> {
         let registered = self.registered(&request.record_type)?;
+        registered.validate_company(request.company)?;
         let staged = serde_json::from_value(prepared.cloned().ok_or(Error::Invalid)?)
             .map_err(|_| Error::Internal)?;
         let pass = if request.dry_run {
@@ -674,13 +675,14 @@ impl BulkData {
             None => "draft",
         };
         let pass = pass.map(Pass::as_str);
+        let work_company = job.and_then(|_| crate::access::capture_work_company(registered, &at));
         let trace = job.map(|_| tx.context().trace_id.clone());
         let tenant = scope.tenant();
         let run = tx.mutate(move |sql| Box::pin(async move {
             let row = sql.query_opt(&format!(
-                "UPDATE base_bulk_data_runs SET source_artifact=$3,mapping=$4,state=$5,pass=$6,job_id=$7,trace_id=$8,pass_mappings=CASE WHEN $6::text IS NOT NULL AND jsonb_typeof($4::jsonb)='object' THEN jsonb_set(pass_mappings, ARRAY[$6::text], $4::jsonb, true) ELSE pass_mappings END,version=version+CASE WHEN $7::bigint IS NULL THEN 0 ELSE 1 END,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 AND source_artifact IS NULL AND cardinality(erased_for)=0 RETURNING {}",
+                "UPDATE base_bulk_data_runs SET source_artifact=$3,mapping=$4,state=$5,pass=$6,job_id=$7,trace_id=$8,work_company_id=$9,pass_mappings=CASE WHEN $6::text IS NOT NULL AND jsonb_typeof($4::jsonb)='object' THEN jsonb_set(pass_mappings, ARRAY[$6::text], $4::jsonb, true) ELSE pass_mappings END,version=version+CASE WHEN $7::bigint IS NULL THEN 0 ELSE 1 END,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 AND source_artifact IS NULL AND cardinality(erased_for)=0 RETURNING {}",
                 store::COLUMNS,
-            ), &[&tenant, &id, &artifact, &mapping, &state, &pass, &job, &trace]).await?.ok_or(Error::NotFound)?;
+            ), &[&tenant, &id, &artifact, &mapping, &state, &pass, &job, &trace, &work_company]).await?.ok_or(Error::NotFound)?;
             let run = Run::from_row(&row)?;
             let change = Change { kind: "base/bulk_data.run".into(), id, old: crate::evidence(&old), new: crate::evidence(&run) };
             Ok((run, vec![change]))

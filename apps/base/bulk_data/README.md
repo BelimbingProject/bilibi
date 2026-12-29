@@ -56,6 +56,20 @@ inventory::submit! { Contribution::new(bilibi_bulk_data::RECORD_TYPES, "core/per
 
 Adopters: Core Person (`core/person.contacts`, matched on email or phone; its optional Company column takes a name or registration number and affiliates the contact a row creates or updates (once per company), and a skipped row says the company was not applied; exported from the Contacts list with `admin.person.export`; kind set in bulk with `admin.person.bulk-update`), Core Affiliation (`core/affiliation.affiliations`, the contact by source key of a contacts import or by email; the organisation as Company ID, a column of ids or one fixed value, or as Company, a name or registration number) and Core Company (`core.company.create`, matched on registration number or name, ignoring case, punctuation and how Sdn Bhd is spelled).
 
+### Keeping the starter's desk
+
+Tenant-wide jobs normally run without a desk. If the owner needs the selected desk for a company-specific lookup or write, contribute `KeepDesk` under the explicit `RecordType` key or the discovered operation key. Company does this for its administration checks.
+
+```rust
+inventory::submit! { Contribution::new(bilibi_bulk_data::KEEP_DESK, "core.company.create", provenance!(), &bilibi_bulk_data::KeepDesk) }
+```
+
+- Boot accepts only a tenant-wide type owned by the contributor. Each key has its own declaration.
+- New import passes, exports and bulk updates capture the selected desk. Continuing or reassigning an import pass or bulk update uses its saved desk. Undo uses the import pass's desk. If the work starts without a desk, `Scope::current_company()` stays empty. The company that stores the file supplies no authority. Desk-retaining types refuse `company_id`.
+- [Queue](../queue/README.md) checks access to that desk on every attempt and before writes. A desk switch leaves queued work in place. Losing access stops the job and prevents continuing it from another desk. The owner still checks its own permissions for each operation.
+- The records, run history and files keep their tenant-wide access rules. Company-scoped jobs use their authorised target company.
+- Older desk-retaining runs with an unknown workplace keep their history. Continue and Undo are refused for those runs. An undo already queued for one of those runs stops before processing any more rows, preserving its position and recorded outcomes.
+
 ## Upgrade notes for agents
 
 Move each `Import.id` to `RecordType.id` and wrap each explicit import declaration in `Some(...)`. See [the `import` field](#universal-discovery-and-opting-in) for types that only configure export or bulk update.
@@ -85,7 +99,7 @@ The create result must return `created_version` (either a top-level property nam
 
 Boot refuses an undo contribution that names another module, a removal operation that a queued job cannot call, or an input without the configured run, id and version properties. Owners should version every edit and check their own dependencies before deletion. See [Records deletion guards](../records/README.md#protect-a-referenced-record-from-deletion) for references from other modules. A version conflict is listed as **Changed; left in place**. Another owner refusal is listed as **Could not remove**, with the reason from the owner.
 
-The undo starts only while the completed or cancelled run is inside `bulk_data.import_undo_days`, which defaults to 7 days. Each created record is removed through the owner operation in one audited transaction. Updated, skipped and action rows are never removed. People can trigger **Undo** either from the `/imports` table's row actions or from the `/imports/{id}` run page (both confirm with `ConfirmDialog`). If a job stops, the run page offers **Resume undo**; records already removed stay removed, and the next job continues with the remaining rows. Core adopters: `core/person` (`core/person.contacts`), `core/affiliation` (`core/affiliation.affiliations`), `core/company` (`core.company.create`), and `core/product` (`core.product.create`).
+The undo starts only while the completed or cancelled run is inside `bulk_data.import_undo_days`, which defaults to 7 days. Each created record is removed through the owner operation in one audited transaction. Updated, skipped and action rows are never removed. People can trigger **Undo** either from the `/imports` table's row actions or from the `/imports/{id}` run page (both confirm with `ConfirmDialog`). If a job stops, the run page offers **Resume undo**; records already removed stay removed, and the next job continues with the remaining rows. For desk-retaining imports, see [Keeping the starter's desk](#keeping-the-starters-desk). Core adopters: `core/person` (`core/person.contacts`), `core/affiliation` (`core/affiliation.affiliations`), `core/company` (`core.company.create`), and `core/product` (`core.product.create`).
 
 ## Owner business results
 
@@ -219,6 +233,8 @@ Not pruned yet: the rows of ended runs, exports and updates stay until a retenti
 Settings (operator UI, group Bulk data): `bulk_data.import_max_bytes`, `bulk_data.import_max_rows`, `bulk_data.import_undo_days`, `bulk_data.export_max_rows`, `bulk_data.update_max_records` and `bulk_data.file_days`. The uploaded file (kind `import-source`) and the exported file (kind `export`, subject `export:{id}`) are private artifacts of owner `base.bulk_data` that expire after `bulk_data.file_days`.
 
 ## Walkthrough
+
+`scripts/run-walkthroughs.sh bulk-deskless-adr19` exercises a contributed tenant-wide Do not contact import. It files a draft at X, starts it at Y and continues it from X. The registration is available only at Y. A second import starts without a desk and reports a row error after continuing from Y. It also checks that a deskless reader can open the run, a tenant-wide load refuses a named company, and revoking the captured desk stops a job before its first row.
 
 On a disposable database, set `DATABASE_URL`, `BILIBI_BULK_DATA_DEMO=disposable`, `BILIBI_SETTINGS_KEY` and `BILIBI_USER_SIGNING_KEY`, then run `cargo run -p bilibi-bulk-data --example import-walkthrough` from a scratch directory: an unseeded database names no private document folder, so it keeps uploads under `./data/artifacts`. It migrates, installs the walkthrough fixture and, as its manager (`manager@example.test`, whose fixture role holds the import capabilities), imports 1,000 contacts through the contracts and a real Queue executor: a saved mapping reused, a dry run that reports errors and duplicates without importing records, the three duplicate policies and a row matching two contacts, affiliations finding their contacts by source key, a skipped duplicate keeping no source key so its child still finds one row, a revoked grant, a worker stopped mid-run, a file refused for each reason, tenant isolation, the audit trail under the run's trace ID, an undo that removes untouched creates but lists an edited contact, an expired undo that is refused, a check cancelled and started again with another mapping, whose results must all come from the second (it fails otherwise), and a run page past its last page showing the last page.
 

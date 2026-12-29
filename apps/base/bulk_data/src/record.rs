@@ -15,6 +15,16 @@ use std::collections::BTreeMap;
 
 pub const RECORD_TYPES: &str = "base/bulk_data.record_types";
 
+/// Keep the starter's selected desk in this tenant-wide type's jobs, for
+/// contracts that use `Scope::current_company()`. Queue rechecks access.
+/// Contribute under the owner's RecordType or discovered operation key.
+/// This neither requires a desk nor changes who can see the records.
+#[derive(Debug)]
+pub struct KeepDesk;
+
+pub const KEEP_DESK: &str = "base/bulk_data.keep_desk";
+inventory::submit! { Consumer::new::<KeepDesk>(KEEP_DESK, "base/bulk_data", |_| Ok(())) }
+
 /// A record type people may import, export or update in bulk, contributed with
 /// `Contribution::new(RECORD_TYPES, "<module>.<name>", …)`; that id is the
 /// type's key in runs and saved mappings, so keep it stable.
@@ -264,6 +274,7 @@ pub(crate) struct Registered {
     /// JSON pointer to the created record's ID inside the create result (`"/id"`).
     pub id_pointer: String,
     pub company_scoped: bool,
+    pub keep_desk: bool,
     pub definition: Option<&'static RecordType>,
     pub import: Option<ImportSpec>,
     pub fields: Vec<Field>,
@@ -293,6 +304,20 @@ pub(crate) struct Registered {
 }
 
 impl Registered {
+    pub(crate) fn retains_work_company(&self) -> bool {
+        self.company_scoped || self.keep_desk
+    }
+
+    pub(crate) fn validate_company(&self, named: Option<i64>) -> Result<(), crate::WriteError> {
+        if self.keep_desk && named.is_some() {
+            return Err(crate::refused(
+                "company_id",
+                "This type uses your selected desk. Omit company_id.",
+            ));
+        }
+        Ok(())
+    }
+
     pub async fn restrictions_for(
         &self,
         client: &impl tokio_postgres::GenericClient,
@@ -896,6 +921,7 @@ pub(crate) fn register(
                 path: record.path,
                 id_pointer: format!("/{}", record.id),
                 company_scoped,
+                keep_desk: false,
                 definition: Some(record),
                 import: import_spec,
                 fields,
@@ -921,6 +947,17 @@ pub(crate) fn register(
     }
     let results = catalog.entries::<crate::ImportResults>(crate::IMPORT_RESULTS)?;
     super::discovery::register(jobs, records, grid, &vocabulary, results, &mut types);
+    for entry in catalog.entries::<KeepDesk>(KEEP_DESK)? {
+        let Some(registered) = types.get_mut(entry.id).filter(|registered| {
+            registered.owner_module == entry.provenance.module && !registered.company_scoped
+        }) else {
+            return Err(invalid(
+                entry,
+                "must name a tenant-wide bulk type of the same module",
+            ));
+        };
+        registered.keep_desk = true;
+    }
     for entry in catalog.entries::<ImportMatching>(IMPORT_MATCHING)? {
         let declared = entry.get::<ImportMatching>()?;
         let Some(registered) = types.get_mut(entry.id).filter(|registered| {

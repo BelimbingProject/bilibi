@@ -110,7 +110,62 @@ fn redact_cells(
     }
 }
 
+pub(crate) fn capture_work_company(registered: &Registered, scope: &Scope) -> Option<i64> {
+    registered
+        .keep_desk
+        .then(|| scope.current_company().map_or(0, OrganisationId::get))
+}
+
 impl BulkData {
+    pub(crate) async fn continuing_desk(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        work_company: Option<i64>,
+        field: &str,
+    ) -> std::result::Result<Scope, WriteError> {
+        match work_company {
+            None => Err(crate::refused(
+                field,
+                "The original workplace is unavailable.",
+            )),
+            Some(0) => Ok(self
+                .authentication
+                .reprove_without_work_company(client, scope)
+                .await?),
+            Some(id) => {
+                let company = OrganisationId::new(id).map_err(|_| Error::Internal)?;
+                self.reprove_scope(client, scope, company)
+                    .await?
+                    .ok_or_else(|| {
+                        crate::refused(
+                            field,
+                            "You need access to the desk where this work started.",
+                        )
+                    })
+            }
+        }
+    }
+
+    pub(crate) async fn continuing_import_scope(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        registered: &Registered,
+        run: &Run,
+    ) -> std::result::Result<Scope, WriteError> {
+        if !registered.keep_desk {
+            return self
+                .require_import_scope(client, scope, registered, run.company)
+                .await;
+        }
+        let at = self
+            .continuing_desk(client, scope, run.work_company, "run_id")
+            .await?;
+        registered.authorize_import(client, &at).await?;
+        Ok(at)
+    }
+
     /// Re-proves `scope` at `company`, treating both `Forbidden` and
     /// `Unauthorized` (for example a provider-bound AI connection or a saved
     /// permission above the role cap at that company) as no access rather than
@@ -343,6 +398,7 @@ impl BulkData {
         export: &crate::Export,
         named: Option<i64>,
     ) -> std::result::Result<OrganisationId, WriteError> {
+        registered.validate_company(named)?;
         if !registered.company_scoped {
             return crate::files::filing_company(client, scope, false, None).await;
         }
@@ -417,6 +473,7 @@ impl BulkData {
         registered: &Registered,
         named: Option<i64>,
     ) -> std::result::Result<OrganisationId, WriteError> {
+        registered.validate_company(named)?;
         let chosen =
             named.is_some() || (registered.company_scoped && default_company(scope)?.is_some());
         if !registered.company_scoped || chosen {

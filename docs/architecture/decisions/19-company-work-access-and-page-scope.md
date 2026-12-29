@@ -2,9 +2,9 @@
 
 **Document Type:** Architecture Decision Record
 **Status:** Accepted. Writes, imports, exports, bulk updates and operating-company page reach follow it (see [What is built](#what-is-built)).
-**Agents:** codex/gpt-6 (author), grok-build/grok-4.7-high (revision, implementation), claude-code/opus-5.5-high (accepted revision), antigravity/gemini-4-neon-high (bulk export and bulk update amendment; desk-is-access enforcement), claude-code/opus-5.6 (company records amendment)
+**Agents:** codex/gpt-6 (author), grok-build/grok-4.7-high (revision, implementation), claude-code/opus-5.5-high (accepted revision), antigravity/gemini-4-neon-high (bulk export and bulk update amendment; desk-is-access enforcement), claude-code/opus-5.6 (company records amendment), codex (Bulk Data desk declaration)
 **Scope:** Assignment to a company's work, the company switcher, page scope and the company captured by background jobs
-**Last Updated:** 2026-12-28
+**Last Updated:** 2026-12-29
 
 The owner agreed this design on 2026-10-31 and directed its revision on 2026-12-05 and 2026-12-08. Amended 2026-11-08: an archived company stays readable to the people with desks there (see [Archived workplaces stay readable](#archived-workplaces-stay-readable)).
 Amended 2026-12-11: the owner asked that staff always get a desk, so no staff member is left without one.
@@ -23,12 +23,12 @@ A person works only in the operating companies they hold a desk in (or every ope
 - **Different role on one desk stays possible:** a [company-bound role](./20-company-role-assignments.md) grants its capabilities for one company, subject to desk access.
 - **Impersonation never widens desks:** runtime desk checks intersect the viewed account’s workplaces with the operator’s. The operator can help at a shared desk even if the viewed account works in additional companies.
 - **System and setup scopes:** named system principals (`Scope::principal()`, bounded by `authz_system_grants`) and tenant-setup operators (`Scope::setup_operator()`, [ADR 36](./36-operator-runs-tenant-setup-not-business-data.md), bounded by `.setup()` and own companies) have no staff desks and keep their existing operating-company bounds.
-- **Contacts and trading companies stay shared tenant-wide:** a write or read whose record belongs to the tenant (a company record, a contact, an affiliation, a tenant-wide import, export or bulk update) needs no desk. A complete wall between businesses is a separate tenant.
+- **Contacts and trading companies stay shared tenant-wide:** these records belong to the tenant. Their owners decide who may read or write them. A complete wall between businesses is a separate tenant.
 - **Single-company tenant sees no change:** every active staff account is seated at the sole operating company when created or accepted, so all-desks off changes nothing in a one-company tenant.
 - **Create defaults and filters:** the current desk (`Scope::current_company()`) defaults the company field on a create form and the list filter when reachable; when a record names no company, a write defaults to the current desk or to the sole operating company the person holds a desk and role in, and refuses in words when several apply or none do.
 - **An archived operating company stays readable** strictly to people who already hold an explicit desk there (access only narrows; turning on `all_desks` never opens an already-archived company), while every write still holds `require_writable`. The host never invents a Person or desk to open a page.
 
-A queued job captures the target company for company-scoped work. Company record jobs preserve the submitter's selected desk when present so existing Company administration reach rules still apply. Other tenant-wide work captures no company. Every attempt re-proves the actor's tenant, role and desk (or all-desks) for the captured company; losing that desk stops the job rather than running it in another company. The job does not need a browser session to satisfy SSO.
+A queued job captures the target company for company-scoped work. See [Keeping the starter's desk](../../../apps/base/bulk_data/README.md#keeping-the-starters-desk) for jobs that apply company-specific rights to records shared across the tenant.
 
 Rejected:
 
@@ -41,7 +41,7 @@ Rejected:
 
 - **Desk management.** See [Core User](../../../apps/core/user/README.md#desks) for the controls and agent operations.
 - **Agent plans.** A plan re-proves the company its input names (`company_id`, which requires a desk or all-desks and role there) or, for a write that acts in the session's desk (`WriteHandler::uses_selected_work_company`), that desk; with neither, tenant-wide operations run on the tenant.
-- **Imports, exports and bulk updates.** Tenant-wide record types (contacts, companies, affiliations) run, list and download across the tenant without needing a desk. Company-scoped record types require a desk (or all-desks) and role at the target company for discovery, upload, run reads, history lists, exports and artifact downloads ([Bulk Data](../../../apps/base/bulk_data/README.md#a-run)).
+- **Imports, exports and bulk updates.** See [Bulk Data](../../../apps/base/bulk_data/README.md#a-run) for run access and company targeting.
 - **Pages and Grid.** Operational pages, dashboard panels, consent, approvals, teams and prepared exports enforce desk reach through `authorize_work_target`, `work_companies`, `reaches_work`, `work_keys` and Grid sources.
 
 Domains that already authorize every company-scoped read and write through `bilibi_company::authorize_work_target`, `work_companies`, `reaches_work` and `work_keys` inherit desk enforcement automatically; any Domain path that checks only `authorize_key`, filters only by `tenant_id`, or runs custom SQL against `user_desks` without `users.all_desks` must adopt `authorize_work_target` / `work_companies` (and `all_desks` in raw SQL).
@@ -137,7 +137,7 @@ The route declaration determines the shell's presentation; changing a label alon
 
 Queue captures the sealed request's chosen company separately from the account's tenant and person identity. A later switch in the browser does not move an existing job.
 
-Every attempt re-proves the account and its captured identity, and the captured work company when there is one. Losing that desk refuses the attempt rather than silently running it in another desk. Work captured with no desk runs on the tenant. Transactional revalidation retains the same company proof before effects commit.
+Every attempt re-proves the account and its captured identity, and the captured work company when there is one. Losing that desk refuses the attempt rather than silently running it in another desk. Work captured with no desk runs on the tenant. A queued job does not need a browser session to satisfy SSO. Transactional revalidation retains the same company proof before effects commit.
 
 Artifacts accepts a company the person may work in, subject to the owning module's existing authorization. Reads and downloads re-prove access as well as the owner's rules. Retention and system-principal work keep their existing authority model.
 

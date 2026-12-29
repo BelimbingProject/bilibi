@@ -44,7 +44,7 @@ pub(crate) const WORKER: &str = "base/bulk_data-update";
 const SLICE: Duration = Duration::from_secs(120);
 /// Records written between wakes of open pages.
 const WAKE_EVERY: usize = 25;
-const COLUMNS: &str = "id,record_type,company_id,started_by,field,value,chosen,filter,ids,except_ids,jsonb_array_length(targets) AS records,state,next_row,error,job_id,trace_id,version,floor(extract(epoch FROM created_at))::bigint AS created,floor(extract(epoch FROM finished_at))::bigint AS finished";
+const COLUMNS: &str = "id,record_type,company_id,work_company_id,started_by,field,value,chosen,filter,ids,except_ids,jsonb_array_length(targets) AS records,state,next_row,error,job_id,trace_id,version,floor(extract(epoch FROM created_at))::bigint AS created,floor(extract(epoch FROM finished_at))::bigint AS finished";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -92,6 +92,8 @@ pub struct UpdateRun {
     pub record_type: String,
     #[serde(skip)]
     pub company: i64,
+    #[serde(skip)]
+    work_company: Option<i64>,
     #[serde(skip)]
     started_by: i64,
     /// The field set, and the value it is set to.
@@ -145,6 +147,7 @@ impl UpdateRun {
             id: row.get("id"),
             record_type: row.get("record_type"),
             company: row.get("company_id"),
+            work_company: row.get("work_company_id"),
             started_by: row.get("started_by"),
             field: row.get("field"),
             value: row.get("value"),
@@ -681,10 +684,11 @@ impl BulkData {
             ),
         };
         let trace = tx.context().trace_id.clone();
+        let work_company = crate::access::capture_work_company(registered, &at);
         let opened = tx
             .mutate(move |sql| {
                 Box::pin(async move {
-                    let row = sql.query_one(&format!("INSERT INTO base_bulk_data_updates(tenant_id,company_id,record_type,started_by,field,value,chosen,filter,ids,except_ids,trace_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING {COLUMNS}"), &[&tenant, &company, &kind, &user, &field, &value, &chosen, &filter, &ids, &except, &trace]).await?;
+                    let row = sql.query_one(&format!("INSERT INTO base_bulk_data_updates(tenant_id,company_id,record_type,started_by,field,value,chosen,filter,ids,except_ids,trace_id,work_company_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING {COLUMNS}"), &[&tenant, &company, &kind, &user, &field, &value, &chosen, &filter, &ids, &except, &trace, &work_company]).await?;
                     let run = UpdateRun::from_row(&row)?;
                     Ok((run.clone(), vec![Change { kind: "base/bulk_data.update".into(), id: run.id, old: Value::Null, new: run.evidence() }]))
                 })
@@ -858,6 +862,9 @@ impl BulkData {
                     .await?
                     .ok_or(WriteError::Access)?
             }
+        } else if registered.keep_desk {
+            self.continuing_desk(client, scope, run.work_company, "update_id")
+                .await?
         } else {
             scope.clone()
         };
