@@ -946,6 +946,55 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
   }
 }
 
+/* Touch screens have no hover to reveal a floating tile bar, and an
+ * always-visible floating bar would cover the framed page's header. Dock the
+ * controls into a single 40 px bar above the frame with a 40 px grip target
+ * and always-interactive Back, Forward, Flip and Close controls. */
+@media (pointer: coarse) {
+  [data-tile-controls] {
+    position: static;
+    --tw-translate-x: 0px;
+    --tw-translate-y: 0px;
+    translate: 0 0;
+    pointer-events: auto;
+    width: 100%;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.25rem;
+    border-bottom: 1px solid var(--color-line);
+    background-color: var(--color-surface);
+    padding-inline: 0.25rem;
+  }
+
+  [data-tile-controls] [data-role="tile-grip"] {
+    min-width: var(--spacing-control);
+    min-height: var(--spacing-control);
+    align-items: center;
+    padding: 0 0.5rem;
+  }
+
+  [data-tile-controls] [data-tile-grip-pill] {
+    border-radius: var(--radius-sm);
+  }
+
+  [data-tile-controls] [data-tile-bar] {
+    margin-inline-start: auto;
+    min-width: 0;
+    border: 0;
+    background-color: transparent;
+    padding: 0;
+    box-shadow: none;
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  [data-tile-controls] [data-tile-following] {
+    margin-top: 0;
+    margin-inline-end: 0.25rem;
+  }
+}
+
 /* List fill. A page shown in a workspace tile (`Layouts.app/1`, the
  * `data-framed` shell) has one vertical scrollbar, and on a list page it is
  * the table's: the page takes the tile's height, the table's scroll box
@@ -2002,6 +2051,10 @@ dialog .ui-form > [data-form-actions] {
   transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
   transition-duration: var(--tw-duration, var(--default-transition-duration));
 
+  @media (pointer: coarse) {
+    opacity: 100%;
+  }
+
   &:hover {
     @media (hover: hover) {
       background-color: var(--color-surface-sunken);
@@ -2299,6 +2352,10 @@ dialog .ui-form > [data-form-actions] {
   color: var(--color-brand-ink);
 }
 
+.app-nav-menu .app-nav-parent {
+  padding-inline-end: 0;
+}
+
 @media (pointer: coarse) {
   .nav-icon-button {
     width: var(--spacing-control);
@@ -2348,6 +2405,23 @@ dialog .ui-form > [data-form-actions] {
   }
 
   #app-pinned-items .app-pinned-row[data-pinned-overflow="true"] {
+    display: none;
+  }
+}
+
+/* On touch screens, hovering #app-version cannot open its tooltip
+ * (tapping the Software link navigates away), so Send feedback sits beside
+ * the version link as its own footer button. */
+.app-feedback-touch {
+  display: none;
+}
+
+@media (pointer: coarse) {
+  .app-feedback-touch {
+    display: inline-flex;
+  }
+
+  #app-version-tooltip [data-version-feedback] {
     display: none;
   }
 }
