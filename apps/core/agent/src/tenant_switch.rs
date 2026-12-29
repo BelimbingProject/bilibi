@@ -296,9 +296,13 @@ pub(crate) async fn enable_in_browser(
         .await?;
     access.queue.clear_ai_hold_for_tenant(&tx, scope).await?;
     let tenant = scope.tenant();
+    crate::standing::resume_for_tenant_in(&mut tx, tenant).await?;
     let connections = access.connections.clone();
+    let chat_changes = access.chat_changes.clone();
     tx.after_commit(move || {
-        let _ = connections.send(bilibi_ui::page::Change { tenant, user: None });
+        let change = bilibi_ui::page::Change { tenant, user: None };
+        let _ = connections.send(change.clone());
+        let _ = chat_changes.send(change);
     });
     tx.commit().await?;
     Ok(!was_enabled)

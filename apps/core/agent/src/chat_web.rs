@@ -898,7 +898,10 @@ fn render_composer(
     }
     let send_actions = Html::render(&SendActions).map_err(|_| Error::Internal)?;
     let mut lines = Vec::new();
-    for app in apps {
+    for app in apps
+        .iter()
+        .filter(|app| !crate::chat_wake::needs_notice(app))
+    {
         let state = if app.has_push {
             "Push ready"
         } else if app.listening {
@@ -919,8 +922,8 @@ fn render_composer(
         lines.push(line);
     }
     // A message waits for an app that is not listening: say so and offer the
-    // next step above the presence list.
-    let mut presence = crate::chat_wake::lines(apps)?;
+    // next step above the presence list, without repeating it below.
+    let mut presence = crate::chat_wake::lines(display, apps)?;
     if !lines.is_empty() {
         presence.push(&Html::render(&AppPresence { lines }).map_err(|_| Error::Internal)?);
     }

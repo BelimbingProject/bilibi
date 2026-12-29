@@ -476,6 +476,7 @@ impl AgentAccess {
         let (owner_tenant, owner_user, owner_identity) =
             (owner.tenant(), owner.user(), owner.portable_identity());
         let updated_session = session.clone();
+        let settings = self.settings.clone();
         let (previous_session, conn_tenant, conn_user, conn_identity, cancelled) = tx
             .mutate(move |sql| {
                 Box::pin(async move {
@@ -546,15 +547,28 @@ impl AgentAccess {
                         )
                         .await?;
                         changes.extend(chat_changes);
-                    } else if tenant_changed {
-                        let (_, chat_changes) = crate::chat_shutoff::fail_queued_for_connections_in(
-                            sql,
-                            &[id],
-                            Some(old_working),
-                            crate::chat::REASON_TENANT_MOVED,
-                        )
-                        .await?;
-                        changes.extend(chat_changes);
+                    } else {
+                        if tenant_changed {
+                            let (_, chat_changes) =
+                                crate::chat_shutoff::fail_queued_for_connections_in(
+                                    sql,
+                                    &[id],
+                                    Some(old_working),
+                                    crate::chat::REASON_TENANT_MOVED,
+                                )
+                                .await?;
+                            changes.extend(chat_changes);
+                        }
+                        let tenant_filter = conn_identity.is_none().then_some(conn_tenant);
+                        changes.extend(
+                            crate::standing::resume_for_connection_in(
+                                sql,
+                                &settings,
+                                id,
+                                tenant_filter,
+                            )
+                            .await?,
+                        );
                     }
                     Ok((
                         (previous, conn_tenant, conn_user, conn_identity, cancelled),

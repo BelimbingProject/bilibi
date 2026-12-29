@@ -6,8 +6,13 @@
 //!
 //! The sentence is fixed text. No secret, address or message text goes into
 //! it or into a link, so a link that reaches another program leaks nothing.
-use crate::chat::AddressableApp;
+use crate::{
+    chat::AddressableApp,
+    web::{instant, Instant},
+};
+use askama::Template;
 use bilibi_database::{Error, Result};
+use bilibi_datetime::DisplayContext;
 use bilibi_ui::{Alert, Button, ButtonVariant, Cluster, CopyButton, Html, StatusKind};
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 
@@ -60,25 +65,43 @@ impl Wake {
     }
 }
 
+#[derive(Template)]
+#[template(
+    source = r#"{% import "datetime.html" as time %}<span>{{ label }} · Reads messages when it next checks in{% if let Some(heard) = heard %} · {% call time::datetime(instant=heard) %}{% endcall %}{% endif %}</span>"#,
+    ext = "html"
+)]
+struct WakeStatus<'a> {
+    label: &'a str,
+    heard: Option<Instant>,
+}
+
+/// Whether `app` gets a waiting notice above the composer instead of a second
+/// check-in line in the presence list.
+pub(crate) fn needs_notice(app: &AddressableApp) -> bool {
+    app.waiting > 0 && !app.has_push && !app.listening
+}
+
 /// One calm line for each non-push app that has chat waiting and is not
 /// actively polling; empty when there is none.
-pub(crate) fn lines(apps: &[AddressableApp]) -> Result<Html> {
+pub(crate) fn lines(display: &DisplayContext, apps: &[AddressableApp]) -> Result<Html> {
     let mut html = Html::EMPTY;
-    for app in apps
-        .iter()
-        .filter(|app| app.waiting > 0 && !app.has_push && !app.listening)
-    {
-        html.push(&line(app)?);
+    for app in apps.iter().filter(|app| needs_notice(app)) {
+        html.push(&line(display, app)?);
     }
     Ok(html)
 }
 
-fn line(app: &AddressableApp) -> Result<Html> {
+fn line(display: &DisplayContext, app: &AddressableApp) -> Result<Html> {
     let id = format!("chat-wake-{}", app.connection_id);
-    let mut parts = vec![Html::text(&format!(
-        "{} reads messages when it next checks in.",
-        app.label
-    ))];
+    let heard = app
+        .heard_at
+        .map(|at| instant(display, format!("chat-heard-{}", app.connection_id), at))
+        .transpose()?;
+    let mut parts = vec![Html::render(&WakeStatus {
+        label: &app.label,
+        heard,
+    })
+    .map_err(|_| Error::Internal)?];
     if let Some(href) = app.app_url.clone().or_else(|| app.wake.href()) {
         parts.push(
             Html::render(&Button {

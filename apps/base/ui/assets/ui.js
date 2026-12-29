@@ -638,20 +638,21 @@
   // they stay out of tab order, and focusing a tab scrolls it clear of the edge
   // that would cover it. The buttons and the fade exist only while a tab
   // actually sits outside the strip.
-  const EDGE = 16;
+  const EDGE = 24;
 
   hooks.TabStrip = {
     mounted() {
       this.scroller = this.el.querySelector('[data-tab-scroller]');
       this.start = this.el.querySelector("[data-tab-scroll='start']");
       this.end = this.el.querySelector("[data-tab-scroll='end']");
+      this.revealed = false;
+      this.lastWidth = this.el.clientWidth;
 
       this.onScroll = () => this.sync();
       this.onFocus = (event) => {
         const tab = event.target.closest('[data-tab]');
         if (!tab || !this.scroller.contains(tab)) return;
-        revealTab(this.scroller, tab);
-        this.sync();
+        this.reveal(tab);
       };
       // A click would focus the button and drop the tabs out of the next Tab
       // press. Preventing the mousedown focus keeps keyboard order on the tabs.
@@ -662,8 +663,9 @@
       this.onClick = (event) => {
         const button = event.target.closest('[data-tab-scroll]');
         if (!button || !this.el.contains(button)) return;
-        revealNeighbor(this.scroller, button.dataset.tabScroll === 'start' ? 'start' : 'end');
-        this.sync();
+        const target = findNeighbor(this.scroller, button.dataset.tabScroll === 'start' ? 'start' : 'end');
+        if (target) this.reveal(target);
+        else this.sync();
       };
 
       this.scroller.addEventListener('scroll', this.onScroll, {passive: true});
@@ -671,23 +673,59 @@
       this.el.addEventListener('mousedown', this.onMouseDown);
       this.el.addEventListener('click', this.onClick);
 
-      this.resize = new ResizeObserver(() => this.sync());
+      this.resize = new ResizeObserver(() => {
+        const width = this.el.clientWidth;
+        if (!this.revealed || width !== this.lastWidth) {
+          this.lastWidth = width;
+          this.revealed = this.revealCurrent();
+        } else {
+          this.sync();
+        }
+      });
       this.resize.observe(this.el);
       this.resize.observe(this.scroller);
 
-      const current = this.scroller.querySelector("[aria-current='page']");
-      if (current) revealTab(this.scroller, current);
-      this.sync();
+      this.revealed = this.revealCurrent();
     },
 
     updated() {
-      const current = this.scroller.querySelector("[aria-current='page']");
-      if (current) revealTab(this.scroller, current);
-      this.sync();
+      this.lastWidth = this.el.clientWidth;
+      this.revealed = this.revealCurrent();
     },
 
     destroyed() {
       this.resize.disconnect();
+    },
+
+    reveal(tab) {
+      if (!laidOut(this.scroller)) {
+        this.sync();
+        return false;
+      }
+      // Showing or hiding the edge scroll buttons changes scroller.clientWidth,
+      // so re-seat the tab until the buttons and scroll position settle.
+      for (let i = 0; i < 3; i++) {
+        const startHidden = this.start.hidden;
+        const endHidden = this.end.hidden;
+        const before = this.scroller.scrollLeft;
+        revealTab(this.scroller, tab);
+        this.sync();
+        if (
+          this.start.hidden === startHidden &&
+          this.end.hidden === endHidden &&
+          Math.abs(this.scroller.scrollLeft - before) < 1
+        ) {
+          break;
+        }
+      }
+      return true;
+    },
+
+    revealCurrent() {
+      const current = this.scroller.querySelector("[aria-current='page']");
+      if (current) return this.reveal(current);
+      this.sync();
+      return laidOut(this.scroller);
     },
 
     sync() {
@@ -696,7 +734,10 @@
   };
 
   const laidOut = (scroller) => scroller.clientWidth > 0 && scroller.scrollWidth > 0;
-  const span = (tab) => ({start: tab.offsetLeft, end: tab.offsetLeft + tab.offsetWidth});
+  const span = (scroller, tab) => {
+    const start = tab.offsetParent === scroller ? tab.offsetLeft : tab.offsetLeft - scroller.offsetLeft;
+    return {start, end: start + tab.offsetWidth};
+  };
 
   function view(scroller) {
     return {
@@ -708,7 +749,7 @@
 
   function revealTab(scroller, tab) {
     if (!laidOut(scroller)) return;
-    const box = span(tab);
+    const box = span(scroller, tab);
     const visible = view(scroller);
     if (box.start < visible.start) {
       scroller.scrollLeft = Math.max(0, box.start - EDGE);
@@ -717,14 +758,13 @@
     }
   }
 
-  function revealNeighbor(scroller, toward) {
-    if (!laidOut(scroller)) return;
+  function findNeighbor(scroller, toward) {
+    if (!laidOut(scroller)) return null;
     const visible = view(scroller);
     const tabs = [...scroller.querySelectorAll('[data-tab]')];
-    const target = toward === 'end'
-      ? tabs.find((tab) => span(tab).end > visible.end + 1)
-      : [...tabs].reverse().find((tab) => span(tab).start < visible.start - 1);
-    if (target) revealTab(scroller, target);
+    return toward === 'end'
+      ? tabs.find((tab) => span(scroller, tab).end > visible.end + 1)
+      : [...tabs].reverse().find((tab) => span(scroller, tab).start < visible.start - 1);
   }
 
   const fadeEnd = 'linear-gradient(to left, transparent, #000 1.25rem)';
@@ -733,8 +773,8 @@
 
   function paint(strip, scroller, start, end) {
     if (!laidOut(scroller)) {
-      start.hidden = true;
-      end.hidden = true;
+      if (!start.hidden) start.hidden = true;
+      if (!end.hidden) end.hidden = true;
       mask(scroller, '');
       return;
     }
@@ -742,14 +782,14 @@
     const max = scroller.scrollWidth - scroller.clientWidth;
     const showStart = overflow && scroller.scrollLeft > 1;
     const showEnd = overflow && scroller.scrollLeft < max - 1;
-    start.hidden = !showStart;
-    end.hidden = !showEnd;
+    if (start.hidden !== !showStart) start.hidden = !showStart;
+    if (end.hidden !== !showEnd) end.hidden = !showEnd;
     mask(scroller, showStart && showEnd ? fadeBoth : showStart ? fadeStart : showEnd ? fadeEnd : '');
   }
 
   function mask(scroller, value) {
-    scroller.style.maskImage = value;
-    scroller.style.webkitMaskImage = value;
+    if (scroller.style.maskImage !== value) scroller.style.maskImage = value;
+    if (scroller.style.webkitMaskImage !== value) scroller.style.webkitMaskImage = value;
   }
 
   // ---- FlashAutoDismiss ----------------------------------------------------

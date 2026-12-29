@@ -190,27 +190,36 @@ pub(crate) async fn saved(
             };
             row = row.slot("next", next);
         }
-        let result = match text("last_result") {
-            "access_lost" => "Check access in AI Connect.",
-            "connection_off" => "Turn on the app in AI Connect.",
-            "conversation_limit" => "Ask for a higher chat limit.",
-            "company_unavailable" => "Check company sign-in",
-            "away" => "Switch the app back to this tenant.",
-            "expired" => "Chat history expired",
-            "queue_full" => "Chat queue full",
+        let result: std::borrow::Cow<'_, str> = match text("last_result") {
+            "access_lost" => "Check access in AI Connect".into(),
+            "tenant_off" => "AI Connect is off".into(),
+            "connection_off" => "Turn on the app in AI Connect".into(),
+            "connection_revoked" => "Reconnect in AI Connect".into(),
+            "conversation_limit" => "Ask for a higher chat limit".into(),
+            "company_unavailable" => match r["company_name"].as_str() {
+                Some(name) if !name.is_empty() => format!("Check {name} sign-in").into(),
+                _ => "Check company sign-in".into(),
+            },
+            "away" => "Switch the app back to this tenant".into(),
+            "expired" => "Chat history expired".into(),
+            "queue_full" => "Chat queue full".into(),
             _ => match text("message_status") {
-                "queued" => "Waiting for the app",
-                "delivered" | "read" => "Collected",
-                "replied" => "Read reply",
-                "not_delivered" => "Not delivered",
-                _ => "—",
+                "queued" => "Waiting for the app".into(),
+                "delivered" | "read" => "Collected".into(),
+                "replied" => "Read reply".into(),
+                "not_delivered" => "Not delivered".into(),
+                _ if r["conversation_id"].as_str().is_some() => "Open chat".into(),
+                _ => "—".into(),
             },
         };
         let href = match text("last_result") {
             "queue_full" => None,
-            "access_lost" | "connection_off" | "company_unavailable" | "away" => {
-                Some("/settings/ai-connections".into())
-            }
+            "access_lost"
+            | "tenant_off"
+            | "connection_off"
+            | "connection_revoked"
+            | "company_unavailable"
+            | "away" => Some("/settings/ai-connections".into()),
             _ => r["conversation_id"]
                 .as_str()
                 .map(|id| format!("/ai/chat/{id}")),
@@ -218,11 +227,11 @@ pub(crate) async fn saved(
         let status = if let Some(href) = href {
             render(&Button {
                 href: &href,
-                body: Html::text(result),
+                body: Html::text(&result),
                 ..Button::default()
             })?
         } else {
-            Html::text(result)
+            Html::text(&result)
         };
         row = row.slot("result", status);
         row.actions = render(&IconButton {
