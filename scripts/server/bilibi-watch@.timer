@@ -1,5 +1,5 @@
-# Checks bilibi@%i every five minutes. To stop the emails:
-# systemctl disable --now bilibi-watch@%i.timer
+# Checks bilibi@%i every five minutes. The emails are switched off in the app:
+# System Settings, "Email the owner about server problems".
 [Unit]
 Description=Bilibi instance %i: check it answers every five minutes
 
