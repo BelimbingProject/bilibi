@@ -42,7 +42,60 @@ pub fn picked(definition: &Definition, raised: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// One choice column's translated labels for the current page.
+pub struct ChoiceLabels {
+    kind: Kind,
+    labels: std::collections::HashMap<String, bilibi_picklists::Label>,
+}
+
+fn choice_codes(kind: Kind, value: Option<&Value>) -> Vec<&str> {
+    match kind {
+        Kind::Choices => crate::codes_of(value),
+        _ => value.and_then(Value::as_str).into_iter().collect(),
+    }
+}
+
+impl ChoiceLabels {
+    /// Show the saved order, marking retired values and keeping unknown codes.
+    pub fn text(&self, value: Option<&Value>) -> String {
+        choice_codes(self.kind, value)
+            .into_iter()
+            .filter(|code| !code.is_empty())
+            .map(|code| match self.labels.get(code) {
+                Some(label) if label.retired => format!("{} (Retired)", label.text),
+                Some(label) => label.text.clone(),
+                None => code.to_owned(),
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
 impl CustomFields {
+    /// Read one field's codes together before rendering the rows.
+    pub async fn choice_labels<'a>(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        definition: &Definition,
+        values: impl IntoIterator<Item = &'a Value>,
+    ) -> Result<ChoiceLabels> {
+        let list = definition.picklist.as_deref().ok_or(Error::Internal)?;
+        let kind = definition.kind;
+        let mut codes: Vec<_> = values
+            .into_iter()
+            .flat_map(|value| choice_codes(kind, Some(value)))
+            .filter(|code| !code.is_empty())
+            .collect();
+        codes.sort_unstable();
+        codes.dedup();
+        let labels = self
+            .picklists
+            .labels_for_codes(client, scope, list, &codes)
+            .await?;
+        Ok(ChoiceLabels { kind, labels })
+    }
+
     /// A choice or several-choices value as it reads: each code's label in
     /// the list's order of choosing, a retired one marked "(Retired)", an
     /// unknown code as itself, joined by ", ". Empty when none is held.
@@ -53,22 +106,10 @@ impl CustomFields {
         definition: &Definition,
         value: Option<&Value>,
     ) -> Result<String> {
-        let list = definition.picklist.as_deref().ok_or(Error::Internal)?;
-        let codes: Vec<&str> = match definition.kind {
-            Kind::Choices => crate::codes_of(value),
-            _ => value.and_then(Value::as_str).into_iter().collect(),
-        };
-        let mut labels = Vec::with_capacity(codes.len());
-        for code in codes.into_iter().filter(|code| !code.is_empty()) {
-            labels.push(
-                match self.picklists.label(client, scope, list, code).await? {
-                    Some(label) if label.retired => format!("{} (Retired)", label.text),
-                    Some(label) => label.text,
-                    None => code.to_owned(),
-                },
-            );
-        }
-        Ok(labels.join(", "))
+        Ok(self
+            .choice_labels(client, scope, definition, value)
+            .await?
+            .text(value))
     }
 
     /// What a choice or several-choices editor offers: the list's active

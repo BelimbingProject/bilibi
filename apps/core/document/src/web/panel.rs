@@ -161,13 +161,24 @@ impl Panel {
             )
             .await?;
         let clock = self.pages.clock(db, scope).await?;
+        let codes: Vec<_> = page
+            .entries
+            .iter()
+            .filter_map(|d| d.category.as_deref())
+            .collect();
+        let categories = self
+            .pages
+            .picklists
+            .labels_for_codes(&**db.get().await?, scope, LIST_CATEGORY, &codes)
+            .await?;
         let mut rows = Vec::with_capacity(page.entries.len());
         for d in &page.entries {
             let id = d.id.to_string();
-            let category = self
-                .pages
-                .label(db, scope, LIST_CATEGORY, d.category.as_deref())
-                .await?;
+            let category = d
+                .category
+                .as_deref()
+                .map(|code| super::stored_label(code, categories.get(code)))
+                .unwrap_or_default();
             rows.push(
                 FlexRow::new(&id)
                     .slot(

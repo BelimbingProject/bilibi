@@ -713,7 +713,7 @@ pub(super) async fn controls(
 /// Each field's value as the list shows it, per person on the page: a
 /// choice or several by their labels (marked when retired), a date in the
 /// reader's format, a record as its pill (named once for the page, in
-/// `shown.names`). One label read per distinct value on the page.
+/// `shown.names`). One label read per choice column.
 /// `definitions` are the fields whose column is on screen.
 pub(super) async fn cells(
     db: &Db,
@@ -725,11 +725,26 @@ pub(super) async fn cells(
     let mut out = BTreeMap::new();
     for definition in definitions {
         let name = crate::custom::name(&definition.key);
+        let choices = if matches!(definition.kind, Kind::Choice | Kind::Choices) {
+            let values = people
+                .iter()
+                .filter_map(|person| person.custom.get(&definition.key));
+            Some(
+                crate::custom::fields()?
+                    .choice_labels(&**db.get().await?, shown.scope, definition, values)
+                    .await?,
+            )
+        } else {
+            None
+        };
         for person in people {
             let Some(value) = person.custom.get(&definition.key) else {
                 continue;
             };
-            let cell = if definition.kind == Kind::Reference {
+            let cell = if let Some(choices) = &choices {
+                let text = choices.text(Some(value));
+                Html::text(if text.is_empty() { "—" } else { &text })
+            } else if definition.kind == Kind::Reference {
                 let dom_id = format!("person-{}-{}", person.id.get(), name.replace('_', "-"));
                 shown.html(db, definition, Some(value), &dom_id).await?
             } else {
