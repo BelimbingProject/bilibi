@@ -832,10 +832,12 @@ async fn run_tool(
             }
             if let Some(id) = review_id {
                 let claim = crate::review_batches::ReviewCommit {
-                    id: &id,
+                    selection: crate::review_batches::ReviewRows {
+                        id: &id,
+                        trusted_card,
+                        rows: review_rows.as_deref(),
+                    },
                     reviews: session.reviews,
-                    trusted_card,
-                    rows: review_rows.as_deref(),
                     check: check.as_deref(),
                     unchanged: unchanged.as_deref().unwrap_or_default(),
                 };

@@ -315,7 +315,7 @@ impl Plans {
                     &self.registry,
                     &work_scope,
                     operations,
-                    claim,
+                    &claim.selection,
                     false,
                 )
                 .await?;

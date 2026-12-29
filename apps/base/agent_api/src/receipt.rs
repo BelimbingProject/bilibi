@@ -288,7 +288,7 @@ impl Plans {
     ) -> Result<(Option<Receipt>, Option<Saved>)> {
         let batch;
         let key = if let Some(review) = review {
-            if review.check.is_some() && review.rows.is_none() {
+            if review.check.is_some() && review.selection.rows.is_none() {
                 return Err(crate::invalid(
                     "review_rows",
                     "Send the positions of the checked rows.",
@@ -301,10 +301,10 @@ impl Plans {
                 .browser_session_fingerprint()
                 .ok_or(Error::Forbidden)?;
             batch = batch_key(
-                review.id,
+                review.selection.id,
                 session,
-                review.rows,
-                review.trusted_card,
+                review.selection.rows,
+                review.selection.trusted_card,
                 encoded,
                 review.check,
             );
@@ -369,7 +369,7 @@ impl Plans {
         Ok((
             None,
             Some(Saved {
-                review: review.map(|r| r.id.to_owned()),
+                review: review.map(|r| r.selection.id.to_owned()),
                 workplace,
                 answer,
                 binding: identity.credential_binding.clone(),

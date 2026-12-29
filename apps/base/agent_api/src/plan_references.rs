@@ -418,7 +418,7 @@ pub(crate) fn supported(
         } else if !fits && version {
             format!("a version can go only into a version field, not `{field}`.")
         } else if !fits {
-            let fields = accepts(registry, registered);
+            let fields = accepts(registry, registered, &registered.public_input());
             let fields = fields
                 .as_object()
                 .map(|fields| {
@@ -480,7 +480,11 @@ pub(crate) async fn lock_before_plan(
 }
 /// The fields of a write that take a link, for `describe`: each names the kind
 /// of new record it takes (`N.id`), or `version` (`N.version`).
-pub(crate) fn accepts(registry: &Registry, registered: &RegisteredOperation) -> Value {
+pub(crate) fn accepts(
+    registry: &Registry,
+    registered: &RegisteredOperation,
+    input: &Value,
+) -> Value {
     fn walk(schema: &Value, path: &str, visit: &mut dyn FnMut(&str, &Value)) {
         if literal_object(schema) {
             return;
@@ -504,6 +508,9 @@ pub(crate) fn accepts(registry: &Registry, registered: &RegisteredOperation) -> 
     let key = registered.definition.key;
     let mut fields: BTreeMap<String, String> = BTreeMap::new();
     for (field, kind) in owner.accepts_references() {
+        if node(input, field).is_null() {
+            continue;
+        }
         fields
             .entry((*field).to_owned())
             .and_modify(|kinds| *kinds = format!("{kinds} or {kind}"))
@@ -526,23 +533,23 @@ pub(crate) fn accepts(registry: &Registry, registered: &RegisteredOperation) -> 
             *source,
         )
     });
-    walk(&registered.input, "", &mut |path, schema| {
+    walk(input, "", &mut |path, schema| {
         if !matches!(schema["type"].as_str(), Some("integer" | "string")) {
             return;
         }
-        let kind = if is_version(&registered.input, path) {
+        let kind = if is_version(input, path) {
             Some(VERSION)
         } else {
             schema["x-bilibi-reference"]
                 .as_str()
                 .or_else(|| {
                     CORE_IDS.iter().map(|(_, kind)| *kind).find(|kind| {
-                        takes(&registered.input, key, path, "core.record.create", kind)
+                        takes(input, key, path, "core.record.create", kind)
                     })
                 })
                 .or_else(|| {
                     siblings.iter().find_map(|(source, kind)| {
-                        takes(&registered.input, key, path, source, kind).then_some(*kind)
+                        takes(input, key, path, source, kind).then_some(*kind)
                     })
                 })
         };

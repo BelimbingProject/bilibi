@@ -2,6 +2,7 @@
 //! Owners validate/lock reference facts and write through the outer audit transaction.
 use crate::plan_work_company::{Workplace, WorkplaceSource};
 use crate::receipt::Receipt;
+use crate::review_batches::ReviewRows;
 use crate::review_binding::{Bindings, Pass};
 use crate::{
     input::step_scope, plan_prepare::PreviewFacts, DoorError, Error, Handler, MissingCapability,
@@ -197,10 +198,8 @@ enum PreviewReceipt<'a> {
     Issue,
     Recheck(&'a Bindings),
     Batch {
-        id: &'a str,
-        rows: Option<&'a [usize]>,
-        browser: bool,
-        encoded: String,
+        selection: ReviewRows<'a>,
+        submitted: &'a [PlannedOperation],
     },
 }
 
@@ -640,17 +639,19 @@ impl Plans {
         operations: &[PlannedOperation],
         id: &str,
         rows: Option<&[usize]>,
-        browser: bool,
+        trusted_card: bool,
     ) -> Result<Value> {
         // Commit keys cover the submitted operations before preview defaults.
         if rows.is_some_and(|rows| rows.len() != operations.len()) {
             return Err(Error::Forbidden);
         }
         let receipt = PreviewReceipt::Batch {
-            id,
-            rows,
-            browser,
-            encoded: canonical(&json!(operations)).to_string(),
+            selection: ReviewRows {
+                id,
+                rows,
+                trusted_card,
+            },
+            submitted: operations,
         };
         self.preview_inner(
             db,
@@ -678,7 +679,15 @@ impl Plans {
             self.registry.operations.get(op.key.as_str()).is_some_and(|registered|
                 matches!(registered.definition.handler, Handler::SafeWrite(owner) if owner.review_binding().is_some()))
         });
-        if saves_batch && matches!(receipt, PreviewReceipt::Batch { rows: None, .. }) {
+        if saves_batch
+            && matches!(
+                receipt,
+                PreviewReceipt::Batch {
+                    selection: ReviewRows { rows: None, .. },
+                    ..
+                }
+            )
+        {
             return Err(crate::invalid(
                 "review_rows",
                 "Send the positions of the rows to check.",
@@ -817,18 +826,31 @@ impl Plans {
                     json!(Receipt::issue(&tx, &identity, &encoded, &plan_scope, &captured).await?)
             }
             PreviewReceipt::Batch {
-                id,
-                rows: Some(rows),
-                browser,
-                encoded,
+                selection: selection @ ReviewRows { rows: Some(rows), .. },
+                submitted,
             } if valid => {
+                if !captured.is_empty() {
+                    self.workplace_proof(
+                        &tx,
+                        crate::review_batches::verify_and_claim(
+                            &tx,
+                            &self.registry,
+                            &plan_scope,
+                            submitted,
+                            &selection,
+                            true,
+                        ),
+                    )
+                    .await?;
+                }
+                let encoded = canonical(&json!(submitted)).to_string();
                 response["submission"] = crate::receipt::submission(
                     &tx,
                     &identity,
                     &plan_scope,
-                    id,
+                    selection.id,
                     rows,
-                    browser,
+                    selection.trusted_card,
                     &encoded,
                     &captured,
                 )
@@ -1044,7 +1066,7 @@ impl Plans {
                     })
             });
         let mut source = review_commit.map_or(WorkplaceSource::Current, |review| {
-            WorkplaceSource::Card(review.id)
+            WorkplaceSource::Card(review.selection.id)
         });
         let mut pending = None;
         if external {
@@ -1160,7 +1182,7 @@ impl Plans {
             request.review_commit,
             receipt.as_ref().and_then(|r| r.workplace),
         ) {
-            (Some(review), _) => WorkplaceSource::Card(review.id),
+            (Some(review), _) => WorkplaceSource::Card(review.selection.id),
             (_, Some(workplace)) => WorkplaceSource::Plan(workplace),
             _ => WorkplaceSource::Current,
         };
@@ -1190,7 +1212,7 @@ impl Plans {
                     &self.registry,
                     &work_scope,
                     request.operations,
-                    claim,
+                    &claim.selection,
                     lock_review,
                 )
                 .await?,
@@ -1620,7 +1642,7 @@ impl Plans {
                     &claimed.row_indices,
                 )
                 .await?;
-                let review_id = claim.id.to_owned();
+                let review_id = claim.selection.id.to_owned();
                 let changed = claim.reviews.changed.clone();
                 tx.after_commit(move || {
                     let _ = changed.send(review_id);

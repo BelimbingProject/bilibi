@@ -367,6 +367,10 @@ const inputSignature=input=>JSON.stringify(input,(_,value)=>
 const duplicateReasonHelp=()=>browserReview?'Enter a reason and select Review reason.':'Open this review in Bilibi to enter a duplicate reason.';
 const needsDuplicateReason=row=>row.state==='draft'&&companyCreate(row)&&previewFor(row).duplicate_confirmation_required===true;
 // Why Approve cannot save now, and what to do next; ready only for the exact checked revision.
+function singleSaveError() {
+  const row=state.rows.length===1?state.rows[0]:null;
+  return row?.state==='draft'?row.saveError:null;
+}
 function approveState() {
   if(!state.data)return {ready:false,reason:'Connecting to Bilibi…'};
   if(state.replaced)return {ready:false,reason:'Replaced by a newer review. Open that review instead.'};
@@ -399,8 +403,8 @@ function approveState() {
     companyCreate(batch.rows[index])&&inputSignature(op.input)!==batch.rows[index].originalInput))) {
     return {ready:false,problem:true,reason:'Open this review in Bilibi to make and approve changes to this Company.'};
   }
+  if(singleSaveError())return {ready:true,reason:''};
   const count=state.plans.reduce((n,p)=>n+p.rows.length,0);
-  if(state.rows.length===1)return {ready:true,reason:''};
   return {ready:true,reason:'Ready: saves '+count+' '+(count===1?'entry':'entries')+' on '+'Bilibi'+(state.data.linked||state.plans.length===1?' in one step.':' in '+state.plans.length+' batches.')};
 }
 function buttons() {
@@ -1118,9 +1122,9 @@ const recordLink=(path,text)=>{
 };
 // What happened to every entry: saved (with links), not saved, not confirmed or still waiting.
 function receipt() {
-  const only=state.rows.length===1?state.rows[0]:null;
-  if(only?.state==='draft'&&only.saveError) {
-    return el('div',{class:'receipt row'},[el('span',{class:'badge','data-tone':'danger',text:'Not saved'}),errorText(only.saveError)]);
+  const saveError=singleSaveError();
+  if(saveError) {
+    return el('div',{class:'receipt row'},[el('span',{class:'badge','data-tone':'danger',text:'Not saved'}),errorText(saveError)]);
   }
   if(!state.rows.some(row=>['done','uncertain','cancelled'].includes(row.state))&&!state.rows.some(row=>row.saveError))return null;
   const items=state.rows.map((row,index)=>{
@@ -1254,9 +1258,7 @@ async function check() {
       const refusal=JSON.stringify(contextRows(state.rows));
       if(refusal!==state.lastRefusal){state.lastRefusal=refusal;context('Review entries were refused on '+'Bilibi'+(state.data.linked?'. Correct the linked steps before planning again.':'. Correct or exclude them before planning again.'),{rows:contextRows(state.rows)});}
     }
-    // On a single change the button already says what can be approved.
-    // Keep a failed save visible beside the refreshed preview.
-    if(!refused&&!needsReason&&state.rows.length===1) {
+    if(!refused&&!needsReason&&singleSaveError()) {
       status('');
     } else if(!refused&&!needsReason&&state.rows.some(row=>row.state==='done')) {
       status(state.rows.some(row=>row.state==='excluded')?'Check unticked rows for missing edits before including them.':'Review the remaining entries.');

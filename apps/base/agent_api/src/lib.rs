@@ -854,6 +854,19 @@ pub struct RegisteredOperation {
     pub output: Value,
     pub(crate) contribution: usize,
 }
+impl RegisteredOperation {
+    fn public_input(&self) -> Value {
+        let mut input = self.input.clone();
+        if let Handler::SafeWrite(owner) = self.definition.handler {
+            if let Some(field) = owner.review_binding() {
+                if let Some(properties) = input["properties"].as_object_mut() {
+                    properties.remove(field);
+                }
+            }
+        }
+        input
+    }
+}
 pub struct RegisteredGuide {
     pub definition: &'static Guide,
     pub provenance: Provenance,
@@ -1573,14 +1586,8 @@ impl Registry {
             })
             .map(|g| json!({"key":g.definition.key,"title":g.definition.title}))
             .collect();
-        let mut described = json!({"key":op.key,"title":op.title,"summary":op.summary,"kind":op.kind(),"capability":op.capability,"safe_write":op.safe_write(),"creates":plan_references::creation(&op.handler),"accepts_links":plan_references::accepts(self, registered),"plan_with":plan_references::plan_with(registered),"disposition":op.disposition(),"channels":op.channels.json(),"step_up":op.step_up,"input":registered.input,"output":registered.output,"guides":guides});
-        if let Handler::SafeWrite(owner) = op.handler {
-            if let Some(field) = owner.review_binding() {
-                if let Some(properties) = described["input"]["properties"].as_object_mut() {
-                    properties.remove(field);
-                }
-            }
-        }
+        let input = registered.public_input();
+        let mut described = json!({"key":op.key,"title":op.title,"summary":op.summary,"kind":op.kind(),"capability":op.capability,"safe_write":op.safe_write(),"creates":plan_references::creation(&op.handler),"accepts_links":plan_references::accepts(self, registered, &input),"plan_with":plan_references::plan_with(registered),"disposition":op.disposition(),"channels":op.channels.json(),"step_up":op.step_up,"input":input,"output":registered.output,"guides":guides});
         if let Some(why) = op.without_approval() {
             described["without_approval"] = json!(why);
         }

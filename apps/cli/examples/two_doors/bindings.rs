@@ -83,6 +83,9 @@ pub(super) async fn prove(
     .await?;
     assert!(failed || forged["valid"] == false);
 
+    let (described, failed) = mcp(addr, token, "describe", json!({"key":KEY})).await?;
+    assert!(!failed && described["input"]["properties"]["rate"].is_object());
+    assert!(described["accepts_links"].is_null());
     let (card, failed) = mcp(
         addr,
         token,
@@ -93,12 +96,22 @@ pub(super) async fn prove(
     assert!(!failed && card["review_id"].is_string());
     let fields = &card["operation"]["input"]["properties"];
     assert!(fields["rate"].is_object() && fields.get("expected").is_none());
+    assert!(card["operation"]["accepts_links"].is_null());
     let mut rowless = json!({"review_id":card["review_id"],
         "operations":[{"key":KEY,"input":{"rate":60}}]});
     let (refused, failed) = mcp(addr, token, "plan", rowless.clone()).await?;
     assert!(failed && refused.get("submission").is_none());
     let mut request = rowless.clone();
     request["review_rows"] = json!([0]);
+    let mut out_of_range = request.clone();
+    out_of_range["review_rows"] = json!([2]);
+    let mut duplicate = request.clone();
+    duplicate["review_rows"] = json!([0,0]);
+    duplicate["operations"] = json!([request["operations"][0], request["operations"][0]]);
+    for args in [out_of_range, duplicate] {
+        let (refused, failed) = mcp(addr, token, "plan", args).await?;
+        assert!(failed && refused.get("submission").is_none());
+    }
     let check = async || -> Outcome<(Value, Value)> {
         let (checked, failed) = mcp(addr, token, "plan", request.clone()).await?;
         assert!(!failed && checked["valid"] == true && checked["submission"]["check"].is_string());
@@ -133,7 +146,7 @@ pub(super) async fn prove(
     let mut moved = current_card.clone();
     moved["review_rows"] = json!([1]);
     rowless["review_check"] = current_card["review_check"].clone();
-    for args in [request, edited, moved, rowless] {
+    for args in [request.clone(), edited, moved, rowless] {
         assert!(mcp(addr, token, "commit", args).await?.1);
     }
     assert_eq!(state(db).await?, (50, 5));
@@ -151,6 +164,8 @@ pub(super) async fn prove(
         true
     );
     assert_eq!(state(db).await?, (60, 6));
+    let (refused, failed) = mcp(addr, token, "plan", request).await?;
+    assert!(failed && refused.get("submission").is_none());
     let outcome = |proof: Value| {
         json!({"review_id":card["review_id"],"status":"uncertain",
         "outcome":{"final_rows":[0],"total":2,"excluded":1,"submission":proof}})

@@ -12,11 +12,15 @@ use tokio_postgres::Transaction;
 
 const MAX_SAFE_JSON_INT: i64 = 9_007_199_254_740_991;
 
-pub(crate) struct ReviewCommit<'a> {
+pub(crate) struct ReviewRows<'a> {
     pub id: &'a str,
-    pub reviews: &'a crate::Reviews,
     pub trusted_card: bool,
     pub rows: Option<&'a [usize]>,
+}
+
+pub(crate) struct ReviewCommit<'a> {
+    pub selection: ReviewRows<'a>,
+    pub reviews: &'a crate::Reviews,
     pub check: Option<&'a str>,
     pub unchanged: &'a [usize],
 }
@@ -102,10 +106,10 @@ pub(crate) async fn verify_and_claim(
     registry: &Registry,
     scope: &bilibi_tenancy::Scope,
     operations: &[PlannedOperation],
-    commit: &ReviewCommit<'_>,
+    selection: &ReviewRows<'_>,
     lock: bool,
 ) -> Result<ClaimedBatch> {
-    if !valid_review_id(commit.id) || operations.is_empty() {
+    if !valid_review_id(selection.id) || operations.is_empty() {
         return Err(Error::Forbidden);
     }
     let agent = scope.agent().ok_or(Error::Forbidden)?;
@@ -121,7 +125,7 @@ pub(crate) async fn verify_and_claim(
         .query_opt(
             sql,
             &[
-                &commit.id,
+                &selection.id,
                 &scope.tenant(),
                 &scope.user(),
                 &agent.connection(),
@@ -147,13 +151,13 @@ pub(crate) async fn verify_and_claim(
         return Err(Error::Forbidden);
     }
     let committed_rows = committed_indices(&committed_batches);
-    if let Some(rows) = commit.rows {
+    if let Some(rows) = selection.rows {
         let unique: BTreeSet<usize> = rows.iter().copied().collect();
         if rows.iter().any(|&row| row > i32::MAX as usize)
             || rows.len() != operations.len()
             || unique.len() != rows.len()
             || rows.iter().any(|row| committed_rows.contains(row))
-            || (!commit.trusted_card && rows.iter().any(|&row| row >= original_operations.len()))
+            || (!selection.trusted_card && rows.iter().any(|&row| row >= original_operations.len()))
         {
             return Err(Error::Forbidden);
         }
@@ -161,8 +165,8 @@ pub(crate) async fn verify_and_claim(
         return Err(Error::Forbidden);
     }
 
-    if commit.trusted_card {
-        let row_indices = commit.rows.map_or_else(
+    if selection.trusted_card {
+        let row_indices = selection.rows.map_or_else(
             || fallback_indices(&committed_rows, operations.len()),
             |rows| rows.to_vec(),
         );
@@ -177,7 +181,7 @@ pub(crate) async fn verify_and_claim(
         .any(|op| op.key == "core.company.create")
         || operations.iter().any(|op| op.key == "core.company.create");
 
-    if let Some(rows) = commit.rows {
+    if let Some(rows) = selection.rows {
         if (linked && !rows.iter().copied().eq(0..operations.len()))
             || (has_company_create && !rows.windows(2).all(|pair| pair[0] < pair[1]))
         {
@@ -230,7 +234,7 @@ pub(crate) async fn verify_and_claim(
         });
     }
 
-    if let Some(rows) = commit.rows {
+    if let Some(rows) = selection.rows {
         let mut all_match = true;
         for (&row, sub) in rows.iter().zip(operations) {
             let Some(orig) = original_operations.get(row) else {
@@ -308,7 +312,7 @@ pub(crate) async fn record_batch(
             record_refs = record_refs || $5::jsonb,
             card = jsonb_set(card, '{review_unchanged}', $6::jsonb)
          WHERE tenant_id=$1 AND id=$2 AND status IN ('open','refused')",
-        &[&scope.tenant(), &claim.id, &json!(row_indices), &json!(scrubbed), &json!(refs), &json!(claim.unchanged), &input_was_scrubbed],
+        &[&scope.tenant(), &claim.selection.id, &json!(row_indices), &json!(scrubbed), &json!(refs), &json!(claim.unchanged), &input_was_scrubbed],
     )
     .await
     .map_err(bilibi_database::Error::from)?;
