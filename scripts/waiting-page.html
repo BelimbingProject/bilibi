@@ -7,8 +7,9 @@
   Caddy marks the response with X-Bilibi-Waiting; the script polls the same
   address and reloads once an answer arrives without that header.
   On a server, scripts/install-server.sh renders one copy per instance: it fills
-  the hidden instance line (folder name and address), the heading and the hint, so the
-  page says which instance is pausing. Keep those three elements and their ids.
+  the title, the hidden instance line (folder name and address), the heading, the
+  text and the hint, so the page says which instance is pausing. It finds them by
+  tag and id: keep those, and word the rest as you like.
 -->
 <html lang="en">
 <head>
@@ -86,13 +87,13 @@ p{margin:.5rem 0 0;font-size:.875rem;line-height:1.5rem;color:var(--muted)}
           state.textContent = 'Ready. Reloading…';
           location.replace(location.href);
         } else {
-          state.textContent = 'Still starting…';
+          state.textContent = 'Not ready yet…';
           busy = false;
           schedule();
         }
       })
       .catch(function () {
-        state.textContent = 'Still starting…';
+        state.textContent = 'Not ready yet…';
         busy = false;
         schedule();
       });

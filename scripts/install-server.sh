@@ -459,24 +459,25 @@ free_port() {
 render_waiting_page() { # <instance> <site> <out>
     # This file is static while the app is offline. Identify its address and
     # folder, never cache a server role that an operator can change in settings.
+    # Elements are found by tag and id, so the page's wording can change freely.
     python3 - "$here/waiting-page.html" "$3" "$2" "$1" <<'PY'
-import html, sys
+import html, re, sys
 source, out, site, instance = sys.argv[1:]
 page = open(source, encoding="utf-8").read()
-def swap(old, new):
+def fill(element, content):
     global page
-    if page.count(old) != 1:
-        sys.exit(f"waiting-page.html no longer has exactly one {old[:40]!r}; update install-server.sh")
-    page = page.replace(old, new)
-swap('<title>Bilibi is starting</title>',
-     '<title>Bilibi is updating</title>')
-swap('<p class="instance" id="waiting-instance" hidden><span class="role" id="waiting-role"></span><span id="waiting-site"></span></p>',
-     f'<p class="instance" id="waiting-instance"><span class="role" id="waiting-role">{html.escape(instance)}</span><span id="waiting-site">{html.escape(site)}</span></p>')
-swap('<h1 id="waiting-heading">Bilibi is starting</h1>', f'<h1 id="waiting-heading">Bilibi is updating</h1>')
-swap('<p id="waiting-text">You can continue when it\'s ready; this page will reload automatically.</p>',
-     f'<p id="waiting-text">Bilibi is switching to a new release or restarting. Back in about a minute. You can continue when it\'s ready; this page will reload automatically.</p>')
-swap('<p class="hint" id="waiting-hint">Taking longer than usual. If you started Bilibi, check the <code>./bilibi start</code> terminal for errors.</p>',
-     f'<p class="hint" id="waiting-hint">Taking longer than usual. The server owner can check the service with <code>systemctl status bilibi@{html.escape(instance)}</code> and <code>journalctl -u bilibi@{html.escape(instance)}</code>.</p>')
+    tag, _, name = element.partition("#")
+    attribute = rf'[^>]*\bid="{name}"' if name else ""
+    pattern = rf"(<{tag}\b{attribute}[^>]*)(>).*?(</{tag}>)"
+    page, count = re.subn(pattern, lambda found: found[1].removesuffix(" hidden") + ">" + content + found[3], page)
+    if count != 1:
+        sys.exit(f"waiting-page.html needs exactly one {element}; update install-server.sh")
+name = html.escape(instance)
+fill("title", "Bilibi is updating")
+fill("p#waiting-instance", f'<span class="role" id="waiting-role">{name}</span><span id="waiting-site">{html.escape(site)}</span>')
+fill("h1#waiting-heading", "Bilibi is updating")
+fill("p#waiting-text", "This page reloads by itself, usually within a minute.")
+fill("p#waiting-hint", f"Taking longer than usual. The server owner can check the service with <code>systemctl status bilibi@{name}</code> and <code>journalctl -u bilibi@{name}</code>.")
 open(out, "w", encoding="utf-8").write(page)
 PY
 }
