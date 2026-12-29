@@ -12,7 +12,6 @@ Every checkout defaults to bilibi.localhost. Set BILIBI_DEV_HOST in .env to
 choose another address. .env.example at the Platform root lists every line
 .env accepts.
 """
-import json
 import os
 from pathlib import Path
 import re
@@ -94,10 +93,7 @@ def main():
     if application:
         company = os.environ.get("BILIBI_DEV_COMPANY") or exports.get("BILIBI_DEV_COMPANY")
         exports["BILIBI_DEV_COMPANY"] = company or application.name[:100] or "My company"
-        pins = application / "composition/catalogue.toml"
-        if pins.is_file():
-            import tomllib  # App maker requires Python 3.11.
-            exports["BILIBI_MAKER_PINS"] = json.dumps(tomllib.loads(pins.read_text()))
+        exports["BILIBI_APPLICATION_ROOT"] = str(application)
     for key, value in exports.items():
         print(f"export {key}={shlex.quote(value)}")
 

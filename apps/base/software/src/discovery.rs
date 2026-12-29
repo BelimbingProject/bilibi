@@ -1,7 +1,7 @@
 //! Catalogue guidance for local composition.
 //! Both the Software page and the MCP card read these same facts.
 use crate::catalogue::{requirement_holds, Catalogue, Version};
-use bilibi_module_registry::Composition;
+use bilibi_module_registry::{Composition, PinState};
 use serde_json::{json, Value};
 
 pub const NEXT_STEP: &str =
@@ -17,11 +17,17 @@ pub fn maker(made: &Composition) -> bilibi_database::Result<Option<Value>> {
     let Some(pins) = std::env::var("BILIBI_MAKER_PINS")
         .ok()
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-        .filter(|pins| made.commit.is_some_and(|commit| pins["platform"] == commit))
+        .filter(|pins| match made.commit {
+            Some(commit) => pins["platform"] == commit,
+            None => made.pin == PinState::Unpinned,
+        })
     else {
         return Ok(None);
     };
-    let local = Catalogue::parse(include_bytes!("../../../../catalogue.json"))?;
+    let Ok(data) = std::env::var("BILIBI_MAKER_CATALOGUE") else {
+        return Ok(None);
+    };
+    let local = Catalogue::parse(data.as_bytes())?;
     let mut value = catalogue(&local, made);
     value["available"] = json!(true);
     value["url"] = json!("composition/catalogue.toml");
