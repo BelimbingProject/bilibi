@@ -98,9 +98,23 @@ impl ReadHandler for ReferenceList {
     }
 }
 
-/// Reserves the catalog row for the plan, which locks every reserved row in
-/// id order before any owner commit rechecks its version.
-fn reserve_reference_row(client: &dyn OperationClient, kind: ReferenceKind, id: i64) {
+/// Each version can be used once. A type created in this plan can already
+/// have a newer version from an earlier step. The lock still covers the row.
+fn reserve_reference_row(
+    client: &dyn OperationClient,
+    kind: ReferenceKind,
+    id: i64,
+    version: i64,
+) -> bilibi_agent_api::Result<()> {
+    if !client.reserve_preview_value(
+        "core.company.reference_type",
+        &format!("{}:{id}:{version}", kind.key()),
+    ) {
+        return Err(bilibi_agent_api::invalid(
+            "version",
+            "Save the earlier change to this type first, then read its new version.",
+        ));
+    }
     client.reserve_plan_lock(
         "core/company",
         format!("company_reference_type.{}", kind.key()),
@@ -109,6 +123,7 @@ fn reserve_reference_row(client: &dyn OperationClient, kind: ReferenceKind, id: 
             Box::pin(async move { Ok(reference_types::lock_row(tx, kind.department(), id).await?) })
         }),
     );
+    Ok(())
 }
 
 pub(super) struct ReferenceCreate;
@@ -292,13 +307,7 @@ impl WriteHandler for ReferenceUpdate {
                 matches!(kind, ReferenceKind::Department),
             )
             .map_err(invalid)?;
-            if !client.reserve_preview_value(
-                "core.company.reference_type",
-                &format!("{}:{id}", kind.key()),
-            ) {
-                return Err(bilibi_database::Error::Conflict.into());
-            }
-            reserve_reference_row(client, kind, id);
+            reserve_reference_row(client, kind, id, update.version)?;
             let mut changes = vec![
                 json!({"field":"name","from":before["name"],"to":update.name}),
                 json!({"field":"description","from":before["description"],"to":update.description}),
@@ -395,13 +404,7 @@ impl WriteHandler for ReferenceToggle {
                 .as_bool()
                 .ok_or(bilibi_database::Error::Internal)?;
             reference_types::check_availability(current, is_active).map_err(write_error)?;
-            if !client.reserve_preview_value(
-                "core.company.reference_type",
-                &format!("{}:{id}", kind.key()),
-            ) {
-                return Err(bilibi_database::Error::Conflict.into());
-            }
-            reserve_reference_row(client, kind, id);
+            reserve_reference_row(client, kind, id, version)?;
             Ok(json!({"summary":"Change reference type availability","kind":kind.key(),"id":id,"changes":[{"field":"is_active","from":before["is_active"],"to":is_active}]}).into())
         })
     }
@@ -484,13 +487,7 @@ impl WriteHandler for ReferenceDelete {
             reference_types::require_unused(sql, id, matches!(kind, ReferenceKind::Department))
                 .await
                 .map_err(write_error)?;
-            if !client.reserve_preview_value(
-                "core.company.reference_type",
-                &format!("{}:{id}", kind.key()),
-            ) {
-                return Err(bilibi_database::Error::Conflict.into());
-            }
-            reserve_reference_row(client, kind, id);
+            reserve_reference_row(client, kind, id, version)?;
             Ok(json!({"summary":"Delete a company reference type","kind":kind.key(),"id":id,"changes":[{"field":"reference_type","from":before,"to":null}]}).into())
         })
     }
