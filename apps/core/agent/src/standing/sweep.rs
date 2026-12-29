@@ -239,7 +239,7 @@ impl Sweep {
         if !run && !alert && !retry && !settle {
             return tx.rollback().await;
         }
-        let allowed = owner.is_some()
+        let owner_allowed = owner.is_some()
             && bilibi_schedule::subscription_owner(
                 &access.authentication,
                 tx.sql(),
@@ -249,14 +249,16 @@ impl Sweep {
                 CHAT_VIEW,
             )
             .await?
-            .is_some()
-            && tenant_switch::is_enabled(tx.sql(), &access.settings, tenant).await?;
-        let mut paused = !allowed;
+            .is_some();
+        let tenant_enabled = tenant_switch::is_enabled(tx.sql(), &access.settings, tenant).await?;
+        let mut paused = !owner_allowed || !tenant_enabled;
         let mut result = last.clone();
         let mut next = due;
         let last_at = if run { Some(due) } else { last_run };
-        if !allowed {
+        if !owner_allowed {
             result = Some("access_lost".into());
+        } else if !tenant_enabled {
+            result = Some("tenant_off".into());
         } else {
             if alert {
                 let when = match plan.weekday {
@@ -299,7 +301,11 @@ impl Sweep {
                     .acting
                     .unwrap_or((connection.tenant, connection.user))
                     == (tenant, user);
-                let ready = if !connection.live || connection.enabled_session.is_none() {
+                let ready = if !connection.live {
+                    paused = true;
+                    result = Some("connection_revoked".into());
+                    false
+                } else if connection.enabled_session.is_none() {
                     paused = true;
                     result = Some("connection_off".into());
                     false

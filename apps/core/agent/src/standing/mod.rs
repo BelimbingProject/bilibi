@@ -20,6 +20,195 @@ use std::time::SystemTime;
 use tokio_postgres::GenericClient;
 
 const KIND: &str = "agent_standing_request";
+const REASON_CHANGED: &str = "The saved request changed.";
+
+async fn company_name(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    company: Option<i64>,
+) -> Result<Option<String>, Error> {
+    let Some(company) = company else {
+        return Ok(None);
+    };
+    Ok(client
+        .query_opt(
+            "SELECT name FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL",
+            &[&tenant, &company],
+        )
+        .await?
+        .map(|row| row.get(0)))
+}
+
+async fn resume_row_in(
+    sql: &(impl GenericClient + Sync),
+    tenant: i64,
+    id: i64,
+    previous_result: &str,
+    plan: &LocalPlan,
+    zone: &str,
+) -> Result<Option<Change>, Error> {
+    let Some(next) = bilibi_schedule::next_run(Timestamp::now(), plan, zone).map(SystemTime::from)
+    else {
+        return Ok(None);
+    };
+    sql.execute(
+        "UPDATE core_agent_standing_requests
+         SET paused=false, next_run_at=$3, retry_at=NULL, uncollected_at=NULL, missed_at=NULL,
+             last_result=NULL,
+             message_id=CASE WHEN EXISTS (
+                 SELECT 1 FROM core_agent_chat_messages m
+                 WHERE m.tenant_id=$1 AND m.id=core_agent_standing_requests.message_id
+                   AND m.status='not_delivered'
+             ) THEN NULL ELSE message_id END,
+             version=version+1
+         WHERE tenant_id=$1 AND id=$2",
+        &[&tenant, &id, &next],
+    )
+    .await?;
+    Ok(Some(Change {
+        kind: KIND.into(),
+        id,
+        old: json!({"paused": true, "result": previous_result}),
+        new: json!({"paused": false, "result": Value::Null}),
+    }))
+}
+
+/// Resumes saved requests paused only because `connection` was switched off,
+/// scheduling their next upcoming occurrence without replaying missed runs.
+pub(crate) async fn resume_for_connection_in(
+    sql: &(impl GenericClient + bilibi_tenancy::ProofClient + Sync),
+    settings: &bilibi_settings::Settings,
+    connection: i64,
+    tenant_filter: Option<i64>,
+) -> Result<Vec<Change>, Error> {
+    let rows = sql
+        .query(
+            "SELECT id, tenant_id, frequency, at_minute, weekday, monthday, timezone
+             FROM core_agent_standing_requests
+             WHERE connection_id=$1 AND ($2::bigint IS NULL OR tenant_id=$2)
+               AND paused AND last_result='connection_off' AND deleted_at IS NULL
+             ORDER BY id FOR UPDATE",
+            &[&connection, &tenant_filter],
+        )
+        .await?;
+    let mut changes = Vec::new();
+    for row in rows {
+        let id: i64 = row.get(0);
+        let tenant: i64 = row.get(1);
+        if !crate::tenant_switch::is_enabled(sql, settings, tenant).await? {
+            sql.execute(
+                "UPDATE core_agent_standing_requests
+                 SET last_result='tenant_off', version=version+1
+                 WHERE tenant_id=$1 AND id=$2",
+                &[&tenant, &id],
+            )
+            .await?;
+            changes.push(Change {
+                kind: KIND.into(),
+                id,
+                old: json!({"paused": true, "result": "connection_off"}),
+                new: json!({"paused": true, "result": "tenant_off"}),
+            });
+            continue;
+        }
+        let Some(frequency) = Frequency::from_key(row.get(2)) else {
+            continue;
+        };
+        let plan = LocalPlan {
+            frequency,
+            at_minute: row.get(3),
+            weekday: row.get(4),
+            monthday: row.get(5),
+        };
+        let zone: String = row.get(6);
+        if let Some(change) = resume_row_in(sql, tenant, id, "connection_off", &plan, &zone).await?
+        {
+            changes.push(change);
+        }
+    }
+    Ok(changes)
+}
+
+/// Resumes saved requests in `tenant` paused only because AI Connect was off,
+/// or updates their reason when the connection itself is switched off or ended.
+pub(crate) async fn resume_for_tenant_in(
+    tx: &mut MutationTransaction<'_>,
+    tenant: i64,
+) -> Result<(), Error> {
+    let has_rows = !tx
+        .sql()
+        .query(
+            "SELECT id FROM core_agent_standing_requests
+             WHERE tenant_id=$1 AND paused AND last_result='tenant_off' AND deleted_at IS NULL
+             FOR UPDATE",
+            &[&tenant],
+        )
+        .await?
+        .is_empty();
+    if !has_rows {
+        return Ok(());
+    }
+    tx.mutate(move |sql| {
+        Box::pin(async move {
+            let rows = sql
+                .query(
+                    "SELECT r.id, r.frequency, r.at_minute, r.weekday, r.monthday, r.timezone,
+                            c.revoked_at IS NULL, c.enabled_session_id IS NOT NULL
+                     FROM core_agent_standing_requests r
+                     JOIN core_agent_connections c ON c.id=r.connection_id
+                     WHERE r.tenant_id=$1 AND r.paused AND r.last_result='tenant_off'
+                       AND r.deleted_at IS NULL
+                     ORDER BY r.id FOR UPDATE OF r",
+                    &[&tenant],
+                )
+                .await?;
+            let mut changes = Vec::new();
+            for row in rows {
+                let id: i64 = row.get(0);
+                let live: bool = row.get(6);
+                let enabled: bool = row.get(7);
+                if !live || !enabled {
+                    let next_result = if !live {
+                        "connection_revoked"
+                    } else {
+                        "connection_off"
+                    };
+                    sql.execute(
+                        "UPDATE core_agent_standing_requests
+                         SET last_result=$3, version=version+1
+                         WHERE tenant_id=$1 AND id=$2",
+                        &[&tenant, &id, &next_result],
+                    )
+                    .await?;
+                    changes.push(Change {
+                        kind: KIND.into(),
+                        id,
+                        old: json!({"paused": true, "result": "tenant_off"}),
+                        new: json!({"paused": true, "result": next_result}),
+                    });
+                    continue;
+                }
+                let Some(frequency) = Frequency::from_key(row.get(1)) else {
+                    continue;
+                };
+                let plan = LocalPlan {
+                    frequency,
+                    at_minute: row.get(2),
+                    weekday: row.get(3),
+                    monthday: row.get(4),
+                };
+                let zone: String = row.get(5);
+                if let Some(change) =
+                    resume_row_in(sql, tenant, id, "tenant_off", &plan, &zone).await?
+                {
+                    changes.push(change);
+                }
+            }
+            Ok(((), changes))
+        })
+    })
+    .await
+}
 
 async fn authorize(client: &impl GenericClient, scope: &Scope) -> api::Result<()> {
     crate::own_connection_access(scope).map_err(|_| api::Error::Forbidden)?;
@@ -222,10 +411,20 @@ impl Request {
                 .await
                 .map_err(|_| api::Error::Forbidden)?;
             if !can_run(access, client, &app, company).await? {
-                return Err(invalid(
-                    "connection_id",
-                    "Connect an AI app in the saved company and tenant.",
-                ));
+                let message = if needs_company_sign_in(access, client, &app, company).await? {
+                    match company_name(client, scope.tenant(), company).await? {
+                        Some(name) => {
+                            format!("Sign in through {name} and connect the app again.")
+                        }
+                        None => {
+                            "Connect the app again from a session signed in to the saved company."
+                                .into()
+                        }
+                    }
+                } else {
+                    "Connect an AI app in the saved company and tenant.".into()
+                };
+                return Err(invalid("connection_id", message));
             }
         }
         let text = field("text").as_str().unwrap_or_default().trim().to_owned();
@@ -317,21 +516,33 @@ impl Request {
                          AND (deleted_at IS NOT NULL)=$5 FOR UPDATE",
                         &[&tenant, &user, &id, &version, &restore],
                     ).await?.ok_or(Error::Conflict)?;
+                    let mut clear_message = false;
                     if let Some(message) = row.get::<_, Option<String>>(0) {
                         let cancelled = sql.query_opt(
                             "UPDATE core_agent_chat_messages
-                             SET status='not_delivered', ended_at=now(), failure_reason='The saved request changed.'
+                             SET status='not_delivered', ended_at=now(), failure_reason=$4
                              WHERE tenant_id=$1 AND user_id=$2 AND id=$3 AND scheduled AND status='queued'
                              RETURNING seq",
-                            &[&tenant, &user, &message],
+                            &[&tenant, &user, &message, &REASON_CHANGED],
                         ).await?;
                         if let Some(row) = cancelled {
+                            clear_message = true;
                             changes.push(Change {
                                 kind: "agent_chat_message".into(),
                                 id: row.get(0),
                                 old: json!({"status":"queued"}),
                                 new: json!({"status":"not_delivered"}),
                             });
+                        } else if restore {
+                            clear_message = sql
+                                .query_opt(
+                                    "SELECT 1 FROM core_agent_chat_messages
+                                     WHERE tenant_id=$1 AND user_id=$2 AND id=$3
+                                       AND scheduled AND status='not_delivered' AND failure_reason=$4",
+                                    &[&tenant, &user, &message, &REASON_CHANGED],
+                                )
+                                .await?
+                                .is_some();
                         }
                     }
                     if delete || restore {
@@ -339,10 +550,11 @@ impl Request {
                             "UPDATE core_agent_standing_requests
                              SET deleted_at=CASE WHEN $4 THEN now() END, next_run_at=$5, version=version+1,
                                  retry_at=NULL, uncollected_at=NULL, missed_at=NULL,
+                                 message_id=CASE WHEN $6 THEN NULL ELSE message_id END,
                                  last_result=CASE WHEN last_result IN ('away','queued','company_unavailable','queue_full')
                                      THEN NULL ELSE last_result END
                              WHERE tenant_id=$1 AND user_id=$2 AND id=$3",
-                            &[&tenant, &user, &id, &delete, &next],
+                            &[&tenant, &user, &id, &delete, &next, &clear_message],
                         ).await?;
                     } else {
                         sql.execute(
@@ -350,12 +562,13 @@ impl Request {
                              SET request_text=$4, frequency=$5, at_minute=$6, weekday=$7, monthday=$8,
                                  timezone=$9, paused=$10, next_run_at=$11, version=version+1, retry_at=NULL, uncollected_at=NULL,
                                  missed_at=NULL,
+                                 message_id=CASE WHEN $12 THEN NULL ELSE message_id END,
                                  last_result=CASE WHEN last_result IN ('away','queued','company_unavailable','queue_full') OR (NOT $10 AND last_result IN
-                                     ('access_lost','connection_off','conversation_limit'))
+                                     ('access_lost','tenant_off','connection_off','connection_revoked','conversation_limit'))
                                      THEN NULL ELSE last_result END
                              WHERE tenant_id=$1 AND user_id=$2 AND id=$3",
                             &[&tenant, &user, &id, &text, &plan.frequency.key(), &plan.at_minute,
-                              &plan.weekday, &plan.monthday, &zone, &paused, &next],
+                              &plan.weekday, &plan.monthday, &zone, &paused, &next, &clear_message],
                         ).await?;
                     }
                     id

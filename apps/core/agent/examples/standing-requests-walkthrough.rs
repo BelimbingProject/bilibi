@@ -70,7 +70,8 @@ async fn main() -> Result<()> {
     client
         .batch_execute(
             "INSERT INTO role_capabilities(tenant_id,role_id,capability)
-         VALUES(2,5,'agent.chat.view'),(2,5,'admin.schedule.tenant.execute') ON CONFLICT DO NOTHING;
+         VALUES(2,5,'agent.chat.view'),(2,5,'admin.schedule.tenant.execute'),
+               (2,5,'admin.agent.tenant-switch.manage') ON CONFLICT DO NOTHING;
          INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted)
          VALUES('agent_chat.max_queued_per_connection',2,'tenant',2,'1',false);",
         )
@@ -128,6 +129,89 @@ async fn main() -> Result<()> {
          SELECT 2,id,100,5,'https://example.test','weekly' FROM provider;
          UPDATE core_agent_standing_requests SET next_run_at='2025-01-06 09:00Z' WHERE tenant_id=2 AND user_id=5;",
     ).await?;
+    let company_title: String = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT name FROM companies WHERE tenant_id=2 AND id=100",
+            &[],
+        )
+        .await?
+        .get(0);
+    let sso_credential = uuid::Uuid::new_v4().to_string();
+    let sso_session = bilibi_session::session_id(&sso_credential);
+    {
+        let client = db.get().await?;
+        let provider_id: i64 = client
+            .query_one(
+                "SELECT id FROM user_identity_providers WHERE tenant_id=2 AND company_id=100 AND public_id='weekly-access'",
+                &[],
+            )
+            .await?
+            .get(0);
+        client
+            .execute(
+                "INSERT INTO sessions(id,tenant_id,user_id,csrf,company_id,expires_at,
+                 authentication_authority,authentication_tenant_id,authentication_provider_id,authentication_company_id)
+                 VALUES($1,2,5,'walkthrough-sso',100,now()+interval '1 hour','tenant_sso',2,$2,100)",
+                &[&sso_session, &provider_id],
+            )
+            .await?;
+        client
+            .execute(
+                "INSERT INTO user_external_sessions(tenant_id,provider_id,user_id,subject,session_hash)
+                 VALUES(2,$1,5,'weekly',decode($2,'hex'))",
+                &[&provider_id, &sso_session],
+            )
+            .await?;
+    }
+    let sso_desk = sessions.check(&**db.get().await?, &sso_credential).await?;
+    assert_eq!(sso_desk.current_company().map(|c| c.get()), Some(100));
+    let other_start = access
+        .start_device(&db, CLIENT_ID, "OtherCompanyApp")
+        .await?;
+    access
+        .decide(
+            &mut db,
+            &sso_desk,
+            &other_start.user_code,
+            Decision::Approve,
+        )
+        .await?;
+    let other_tokens = access
+        .exchange(&mut db, CLIENT_ID, &other_start.device_code)
+        .await?;
+    let other_claims = access
+        .authenticate(&db, &other_tokens.access_token, None)
+        .await?;
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_agent_connections SET sign_in_link_id=NULL WHERE id=$1",
+            &[&other_claims.connection],
+        )
+        .await?;
+    let refused = pages
+        .submit(
+            &mut db,
+            &Call {
+                scope: &sso_desk,
+                credential: &sso_credential,
+                service: "core/agent.pages",
+                event: "save_request",
+                contract: "core.agent.standing_request.create",
+            },
+            json!({"connection_id":other_claims.connection,"text":"Blocked by sign-in","frequency":"weekly",
+              "weekday":1,"at_minute":540,"timezone":"Etc/UTC"}),
+        )
+        .await
+        .expect_err("company sign-in mismatch must refuse save");
+    let refused_text = format!("{refused:?}");
+    assert!(
+        refused_text.contains(&company_title),
+        "save refusal must name {company_title}: {refused_text}"
+    );
+    println!("Save-time sign-in refusal names the company ({company_title}).");
     let (stop, receiver) = tokio::sync::watch::channel(false);
     let workers = tokio::spawn(
         Executor::from_services(
@@ -283,6 +367,218 @@ async fn main() -> Result<()> {
     let text = messages[0]["text"].as_str().ok_or("missing company text")?;
     assert!(text.starts_with("Check orders") && text.contains("06 Jan 2025 at 09:00"));
     println!("The next company check sends the pending request once access returns.");
+
+    // Temporary connection switch-off pauses a due request as connection_off and
+    // auto-resumes it (leaving manually paused requests paused) when turned back on.
+    let owner = sessions.check(&**db.get().await?, &credential).await?;
+    let (manual_id, req_id): (i64, i64) = {
+        let rows = db
+            .get()
+            .await?
+            .query(
+                "SELECT id FROM core_agent_standing_requests
+                 WHERE tenant_id=2 AND user_id=5 ORDER BY id",
+                &[],
+            )
+            .await?;
+        (rows[0].get(0), rows[1].get(0))
+    };
+    let manual_ver: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT version FROM core_agent_standing_requests WHERE tenant_id=2 AND id=$1",
+            &[&manual_id],
+        )
+        .await?
+        .get(0);
+    pages
+        .submit(
+            &mut db,
+            &Call {
+                scope: &owner,
+                credential: &credential,
+                service: "core/agent.pages",
+                event: "pause_request",
+                contract: "core.agent.standing_request.update",
+            },
+            json!({"id": manual_id, "version": manual_ver, "paused": true}),
+        )
+        .await?;
+    access
+        .set_enabled(&mut db, &owner, claims.connection, false)
+        .await?;
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_agent_standing_requests SET next_run_at='2025-01-06 09:00Z'
+             WHERE tenant_id=2 AND id=$1",
+            &[&req_id],
+        )
+        .await?;
+    sweep(&mut db, &schedule, &owner).await?;
+    let conn_off: bool = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT paused AND last_result='connection_off'
+             FROM core_agent_standing_requests WHERE tenant_id=2 AND id=$1",
+            &[&req_id],
+        )
+        .await?
+        .get(0);
+    assert!(conn_off, "switched-off app must pause as connection_off");
+    access
+        .set_enabled(&mut db, &owner, claims.connection, true)
+        .await?;
+    let (resumed_conn, manual_still_paused): (bool, bool) = {
+        let client = db.get().await?;
+        let r1 = client
+            .query_one(
+                "SELECT NOT paused AND last_result IS NULL AND next_run_at>now() AND message_id IS NULL
+                 FROM core_agent_standing_requests WHERE tenant_id=2 AND id=$1",
+                &[&req_id],
+            )
+            .await?
+            .get(0);
+        let r2 = client
+            .query_one(
+                "SELECT paused FROM core_agent_standing_requests WHERE tenant_id=2 AND id=$1",
+                &[&manual_id],
+            )
+            .await?
+            .get(0);
+        (r1, r2)
+    };
+    assert!(
+        resumed_conn,
+        "turning the app back on must resume its connection_off request"
+    );
+    assert!(
+        manual_still_paused,
+        "manually paused request must stay paused"
+    );
+    println!(
+        "Turning the app back on auto-resumes connection_off requests and keeps manual pauses."
+    );
+
+    // Temporary tenant AI Connect switch-off pauses a due request as tenant_off
+    // and auto-resumes it when AI Connect is turned back on.
+    pages
+        .submit(
+            &mut db,
+            &Call {
+                scope: &owner,
+                credential: &credential,
+                service: "core/agent.pages",
+                event: "confirm_tenant_ai_off",
+                contract: "core.agent.tenant_ai.switch_off",
+            },
+            json!({}),
+        )
+        .await?;
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_agent_standing_requests SET next_run_at='2025-01-06 09:00Z'
+             WHERE tenant_id=2 AND id=$1",
+            &[&req_id],
+        )
+        .await?;
+    sweep(&mut db, &schedule, &owner).await?;
+    let tenant_off: bool = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT paused AND last_result='tenant_off'
+             FROM core_agent_standing_requests WHERE tenant_id=2 AND id=$1",
+            &[&req_id],
+        )
+        .await?
+        .get(0);
+    assert!(tenant_off, "tenant AI off must pause as tenant_off");
+    access.enable_tenant_ai(&mut db, &owner).await?;
+    let resumed_tenant: bool = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT NOT paused AND last_result IS NULL AND next_run_at>now()
+             FROM core_agent_standing_requests WHERE tenant_id=2 AND id=$1",
+            &[&req_id],
+        )
+        .await?
+        .get(0);
+    assert!(
+        resumed_tenant,
+        "re-enabling tenant AI must resume tenant_off requests"
+    );
+    println!("Turning AI Connect back on auto-resumes tenant_off requests.");
+
+    // Delete + Undo on a request with a waiting queued message clears the
+    // cancelled message link while keeping the conversation.
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_agent_standing_requests SET next_run_at='2025-01-06 09:00Z'
+             WHERE tenant_id=2 AND id=$1",
+            &[&req_id],
+        )
+        .await?;
+    sweep(&mut db, &schedule, &owner).await?;
+    let (queued_ver, conv_before): (i64, String) = {
+        let row = db
+            .get()
+            .await?
+            .query_one(
+                "SELECT version, conversation_id FROM core_agent_standing_requests
+                 WHERE tenant_id=2 AND id=$1 AND last_result='queued' AND message_id IS NOT NULL",
+                &[&req_id],
+            )
+            .await?;
+        (row.get(0), row.get(1))
+    };
+    pages
+        .submit(
+            &mut db,
+            &Call {
+                scope: &owner,
+                credential: &credential,
+                service: "core/agent.pages",
+                event: "delete_request",
+                contract: "core.agent.standing_request.delete",
+            },
+            json!({"id": req_id, "version": queued_ver}),
+        )
+        .await?;
+    pages
+        .submit(
+            &mut db,
+            &Call {
+                scope: &owner,
+                credential: &credential,
+                service: "core/agent.pages",
+                event: "undo_delete",
+                contract: "core.agent.standing_request.restore",
+            },
+            json!({"id": req_id, "version": queued_ver + 1}),
+        )
+        .await?;
+    let (conv_after, msg_cleared, result_cleared): (Option<String>, bool, bool) = {
+        let row = db
+            .get()
+            .await?
+            .query_one(
+                "SELECT conversation_id, message_id IS NULL, last_result IS NULL
+                 FROM core_agent_standing_requests WHERE tenant_id=2 AND id=$1 AND deleted_at IS NULL",
+                &[&req_id],
+            )
+            .await?;
+        (row.get(0), row.get(1), row.get(2))
+    };
+    assert_eq!(conv_after.as_deref(), Some(conv_before.as_str()));
+    assert!(msg_cleared, "Undo must not point at the cancelled message");
+    assert!(result_cleared, "Undo must clear queued status");
+    println!("Undo keeps the conversation and clears the cancelled run status.");
     stop.send(true)?;
     workers.await??;
     Ok(())
