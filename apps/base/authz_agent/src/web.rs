@@ -704,11 +704,12 @@ impl LiveState<Scope, Error> for State {
     }
 }
 
-/// The line under the page title, shared with `Page::description` so page search matches it.
-const DESCRIPTION: &str = "Choose which automatic work may run for this tenant.";
 impl Page<Scope, Error> for Pages {
-    fn description(&self, operation: &str) -> Option<&'static str> {
-        (operation == "index").then_some(DESCRIPTION)
+    fn keywords(&self, operation: &str) -> &'static [&'static str] {
+        match operation {
+            "index" => &["automatic work", "cron jobs", "event subscriptions"],
+            _ => &[],
+        }
     }
     fn title(&self, operation: &str) -> Option<&'static str> {
         (operation == "index").then_some("Automation access")

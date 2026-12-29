@@ -100,12 +100,12 @@ impl History {
         }
     }
 
-    pub(super) fn description(self) -> &'static str {
+    pub(super) fn description(self) -> Option<&'static str> {
         match self {
-            Self::Imports => "Review uploaded files and import results.",
-            Self::Exports => "Download CSV files you exported from record lists.",
+            Self::Imports => None,
+            Self::Exports => Some("Download CSV files you exported from record lists."),
             Self::Updates => {
-                "See which records changed when you or your colleagues updated them together."
+                Some("See which records changed when you or your colleagues updated them together.")
             }
         }
     }
@@ -661,7 +661,7 @@ impl Index {
         let body = render(table)?;
         let header = render(Header {
             title: Html::text(self.history.title()),
-            subtitle: self.history.description(),
+            subtitle: self.history.description().unwrap_or_default(),
             ..Header::default()
         })?;
         let card = render(Card {
