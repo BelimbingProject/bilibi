@@ -74,7 +74,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
         filters: BTreeMap::from([
             (
                 MEMBERSHIP.into(),
-                bilibi_ui::Filter::one_of(&["", "active", "invited"], ""),
+                bilibi_ui::Filter::one_of(&["", "active", "disabled", "invited"], ""),
             ),
             (
                 RESET_REQUESTED.into(),
