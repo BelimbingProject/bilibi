@@ -1,6 +1,6 @@
 //! Manual unit-of-work walkthrough (ADR 38) on any reachable PostgreSQL
-//! database; no test harness. It reads and writes no table: every statement is
-//! `SELECT 1` or `pg_backend_pid()`.
+//! database; no test harness. It leaves nothing behind: what it writes goes to
+//! temporary tables.
 use bilibi_database::{Db, Error, Result};
 use bilibi_database_pool::{pool, pool_with, Pool, PoolLimits};
 use std::future::{poll_fn, Future};
@@ -262,6 +262,79 @@ async fn notifications(url: &str) -> Result<()> {
     Ok(())
 }
 
+/// What the connection has prepared from `like`, by PostgreSQL's own count.
+async fn prepared(db: &Db, like: &str) -> Result<i64> {
+    Ok(db
+        .get()
+        .await?
+        .query_one(
+            "SELECT count(*) FROM pg_prepared_statements WHERE statement LIKE $1",
+            &[&like],
+        )
+        .await?
+        .get(0))
+}
+
+/// The driver keeps what a connection prepared (`tokio-postgres/README.md`).
+async fn statements(url: &str) -> Result<()> {
+    const SAME: &str = "SELECT 'kept', $1::int";
+    let pool = pool_with(url, limits(2, 1))?;
+    let mut db = pool.open();
+    for value in 0..3 {
+        db.get().await?.query_one(SAME, &[&value]).await?;
+    }
+    let tx = db.get_mut().await?.transaction().await?;
+    let value: i32 = tx.query_one(SAME, &[&7]).await?.get(1);
+    assert_eq!(value, 7);
+    assert!(tx.query_one("SELECT 1/0", &[]).await.is_err());
+    tx.rollback().await?;
+    let backend = pid(&db).await?;
+    drop(db);
+    let mut db = pool.open();
+    assert_eq!(
+        pid(&db).await?,
+        backend,
+        "the connection used last is taken next"
+    );
+    db.get().await?.query_one(SAME, &[&1]).await?;
+    assert_eq!(prepared(&db, "SELECT 'kept'%").await?, 1);
+    println!("PASS statements: one text is prepared once, across reads, a failed transaction and two units");
+
+    for number in 0..600 {
+        let text = format!("SELECT 'one of many', {number}");
+        db.get().await?.query_one(&text, &[]).await?;
+        db.get().await?.query_one(SAME, &[&1]).await?;
+    }
+    let many = prepared(&db, "SELECT 'one of many'%").await?;
+    assert!((400..=512).contains(&many), "{many} are kept");
+    assert_eq!(prepared(&db, "SELECT 'kept'%").await?, 1);
+    println!("PASS statements: 600 different texts leave {many}, and one in use throughout stays");
+
+    let client = db.get_mut().await?;
+    client
+        .batch_execute("CREATE TEMP TABLE changing(first integer)")
+        .await?;
+    let read = "SELECT * FROM changing";
+    client.query(read, &[]).await?;
+    client
+        .batch_execute(
+            "ALTER TABLE changing ADD COLUMN second integer; INSERT INTO changing VALUES (1, 2)",
+        )
+        .await?;
+    let refused = client.query(read, &[]).await.err();
+    assert_eq!(
+        refused.as_ref().and_then(|error| error.code()),
+        Some(&tokio_postgres::error::SqlState::FEATURE_NOT_SUPPORTED)
+    );
+    let second: i32 = client.query_one(read, &[]).await?.get("second");
+    assert_eq!(second, 2);
+    println!(
+        "PASS statements: after a table changes shape one read is refused and the next sees it"
+    );
+    db.discard();
+    Ok(())
+}
+
 /// The limits a child process reads from its environment, as it prints them.
 fn limits_of(url: &str, vars: &[(&str, &str)]) -> Result<Option<String>> {
     let mut child = Command::new(std::env::current_exe().map_err(|_| Error::Internal)?);
@@ -383,6 +456,7 @@ async fn main() -> Result<()> {
     one_connection(&url).await?;
     backstop(&url).await?;
     notifications(&url).await?;
+    statements(&url).await?;
 
     for bad in [limits(0, 1), limits(1, 0)] {
         assert!(matches!(pool_with(&url, bad), Err(Error::Invalid)));

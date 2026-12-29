@@ -1,12 +1,16 @@
 //! The nightly backup of the whole instance: its settings, and when the last
 //! good one was taken. The backup itself is `scripts/lib/backup.py`,
 //! run as root by a timer, so it also works while this program does not
-//! (docs/backup-and-restore.md).
+//! (docs/backup-and-restore.md). A failed or late one is a server problem, so
+//! `base/monitor` tells the owner.
 use crate::{transport::Paths, MANAGE};
+use bilibi_database::Error;
 use bilibi_module_registry::{Contribution, Provenance};
-use bilibi_settings::{Definition, Editor, ScopeKind, Setting, ValueType, DEFINITIONS};
+use bilibi_monitor::{Check, CheckFuture, CheckService, Problem, ServerCheck, CHECKS};
+use bilibi_settings::{Definition, Editor, ScopeKind, Setting, Settings, ValueType, DEFINITIONS};
 use jiff::Timestamp;
 use serde_json::{json, Value};
+use std::sync::Arc;
 
 // backup.py reads these from the database; keep its defaults (`SETTINGS`
 // there) equal to these.
@@ -105,3 +109,49 @@ pub(crate) fn json(record: Option<&Record>, on: bool, can_manage: bool) -> Value
     }
     nightly
 }
+
+/// The monitor's `backup` check, built by the `base/software.backup-check`
+/// service.
+struct Watched {
+    settings: Arc<Settings>,
+    paths: Option<Paths>,
+}
+impl Check for Watched {
+    fn check<'a>(&'a self, db: &'a mut bilibi_database::Db, _open: bool) -> CheckFuture<'a> {
+        Box::pin(async move {
+            let Some(paths) = &self.paths else {
+                return Ok(None);
+            };
+            let on = {
+                let client = db.get().await?;
+                self.settings
+                    .get_global(&**client, NIGHTLY)
+                    .await
+                    .map_err(|_| Error::Internal)?
+                    .as_bool()
+                    .unwrap_or(true)
+            };
+            // The Software page's judgement, so the two never disagree.
+            let title = match json(read(paths).as_ref(), on, false)["state"].as_str() {
+                Some("failed") => "The last backup failed",
+                Some("late") => "No backup in the last two days",
+                _ => return Ok(None),
+            };
+            Ok(Some(Problem {
+                title: title.into(),
+                body: format!("On the server, run: sudo bilibi backup {}", paths.name),
+            }))
+        })
+    }
+}
+
+pub(crate) fn check_service(settings: Arc<Settings>) -> CheckService {
+    CheckService(Arc::new(Watched {
+        settings,
+        paths: Paths::from_env(),
+    }))
+}
+pub(crate) const CHECK: &str = "base/software.backup-check";
+inventory::submit! { Contribution::new(CHECKS, "backup", Provenance {
+    module: "base/software", source: file!(), line: line!(),
+}, &ServerCheck { service: CHECK }) }

@@ -39,7 +39,7 @@ use bilibi_base::{
         webhooks::{
             Challenge, Delivery, DeliveryError, Verified, Webhook, WebhookService, WEBHOOKS,
         },
-        WebhookLimits, WEBHOOK_SETTINGS,
+        Integration, Refusal, Seen, WebhookLimits, WEBHOOK_SETTINGS,
     },
     settings::Settings,
 };
@@ -104,6 +104,22 @@ impl Outcome {
             Self::AuditUnavailable => "audit_unavailable",
         }
     }
+    /// What the tenant sees at the callback address. The host's own trouble
+    /// says nothing about the sender.
+    fn seen(self, check: bool) -> Option<Seen> {
+        Some(match self {
+            Self::Accepted if check => Seen::Checked,
+            Self::Accepted => Seen::Received,
+            Self::VerificationRefused if check => Seen::Refused(Refusal::Check),
+            Self::VerificationRefused => Seen::Refused(Refusal::Signature),
+            Self::HandlerRefused => Seen::Refused(Refusal::Message),
+            Self::HandlerRetryable => Seen::Refused(Refusal::Unfinished),
+            Self::RateLimited => Seen::Refused(Refusal::TooMany),
+            Self::BodyTooLarge | Self::QueryTooLarge => Seen::Refused(Refusal::TooLarge),
+            Self::BodyUnreadable => Seen::Refused(Refusal::Unreadable),
+            Self::UnknownHandler | Self::HostUnavailable | Self::AuditUnavailable => return None,
+        })
+    }
     fn retryable(self) -> bool {
         matches!(
             self,
@@ -143,6 +159,7 @@ pub struct Boundary {
     generation: AtomicU64,
     settings: Arc<Settings>,
     authentication: Arc<Authentication>,
+    integration: Arc<Integration>,
     /// For the window's closing flush, which runs after the request that
     /// opened the window ended, on a unit of its own (ADR 38).
     pool: bilibi_database_pool::Pool,
@@ -190,6 +207,7 @@ impl Boundary {
             generation: AtomicU64::new(0),
             settings: services.get("base/settings.store")?,
             authentication: services.get("base/tenancy.authentication")?,
+            integration: services.get(bilibi_base::integration::SERVICE)?,
             pool: pool.clone(),
         })
     }
@@ -568,6 +586,8 @@ async fn dispatch(app: App, identifier: String, request: Request, is_challenge: 
     let ip = api::peer_address(&request);
     let sender = api::sender_key(ip);
     let tenant = app.public_scope().ok().map(|scope| scope.tenant());
+    // An address opened in a browser asks nothing, so it is not a check.
+    let asked = !is_challenge || request.uri().query().is_some_and(|query| !query.is_empty());
     let registered = boundary.handlers.get_key_value(identifier.as_str());
     let handler = registered.map_or("unknown", |(id, _)| id);
     let (outcome, record, challenge_answer) = match registered {
@@ -615,6 +635,14 @@ async fn dispatch(app: App, identifier: String, request: Request, is_challenge: 
             Err(_) => Outcome::AuditUnavailable,
         }
     };
+    if let (Some((id, _)), Some(tenant), Some(seen), true) =
+        (registered, tenant, outcome.seen(is_challenge), asked)
+    {
+        boundary
+            .integration
+            .note_callback(db, tenant, id, is_challenge, seen)
+            .await;
+    }
     respond(outcome, challenge_answer)
 }
 

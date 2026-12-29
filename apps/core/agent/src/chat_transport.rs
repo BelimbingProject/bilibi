@@ -685,7 +685,8 @@ impl ChatTransport for AgentAccess {
                 .sql()
                 .query_opt(
                     "SELECT seq, conversation_id, tenant_id, user_id, direction, status, \
-                            delivered_at IS NOT NULL, push_dispatched_at IS NOT NULL \
+                            delivered_at IS NOT NULL, push_dispatched_at IS NOT NULL, \
+                            about_kind, about_id \
                      FROM core_agent_chat_messages WHERE id=$1 AND connection_id=$2 FOR UPDATE",
                     &[&input.message_id, &conn_id],
                 )
@@ -736,6 +737,8 @@ impl ChatTransport for AgentAccess {
             }
             let was_delivered: bool = row.get(6);
             let push_dispatched: bool = row.get(7);
+            let about_kind: Option<String> = row.get(8);
+            let about_id: Option<String> = row.get(9);
             if direction != "staff"
                 || status == "not_delivered"
                 || (status == "queued" && !push_dispatched)
@@ -778,8 +781,8 @@ impl ChatTransport for AgentAccess {
                     let inserted = sql
                         .query_one(
                             "INSERT INTO core_agent_chat_messages \
-                             (id, conversation_id, tenant_id, user_id, direction, connection_id, in_reply_to_id, body, status) \
-                             VALUES ($1, $2, $3, $4, 'app', $5, $6, $7, 'sent') \
+                             (id, conversation_id, tenant_id, user_id, direction, connection_id, in_reply_to_id, body, status, about_kind, about_id) \
+                             VALUES ($1, $2, $3, $4, 'app', $5, $6, $7, 'sent', $8, $9) \
                              RETURNING seq",
                             &[
                                 &reply_id_mut,
@@ -789,6 +792,8 @@ impl ChatTransport for AgentAccess {
                                 &conn_id,
                                 &parent_id_mut,
                                 &body_owned,
+                                &about_kind,
+                                &about_id,
                             ],
                         )
                         .await?;

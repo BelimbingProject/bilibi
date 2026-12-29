@@ -127,6 +127,14 @@ let (rows, total) = ListRead {
 - A runtime crate cannot depend on a walkthrough fixture. Fixtures can open connections to arrange data and check assertions outside the app's unit.
 - Clippy refuses `tokio_postgres::connect` outside the few named host sites (`clippy.toml`).
 
+## Statements
+
+**Give the query as text; the connection keeps what it prepared and planned** ([the driver](tokio-postgres/README.md)).
+
+- Keep values out of the text and bind them. A text with a value in it is another statement: it is planned again and pushes a useful one out.
+- One text for two cases (`$3 IS NULL OR ...`) can be planned on every call. Give the common case a text of its own ([why](tokio-postgres/README.md#write-sql-that-keeps-its-plan)).
+- Each query is still a trip to the server: read what a page needs in one statement, not one for each row.
+
 ## The run-time backstop
 
 **A task that holds a connection or is waiting for one is refused a second checkout through another unit. The refusal names both call sites.**
@@ -148,15 +156,16 @@ let (rows, total) = ListRead {
 - Pages, live sockets, Queue slots, the Scheduler and the Software loops share it, one connection per open unit at most.
 - A unit that finds it empty for the whole wait gets `Error::Pool` (`Error::is_pool_exhausted`): a page answers 503, a job retries. Nothing waits for ever.
 - These are environment values, not settings, because the pool exists before a setting can be read. A value outside its range refuses the start and names the variable.
+- The connection used last is taken next, because it has the most statements ready.
 - System Info shows the size in use as Pool Size. `pool_with(url, PoolLimits { size, wait, independent })` is for a private host or a walkthrough.
 
-Proof, on any reachable PostgreSQL database (it runs only `SELECT 1` and `pg_backend_pid()`):
+Proof, on any reachable PostgreSQL database (it writes only temporary tables):
 
 ```sh
 cargo run -p bilibi-database --example pool-walkthrough
 ```
 
-It shows an empty pool refusing the next unit after its wait, six callers on two connections each refused a second unit at once, one unit running reads, a transaction and joined reads on one backend, `release`, `discard` and session state closing connections, `isolated` catching a panic, the independent order, a background unit, and the environment limits with their refusals.
+It shows an empty pool refusing the next unit after its wait, six callers on two connections each refused a second unit at once, one unit running reads, a transaction and joined reads on one backend, `release`, `discard` and session state closing connections, `isolated` catching a panic, the independent order, a background unit, one statement prepared once and kept across units, and the environment limits with their refusals.
 
 # Schema ownership
 

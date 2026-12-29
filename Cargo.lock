@@ -1883,6 +1883,9 @@ dependencies = [
  "bilibi-agent-api",
  "bilibi-authz",
  "bilibi-database",
+ "bilibi-datetime",
+ "bilibi-integration",
+ "bilibi-locale",
  "bilibi-media",
  "bilibi-menu",
  "bilibi-module-registry",
@@ -1895,6 +1898,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hmac 0.13.0",
  "inventory",
+ "jiff",
  "serde_json",
  "sha2 0.11.1",
  "tokio",
@@ -2253,6 +2257,7 @@ dependencies = [
  "bilibi-locale",
  "bilibi-menu",
  "bilibi-module-registry",
+ "bilibi-monitor",
  "bilibi-notifications",
  "bilibi-schedule",
  "bilibi-settings",
@@ -5927,8 +5932,6 @@ dependencies = [
 [[package]]
 name = "tokio-postgres"
 version = "0.7.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a528f7d280f6d5b9cd149635c8705b0dd049754bc67d81d31fa25169a93809d3"
 dependencies = [
  "async-trait",
  "byteorder",

@@ -1,6 +1,7 @@
 //! Proves that a server problem reaches the owner's bell and email once, that
-//! it clears, and that a mail outage is mailed once mail works again.
-use bilibi_base::monitor::{open_problems, Monitor};
+//! it clears, that a mail outage is mailed once mail works again, that a
+//! server going down is mailed once, and that a failed backup is reported.
+use bilibi_base::monitor::{open_problems, Answer, Memory, Monitor};
 use bilibi_database::Db;
 use bilibi_walkthrough_fixture::{set_instance_role, Checking};
 
@@ -9,6 +10,7 @@ bilibi_walkthrough_fixture::walkthrough_module_roles!();
 
 const STUCK: &str = "Background jobs are stuck";
 const NO_MAIL: &str = "Email cannot be sent";
+const NO_BACKUP: &str = "The last backup failed";
 
 async fn open(db: &Db) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     Ok(open_problems(&**db.get().await?).await?)
@@ -31,6 +33,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The installation owner, as `create-owner` records it.
     client.execute("INSERT INTO user_bootstrap(id,tenant_name,company_name,company_code,admin_email,tenant_id,user_id,company_id) VALUES(1,'Example Labs','Company 001','company_001','manager@example.test',1,1,1)", &[]).await?;
     set_instance_role(db, "development").await?;
+    // A server install's folder, where the backup command records each try.
+    let instance = std::path::PathBuf::from(std::env::var("BILIBI_INSTANCE_DIR")?);
+    std::fs::create_dir_all(&instance)?;
     let origin = "https://walkthrough.localhost";
     let app = bilibi_web::App::new(&pool, origin)?;
     app.services
@@ -106,6 +111,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     println!("mail outage: reported once mail worked again");
 
+    let folder = std::env::temp_dir().join(format!("monitor-watch-{}", std::process::id()));
+    let (data, runtime) = (folder.join("data"), folder.join("runtime"));
+    std::fs::create_dir_all(&data)?;
+    std::fs::create_dir_all(&runtime)?;
+    let memory = Memory {
+        data: &data,
+        runtime: &runtime,
+    };
+    monitor.watched(db, memory, "example", Answer::Up).await?;
+    monitor
+        .watched(db, memory, "example", Answer::Silent)
+        .await?;
+    assert_eq!(mails()?.len(), 2, "one bad answer is not mailed");
+    for _ in 0..2 {
+        monitor
+            .watched(db, memory, "example", Answer::Silent)
+            .await?;
+    }
+    let sent = mails()?;
+    assert_eq!(sent.len(), 3, "down is mailed once");
+    assert!(sent[0].contains("The server is down") && sent[0].contains("manager@example.test"));
+    monitor.watched(db, memory, "example", Answer::Up).await?;
+    monitor.watched(db, memory, "example", Answer::Up).await?;
+    let sent = mails()?;
+    assert_eq!(sent.len(), 4, "back is mailed once");
+    assert!(sent[0].contains("The server is back"));
+    println!("server down: one email, one when it was back");
+
     client.execute("INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) VALUES('monitor.email_owner',0,'global',0,to_jsonb(false),false)", &[]).await?;
     client.execute(stuck, &[]).await?;
     monitor.round(db).await?;
@@ -116,7 +149,42 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         3,
         "the bell still tells the owner"
     );
-    assert_eq!(mails()?.len(), 2, "email switched off");
+    assert_eq!(mails()?.len(), 4, "email switched off");
     println!("email switched off: bell only");
+    monitor.watched(db, memory, "example", Answer::Up).await?;
+    for _ in 0..2 {
+        monitor
+            .watched(db, memory, "example", Answer::NoDatabase)
+            .await?;
+    }
+    assert_eq!(mails()?.len(), 4, "email switched off covers the watch too");
+    std::fs::remove_dir_all(&folder)?;
+
+    client
+        .execute(
+            "DELETE FROM base_queue_jobs WHERE worker_id='walkthrough-stuck'",
+            &[],
+        )
+        .await?;
+    monitor.round(db).await?;
+    client
+        .execute(
+            "DELETE FROM base_settings WHERE key='monitor.email_owner'",
+            &[],
+        )
+        .await?;
+    let record = instance.join("backup.json");
+    std::fs::write(&record, r#"{"last_try":{"ok":false}}"#)?;
+    monitor.round(db).await?;
+    monitor.round(db).await?;
+    assert_eq!(open(db).await?, [NO_BACKUP]);
+    let sent = mails()?;
+    assert_eq!(sent.len(), 5, "one email");
+    assert!(sent[0].contains("sudo bilibi backup instance"));
+    // Removed, so this server has no nightly backup to report on.
+    std::fs::remove_file(&record)?;
+    monitor.round(db).await?;
+    assert!(open(db).await?.is_empty());
+    println!("failed backup: one email, cleared when it is gone");
     Ok(())
 }

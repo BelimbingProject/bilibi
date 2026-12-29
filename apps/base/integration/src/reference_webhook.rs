@@ -44,10 +44,7 @@ pub struct Reference {
 }
 impl Reference {
     pub fn from_env(boundary: Arc<MutationBoundary>) -> Self {
-        let secret = std::env::var(SECRET_ENV)
-            .ok()
-            .filter(|s| !s.is_empty())
-            .map(String::into_bytes);
+        let secret = secret().map(String::into_bytes);
         if secret.is_none() {
             bilibi_module_registry::server_log!(
                 Warning,
@@ -56,6 +53,13 @@ impl Reference {
         }
         Self { secret, boundary }
     }
+}
+fn secret() -> Option<String> {
+    std::env::var(SECRET_ENV).ok().filter(|s| !s.is_empty())
+}
+/// Whether this installation can accept a delivery at all.
+pub(crate) fn configured() -> bool {
+    secret().is_some()
 }
 /// What `verify` proved; `handle` claims the nonce.
 struct Claim {
@@ -208,7 +212,7 @@ fn delivery_error(error: Error) -> DeliveryError {
     }
 }
 inventory::submit! { Contribution::new(WEBHOOKS, "base/integration.reference", Provenance { module: "base/integration", source: file!(), line: line!() }, &Webhook {
-    identifier: IDENTIFIER, service: SERVICE, receives_deliveries: true,
+    identifier: IDENTIFIER, name: "Reference receiver", service: SERVICE, receives_deliveries: true,
     default_verified_delivery_limit: Some(500),
 }) }
 pub(crate) fn service(boundary: Arc<MutationBoundary>) -> Arc<WebhookService> {

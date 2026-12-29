@@ -20,6 +20,7 @@ mod abuse;
 mod actions;
 mod allowance;
 mod budget;
+mod callbacks;
 mod challenge;
 mod contributions;
 pub mod link;
@@ -104,6 +105,7 @@ pub struct Public {
     settings: Arc<Settings>,
     media: Arc<bilibi_media::Media>,
     mutations: Arc<bilibi_database::MutationBoundary>,
+    integration: Arc<bilibi_integration::Integration>,
     /// Each declared action's checks by contribution ID, which the host
     /// hands over when it binds them (`Public::adopt`).
     actions: std::sync::RwLock<HashMap<String, Checks>>,
@@ -136,6 +138,7 @@ impl Public {
         settings: Arc<Settings>,
         media: Arc<bilibi_media::Media>,
         mutations: Arc<bilibi_database::MutationBoundary>,
+        integration: Arc<bilibi_integration::Integration>,
     ) -> Self {
         let origin = |name: &str| {
             std::env::var(name)
@@ -147,6 +150,7 @@ impl Public {
             settings,
             media,
             mutations,
+            integration,
             actions: Default::default(),
             challenge: std::sync::RwLock::default(),
             allowances: std::sync::RwLock::default(),
@@ -277,7 +281,7 @@ impl Public {
 inventory::submit! {
     Module {
         id: "base/public", layer: bilibi_module_registry::Layer::Base,
-        dependencies: &["base/table_columns", "base/module_registry", "base/database", "base/settings", "base/ui", "base/authz", "base/media", "base/tenancy", "base/agent_api", "base/menu", "base/queue", "base/schedule"],
+        dependencies: &["base/table_columns", "base/module_registry", "base/database", "base/settings", "base/ui", "base/authz", "base/media", "base/tenancy", "base/agent_api", "base/menu", "base/queue", "base/schedule", "base/integration", "base/datetime", "base/locale"],
         migrations: &[
             ("base-public-001-sites", include_str!("../migrations/001-sites.sql")),
             ("base-public-002-actions", include_str!("../migrations/002-actions.sql")),
@@ -290,6 +294,7 @@ inventory::submit! {
                     services.get("base/settings.store")?,
                     services.get(bilibi_media::SERVICE)?,
                     services.get("base/database.mutations")?,
+                    services.get(bilibi_integration::SERVICE)?,
                 ));
                 operations::bind(public.clone())?;
                 Ok(public)
@@ -303,6 +308,8 @@ inventory::submit! {
             Service { id: PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, Error>(Arc::new(web::Pages {
                 public: services.get(SERVICE)?,
                 contracts: services.get(bilibi_agent_api::page::SERVICE)?,
+                display: services.get("base/datetime.display")?,
+                locales: services.get("base/locale.locales")?,
             })))) },
         ],
     }

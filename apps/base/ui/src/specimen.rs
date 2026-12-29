@@ -852,6 +852,15 @@ impl ComponentsSpecimen {
                         id: "1".into(),
                         author: "You".into(),
                         author_meta: "to @assistant".into(),
+                        about: Html::render(&crate::RelatedRecord::new(
+                            "specimen-thread-1-about",
+                            "company",
+                            "1",
+                            crate::RecordState::Named {
+                                label: "Acme Supplies".into(),
+                                href: Some("#specimen-company".into()),
+                            },
+                        ))?,
                         status_badge: Html::render(&crate::Badge::status(
                             crate::BadgeKind::Success,
                             "Replied",
@@ -864,6 +873,7 @@ impl ComponentsSpecimen {
                         id: "2".into(),
                         author: "@assistant".into(),
                         author_meta: "· Example AI".into(),
+                        about: Html::EMPTY,
                         status_badge: Html::EMPTY,
                         when: Html::text("7 Dec 2026, 03:08 UTC"),
                         body: "Three Q4 invoices are still open.".into(),

@@ -1,0 +1,27 @@
+# Mails the installation owner when bilibi@%i stops answering.
+# Installed by scripts/install-server.sh and started by bilibi-watch@%i.timer.
+[Unit]
+Description=Bilibi instance %i: check it answers
+Documentation=https://github.com/BelimbingProject/bilibi/blob/main/docs/server-install.md
+# Nothing to check until a release is in service.
+ConditionPathExists=/opt/bilibi/%i/current/bilibi-web
+
+[Service]
+Type=oneshot
+User=nobody
+EnvironmentFile=/opt/bilibi/%i/env
+WorkingDirectory=/opt/bilibi/%i/data
+ExecStart=/opt/bilibi/%i/current/bilibi-web watch --instance %i
+TimeoutStartSec=120
+# What has been sent, kept in memory between runs.
+RuntimeDirectory=bilibi-watch/%i
+RuntimeDirectoryPreserve=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/opt/bilibi/%i/data
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes

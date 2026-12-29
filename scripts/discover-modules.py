@@ -52,6 +52,8 @@ SNAKE = re.compile(r'[a-z][a-z0-9]*(_[a-z0-9]+)*')
 # modules, each a crate inside its owning module rather than a module of its own.
 PLATFORM_MANIFESTS = ('apps/web/Cargo.toml', 'apps/installer/Cargo.toml', 'apps/cli/Cargo.toml', 'fixtures/*/Cargo.toml',
                       'apps/base/database/pool/Cargo.toml', 'apps/base/system/instance/Cargo.toml')
+# The driver copy [patch.crates-io] names in the root Cargo.toml. It keeps its own lints and edition.
+PATCHED_DRIVER = 'tokio-postgres'
 PIN_DIR = Path('.local/composition')
 PIN_FILES = ('Cargo.lock', 'manifest.txt')
 # A release is a Git tag `vX.Y.Z` (docs/versions.md); the version is what follows the `v`.
@@ -360,7 +362,7 @@ def outputs(root, modules):
 
 
 def platform_crates(root, modules):
-    names = {f'bilibi-{layer}' for layer in LAYERS}
+    names = {f'bilibi-{layer}' for layer in LAYERS} | {PATCHED_DRIVER}
     names.update(name for layer in ('base', 'core') for _, name in modules[layer])
     for pattern in PLATFORM_MANIFESTS:
         names.update(package_name(manifest) for manifest in root.glob(pattern))

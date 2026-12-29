@@ -11,6 +11,9 @@ askama.workspace = true
 bilibi-agent-api.workspace = true
 bilibi-authz = { path = "../authz" }
 bilibi-database.workspace = true
+bilibi-datetime.workspace = true
+bilibi-integration.workspace = true
+bilibi-locale.workspace = true
 bilibi-media.workspace = true
 bilibi-menu.workspace = true
 bilibi-module-registry.workspace = true
@@ -22,6 +25,7 @@ bilibi-ui.workspace = true
 getrandom.workspace = true
 hmac.workspace = true
 inventory.workspace = true
+jiff.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true

@@ -178,6 +178,7 @@ impl Page<Scope, Error> for Pages {
                         request.path,
                         request.query,
                         None,
+                        request.framed,
                     )?
                     .view(request.db, scope)
                     .await?
@@ -226,6 +227,7 @@ impl Page<Scope, Error> for Pages {
                     request.path,
                     request.query,
                     Some(scope.clone()),
+                    request.framed,
                 )?),
                 _ => return Err(Error::NotFound),
             };
