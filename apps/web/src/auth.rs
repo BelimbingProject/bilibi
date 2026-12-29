@@ -1202,7 +1202,8 @@ pub async fn forgot(
         Ok(()) | Err(CredentialError::Other(Error::Invalid)) => {
             let mailer = app
                 .services
-                .get::<bilibi_base::mail::Mailer>(bilibi_base::mail::SERVICE)?;
+                .get::<bilibi_base::mail::Mailer>(bilibi_base::mail::SERVICE)
+                .map_err(Error::from)?;
             let local = std::env::var_os("BILIBI_DEV_ASSETS").is_some()
                 && app.instance(db).await?.role == bilibi_system_instance::Role::Dev;
             form.confirmation = if let Some(mailbox) = mailer.dev_mailbox().filter(|_| local) {

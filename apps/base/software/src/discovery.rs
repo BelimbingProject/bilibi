@@ -152,23 +152,18 @@ fn safe_source(repository: &str, id: &str, commit: &str) -> bool {
     let Some(repo) = repository.strip_prefix(OFFICIAL) else {
         return false;
     };
-    if repo.is_empty()
-        || !repo
+    !repo.is_empty()
+        && repo
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
-        || id.is_empty()
-        || id.len() > 64
-        || id == "src"
-        || !id.as_bytes()[0].is_ascii_lowercase()
-        || !id
+        && (1..=64).contains(&id.len())
+        && id != "src"
+        && id.as_bytes()[0].is_ascii_lowercase()
+        && id
             .bytes()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
-        || commit.len() != 40
-        || !commit.bytes().all(|c| c.is_ascii_hexdigit())
-    {
-        return false;
-    }
-    true
+        && commit.len() == 40
+        && commit.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
 fn local_steps(repository: &str, id: &str, kind: &str, commit: &str) -> Option<Vec<String>> {
