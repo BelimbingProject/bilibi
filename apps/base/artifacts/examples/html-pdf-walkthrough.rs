@@ -7,8 +7,9 @@
 //!
 //! Needs `BILIBI_PDF_DEMO_OUT` (output directory), `BILIBI_PDF_CHROMIUM`
 //! (absolute path of a sandbox-capable Chromium/Chrome), optional
-//! `BILIBI_PDF_DEMO_PORT` (first of three free local ports), the disposable-DB
-//! variables from the README and a database that is migrated.
+//! `BILIBI_PDF_DEMO_PORT` (optional app port; the proxy and probe bind free
+//! ports), the disposable-DB variables from the README and a database that is
+//! migrated.
 use bilibi_artifacts::{Artifacts, HtmlFuture, HtmlOwner, Operation, Owner, Reference, Served};
 use bilibi_database::MutationBoundary;
 use bilibi_party_ids::OrganisationId;
@@ -284,16 +285,16 @@ async fn main() -> Result<()> {
     )?;
     let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
     bilibi_walkthrough_fixture::install(&mut pool.open()).await?;
-    // Three consecutive free ports; pick a base outside the ephemeral range.
-    let base: u16 = std::env::var("BILIBI_PDF_DEMO_PORT")
+    // The app uses BILIBI_PDF_DEMO_PORT when it is set. The proxy and the probe bind free ports.
+    let app_bind: u16 = std::env::var("BILIBI_PDF_DEMO_PORT")
         .ok()
         .and_then(|port| port.parse().ok())
-        .unwrap_or(48210);
-    let listener = TcpListener::bind(("127.0.0.1", base)).await?;
+        .unwrap_or(0);
+    let listener = TcpListener::bind(("127.0.0.1", app_bind)).await?;
     let app_port = listener.local_addr()?.port();
     let wire = Arc::new(Mutex::new(Wire::default()));
-    let proxy_port = proxy(base + 1, app_port, wire.clone(), pool.clone()).await?;
-    let (probe_port, hits) = probe(base + 2).await?;
+    let proxy_port = proxy(0, app_port, wire.clone(), pool.clone()).await?;
+    let (probe_port, hits) = probe(0).await?;
     // The reverse proxy preserves its browser-facing authority for the exact Host guard.
     let origin = format!("http://127.0.0.1:{proxy_port}");
     let app = bilibi_web::App::new(&pool, &origin)?;

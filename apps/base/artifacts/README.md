@@ -277,12 +277,14 @@ disables signed-URL printing), `pdf.signed_url_ttl_seconds` (60),
 bounded by `artifacts.max_bytes`. The walkthrough ran with Google Chrome 154 and the
 Snap Chromium. Password protection and queued rendering are the next sections.
 
-`examples/html-pdf-walkthrough.rs` starts the real app on three local ports and
-real Chromium against a disposable database (see the variables above, plus
-`BILIBI_PDF_DEMO_OUT` and `BILIBI_PDF_CHROMIUM`). It prints both render modes, a
-hostile template whose every outside resource it counts at a probe port, replayed
-and altered tokens, expiry, permission revoked in flight and before publication,
-and each refusal. It writes `inline.pdf` and `view.pdf` for inspection.
+`examples/html-pdf-walkthrough.rs` binds the real app, a browser-facing proxy and
+a hostile probe to free local ports (`BILIBI_PDF_DEMO_PORT` fixes only the app
+port) and runs real Chromium against a disposable database (see the variables
+above, plus `BILIBI_PDF_DEMO_OUT` and `BILIBI_PDF_CHROMIUM`). It prints both
+render modes, a hostile template whose every outside resource it counts at a
+probe port, replayed and altered tokens, expiry, permission revoked in flight
+and before publication, and each refusal. It writes `inline.pdf` and `view.pdf`
+for inspection.
 
 ## Password-protected PDFs (A5)
 
