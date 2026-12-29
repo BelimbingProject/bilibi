@@ -6,7 +6,7 @@
 {% macro ready_jobs() %}
 {% if tenant_ai_enabled && !jobs.is_empty() %}
 {% call ui::card(id="ready-jobs", title="Ready-made jobs", in_section=true, inner_class="ui-surface") %}
-{% if !connected %}Connect an app in this company to save a job here.{% endif %}
+{% if needs_sign_in %}To save a job here, sign in with this company’s sign-in, then connect your app again.{% elif !connected %}Connect an app in this company to save a job here.{% endif %}
 {% if needs_timer %}For apps marked “Checks in”, set one timer in the app to check AI Chat for saved requests.{% endif %}
 {% for (title, prompt, save) in jobs %}
 {% let job_id = "ready-job-{}"|format(loop.index) %}

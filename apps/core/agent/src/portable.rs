@@ -435,10 +435,6 @@ impl AgentAccess {
             stored_permission,
             permission_cap,
             working_available,
-            pinned_company: working_scope
-                .as_ref()
-                .and_then(Scope::pinned_company)
-                .map(|id| id.get()),
             working_tenant_ai_enabled,
             working_in: row.get(11),
             chat_push_configured,
