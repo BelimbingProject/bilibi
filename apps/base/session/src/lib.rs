@@ -1098,13 +1098,28 @@ impl Sessions {
     /// impersonated session is refused, since the check proves the person
     /// behind the account and an operator is not the account's holder.
     pub async fn step_up(&self, sql: &impl GenericClient, scope: &Scope) -> Result<()> {
+        self.record_step_up(sql, scope, false).await
+    }
+    /// [`Self::step_up`] for a code that an action already used (an inline
+    /// form): the window opens, and the check counts as spent, so it cannot
+    /// also cover an "ask every time" action
+    /// ([`Self::spend_fresh_step_up`]).
+    pub async fn step_up_spent(&self, sql: &impl GenericClient, scope: &Scope) -> Result<()> {
+        self.record_step_up(sql, scope, true).await
+    }
+    async fn record_step_up(
+        &self,
+        sql: &impl GenericClient,
+        scope: &Scope,
+        spent: bool,
+    ) -> Result<()> {
         if scope.impersonator().is_some() {
             return Err(Error::Forbidden);
         }
         let updated = sql
             .execute(
-                "UPDATE sessions SET stepped_up_at=now(),step_up_used_at=now(),step_up_spent_at=NULL WHERE tenant_id=$1 AND user_id=$2 AND csrf=$3 AND impersonator_id IS NULL AND expires_at>now()",
-                &[&scope.tenant(), &scope.user(), &scope.csrf],
+                "UPDATE sessions SET stepped_up_at=now(),step_up_used_at=now(),step_up_spent_at=CASE WHEN $4 THEN now() END WHERE tenant_id=$1 AND user_id=$2 AND csrf=$3 AND impersonator_id IS NULL AND expires_at>now()",
+                &[&scope.tenant(), &scope.user(), &scope.csrf, &spent],
             )
             .await?;
         if updated != 1 {

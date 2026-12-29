@@ -190,11 +190,12 @@ async fn spent_for(
 ) -> Result<()> {
     match &spend {
         Spend::StepUp => sessions.step_up(sql, scope).await?,
-        // The inline form's code is the check the confirm page used to record.
+        // The inline form's code opens the window the confirm page used to
+        // open. Its action used the code, so the check is recorded as spent.
         // No matching session (a sign-in that has not landed) leaves the spend.
         Spend::Purpose {
             opens_window: true, ..
-        } => match sessions.step_up(sql, scope).await {
+        } => match sessions.step_up_spent(sql, scope).await {
             Ok(()) | Err(Error::Unauthorized) => {}
             Err(error) => return Err(error),
         },
