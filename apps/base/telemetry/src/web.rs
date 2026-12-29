@@ -128,12 +128,13 @@ fn measurement(value: Option<&str>, datatype: i32, unit: &str) -> String {
     }
 }
 
-/// The line under the page title, shared with `Page::description` so page search matches it.
-const DESCRIPTION: &str = "See what your machines report over MQTT.";
-
 impl Page<Scope, Error> for Pages {
-    fn description(&self, operation: &str) -> Option<&'static str> {
-        (operation == "index").then_some(DESCRIPTION)
+    fn keywords(&self, operation: &str) -> &'static [&'static str] {
+        if operation == "index" {
+            &["mqtt broker", "machine telemetry", "sparkplug"]
+        } else {
+            &[]
+        }
     }
     fn title(&self, operation: &str) -> Option<&'static str> {
         (operation == "index").then_some("Machines")
