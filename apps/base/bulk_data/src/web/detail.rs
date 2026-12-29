@@ -1,7 +1,7 @@
 //! `/imports/{id}`: one run. While it waits it shows the mapping (which
 //! column, or fixed value, fills each field; the source key; what a match
 //! does) with Check file and Import; while a job works it shows progress and
-//! Cancel; and it lists each row's result for the dry run or the real run,
+//! Stop; and it lists each row's result for the dry run or the real run,
 //! with the file of failed rows. The mapping is kept here as the person edits
 //! it, and sent with the contract that starts a pass.
 use super::{dismiss, is_run, render, status, view, when, Confirmation, Pages, INDEX};
@@ -46,6 +46,29 @@ bilibi_table_columns::table_columns! { "base/bulk_data",
             ("pass", "The page shows one step's rows at a time"),
             ("row_data", "Structured data; the import's own page reads it"),
         ]);
+}
+
+fn duplicate_choices(info: &TypeInfo, policy: Policy) -> Result<Html> {
+    let fields = crate::mapping::match_labels(&info.fields, &info.matches);
+    let mut group = RadioGroup::in_form(
+        "map",
+        "duplicates",
+        choices(&[
+            ("Skip matching rows", "skip"),
+            ("Update matching records", "update"),
+            (
+                "Create a new record for every row, even if it matches",
+                "create",
+            ),
+        ]),
+    )
+    .id("import-map-duplicates")
+    .label(format!("Matching fields: {fields}"))
+    .value(policy.as_str());
+    if policy != Policy::Create {
+        group = group.hint("Correct rows that match more than one record.");
+    }
+    render(group)
 }
 
 const SERVICE: &str = super::PAGES;
@@ -524,10 +547,7 @@ impl Detail {
             }
             "request_cancel"
                 if self.run.as_ref().is_some_and(|run| {
-                    matches!(
-                        run.state,
-                        RunState::Previewing | RunState::Running | RunState::Paused
-                    )
+                    matches!(run.state, RunState::Running | RunState::Paused) && is_run(run)
                 }) =>
             {
                 self.flash = None;
@@ -597,9 +617,11 @@ impl Detail {
                 }
             }
             "cancel" => {
-                self.confirm = None;
                 let Some(run) = &self.run else { return Ok(()) };
                 let running = is_run(run);
+                if running != matches!(self.confirm.take(), Some(Confirm::Cancel)) {
+                    return Ok(());
+                }
                 let input = json!({"run_id": run.id, "version": run.version});
                 if self
                     .submit(
@@ -617,7 +639,7 @@ impl Detail {
                         if running {
                             "Import stopped."
                         } else {
-                            "Check stopped."
+                            "Check stopped. File returned to draft."
                         },
                     );
                 }
@@ -1289,24 +1311,7 @@ impl Detail {
             controls.push((
                 "Existing records".into(),
                 "import-map-duplicates-fact".into(),
-                render(
-                    RadioGroup::in_form(
-                        "map",
-                        "duplicates",
-                        choices(&[
-                            ("Leave the existing record alone", "skip"),
-                            ("Update the existing record", "update"),
-                            ("Create a new record anyway", "create"),
-                        ]),
-                    )
-                    .id("import-map-duplicates")
-                    .label("When a row matches one existing record")
-                    .value(draft.duplicates.as_str())
-                    .hint(format!(
-                        "Matched on {}, skipping rows with multiple matches.",
-                        info.matches.join(" or ").replace('_', " ")
-                    )),
-                )?,
+                duplicate_choices(info, draft.duplicates)?,
             ));
         }
         let items = controls
@@ -1569,20 +1574,7 @@ impl Detail {
                 event: "map",
                 change: true,
                 class: "",
-                body: render(
-                    RadioGroup::in_form(
-                        "map",
-                        "duplicates",
-                        choices(&[
-                            ("Leave the existing record alone", "skip"),
-                            ("Update the existing record", "update"),
-                            ("Create a new record anyway", "create"),
-                        ]),
-                    )
-                    .id("import-map-duplicates")
-                    .label("When a row matches one existing record")
-                    .value(draft.duplicates.as_str()),
-                )?,
+                body: duplicate_choices(info, draft.duplicates)?,
                 actions: Html::EMPTY,
             })?);
         }
@@ -1676,16 +1668,9 @@ impl Detail {
                     .to_owned()
             })
         } else if run.held {
-            Some(
-                "This run is waiting because AI Connect was turned off. Resume it to continue, or cancel it."
-                    .to_owned(),
-            )
+            Some("AI Connect was turned off.".to_owned())
         } else if run.stopped {
-            Some(format!(
-                "Stopped at row {}. Click Continue to resume from row {}, or cancel.",
-                run.progress(),
-                run.progress() + 1
-            ))
+            Some(format!("Continue from row {}.", run.progress() + 1))
         } else if run.state == RunState::Paused {
             Some(if is_run {
                 format!(
@@ -1739,12 +1724,8 @@ impl Detail {
                 variant: ButtonVariant::Danger,
                 id: "import-cancel",
                 button_type: "button",
-                event: "request_cancel",
-                body: Html::text(if is_run {
-                    "Cancel import"
-                } else {
-                    "Cancel check"
-                }),
+                event: if is_run { "request_cancel" } else { "cancel" },
+                body: Html::text(if is_run { "Stop import" } else { "Stop check" }),
                 ..Button::default()
             })?);
             body.push(&render(Cluster { parts: buttons })?);
@@ -2192,20 +2173,11 @@ impl Detail {
             return Ok(None);
         };
         Ok(Some(match confirm {
-            Confirm::Cancel if is_run(run) => render(Confirmation {
-                id: "import-cancel-confirm",
-                consequence: "Stop this import?",
-                detail: "Rows already written stay in place. Remaining rows will not be imported.",
-                confirm: "Stop",
-                working: "Stopping…",
-                confirm_event: "cancel",
-                cancel_event: "dismiss_confirm",
-            })?,
             Confirm::Cancel => render(Confirmation {
                 id: "import-cancel-confirm",
-                consequence: "Stop this check?",
-                detail: "No records have been written, and remaining rows will not be checked.",
-                confirm: "Stop",
+                consequence: &format!("Stop importing {}?", run.file_name),
+                detail: "Changes already saved will remain.",
+                confirm: "Stop import",
                 working: "Stopping…",
                 confirm_event: "cancel",
                 cancel_event: "dismiss_confirm",

@@ -619,9 +619,10 @@ impl Work<'_> {
                     notice,
                 })
             }
-            _ => Ok(Planned::Refused(
-                "Matches more than one existing record; a row may match only one. Fix the file or import with \"Create anyway\".".into(),
-            )),
+            _ => Ok(Planned::Refused(format!(
+                "Several records match this row. Correct {} in the file.",
+                crate::mapping::match_labels(&self.offered, duplicates.fields)
+            ))),
         }
     }
 

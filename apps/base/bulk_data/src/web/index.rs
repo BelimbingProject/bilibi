@@ -288,15 +288,16 @@ impl Index {
             actions.push(&render(IconButton {
                 id: &format!("imports-cancel-{key}"),
                 kind: IconKind::Danger,
-                event: "request_cancel",
+                event: if run_pass { "request_cancel" } else { "cancel" },
+                data_role: if run_pass { "" } else { "write" },
                 name: "run",
                 value: &key,
                 ..IconButton::new(
                     "stop",
                     if run_pass {
-                        "Cancel import"
+                        "Stop import"
                     } else {
-                        "Cancel check"
+                        "Stop check"
                     },
                 )
             })?);
@@ -323,15 +324,16 @@ impl Index {
             actions.push(&render(IconButton {
                 id: &format!("imports-cancel-{key}"),
                 kind: IconKind::Danger,
-                event: "request_cancel",
+                event: if run_pass { "request_cancel" } else { "cancel" },
+                data_role: if run_pass { "" } else { "write" },
                 name: "run",
                 value: &key,
                 ..IconButton::new(
                     "stop",
                     if run_pass {
-                        "Cancel import"
+                        "Stop import"
                     } else {
-                        "Cancel check"
+                        "Stop check"
                     },
                 )
             })?);
@@ -541,22 +543,17 @@ impl Index {
         let mut parts = vec![header, card];
         if let Some((confirm, id)) = self.confirm {
             if let Some(run) = runs.iter().find(|run| {
-                run.id == id && (!matches!(confirm, RowConfirm::Undo) || undoable.contains(&id))
+                run.id == id
+                    && match confirm {
+                        RowConfirm::Cancel => is_run(run),
+                        RowConfirm::Undo => undoable.contains(&id),
+                    }
             }) {
                 let (consequence, detail, confirm_label, working, event) = match confirm {
-                    RowConfirm::Cancel if is_run(run) => (
-                        format!("Stop importing {}?", run.file_name),
-                        "Rows already written stay in place; any untouched created records can still be undone afterwards."
-                            .to_owned(),
-                        "Stop import",
-                        "Stopping…",
-                        "cancel",
-                    ),
                     RowConfirm::Cancel => (
-                        format!("Stop checking {}?", run.file_name),
-                        "No records have been written, and remaining rows will not be checked."
-                            .to_owned(),
-                        "Stop check",
+                        format!("Stop importing {}?", run.file_name),
+                        "Changes already saved will remain.".to_owned(),
+                        "Stop import",
                         "Stopping…",
                         "cancel",
                     ),
@@ -816,10 +813,8 @@ impl LiveState<Scope, Error> for Index {
                                 .and_then(|v| v.parse::<i64>().ok())
                                 .and_then(|id| self.run(id))
                                 .filter(|run| {
-                                    matches!(
-                                        run.state,
-                                        RunState::Previewing | RunState::Running | RunState::Paused
-                                    )
+                                    is_run(run)
+                                        && matches!(run.state, RunState::Running | RunState::Paused)
                                 })
                                 .map(|run| run.id);
                             if let Some(run_id) = target {
@@ -906,11 +901,17 @@ impl LiveState<Scope, Error> for Index {
                             }
                         }
                         "cancel" => {
-                            let target = self.confirm.take().and_then(|(kind, id)| {
-                                matches!(kind, RowConfirm::Cancel)
-                                    .then(|| self.run(id).cloned())
-                                    .flatten()
-                            });
+                            let target = if let Some(id) = get("run") {
+                                id.parse()
+                                    .ok()
+                                    .and_then(|id| self.run(id))
+                                    .filter(|run| !is_run(run))
+                            } else if let Some((RowConfirm::Cancel, id)) = self.confirm.take() {
+                                self.run(id).filter(|run| is_run(run))
+                            } else {
+                                None
+                            }
+                            .cloned();
                             if let Some(run) = target {
                                 let input = json!({"run_id": run.id, "version": run.version});
                                 if self
@@ -926,7 +927,11 @@ impl LiveState<Scope, Error> for Index {
                                 {
                                     self.say(
                                         StatusKind::Success,
-                                        format!("Stopped {}.", run.file_name),
+                                        if is_run(&run) {
+                                            format!("Stopped importing {}.", run.file_name)
+                                        } else {
+                                            "Check stopped. File returned to draft.".into()
+                                        },
                                     );
                                 }
                             }
