@@ -2,11 +2,13 @@
 //! grouped summaries and filtered row pages (the report builder's reads), the
 //! lenses that turn them into FlexTable cells, and what each account arranged
 //! on each list page. There is no Grid page: a list hosts the walked columns
-//! through `PageColumns`; see `README.md`.
+//! through `PageColumns`, and a list that draws only its own keeps them
+//! through `KeptColumns`; see `README.md`.
 pub mod catalog;
 pub mod column;
 mod custom;
 mod field;
+mod kept_columns;
 pub mod lens;
 mod model;
 pub use field::{Field, FieldType, PersonalKind};
@@ -25,6 +27,7 @@ mod transfer;
 pub mod view;
 mod view_operations;
 mod workplaces;
+pub use kept_columns::KeptColumns;
 pub use lens::{Lens, Range};
 pub use oversight::{
     ChildResult, OversightData, OversightQueries, OversightResult, OversightSpec, OVERSIGHT_QUERIES,

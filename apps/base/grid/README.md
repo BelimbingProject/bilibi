@@ -357,6 +357,14 @@ A removed default column keeps its place in the table tab, switched off. A host 
 Do not host walked columns through `ListColumns` plus your own projection:
 `PageColumns` owns the catalog pruning, the memory and the URL shape.
 
+A list that draws only its own columns (and its database table's, through
+`TableColumns`) holds `KeptColumns` in place of `ListColumns`, so the account
+keeps its arrangement too: `KeptColumns::open` at mount and the `grid` event to
+its `handle`. The page's own list also calls `reopen` on each new address and
+answers its own query through `query` as `LiveBody.query`; any other table on
+the page opens with an empty query and stays out of the address
+(`src/kept_columns.rs`).
+
 The page holds one `PageColumns` in its live state and:
 
 1. builds it at mount with `PageColumns::mount(views, table, builtins)`, where `views` is the `base/grid.page_views` service (`PAGE_VIEWS`) and `table` is the catalog table its rows come from (the default page key in memory); chain `.for_page("other-page")?` when a second page reads the same catalog table so each page keeps its own remembered columns and saved views, and optionally `.with_defaults(&["name", "group.name"])` when related columns should appear by default;

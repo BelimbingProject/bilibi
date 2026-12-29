@@ -1,0 +1,125 @@
+//! A list that draws its own columns ([`ListColumns`]) and keeps what each
+//! account arranged, as [`crate::PageColumns`] does for a list with catalog
+//! columns. A column a person removes stays removed after a reload and a later
+//! visit, until they add it back or press Reset.
+//!
+//! The list holds one [`KeptColumns`] in its live state, uses it as it would a
+//! [`ListColumns`] (it dereferences to one) and:
+//!
+//! 1. opens it with [`KeptColumns::open`];
+//! 2. passes its `grid` event to [`KeptColumns::handle`].
+//!
+//! The table the address describes (a page's own list) also calls
+//! [`KeptColumns::reopen`] on each new address and answers `LiveBody.query` as
+//! [`KeptColumns::query`] of its own query. An address that carries `cols` or
+//! `z` wins over what was kept and changes nothing kept until the person
+//! arranges something. Any other table on the page (a panel, a section, a
+//! record's lines) opens with an empty query and stays out of the address.
+use crate::{view::View, PageViews};
+use bilibi_database::{Db, Result};
+use bilibi_tenancy::Scope;
+use bilibi_ui::{list_columns::DEFAULT_ZOOM, ColumnsOutcome, ListColumns};
+use std::{
+    collections::HashMap,
+    ops::{Deref, DerefMut},
+    sync::Arc,
+};
+
+#[derive(Clone)]
+pub struct KeptColumns {
+    columns: ListColumns,
+    views: Arc<PageViews>,
+    page: String,
+    /// The address named the arrangement, so it goes on naming it.
+    carried: bool,
+}
+
+impl KeptColumns {
+    /// `columns` as the address (`query`) says, else as this account left
+    /// `page`. `page` is the list's name in the account's memory: the same for
+    /// every record a table is shown on, and at most 90 bytes.
+    pub async fn open(
+        views: Arc<PageViews>,
+        db: &Db,
+        scope: &Scope,
+        page: &str,
+        columns: ListColumns,
+        query: &HashMap<String, String>,
+    ) -> Result<Self> {
+        let mut kept = Self {
+            columns,
+            views,
+            page: page.into(),
+            carried: false,
+        };
+        kept.reopen(db, scope, query).await?;
+        Ok(kept)
+    }
+
+    /// Takes the arrangement of a new address, or the kept one when the address
+    /// names none.
+    pub async fn reopen(
+        &mut self,
+        db: &Db,
+        scope: &Scope,
+        query: &HashMap<String, String>,
+    ) -> Result<()> {
+        self.carried = query.contains_key("cols") || query.contains_key("z");
+        if self.carried {
+            self.columns.from_params(query);
+        } else {
+            let kept = self.views.fetch(db, scope, &self.page).await?;
+            self.columns
+                .from_params(&kept.map(|view| view.to_params()).unwrap_or_default());
+        }
+        Ok(())
+    }
+
+    /// [`ListColumns::handle`], keeping what it arranged for the account. A
+    /// write the store refused costs the memory, not the arrangement on screen.
+    pub async fn handle(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        values: &HashMap<String, String>,
+    ) -> ColumnsOutcome {
+        let outcome = self.columns.handle(values);
+        if outcome == ColumnsOutcome::Update {
+            self.carried = false;
+            let view = View::from_params(&self.columns.to_params(), &self.page);
+            let _ = self.views.remember(db, scope, &view).await;
+        }
+        outcome
+    }
+
+    /// `query` (the list's own, for `LiveBody.query`) with [`Self::params`].
+    pub fn query(&self, mut query: HashMap<String, String>) -> HashMap<String, String> {
+        query.extend(self.params());
+        query
+    }
+
+    /// The `cols` and `z` the address should carry.
+    pub fn params(&self) -> HashMap<String, String> {
+        let mut params = self.columns.to_params();
+        // An address that named the default columns keeps naming something, so
+        // a reload shows them and not the kept arrangement.
+        if self.carried && params.is_empty() {
+            params.insert("z".into(), DEFAULT_ZOOM.to_string());
+        }
+        params
+    }
+}
+
+impl Deref for KeptColumns {
+    type Target = ListColumns;
+
+    fn deref(&self) -> &ListColumns {
+        &self.columns
+    }
+}
+
+impl DerefMut for KeptColumns {
+    fn deref_mut(&mut self) -> &mut ListColumns {
+        &mut self.columns
+    }
+}

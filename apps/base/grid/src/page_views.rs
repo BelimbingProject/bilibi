@@ -33,8 +33,9 @@ use std::sync::Arc;
 pub const KEY: &str = "ui.grid.page_columns";
 /// Registry service: `services.get::<PageViews>(PAGE_VIEWS)`.
 pub const PAGE_VIEWS: &str = "base/grid.page_views";
-/// Pages an account may have an arrangement for at once.
-pub const MAX_PAGES: usize = 64;
+/// Pages an account may have an arrangement for at once: more than the lists
+/// an installation offers, so arranging one never costs another its memory.
+pub const MAX_PAGES: usize = 256;
 
 /// The account's memory of its list pages, over the settings store.
 pub struct PageViews {
