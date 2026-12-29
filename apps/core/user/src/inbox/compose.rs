@@ -9,6 +9,9 @@ pub(super) struct Compose {
     query: String,
     page: i64,
     list_generation: u64,
+    title: String,
+    details: String,
+    path: String,
     error: String,
 }
 
@@ -69,6 +72,7 @@ impl Compose {
         let mut fields = fragment(Html::render(
             &Field::named("title")
                 .id("alert-title")
+                .value(&self.title)
                 .label("Title")
                 .attrs(Attrs {
                     maxlength: Some(alert_agent::TITLE_MAX.to_string()),
@@ -79,6 +83,7 @@ impl Compose {
         fields.push(&fragment(Html::render(
             &Field::named("details")
                 .id("alert-details")
+                .value(&self.details)
                 .label("Details")
                 .kind(InputKind::Textarea)
                 .attrs(Attrs {
@@ -89,6 +94,7 @@ impl Compose {
         fields.push(&fragment(Html::render(
             &Field::named("path")
                 .id("alert-path")
+                .value(&self.path)
                 .label("Page link")
                 .hint("Use a path such as /activities."),
         ))?);
@@ -183,6 +189,11 @@ impl Compose {
                 }
             },
             "send_alert" => {
+                let mut draft = bilibi_ui::params::string_values_checked(value, 2048)
+                    .map_err(Error::refused)?;
+                self.title = draft.remove("title").unwrap_or_default();
+                self.details = draft.remove("details").unwrap_or_default();
+                self.path = draft.remove("path").unwrap_or_default();
                 let Some(to) = self.selected.as_ref().filter(|_| !self.editing) else {
                     self.error = "Choose a colleague.".into();
                     return Ok(false);
@@ -208,7 +219,25 @@ impl Compose {
                     Ok(_) => return Ok(true),
                     Err(ContractError::Backend(Error::Refused(message))) => message,
                     Err(ContractError::InvalidInput(fields)) => {
-                        fields.into_values().flatten().collect::<Vec<_>>().join(" ")
+                        let mut sentences = Vec::new();
+                        for (field, messages) in fields {
+                            let label = match field.as_str() {
+                                "title" => "Title",
+                                "details" => "Details",
+                                "path" => {
+                                    sentences.push("Enter a page link such as /activities.".into());
+                                    continue;
+                                }
+                                _ => {
+                                    sentences.push("Choose an active colleague.".into());
+                                    continue;
+                                }
+                            };
+                            for message in messages {
+                                sentences.push(bilibi_ui::error_sentence(label, &message));
+                            }
+                        }
+                        sentences.join(" ")
                     }
                     Err(e) => return Err(super::contract_error(e)),
                 };

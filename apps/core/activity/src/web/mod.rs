@@ -219,7 +219,7 @@ pub(crate) fn render(template: impl Template) -> Result<Html> {
 }
 
 /// Backstop when a create control is posted with no operating company available.
-pub(crate) const NO_DESK: &str = "No operating company is available to file activities under.";
+pub(crate) const NO_DESK: &str = "Ask your administrator for a desk in an operating company.";
 
 /// The notice a reader sees when they may create activities but have no writable company.
 pub(crate) async fn no_desk_alert(db: &Db, scope: &Scope, id: &str) -> Result<Html> {

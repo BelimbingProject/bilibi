@@ -346,39 +346,23 @@ impl Index {
             "slot_save" => {
                 let form = params::form_values_checked(value, "slot", params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
-                let Some(mut slot) = self.slot.take() else {
+                let Some(slot) = self.slot.as_mut() else {
                     return Ok(None);
                 };
-                slot.read(&form)?;
+                slot.read(&form);
                 // The browser marks an Ends the person edited.
                 if value.get("ends_typed").is_some() {
                     slot.follows = None;
                 }
                 if !self.pages.activities.may_create(db, scope).await? {
-                    self.notice = Some(CalendarNotice::Error(bilibi_ui::forbidden(
-                        "create activities",
-                    )));
+                    slot.notice = bilibi_ui::forbidden("create activities");
                     return Ok(None);
                 }
                 if slot.companies.is_empty() {
-                    self.notice = Some(CalendarNotice::Error(super::NO_DESK.into()));
+                    slot.notice = super::NO_DESK.into();
                     return Ok(None);
                 }
                 if !slot.errors.is_empty() {
-                    self.slot = Some(slot);
-                    return Ok(None);
-                }
-                // More options is the same submission with its marker: the
-                // typed values open the full form instead of being saved.
-                if form.contains_key("more") {
-                    self.dialog = Some(
-                        Dialog::new(slot.kind, None, &slot.clock)
-                            .at(slot.start, slot.end, slot.follows)
-                            .titled(&slot.title)
-                            .assigned(slot.assignee)
-                            .with_companies(scope, slot.companies)
-                            .company(&slot.company_id),
-                    );
                     return Ok(None);
                 }
                 let mut dialog = Dialog::new(slot.kind, None, &slot.clock)
@@ -387,6 +371,11 @@ impl Index {
                     .assigned(slot.assignee.clone())
                     .with_companies(scope, slot.companies.clone())
                     .company(&slot.company_id);
+                if form.contains_key("more") {
+                    self.dialog = Some(dialog);
+                    self.slot = None;
+                    return Ok(None);
+                }
                 let pages = self.pages.shared();
                 // The compact draft already read its fields into the dialog;
                 // the submit reads only what the full form posts.
@@ -395,6 +384,7 @@ impl Index {
                     .await?;
                 match saved {
                     Some(id) => {
+                        self.slot = None;
                         let message = dialog.created_message();
                         return Ok(Some(LiveBody {
                             redirect: Some(format!("/activities/{id}")),
@@ -414,7 +404,6 @@ impl Index {
                             slot.errors.entry(key).or_default().extend(messages);
                         }
                         slot.notice = dialog.take_notice();
-                        self.slot = Some(slot);
                     }
                 }
             }
