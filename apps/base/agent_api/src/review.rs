@@ -821,6 +821,26 @@ pub async fn open(
                 )
                 .await);
             }
+            // The card shows only the operation's own fields, so the person
+            // could neither see nor remove an unknown one: the app corrects it.
+            let unknown = crate::schema::unknown_fields(&registered.input, &op.input);
+            if !unknown.is_empty() {
+                let step = descriptions.len() + 1;
+                return Err(Error::InvalidInput(
+                    unknown
+                        .into_iter()
+                        .map(|(field, messages)| {
+                            let path = if linked {
+                                format!("operations[{step}].input.{field}")
+                            } else {
+                                format!("entries[{step}].{field}")
+                            };
+                            (path, messages)
+                        })
+                        .collect(),
+                )
+                .into());
+            }
             let draft_path = if linked {
                 format!("operations[{}].input", descriptions.len() + 1)
             } else {

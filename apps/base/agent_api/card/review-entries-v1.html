@@ -74,6 +74,10 @@ main { padding:12px; display:grid; gap:12px; border-top:3px solid var(--brand); 
 .field>label { font-size:11px; color:var(--color-text-secondary,var(--ink-muted)); }
 .field:has(>input:not([type=checkbox])) { border:1px solid var(--color-border-primary,var(--line-strong)); border-radius:6px; padding:4px 8px; }
 .field>input:not([type=checkbox]) { border:0; padding:0; background:transparent; }
+/* A choice in the form sits in the same box as the text fields beside it. */
+.form .field:has(>select) { border:1px solid var(--color-border-primary,var(--line-strong)); border-radius:6px; padding:4px 8px; }
+.form .field>select { border:0; padding:0; margin:0 -4px; width:calc(100% + 8px); background:var(--color-background-primary,var(--surface)); }
+.form .field:has(>[aria-invalid=true]) { border-color:var(--danger); }
 .field:focus-within { outline:1px solid var(--brand-strong); }
 #editor>div>section+section { border-top:1px solid var(--line); }
 .step-heading { padding:12px 12px 0; }
@@ -392,8 +396,9 @@ function approveState() {
   const refused=state.rows.map((row,index)=>({row,index})).filter(({row})=>row.state==='draft'&&row.error);
   if(refused.length) {
     const {row,index}=refused[0],first=Object.entries(row.fields||{})[0];
-    const what=first?label(first[0].split('.').at(-1))+': '+[].concat(first[1]).join(' '):errorText(row.error);
-    return {ready:false,problem:true,reason:entryWord()+' '+(index+1)+' needs a change: '+what+(/[.!?]$/.test(what)?'':'.')+(refused.length>1?' ('+refused.length+' '+(state.data.linked?'steps':'entries')+' need changes.)':'')+(first?' Fix the marked field.':'')};
+    const said=first&&[].concat(first[1]).join(' ');
+    const what=first?label(first[0].split('.').at(-1))+(/^[a-z]/.test(said)?' ':': ')+said:errorText(row.error);
+    return {ready:false,problem:true,reason:(state.rows.length>1?entryWord()+' '+(index+1)+' needs a change: ':'')+what+(/[.!?]$/.test(what)?'':'.')+(refused.length>1?' ('+refused.length+' '+(state.data.linked?'steps':'entries')+' need changes.)':'')+(first?' Fix the marked field.':'')};
   }
   const duplicate=state.rows.findIndex(needsDuplicateReason);
   if(duplicate>=0)return {ready:false,problem:true,reason:entryWord()+' '+(duplicate+1)+' needs a duplicate reason. '+duplicateReasonHelp()};
@@ -403,7 +408,7 @@ function approveState() {
     companyCreate(batch.rows[index])&&inputSignature(op.input)!==batch.rows[index].originalInput))) {
     return {ready:false,problem:true,reason:'Open this review in Bilibi to make and approve changes to this Company.'};
   }
-  if(singleSaveError())return {ready:true,reason:''};
+  if(state.rows.length===1)return {ready:true,reason:''};
   const count=state.plans.reduce((n,p)=>n+p.rows.length,0);
   return {ready:true,reason:'Ready: saves '+count+' '+(count===1?'entry':'entries')+' on '+'Bilibi'+(state.data.linked||state.plans.length===1?' in one step.':' in '+state.plans.length+' batches.')};
 }
@@ -493,7 +498,7 @@ async function opened(answer) {
   }
   delete data.review_unchanged;
   state.renderedRows=Math.min(RENDER_STEP,state.rows.length);applyHost({});state.fields=fields(data.operation.input);
-  $('title').textContent=importing()?'Review import':data.linked?'Review linked steps':data.operation.title;
+  $('title').textContent=importing()?'Review import':!data.linked?data.operation.title:rows.length===1?stepTitle(rows[0]):'Review linked steps';
   $('add').hidden=importing();
   if(importing())$('paste-hint').textContent='Edit cells directly, or paste spreadsheet cells. Untick a row to leave it out.';
   $('row-actions').hidden=!!data.linked||inlineCompanyReview();
@@ -816,9 +821,15 @@ function referencePicker(box,input,row,schema,path,change) {
     },250);
   });box.append(search,hits);
 }
+// The only entry's marked fields already say all that is wrong; Approve's reason repeats the first.
+function fieldsSayAll(row) {
+  const fields=Object.keys(row.fields||{});
+  return state.rows.length===1&&row.error?.code==='invalid_input'&&fields.length>0&&
+    !row.input.create_anyway&&fields.every(field=>row.placed?.has(field));
+}
 // Errors whose field has no control on screen still belong beside their entry.
 function unplacedErrors(row) {
-  if(!row.error)return null;
+  if(!row.error||fieldsSayAll(row))return null;
   const rest=Object.entries(row.fields||{}).filter(([field])=>!row.placed?.has(field));
   if(row.error.code==='invalid_input'&&Object.keys(row.fields||{}).length&&!rest.length)return el('p',{class:'error',text:'Fix the marked field'+(Object.keys(row.fields||{}).length>1?'s':'')+' below.'});
   return el('p',{class:'error',text:errorText({...row.error,fields:rest.length?Object.fromEntries(rest):undefined})});
@@ -850,8 +861,9 @@ function renderEditorNow() {
   if(state.data.linked) {
     const list=el('div');
     state.rows.forEach((row,index)=>{
+      // The review's own title already names its only step.
       const section=el('section',{id:'entry-'+(index+1),'aria-label':'Step '+(index+1)},[
-        el('h2',{class:'step-heading',text:(index+1)+'. '+stepTitle(row)})]);
+        state.rows.length>1&&el('h2',{class:'step-heading',text:(index+1)+'. '+stepTitle(row)})]);
       const form=el('div',{class:'form'});
       if(!row.recovered)shownFields(schemaFor(row),row.input,row).forEach(([key,schema],col)=>form.append(control(row,schema,[key],schemaFor(row).required?.includes(key),{row:index,col})));
       const problem=unplacedErrors(row);if(problem)section.append(el('div',{class:'step-heading'},[problem]));
@@ -897,6 +909,7 @@ function renderEditorNow() {
     if(shown<state.rows.length)parts.push(el('div',{class:'row more'},[el('span',{class:'muted',text:'Showing '+shown+' of '+state.rows.length+' entries.'}),el('button',{type:'button',text:'Show '+Math.min(RENDER_STEP,state.rows.length-shown)+' more',onclick:()=>{state.renderedRows=Math.min(state.rows.length,shown+RENDER_STEP);renderEditor();}})]));
     $('editor').replaceChildren(...parts);
   }
+  $('subtitle').hidden=state.rows.length===1;
   $('subtitle').textContent=state.rows.length+' '+(state.rows.length===1?'entry':'entries')+' · '+state.rows.filter(r=>r.state==='draft').length+' included';buttons();
 }
 function focusCell(row,col) {
@@ -1192,13 +1205,14 @@ function receipt(single) {
   ]);
 }
 function renderReviews() {
-  $('reviews').hidden=false;$('reviews').classList.remove('stale');
+  $('reviews').classList.remove('stale');
+  $('reviews').hidden=state.rows.length===1&&fieldsSayAll(state.rows[0]);
   const single=state.confirmed&&state.rows.length===1;
   const summary=receipt(single);
   const rows=state.rows.map((row,index)=>({row,index})).filter(({row})=>row.preview||row.error||row.result);
   $('reviews').replaceChildren(...[summary,!single&&rows.length&&el('h2',{text:state.uncertain?'Reviewed entries':'Changes'})].filter(Boolean));
   rows.slice(0,state.renderedReviews).forEach(({row,index})=>{
-    const detail=el('article',{},[!single&&el('h2',{text:(index+1)+'. '+(state.data.linked?stepTitle(row):row.operation?.title||state.data.operation.title)})]);
+    const detail=el('article',{},[state.rows.length>1&&el('h2',{text:(index+1)+'. '+(state.data.linked?stepTitle(row):row.operation?.title||state.data.operation.title)})]);
     if(row.error) {
       detail.append(el('p',{class:'error',text:errorText(row.error)}));
       if(browserReview&&companyCreate(row)&&row.input.create_anyway&&row.state==='draft'&&!terminal()&&
@@ -1307,7 +1321,7 @@ async function check() {
       const refusal=JSON.stringify(contextRows(state.rows));
       if(refusal!==state.lastRefusal){state.lastRefusal=refusal;context('Review entries were refused on '+'Bilibi'+(state.data.linked?'. Correct the linked steps before planning again.':'. Correct or exclude them before planning again.'),{rows:contextRows(state.rows)});}
     }
-    if(!refused&&!needsReason&&singleSaveError()) {
+    if(!needsReason&&state.rows.length===1&&(!refused||fieldsSayAll(state.rows[0]))) {
       status('');
     } else if(!refused&&!needsReason&&state.rows.some(row=>row.state==='done')) {
       status(state.rows.some(row=>row.state==='excluded')?'Check unticked rows for missing edits before including them.':'Review the remaining entries.');
