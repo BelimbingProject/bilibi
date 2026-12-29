@@ -1297,6 +1297,25 @@ impl Engine {
         for _ in 0..5 {
             let rows=sql.query("SELECT e.*,r.id IS NOT NULL AS reviewed,r.reviewer,r.note AS review_note,to_char(r.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS reviewed_at,to_char(e.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created FROM base_workflow_control_exceptions e LEFT JOIN base_workflow_control_reviews r ON r.tenant_id=e.tenant_id AND r.exception_id=e.id WHERE e.tenant_id=$1 AND e.id>$2 AND ($3::bigint IS NULL OR e.company_id=$3) AND ($4::text IS NULL OR e.case_key=$4) AND (NOT $5 OR r.id IS NULL) ORDER BY e.id LIMIT 100",&[&scope.tenant(),&cursor,&company,&case_filter,&unreviewed]).await?;
             more = rows.len() == 100;
+            // Fetch the page's evidence once. Decode it only after the owner
+            // admits the exception, in the same order as the cursor.
+            let ids: Vec<i64> = rows.iter().filter_map(|r| r.get("request_id")).collect();
+            let mut requests = BTreeMap::new();
+            if !ids.is_empty() {
+                for saved in sql.query(
+                    "SELECT a.*,
+                        ARRAY(SELECT p.identity_id FROM base_workflow_approval_participants p
+                              WHERE p.tenant_id=a.tenant_id AND p.request_id=a.id AND p.kind='account') AS accounts,
+                        ARRAY(SELECT p.identity_id FROM base_workflow_approval_participants p
+                              WHERE p.tenant_id=a.tenant_id AND p.request_id=a.id AND p.kind='person') AS people,
+                        COALESCE((SELECT jsonb_agg(d.identities) FROM base_workflow_approval_decisions d
+                                  WHERE d.tenant_id=a.tenant_id AND d.request_id=a.id), '[]') AS voters
+                 FROM base_workflow_approval_requests a WHERE a.tenant_id=$1 AND a.id=ANY($2)",
+                    &[&scope.tenant(), &ids],
+                ).await? {
+                    requests.insert(saved.get::<_, i64>("id"), saved);
+                }
+            }
             for row in rows {
                 cursor = row.get("id");
                 let key: String = row.get("case_key");
@@ -1356,10 +1375,19 @@ impl Engine {
                 participants.extend(&facts.beneficiaries);
                 let mut terminal = true;
                 if let Some(request_id) = row.get::<_, Option<i64>>("request_id") {
-                    let approval=request(&sql.query_one("SELECT * FROM base_workflow_approval_requests WHERE tenant_id=$1 AND id=$2",&[&scope.tenant(),&request_id]).await?)?;
-                    terminal = approval.state != "awaiting";
-                    participants.extend(&self.excluded(sql, &scope, &approval).await?);
-                    for vote in sql.query("SELECT identities FROM base_workflow_approval_decisions WHERE tenant_id=$1 AND request_id=$2",&[&scope.tenant(),&request_id]).await? {participants.extend(&serde_json::from_value(vote.get(0)).map_err(|_|Error::Invalid)?);}
+                    let saved = requests.get(&request_id).ok_or(Error::Internal)?;
+                    terminal = request(saved)?.state != "awaiting";
+                    participants
+                        .accounts
+                        .extend(saved.get::<_, Vec<i64>>("accounts"));
+                    participants
+                        .people
+                        .extend(saved.get::<_, Vec<i64>>("people"));
+                    let Json(voters): Json<Vec<ApprovalIdentities>> =
+                        saved.try_get("voters").map_err(|_| Error::Invalid)?;
+                    for voter in voters {
+                        participants.extend(&voter);
+                    }
                 }
                 entries.push(ApprovalException {
                     reviewable: terminal
