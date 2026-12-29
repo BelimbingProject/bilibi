@@ -162,7 +162,8 @@ struct Eligibility<'a> {
     case: &'a ApprovalCase,
     subject: &'a crate::Subject,
     facts: &'a ApprovalSubject,
-    request: &'a ApprovalRequest,
+    excluded: &'a ApprovalIdentities,
+    escalated: bool,
     allow_preparer: bool,
 }
 struct RecipientContext<'a> {
@@ -451,10 +452,11 @@ impl Engine {
             engine.lock_approval_run(tx.sql(),&scope,&saved).await?;
             let (control_id,policy)=engine.request_policy(tx.sql(),&scope,&saved,&case).await?;
             check_reason(&case,&vote.reason,!vote.approve || case.approval_reason || policy.approval_reason)?;
-            let eligible=engine.eligible(tx.sql(),&scope,Eligibility{case:&case,subject:&subject,facts:&facts,request:&saved,allow_preparer:policy.allow_preparer && case.allow_preparer},seat,&identities).await?.ok_or(Error::Forbidden)?;
-            if let Some(operation)=case.step_up {engine.approval.step_up.as_ref().ok_or(Error::Internal)?.require(&scope,operation,&format!("approval:{}",saved.id)).await?;}
             let mut excluded=engine.excluded(tx.sql(),&scope,&saved).await?;
             excluded.extend(&facts.beneficiaries);
+            let escalated:bool=tx.sql().query_one("SELECT EXISTS(SELECT 1 FROM base_workflow_approval_notices WHERE tenant_id=$1 AND request_id=$2 AND stage_key=$3 AND seat_key=$4 AND notice_key='escalated')",&[&scope.tenant(),&saved.id,&stage.key,&seat.key]).await?.get(0);
+            let eligible=engine.eligible(tx.sql(),&scope,Eligibility{case:&case,subject:&subject,facts:&facts,excluded:&excluded,escalated,allow_preparer:policy.allow_preparer && case.allow_preparer},seat,&identities).await?.ok_or(Error::Forbidden)?;
+            if let Some(operation)=case.step_up {engine.approval.step_up.as_ref().ok_or(Error::Internal)?.require(&scope,operation,&format!("approval:{}",saved.id)).await?;}
             let mut decision_ids=identities.clone();
             if let Some((_,_,grantor))=eligible {decision_ids.extend(&engine.account_ids(tx.sql(),&scope,grantor).await?);}
             let exceptional = decision_ids.overlaps(&excluded);
@@ -580,7 +582,8 @@ impl Engine {
             case,
             subject,
             facts,
-            request,
+            excluded,
+            escalated,
             allow_preparer,
         } = context;
         if !bilibi_authz::decide(sql, scope, &seat.capability)
@@ -589,15 +592,12 @@ impl Engine {
         {
             return Ok(None);
         }
-        let mut excluded = self.excluded(sql, scope, request).await?;
-        excluded.extend(&facts.beneficiaries);
         // Beneficiaries are a hard floor even where preparer overlap is allowed.
         if identities.overlaps(&facts.beneficiaries)
-            || (!allow_preparer && identities.overlaps(&excluded))
+            || (!allow_preparer && identities.overlaps(excluded))
         {
             return Ok(None);
         }
-        let escalated:bool=sql.query_one("SELECT EXISTS(SELECT 1 FROM base_workflow_approval_notices WHERE tenant_id=$1 AND request_id=$2 AND stage_key=$3 AND seat_key=$4 AND notice_key='escalated')",&[&scope.tenant(),&request.id,&request.stages[request.stage_index].key,&seat.key]).await?.get(0);
         let selector = if escalated {
             seat.escalation.as_ref().ok_or(Error::Invalid)?
         } else {
@@ -627,7 +627,7 @@ impl Engine {
                 continue;
             }
             let ids = self.account_ids(sql, scope, grantor).await?;
-            if ids.overlaps(&facts.beneficiaries) || (!allow_preparer && ids.overlaps(&excluded)) {
+            if ids.overlaps(&facts.beneficiaries) || (!allow_preparer && ids.overlaps(excluded)) {
                 continue;
             }
             if !bilibi_authz::effective_capabilities_of(sql, scope, grantor)
@@ -789,7 +789,15 @@ struct PriorDecision {
     identities: ApprovalIdentities,
 }
 
+pub(crate) struct WaitingSubject<'a> {
+    pub kind: &'a str,
+    pub subject: &'a crate::Subject,
+    pub counts_only: bool,
+}
+
 impl Engine {
+    // Only an eligible badge entry returns Ok(None). Hidden requests still
+    // return the same refusals as they do for the list and detail page.
     pub(crate) async fn approval_item(
         &self,
         sql: &Transaction<'_>,
@@ -797,7 +805,8 @@ impl Engine {
         saved: ApprovalRequest,
         row: &Row,
         ids: &ApprovalIdentities,
-    ) -> Result<ApprovalItem> {
+        waiting: Option<WaitingSubject<'_>>,
+    ) -> Result<Option<ApprovalItem>> {
         if saved.state != "awaiting" {
             return Err(Error::Conflict);
         }
@@ -805,19 +814,39 @@ impl Engine {
         if case.forbid_impersonation && scope.impersonator().is_some() {
             return Err(Error::Forbidden);
         }
-        let subject = self
-            .load(
-                sql,
-                scope,
-                self.registry.owned_subject(case.subject)?,
-                saved.subject_id,
-                Load::Read,
-                Operation::Read,
-            )
-            .await?;
+        let owner = self.registry.owned_subject(case.subject)?;
+        let loaded;
+        let subject = if let Some(work) = &waiting {
+            // ReadRun alone never grants Read. Match the proven run to the
+            // request before passing its facts to the case owner.
+            if self.registry.owned_subject(work.kind)?.key != owner.key
+                || self.registry.owned_subject(&saved.subject_type)?.key != owner.key
+                || work.subject.id != saved.subject_id
+                || work.subject.tenant != scope.tenant()
+            {
+                return Err(Error::Conflict);
+            }
+            owner
+                .adapter
+                .authorize(sql, scope, work.subject, Operation::Read)
+                .await?;
+            work.subject
+        } else {
+            loaded = self
+                .load(
+                    sql,
+                    scope,
+                    owner,
+                    saved.subject_id,
+                    Load::Read,
+                    Operation::Read,
+                )
+                .await?;
+            &loaded
+        };
         let adapter = self.adapter(case.key)?;
         let mut facts = adapter
-            .inspect(sql, scope, &subject, ApprovalAccess::Read)
+            .inspect(sql, scope, subject, ApprovalAccess::Read)
             .await?;
         self.prove_subject_identities(sql, scope, &mut facts)
             .await?;
@@ -832,6 +861,10 @@ impl Engine {
         let stage = saved.stages.get(saved.stage_index).ok_or(Error::Invalid)?;
         let Json(prior): Json<Vec<PriorDecision>> =
             row.try_get("prior_decisions").map_err(|_| Error::Invalid)?;
+        let Json(mut excluded): Json<ApprovalIdentities> =
+            row.try_get("excluded").map_err(|_| Error::Invalid)?;
+        excluded.extend(&facts.beneficiaries);
+        let escalated: Vec<String> = row.get("escalated");
         let mut seats = Vec::new();
         let mut covering_for = None;
         for seat in &stage.seats {
@@ -847,9 +880,10 @@ impl Engine {
                     scope,
                     Eligibility {
                         case: &case,
-                        subject: &subject,
+                        subject,
                         facts: &facts,
-                        request: &saved,
+                        excluded: &excluded,
+                        escalated: escalated.contains(&seat.key),
                         allow_preparer: policy.allow_preparer && case.allow_preparer,
                     },
                     seat,
@@ -889,7 +923,10 @@ impl Engine {
         } else {
             None
         };
-        Ok(ApprovalItem {
+        if waiting.is_some_and(|work| work.counts_only) {
+            return Ok(None);
+        }
+        Ok(Some(ApprovalItem {
             amount: adapter.todo_amount(&facts),
             waiting_label: adapter
                 .waiting_label(&facts)
@@ -905,7 +942,7 @@ impl Engine {
             due_at,
             seats,
             covering_for,
-        })
+        }))
     }
     pub async fn approval_detail(
         &self,
@@ -937,10 +974,9 @@ impl Engine {
             )
             .await?
             .ok_or(Error::NotFound)?;
-        let item = self
-            .approval_item(sql, &scope, request(&row)?, &row, &ids)
-            .await?;
-        Ok(item)
+        self.approval_item(sql, &scope, request(&row)?, &row, &ids, None)
+            .await?
+            .ok_or(Error::Internal)
     }
     pub async fn approval_history(
         &self,

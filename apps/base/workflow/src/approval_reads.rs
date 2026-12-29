@@ -1,6 +1,6 @@
 //! Shared reads of Workflow worklists; owner visibility and live
 //! eligibility remain inside Engine for browser, API and MCP callers alike.
-use crate::approval_store::request;
+use crate::approval_store::{request, WaitingSubject};
 use crate::*;
 use bilibi_agent_api::{OperationClient, OperationFuture, ReadHandler};
 use bilibi_database::Db;
@@ -16,8 +16,8 @@ use tokio_postgres::{Row, Transaction};
 /// this many, then shows `N+`.
 const BELL_APPROVALS: usize = 99;
 
-// Keep votes and activation time on the same snapshot as the request version.
-// The (tenant_id, request_id, stage_key, seat_key) index bounds the lookup.
+// Keep votes, participants and escalations on the request snapshot.
+// Each lookup is indexed by (tenant_id, request_id).
 // Aggregate only the facts needed for eligibility, preserving one row per request.
 pub(crate) const ITEM_SELECT: &str = r#"
     SELECT id, company_id, case_key, subject_type, subject_id, revision,
@@ -30,7 +30,16 @@ pub(crate) const ITEM_SELECT: &str = r#"
                    'seat_key', d.seat_key, 'stage_key', d.stage_key, 'identities', d.identities))
                FROM base_workflow_approval_decisions d
                WHERE d.tenant_id=r.tenant_id AND d.request_id=r.id
-           ), '[]'::jsonb) AS prior_decisions
+           ), '[]'::jsonb) AS prior_decisions,
+           (SELECT jsonb_build_object(
+                'accounts', COALESCE(jsonb_agg(p.identity_id) FILTER (WHERE p.kind='account'), '[]'),
+                'people', COALESCE(jsonb_agg(p.identity_id) FILTER (WHERE p.kind='person'), '[]'))
+            FROM base_workflow_approval_participants p
+            WHERE p.tenant_id=r.tenant_id AND p.request_id=r.id) AS excluded,
+           ARRAY(SELECT n.seat_key FROM base_workflow_approval_notices n
+                 WHERE n.tenant_id=r.tenant_id AND n.request_id=r.id
+                   AND n.stage_key=r.stages->r.stage_index->>'key'
+                   AND n.notice_key='escalated') AS escalated
     FROM base_workflow_approval_requests r
     WHERE r.tenant_id=$1"#;
 
@@ -72,25 +81,29 @@ impl Engine {
     ) -> Result<ApprovalPage> {
         let client = db.get_mut_to_read().await?;
         let sql = client.transaction().await?;
-        let page = self.my_approvals_on(&sql, scope, query, None).await?;
+        let (page, _) = self.my_approvals_on(&sql, scope, query, None).await?;
         sql.commit().await?;
         Ok(page)
     }
     /// [`Self::my_approvals`] in the caller's transaction (ADR 38).
-    pub(crate) async fn my_approvals_on(
+    async fn my_approvals_on(
         &self,
         sql: &Transaction<'_>,
         scope: &Scope,
         query: &ApprovalQuery,
-        since: Option<jiff::Timestamp>,
-    ) -> Result<ApprovalPage> {
+        todos: Option<bilibi_notifications::TodoQuery>,
+    ) -> Result<(ApprovalPage, usize)> {
+        let since = todos.and_then(|q| q.since);
+        let counts_only = todos.is_some_and(|q| q.counts_only);
+        let mut count = 0;
         if !(1..=100).contains(&query.limit) {
             return Err(Error::Invalid);
         }
         let mut next = query.after;
         let mut entries = Vec::new();
         // At most 500 candidates per call; empty filtered pages still advance.
-        for _ in 0..5 {
+        'pages: for _ in 0..5 {
+            let mut subjects = BTreeMap::new();
             let page = self
                 .pending_work_on(
                     sql,
@@ -102,6 +115,7 @@ impl Engine {
                         executor_keys: Some(vec!["approval.wait".into()]),
                         ..crate::PendingQuery::default()
                     },
+                    Some(&mut subjects),
                 )
                 .await?;
             let scope = self.live(sql, scope).await?;
@@ -132,8 +146,19 @@ impl Engine {
                 if query.company.is_some_and(|c| c != saved.company) {
                     continue;
                 }
-                match self.approval_item(sql, &scope, saved, row, &ids).await {
-                    Ok(mut item) => {
+                let waiting = WaitingSubject {
+                    kind: &candidate.subject_type,
+                    subject: subjects
+                        .get(&candidate.item.run_id)
+                        .ok_or(Error::Internal)?,
+                    counts_only,
+                };
+                match self
+                    .approval_item(sql, &scope, saved, row, &ids, Some(waiting))
+                    .await
+                {
+                    Ok(None) => {}
+                    Ok(Some(mut item)) => {
                         item.submitted_at = row.get("submitted");
                         item.stage_started_at = row.get("stage_started");
                         if query.overdue
@@ -152,11 +177,9 @@ impl Engine {
                     Err(e) if e.is_conflict() => continue,
                     Err(e) => return Err(e),
                 }
-                if entries.len() >= query.limit as usize {
-                    return Ok(ApprovalPage {
-                        entries,
-                        next_cursor: next,
-                    });
+                count += 1;
+                if count >= query.limit as usize {
+                    break 'pages;
                 }
             }
             next = page.next_cursor;
@@ -164,10 +187,13 @@ impl Engine {
                 break;
             }
         }
-        Ok(ApprovalPage {
-            entries,
-            next_cursor: next,
-        })
+        Ok((
+            ApprovalPage {
+                entries,
+                next_cursor: next,
+            },
+            count,
+        ))
     }
 }
 
@@ -265,7 +291,7 @@ impl bilibi_notifications::TodoSource for ApprovalTodos {
             if !bilibi_authz::holds(sql.client(), scope, crate::approval_web::VIEW).await? {
                 return Err(Error::Forbidden);
             }
-            let page = self
+            let (page, count) = self
                 .engine
                 .my_approvals_on(
                     &sql,
@@ -275,12 +301,12 @@ impl bilibi_notifications::TodoSource for ApprovalTodos {
                         company: query.company_id,
                         ..Default::default()
                     },
-                    query.since,
+                    Some(query),
                 )
                 .await?;
             let mut batch = TodoBatch {
-                count: page.entries.len().min(BELL_APPROVALS),
-                more: page.entries.len() > BELL_APPROVALS || page.next_cursor.is_some(),
+                count: count.min(BELL_APPROVALS),
+                more: count > BELL_APPROVALS || page.next_cursor.is_some(),
                 see_all: Some(query.company_id.map_or_else(
                     || "/workflow/approvals".into(),
                     |id| format!("/workflow/approvals?company={id}"),
@@ -436,7 +462,7 @@ impl ReadHandler for Reads {
                     } else {
                         None
                     };
-                    let page = engine
+                    let (page, _) = engine
                         .my_approvals_on(
                             sql,
                             scope,

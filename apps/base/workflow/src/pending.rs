@@ -65,7 +65,7 @@ impl Engine {
     ) -> Result<PendingPage> {
         let client = db.get_mut_to_read().await?;
         let sql = client.transaction().await?;
-        let value = self.pending_work_on(&sql, scope, query).await?;
+        let value = self.pending_work_on(&sql, scope, query, None).await?;
         sql.commit().await?;
         Ok(value)
     }
@@ -75,6 +75,7 @@ impl Engine {
         sql: &tokio_postgres::Transaction<'_>,
         scope: &Scope,
         query: &PendingQuery,
+        mut subjects: Option<&mut BTreeMap<i64, Subject>>,
     ) -> Result<PendingPage> {
         if !(1..=500).contains(&query.limit)
             || query.run_id.is_some_and(|id| id <= 0)
@@ -126,9 +127,13 @@ impl Engine {
         for &(item_id, run_id, _, _) in page {
             if let std::collections::btree_map::Entry::Vacant(entry) = runs.entry(run_id) {
                 let facts = match self.proven_run(sql, &scope, run_id).await {
-                    Ok((run, _, _, items))
+                    Ok((run, subject, _, items))
                         if run.status == "running" && run.last_error.is_none() =>
                     {
+                        // Only the approval inbox needs the proven subjects.
+                        if let Some(by_run) = &mut subjects {
+                            by_run.insert(run_id, subject);
+                        }
                         Some((run, items.into_iter().map(|i| i.fact).collect()))
                     }
                     Ok(_)
