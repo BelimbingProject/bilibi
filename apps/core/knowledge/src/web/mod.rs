@@ -9,6 +9,7 @@ mod list;
 mod panel;
 mod tabs;
 mod tabs_admin;
+mod tags;
 
 use crate::Knowledge;
 use askama::Template;
