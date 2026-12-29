@@ -4,7 +4,7 @@
 **Status:** Accepted. Writes, imports, exports, bulk updates and operating-company page reach follow it (see [What is built](#what-is-built)).
 **Agents:** codex/gpt-6 (author), grok-build/grok-4.7-high (revision, implementation), claude-code/opus-5.5-high (accepted revision), antigravity/gemini-4-neon-high (bulk export and bulk update amendment; desk-is-access enforcement), claude-code/opus-5.6 (company records amendment), codex (Bulk Data desk declaration)
 **Scope:** Assignment to a company's work, the company switcher, page scope and the company captured by background jobs
-**Last Updated:** 2026-12-29
+**Last Updated:** 2026-12-30
 
 The owner agreed this design on 2026-10-31 and directed its revision on 2026-12-05 and 2026-12-08. Amended 2026-11-08: an archived company stays readable to the people with desks there (see [Archived workplaces stay readable](#archived-workplaces-stay-readable)).
 Amended 2026-12-11: the owner asked that staff always get a desk, so no staff member is left without one.
@@ -117,7 +117,7 @@ Cross-tenant companies and customer portal accounts remain outside the staff swi
 
 Amended 2026-11-08. An archived company's records, reports and books must stay available for audit and statutory retention, so archiving changes the company's status and nothing else about who may work there:
 
-- Archiving keeps every desk, the provider-sourced roles and the sessions working there.
+- Archiving keeps every desk and the sessions working there. The roles a company's sign-in provider gave stay with the people who have a desk there. All desks covers live companies only, so anyone without a desk there loses those roles when it is archived.
 - The usual work-access proof still allows reads and exports at an archived company.
 - Every write into an archived company is refused by its owner's `require_writable` check with a plain "company is archived" refusal (`WriteError::Archived`, a Domain's `CompanyArchived`), never as unauthorized.
 - Access only narrows. An archived company takes no new desk on any path (assignment, a new account, provider provisioning), and an existing desk there can still be removed.

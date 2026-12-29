@@ -2,7 +2,8 @@
 //! changing its company-record reach. Core User owns staff desk assignments.
 //! Archiving a company keeps its desks: the people who worked there can still
 //! read its records, and every write into it is refused by `require_writable`.
-use bilibi_database::{Error, Result};
+//! All desks covers live companies only, so the archive tells the desk owner.
+use bilibi_database::{Error, MutationTransaction, Result};
 use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::{ProofClient, ProofFuture, Scope};
 use std::sync::{Arc, OnceLock};
@@ -29,6 +30,14 @@ pub trait WorkAccess: Send + Sync {
         scope: &'a Scope,
         company: OrganisationId,
     ) -> ProofFuture<'a, bool>;
+    /// Runs in the transaction that archives `company`. Roles its sign-in
+    /// provider gave stay only with people who hold a desk there.
+    fn archived<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        company: OrganisationId,
+    ) -> ProofFuture<'a, ()>;
     /// Every company of the scope's tenant where any staff account has a
     /// desk: part of the tenant's own companies a tenant-setup scope reaches
     /// (ADR 36). The default knows of none.
@@ -65,6 +74,16 @@ pub fn bind_work_access(access: Arc<dyn WorkAccess>) -> bilibi_module_registry::
             "duplicate company work-access binding".into(),
         )
     })
+}
+pub(crate) async fn archived(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    company: OrganisationId,
+) -> Result<()> {
+    match ACCESS.get() {
+        Some(access) => access.archived(tx, scope, company).await,
+        None => Ok(()),
+    }
 }
 pub(crate) async fn companies(
     client: &dyn ProofClient,

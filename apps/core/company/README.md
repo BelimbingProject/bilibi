@@ -105,7 +105,7 @@ The dashboard's Current company card follows `current_company()`. The switcher l
 | A person with an explicit desk there and a role that holds the owner's capability | Allowed: `authorize_work_target` passes | Refused by `require_writable`: `WriteError::Archived`, a Domain's `CompanyArchived` |
 | A role that does not reach it | Refused | Refused |
 
-- Archiving keeps desks, provider-sourced roles and sessions; it changes the status only.
+- Archiving changes the status and keeps desks and sessions. The roles the company's sign-in provider gave stay with people who have a desk there; anyone who reached it only through **All desks** loses them.
 - No new desk is given in an archived company, on any path. A desk there can still be removed.
 - The switcher shows an archived desk with an Archived badge; the default desk prefers an unarchived one.
 - Every write into a company holds `require_writable` in its own transaction. `authorize_work_target` alone never refuses an archived company.
@@ -575,7 +575,7 @@ Each command requires `admin.company.update` with reach over the record
 An explicit operator identity or admin grant does not bypass tenant scope,
 standing checks, field restrictions, or the final archive state. Archive
 and suspend refuse the tenant's primary company and the current company.
-Archive changes only the status: desks, provider-sourced roles and sessions working there stay, and the company becomes read-only ([Archived companies](#archived-companies)).
+Archive makes the company read-only and keeps its desks and the sessions working there ([Archived companies](#archived-companies)).
 The primary assignment and lifecycle commands both lock the tenant before
 the company, so the standing check is atomic with primary transfer. Tenant
 locks use `FOR NO KEY UPDATE`, compatible with the `KEY SHARE` needed by a
