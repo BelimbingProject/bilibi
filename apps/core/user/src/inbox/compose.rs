@@ -8,6 +8,7 @@ pub(super) struct Compose {
     editing: bool,
     query: String,
     page: i64,
+    list_generation: u64,
     error: String,
 }
 
@@ -33,8 +34,7 @@ impl Compose {
         } else {
             (vec![], false)
         };
-        // A new page opens its own list with the search still in focus.
-        let id = format!("alert-to-{}", self.page);
+        let id = format!("alert-to-{}", self.list_generation);
         let mut picker = StaffInlinePicker {
             id: &id,
             label: "To",
@@ -138,6 +138,9 @@ impl Compose {
         let text = |k: &str| value[k].as_str().unwrap_or_default().trim();
         match text("type") {
             "choose_recipient" => {
+                if self.editing {
+                    self.list_generation += 1;
+                }
                 self.editing = true;
                 self.query.clear();
                 self.page = 1;
@@ -150,27 +153,35 @@ impl Compose {
                     .take(staff_choices::STAFF_SEARCH_MAX)
                     .collect()
             }
-            "pick_recipient" => {
-                let (hits, more) = self.choices(db, scope).await?;
-                match text("record") {
-                    "next" => {
-                        if more {
-                            self.page += 1;
-                        }
-                        return Ok(false);
+            "pick_recipient" => match text("record") {
+                "next" => {
+                    if self.choices(db, scope).await?.1 {
+                        self.page += 1;
                     }
-                    "previous" if self.page > 1 => {
-                        self.page -= 1;
-                        return Ok(false);
-                    }
-                    _ => {}
+                    self.list_generation += 1;
                 }
-                let id = bilibi_ui::params::positive_id(value["record"].as_str())
-                    .ok_or(Error::Invalid)?;
-                self.selected = hits.into_iter().find(|c| c.id == id);
-                self.editing = self.selected.is_none();
-                self.error.clear();
-            }
+                "previous" => {
+                    if self.page > 1 {
+                        self.page -= 1;
+                    }
+                    self.list_generation += 1;
+                }
+                _ => {
+                    let id = bilibi_ui::params::positive_id(value["record"].as_str())
+                        .ok_or(Error::Invalid)?;
+                    self.selected = self
+                        .choices(db, scope)
+                        .await?
+                        .0
+                        .into_iter()
+                        .find(|c| c.id == id);
+                    self.editing = self.selected.is_none();
+                    if self.editing {
+                        self.list_generation += 1;
+                    }
+                    self.error.clear();
+                }
+            },
             "send_alert" => {
                 let Some(to) = self.selected.as_ref().filter(|_| !self.editing) else {
                     self.error = "Choose a colleague.".into();
