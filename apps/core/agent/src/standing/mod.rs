@@ -78,12 +78,12 @@ async fn works_in(
     working: &Scope,
     company: Option<i64>,
 ) -> Result<bool, Error> {
+    if connection.client_id == PROVIDER_CLIENT {
+        return Ok(company.is_some() && working.current_company().map(|c| c.get()) == company);
+    }
     let Some(company) = company else {
         return Ok(true);
     };
-    if connection.client_id == PROVIDER_CLIENT {
-        return Ok(working.current_company().map(|c| c.get()) == Some(company));
-    }
     let company = OrganisationId::new(company).map_err(|_| Error::Internal)?;
     match access
         .authentication
@@ -115,7 +115,7 @@ pub(crate) async fn can_run(
 }
 
 /// Whether `app` is kept out of `company` only by that company's own sign-in,
-/// so the page can say to sign in through it before connecting again.
+/// so the page can say to connect the app again from this session.
 pub(crate) async fn needs_company_sign_in(
     access: &AgentAccess,
     client: &(impl GenericClient + bilibi_tenancy::ProofClient),
@@ -127,10 +127,10 @@ pub(crate) async fn needs_company_sign_in(
     };
     let company = OrganisationId::new(company).map_err(|_| Error::Internal)?;
     match working(access, client, app).await? {
-        Some((_, working)) => {
+        Some((connection, working)) if connection.client_id != PROVIDER_CLIENT => {
             Ok(!bilibi_tenancy::satisfies_sign_in(client, &working, company).await?)
         }
-        None => Ok(false),
+        _ => Ok(false),
     }
 }
 
