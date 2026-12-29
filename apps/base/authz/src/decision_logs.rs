@@ -244,7 +244,7 @@ pub async fn list(
         return Err(Error::Invalid);
     }
     let tenant = scope.tenant();
-    let pattern = format!("%{}%", escape_like(search));
+    let pattern = bilibi_database::like_contains(search);
     let reasons = reasons_matching(search);
     let mut filters = vec!["tenant_id=$1".to_owned()];
     let mut params: Vec<&(dyn ToSql + Sync)> = vec![&tenant];
@@ -326,16 +326,4 @@ pub async fn list(
             .collect(),
         total_entries: u64::try_from(total).unwrap_or(0),
     })
-}
-
-/// Search text is literal: `%`, `_` and `\` match themselves.
-pub(crate) fn escape_like(text: &str) -> String {
-    let mut escaped = String::with_capacity(text.len());
-    for character in text.chars() {
-        if matches!(character, '%' | '_' | '\\') {
-            escaped.push('\\');
-        }
-        escaped.push(character);
-    }
-    escaped
 }

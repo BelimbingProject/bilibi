@@ -383,7 +383,7 @@ async fn read_page(
         Box::new(scope.user()),
         Box::new(scope.current_company().map(|company| company.get())),
         Box::new(params.status.clone()),
-        Box::new(format!("%{}%", crate::organisation::escape_like(&params.q))),
+        Box::new(bilibi_database::like_contains(&params.q)),
     ];
     let columns: &[&str] = match search_fields {
         SearchFields::All => &["name", "code", "legal_name", "email", "jurisdiction"],
@@ -473,7 +473,7 @@ async fn read_page(
             _ => return Err(Error::Invalid.into()),
         };
         let value = if filter.operator == "contains" {
-            format!("%{}%", crate::organisation::escape_like(&filter.value))
+            bilibi_database::like_contains(&filter.value)
         } else {
             filter.value.clone()
         };

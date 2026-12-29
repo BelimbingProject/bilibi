@@ -102,21 +102,16 @@ impl Subject {
     /// as its digits (match it against text with every non-digit removed, so
     /// `+60 12-345 6789` is found). `%`, `_` and `\` are escaped.
     pub fn patterns(&self) -> (Vec<String>, Vec<String>) {
-        let like = |value: &str| {
-            let escaped = value
-                .replace('\\', "\\\\")
-                .replace('%', "\\%")
-                .replace('_', "\\_");
-            format!("%{escaped}%")
-        };
         let (mut emails, mut phones) = (Vec::new(), Vec::new());
         for identifier in &self.identifiers {
             match identifier {
-                Identifier::Email(value) if !value.is_empty() => emails.push(like(value)),
+                Identifier::Email(value) if !value.is_empty() => {
+                    emails.push(bilibi_database::like_contains(value))
+                }
                 Identifier::Phone(value) => {
                     let digits: String = value.chars().filter(char::is_ascii_digit).collect();
                     if digits.len() >= 6 {
-                        phones.push(like(&digits));
+                        phones.push(bilibi_database::like_contains(&digits));
                     }
                 }
                 Identifier::Email(_) => {}

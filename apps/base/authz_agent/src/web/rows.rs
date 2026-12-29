@@ -24,16 +24,16 @@ impl ScheduleRow {
     }
 
     pub(super) fn matches(&self, search: &str) -> bool {
-        search.is_empty()
-            || [
+        bilibi_ui::matches_search(
+            search,
+            &[
                 &self.name,
                 &self.task,
                 &self.owner,
                 &self.task_raw,
                 &self.owner_raw,
-            ]
-            .iter()
-            .any(|value| value.to_lowercase().contains(search))
+            ],
+        )
     }
 
     pub(super) fn sort_key(&self, key: &str) -> &str {
@@ -68,20 +68,15 @@ impl EventRow {
     }
 
     pub(super) fn matches(&self, search: &str) -> bool {
-        search.is_empty()
-            || [
-                &self.key,
-                &self.subscriber,
-                &self.events,
-                &self.owner,
-                &self.owner_raw,
-            ]
-            .iter()
-            .any(|value| value.to_lowercase().contains(search))
-            || self
-                .events_raw
-                .iter()
-                .any(|event| event.to_lowercase().contains(search))
+        let mut fields: Vec<&str> = vec![
+            &self.key,
+            &self.subscriber,
+            &self.events,
+            &self.owner,
+            &self.owner_raw,
+        ];
+        fields.extend(self.events_raw.iter().map(String::as_str));
+        bilibi_ui::matches_search(search, &fields)
     }
 
     pub(super) fn sort_key(&self, key: &str) -> &str {

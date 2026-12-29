@@ -58,13 +58,7 @@ fn pattern(q: &Option<String>) -> Option<String> {
     q.as_deref()
         .map(str::trim)
         .filter(|q| !q.is_empty())
-        .map(|q| format!("%{}%", escape_like(q)))
-}
-/// LIKE metacharacters are literal: search is a case-insensitive substring.
-fn escape_like(text: &str) -> String {
-    text.replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_")
+        .map(bilibi_database::like_contains)
 }
 const MATCHES: &str = "(label ILIKE $2 OR line1 ILIKE $2 OR locality ILIKE $2 OR postcode ILIKE $2 OR country_iso ILIKE $2)";
 

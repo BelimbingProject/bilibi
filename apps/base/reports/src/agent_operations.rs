@@ -218,14 +218,12 @@ impl ReadHandler for Read {
                     let offset = (page - 1).saturating_mul(page_size);
                     let (list, total) = if input["built_in"].as_bool() == Some(true) {
                         // Built-ins are few and in code: searched and paged here.
-                        let wanted = search.to_lowercase();
                         let all: Vec<_> = reports
                             .builtins(db, scope)
                             .await?
                             .into_iter()
                             .filter(|r| {
-                                r.name.to_lowercase().contains(&wanted)
-                                    || r.description.to_lowercase().contains(&wanted)
+                                bilibi_ui::matches_search(search, &[&r.name, &r.description])
                             })
                             .collect();
                         let total = all.len() as u64;

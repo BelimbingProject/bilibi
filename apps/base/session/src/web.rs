@@ -859,27 +859,18 @@ impl Own {
         let current = self.core.sessions.identify(&**client, scope).await?;
         let display = self.display(&**client, scope).await?;
         self.rows = self.core.sessions.own_sessions(&**client, scope).await?;
-        let query = self.state.search.trim().to_lowercase();
         let mut visible: Vec<OwnSummary> = self
             .rows
             .iter()
             .filter(|row| {
-                query.is_empty()
-                    || client_name(row.user_agent.as_deref())
-                        .to_lowercase()
-                        .contains(&query)
-                    || row
-                        .ip_address
-                        .as_deref()
-                        .unwrap_or_default()
-                        .to_lowercase()
-                        .contains(&query)
-                    || row
-                        .place
-                        .as_deref()
-                        .unwrap_or_default()
-                        .to_lowercase()
-                        .contains(&query)
+                bilibi_ui::matches_search(
+                    &self.state.search,
+                    &[
+                        &client_name(row.user_agent.as_deref()),
+                        row.ip_address.as_deref().unwrap_or_default(),
+                        row.place.as_deref().unwrap_or_default(),
+                    ],
+                )
             })
             .cloned()
             .collect();

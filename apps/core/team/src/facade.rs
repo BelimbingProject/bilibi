@@ -143,17 +143,7 @@ pub struct Teams {
 }
 pub(crate) const COLUMNS: &str = "id,name,kind,parent_id,company_id,version";
 fn needle(search: &str) -> String {
-    format!(
-        "%{}%",
-        search
-            .trim()
-            .chars()
-            .take(200)
-            .collect::<String>()
-            .replace('\\', "\\\\")
-            .replace('%', "\\%")
-            .replace('_', "\\_")
-    )
+    bilibi_database::like_contains(&search.trim().chars().take(200).collect::<String>())
 }
 fn checked_text(value: &str, max: usize) -> Option<String> {
     let value = value.trim();

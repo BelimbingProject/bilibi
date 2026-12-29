@@ -295,15 +295,7 @@ impl QueryService {
             .read_only(true)
             .start()
             .await?;
-        let pattern = format!(
-            "%{}%",
-            query
-                .search
-                .trim()
-                .replace('\\', "\\\\")
-                .replace('%', "\\%")
-                .replace('_', "\\_")
-        );
+        let pattern = bilibi_database::like_contains(query.search.trim());
         let total = tx.query_one("SELECT count(*) FROM user_database_queries WHERE tenant_id=$1 AND user_id=$2 AND (name ILIKE $3 OR description ILIKE $3)", &[&actor.tenant(), &actor.user(), &pattern]).await?.get(0);
         let direction = if query.descending { "DESC" } else { "ASC" };
         let entries = tx.query(&format!("SELECT * FROM user_database_queries WHERE tenant_id=$1 AND user_id=$2 AND (name ILIKE $3 OR description ILIKE $3) ORDER BY {} {direction},id {direction} LIMIT $4 OFFSET $5", query.sort.column()), &[&actor.tenant(), &actor.user(), &pattern, &query.per_page, &offset]).await?.iter().map(saved).collect();

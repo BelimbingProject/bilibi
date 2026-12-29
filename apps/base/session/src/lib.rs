@@ -920,7 +920,7 @@ impl Sessions {
         }
         let search = match query.search.as_deref().map(str::trim) {
             Some(text) if text.chars().count() > MAX_SEARCH => return Err(Error::Invalid),
-            Some(text) if !text.is_empty() => Some(format!("%{}%", like_escape(text))),
+            Some(text) if !text.is_empty() => Some(bilibi_database::like_contains(text)),
             _ => None,
         };
         let idle = self.policy(client).await?.idle_seconds as f64;
@@ -1302,16 +1302,6 @@ impl Sessions {
         }
         Ok(scope)
     }
-}
-fn like_escape(text: &str) -> String {
-    let mut escaped = String::with_capacity(text.len());
-    for character in text.chars() {
-        if matches!(character, '%' | '_' | '\\') {
-            escaped.push('\\');
-        }
-        escaped.push(character);
-    }
-    escaped
 }
 inventory::submit! {
     bilibi_module_registry::Module {

@@ -176,19 +176,7 @@ fn listed(row: &tokio_postgres::Row) -> QuarantinedFile {
 /// `%text%` for ILIKE, the text's own wildcards escaped; `None` for no text.
 fn containing(text: &str) -> Option<String> {
     let text = text.trim();
-    if text.is_empty() {
-        return None;
-    }
-    let mut pattern = String::with_capacity(text.len() + 2);
-    pattern.push('%');
-    for character in text.chars() {
-        if matches!(character, '%' | '_' | '\\') {
-            pattern.push('\\');
-        }
-        pattern.push(character);
-    }
-    pattern.push('%');
-    Some(pattern)
+    (!text.is_empty()).then(|| bilibi_database::like_contains(text))
 }
 
 impl Media {

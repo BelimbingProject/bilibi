@@ -1194,14 +1194,15 @@ impl Editor {
                     && (keys.is_empty() || keyed)
             })
             .filter(|field| {
-                wanted.is_empty()
-                    || [field.editor.label, field.key, field.editor.help]
-                        .iter()
-                        .any(|text| text.to_lowercase().contains(&wanted))
-                    || (!field.encrypted()
-                        && !self.core.images.contains_key(field.key)
-                        && (form::input_value(field).to_lowercase().contains(&wanted)
-                            || displayed(field, false).to_lowercase().contains(&wanted)))
+                bilibi_ui::matches_search(
+                    &wanted,
+                    &[field.editor.label, field.key, field.editor.help],
+                ) || (!field.encrypted()
+                    && !self.core.images.contains_key(field.key)
+                    && bilibi_ui::matches_search(
+                        &wanted,
+                        &[&form::input_value(field), &displayed(field, false)],
+                    ))
             })
             .collect();
         let sort_key = self.list.sort_by.as_deref().unwrap_or("setting");

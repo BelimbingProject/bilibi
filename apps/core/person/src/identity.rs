@@ -117,13 +117,7 @@ pub async fn search(
         let work =
             bilibi_grid::query::text_search_sql(client, scope, "persons", CONTACT_SEARCH_PATHS)
                 .await?;
-        let pattern = format!(
-            "%{}%",
-            needle
-                .replace('\\', "\\\\")
-                .replace('%', "\\%")
-                .replace('_', "\\_")
-        );
+        let pattern = bilibi_database::like_contains(&needle);
         args.push(Box::new(scope.user()));
         args.push(Box::new(
             scope.current_company().map(|company| company.get()),

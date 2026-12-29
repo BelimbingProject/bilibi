@@ -423,13 +423,7 @@ pub(crate) async fn list(
     bilibi_authz::authorize_key(client, scope, HOLD_VIEW).await?;
     let search = search.trim();
     let number = search.parse::<i64>().ok();
-    let pattern = format!(
-        "%{}%",
-        search
-            .replace('\\', "\\\\")
-            .replace('%', "\\%")
-            .replace('_', "\\_")
-    );
+    let pattern = bilibi_database::like_contains(search);
     let (record_kinds, record_ids): (Vec<&str>, Vec<i64>) = shown
         .records
         .iter()

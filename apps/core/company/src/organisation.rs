@@ -1239,14 +1239,6 @@ pub async fn search(
         .collect();
     Ok(SearchPage { entries, total })
 }
-/// LIKE metacharacters are literal: search is a case-insensitive substring.
-pub fn escape_like(value: &str) -> String {
-    value
-        .replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_")
-}
-
 impl Company {
     /// The JSON shape of a company for audit and agent results, masked fields
     /// already replaced by the mask text.

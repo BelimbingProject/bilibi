@@ -566,16 +566,7 @@ impl Products {
 
 /// An ILIKE pattern that finds `text` anywhere, with its wildcards escaped.
 fn contains(text: &str, max: usize) -> String {
-    format!(
-        "%{}%",
-        text.trim()
-            .chars()
-            .take(max)
-            .collect::<String>()
-            .replace('\\', "\\\\")
-            .replace('%', "\\%")
-            .replace('_', "\\_")
-    )
+    bilibi_database::like_contains(&text.trim().chars().take(max).collect::<String>())
 }
 
 /// A new product code holds only letters, digits and `-`, `_`, `.` or `/`
