@@ -2167,15 +2167,30 @@ async fn main() {
         .get(0)
     };
 
-    // Two messages about the person that hold no email or phone number, and one
-    // about somebody else: only the first two belong to the request.
-    let about_ids = ["1".repeat(32), "2".repeat(32), "3".repeat(32)];
+    // Messages that hold no email or phone number: two about the person, one
+    // about a contact since merged into them, and one about somebody else.
+    // Only the first three belong to the request.
+    let about_ids = [
+        "1".repeat(32),
+        "2".repeat(32),
+        "3".repeat(32),
+        "4".repeat(32),
+    ];
+    let merged = person_id.get() + 7_000_000;
     {
         let c = db.get().await.expect("db");
+        c.execute(
+            "INSERT INTO base_records_redirects(tenant_id,kind,from_id,to_id) \
+             VALUES($1,'person',$2::bigint::text,$3::bigint::text)",
+            &[&scope_a.tenant(), &merged, &person_id.get()],
+        )
+        .await
+        .expect("a contact merged into the person");
         for (id, about, body) in [
             (&about_ids[0], person_id.get(), "Linked question"),
             (&about_ids[1], person_id.get(), "Linked answer"),
             (&about_ids[2], person_id.get() + 1, "Unlinked question"),
+            (&about_ids[3], merged, "Merged question"),
         ] {
             c.execute(
                 "INSERT INTO core_agent_chat_messages \
@@ -2260,6 +2275,7 @@ async fn main() {
             ensure(
                 records_text.contains("Linked question")
                     && records_text.contains("Linked answer")
+                    && records_text.contains("Merged question")
                     && !records_text.contains("Unlinked question"),
                 &format!(
                     "the export holds the messages about this person only (got={records_text})"
@@ -2336,7 +2352,7 @@ async fn main() {
                 && loc
                     .kinds
                     .iter()
-                    .any(|kind| kind.kind == "core/agent.chat_message" && kind.by_person == 2)
+                    .any(|kind| kind.kind == "core/agent.chat_message" && kind.by_person == 3)
         }),
         "locate must count the messages about the person",
     );
@@ -2509,6 +2525,7 @@ async fn main() {
                         ("[erased]".to_owned(), true),
                         ("[erased]".to_owned(), true),
                         ("Unlinked question".to_owned(), false),
+                        ("[erased]".to_owned(), true),
                     ],
                 &format!("erasure reaches the messages about the person only: {linked:?}"),
             );

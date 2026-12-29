@@ -566,7 +566,7 @@ impl Search {
         let company = scope.current_company().map(|company| company.get());
         let pattern = prefix.unwrap_or_default();
         let plain = terms.plain.as_deref().unwrap_or_default();
-        let survivors_sql = self.records.survivors_sql();
+        let survivors_sql = bilibi_records::Records::survivors_sql();
         let (filter, limit, offset) = match mode {
             Mode::Suggest => (String::new(), 0i64, 0i64),
             Mode::Page {

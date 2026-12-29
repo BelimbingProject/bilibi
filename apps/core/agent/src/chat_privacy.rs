@@ -17,6 +17,7 @@ use bilibi_queue::{
     Execution, Handler as QueueHandler, HandlerBinding, HandlerFuture as QueueFuture, Outcome,
     Worker, CAPABILITY_POLICIES, HANDLERS, WORKERS,
 };
+use bilibi_records::Records;
 use bilibi_schedule::{
     worker, Definition, Misfire, Overlap, Reach, Schedule, DEFINITIONS, EXECUTE, TENANT_POLICY,
 };
@@ -44,10 +45,19 @@ macro_rules! provenance {
     };
 }
 
-/// The messages about the person `$2` and the replies to them, as Documents
-/// finds a person's documents.
-const LINKED: &str = "tenant_id=$1 AND erased_at IS NULL \
-     AND about_kind='person' AND about_id=$2::bigint::text";
+/// Whether a message is about the person `$n` or a contact merged into them.
+fn about_person(n: usize) -> String {
+    let survivors = Records::survivors_sql();
+    format!(
+        "(about_kind IS NOT DISTINCT FROM 'person' AND (about_id=${n}::bigint::text OR about_id IN \
+         (SELECT r.from_id FROM ({survivors}) r WHERE r.tenant_id=$1 AND r.kind='person' AND r.to_id=${n}::bigint::text)))"
+    )
+}
+
+/// The messages about the person `$2` and the replies to them.
+fn linked() -> String {
+    format!("tenant_id=$1 AND erased_at IS NULL AND {}", about_person(2))
+}
 
 /// The messages a request acts on: those about its person, and those the
 /// operator confirmed.
@@ -60,7 +70,10 @@ async fn message_ids(
     ids.extend(
         client
             .query(
-                &format!("SELECT seq FROM core_agent_chat_messages WHERE {LINKED}"),
+                &format!(
+                    "SELECT seq FROM core_agent_chat_messages WHERE {}",
+                    linked()
+                ),
                 &[&scope.tenant(), &subject.person.get()],
             )
             .await?
@@ -73,9 +86,12 @@ async fn message_ids(
 }
 
 /// Messages that match only an email or phone number, not those about `$4`.
-fn matching() -> &'static str {
-    "tenant_id=$1 AND erased_at IS NULL \
-     AND (about_kind IS DISTINCT FROM 'person' OR about_id<>$4::bigint::text) AND (body ILIKE ANY($2) OR regexp_replace(body,'[^0-9]','','g') LIKE ANY($3))"
+fn matching() -> String {
+    format!(
+        "tenant_id=$1 AND erased_at IS NULL AND NOT {} \
+         AND (body ILIKE ANY($2) OR regexp_replace(body,'[^0-9]','','g') LIKE ANY($3))",
+        about_person(4)
+    )
 }
 
 fn title_matching() -> &'static str {
@@ -103,7 +119,10 @@ impl Handler for ChatStore {
             let person = subject.person.get();
             let linked: i64 = client
                 .query_one(
-                    &format!("SELECT count(*) FROM core_agent_chat_messages WHERE {LINKED}"),
+                    &format!(
+                        "SELECT count(*) FROM core_agent_chat_messages WHERE {}",
+                        linked()
+                    ),
                     &[&scope.tenant(), &person],
                 )
                 .await?

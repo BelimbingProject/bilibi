@@ -46,10 +46,10 @@ impl ReferenceMatch {
 
 impl Records {
     /// Owner-built read-only relation of `(tenant_id, kind, from_id, to_id)`
-    /// for merged record redirects, so Base callers such as Search can map
-    /// stored references to survivors in SQL without naming `base/records`
-    /// storage directly. Apply the tenant and kind predicates in the query.
-    pub fn survivors_sql(&self) -> &'static str {
+    /// for merged record redirects, so callers such as Search and personal-data
+    /// stores can map stored references to survivors in SQL without naming
+    /// `base/records` storage directly. Apply the tenant and kind predicates in the query.
+    pub fn survivors_sql() -> &'static str {
         SURVIVORS_SQL
     }
 
