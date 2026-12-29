@@ -73,9 +73,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request or to main cancels its older run. A scheduled
+# run and a hand-started run keep groups of their own, so no push cancels them.
 concurrency:
-  group: walkthroughs-${{ github.event.pull_request.number || github.event.schedule || github.ref }}-${{ inputs.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: walkthroughs-${{ github.event.pull_request.number || github.event.schedule || github.ref }}-${{ inputs.ref }}${{ github.event_name == 'workflow_dispatch' && '-hand' || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
 
 env:
   # Debug info dominates compile and link time, and the walkthroughs do not read it.
@@ -390,7 +392,10 @@ jobs:
   main-alert:
     name: Alert on main
     needs: [decide, build, walkthroughs]
-    if: always() && github.ref == 'refs/heads/main'
+    # A superseded run still alerts for a job that had already failed.
+    if: >-
+      always() && github.ref == 'refs/heads/main' &&
+      (!cancelled() || contains(needs.*.result, 'failure'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -463,7 +468,8 @@ jobs:
   required:
     name: Run the walkthroughs
     needs: [decide, build, walkthroughs]
-    if: always()
+    # Not for a superseded main run, which would report a failure nobody has.
+    if: always() && !(cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

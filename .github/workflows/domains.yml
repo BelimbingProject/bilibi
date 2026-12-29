@@ -42,9 +42,14 @@ on:
 permissions:
   contents: read
 
-# Let each run finish. Editing a PR can start another run on the same commit;
-# cancelling the first before its matrix expands leaves a cancelled placeholder
-# check on that commit even when the new run passes.
+# A newer push to main cancels the older push run: it checks the whole of main
+# again, and waiting runs otherwise hold the runners pull requests need. Every
+# other run has a group of its own and finishes. Editing a PR can start another
+# run on the same commit; cancelling the first before its matrix expands leaves a
+# cancelled placeholder check on that commit even when the new run passes.
+concurrency:
+  group: domains-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main' || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
 jobs:
   catalogue:
@@ -297,7 +302,8 @@ jobs:
   compatibility:
     name: Official compatibility
     needs: [catalogue, domain]
-    if: always()
+    # Not for a superseded main run, which would report a failure nobody has.
+    if: always() && !(cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
