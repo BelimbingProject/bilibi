@@ -38,7 +38,7 @@ pub async fn recover(pool: &bilibi_database_pool::Pool, args: &[String]) -> Resu
         &std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://localhost:3000".into()),
     )?;
     match app.user.recover_identity_email(db, old, new).await.map_err(report)? {
-        IdentityRecovery::Recovered => println!("Recovered the portable sign-in from {old} to {new}, removed its password, signed it out everywhere and queued instructions for the new address."),
+        IdentityRecovery::Recovered => println!("Recovered sign-in from {old} to {new}, removed the password and signed out all sessions."),
         IdentityRecovery::Unchanged => println!("The portable sign-in already uses {new}. Nothing changed."),
     }
     Ok(())

@@ -183,15 +183,13 @@ impl UserService {
         )
         .await?;
         let sessions = self.sessions.clone();
-        let mailer = self.mailer.clone();
-        let background = self.background.clone();
         let next = if active {
             format!(
-                "Request a new password here.\n{}/forgot-password",
+                "Request a password reset link.\n{}/forgot-password",
                 self.origin
             )
         } else if has_membership {
-            "Ask your administrator to restore workspace access before you request a new password."
+            "Ask your administrator to restore workspace access before you reset your password."
                 .to_owned()
         } else {
             "Ask your workspace administrator to invite you at this address.".to_owned()
@@ -201,18 +199,16 @@ impl UserService {
             "Your Bilibi sign-in email was recovered",
             format!("A server administrator changed your Bilibi sign-in email to this address. Every existing session was signed out and the old password was removed.\n\n{next}\n"),
         );
-        tx.after_commit(move || {
-            sessions.announce(ended);
-            background.spawn("the identity recovery notice", move |mut db| async move {
-                if let Err(error) = mailer.deliver(&mut db, &message).await {
-                    bilibi_module_registry::server_log!(
-                        Warning,
-                        "mail: identity recovery notice was not delivered: {error}"
-                    );
-                }
-            });
-        });
+        tx.after_commit(move || sessions.announce(ended));
         tx.commit().await?;
+        // The server command exits as soon as we return. A background delivery
+        // can be cancelled on exit, and a mail failure cannot undo the recovery.
+        if let Err(error) = self.mailer.deliver(db, &message).await {
+            bilibi_module_registry::server_log!(
+                Warning,
+                "Sign-in recovered but the notice could not be sent. Contact the account holder directly. Mail error: {error}"
+            );
+        }
         Ok(IdentityRecovery::Recovered)
     }
 

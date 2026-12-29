@@ -971,14 +971,38 @@ async fn main() -> Outcome<()> {
         "the new holder sets a password and signs in",
     )?;
 
+    // The command exits when recovery returns. Check the mailbox without polling.
+    let notice = |address: &str| -> Outcome<String> {
+        for entry in mailbox.entries()? {
+            let wire = mailbox.read(&entry.id)?;
+            let mail = parse(wire.as_bytes(), &ParseLimits::default())?;
+            if mail.to.iter().any(|to| to.email == address) {
+                return mail.text.ok_or_else(|| "no recovery instructions".into());
+            }
+        }
+        Err("no recovery notice before the command exits".into())
+    };
     let sky_sign_in = sign_in_of(sky).await?;
     users
         .recover_identity_email(db, &sky_sign_in, "sky-contact@company.test")
         .await?;
+    check(
+        notice("sky-contact@company.test")?.contains("/forgot-password"),
+        "an active member gets the password reset page",
+    )?;
     let account = users.account(db, &scope, sky).await?;
     check(
         account.email == "sky-contact@company.test" && account.email_verified,
         "recovery to the existing work email shows it as verified",
+    )?;
+    users.remove_membership(db, &scope, sky).await?;
+    users
+        .recover_identity_email(db, "sky-contact@company.test", "sky-new@company.test")
+        .await?;
+    let body = notice("sky-new@company.test")?;
+    check(
+        body.contains("invite you") && !body.contains("/forgot-password"),
+        "after the last membership is removed, the notice asks for an invitation",
     )?;
     Ok(())
 }
