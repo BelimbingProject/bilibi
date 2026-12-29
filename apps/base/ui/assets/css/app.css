@@ -814,6 +814,7 @@ body:has(#app-shell[data-framed="true"]) {
   [data-pagination] button,
   [data-pagination] select,
   [data-table-customize] > button[aria-controls],
+  [data-hook^="Inline"] [data-role="trigger"],
   .ui-compact-controls .ui-field:not(:where(dialog:not([data-filter-sheet])) .ui-field) {
     min-height: var(--spacing-control);
   }
@@ -824,7 +825,8 @@ body:has(#app-shell[data-framed="true"]) {
   .ui-tab-scroll,
   [data-tab],
   [data-pagination] button,
-  [data-table-customize] > button[aria-controls] {
+  [data-table-customize] > button[aria-controls],
+  [data-hook^="Inline"] [data-role="trigger"] {
     min-width: var(--spacing-control);
   }
 
