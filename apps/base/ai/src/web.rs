@@ -23,8 +23,8 @@ use bilibi_ui::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest,
     },
-    params, status_badge, BadgeKind, BuiltinColumn, Button, ColumnType, EmptyState, Facts,
-    FilterToolbar, FlexRow, Html, Instant, ListSpec, ListState, PageCounts, Pagination, TableEmpty,
+    params, status_badge, BadgeKind, BuiltinColumn, ColumnType, EmptyState, Facts, FilterToolbar,
+    FlexRow, Html, Instant, ListSpec, ListState, PageCounts, Pagination, TableEmpty,
     ToolbarControl,
 };
 use jiff::Timestamp;
@@ -214,7 +214,7 @@ struct IndexView {
 #[template(path = "interaction.html")]
 struct ShowView<'a> {
     interaction_id: &'a str,
-    all_link: Html,
+    back_href: &'a str,
     facts: Html,
 }
 
@@ -313,7 +313,7 @@ impl Index {
                 .any(|field| field.column == Some(shown.id.as_str()))
                 && !row.slots.contains_key(&shown.id)
         }) {
-            for (field, value) in interaction_facts(display, interaction, "interaction-at")? {
+            for (field, value) in interaction_facts(display, interaction, None, "interaction-at")? {
                 if let Some(column) = field.column {
                     row.slots.entry(column.into()).or_insert(value);
                 }
@@ -365,7 +365,7 @@ impl Index {
                     "search",
                     "Search AI interactions",
                     &form["search"],
-                    "Module, provider, model, person ID or principal",
+                    "Module, provider, model or actor",
                 ),
                 ToolbarControl::select(
                     "interaction-status",
@@ -502,21 +502,28 @@ impl LiveState<Scope, Error> for Index {
 }
 
 /// The record page: read-only metadata.
-async fn show(db: &Db, pages: &Pages, scope: &Scope, id: &str) -> Result<String> {
-    let client = db.get().await?;
-    let interaction = pages.ai.interaction(&**client, scope, id).await?;
-    let display = pages.context(&**client, scope).await?;
+async fn show(db: &mut Db, pages: &Pages, scope: &Scope, id: &str) -> Result<String> {
+    let (interaction, display) = {
+        let client = db.get().await?;
+        let interaction = pages.ai.interaction(&**client, scope, id).await?;
+        let display = pages.context(&**client, scope).await?;
+        (interaction, display)
+    };
+    let names = INTERACTIONS
+        .names(
+            db,
+            scope,
+            &REFERENCES,
+            std::slice::from_ref(&interaction.id),
+        )
+        .await?;
+    let row_names = names.get(&interaction.id);
     ShowView {
         interaction_id: &interaction.id,
-        all_link: render(Button {
-            href: INDEX_PATH,
-            id: "interaction-all",
-            body: Html::text("All interactions"),
-            ..Button::default()
-        })?,
+        back_href: INDEX_PATH,
         facts: render(Facts {
             id: "interaction-facts",
-            items: interaction_facts(&display, &interaction, "interaction-at")?
+            items: interaction_facts(&display, &interaction, row_names, "interaction-at")?
                 .into_iter()
                 .map(|(field, value)| field.fact(value))
                 .collect(),
@@ -541,7 +548,7 @@ impl Page<Scope, Error> for Pages {
     fn title(&self, operation: &str) -> Option<&'static str> {
         Some(match operation {
             "interactions" => "AI Interactions",
-            "interaction" => "AI Interaction",
+            "interaction" => "AI interaction",
             _ => return None,
         })
     }
@@ -595,7 +602,7 @@ bilibi_ui::record_fields! { "base/ai", pub(crate) mod fields {
     CREATED_AT: bilibi_ui::RecordField::new("created_at", "Time", bilibi_ui::RecordFieldType::DateTime),
     TENANT: bilibi_ui::RecordField::new("tenant", "Tenant", bilibi_ui::RecordFieldType::String),
     COMPANY: bilibi_ui::RecordField::new("company", "Company", bilibi_ui::RecordFieldType::String),
-    PERSON: bilibi_ui::RecordField::new("person", "Person / principal", bilibi_ui::RecordFieldType::String).excluded("The default Person / principal column shows it"),
+    PERSON: bilibi_ui::RecordField::new("person", "Actor", bilibi_ui::RecordFieldType::String).excluded("The default Actor column shows it"),
     CONNECTION: bilibi_ui::RecordField::new("connection", "Agent connection", bilibi_ui::RecordFieldType::String),
     IMPERSONATOR: bilibi_ui::RecordField::new("impersonator", "Impersonator", bilibi_ui::RecordFieldType::String),
     INPUT_CHARACTERS: bilibi_ui::RecordField::new("input_characters", "Characters sent", bilibi_ui::RecordFieldType::Integer),
@@ -606,8 +613,10 @@ bilibi_ui::record_fields! { "base/ai", pub(crate) mod fields {
 fn interaction_facts(
     display: &DisplayContext,
     interaction: &Interaction,
+    names: Option<&BTreeMap<String, String>>,
     time_id: &str,
 ) -> Result<Vec<(bilibi_ui::RecordField, Html)>> {
+    let named = |column: &str| names.and_then(|map| map.get(column)).map(String::as_str);
     let outcome = match interaction.reason.as_deref() {
         None => "Generated".to_owned(),
         Some(reason) => format!("Unavailable ({})", reason.replace('_', " ")),
@@ -618,6 +627,11 @@ fn interaction_facts(
             text: id,
         })?,
         None => dash(None),
+    };
+    let person = match (interaction.principal.as_deref(), named("user_id")) {
+        (Some(principal), _) => format!("System · {principal}"),
+        (None, Some(name)) => name.to_owned(),
+        (None, None) => actor(interaction),
     };
     Ok(vec![
         (fields::MODULE, Html::text(&interaction.module)),
@@ -637,12 +651,22 @@ fn interaction_facts(
         ),
         (
             fields::TENANT,
-            Html::text(&interaction.tenant_id.to_string()),
+            Html::text(named("tenant_id").unwrap_or(&interaction.tenant_id.to_string())),
         ),
-        (fields::COMPANY, number(interaction.company_id)),
-        (fields::PERSON, Html::text(&actor(interaction))),
-        (fields::CONNECTION, number(interaction.connection_id)),
-        (fields::IMPERSONATOR, number(interaction.impersonator_id)),
+        (
+            fields::COMPANY,
+            named("company_id").map_or_else(|| number(interaction.company_id), Html::text),
+        ),
+        (fields::PERSON, Html::text(&person)),
+        (
+            fields::CONNECTION,
+            named("connection_id").map_or_else(|| number(interaction.connection_id), Html::text),
+        ),
+        (
+            fields::IMPERSONATOR,
+            named("impersonator_id")
+                .map_or_else(|| number(interaction.impersonator_id), Html::text),
+        ),
         (
             fields::INPUT_CHARACTERS,
             number(Some(interaction.input_characters)),
