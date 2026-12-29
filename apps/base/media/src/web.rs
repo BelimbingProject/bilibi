@@ -17,6 +17,7 @@ use bilibi_agent_api::{
 use bilibi_authz::effective_capabilities;
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy, Format, Precision};
+use bilibi_grid::KeptColumns;
 use bilibi_locale::{grouped, Locales};
 use bilibi_module_registry::{
     contributions::{Access, Method, PageWrites, Pending, Route, PAGE_WRITES, ROUTES},
@@ -114,6 +115,8 @@ fn builtins() -> Vec<BuiltinColumn> {
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
 pub(crate) struct Pages {
+    /// Where each account's arrangement of a list is kept.
+    pub views: std::sync::Arc<bilibi_grid::PageViews>,
     pub media: Arc<Media>,
     pub contracts: Arc<PageContracts>,
     pub display: Arc<DisplayPolicy>,
@@ -175,7 +178,7 @@ struct Request {
 struct Index {
     pages: Pages,
     state: ListState,
-    columns: ListColumns,
+    columns: KeptColumns,
     rows_changed: bool,
     /// The files last shown: a request names one of these.
     rows: Vec<crate::QuarantinedFile>,
@@ -195,12 +198,17 @@ fn reason(code: Option<&str>) -> Option<&'static str> {
 
 impl Index {
     fn new(pages: Pages, query: &HashMap<String, String>) -> Result<Self> {
+        let views = pages.views.clone();
         Ok(Self {
             pages,
             state: parse(query)?,
             // columns: SCANNED
-            columns: ListColumns::mount("media-quarantine", builtins())
-                .map_err(|_| Error::Internal)?,
+            columns: KeptColumns::later(
+                views.clone(),
+                "base-media-scanned",
+                ListColumns::mount("media-quarantine", builtins()).map_err(|_| Error::Internal)?,
+                &Default::default(),
+            ),
             rows_changed: true,
             rows: Vec::new(),
             request: None,
@@ -371,10 +379,16 @@ impl Index {
                     .map_err(Error::refused)?,
             ),
             "page" => self.state.put_page(get("page")),
-            "grid" => match self.columns.handle(
-                &params::string_values_checked(value, params::FIELD_LIMIT)
-                    .map_err(Error::refused)?,
-            ) {
+            "grid" => match self
+                .columns
+                .handle(
+                    db,
+                    scope,
+                    &params::string_values_checked(value, params::FIELD_LIMIT)
+                        .map_err(Error::refused)?,
+                )
+                .await
+            {
                 ColumnsOutcome::Sort(_) => return Err(Error::Invalid),
                 ColumnsOutcome::Update | ColumnsOutcome::Noop => self.rows_changed = false,
             },
@@ -416,6 +430,7 @@ impl Index {
     }
 
     async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        self.columns.ready(db, scope).await?;
         let pages = self.pages.clone();
         let client = db.get().await?;
         let locale = pages.locales.resolve(&**client, scope, None).await?.locale;

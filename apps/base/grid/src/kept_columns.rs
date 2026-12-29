@@ -32,6 +32,8 @@ pub struct KeptColumns {
     columns: ListColumns,
     views: Arc<PageViews>,
     page: String,
+    /// What this list's parameters start with in the address.
+    prefix: &'static str,
     /// The address named the arrangement, so it goes on naming it.
     carried: bool,
     /// The address of a list not yet [`ready`](Self::ready).
@@ -67,9 +69,17 @@ impl KeptColumns {
             columns,
             views,
             page: page.into(),
+            prefix: "",
             carried: false,
             pending: Some(query.clone()),
         }
+    }
+
+    /// Names the list's parameters `{prefix}cols` and `{prefix}z`, for the
+    /// second list of an address.
+    pub fn prefixed(mut self, prefix: &'static str) -> Self {
+        self.prefix = prefix;
+        self
     }
 
     /// Takes the arrangement a [`Self::later`] list is still waiting for. Does
@@ -96,9 +106,11 @@ impl KeptColumns {
         scope: &Scope,
         query: &HashMap<String, String>,
     ) -> Result<()> {
-        self.carried = query.contains_key("cols") || query.contains_key("z");
+        self.carried = ["cols", "z"]
+            .iter()
+            .any(|name| query.contains_key(&format!("{}{name}", self.prefix)));
         if self.carried {
-            self.columns.from_params(query);
+            self.columns.from_prefixed_params(self.prefix, query);
         } else {
             let kept = self.views.fetch(db, scope, &self.page).await?;
             self.columns
@@ -153,11 +165,11 @@ impl KeptColumns {
 
     /// The `cols` and `z` the address should carry.
     pub fn params(&self) -> HashMap<String, String> {
-        let mut params = self.columns.to_params();
+        let mut params = self.columns.to_prefixed_params(self.prefix);
         // An address that named the default columns keeps naming something, so
         // a reload shows them and not the kept arrangement.
         if self.carried && params.is_empty() {
-            params.insert("z".into(), DEFAULT_ZOOM.to_string());
+            params.insert(format!("{}z", self.prefix), DEFAULT_ZOOM.to_string());
         }
         params
     }

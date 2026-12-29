@@ -180,7 +180,7 @@ inventory::submit! {
                 Ok(partitions::Partitions::install(services.get("base/settings.store")?)?)
             } },
             Service { id: "base/audit_views.pages", factory: |services| {
-                Ok(Arc::new(PageService::<Scope, Error>(Arc::new(actions::Pages {
+                Ok(Arc::new(PageService::<Scope, Error>(Arc::new(actions::Pages { views: services.get(bilibi_grid::PAGE_VIEWS)?,
                     contracts: services.get(bilibi_agent_api::page::SERVICE)?,
                     display: services.get("base/datetime.display")?,
                     locales: services.get("base/locale.locales")?,
@@ -200,7 +200,7 @@ inventory::submit! {
                 }))))
             } },
             Service { id: "base/audit_views.mutations", factory: |services| {
-                Ok(Arc::new(PageService::<Scope, Error>(Arc::new(mutations::Pages {
+                Ok(Arc::new(PageService::<Scope, Error>(Arc::new(mutations::Pages { views: services.get(bilibi_grid::PAGE_VIEWS)?,
                     display: services.get("base/datetime.display")?,
                     locales: services.get("base/locale.locales")?,
                     directory: services.get("base/principal_directory.directory")?,

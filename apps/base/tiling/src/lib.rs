@@ -23,7 +23,7 @@ use std::sync::Arc;
 inventory::submit! {
     bilibi_module_registry::Module {
         id: "base/tiling", layer: bilibi_module_registry::Layer::Base,
-        dependencies: &["base/module_registry", "base/ui", "base/database", "base/tenancy", "base/authz", "base/menu", "base/settings", "base/agent_api", "base/labels"],
+        dependencies: &["base/module_registry", "base/grid", "base/ui", "base/database", "base/tenancy", "base/authz", "base/menu", "base/settings", "base/agent_api", "base/labels"],
         migrations: &[("base-tiling-001-remove-personal-layouts", include_str!("../migrations/001-remove-personal-layouts.sql"))], services: &[
             bilibi_module_registry::Service { id: "base/tiling.pages", factory: |services| {
                 // Services installs its catalog only after every factory has
@@ -42,7 +42,7 @@ inventory::submit! {
                 ));
                 agent::bind(layouts.clone())?;
                 Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(web::Pages::new(
-                    Arc::new(menu), layouts, services.get(bilibi_agent_api::page::SERVICE)?,
+                    Arc::new(menu), layouts, services.get(bilibi_agent_api::page::SERVICE)?, services.get(bilibi_grid::PAGE_VIEWS)?,
                 )))))
             }},
         ],

@@ -319,7 +319,7 @@ inventory::submit! {
             "base/principal_directory",
             "base/system",
             "base/tenancy",
-            "base/ui",
+            "base/grid", "base/ui",
         ],
         migrations: &[],
         services: &[
@@ -335,6 +335,7 @@ inventory::submit! {
                             services.get("base/locale.locales")?,
                             services.get("base/datetime.display")?,
                             services.get("base/perf.recorder")?,
+                            services.get(bilibi_grid::PAGE_VIEWS)?,
                             &catalog,
                             &modules,
                         )?,
@@ -351,6 +352,7 @@ inventory::submit! {
                             services.get("base/perf.recorder")?,
                             services.get("base/datetime.display")?,
                             services.get("base/locale.locales")?,
+                            services.get(bilibi_grid::PAGE_VIEWS)?,
                             &catalog,
                             Arc::new(DiagnosticsPageWriter(
                                 services.get(bilibi_agent_api::page::SERVICE)?,

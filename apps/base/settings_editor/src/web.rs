@@ -23,6 +23,7 @@ use askama::Template;
 use bilibi_agent_api::page::{Call, PageContracts};
 use bilibi_authz::authorize_operator;
 use bilibi_database::{Db, Error, MutationBoundary, Result};
+use bilibi_grid::KeptColumns;
 use bilibi_party_ids::OrganisationId;
 use bilibi_settings::{ScopeKind, Settings, Target};
 use bilibi_step_up::StepUp;
@@ -82,6 +83,8 @@ pub(super) use crate::access::{Picked, GLOBAL, GLOBAL_LABEL, TENANT, TENANT_LABE
 pub(crate) const PAGES: &str = "base/settings_editor.pages";
 
 pub struct Core {
+    /// Where each account's arrangement of a list is kept.
+    pub views: Arc<bilibi_grid::PageViews>,
     pub settings: Arc<Settings>,
     pub boundary: Arc<MutationBoundary>,
     pub parties: Arc<PartyProofs>,
@@ -111,7 +114,7 @@ struct Editor {
     /// The text typed into the scope picker; its companies are found for it.
     company_query: String,
     list: ListState,
-    columns: ListColumns,
+    columns: KeptColumns,
     editing: Option<String>,
     row_status: CommitStatus,
     /// The one line under the boxes after a refused submit. Empty when none.
@@ -140,6 +143,7 @@ impl Editor {
         db: &Db,
         scope: &Scope,
     ) -> Result<Self> {
+        let views = core.views.clone();
         let upload_limit = core
             .images
             .values()
@@ -178,14 +182,19 @@ impl Editor {
             company_query: String::new(),
             list: list(values)?,
             // no table: each row is a setting declared in code; its stored value depends on the chosen level
-            columns: ListColumns::mount(
-                "settings-table",
-                COLUMNS
-                    .iter()
-                    .map(|(key, label)| BuiltinColumn::new(key, label).sortable(key))
-                    .collect(),
-            )
-            .map_err(|_| Error::Internal)?,
+            columns: KeptColumns::later(
+                views.clone(),
+                "base-settings",
+                ListColumns::mount(
+                    "settings-table",
+                    COLUMNS
+                        .iter()
+                        .map(|(key, label)| BuiltinColumn::new(key, label).sortable(key))
+                        .collect(),
+                )
+                .map_err(|_| Error::Internal)?,
+                &Default::default(),
+            ),
             editing: None,
             row_status: CommitStatus::None,
             step_up_error: String::new(),
@@ -621,13 +630,19 @@ impl Editor {
             }
             "page" => self.list.put_page(get("page")),
             "grid" => {
-                if let ColumnsOutcome::Sort(key) = self.columns.handle(
-                    &bilibi_ui::params::string_values_checked(
-                        payload,
-                        bilibi_ui::params::FIELD_LIMIT,
+                if let ColumnsOutcome::Sort(key) = self
+                    .columns
+                    .handle(
+                        db,
+                        scope,
+                        &bilibi_ui::params::string_values_checked(
+                            payload,
+                            bilibi_ui::params::FIELD_LIMIT,
+                        )
+                        .map_err(Error::refused)?,
                     )
-                    .map_err(Error::refused)?,
-                ) {
+                    .await
+                {
                     self.list.next_sort(&key);
                 }
             }
@@ -1151,6 +1166,7 @@ impl Editor {
     }
 
     async fn render(&mut self, db: &Db, scope: &Scope) -> Result<String> {
+        self.columns.ready(db, scope).await?;
         let plan = self.plan(db, scope).await?;
         self.list
             .filters

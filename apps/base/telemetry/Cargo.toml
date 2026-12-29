@@ -20,6 +20,7 @@ bilibi-settings.workspace = true
 bilibi-table-columns.workspace = true
 bilibi-tenancy.workspace = true
 bilibi-ui.workspace = true
+bilibi-grid.workspace = true
 bytes.workspace = true
 getrandom.workspace = true
 inventory.workspace = true

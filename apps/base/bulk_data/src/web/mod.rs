@@ -44,6 +44,7 @@ const NEW: &str = "/imports/new";
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
 pub(crate) struct Pages {
+    views: Arc<bilibi_grid::PageViews>,
     bulk: Arc<BulkData>,
     contracts: Arc<PageContracts>,
     display: Arc<DisplayPolicy>,
@@ -54,6 +55,7 @@ pub(crate) struct Pages {
 impl Pages {
     pub(crate) fn new(services: &Services) -> bilibi_module_registry::Result<Self> {
         Ok(Self {
+            views: services.get(bilibi_grid::PAGE_VIEWS)?,
             bulk: services.get(crate::SERVICE)?,
             contracts: services.get(bilibi_agent_api::page::SERVICE)?,
             display: services.get("base/datetime.display")?,

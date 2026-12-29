@@ -25,6 +25,7 @@ bilibi-schedule.workspace = true
 bilibi-settings = { path = "../settings" }
 bilibi-tenancy = { path = "../tenancy" }
 bilibi-ui.workspace = true
+bilibi-grid.workspace = true
 jiff.workspace = true
 tokio-postgres.workspace = true
 tokio.workspace = true

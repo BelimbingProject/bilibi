@@ -180,7 +180,7 @@ bilibi_menu::contribute!(
 inventory::submit! {
     Module {
         id: "base/telemetry", layer: Layer::Base,
-        dependencies: &["base/agent_api", "base/authz", "base/database", "base/datetime", "base/integration", "base/locale", "base/menu", "base/module_registry", "base/residents", "base/settings", "base/table_columns", "base/tenancy", "base/ui"],
+        dependencies: &["base/agent_api", "base/authz", "base/database", "base/datetime", "base/integration", "base/locale", "base/menu", "base/module_registry", "base/residents", "base/settings", "base/table_columns", "base/tenancy", "base/grid", "base/ui"],
         migrations: &[
             ("base-telemetry-001-telemetry", include_str!("../migrations/001-telemetry.sql")),
             ("base-telemetry-002-reading-counts", include_str!("../migrations/002-reading-counts.sql")),
@@ -199,7 +199,7 @@ inventory::submit! {
             Service { id: LISTENER, factory: |services| {
                 Ok(Arc::new(ReaderService(Arc::new(reader::Listener(services.get(SERVICE)?)))))
             } },
-            Service { id: PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, Error>(Arc::new(web::Pages {
+            Service { id: PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, Error>(Arc::new(web::Pages { views: services.get(bilibi_grid::PAGE_VIEWS)?,
                 telemetry: services.get(SERVICE)?,
                 contracts: services.get(bilibi_agent_api::page::SERVICE)?,
                 display: services.get("base/datetime.display")?,

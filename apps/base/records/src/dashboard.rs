@@ -4,6 +4,7 @@ use crate::Records;
 use askama::Template;
 use bilibi_dashboard::{PanelArgs, PanelCache};
 use bilibi_database::{Db, Error, Result};
+use bilibi_grid::KeptColumns;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::*, params, BuiltinColumn, EmptyState, FlexRow, FlexTable, Html, ListColumns,
@@ -24,10 +25,12 @@ const SHOW: usize = 8;
 
 pub struct Pages {
     records: Arc<Records>,
+    /// Where each account's arrangement of a list is kept.
+    views: Arc<bilibi_grid::PageViews>,
 }
 impl Pages {
-    pub(crate) fn new(records: Arc<Records>) -> Self {
-        Self { records }
+    pub(crate) fn new(records: Arc<Records>, views: Arc<bilibi_grid::PageViews>) -> Self {
+        Self { records, views }
     }
 }
 
@@ -35,27 +38,37 @@ struct Panel {
     records: Arc<Records>,
     args: PanelArgs,
     cache: PanelCache,
-    columns: ListColumns,
+    columns: KeptColumns,
     framed: bool,
 }
 
 impl Panel {
-    fn new(records: Arc<Records>, request: &PageRequest<'_, Scope>) -> Result<Self> {
+    fn new(
+        records: Arc<Records>,
+        views: Arc<bilibi_grid::PageViews>,
+        request: &PageRequest<'_, Scope>,
+    ) -> Result<Self> {
         Ok(Self {
             records,
             args: PanelArgs::from_request(request)?,
             cache: PanelCache::default(),
             // columns: RECENTS
-            columns: ListColumns::mount(
-                "recently-opened",
-                vec![BuiltinColumn::new("record", "Record")],
-            )
-            .map_err(|_| Error::Internal)?,
+            columns: KeptColumns::later(
+                views.clone(),
+                "base-records-recents",
+                ListColumns::mount(
+                    "recently-opened",
+                    vec![BuiltinColumn::new("record", "Record")],
+                )
+                .map_err(|_| Error::Internal)?,
+                &Default::default(),
+            ),
             framed: request.framed,
         })
     }
 
     async fn drawn(&mut self, db: &mut Db, scope: &Scope) -> Result<Html> {
+        self.columns.ready(db, scope).await?;
         let opened = {
             let client = db.get().await?;
             self.records.recently_opened(&**client, scope).await?
@@ -148,7 +161,7 @@ impl Page<Scope, Error> for Pages {
     fn render<'a>(&'a self, request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
-            let mut state = Panel::new(self.records.clone(), &request)?;
+            let mut state = Panel::new(self.records.clone(), self.views.clone(), &request)?;
             let body = state
                 .update(LiveRequest {
                     db: request.db,
@@ -167,8 +180,11 @@ impl Page<Scope, Error> for Pages {
     fn mount<'a>(&'a self, request: PageRequest<'a, Scope>) -> MountFuture<'a, Scope, Error> {
         Box::pin(async move {
             request.scope.ok_or(Error::Unauthorized)?;
-            Ok(Some(Box::new(Panel::new(self.records.clone(), &request)?)
-                as Box<dyn LiveState<Scope, Error>>))
+            Ok(Some(Box::new(Panel::new(
+                self.records.clone(),
+                self.views.clone(),
+                &request,
+            )?) as Box<dyn LiveState<Scope, Error>>))
         })
     }
 }
@@ -182,7 +198,9 @@ impl LiveState<Scope, Error> for Panel {
                 }
                 let values = params::string_values_checked(value, params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
-                self.columns.handle(&values);
+                self.columns
+                    .handle(request.db, request.scope, &values)
+                    .await;
             } else if let Some(html) = self.cache.fresh(&self.args) {
                 return Ok(LiveBody {
                     html: html.to_owned(),

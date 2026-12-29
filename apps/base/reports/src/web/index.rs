@@ -10,6 +10,7 @@ use crate::{
 use askama::Template;
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
+use bilibi_grid::KeptColumns;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     choices, error_sentence,
@@ -95,7 +96,7 @@ struct NewDraft {
 pub(crate) struct Index {
     pages: Pages,
     state: ListState,
-    columns: ListColumns,
+    columns: KeptColumns,
     rows_changed: bool,
     rows: Vec<Report>,
     new: Option<NewDraft>,
@@ -124,11 +125,17 @@ pub(crate) struct UpdatedCell<'a> {
 
 impl Index {
     pub fn new(pages: Pages, query: &HashMap<String, String>) -> Result<Self> {
+        let views = pages.views.clone();
         Ok(Self {
             pages,
             state: parse(query)?,
             // columns: REPORTS
-            columns: ListColumns::mount("reports", builtins()).map_err(|_| Error::Internal)?,
+            columns: KeptColumns::later(
+                views.clone(),
+                "base-reports",
+                ListColumns::mount("reports", builtins()).map_err(|_| Error::Internal)?,
+                &Default::default(),
+            ),
             rows_changed: true,
             rows: Vec::new(),
             new: (query.get("new").map(String::as_str) == Some("1")).then(NewDraft::default),
@@ -151,10 +158,16 @@ impl Index {
                     .map_err(Error::refused)?,
             ),
             "page" => self.state.put_page(get("page")),
-            "grid" => match self.columns.handle(
-                &params::string_values_checked(value, params::FIELD_LIMIT)
-                    .map_err(Error::refused)?,
-            ) {
+            "grid" => match self
+                .columns
+                .handle(
+                    db,
+                    scope,
+                    &params::string_values_checked(value, params::FIELD_LIMIT)
+                        .map_err(Error::refused)?,
+                )
+                .await
+            {
                 ColumnsOutcome::Sort(key) => {
                     if !self.state.next_sort(&key) {
                         return Err(Error::Invalid);
@@ -286,6 +299,7 @@ impl Index {
     }
 
     pub async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        self.columns.ready(db, scope).await?;
         let pages = self.pages.clone();
         let can = pages.can(db, scope).await?;
         let display = pages.display(db, scope).await?;

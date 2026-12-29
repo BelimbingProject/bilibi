@@ -41,6 +41,8 @@ pub const BUILTIN_EXPORT_PATH: &str = "/built-in-reports/{key}/export";
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
 pub(crate) struct Pages {
+    /// Where each account's arrangement of a list is kept.
+    pub views: std::sync::Arc<bilibi_grid::PageViews>,
     pub reports: Arc<Reports>,
     pub contracts: Arc<PageContracts>,
     pub display: Arc<DisplayPolicy>,
@@ -220,14 +222,14 @@ impl Page<Scope, Error> for Pages {
                 }
                 "builtin" => {
                     let mut show =
-                        show::Show::builtin(self.clone(), builtin_key(&request)?, request.query);
+                        show::Show::builtin(self.clone(), builtin_key(&request)?, request.query)?;
                     show.framed = request.framed;
                     let html = show.render(request.db, scope).await?;
                     (html, show.title())
                 }
                 "show" => {
                     let mut show =
-                        show::Show::new(self.clone(), report_id(&request)?, request.query);
+                        show::Show::new(self.clone(), report_id(&request)?, request.query)?;
                     show.framed = request.framed;
                     let html = show.render(request.db, scope).await?;
                     (html, show.title())
@@ -251,9 +253,9 @@ impl Page<Scope, Error> for Pages {
                 )?),
                 "show" | "builtin" => {
                     let mut show = if request.operation == "show" {
-                        show::Show::new(self.clone(), report_id(&request)?, request.query)
+                        show::Show::new(self.clone(), report_id(&request)?, request.query)?
                     } else {
-                        show::Show::builtin(self.clone(), builtin_key(&request)?, request.query)
+                        show::Show::builtin(self.clone(), builtin_key(&request)?, request.query)?
                     };
                     show.framed = request.framed;
                     Box::new(show)

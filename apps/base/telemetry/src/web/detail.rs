@@ -2,6 +2,7 @@
 use super::{instant, machine_badge, measurement, render, view, Pages, INDEX, PAGE_SIZES};
 use crate::records::READINGS_MAX;
 use bilibi_database::{Db, Error, Result};
+use bilibi_grid::KeptColumns;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     list_state::FILTERS_FORM,
@@ -36,7 +37,13 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 });
 
 /// The events both lists answer.
-fn list_event(state: &mut ListState, columns: &mut ListColumns, value: &Value) -> Result<()> {
+async fn list_event(
+    db: &mut Db,
+    scope: &Scope,
+    state: &mut ListState,
+    columns: &mut KeptColumns,
+    value: &Value,
+) -> Result<()> {
     match value
         .get("type")
         .and_then(Value::as_str)
@@ -50,7 +57,10 @@ fn list_event(state: &mut ListState, columns: &mut ListColumns, value: &Value) -
         "grid" => {
             let posted = params::string_values_checked(value, params::FIELD_LIMIT)
                 .map_err(Error::refused)?;
-            if matches!(columns.handle(&posted), ColumnsOutcome::Sort(_)) {
+            if matches!(
+                columns.handle(db, scope, &posted).await,
+                ColumnsOutcome::Sort(_)
+            ) {
                 return Err(Error::Invalid);
             }
         }
@@ -62,13 +72,12 @@ fn list_event(state: &mut ListState, columns: &mut ListColumns, value: &Value) -
 /// The state both pages keep between events.
 struct List {
     state: ListState,
-    columns: ListColumns,
+    columns: KeptColumns,
     rows: usize,
 }
 
 impl List {
-    fn parse(query: &HashMap<String, String>, mut columns: ListColumns) -> Result<Self> {
-        columns.from_params(query);
+    fn parse(query: &HashMap<String, String>, columns: KeptColumns) -> Result<Self> {
         Ok(Self {
             state: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
             columns,
@@ -76,21 +85,23 @@ impl List {
         })
     }
 
-    fn input(&mut self, input: LiveInput<'_>) -> Result<()> {
+    async fn input(&mut self, db: &mut Db, scope: &Scope, input: LiveInput<'_>) -> Result<()> {
         match input {
             LiveInput::Refresh => {}
             LiveInput::Params(values) => {
                 self.state = ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?;
-                self.columns.from_params(values);
+                self.columns.at_address(values);
             }
-            LiveInput::Event(value) => list_event(&mut self.state, &mut self.columns, value)?,
+            LiveInput::Event(value) => {
+                list_event(db, scope, &mut self.state, &mut self.columns, value).await?
+            }
         }
         Ok(())
     }
 
     fn body(&self, html: String) -> LiveBody {
         let mut query = self.state.to_params();
-        query.extend(self.columns.to_params());
+        query.extend(self.columns.params());
         LiveBody {
             html,
             query,
@@ -139,6 +150,12 @@ impl MachinePage {
             ],
         )
         .map_err(|_| Error::Internal)?;
+        let columns = KeptColumns::later(
+            pages.views.clone(),
+            "base-telemetry-metrics",
+            columns,
+            query,
+        );
         Ok(Self {
             pages,
             id,
@@ -149,6 +166,7 @@ impl MachinePage {
     }
 
     pub(super) async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        self.list.columns.ready(db, scope).await?;
         let telemetry = self.pages.telemetry.clone();
         let client = db.get().await?;
         let display = self.pages.context(&**client, scope).await?;
@@ -308,6 +326,12 @@ impl MetricPage {
             ],
         )
         .map_err(|_| Error::Internal)?;
+        let columns = KeptColumns::later(
+            pages.views.clone(),
+            "base-telemetry-readings",
+            columns,
+            query,
+        );
         Ok(Self {
             pages,
             id,
@@ -317,6 +341,7 @@ impl MetricPage {
     }
 
     pub(super) async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        self.list.columns.ready(db, scope).await?;
         let telemetry = self.pages.telemetry.clone();
         let client = db.get().await?;
         let display = self.pages.context(&**client, scope).await?;
@@ -415,7 +440,9 @@ impl LiveState<Scope, Error> for MachinePage {
 
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
-            self.list.input(request.input)?;
+            self.list
+                .input(request.db, request.scope, request.input)
+                .await?;
             let html = self.render(request.db, request.scope).await?;
             Ok(self.list.body(html))
         })
@@ -429,7 +456,9 @@ impl LiveState<Scope, Error> for MetricPage {
 
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
-            self.list.input(request.input)?;
+            self.list
+                .input(request.db, request.scope, request.input)
+                .await?;
             let html = self.render(request.db, request.scope).await?;
             Ok(self.list.body(html))
         })

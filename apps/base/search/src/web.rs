@@ -11,6 +11,7 @@ use askama::Template;
 use bilibi_agent_api::{page::PageContracts, Error as ContractError};
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy, Format, Precision};
+use bilibi_grid::KeptColumns;
 use bilibi_locale::Locales;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -127,6 +128,8 @@ impl Answer {
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
 pub struct Pages {
+    /// Where each account's arrangement of a list is kept.
+    views: Arc<bilibi_grid::PageViews>,
     search: Arc<Search>,
     contracts: Arc<PageContracts>,
     display: Arc<DisplayPolicy>,
@@ -139,8 +142,10 @@ impl Pages {
         contracts: Arc<PageContracts>,
         display: Arc<DisplayPolicy>,
         locales: Arc<Locales>,
+        views: Arc<bilibi_grid::PageViews>,
     ) -> Self {
         Self {
+            views,
             search,
             contracts,
             display,
@@ -451,15 +456,21 @@ fn empty(found: &Found, text: &str, selected_kind: Option<&crate::Kind>) -> Resu
 struct Results {
     pages: Pages,
     list: ListState,
-    columns: ListColumns,
+    columns: KeptColumns,
     framed: bool,
 }
 
 impl Results {
     fn new(pages: Pages, query: &HashMap<String, String>, framed: bool) -> Result<Self> {
+        let views = pages.views.clone();
         Ok(Self {
             list: ListState::parse(query, spec(&pages.search)).map_err(|_| Error::Internal)?,
-            columns: columns()?,
+            columns: KeptColumns::later(
+                views.clone(),
+                "base-search-results",
+                columns()?,
+                &Default::default(),
+            ),
             pages,
             framed,
         })
@@ -511,6 +522,7 @@ impl Results {
     }
 
     async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
+        self.columns.ready(db, scope).await?;
         let mut found = self.find(db, scope).await?;
         let total = found.total(self.kind());
         if self
@@ -632,10 +644,14 @@ impl LiveState<Scope, Error> for Results {
                         .list
                         .put_page(value.get("page").and_then(Value::as_str)),
                     Some("grid") => {
-                        self.columns.handle(
-                            &params::string_values_checked(value, params::FIELD_LIMIT)
-                                .map_err(Error::refused)?,
-                        );
+                        self.columns
+                            .handle(
+                                request.db,
+                                request.scope,
+                                &params::string_values_checked(value, params::FIELD_LIMIT)
+                                    .map_err(Error::refused)?,
+                            )
+                            .await;
                     }
                     _ => return Err(Error::Invalid),
                 },

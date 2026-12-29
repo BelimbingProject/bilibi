@@ -25,6 +25,7 @@ bilibi-step-up.workspace = true
 bilibi-system-instance.workspace = true
 bilibi-tenancy.workspace = true
 bilibi-ui.workspace = true
+bilibi-grid.workspace = true
 data-encoding.workspace = true
 flate2.workspace = true
 inventory.workspace = true

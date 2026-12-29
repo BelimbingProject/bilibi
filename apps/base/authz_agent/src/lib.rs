@@ -871,7 +871,7 @@ inventory::submit! { Contribution::new(
 inventory::submit! {
     bilibi_module_registry::Module {
         id: "base/authz_agent", layer: bilibi_module_registry::Layer::Base,
-        dependencies: &["base/table_columns", "base/module_registry", "base/database", "base/tenancy", "base/authz", "base/agent_api", "base/events", "base/schedule", "base/ui", "base/menu", "base/settings", "base/step_up"],
+        dependencies: &["base/table_columns", "base/module_registry", "base/database", "base/tenancy", "base/authz", "base/agent_api", "base/events", "base/schedule", "base/grid", "base/ui", "base/menu", "base/settings", "base/step_up"],
         migrations: &[],
         services: &[bilibi_module_registry::Service { id: "base/authz_agent.binding", factory: |services| {
             policy::bind(services.get(bilibi_step_up::SERVICE)?)?;
@@ -887,7 +887,7 @@ inventory::submit! {
             BOUND.set(bound).map_err(|_| bilibi_module_registry::RegistryError::Service("duplicate authz agent binding".into()))?;
             Ok(Arc::new(()))
         } }, bilibi_module_registry::Service { id: web::PAGES, factory: |services| {
-            Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
+            Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages { views: services.get(bilibi_grid::PAGE_VIEWS)?,
                 contracts: services.get(bilibi_agent_api::page::SERVICE)?,
             }))))
         } }],

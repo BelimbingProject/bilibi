@@ -581,7 +581,10 @@ impl LiveState<Scope, Error> for Roles {
         Box::pin(async move {
             match request.input {
                 LiveInput::Refresh => {}
-                LiveInput::Params(values) => self.state = parse(values)?,
+                LiveInput::Params(values) => {
+                    self.columns.from_params(values);
+                    self.state = parse(values)?
+                }
                 LiveInput::Event(value) => {
                     let get = |key: &str| value.get(key).and_then(|v| v.as_str());
                     match get("type") {
@@ -612,7 +615,11 @@ impl LiveState<Scope, Error> for Roles {
                 .await?;
             Ok(LiveBody {
                 html,
-                query: self.state.to_params(),
+                query: {
+                    let mut query = self.state.to_params();
+                    query.extend(self.columns.to_params());
+                    query
+                },
                 ..LiveBody::default()
             })
         })

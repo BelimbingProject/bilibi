@@ -26,6 +26,8 @@ const PAGE_SIZES: [u64; 3] = [25, 50, 100];
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
 pub(crate) struct Pages {
+    /// Where each account's arrangement of a list is kept.
+    pub views: std::sync::Arc<bilibi_grid::PageViews>,
     pub telemetry: Arc<Telemetry>,
     pub contracts: Arc<PageContracts>,
     pub display: Arc<DisplayPolicy>,

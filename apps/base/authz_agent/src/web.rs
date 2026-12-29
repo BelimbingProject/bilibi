@@ -7,6 +7,7 @@
 //! the system-principal changes this page writes.
 use crate::consent::{Kind, LIST, SET};
 use bilibi_database::Db;
+use bilibi_grid::KeptColumns;
 mod principal;
 mod rows;
 mod words;
@@ -149,6 +150,8 @@ fn text(value: &Value) -> &str {
 
 #[derive(Clone)]
 pub struct Pages {
+    /// Where each account's arrangement of a list is kept.
+    pub views: std::sync::Arc<bilibi_grid::PageViews>,
     pub contracts: Arc<PageContracts>,
 }
 
@@ -174,8 +177,8 @@ struct State {
     tab: &'static str,
     schedules: ListState,
     events: ListState,
-    schedule_columns: ListColumns,
-    event_columns: ListColumns,
+    schedule_columns: KeptColumns,
+    event_columns: KeptColumns,
     pending: Option<Pending>,
     principals: principal::PrincipalState,
     flash: Option<(StatusKind, String)>,
@@ -183,6 +186,7 @@ struct State {
 
 impl State {
     fn new(pages: Pages, query: &HashMap<String, String>) -> Result<Self> {
+        let views = pages.views.clone();
         Ok(Self {
             pages,
             tab: tab(query),
@@ -190,13 +194,23 @@ impl State {
                 .map_err(|_| Error::Internal)?,
             events: ListState::parse(query, EVENT_SPEC.clone()).map_err(|_| Error::Internal)?,
             // no table: the schedules the installed modules declare in code
-            schedule_columns: ListColumns::mount("automation-schedules", schedule_columns())
-                .map_err(|_| Error::Internal)?,
+            schedule_columns: KeptColumns::later(
+                views.clone(),
+                "base-authz-agent-schedules",
+                ListColumns::mount("automation-schedules", schedule_columns())
+                    .map_err(|_| Error::Internal)?,
+                &Default::default(),
+            ),
             // no table: the event subscriptions the installed modules declare in code
-            event_columns: ListColumns::mount("automation-events", event_columns())
-                .map_err(|_| Error::Internal)?,
+            event_columns: KeptColumns::later(
+                views.clone(),
+                "base-authz-agent-events",
+                ListColumns::mount("automation-events", event_columns())
+                    .map_err(|_| Error::Internal)?,
+                &Default::default(),
+            ),
             pending: None,
-            principals: principal::PrincipalState::new(query)?,
+            principals: principal::PrincipalState::new(&views, query)?,
             flash: None,
         })
     }
@@ -225,18 +239,30 @@ impl State {
             "schedule-filters" => self.schedules.apply_filters(&posted_filters(value)?),
             "events-filters" => self.events.apply_filters(&posted_filters(value)?),
             "schedule-grid" => {
-                if let ColumnsOutcome::Sort(key) = self.schedule_columns.handle(
-                    &params::string_values_checked(value, params::FIELD_LIMIT)
-                        .map_err(Error::refused)?,
-                ) {
+                if let ColumnsOutcome::Sort(key) = self
+                    .schedule_columns
+                    .handle(
+                        request.db,
+                        request.scope,
+                        &params::string_values_checked(value, params::FIELD_LIMIT)
+                            .map_err(Error::refused)?,
+                    )
+                    .await
+                {
                     self.schedules.next_sort(&key);
                 }
             }
             "events-grid" => {
-                if let ColumnsOutcome::Sort(key) = self.event_columns.handle(
-                    &params::string_values_checked(value, params::FIELD_LIMIT)
-                        .map_err(Error::refused)?,
-                ) {
+                if let ColumnsOutcome::Sort(key) = self
+                    .event_columns
+                    .handle(
+                        request.db,
+                        request.scope,
+                        &params::string_values_checked(value, params::FIELD_LIMIT)
+                            .map_err(Error::refused)?,
+                    )
+                    .await
+                {
                     self.events.next_sort(&key);
                 }
             }
@@ -571,6 +597,9 @@ impl State {
     }
 
     async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        self.schedule_columns.ready(db, scope).await?;
+        self.event_columns.ready(db, scope).await?;
+        self.principals.columns.ready(db, scope).await?;
         let facts = self.pages.facts(db, scope).await?;
         let header = render(Header {
             title: Html::text("Automation access"),

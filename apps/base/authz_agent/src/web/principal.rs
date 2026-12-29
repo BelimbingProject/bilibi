@@ -2,6 +2,7 @@
 use super::{words, *};
 use crate::principals::{LIST, SET};
 use bilibi_database::Db;
+use bilibi_grid::KeptColumns;
 use bilibi_ui::{Fact, Facts, Modal, RowMode};
 
 bilibi_table_columns::table_columns! { "base/authz_agent",
@@ -87,12 +88,15 @@ impl PrincipalRow {
 pub(super) struct PrincipalState {
     /// The grid's search, filters and sort, under the `principals_` prefix.
     pub(super) list: ListState,
-    columns: ListColumns,
+    pub(super) columns: KeptColumns,
     pending: Option<Review>,
 }
 
 impl PrincipalState {
-    pub(super) fn new(query: &HashMap<String, String>) -> Result<Self> {
+    pub(super) fn new(
+        views: &std::sync::Arc<bilibi_grid::PageViews>,
+        query: &HashMap<String, String>,
+    ) -> Result<Self> {
         let vocabulary = bilibi_authz::vocabulary()?;
         let mut principals = vec![String::new()];
         principals.extend(
@@ -140,16 +144,21 @@ impl PrincipalState {
         Ok(Self {
             list: ListState::parse(query, spec).map_err(|_| Error::Internal)?,
             // columns: GRANTS
-            columns: ListColumns::mount(
-                "automation-principals",
-                vec![
-                    BuiltinColumn::new("principal", "System principal").sortable("principal"),
-                    BuiltinColumn::new("capability", "Capability").sortable("capability"),
-                    BuiltinColumn::new("access", "Access").sortable("access"),
-                    BuiltinColumn::new("companies", "Named companies").sortable("companies"),
-                ],
-            )
-            .map_err(|_| Error::Internal)?,
+            columns: KeptColumns::later(
+                views.clone(),
+                "base-authz-agent-principals",
+                ListColumns::mount(
+                    "automation-principals",
+                    vec![
+                        BuiltinColumn::new("principal", "System principal").sortable("principal"),
+                        BuiltinColumn::new("capability", "Capability").sortable("capability"),
+                        BuiltinColumn::new("access", "Access").sortable("access"),
+                        BuiltinColumn::new("companies", "Named companies").sortable("companies"),
+                    ],
+                )
+                .map_err(|_| Error::Internal)?,
+                &Default::default(),
+            ),
             pending: None,
         })
     }
@@ -213,10 +222,17 @@ impl State {
             }
             "principal-filters" => self.principals.list.apply_filters(&posted_filters(value)?),
             "principals-grid" => {
-                if let ColumnsOutcome::Sort(key) = self.principals.columns.handle(
-                    &params::string_values_checked(value, params::FIELD_LIMIT)
-                        .map_err(Error::refused)?,
-                ) {
+                if let ColumnsOutcome::Sort(key) = self
+                    .principals
+                    .columns
+                    .handle(
+                        request.db,
+                        request.scope,
+                        &params::string_values_checked(value, params::FIELD_LIMIT)
+                            .map_err(Error::refused)?,
+                    )
+                    .await
+                {
                     self.principals.list.next_sort(&key);
                 }
             }

@@ -25,6 +25,7 @@ bilibi-settings.workspace = true
 bilibi-system-instance.workspace = true
 bilibi-tenancy = { path = "../tenancy" }
 bilibi-ui.workspace = true
+bilibi-grid.workspace = true
 inventory.workspace = true
 jiff.workspace = true
 libc = "0.2.190"

@@ -417,7 +417,7 @@ inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PA
 inventory::submit! {
     Module {
         id: "base/events", layer: Layer::Base,
-        dependencies: &["base/table_columns", "base/module_registry", "base/database", "base/audit", "base/tenancy", "base/authz", "base/queue", "base/schedule", "base/settings", "base/step_up", "base/agent_api", "base/ui", "base/menu", "base/datetime", "base/locale", "base/personal_data"],
+        dependencies: &["base/table_columns", "base/module_registry", "base/database", "base/audit", "base/tenancy", "base/authz", "base/queue", "base/schedule", "base/settings", "base/step_up", "base/agent_api", "base/grid", "base/ui", "base/menu", "base/datetime", "base/locale", "base/personal_data"],
         migrations: &[
             ("base-events-001", include_str!("../migrations/001-events.sql")),
             ("base-events-002-erased", include_str!("../migrations/002-erased.sql")),
@@ -448,7 +448,7 @@ inventory::submit! {
                 Ok(Arc::new(()))
             } },
             Service { id: PAGES, factory: |services| {
-                Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, Error>(Arc::new(web::Pages {
+                Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, Error>(Arc::new(web::Pages { views: services.get(bilibi_grid::PAGE_VIEWS)?,
                     events: services.get(SERVICE)?,
                     contracts: services.get(bilibi_agent_api::page::SERVICE)?,
                     display: services.get("base/datetime.display")?,

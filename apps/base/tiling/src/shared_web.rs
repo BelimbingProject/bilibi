@@ -14,6 +14,7 @@ use askama::Template;
 use bilibi_agent_api::{page::Call, Error as ContractError};
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
+use bilibi_grid::KeptColumns;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     lists::EmptyState,
@@ -69,7 +70,7 @@ pub(crate) struct SharedPage {
     company: String,
     entries: Vec<Entry>,
     role_options: Vec<RoleOption>,
-    columns: ListColumns,
+    columns: KeptColumns,
     show_publish: bool,
     pending_delete: Option<(i64, Entry)>,
     flash: Option<(StatusKind, String)>,
@@ -95,6 +96,15 @@ impl SharedPage {
         let entries = core.layouts.shared(&**client, scope).await?;
         let role_options = layouts::role_options(&**client, scope).await?;
         let show_publish = !tree.is_empty() && !companies.is_empty();
+        let columns = KeptColumns::open(
+            core.views.clone(),
+            db,
+            scope,
+            "base-tiling-layouts",
+            columns("shared-workspaces", COLUMNS)?,
+            &Default::default(),
+        )
+        .await?;
         Ok(Self {
             tree,
             label: String::new(),
@@ -103,7 +113,7 @@ impl SharedPage {
             company: String::new(),
             entries,
             role_options,
-            columns: columns("shared-workspaces", COLUMNS)?,
+            columns,
             show_publish,
             pending_delete: None,
             flash: None,
@@ -262,7 +272,7 @@ impl SharedPage {
                 }
             }
             Event::Grid { params } => {
-                let _ = self.columns.handle(&params);
+                let _ = self.columns.handle(db, scope, &params).await;
             }
             Event::ClearFlash { key } => {
                 if self
@@ -526,10 +536,7 @@ impl LiveState<Scope, Error> for Mounted {
                 }
                 LiveInput::Params(values) => {
                     let flash = self.page.flash.take();
-                    let columns = std::mem::replace(
-                        &mut self.page.columns,
-                        columns("shared-workspaces", COLUMNS)?,
-                    );
+                    let columns = self.page.columns.clone();
                     self.page =
                         SharedPage::load(request.db, &self.core, request.scope, values).await?;
                     self.page.flash = flash;

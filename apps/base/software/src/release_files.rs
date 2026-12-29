@@ -7,6 +7,7 @@ use bilibi_authz::authorize_operator;
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_datetime::{DisplayContext, Format, Precision};
+use bilibi_grid::KeptColumns;
 use bilibi_system_instance::Instance;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -59,8 +60,8 @@ fn render(template: impl Template) -> Result<Html> {
 pub(super) struct ReleaseFiles {
     pages: crate::web::Pages,
     pub(super) uploads: Uploads,
-    waiting: ListColumns,
-    github_columns: ListColumns,
+    waiting: KeptColumns,
+    github_columns: KeptColumns,
     /// Include GitHub files marked as a pre-release. Drafts stay hidden.
     github_prerelease: bool,
     /// The next render asks GitHub now, unless GitHub is limiting this server.
@@ -92,6 +93,7 @@ fn waiting_columns() -> Vec<BuiltinColumn> {
 }
 impl ReleaseFiles {
     pub(super) fn new(pages: crate::web::Pages) -> Result<Self> {
+        let views = pages.views.clone();
         Ok(Self {
             pages,
             uploads: Uploads::new([
@@ -104,11 +106,21 @@ impl ReleaseFiles {
                 UploadSpec::new(PROOF, 64 * 1024).accept([".json", "application/json"]),
             ]),
             // no table: files waiting on this server's disk
-            waiting: ListColumns::mount("release-files-waiting", waiting_columns())
-                .map_err(|_| Error::Internal)?,
+            waiting: KeptColumns::later(
+                views.clone(),
+                "base-software-waiting",
+                ListColumns::mount("release-files-waiting", waiting_columns())
+                    .map_err(|_| Error::Internal)?,
+                &Default::default(),
+            ),
             // no table: releases read from GitHub
-            github_columns: ListColumns::mount("release-files-github", github_columns())
-                .map_err(|_| Error::Internal)?,
+            github_columns: KeptColumns::later(
+                views.clone(),
+                "base-software-github",
+                ListColumns::mount("release-files-github", github_columns())
+                    .map_err(|_| Error::Internal)?,
+                &Default::default(),
+            ),
             github_prerelease: false,
             github_refresh: false,
             github_error: None,
@@ -240,6 +252,8 @@ impl ReleaseFiles {
         job: Html,
         extra_details: Html,
     ) -> Result<Html> {
+        self.waiting.ready(db, scope).await?;
+        self.github_columns.ready(db, scope).await?;
         let refresh = std::mem::take(&mut self.github_refresh);
         let facts = self
             .pages
@@ -970,12 +984,20 @@ impl ReleaseFiles {
                     self.discard(request.db, request.scope, &bundle).await?;
                 }
                 "grid_waiting" => {
-                    if let ColumnsOutcome::Sort(_) = self.waiting.handle(&values) {
+                    if let ColumnsOutcome::Sort(_) = self
+                        .waiting
+                        .handle(request.db, request.scope, &values)
+                        .await
+                    {
                         return Err(Error::Invalid);
                     }
                 }
                 "grid_github" => {
-                    if let ColumnsOutcome::Sort(_) = self.github_columns.handle(&values) {
+                    if let ColumnsOutcome::Sort(_) = self
+                        .github_columns
+                        .handle(request.db, request.scope, &values)
+                        .await
+                    {
                         return Err(Error::Invalid);
                     }
                 }

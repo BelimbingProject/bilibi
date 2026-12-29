@@ -18,6 +18,7 @@ bilibi-menu.workspace = true
 bilibi-module-registry.workspace = true
 bilibi-tenancy = { path = "../tenancy" }
 bilibi-ui.workspace = true
+bilibi-grid.workspace = true
 inventory.workspace = true
 jiff = "0.2.38"
 serde_json.workspace = true

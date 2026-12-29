@@ -3,6 +3,7 @@
 //! switch and the latest receipts in words.
 use super::words::{effect_reason, observed, reason};
 use super::*;
+use bilibi_grid::KeptColumns;
 
 bilibi_table_columns::table_columns! { "base/watchers",
     static RUNS = bilibi_table_columns::TableColumns::new("base_watcher_runs")
@@ -160,7 +161,7 @@ struct Request {
 pub(super) struct Show {
     pages: Pages,
     pub(super) id: i64,
-    columns: ListColumns,
+    columns: KeptColumns,
     request: Option<Request>,
     flash: Option<(StatusKind, String)>,
     editor: Option<super::editor::Editor>,
@@ -168,12 +169,17 @@ pub(super) struct Show {
 }
 impl Show {
     pub(super) fn new(pages: Pages, id: i64) -> Result<Self> {
+        let views = pages.views.clone();
         Ok(Self {
             pages,
             id,
             // columns: RUNS
-            columns: ListColumns::mount("watcher-runs", run_columns())
-                .map_err(|_| Error::Internal)?,
+            columns: KeptColumns::later(
+                views.clone(),
+                "base-watcher-runs",
+                ListColumns::mount("watcher-runs", run_columns()).map_err(|_| Error::Internal)?,
+                &Default::default(),
+            ),
             request: None,
             flash: None,
             editor: None,
@@ -229,10 +235,14 @@ impl Show {
                 }
             }
             "grid" => {
-                self.columns.handle(
-                    &params::string_values_checked(value, params::FIELD_LIMIT)
-                        .map_err(Error::refused)?,
-                );
+                self.columns
+                    .handle(
+                        db,
+                        scope,
+                        &params::string_values_checked(value, params::FIELD_LIMIT)
+                            .map_err(Error::refused)?,
+                    )
+                    .await;
             }
             "request_approve" => {
                 let number = get("value")
@@ -553,6 +563,7 @@ impl Show {
     }
 
     pub(super) async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        self.columns.ready(db, scope).await?;
         let pages = self.pages.clone();
         let client = db.get().await?;
         let display = pages.display(client, scope).await?;

@@ -702,6 +702,7 @@ impl Editor {
     }
 
     pub async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        self.columns.ready(db, scope).await?;
         let display = self.pages.display(db, scope).await?;
         let read = self.read(db, scope).await?;
         let Some(definition) = self.definition.clone() else {

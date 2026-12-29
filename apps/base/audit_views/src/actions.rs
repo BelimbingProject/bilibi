@@ -29,6 +29,7 @@ use bilibi_audit::{
 use bilibi_authz::effective_capabilities;
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy};
+use bilibi_grid::KeptColumns;
 use bilibi_locale::Locales;
 use bilibi_tenancy::{ClientIdentity, Scope, SelfReport};
 use bilibi_ui::{
@@ -143,6 +144,8 @@ fn builtins() -> Vec<BuiltinColumn> {
 
 #[derive(Clone)]
 pub(crate) struct Pages {
+    /// Where each account's arrangement of a list is kept.
+    pub views: std::sync::Arc<bilibi_grid::PageViews>,
     pub contracts: Arc<PageContracts>,
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
@@ -176,7 +179,7 @@ struct Actions {
     pages: Pages,
     list: ListState,
     period: ListPeriod,
-    columns: ListColumns,
+    columns: KeptColumns,
     flash: Option<String>,
     shown: Option<Shown>,
 }
@@ -190,13 +193,18 @@ fn render(fragment: impl Template) -> Result<Html> {
 
 impl Actions {
     fn new(pages: Pages, query: &HashMap<String, String>) -> Result<Self> {
+        let views = pages.views.clone();
         Ok(Self {
             pages,
             list: parse(query)?,
             period: ListPeriod::new("actions-period", query),
             // columns: ACTIONS
-            columns: ListColumns::mount("actions-table", builtins())
-                .map_err(|_| Error::Internal)?,
+            columns: KeptColumns::later(
+                views.clone(),
+                "base-audit-actions",
+                ListColumns::mount("actions-table", builtins()).map_err(|_| Error::Internal)?,
+                &Default::default(),
+            ),
             flash: None,
             shown: None,
         })
@@ -317,6 +325,7 @@ impl Actions {
     }
 
     async fn view(&mut self, db: &mut Db, scope: &Scope, requery: bool) -> Result<String> {
+        self.columns.ready(db, scope).await?;
         if requery || self.shown.is_none() {
             self.load(db, scope).await?;
         }
@@ -635,7 +644,8 @@ impl LiveState<Scope, Error> for Actions {
                                 .map_err(Error::refused)?;
                             let outcome = self
                                 .columns
-                                .handle_sort(&values, &mut self.list)
+                                .handle_sort(request.db, request.scope, &values, &mut self.list)
+                                .await
                                 .ok_or(Error::Invalid)?;
                             requery = outcome != ColumnsOutcome::Update;
                         }

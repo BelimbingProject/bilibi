@@ -18,6 +18,7 @@ use bilibi_agent_api::{
 use bilibi_authz::effective_capabilities;
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy, Format, Precision};
+use bilibi_grid::KeptColumns;
 use bilibi_locale::Locales;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -75,6 +76,8 @@ fn builtins() -> Vec<BuiltinColumn> {
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
 pub(crate) struct Pages {
+    /// Where each account's arrangement of a list is kept.
+    pub views: std::sync::Arc<bilibi_grid::PageViews>,
     pub events: Arc<Events>,
     pub contracts: Arc<PageContracts>,
     pub display: Arc<DisplayPolicy>,
@@ -158,7 +161,7 @@ struct Request {
 struct Index {
     pages: Pages,
     state: ListState,
-    columns: ListColumns,
+    columns: KeptColumns,
     rows_changed: bool,
     /// The subscribers last shown: a replay request names one of these.
     rows: Vec<SubscriberState>,
@@ -168,10 +171,14 @@ struct Index {
 
 impl Index {
     fn new(pages: Pages, query: &HashMap<String, String>) -> Result<Self> {
+        let views = pages.views.clone();
         // columns: SUBSCRIBERS
-        let mut columns =
-            ListColumns::mount("event-subscribers", builtins()).map_err(|_| Error::Internal)?;
-        columns.from_params(query);
+        let columns = KeptColumns::later(
+            views.clone(),
+            "base-event-subscribers",
+            ListColumns::mount("event-subscribers", builtins()).map_err(|_| Error::Internal)?,
+            query,
+        );
         Ok(Self {
             pages,
             state: parse(query)?,
@@ -200,10 +207,16 @@ impl Index {
                     .map_err(Error::refused)?,
             ),
             "page" => self.state.put_page(get("page")),
-            "grid" => match self.columns.handle(
-                &params::string_values_checked(value, params::FIELD_LIMIT)
-                    .map_err(Error::refused)?,
-            ) {
+            "grid" => match self
+                .columns
+                .handle(
+                    db,
+                    scope,
+                    &params::string_values_checked(value, params::FIELD_LIMIT)
+                        .map_err(Error::refused)?,
+                )
+                .await
+            {
                 ColumnsOutcome::Sort(_) => return Err(Error::Invalid),
                 ColumnsOutcome::Update | ColumnsOutcome::Noop => self.rows_changed = false,
             },
@@ -303,6 +316,7 @@ impl Index {
     }
 
     async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        self.columns.ready(db, scope).await?;
         let pages = self.pages.clone();
         let client = db.get_mut().await?;
         let locale = pages.locales.resolve(&**client, scope, None).await?.locale;
@@ -577,7 +591,7 @@ impl LiveState<Scope, Error> for Index {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => {
                     self.state = parse(values)?;
-                    self.columns.from_params(values);
+                    self.columns.at_address(values);
                 }
                 LiveInput::Event(value) => {
                     self.event(request.db, request.scope, request.credential, value)
@@ -586,7 +600,7 @@ impl LiveState<Scope, Error> for Index {
             }
             let html = self.render(request.db, request.scope).await?;
             let mut query = self.state.to_params();
-            query.extend(self.columns.to_params());
+            query.extend(self.columns.params());
             Ok(LiveBody {
                 html,
                 query,

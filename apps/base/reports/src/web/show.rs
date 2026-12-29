@@ -12,6 +12,7 @@ use crate::{ColumnInfo, FilterDef, Kind, Report, ReportError, RunInput, RunResul
 use askama::Template;
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
+use bilibi_grid::KeptColumns;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     choices,
@@ -163,6 +164,8 @@ pub(crate) struct Show {
     builder: Option<Builder>,
     sharing: Option<Sharing>,
     hosts: BTreeMap<&'static str, (Vec<String>, ListColumns)>,
+    exports_columns: KeptColumns,
+    schedules_columns: KeptColumns,
     drillable: Vec<result::Drillable>,
     /// The drawn summary's groupings, as `(spec, label, bucket)`.
     grouped: Vec<(String, String, Option<&'static str>)>,
@@ -269,13 +272,24 @@ pub(crate) fn answer_keys(query: &HashMap<String, String>) -> BTreeMap<String, S
 
 impl Show {
     /// A built-in report, at `/built-in-reports/{key}`.
-    pub fn builtin(pages: Pages, key: String, query: &HashMap<String, String>) -> Self {
-        let mut show = Self::new(pages, 0, query);
+    pub fn builtin(pages: Pages, key: String, query: &HashMap<String, String>) -> Result<Self> {
+        let mut show = Self::new(pages, 0, query)?;
         show.builtin = Some(key);
-        show
+        Ok(show)
     }
 
-    pub fn new(pages: Pages, id: i64, query: &HashMap<String, String>) -> Self {
+    pub fn new(pages: Pages, id: i64, query: &HashMap<String, String>) -> Result<Self> {
+        let kept = |page, columns| {
+            KeptColumns::later(pages.views.clone(), page, columns, &Default::default())
+        };
+        // columns: EXPORTS
+        let exports =
+            ListColumns::mount("report-exports", export_columns()).map_err(|_| Error::Internal)?;
+        // columns: SCHEDULES
+        let schedules = ListColumns::mount("report-schedules", schedule::columns())
+            .map_err(|_| Error::Internal)?;
+        let exports_columns = kept("base-reports-exports", exports);
+        let schedules_columns = kept("base-reports-schedules", schedules);
         let mut show = Self {
             pages,
             framed: false,
@@ -289,6 +303,8 @@ impl Show {
             builder: None,
             sharing: None,
             hosts: BTreeMap::new(),
+            exports_columns,
+            schedules_columns,
             drillable: Vec::new(),
             grouped: Vec::new(),
             as_rows: false,
@@ -298,7 +314,7 @@ impl Show {
             schedule: schedule::Draft::default(),
         };
         show.params(query);
-        show
+        Ok(show)
     }
     pub fn title(&self) -> Option<String> {
         self.report.as_ref().map(|r| r.name.clone())
@@ -419,13 +435,20 @@ impl Show {
                     _ if report.kind == Kind::Rows || self.as_rows => "rows",
                     _ => "summary",
                 };
-                if let Some((_, host)) = self.hosts.get_mut(tab) {
-                    if let ColumnsOutcome::Sort(_) = host.handle(
-                        &params::string_values_checked(value, params::FIELD_LIMIT)
-                            .map_err(Error::refused)?,
-                    ) {
-                        return Err(Error::Invalid);
-                    }
+                let values = params::string_values_checked(value, params::FIELD_LIMIT)
+                    .map_err(Error::refused)?;
+                // The exports and schedules tables keep their columns on the
+                // account; a result's columns are the report's own.
+                let outcome = match tab {
+                    "exports" => Some(self.exports_columns.handle(db, scope, &values).await),
+                    "schedules" => Some(self.schedules_columns.handle(db, scope, &values).await),
+                    _ => self
+                        .hosts
+                        .get_mut(tab)
+                        .map(|(_, host)| host.handle(&values)),
+                };
+                if let Some(ColumnsOutcome::Sort(_)) = outcome {
+                    return Err(Error::Invalid);
                 }
             }
             "drill" => self.drill_line(get("line"), report.definition.min_count.is_some()),
@@ -1313,11 +1336,11 @@ impl Show {
         } else {
             Vec::new()
         };
-        self.host("schedules", &schedule::columns())?;
-        let (_, host) = self.hosts.get_mut("schedules").ok_or(Error::Internal)?;
+        let host = &mut self.schedules_columns;
+        host.ready(db, scope).await?;
         let ids = subscriptions.iter().map(|subscription| subscription.id);
         SCHEDULES.load(db, scope, host, ids).await?;
-        let host = &self.hosts["schedules"].1;
+        let host = &self.schedules_columns;
         schedule::tab(
             host,
             &display,
@@ -1384,15 +1407,8 @@ impl Show {
             row.dom_id = Some(format!("report-export-{id}"));
             rows.push(row);
         }
-        let builtins = vec![
-            bilibi_ui::BuiltinColumn::new("asked", "Asked"),
-            bilibi_ui::BuiltinColumn::new("format", "Format"),
-            bilibi_ui::BuiltinColumn::new("state", "State"),
-            bilibi_ui::BuiltinColumn::new("rows", "Rows").right(),
-            bilibi_ui::BuiltinColumn::new("file", "File"),
-        ];
-        self.host("exports", &builtins)?;
-        let (_, host) = self.hosts.get_mut("exports").ok_or(Error::Internal)?;
+        let host = &mut self.exports_columns;
+        host.ready(db, scope).await?;
         let ids = list.iter().map(|export| export.id);
         EXPORTS.load(db, scope, host, ids).await?;
         let mut table = bilibi_ui::FlexTable::new("report-exports", host.flex_columns(), rows);
@@ -1460,7 +1476,7 @@ impl Show {
             .collect();
         let stale = self.hosts.get(which).is_none_or(|(held, _)| *held != key);
         if stale {
-            // columns: EXPORTS, SCHEDULES; a report's own rows are its chosen columns
+            // no table: a result's columns are the report's own
             let host = ListColumns::mount(&format!("report-{which}"), builtins.to_vec())
                 .map_err(|_| Error::Internal)?;
             self.hosts.insert(which, (key, host));
@@ -1746,6 +1762,16 @@ fn agent_answers(answers: &std::collections::BTreeMap<usize, Value>) -> Value {
 }
 
 /// The page's own address: a stored report's, or a built-in's.
+fn export_columns() -> Vec<bilibi_ui::BuiltinColumn> {
+    vec![
+        bilibi_ui::BuiltinColumn::new("asked", "Asked"),
+        bilibi_ui::BuiltinColumn::new("format", "Format"),
+        bilibi_ui::BuiltinColumn::new("state", "State"),
+        bilibi_ui::BuiltinColumn::new("rows", "Rows").right(),
+        bilibi_ui::BuiltinColumn::new("file", "File"),
+    ]
+}
+
 fn page_path(report: &Report) -> String {
     match report.builtin {
         Some(key) => format!("{}/{key}", super::BUILTIN_BASE),

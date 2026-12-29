@@ -7,6 +7,7 @@ use crate::{ListInfo, Reach};
 use askama::Template;
 use bilibi_agent_api::Error as ContractError;
 use bilibi_database::{Db, Error, Result};
+use bilibi_grid::KeptColumns;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     list_state::FILTERS_FORM,
@@ -63,7 +64,7 @@ fn index_columns() -> Vec<BuiltinColumn> {
 pub(super) struct Index {
     pages: Pages,
     state: ListState,
-    columns: ListColumns,
+    columns: KeptColumns,
     rows_changed: bool,
     framed: bool,
     rows: usize,
@@ -72,10 +73,14 @@ pub(super) struct Index {
 }
 impl Index {
     pub(super) fn new(pages: Pages, query: &HashMap<String, String>, framed: bool) -> Result<Self> {
+        let views = pages.views.clone();
         // columns: LISTS
-        let mut columns =
-            ListColumns::mount("picklists", index_columns()).map_err(|_| Error::Internal)?;
-        columns.from_params(query);
+        let columns = KeptColumns::later(
+            views.clone(),
+            "base-picklists",
+            ListColumns::mount("picklists", index_columns()).map_err(|_| Error::Internal)?,
+            query,
+        );
         Ok(Self {
             pages,
             state: ListState::parse(query, LISTS_SPEC.clone()).map_err(|_| Error::Internal)?,
@@ -101,10 +106,16 @@ impl Index {
                     .map_err(Error::refused)?,
             ),
             "page" => self.state.put_page(get("page")),
-            "grid" => match self.columns.handle(
-                &params::string_values_checked(value, params::FIELD_LIMIT)
-                    .map_err(Error::refused)?,
-            ) {
+            "grid" => match self
+                .columns
+                .handle(
+                    db,
+                    scope,
+                    &params::string_values_checked(value, params::FIELD_LIMIT)
+                        .map_err(Error::refused)?,
+                )
+                .await
+            {
                 ColumnsOutcome::Sort(_) => return Err(Error::Invalid),
                 ColumnsOutcome::Update | ColumnsOutcome::Noop => self.rows_changed = false,
             },
@@ -162,6 +173,7 @@ impl Index {
         Ok(None)
     }
     pub(super) async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        self.columns.ready(db, scope).await?;
         let pages = self.pages.clone();
         let client = db.get().await?;
         let standing = Standing::load(&**client, scope).await?;
@@ -381,7 +393,7 @@ impl LiveState<Scope, Error> for Index {
                 LiveInput::Params(values) => {
                     self.state = ListState::parse(values, LISTS_SPEC.clone())
                         .map_err(|_| Error::Internal)?;
-                    self.columns.from_params(values);
+                    self.columns.at_address(values);
                 }
                 LiveInput::Event(value) => {
                     if let Some(url) = self
@@ -398,7 +410,7 @@ impl LiveState<Scope, Error> for Index {
             }
             let html = self.render(request.db, request.scope).await?;
             let mut query = self.state.to_params();
-            query.extend(self.columns.to_params());
+            query.extend(self.columns.params());
             Ok(LiveBody {
                 html,
                 query,
