@@ -593,10 +593,18 @@ AI bots are programs, not browsers. A browser check in front of Bilibi lets a pe
 
 | | |
 | --- | --- |
-| **Symptom** | The app gets its code approved and a token, then its first `/mcp` or `/api/v1` request answers with an HTML page instead of JSON. Cloudflare's reads `403`, "Error 1010: Access denied", "blocked access based on your browser's signature". |
-| **How to tell** | Every answer Bilibi gives on these paths is JSON. The blocked request never reached Bilibi, so it is missing from **Administration › System › API exchanges**. |
+| **Symptom** | The app gets its code approved and a token, then its first `/mcp` or `/api/v1` request answers with an HTML page or plain text instead of JSON. Cloudflare's reads `403`, "Error 1010: Access denied", "blocked access based on your browser's signature", or only `error code: 1010`. |
+| **How to tell** | Run the check below. Every answer Bilibi gives on these paths is JSON. The blocked request never reached Bilibi, so it is missing from **Administration › System › API exchanges**. |
 | **Cause** | A rule that expects a browser: Cloudflare's Browser Integrity Check, Bot Fight Mode, or a managed or JavaScript challenge. |
 | **Fix** | Skip that check for the paths programs call, and only for them. |
+
+From a clone of Bilibi on a computer outside the server's network, with your own staff and public addresses:
+
+```sh
+python3 scripts/ingress-check.py https://bilibi.example.com --public https://shop.example.com
+```
+
+It asks as several kinds of program, because a browser check can admit one AI app and refuse another. A `FAIL` line names the path, the refused programs and the server that refused them. It signs in to nothing.
 
 The staff-site machine paths are:
 
