@@ -1668,7 +1668,11 @@ impl Detail {
                     .to_owned()
             })
         } else if run.held {
-            Some("AI Connect was turned off.".to_owned())
+            Some(if is_run {
+                "This import is waiting because AI Connect was turned off.".to_owned()
+            } else {
+                "This check is waiting because AI Connect was turned off.".to_owned()
+            })
         } else if run.stopped {
             Some(format!("Continue from row {}.", run.progress() + 1))
         } else if run.state == RunState::Paused {
