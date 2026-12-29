@@ -4,7 +4,7 @@
 **Status:** Accepted; implemented
 **Agents:** claude-code/opus-5.5-high (author)
 **Scope:** Tasks, calls, meetings, notes, guests, invitations and reminders in `apps/core/activity`; customer workflows stay in CX
-**Last Updated:** 2026-12-26 (personal diary sharing)
+**Last Updated:** 2026-12-29 (full diary details without join links)
 
 ## Context
 
@@ -34,7 +34,7 @@ The module's [visibility contract](../../../apps/core/activity/README.md#who-see
 
 ### Diary sharing
 
-Knowing when a conflicting meeting ends and what it is about helps colleagues coordinate without a second conversation. Each participant can limit disclosure. Sharing stops at the title and times because descriptions can contain meeting credentials and repeat across many diaries. See the [diary availability contract](../../../apps/core/activity/README.md#diary-availability) for the default, the personal choice and the audience.
+Knowing when a conflicting meeting ends and what it is about helps colleagues coordinate without a second conversation. Each person chooses `busy` (busy or free), `title` (title and time, default) or `details` (full details: also location, meeting type, call direction and a bounded description), and the narrowest choice among all participants applies. Join links, internal notes, related records and guest identities never cross the diary boundary, and any title or detail field containing an explicit-scheme link or recognised meeting credential is masked or omitted. Each visible activity is projected once and per-account entries are bounded so broad checks stay small without losing busy time. See the [diary availability contract](../../../apps/core/activity/README.md#diary-availability) for the default, the personal choice and the audience.
 
 Calendar and the availability query use the same registered default. Impersonation follows the platform rule. The operator acts as the person whose grants they cover, including that person’s workplace eligibility for diary reads.
 

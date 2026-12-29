@@ -270,11 +270,168 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,101,1)",
             &visible,
         ),
+        (
+            "UPDATE base_settings SET value=to_jsonb('details'::text)
+           WHERE tenant_id=1 AND key='core.activity.diary_sharing' AND scope_id=101",
+            &visible,
+        ),
+        (
+            "UPDATE base_settings SET value=to_jsonb('details'::text)
+           WHERE tenant_id=1 AND key='core.activity.diary_sharing' AND scope_id=103;
+          UPDATE core_activities
+             SET join_url='https://meet.example.test/j/12345678901?pwd=invite-fixture',
+                 meeting_type='invite-fixture'
+           WHERE tenant_id=1 AND id=508",
+            &json!([{"user_id":101,"busy":true,"entries":[{
+                "title":"Budget review",
+                "starts_at":"2030-01-01T10:00:00Z",
+                "ends_at":"2030-01-01T10:30:00Z",
+                "location":"Room 7",
+                "description":"Bring figures"
+            }]}]),
+        ),
+        (
+            "UPDATE core_activities
+                SET meeting_type='In person',
+                    location='https://meet.example.test/j/999',
+                    description='Agenda\nPasscode: 482910'
+              WHERE tenant_id=1 AND id=508",
+            &json!([{"user_id":101,"busy":true,"entries":[{
+                "title":"Budget review",
+                "starts_at":"2030-01-01T10:00:00Z",
+                "ends_at":"2030-01-01T10:30:00Z",
+                "meeting_type":"In person"
+            }]}]),
+        ),
+        (
+            "UPDATE core_activities
+                SET location='Room 7',
+                    description='Bring figures'
+              WHERE tenant_id=1 AND id=508",
+            &json!([{"user_id":101,"busy":true,"entries":[{
+                "title":"Budget review",
+                "starts_at":"2030-01-01T10:00:00Z",
+                "ends_at":"2030-01-01T10:30:00Z",
+                "location":"Room 7",
+                "meeting_type":"In person",
+                "description":"Bring figures"
+            }]}]),
+        ),
+        (
+            "UPDATE core_activities SET shared=false WHERE tenant_id=1 AND id=508",
+            &busy,
+        ),
+        (
+            "UPDATE core_activities SET shared=true WHERE tenant_id=1 AND id=508",
+            &json!([{"user_id":101,"busy":true,"entries":[{
+                "title":"Budget review",
+                "starts_at":"2030-01-01T10:00:00Z",
+                "ends_at":"2030-01-01T10:30:00Z",
+                "location":"Room 7",
+                "meeting_type":"In person",
+                "description":"Bring figures"
+            }]}]),
+        ),
     ] {
         client.batch_execute(change).await?;
         let reply = registry.read(&mut db, &scope, key, &explicit).await?;
         assert_eq!(&reply["result"]["accounts"], expected, "after {change}");
     }
+
+    // Long descriptions are bounded cleanly, and per-field restrictions withhold only their field.
+    let long_description = "Agenda item ".repeat(60);
+    client
+        .execute(
+            "UPDATE core_activities SET description=$1 WHERE tenant_id=1 AND id=508",
+            &[&long_description],
+        )
+        .await?;
+    let reply = registry.read(&mut db, &scope, key, &explicit).await?;
+    let excerpt = reply["result"]["accounts"][0]["entries"][0]["description"]
+        .as_str()
+        .ok_or("missing bounded description")?;
+    assert!(excerpt.ends_with('…') && excerpt.chars().count() <= 500);
+    client
+        .execute(
+            "UPDATE core_activities SET description='Bring figures' WHERE tenant_id=1 AND id=508",
+            &[],
+        )
+        .await?;
+
+    // A scheduled call with full details exposes direction and respects field restrictions.
+    client.batch_execute(
+        "INSERT INTO core_activities(id,tenant_id,company_id,subject,status,direction,starts_at,ends_at,
+            assignee_user_id,created_by,shared,related_kind,related_id,description)
+         OVERRIDING SYSTEM VALUE VALUES
+         (509,1,1,'Supplier check-in','scheduled','outbound','2030-01-01 10:15Z','2030-01-01 10:45Z',
+            101,101,true,'company','1','Confirm delivery slot');
+         INSERT INTO core_activity_tags(tenant_id,activity_id,code) VALUES(1,509,'call');"
+    ).await?;
+    let reply = registry.read(&mut db, &scope, key, &explicit).await?;
+    assert_eq!(
+        reply["result"]["accounts"][0]["entries"][1],
+        json!({
+            "title":"Supplier check-in",
+            "starts_at":"2030-01-01T10:15:00Z",
+            "ends_at":"2030-01-01T10:45:00Z",
+            "direction":"outbound",
+            "description":"Confirm delivery slot"
+        })
+    );
+    for (field, json_key, idx) in [
+        ("location", "location", 0usize),
+        ("meeting_type", "meeting_type", 0usize),
+        ("description", "description", 0usize),
+        ("direction", "direction", 1usize),
+    ] {
+        client
+            .execute(
+                "INSERT INTO field_restrictions(tenant_id,role_id,table_id,field_id)
+                 VALUES(1,2,'activities',$1)",
+                &[&field],
+            )
+            .await?;
+        let reply = registry.read(&mut db, &scope, key, &explicit).await?;
+        assert!(
+            reply["result"]["accounts"][0]["entries"][idx]
+                .get(json_key)
+                .is_none(),
+            "restricted {field}"
+        );
+        client
+            .execute(
+                "DELETE FROM field_restrictions
+                 WHERE tenant_id=1 AND role_id=2 AND table_id='activities' AND field_id=$1",
+                &[&field],
+            )
+            .await?;
+    }
+    client
+        .execute("DELETE FROM core_activities WHERE tenant_id=1 AND id=509", &[])
+        .await?;
+
+    // More than 20 visible overlaps bound the returned entries and set more_entries while keeping busy=true.
+    client.batch_execute(
+        "INSERT INTO core_activities(id,tenant_id,company_id,subject,status,starts_at,ends_at,
+            assignee_user_id,created_by,shared,related_kind,related_id)
+         OVERRIDING SYSTEM VALUE
+         SELECT 510+n,1,1,'Slot '||n,'scheduled','2030-01-01 10:00Z','2030-01-01 10:15Z',
+                101,101,true,'company','1'
+           FROM generate_series(1,22) n;
+         INSERT INTO core_activity_tags(tenant_id,activity_id,code)
+         SELECT 1,510+n,'meeting' FROM generate_series(1,22) n;"
+    ).await?;
+    let reply = registry.read(&mut db, &scope, key, &explicit).await?;
+    let capped = &reply["result"]["accounts"][0];
+    assert_eq!(capped["busy"], true);
+    assert_eq!(capped["more_entries"], true);
+    assert_eq!(capped["entries"].as_array().map(Vec::len), Some(20));
+    client
+        .execute(
+            "DELETE FROM core_activities WHERE tenant_id=1 AND id BETWEEN 511 AND 532",
+            &[],
+        )
+        .await?;
 
     let activities = app.services.get::<Activities>(SERVICE)?;
 
@@ -303,11 +460,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(page.contains(">1 guest busy<"));
     let row = guest_row(&page, 9001)?;
     assert!(
-        row.contains("Budget review") && !row.contains("Room 7") && !row.contains("Bring figures")
+        row.contains("Budget review")
+            && row.contains("Meeting type: In person · Location: Room 7")
+            && row.contains("Bring figures")
     );
     assert!(!row.contains("Staff only") && !row.contains("First"));
     assert!(!row.contains("meet.example.test") && !row.contains("invite-fixture"));
     assert!(!page.contains("id=\"activity-retry-availability\""));
+    client
+        .execute(
+            "UPDATE base_settings SET value=to_jsonb('title'::text)
+              WHERE tenant_id=1 AND key='core.activity.diary_sharing' AND scope_id=103",
+            &[],
+        )
+        .await?;
+    let narrowed = get_page(addr, &login.token, "/activities/4").await?;
+    let narrowed_row = guest_row(&narrowed, 9001)?;
+    assert!(
+        narrowed_row.contains("Budget review")
+            && !narrowed_row.contains("Room 7")
+            && !narrowed_row.contains("In person")
+            && !narrowed_row.contains("Bring figures")
+    );
 
     let original = activities.get(&db, &scope, 4).await?;
     assert_eq!(original.assignee_user_id, 2);
@@ -546,25 +720,42 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let page = get_page(addr, &login.token, "/settings/calendar-feed").await?;
     assert!(page.contains("id=\"diary-sharing\""));
     assert!(!page.contains("id=\"feed-own\""));
+    assert!(!page.contains("BrowserTimeZone"));
+    assert!(page.contains(r#"value="title" checked"#));
+    assert!(!page.contains(r#"value="busy" checked"#));
+    assert!(!page.contains(r#"value="details" checked"#));
     let pages = app.services.get::<page::PageContracts>(page::SERVICE)?;
+    let call = page::Call {
+        scope: &scope,
+        credential: &login.token,
+        service: "core/activity.pages",
+        event: "save_diary",
+        contract: "core.activity.set_diary_sharing",
+    };
+    for invalid_input in [json!({}), json!({"level":""})] {
+        assert!(
+            pages.submit(&mut db, &call, invalid_input).await.is_err(),
+            "empty or missing diary choice must be refused"
+        );
+    }
     let reply = pages
-        .submit(
-            &mut db,
-            &page::Call {
-                scope: &scope,
-                credential: &login.token,
-                service: "core/activity.pages",
-                event: "save_diary",
-                contract: "core.activity.set_diary_sharing",
-            },
-            json!({"level":"busy"}),
-        )
+        .submit(&mut db, &call, json!({"level":"details"}))
+        .await?;
+    assert_eq!(reply["result"], json!({"level":"details"}));
+    db.release();
+    let details_saved = get_page(addr, &login.token, "/settings/calendar-feed").await?;
+    assert!(details_saved.contains(r#"value="details" checked"#));
+    assert!(!details_saved.contains(r#"value="title" checked"#));
+    assert!(!details_saved.contains(r#"value="busy" checked"#));
+    let reply = pages
+        .submit(&mut db, &call, json!({"level":"busy"}))
         .await?;
     assert_eq!(reply["result"], json!({"level":"busy"}));
     db.release();
     let saved = get_page(addr, &login.token, "/settings/calendar-feed").await?;
     assert!(saved.contains(r#"value="busy" checked"#));
     assert!(!saved.contains(r#"value="title" checked"#));
+    assert!(!saved.contains(r#"value="details" checked"#));
     server.abort();
     println!("PASS: availability, privacy, adjacency, exclusions, scale and revoked access");
     Ok(())
