@@ -1,9 +1,9 @@
-//! The brand's operation contracts, its inspection-only rows on the
+//! The brand's operation contracts, its rows and restore action on the
 //! Company customisations page and its entry in "what can I change here?". An
 //! agent writes the three installation settings only through the reviewed set
 //! and restore operations, which the Brand page (`web.rs`) calls too; a person
-//! chooses a logo image on that page, and the Company customisations page
-//! offers no action.
+//! chooses a logo image on that page, and can restore any changed part on
+//! either Brand or Company customisations.
 use crate::{valid_name, Branding, Stored, ACCENT_KEY, LOGO_KEY, MANAGE, NAME_KEY, NAME_MAX_CHARS};
 use bilibi_agent_api::{
     json::Output, Channels, Definitions, Guide, Handler, Operation, OperationClient,
@@ -536,11 +536,11 @@ fn rows(value: &Value) -> Vec<bilibi_labels::CustomisationRow> {
                 row["default"].as_str().unwrap_or_default(),
                 row["shown"].as_str().unwrap_or_default()
             ),
-            // The brand's settings carry no revision of their own, so the
-            // page shows no change time for these rows.
+            // The brand's settings carry no revision of their own, so `revision: 0`
+            // tells Company customisations to render "—" instead of a failed audit lookup.
             audit_kind: "base/branding",
             audit_id: item as i64 + 1,
-            revision: 1,
+            revision: 0,
             input: json!({"item": item.as_str()}),
         })
         .collect()
@@ -579,7 +579,17 @@ inventory::submit! { Contribution::new(bilibi_labels::SECTIONS, "base/branding.c
         bilibi_labels::AuditKind { kind: "base/settings", filter: &[("scope", "global"), ("key", LOGO_KEY)], name: &["key"] },
         bilibi_labels::AuditKind { kind: "base/settings", filter: &[("scope", "global"), ("key", ACCENT_KEY)], name: &["key"] },
     ],
-    undo: Some(bilibi_labels::Undo { read: "base.branding.get", read_input: empty_input_value, action: None, rows }),
+    undo: Some(bilibi_labels::Undo {
+        read: "base.branding.get",
+        read_input: empty_input_value,
+        action: Some(bilibi_labels::UndoAction {
+            operation: "base.branding.restore",
+            event: "customisation.branding",
+            label: "Restore default",
+            detail: "Restores the default Bilibi branding.",
+        }),
+        rows,
+    }),
     changes: Some(bilibi_labels::Changes {
         purpose: "Show this installation's own name, logo and accent colour.",
         limits: "A name of up to 40 characters, one of the listed accent colours, and a PNG, JPEG or WebP logo of at most 1 MiB that a person uploads on the Brand page. Only the platform operator's administrators may change it, for every workspace of the installation.",
@@ -595,3 +605,14 @@ inventory::submit! { Contribution::new(bilibi_labels::SECTIONS, "base/branding.c
 fn empty_input_value() -> Value {
     json!({})
 }
+
+inventory::submit! { Contribution::new(
+    bilibi_agent_api::page::PAGE_BINDINGS,
+    "base.branding.customisations_restore",
+    provenance(line!()),
+    &bilibi_agent_api::page::PageBinding {
+        service: "base/labels.customisations",
+        event: "customisation.branding",
+        contract: "base.branding.restore",
+    },
+) }
