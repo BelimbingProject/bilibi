@@ -704,12 +704,6 @@ async fn params(request: Request) -> Option<HashMap<String, String>> {
     }
 }
 
-/// The client's address as a string: [`client_address`], or `unknown` when
-/// the server was not given connection info.
-pub(crate) fn sender(request: &Request) -> String {
-    peer_address(request).map_or_else(|| "unknown".into(), |ip| ip.to_string())
-}
-
 /// [`client_address`] of a whole request.
 pub(crate) fn peer_address(request: &Request) -> Option<IpAddr> {
     let peer = request
