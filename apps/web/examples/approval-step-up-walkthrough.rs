@@ -15,6 +15,9 @@
 //!   choice in the return address and decides once after it;
 //! - one who also has an authenticator is offered only that, and it decides;
 //! - under "ask every time" a used check no longer hides the code field;
+//! - a code typed into any form covers its own action only: under "ask every
+//!   time" it opens no window, and under the window it leaves no unused check
+//!   for an "ask every time" action;
 //! - an address for an older version, another choice or an account that may
 //!   not decide opens nothing.
 //!
@@ -606,6 +609,77 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             && matches!(every_time, InlinePrompt::Code { .. })
             && matches!(fresh, InlinePrompt::Hidden),
         "prompts",
+    );
+
+    // A code typed into a form, whichever form presents it.
+    let enrolled = users
+        .begin_two_factor(db, &receiver, password)
+        .await
+        .map_err(internal)?;
+    users
+        .confirm_two_factor(db, &receiver, &totp(&enrolled.key, -1))
+        .await
+        .map_err(internal)?;
+    db.get().await?.execute(
+        "UPDATE sessions SET stepped_up_at=NULL, step_up_used_at=NULL, step_up_spent_at=NULL WHERE tenant_id=1 AND user_id=$1",
+        &[&RECEIVER],
+    ).await?;
+    db.release();
+    let typed = bilibi_base::step_up::present_inline(&receiver, &totp(&enrolled.key, 0), "");
+    step_up.require(&typed, protected, "walkthrough").await?;
+    let opened: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT count(*) FROM sessions WHERE tenant_id=1 AND user_id=$1 AND stepped_up_at IS NOT NULL",
+            &[&RECEIVER],
+        )
+        .await?
+        .get(0);
+    db.release();
+    let next = step_up.inline_prompt(&receiver, &[protected], "/").await?;
+    run.expect(
+        "under ask every time a typed code covers its action and opens no window",
+        opened == 0 && matches!(next, InlinePrompt::Code { .. }),
+        format!("{opened} session(s) with a check"),
+    );
+    for (mode, context) in [
+        ("on", "walkthrough.step_up.window"),
+        ("every_time", "walkthrough.step_up.every_time_again"),
+    ] {
+        let mut tx = boundary
+            .begin(
+                &mut **db.get_mut().await?,
+                manager_scope.mutation_context(context),
+            )
+            .await?;
+        settings
+            .put(
+                &mut tx,
+                &manager_scope,
+                bilibi_base::settings::Target::Tenant,
+                "step_up.policy",
+                json!({"core.user.sso.configure": mode}),
+            )
+            .await?;
+        tx.commit().await?;
+        db.release();
+        if mode == "on" {
+            let typed =
+                bilibi_base::step_up::present_inline(&receiver, &totp(&enrolled.key, 1), "");
+            step_up.require(&typed, protected, "walkthrough").await?;
+            run.expect(
+                "under the window a typed code opens it",
+                step_up.holds(&receiver, protected).await?,
+                "window",
+            );
+        }
+    }
+    let next = step_up.inline_prompt(&receiver, &[protected], "/").await?;
+    run.expect(
+        "and leaves no unused check for an ask-every-time action",
+        matches!(next, InlinePrompt::Code { .. }),
+        "asks again",
     );
 
     if run.failures > 0 {
