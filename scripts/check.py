@@ -365,7 +365,14 @@ def lint():
     members = {Path(package["manifest_path"]).resolve() for package in script("db-hosts").metadata()["packages"]}
     os.environ.setdefault("CARGO_TARGET_DIR", str(ROOT / "target"))
     for container in containers():
-        manifest = container / "fixtures/walkthrough/Cargo.toml"
+        walkthrough = container / "fixtures/walkthrough"
+        # Cargo fmt follows declared modules only, so it misses files that a
+        # build script lists. Format-check every tracked file.
+        sources = [walkthrough / path for path in git(walkthrough, "ls-files", "-z", "--", "*.rs", check=False).split("\0")
+                   if path] if walkthrough.is_dir() else []
+        if sources:
+            run(f"Format of the files in {walkthrough.relative_to(ROOT)}", "rustfmt", "--edition", "2021", "--check", *sources)
+        manifest = walkthrough / "Cargo.toml"
         # A member of the root workspace is already checked above.
         if not manifest.is_file() or manifest.resolve() in members:
             continue

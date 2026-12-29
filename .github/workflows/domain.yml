@@ -1,0 +1,169 @@
+# The one CI workflow for Domain and Extension repositories. Each calls it from
+# .github/workflows/ci.yml (docs/domain-ci/ci.yml) at @main. It runs on the
+# Platform revision the caller pins in .github/bilibi-revision, so keep it thin:
+# check out, mount, run that revision's scripts/domain-ci.sh. A new gate goes in
+# the script, where a caller gets it when it moves its pin.
+name: Domain
+
+on:
+  workflow_call:
+    inputs:
+      container_id:
+        description: The folder name and bilibi.container.toml id, in snake_case
+        type: string
+        required: true
+      container_role:
+        description: domains, or extensions for an Extension
+        type: string
+        default: domains
+      beside:
+        description: Official containers to mount beside this one, as domains/people, separated by spaces
+        type: string
+        default: ''
+      build_args:
+        description: Extra Cargo package and binary selectors to build with the app
+        type: string
+        default: ''
+      after:
+        description: Commands to run after the gates, from the Platform checkout; binaries are in $BILIBI_BUILD_DIR
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  # A caller's check is named `<its job> / Gates`; the Catalogue workflow looks
+  # for `Mounted in Bilibi / Gates` (scripts/catalogue.py).
+  gates:
+    name: Gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    env:
+      CONTAINER_ROLE: ${{ inputs.container_role }}
+      CONTAINER_ID: ${{ inputs.container_id }}
+      DATABASE_URL: postgres://bilibi:bilibi@localhost:5432/bilibi
+      # Pull requests lint and boot a debug build. Other runs do the locked
+      # release build.
+      DOMAIN_CI_BUILD: ${{ github.event_name == 'pull_request' && 'check' || 'release' }}
+      BILIBI_BUILD_DIR: ${{ github.workspace }}/bilibi/target/${{ github.event_name == 'pull_request' && 'debug' || 'release' }}
+      # Keep ephemeral CI builds lean and share the CSS path across every step so
+      # bilibi-ui is never invalidated and recompiled between steps.
+      CARGO_INCREMENTAL: '0'
+      BILIBI_DEV_CSS: ${{ github.workspace }}/bilibi/.local/dev/app.css
+
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_DB: bilibi
+          POSTGRES_PASSWORD: bilibi
+          POSTGRES_USER: bilibi
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U bilibi"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    defaults:
+      run:
+        working-directory: bilibi
+
+    steps:
+      # Tags are fetched so the pin names the release this repository is at. Full
+      # history, so the source rules can tell a new problem from an old one.
+      - name: Check out this repository
+        uses: actions/checkout@v7
+        with:
+          path: container
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Read the pinned Platform revision
+        id: pin
+        working-directory: .
+        run: echo "revision=$(tr -d '[:space:]' < container/.github/bilibi-revision)" >> "$GITHUB_OUTPUT"
+
+      - name: Check out Bilibi
+        uses: actions/checkout@v7
+        with:
+          repository: BelimbingProject/bilibi
+          ref: ${{ steps.pin.outputs.revision }}
+          path: bilibi
+          fetch-tags: true
+
+      # The mount folder is the container ID. Moving the checkout keeps its
+      # .git, so the container stays an independent nested repository that the
+      # Platform's .gitignore ignores.
+      - name: Mount the container
+        working-directory: .
+        run: mv container "bilibi/apps/$CONTAINER_ROLE/$CONTAINER_ID"
+
+      # Real nested checkouts, so the composed workspace holds them all as an
+      # adopter runs them. A pull request can name a companion branch with a
+      # `Bilibi-Companion:` line; other runs use main.
+      - name: Mount containers beside it
+        if: inputs.beside != ''
+        env:
+          BESIDE: ${{ inputs.beside }}
+        run: |
+          for entry in $BESIDE; do
+            role=${entry%/*} id=${entry#*/}
+            ref=$(python3 scripts/compatibility.py companion-ref "$role" "$id")
+            url=$(python3 -c 'import json, sys; print(json.load(open("catalogue.json"))[sys.argv[1]][sys.argv[2]]["repository"])' "$role" "$id")
+            git clone --depth 1 --branch "${ref#refs/heads/}" "$url.git" "apps/$role/$id"
+          done
+
+      - run: rustup show active-toolchain || rustup toolchain install
+      - name: Keep pull-request debug builds small
+        if: env.DOMAIN_CI_BUILD == 'check'
+        run: echo CARGO_PROFILE_DEV_DEBUG=0 >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2.9.2
+        with:
+          workspaces: bilibi
+          prefix-key: v1-workspace ${{ inputs.beside }}
+          cache-workspace-crates: true
+          cache-on-failure: true
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: bilibi/apps/base/ui/assets/package-lock.json
+
+      # Discovery, CSS compilation and coverage (installs locked npm packages
+      # once), Cargo.lock pinning, source rules, fmt, clippy -D warnings, the
+      # build, migrate, seed-production, and GET /.
+      - name: Run the mounted gates
+        env:
+          BUILD_ARGS: ${{ inputs.build_args }}
+        run: |
+          # shellcheck disable=SC2086 # the selectors are separate words
+          ./scripts/domain-ci.sh $BUILD_ARGS
+
+      - name: Run this repository's own checks
+        if: inputs.after != ''
+        env:
+          AFTER: ${{ inputs.after }}
+        run: bash -euo pipefail -c "$AFTER"
+
+      # The gates change only the composition files and Cargo.lock; the
+      # container repositories themselves must stay untouched.
+      - name: Verify the gates left the containers clean
+        env:
+          BESIDE: ${{ inputs.beside }}
+        run: |
+          for entry in "$CONTAINER_ROLE/$CONTAINER_ID" $BESIDE; do
+            git -C "apps/$entry" diff --exit-code
+          done
+
+      # Saved with the cache, so a pull request starts from main's debug build.
+      - name: Warm the debug build for pull requests
+        if: env.DOMAIN_CI_BUILD == 'release'
+        env:
+          CARGO_PROFILE_DEV_DEBUG: '0'
+        run: |
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo build --locked -p bilibi-web
