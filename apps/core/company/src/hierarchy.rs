@@ -98,18 +98,23 @@ pub(super) async fn check_parent(
         .iter()
         .map(|(&id, &parent)| (id, parent))
         .unzip();
+    // Keep each recursive lookup tied to its current node. Without OFFSET 0
+    // PostgreSQL can flatten the lateral joins and scan every live company
+    // at each level, even with the preview edges inlined.
     let row = client.query_opt(
         "WITH RECURSIVE edges AS NOT MATERIALIZED (
             SELECT id,parent_id FROM companies WHERE tenant_id=$1 AND deleted_at IS NULL AND NOT id=ANY($4)
             UNION ALL SELECT * FROM unnest($4::bigint[], $5::bigint[])
         ), ancestors(origin,id,parent_id,path) AS (
             SELECT id,id,parent_id,ARRAY[id] FROM edges WHERE id IN ($2,$3)
-            UNION ALL SELECT a.origin,c.id,c.parent_id,a.path||c.id FROM edges c
-              JOIN ancestors a ON c.id=a.parent_id WHERE NOT c.id=ANY(a.path)
+            UNION ALL SELECT a.origin,c.id,c.parent_id,a.path||c.id FROM ancestors a
+              CROSS JOIN LATERAL (SELECT * FROM edges WHERE id=a.parent_id OFFSET 0) c
+              WHERE NOT c.id=ANY(a.path)
         ), subtree(id,path) AS (
             SELECT id,ARRAY[id] FROM edges WHERE id=$3
-            UNION ALL SELECT c.id,s.path||c.id FROM edges c
-              JOIN subtree s ON c.parent_id=s.id WHERE NOT c.id=ANY(s.path)
+            UNION ALL SELECT c.id,s.path||c.id FROM subtree s
+              CROSS JOIN LATERAL (SELECT * FROM edges WHERE parent_id=s.id OFFSET 0) c
+              WHERE NOT c.id=ANY(s.path)
         )
         SELECT
             COALESCE(bool_or(id=$3) FILTER (WHERE origin=$2),false),
