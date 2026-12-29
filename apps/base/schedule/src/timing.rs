@@ -7,6 +7,7 @@ use bilibi_tenancy::Scope;
 use jiff::{civil::Time, tz::TimeZone, Timestamp};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use tokio_postgres::{Client, GenericClient, Row};
 
 /// Preview of a fixed-time schedule override.
@@ -150,6 +151,35 @@ impl Schedule {
             .query_opt("SELECT * FROM base_schedule_timings WHERE key=$1", &[&key])
             .await?;
         Timing::from_row(item, row.as_ref())
+    }
+
+    /// The timing of every schedule in `keys`, in one statement: a poll and
+    /// the board need them all.
+    pub(crate) async fn timings<'k>(
+        &self,
+        client: &impl GenericClient,
+        keys: &[&'k str],
+    ) -> Result<HashMap<&'k str, Result<Timing>>> {
+        let rows: HashMap<String, Row> = client
+            .query(
+                "SELECT * FROM base_schedule_timings WHERE key=ANY($1)",
+                &[&keys],
+            )
+            .await?
+            .into_iter()
+            .map(|row| (row.get("key"), row))
+            .collect();
+        Ok(keys
+            .iter()
+            .map(|key| {
+                let timing = self
+                    .definitions
+                    .get(*key)
+                    .ok_or(Error::NotFound)
+                    .and_then(|item| Timing::from_row(item, rows.get(*key)));
+                (*key, timing)
+            })
+            .collect())
     }
 
     /// Validates and previews a fixed-time schedule change without writing.

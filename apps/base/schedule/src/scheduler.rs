@@ -114,8 +114,10 @@ impl Scheduler {
         let scheduler = SystemScope::rehydrate(&**client, tenant, Some(PRINCIPAL)).await?;
         let keys: Vec<&str> = self.schedule.definitions().map(|item| item.key()).collect();
         let latest = occurrence::latest_scheduled(&**client, &keys).await?;
+        let mut timings = self.schedule.timings(&**client, &keys).await?;
         for item in self.schedule.definitions() {
-            let intended = match self.schedule.timing(&**client, item.key()).await {
+            let timing = timings.remove(item.key()).unwrap_or(Err(Error::NotFound));
+            let intended = match timing {
                 Ok(timing) => match timing.previous(now) {
                     Ok(Some(at)) => at,
                     Ok(None) => continue,

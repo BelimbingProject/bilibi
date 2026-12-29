@@ -145,6 +145,21 @@ pub async fn health_status(client: &impl GenericClient) -> Result<String> {
     ))
 }
 
+/// Whether [`claim`] has anything to do. A process looks every second and
+/// mostly finds nothing, so it asks this one statement before it opens a
+/// transaction for three.
+async fn anything_due(client: &impl GenericClient, readers: &[String], limit: i64) -> Result<bool> {
+    Ok(client
+        .query_one(
+            "SELECT EXISTS(SELECT 1 FROM base_resident_readings WHERE state IN ('running','stopping') AND lease_expires_at<=now()) \
+                 OR EXISTS(SELECT 1 FROM base_resident_readings WHERE NOT kept AND lease_expires_at IS NULL) \
+                 OR ($2 AND EXISTS(SELECT 1 FROM base_resident_readings WHERE kept AND state='waiting' AND available_at<=now() AND reader_id=ANY($1)))",
+            &[&readers, &(limit > 0)],
+        )
+        .await?
+        .get(0))
+}
+
 /// A reading this process now owns.
 pub(crate) struct Claim {
     pub id: i64,
@@ -170,6 +185,9 @@ pub(crate) async fn claim(
     limit: i64,
 ) -> Result<Vec<Claim>> {
     let client = db.get_mut().await?;
+    if !anything_due(&**client, readers, limit).await? {
+        return Ok(Vec::new());
+    }
     let tx = client.transaction().await?;
     tx.execute("WITH released AS (SELECT id FROM base_resident_readings WHERE NOT kept AND (lease_expires_at IS NULL OR lease_expires_at<=now()) ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 100) DELETE FROM base_resident_readings r USING released d WHERE r.id=d.id", &[]).await?;
     tx.execute("WITH expired AS (SELECT id FROM base_resident_readings WHERE kept AND state IN ('running','stopping') AND lease_expires_at<=now() ORDER BY lease_expires_at,id FOR UPDATE SKIP LOCKED LIMIT 100) UPDATE base_resident_readings r SET state='waiting',lease_token=NULL,lease_expires_at=NULL,available_at=now(),last_error=CASE WHEN r.state='running' THEN 'owner_lost' ELSE r.last_error END,last_error_at=CASE WHEN r.state='running' THEN clock_timestamp() ELSE r.last_error_at END,updated_at=clock_timestamp() FROM expired e WHERE r.id=e.id", &[]).await?;

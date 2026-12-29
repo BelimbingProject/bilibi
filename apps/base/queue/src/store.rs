@@ -4,6 +4,8 @@ use bilibi_audit::Attribution;
 use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
 use serde_json::json;
+use std::time::Duration;
+use tokio::sync::Notify;
 use tokio_postgres::{GenericClient, Row};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -150,6 +152,7 @@ pub async fn resume_for(tx: &mut MutationTransaction<'_>, scope: &Scope, id: i64
         return Err(Error::Forbidden);
     }
     let tenant = scope.tenant();
+    wake_on_commit(tx);
     tx.mutate(move |sql| {
         Box::pin(async move {
             let row = sql
@@ -213,6 +216,9 @@ async fn control(
     }
     let tenant = scope.tenant();
     let retrier = scope.agent().map(|agent| agent.connection());
+    if retry {
+        wake_on_commit(tx);
+    }
     tx.mutate(move |sql| Box::pin(async move {
         let row = sql.query_opt("SELECT state, hold_reason FROM base_queue_jobs WHERE tenant_id=$1 AND id=$2 FOR UPDATE", &[&tenant,&id]).await?.ok_or(Error::NotFound)?;
         let old: String = row.get(0);
@@ -237,6 +243,37 @@ async fn control(
     })).await
 }
 
+/// A job of this process may be claimed now. Another process sees it at its
+/// next poll.
+pub(crate) static WAITING: Notify = Notify::const_new();
+/// Tells an idle slot to look as soon as the caller's transaction commits.
+pub(crate) fn wake_on_commit(tx: &mut MutationTransaction<'_>) {
+    tx.after_commit(|| WAITING.notify_one());
+}
+/// How long until there is something for [`claim`] to do: zero for a due job,
+/// an expired lease or a waiting job an AI connection queued (its tenant may
+/// have switched AI off), `None` when nothing waits. One statement instead of
+/// `claim`'s transaction, for a queue that is empty most of the time.
+pub(crate) async fn next_due(db: &Db) -> Result<Option<Duration>> {
+    let row = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT EXISTS(SELECT 1 FROM base_queue_jobs WHERE state='executing' AND lease_expires_at<=now()) \
+                 OR EXISTS(SELECT 1 FROM base_queue_jobs WHERE ai_connection_id IS NOT NULL AND state IN ('available','scheduled','retryable')), \
+             (SELECT GREATEST(0,extract(epoch FROM available_at-now()))::float8 FROM base_queue_jobs \
+              WHERE state IN ('available','scheduled','retryable') ORDER BY available_at,id LIMIT 1)",
+            &[],
+        )
+        .await?;
+    if row.get(0) {
+        return Ok(Some(Duration::ZERO));
+    }
+    // Rounded up, so the job is due when the wait ends.
+    Ok(row
+        .get::<_, Option<f64>>(1)
+        .map(|seconds| Duration::from_millis((seconds * 1000.0).ceil() as u64)))
+}
 pub(crate) struct Claim {
     pub row: Row,
     pub token: String,

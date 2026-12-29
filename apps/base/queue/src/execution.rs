@@ -480,6 +480,8 @@ pub struct Executor {
     endings: BTreeMap<&'static str, BoundEnding>,
     config: Config,
     claim_failures: ClaimFailures,
+    /// Held by the idle slot that watches the queue.
+    watching: tokio::sync::Mutex<()>,
 }
 impl Executor {
     /// Call after Services::install: owners are upstream of Queue and bind their
@@ -565,6 +567,7 @@ impl Executor {
             endings,
             config: config.validate()?,
             claim_failures: ClaimFailures::default(),
+            watching: tokio::sync::Mutex::default(),
         }))
     }
     /// One loop per slot, bounded by config; each app process runs independently.
@@ -644,41 +647,81 @@ impl Executor {
         running.insert(handle.id(), which);
     }
     async fn slot(self: Arc<Self>, mut stop: watch::Receiver<bool>) -> Result<()> {
-        loop {
-            if *stop.borrow() {
-                return Ok(());
-            }
-            // Infrastructure errors do not expose SQL/args or terminate the whole
-            // executor; abandoned claims are reconciled by DB lease recovery.
-            // The claim's own unit, returned before the attempt opens its own.
-            let claimed = store::claim(
-                &mut self.pool.open(),
-                self.config.lease_seconds,
-                self.queue.workers().ai_hold_workers(),
-                self.queue.workers().ai_cancel_workers(),
-            )
-            .await;
-            match claimed {
-                Ok(Some(claim)) => {
-                    self.claim_failures.record_recovery();
-                    if self.execute(claim).await.is_ok() {
-                        // More jobs may be waiting: claim the next at once. A
-                        // job that failed backs off in the database (its
-                        // `available_at`), so this never claims it again early.
-                        continue;
-                    }
-                    bilibi_module_registry::server_log!(
-                        Error,
-                        "queue execution infrastructure unavailable"
-                    );
+        while !*stop.borrow() {
+            // More jobs may be waiting after the last one: claim at once. A
+            // job that failed backs off in the database (its `available_at`),
+            // so this never claims it again early.
+            let claim = match self.claim().await {
+                Some(claim) => claim,
+                None => match self.watch_for_work(&mut stop).await {
+                    Some(claim) => claim,
+                    None => return Ok(()),
+                },
+            };
+            if self.execute(claim).await.is_err() {
+                bilibi_module_registry::server_log!(
+                    Error,
+                    "queue execution infrastructure unavailable"
+                );
+                tokio::select! {
+                    _ = tokio::time::sleep(self.config.poll_interval) => {}
+                    _ = stop.changed() => { return Ok(()); }
                 }
-                // Only an empty queue or an error waits a poll interval.
-                Ok(None) => self.claim_failures.record_recovery(),
+            }
+        }
+        Ok(())
+    }
+    /// Infrastructure errors do not expose SQL/args or terminate the whole
+    /// executor; abandoned claims are reconciled by DB lease recovery.
+    async fn claim(&self) -> Option<store::Claim> {
+        // The claim's own unit, returned before the attempt opens its own.
+        let claimed = store::claim(
+            &mut self.pool.open(),
+            self.config.lease_seconds,
+            self.queue.workers().ai_hold_workers(),
+            self.queue.workers().ai_cancel_workers(),
+        )
+        .await;
+        match claimed {
+            Ok(claim) => {
+                self.claim_failures.record_recovery();
+                claim
+            }
+            Err(error) => {
+                self.claim_failures.record_failure(error.diagnostic_class());
+                None
+            }
+        }
+    }
+    /// Waits for a job and claims it; `None` on shutdown. Only one of the idle
+    /// slots watches the queue, for all of them. When it finds a job the next
+    /// one takes the watch and looks at once, so a burst fills every slot.
+    async fn watch_for_work(&self, stop: &mut watch::Receiver<bool>) -> Option<store::Claim> {
+        let _watching = tokio::select! {
+            watching = self.watching.lock() => watching,
+            _ = stop.changed() => return None,
+        };
+        loop {
+            let next = store::next_due(&self.pool.open()).await;
+            let mut wait = self.config.poll_interval;
+            match next {
+                Ok(Some(due)) if due.is_zero() => {
+                    // Due but not claimed: its group is busy, or another
+                    // process has it. Look again after a poll interval.
+                    if let Some(claim) = self.claim().await {
+                        return Some(claim);
+                    }
+                }
+                Ok(next) => {
+                    self.claim_failures.record_recovery();
+                    wait = next.map_or(wait, |due| due.min(wait));
+                }
                 Err(error) => self.claim_failures.record_failure(error.diagnostic_class()),
             }
             tokio::select! {
-                _ = tokio::time::sleep(self.config.poll_interval) => {}
-                _ = stop.changed() => { return Ok(()); }
+                _ = tokio::time::sleep(wait) => {}
+                _ = store::WAITING.notified() => {}
+                _ = stop.changed() => return None,
             }
         }
     }
