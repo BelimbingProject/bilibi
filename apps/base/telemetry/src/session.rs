@@ -2,18 +2,21 @@
 //! nodes and devices have sent their birth certificates, what their aliases
 //! mean, the next sequence number and when to ask for a rebirth. No I/O: each
 //! message becomes the effects to store or publish.
-use crate::sparkplug::{self, Kind, Payload, Stored, Topic};
+use crate::{
+    limits::{Full, Limits},
+    sparkplug::{self, Kind, Payload, Stored, Topic},
+};
 use std::{
     collections::{HashMap, HashSet},
     time::{Duration, Instant, SystemTime},
 };
 
-/// Bounds on what one publisher can make the listener remember.
-const NODES_MAX: usize = 5_000;
-const METRICS_MAX: usize = 20_000;
-const DEVICES_MAX: usize = 1_000;
 /// A node is asked for its births at most this often.
 const ASK_EVERY: Duration = Duration::from_secs(30);
+/// Rows are held to the broker's limits when they are stored. This many times
+/// as much is remembered, so new names that arrive first never crowd out ones
+/// already kept.
+const HEADROOM: usize = 2;
 
 /// One edge node (`device` empty) or one device under it.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -65,14 +68,32 @@ struct Node {
     give_up: Option<Instant>,
     /// Alias to device, name and data type; unique across the edge node.
     aliases: HashMap<u64, (String, String, Option<u32>)>,
-    /// Data type of every value named in a birth, by device and name.
-    types: HashMap<(String, String), u32>,
+    /// The aliases each device holds, so forgetting one costs only its own.
+    named: HashMap<String, HashSet<u64>>,
+    /// Data type of every value named in a birth, by device and then name.
+    types: HashMap<String, HashMap<String, u32>>,
+    /// How many names `types` holds.
+    values: usize,
     devices: HashSet<String>,
     asked: Option<Instant>,
+    /// Some of its values did not fit, so asking again would not help.
+    cut: bool,
+}
+
+/// What nodes hold, counted against the broker's limits.
+#[derive(Clone, Copy, Default)]
+struct Held {
+    devices: usize,
+    values: usize,
+    aliases: usize,
 }
 
 pub(crate) struct Session {
     nodes: HashMap<(String, String), Node>,
+    held: Held,
+    limits: Limits,
+    /// What has been left out on this connection.
+    pub full: Full,
     reorder: Duration,
 }
 
@@ -103,6 +124,14 @@ fn ask(node: &mut Node, group: &str, name: &str, now: Instant, out: &mut Vec<Eff
 }
 
 impl Node {
+    fn held(&self) -> Held {
+        Held {
+            devices: self.devices.len(),
+            values: self.values,
+            aliases: self.aliases.len(),
+        }
+    }
+
     fn sequence(&mut self, seq: Option<u64>, reorder: Duration, now: Instant) {
         let Some(seq) = seq.map(|seq| seq as u8) else {
             return;
@@ -125,12 +154,38 @@ impl Node {
     }
 
     fn forget(&mut self, device: &str) {
-        self.aliases.retain(|_, (owner, ..)| owner != device);
-        self.types.retain(|(owner, _), _| owner != device);
+        if let Some(types) = self.types.remove(device) {
+            self.values -= types.len();
+        }
+        for alias in self.named.remove(device).unwrap_or_default() {
+            self.aliases.remove(&alias);
+        }
     }
 
-    /// A birth certificate's metrics, remembering their aliases and types.
-    fn declare(&mut self, device: &str, payload: &Payload, received: SystemTime) -> Vec<Sample> {
+    fn alias(&mut self, alias: u64, device: &str, name: &str, datatype: Option<u32>) {
+        let held = (device.to_owned(), name.to_owned(), datatype);
+        if let Some((before, ..)) = self.aliases.insert(alias, held) {
+            if before != device {
+                if let Some(aliases) = self.named.get_mut(&before) {
+                    aliases.remove(&alias);
+                }
+            }
+        }
+        self.named
+            .entry(device.to_owned())
+            .or_default()
+            .insert(alias);
+    }
+
+    /// A birth certificate's metrics, remembering their aliases and types, as
+    /// far as `room` for this edge node allows.
+    fn declare(
+        &mut self,
+        device: &str,
+        payload: &Payload,
+        received: SystemTime,
+        room: Held,
+    ) -> Vec<Sample> {
         let mut samples = Vec::new();
         for metric in &payload.metrics {
             let Some(name) = metric
@@ -140,9 +195,12 @@ impl Node {
             else {
                 continue;
             };
-            if let Some(alias) = metric.alias.filter(|_| self.aliases.len() < METRICS_MAX) {
-                self.aliases
-                    .insert(alias, (device.into(), name.into(), metric.datatype));
+            if let Some(alias) = metric.alias {
+                if self.aliases.len() < room.aliases || self.aliases.contains_key(&alias) {
+                    self.alias(alias, device, name, metric.datatype);
+                } else {
+                    self.cut = true;
+                }
             }
             if control(name) {
                 continue;
@@ -150,13 +208,15 @@ impl Node {
             let mut leaves = Vec::new();
             sparkplug::leaves(name, metric.datatype, metric, &mut leaves);
             for leaf in leaves {
-                // A repeated name adds no type, so the samples are bounded too.
-                if self.types.len() >= METRICS_MAX || samples.len() >= METRICS_MAX {
-                    break;
+                let types = self.types.entry(device.to_owned()).or_default();
+                if self.values >= room.values && !types.contains_key(&leaf.name) {
+                    self.cut = true;
+                    continue;
                 }
                 let datatype = leaf.datatype.unwrap_or_default();
-                self.types
-                    .insert((device.into(), leaf.name.clone()), datatype);
+                if types.insert(leaf.name.clone(), datatype).is_none() {
+                    self.values += 1;
+                }
                 samples.push(Sample {
                     value: sparkplug::stored(datatype, leaf.metric),
                     unit: sparkplug::unit(leaf.metric),
@@ -196,7 +256,11 @@ impl Node {
             let mut leaves = Vec::new();
             sparkplug::leaves(name, datatype, metric, &mut leaves);
             for leaf in leaves {
-                let Some(born) = self.types.get(&(device.to_owned(), leaf.name.clone())) else {
+                let born = self
+                    .types
+                    .get(device)
+                    .and_then(|types| types.get(&leaf.name));
+                let Some(born) = born else {
                     known = false;
                     continue;
                 };
@@ -225,10 +289,101 @@ impl Node {
     }
 }
 
+impl Node {
+    /// One message of this edge node or one of its devices. `room` is what the
+    /// broker's limits leave for this node.
+    fn handle(
+        &mut self,
+        topic: &Topic<'_>,
+        payload: &Payload,
+        received: SystemTime,
+        now: Instant,
+        reorder: Duration,
+        room: Held,
+    ) -> (Vec<Effect>, Full) {
+        let (mut out, mut full) = (Vec::new(), Full::default());
+        let machine = Machine {
+            group: topic.group.to_owned(),
+            node: topic.node.to_owned(),
+            device: topic.device.to_owned(),
+        };
+        let known_device = self.devices.contains(topic.device);
+        match topic.kind {
+            Kind::NodeBirth => {
+                *self = Node {
+                    born: true,
+                    birth_sequence: birth_sequence(payload),
+                    next: (payload.seq.unwrap_or_default() as u8).wrapping_add(1),
+                    asked: self.asked,
+                    ..Node::default()
+                };
+                let samples = self.declare("", payload, received, room);
+                full.values = self.cut;
+                out.push(Effect::Birth { machine, samples });
+            }
+            // A Will left over from an earlier connection of the node carries
+            // that connection's number and is ignored.
+            Kind::NodeDeath => {
+                if self.born
+                    && self.birth_sequence.is_some()
+                    && birth_sequence(payload) != self.birth_sequence
+                {
+                    return (out, full);
+                }
+                *self = Node {
+                    asked: self.asked,
+                    ..Node::default()
+                };
+                out.push(Effect::Death { machine });
+            }
+            _ if !self.born => ask(self, topic.group, topic.node, now, &mut out),
+            kind => {
+                self.sequence(payload.seq, reorder, now);
+                match kind {
+                    Kind::DeviceBirth if known_device || self.devices.len() < room.devices => {
+                        self.forget(topic.device);
+                        self.devices.insert(topic.device.to_owned());
+                        let samples = self.declare(topic.device, payload, received, room);
+                        full.values = self.cut;
+                        out.push(Effect::Birth { machine, samples });
+                    }
+                    Kind::DeviceBirth => full.machines = true,
+                    Kind::DeviceDeath => {
+                        self.devices.remove(topic.device);
+                        self.forget(topic.device);
+                        out.push(Effect::Death { machine });
+                    }
+                    Kind::DeviceData if !known_device => {
+                        // A device there is no room for is not asked for.
+                        if self.devices.len() < room.devices {
+                            ask(self, topic.group, topic.node, now, &mut out);
+                        } else {
+                            full.machines = true;
+                        }
+                    }
+                    _ => {
+                        let (samples, known) = self.read(topic.device, payload, received);
+                        if !samples.is_empty() {
+                            out.push(Effect::Data { machine, samples });
+                        }
+                        if !known && !self.cut {
+                            ask(self, topic.group, topic.node, now, &mut out);
+                        }
+                    }
+                }
+            }
+        }
+        (out, full)
+    }
+}
+
 impl Session {
-    pub(crate) fn new(reorder: Duration) -> Self {
+    pub(crate) fn new(reorder: Duration, limits: Limits) -> Self {
         Self {
             nodes: HashMap::new(),
+            held: Held::default(),
+            limits,
+            full: Full::default(),
             reorder,
         }
     }
@@ -240,78 +395,40 @@ impl Session {
         received: SystemTime,
         now: Instant,
     ) -> Vec<Effect> {
-        let mut out = Vec::new();
         let key = (topic.group.to_owned(), topic.node.to_owned());
-        if self.nodes.len() >= NODES_MAX && !self.nodes.contains_key(&key) {
-            return out;
+        let machines = self.limits.machines.saturating_mul(HEADROOM);
+        let values = self.limits.values.saturating_mul(HEADROOM);
+        // Edge nodes and devices are machines alike.
+        if !self.nodes.contains_key(&key) && self.nodes.len() + self.held.devices >= machines {
+            self.full.machines = true;
+            return Vec::new();
         }
-        let node = self.nodes.entry(key).or_default();
-        let machine = Machine {
-            group: topic.group.to_owned(),
-            node: topic.node.to_owned(),
-            device: topic.device.to_owned(),
+        self.nodes.entry(key.clone()).or_default();
+        let nodes = self.nodes.len();
+        let Some(node) = self.nodes.get_mut(&key) else {
+            return Vec::new();
         };
-        match topic.kind {
-            Kind::NodeBirth => {
-                *node = Node {
-                    born: true,
-                    birth_sequence: birth_sequence(payload),
-                    next: (payload.seq.unwrap_or_default() as u8).wrapping_add(1),
-                    asked: node.asked,
-                    ..Node::default()
-                };
-                let samples = node.declare("", payload, received);
-                out.push(Effect::Birth { machine, samples });
-            }
-            // A Will left over from an earlier connection of the node carries
-            // that connection's number and is ignored.
-            Kind::NodeDeath => {
-                if node.born
-                    && node.birth_sequence.is_some()
-                    && birth_sequence(payload) != node.birth_sequence
-                {
-                    return out;
-                }
-                *node = Node {
-                    asked: node.asked,
-                    ..Node::default()
-                };
-                out.push(Effect::Death { machine });
-            }
-            _ if !node.born => ask(node, topic.group, topic.node, now, &mut out),
-            kind => {
-                node.sequence(payload.seq, self.reorder, now);
-                match kind {
-                    Kind::DeviceBirth
-                        if node.devices.len() < DEVICES_MAX
-                            || node.devices.contains(topic.device) =>
-                    {
-                        node.forget(topic.device);
-                        node.devices.insert(topic.device.to_owned());
-                        let samples = node.declare(topic.device, payload, received);
-                        out.push(Effect::Birth { machine, samples });
-                    }
-                    Kind::DeviceBirth => {}
-                    Kind::DeviceDeath => {
-                        node.devices.remove(topic.device);
-                        node.forget(topic.device);
-                        out.push(Effect::Death { machine });
-                    }
-                    _ if kind == Kind::DeviceData && !node.devices.contains(topic.device) => {
-                        ask(node, topic.group, topic.node, now, &mut out);
-                    }
-                    _ => {
-                        let (samples, known) = node.read(topic.device, payload, received);
-                        if !samples.is_empty() {
-                            out.push(Effect::Data { machine, samples });
-                        }
-                        if !known {
-                            ask(node, topic.group, topic.node, now, &mut out);
-                        }
-                    }
-                }
-            }
-        }
+        let own = node.held();
+        let others = Held {
+            devices: self.held.devices - own.devices,
+            values: self.held.values - own.values,
+            aliases: self.held.aliases - own.aliases,
+        };
+        let room = Held {
+            devices: machines.saturating_sub(nodes + others.devices),
+            values: values.saturating_sub(others.values),
+            // Aliases also name templates and the protocol's own metrics.
+            aliases: values.saturating_mul(2).saturating_sub(others.aliases),
+        };
+        let (out, full) = node.handle(topic, payload, received, now, self.reorder, room);
+        let own = node.held();
+        self.held = Held {
+            devices: others.devices + own.devices,
+            values: others.values + own.values,
+            aliases: others.aliases + own.aliases,
+        };
+        self.full.machines |= full.machines;
+        self.full.values |= full.values;
         out
     }
 

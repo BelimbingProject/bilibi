@@ -52,8 +52,23 @@ A broker on a private network is refused until the operator allows it: System Se
 - Subscribes `spBv1.0/#`, then publishes itself online, retained. Its Will says offline.
 - The only command it sends is `Node Control/Rebirth`: on connecting, for data it cannot read, and for a message still missing after `telemetry.reorder_timeout_ms` (default 2000).
 - While it is not connected, machines show "No connection": their last state is not current.
-- Bounds for one broker: 5,000 edge nodes, 1,000 devices and 20,000 metrics a node, 8 MiB and 50,000 metrics a message. A larger message is ignored.
+- One message holds at most 8 MiB and 50,000 metrics. A larger one is ignored.
 - Messages received while Bilibi is stopped are not replayed. Edge nodes that buffer while the primary host is offline send them marked historical, and they join the history.
+
+## Limits
+
+**The server's operator sets how much one tenant may keep, under System Settings, Machines.**
+
+| Setting | Default | At the limit |
+| --- | --- | --- |
+| `telemetry.brokers_max`: brokers per tenant (at most 100) | 10 | Another broker is refused |
+| `telemetry.broker_machines_max`: edge nodes and devices per broker | 10,000 | New machines are left out |
+| `telemetry.broker_values_max`: metrics per broker | 100,000 | New metrics are left out |
+| `telemetry.history_readings_max`: history rows per tenant | 100,000,000 | The oldest readings are deleted |
+
+- A broker at a limit shows **Limit reached**. Machines and values already kept go on updating. The listener remembers up to twice the machine and value limits, so new names that arrive first do not crowd them out.
+- A changed limit reconnects the listeners within a heartbeat (10 seconds).
+- History is shared out as brokers need it. When it is full, the broker holding the most gives way, oldest readings first, down to no less than an equal share.
 
 ## Use it from code
 
