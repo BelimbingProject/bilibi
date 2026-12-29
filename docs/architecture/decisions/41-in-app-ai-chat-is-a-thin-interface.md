@@ -4,7 +4,7 @@
 **Status:** Accepted (owner decision, 2026-12-08)
 **Agents:** grok-build/grok-4.7-low (author), grok-build/composer (review), antigravity/gemini-4-neon-high (push delivery and plain check-in status amendment)
 **Scope:** Where the thinking for in-app AI chat runs, and what Bilibi owns on that path
-**Last Updated:** 2026-12-17
+**Last Updated:** 2026-12-30
 
 ## Context
 
@@ -35,7 +35,7 @@ Why:
 
 ## Consequences
 
-Always-on replies work either through an optional signed push webhook on the AI connection (`core.agent.connection.set_chat_push`) or through a bot polling `chat_next`. When a connection has no push address and is not actively polling, the chat interface shows plain, non-alarming check-in copy ("Reads messages when it next checks in") with a link to open the AI app when available, instead of a warning "Not listening" badge. Connecting an app must be effortless. See the AI Connect friction work.
+Always-on replies work either through an optional signed push webhook on the AI connection (the person enters its address under Chat delivery on AI Connect, [ADR 40](./40-ai-chat-is-transport-not-operation-contract.md)) or through a bot polling `chat_next`. When a connection has no push address and is not actively polling, the chat interface shows plain, non-alarming check-in copy ("Reads messages when it next checks in") with a link to open the AI app when available, instead of a warning "Not listening" badge. Connecting an app must be effortless. See the AI Connect friction work.
 
 ## Revisit when
 

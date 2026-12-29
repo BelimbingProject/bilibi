@@ -1,5 +1,9 @@
 //! Shared AI Connect and browser page-write operations for listing, switching
-//! off, and revoking a person's own AI connections.
+//! off, and revoking a person's own AI connections. Switching off and
+//! revoking stop a person's work until they repair it, so they are the
+//! person's: a call from an AI connection is refused with the AI Connect
+//! address. An AI connection lists the connections, and reads only its own
+//! push address.
 use crate::{
     change,
     confirmations::{self, utc_rfc3339},
@@ -18,6 +22,7 @@ use bilibi_module_registry::{
     contributions::{PageWrites, Pending, PAGE_WRITES},
     Contribution, Provenance, RegistryError,
 };
+use bilibi_system_instance::Instance;
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use std::{
@@ -25,6 +30,7 @@ use std::{
     sync::{Arc, OnceLock},
     time::SystemTime,
 };
+use tokio_postgres::GenericClient;
 
 const ID: &str = "core/agent";
 const PAGES_SERVICE: &str = "core/agent.pages";
@@ -183,15 +189,25 @@ fn parse_id(input: &Value) -> bilibi_agent_api::Result<i64> {
         .ok_or_else(|| invalid("id", "Must be a positive connection id."))
 }
 
-fn reject_self_target(
+/// Switching off or revoking an app, its own or another, is the person's to
+/// do: an AI connection is told where.
+async fn refuse_agent(
+    access: &AgentAccess,
+    client: &(impl GenericClient + Sync),
     scope: &Scope,
-    id: i64,
-    message: &'static str,
+    action: &str,
 ) -> bilibi_agent_api::Result<()> {
-    if scope.agent().is_some_and(|agent| agent.connection() == id) {
-        return Err(invalid("id", message));
+    if scope.agent().is_none() {
+        return Ok(());
     }
-    Ok(())
+    let instance = Instance::resolve(&access.settings, client).await?;
+    Err(invalid(
+        "id",
+        format!(
+            "Only a person can {action} an AI connection. Ask them to do it at {}/settings/ai-connections.",
+            instance.origin.trim_end_matches('/')
+        ),
+    ))
 }
 
 fn status_code(summary: &ConnectionSummary) -> &'static str {
@@ -249,7 +265,12 @@ fn summary_json(
         "working_in": summary.working_in,
         "working_available": summary.working_available,
         "chat_push_configured": summary.chat_push_configured,
-        "chat_push_url": summary.chat_push_url,
+        // An app reads where its own messages are sent, never another app's.
+        "chat_push_url": if scope.agent().is_some() && !current {
+            None
+        } else {
+            summary.chat_push_url.clone()
+        },
         "chat_app_url": summary.chat_app_url,
         "seen_agent_ids": observed_entries(&summary.seen_agent_ids),
         "self_reported_agents": observed_entries(&summary.self_reported_agents),
@@ -321,12 +342,8 @@ impl WriteHandler for SwitchOffConnection {
             let access = &ready()?.access;
             crate::own_connection_access(scope).map_err(map_oauth_error)?;
             let id = parse_id(input)?;
-            reject_self_target(
-                scope,
-                id,
-                "Cannot switch off the current AI connection from itself. Switch it off in AI Connect.",
-            )?;
             let sql = client.sql_client().await?;
+            refuse_agent(access, sql, scope, "switch off").await?;
             let summary = access
                 .live_connection_summary_on(sql, scope, id)
                 .await
@@ -357,11 +374,7 @@ impl WriteHandler for SwitchOffConnection {
             let access = &ready()?.access;
             crate::own_connection_access(scope).map_err(map_oauth_error)?;
             let id = parse_id(input)?;
-            reject_self_target(
-                scope,
-                id,
-                "Cannot switch off the current AI connection from itself. Switch it off in AI Connect.",
-            )?;
+            refuse_agent(access, tx.sql(), scope, "switch off").await?;
             let result = access
                 .switch_off_in_tx(tx, scope, id)
                 .await
@@ -399,12 +412,8 @@ impl WriteHandler for RevokeConnection {
             let access = &ready()?.access;
             crate::own_connection_access(scope).map_err(map_oauth_error)?;
             let id = parse_id(input)?;
-            reject_self_target(
-                scope,
-                id,
-                "Cannot revoke the current AI connection from itself. Revoke it in AI Connect.",
-            )?;
             let sql = client.sql_client().await?;
+            refuse_agent(access, sql, scope, "revoke").await?;
             let summary = access
                 .live_connection_summary_on(sql, scope, id)
                 .await
@@ -435,11 +444,7 @@ impl WriteHandler for RevokeConnection {
             let access = &ready()?.access;
             crate::own_connection_access(scope).map_err(map_oauth_error)?;
             let id = parse_id(input)?;
-            reject_self_target(
-                scope,
-                id,
-                "Cannot revoke the current AI connection from itself. Revoke it in AI Connect.",
-            )?;
+            refuse_agent(access, tx.sql(), scope, "revoke").await?;
             let result = access
                 .revoke_in_tx(tx, scope, id)
                 .await
@@ -613,7 +618,7 @@ inventory::submit! {
                 Operation {
                     key: LIST_CONNECTIONS,
                     title: "List AI connections",
-                    summary: "List your own AI connections across your portable sign-in (or in this tenant for company sign-in sessions), including handle, on/off or revoked status, permission level, approval browser, last use, and observed client identities.",
+                    summary: "List your own AI connections across your portable sign-in (or in this tenant for company sign-in sessions), including handle, on/off or revoked status, permission level, approval browser, last use, and observed client identities. An AI connection reads its own push address only.",
                     keywords: &["ai", "connection", "connections", "handle", "mcp", "oauth", "switch", "revoke"],
                     capability: SIGNED_IN,
                     input: list_input_schema,
@@ -625,7 +630,7 @@ inventory::submit! {
                 Operation {
                     key: SWITCH_OFF_CONNECTION,
                     title: "Switch off an AI connection",
-                    summary: "Turn off one of your other live AI connections, cancelling pending confirmations and reviews on its current session while keeping its stored permission. The calling AI connection cannot switch itself off.",
+                    summary: "Turn off one of your live AI connections, cancelling pending confirmations and reviews on its current session while keeping its stored permission. The person does this on AI Connect: a call from an AI connection is refused with that address.",
                     keywords: &["ai", "connection", "switch off", "pause", "disable", "mcp"],
                     capability: SIGNED_IN,
                     input: connection_id_input_schema,
@@ -637,7 +642,7 @@ inventory::submit! {
                 Operation {
                     key: REVOKE_CONNECTION,
                     title: "Revoke an AI connection",
-                    summary: "Permanently revoke one of your other live AI connections, deleting all access and refresh tokens and cancelling pending confirmations and reviews. The calling AI connection cannot revoke itself.",
+                    summary: "Permanently revoke one of your live AI connections, deleting all access and refresh tokens and cancelling pending confirmations and reviews. The person does this on AI Connect: a call from an AI connection is refused with that address.",
                     keywords: &["ai", "connection", "revoke", "disconnect", "remove", "mcp"],
                     capability: SIGNED_IN,
                     input: connection_id_input_schema,
