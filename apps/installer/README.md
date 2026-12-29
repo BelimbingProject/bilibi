@@ -77,6 +77,8 @@ The owner receipt is carried forward, and so is everything that keeps that perso
 
 ## Backup files
 
+These files serve Undo. The nightly backup of the database, uploaded files and keys is separate: [Backup and restore](../../docs/backup-and-restore.md).
+
 **Each install and undo records its backup file, UTC time, size and the number of backups kept (`keep_backups`) in the backup step.** The Software page and assistant card show those facts; the file only to accounts that can manage software.
 
 Backups are PostgreSQL dumps under `<instance>/backups/job-<n>/<database>.dump`. After a successful install or undo, the installer keeps the newest `KEEP_BACKUPS` (3) backup folders and removes older ones (`flow.rs`, `prune`). Retention is by job number, with no fixed age in days. A recorded path may therefore refer to a file already removed.

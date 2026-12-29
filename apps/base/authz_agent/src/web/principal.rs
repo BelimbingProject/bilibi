@@ -61,17 +61,17 @@ struct PrincipalRow {
 
 impl PrincipalRow {
     fn matches(&self, search: &str) -> bool {
-        search.is_empty()
-            || [
+        bilibi_ui::matches_search(
+            search,
+            &[
                 &self.principal_raw,
                 &self.principal,
                 &self.capability_raw,
                 &self.capability,
                 &self.companies,
                 self.access,
-            ]
-            .iter()
-            .any(|value| value.to_lowercase().contains(search))
+            ],
+        )
     }
 
     fn sort_key(&self, key: &str) -> &str {
@@ -308,7 +308,7 @@ impl State {
             .map_err(backend)?;
         let compact = self.principals.columns.mode() == RowMode::Compact;
         let vocabulary = bilibi_authz::vocabulary()?;
-        let search = self.principals.list.search.trim().to_lowercase();
+        let search = self.principals.list.search.clone();
         let principal_filter = self
             .principals
             .list

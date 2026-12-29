@@ -90,6 +90,19 @@ pub async fn runs_as(client: &impl GenericClient, scope: &Scope, id: i64) -> Res
         .await?
         .is_some())
 }
+/// Jobs that came due more than `minutes` ago and that no slot has taken,
+/// across the installation: the workers are stopped or cannot keep up. A
+/// [`TenantFifo`](crate::TenantFifo) job waits for its group by design, so it
+/// is not counted.
+pub async fn overdue(client: &impl GenericClient, minutes: i32) -> Result<i64> {
+    Ok(client
+        .query_one(
+            "SELECT count(*) FROM base_queue_jobs WHERE state IN ('available','scheduled','retryable') AND fifo_key IS NULL AND attempt<max_attempts AND available_at<now()-make_interval(mins=>$1)",
+            &[&minutes],
+        )
+        .await?
+        .get(0))
+}
 /// The one-line queue status System Info shows: platform-wide backlog and
 /// recovery counts only, no job, tenant or actor detail. It
 /// counts `available` and `scheduled` jobs as pending, and names ended jobs

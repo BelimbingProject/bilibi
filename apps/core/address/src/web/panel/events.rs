@@ -226,31 +226,18 @@ impl Panel {
                     }
                 }
             }
-            "grid" => match self
-                .columns
-                .handle(
-                    db,
-                    scope,
-                    &bilibi_ui::params::string_values_checked(
-                        value,
-                        bilibi_ui::params::FIELD_LIMIT,
-                    )
-                    .map_err(bilibi_database::Error::refused)?,
-                )
-                .await
-            {
-                bilibi_ui::ColumnsOutcome::Sort(key) => {
-                    self.sort_dir = if key == self.sort_by && self.sort_dir == SortDir::Asc {
-                        SortDir::Desc
-                    } else {
-                        SortDir::Asc
-                    };
-                    self.sort_by = key;
+            "grid" => {
+                let values =
+                    bilibi_ui::params::string_values_checked(value, bilibi_ui::params::FIELD_LIMIT)
+                        .map_err(bilibi_database::Error::refused)?;
+                let outcome = self
+                    .columns
+                    .handle_sort(db, scope, &values, &mut self.list)
+                    .await;
+                if !matches!(outcome, Some(bilibi_ui::ColumnsOutcome::Sort(_))) {
+                    return Ok(());
                 }
-                bilibi_ui::ColumnsOutcome::Update | bilibi_ui::ColumnsOutcome::Noop => {
-                    return Ok(())
-                }
-            },
+            }
             _ => return Err(Error::Invalid),
         }
         self.reload(db, scope).await

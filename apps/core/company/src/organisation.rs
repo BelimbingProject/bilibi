@@ -1129,7 +1129,7 @@ pub async fn search(
     scope: &Scope,
     query: &SearchQuery,
 ) -> Result<SearchPage> {
-    if !(1..=100_000).contains(&query.page)
+    if !(1..=1_000_000).contains(&query.page)
         || !(1..=300).contains(&query.page_size)
         || query.search.chars().count() > 200
         || query.relationship.chars().count() > 64
@@ -1239,14 +1239,6 @@ pub async fn search(
         .collect();
     Ok(SearchPage { entries, total })
 }
-/// LIKE metacharacters are literal: search is a case-insensitive substring.
-pub fn escape_like(value: &str) -> String {
-    value
-        .replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_")
-}
-
 impl Company {
     /// The JSON shape of a company for audit and agent results, masked fields
     /// already replaced by the mask text.

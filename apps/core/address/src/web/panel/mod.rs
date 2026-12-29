@@ -14,7 +14,8 @@ mod view;
 use super::{location::LocationDraft, *};
 use crate::{AddressInput, AttachedAddress, FieldError, Location};
 use bilibi_grid::KeptColumns;
-use bilibi_ui::{Choice, ListColumns, NoticeKind, SortDir};
+use bilibi_ui::{Choice, ListColumns, ListSpec, ListState, NoticeKind, SortDir};
+use std::sync::{Arc, LazyLock};
 
 bilibi_table_columns::table_columns! { "core/address",
     static ATTACHED = bilibi_table_columns::TableColumns::new("addresses")
@@ -30,6 +31,20 @@ const COLUMNS: [(&str, &str); 7] = [
     ("valid_from", "Valid from"),
     ("valid_to", "Valid to"),
 ];
+
+/// The panel's order: any column, by label until a heading is pressed.
+static SORT: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
+    ListSpec {
+        sortable: COLUMNS
+            .iter()
+            .map(|(id, _)| ((*id).into(), SortDir::Asc))
+            .collect(),
+        default_sort: Some("label".into()),
+        ..ListSpec::default()
+    }
+    .shared()
+    .expect("address panel sort")
+});
 
 /// What differs between a company's panel and a person's.
 struct Profile {
@@ -102,8 +117,8 @@ pub(super) struct Panel {
     profile: Profile,
     anchor: String,
     columns: KeptColumns,
-    sort_by: String,
-    sort_dir: SortDir,
+    /// The attached addresses' order.
+    list: ListState,
     attached: Vec<AttachedAddress>,
     countries: Vec<Choice>,
     can_manage: bool,
@@ -151,8 +166,8 @@ impl Panel {
             profile: profile(owner),
             anchor,
             columns,
-            sort_by: "label".into(),
-            sort_dir: SortDir::Asc,
+            list: ListState::parse(&Default::default(), SORT.clone())
+                .map_err(|_| Error::Internal)?,
             attached: Vec::new(),
             countries: Vec::new(),
             can_manage: false,
@@ -197,7 +212,11 @@ impl Panel {
         };
         self.can_manage = !self.read_only && holds && here;
         self.attached = self.pages.addresses.attached(db, scope, self.owner).await?;
-        sort(&mut self.attached, &self.sort_by, self.sort_dir);
+        sort(
+            &mut self.attached,
+            self.list.sort_by.as_deref().unwrap_or("label"),
+            self.list.sort_dir.unwrap_or_default(),
+        );
         self.columns
             .load(&self.attached, |a| a.address.id.to_string());
         Ok(())

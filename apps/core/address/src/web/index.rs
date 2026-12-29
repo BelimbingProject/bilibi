@@ -684,9 +684,7 @@ impl LiveState<Scope, Error> for Index {
                         )
                         .map_err(bilibi_database::Error::refused)?,
                     ),
-                    "clear" => self
-                        .list
-                        .apply_filters(&HashMap::from([("search".to_owned(), String::new())])),
+                    "clear" => self.list.reset_filters(),
                     "sort" => {
                         if !self.list.next_sort(value["sort"].as_str().unwrap_or("")) {
                             return Err(Error::Invalid);

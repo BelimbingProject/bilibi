@@ -127,6 +127,7 @@ struct Index {
     items: Vec<Item>,
     confirm: Option<(Item, String)>,
     flash: Option<(StatusKind, String)>,
+    reload_shell: bool,
     shown: usize,
 }
 impl Index {
@@ -162,6 +163,7 @@ impl Index {
             items: vec![],
             confirm: None,
             flash: None,
+            reload_shell: false,
             shown: 0,
         })
     }
@@ -266,6 +268,9 @@ impl Index {
                     Ok(_) => {
                         self.flash =
                             Some((StatusKind::Success, "The customisation was changed.".into()));
+                        if event == "customisation.branding" {
+                            self.reload_shell = true;
+                        }
                         return Ok(());
                     }
                     Err(ContractError::PlanRejected(_)) => bilibi_ui::stale_record().into(),
@@ -692,6 +697,14 @@ impl LiveState<Scope, Error> for Index {
                         .await?
                 }
             };
+            if self.reload_shell {
+                self.reload_shell = false;
+                return Ok(LiveBody {
+                    redirect: Some("/admin/customisations".into()),
+                    flash: self.flash.take(),
+                    ..LiveBody::default()
+                });
+            }
             let html = self.render(request.db, request.scope).await?;
             Ok(LiveBody {
                 html,

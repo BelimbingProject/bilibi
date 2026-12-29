@@ -91,7 +91,7 @@ The web proof of Base Step-up (`apps/base/step_up/README.md`) lives on the sessi
 | `step_up_used_at` | The last protected action the window covered. The sliding window counts from it |
 | `step_up_spent_at` | When an "ask every time" action used the last check |
 
-- `step_up(sql, scope)` records a check inside the verifying owner's transaction (Core User's authenticator). It names the session by the sealed scope's CSRF proof, never a token.
+- `step_up(sql, scope)` records a check inside the verifying owner's transaction (Core User's authenticator). It names the session by the sealed scope's CSRF proof, never a token. `step_up_spent(sql, scope)` does the same for a code its action already used (an inline form): the window opens and the check is recorded as spent.
 - `step_up_window(client, scope, window, cap, extend)` reads, and with `extend` restarts, the window.
 - `spend_fresh_step_up(client, scope, seconds, consume)` checks one recent proof and spends it when `consume` is true. Full-access agents identify the holding browser session by its sealed fingerprint; its account and live session must still match.
 - An impersonated session is never stepped up.

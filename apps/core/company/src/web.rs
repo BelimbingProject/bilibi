@@ -1183,6 +1183,59 @@ impl CompanyPage {
             ..LiveBody::default()
         })
     }
+    /// Takes the field conditions the toolbar posted: a condition whose field
+    /// is cleared goes, a changed field starts again on its first comparison,
+    /// and a field picked in the "add" box becomes one more condition.
+    fn apply_field_filters(&mut self, posted: &Value) {
+        let get = |key: String| posted.get(&key).and_then(Value::as_str);
+        let mut too_long = false;
+        let mut changed = false;
+        let mut index = 0;
+        self.field_filters.retain_mut(|filter| {
+            let row = index;
+            let part = |name: &str| get(format!("filters[c{row}_{name}]"));
+            index += 1;
+            let Some(field) = part("field") else {
+                return true;
+            };
+            let operator = part("operator").unwrap_or_default();
+            let value = part("value").unwrap_or_default();
+            too_long |= value.len() > crate::list_fields::MAX_FILTER_DRAFT_BYTES
+                || field.len() > 160
+                || operator.len() > 20;
+            let field = bounded_filter(field, 160);
+            if field != filter.field {
+                filter.value.clear();
+                filter.operator = "eq".into();
+                filter.field = field;
+                changed = true;
+            } else {
+                let operator = bounded_filter(operator, 20);
+                let value = bounded_filter(value, crate::list_fields::MAX_FILTER_DRAFT_BYTES);
+                changed |= operator != filter.operator || value != filter.value;
+                filter.operator = operator;
+                filter.value = value;
+            }
+            !filter.field.is_empty()
+        });
+        let added = get("filters[add_field]".into()).unwrap_or_default();
+        if !added.is_empty() && self.field_filters.len() < crate::list_fields::MAX_FILTERS {
+            self.field_filters.push(crate::FieldFilter {
+                field: bounded_filter(added, 160),
+                operator: "eq".into(),
+                value: String::new(),
+            });
+            changed = true;
+        }
+        self.filter_notice = if too_long {
+            "This filter draft is too long and was shortened; it was not applied.".into()
+        } else {
+            String::new()
+        };
+        if changed {
+            self.params.page = 1;
+        }
+    }
     fn sort(&mut self, field: &str) -> Result<()> {
         if self.operation != "list" || !self.params.next_sort(field) {
             return Err(Error::Invalid);
@@ -1339,14 +1392,9 @@ impl CompanyPage {
                     }
                 }
                 self.params.apply_filters(&posted);
+                self.apply_field_filters(value);
             }
             "page" if self.operation == "list" => self.params.put_page(Some(get("page"))),
-            "field_filter_add" if self.operation == "list" => {
-                if self.field_filters.len() < crate::list_fields::MAX_FILTERS {
-                    self.field_filters.push(crate::FieldFilter::default());
-                    self.params.page = 1;
-                }
-            }
             "field_filter_remove" if self.operation == "list" => {
                 if let Ok(index) = get("index").parse::<usize>() {
                     if index < self.field_filters.len() {
@@ -1355,44 +1403,10 @@ impl CompanyPage {
                 }
                 self.params.page = 1;
             }
-            "field_filter_change" if self.operation == "list" => {
-                let index = get("condition[index]")
-                    .parse::<usize>()
-                    .map_err(|_| Error::Invalid)?;
-                let too_long = get("condition[value]").len()
-                    > crate::list_fields::MAX_FILTER_DRAFT_BYTES
-                    || get("condition[field]").len() > 160
-                    || get("condition[operator]").len() > 20;
-                if let Some(filter) = self.field_filters.get_mut(index) {
-                    let field = bounded_filter(get("condition[field]"), 160);
-                    if field != filter.field {
-                        filter.value.clear();
-                        filter.operator = "eq".into();
-                    } else {
-                        filter.operator = bounded_filter(get("condition[operator]"), 20);
-                        filter.value = bounded_filter(
-                            get("condition[value]"),
-                            crate::list_fields::MAX_FILTER_DRAFT_BYTES,
-                        );
-                    }
-                    filter.field = field;
-                }
-                self.filter_notice = if too_long {
-                    "This filter draft is too long and was shortened; it was not applied.".into()
-                } else {
-                    String::new()
-                };
-                self.params.page = 1;
-            }
             "clear_filters" if self.operation == "list" => {
                 self.field_filters.clear();
                 self.filter_notice.clear();
-                self.params.apply_filters(&HashMap::from([
-                    ("search".into(), "".into()),
-                    ("status".into(), "".into()),
-                    ("own".into(), "".into()),
-                    ("relationship".into(), "".into()),
-                ]))
+                self.params.reset_filters();
             }
             "save_field" | "save_contributed_field" if self.operation == "detail" => {
                 let id = get("id").parse().map_err(|_| Error::Invalid)?;

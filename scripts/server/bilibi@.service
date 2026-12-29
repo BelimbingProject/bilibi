@@ -29,6 +29,14 @@ ProtectSystem=strict
 ProtectHome=yes
 ReadWritePaths=/opt/bilibi/%i/data -/opt/bilibi/%i/incoming
 ProtectKernelTunables=yes
+# PDF text is read by Poppler in a Bubblewrap sandbox (apps/base/media). To shut
+# that sandbox, Bubblewrap writes the user-namespace limit inside it, which
+# ProtectKernelTunables would make read-only. The service account still cannot
+# change the server's own limits.
+ReadWritePaths=/proc/sys/user
+# Ubuntu refuses user namespaces to programs without an AppArmor profile that
+# allows them (server/bilibi.apparmor). "-" lets hosts without AppArmor start.
+AppArmorProfile=-bilibi
 ProtectControlGroups=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes

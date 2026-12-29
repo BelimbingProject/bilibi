@@ -878,17 +878,7 @@ impl LiveState<Scope, Error> for Index {
                         .map_err(bilibi_database::Error::refused)?;
                         self.list.apply_filters(&filters);
                     }
-                    "clear" => {
-                        let mut cleared: HashMap<String, String> = self
-                            .list
-                            .spec()
-                            .filters
-                            .iter()
-                            .map(|(key, filter)| (key.clone(), filter.default_value().to_owned()))
-                            .collect();
-                        cleared.insert("search".into(), String::new());
-                        self.list.apply_filters(&cleared);
-                    }
+                    "clear" => self.list.reset_filters(),
                     "page" => {
                         self.list
                             .put_page(value.get("page").and_then(Value::as_str));

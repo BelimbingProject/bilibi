@@ -377,6 +377,20 @@ impl ListColumns {
             })
             .collect()
     }
+    /// The grid event of a list that keeps its sort in a
+    /// [`ListState`](crate::ListState): arranges the columns, or moves the
+    /// sort when a heading was pressed. `None` when the event names a sort the
+    /// list does not offer.
+    pub fn handle_sort(
+        &mut self,
+        params: &HashMap<String, String>,
+        list: &mut crate::ListState,
+    ) -> Option<ColumnsOutcome> {
+        match self.handle(params) {
+            ColumnsOutcome::Sort(key) if !list.next_sort(&key) => None,
+            outcome => Some(outcome),
+        }
+    }
     /// Invalid/unknown operations are a no-op; never hide the last column.
     pub fn handle(&mut self, params: &HashMap<String, String>) -> ColumnsOutcome {
         let get = |key| params.get(key).map(String::as_str).unwrap_or("");

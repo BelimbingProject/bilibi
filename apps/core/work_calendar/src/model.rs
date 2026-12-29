@@ -447,7 +447,7 @@ pub enum Order {
 }
 impl Listing {
     pub(crate) fn valid(&self) -> bool {
-        (1..=100_000).contains(&self.page)
+        (1..=1_000_000).contains(&self.page)
             && (1..=MAX_PAGE_SIZE).contains(&self.page_size)
             && self.search.chars().count() <= 200
     }

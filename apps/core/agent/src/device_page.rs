@@ -5,8 +5,8 @@
 use crate::{
     connect_log::{self, Trail, Who},
     web::{
-        duplicate_views, duplicates, html, only, refusal, replacement, replacement_choice,
-        DuplicateView, Pages,
+        approver, can_do, duplicate_views, duplicates, html, only, refusal, replacement,
+        replacement_choice, DuplicateView, Pages,
     },
     ConnectionSummary, Decision, DeviceReview, OAuthError,
 };
@@ -74,7 +74,9 @@ impl CompletedView<'_> {
 #[template(path = "device.html")]
 struct DeviceView<'a> {
     title: &'static str,
-    origin: &'a str,
+    approver: String,
+    tenant: &'a str,
+    can_do: String,
     connections: Html,
     code_actions: Html,
     approval_actions: Html,
@@ -202,7 +204,9 @@ impl DevicePage {
                 (None, Some(done)) => done.title(),
                 (None, None) => DEVICE_TITLE,
             },
-            origin: &self.pages.origin,
+            approver: approver(scope),
+            tenant: &scope.tenant_name,
+            can_do: can_do(&self.duplicates),
             connections: Html::render(&Button {
                 id: "device-connections",
                 variant: if completed.is_some() {

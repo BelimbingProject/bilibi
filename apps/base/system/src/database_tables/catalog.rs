@@ -317,7 +317,7 @@ pub(super) async fn rows(
             .filter(|projected| projected.column.text && projected.mask == Mask::Clear)
             .map(|projected| format!("{} ILIKE $1", quote(&projected.column.name)))
             .collect();
-        params.push(Box::new(format!("%{}%", escape_like(search))));
+        params.push(Box::new(bilibi_database::like_contains(search)));
         filters.push(if searched.is_empty() {
             "false".to_owned()
         } else {
@@ -444,15 +444,4 @@ pub(super) async fn rows(
 /// A double-quoted identifier, from a name the catalog returned.
 fn quote(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
-}
-
-fn escape_like(text: &str) -> String {
-    let mut escaped = String::with_capacity(text.len());
-    for character in text.chars() {
-        if matches!(character, '\\' | '%' | '_') {
-            escaped.push('\\');
-        }
-        escaped.push(character);
-    }
-    escaped
 }

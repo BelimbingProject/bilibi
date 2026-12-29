@@ -76,23 +76,24 @@ impl Inspector {
         let allowed = bilibi_authz::effective_capabilities(&**client, scope).await?;
         let all = self.pages.menu.items();
         let sources: BTreeSet<_> = all.iter().map(|item| item.provenance.module).collect();
-        let needle = self.list.search.to_lowercase();
+        let needle = self.list.search.clone();
         let filtered: Vec<_> = all
             .iter()
             .filter(|current| {
                 let item = current.item;
                 (self.list.filters["source"].is_empty()
                     || self.list.filters["source"] == current.provenance.module)
-                    && [
-                        item.id,
-                        item.label,
-                        item.parent.unwrap_or_default(),
-                        &requirement(item.requirement),
-                        item.route.unwrap_or_default(),
-                        current.provenance.module,
-                    ]
-                    .iter()
-                    .any(|field| field.to_lowercase().contains(&needle))
+                    && bilibi_ui::matches_search(
+                        &needle,
+                        &[
+                            item.id,
+                            item.label,
+                            item.parent.unwrap_or_default(),
+                            &requirement(item.requirement),
+                            item.route.unwrap_or_default(),
+                            current.provenance.module,
+                        ],
+                    )
             })
             .collect();
         let total = filtered.len() as u64;

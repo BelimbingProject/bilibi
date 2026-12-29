@@ -375,7 +375,8 @@ async fn main() -> Result<()> {
     );
 
     // 2. Direct MCP commit (core.person.create) -> returns path, url, links, next & text block, and opens in browser.
-    let person_ops = json!([{"key": "core.person.create", "input": {"name": "Ada Walkthrough", "kind": "human", "email": "ada.wt@example.test"}}]);
+    // `kind` is required and declares the default "human", so an app may leave it out of every call.
+    let person_ops = json!([{"key": "core.person.create", "input": {"name": "Ada Walkthrough", "email": "ada.wt@example.test"}}]);
     let plan = mcp_call(
         &addr,
         &auth,
@@ -384,6 +385,39 @@ async fn main() -> Result<()> {
     )
     .await?
     .json();
+    run.check(
+        "A plan fills a required field the app left out with its declared default",
+        plan["result"]["structuredContent"]["valid"] == true
+            && plan["result"]["structuredContent"]["operations"][0]["input"]["kind"] == "human",
+        format!("plan={}", plan["result"]["structuredContent"]["operations"]),
+    );
+    let card = mcp_call(
+        &addr,
+        &auth,
+        "tools/call",
+        json!({"name":"review_entries","arguments":{"operations":person_ops}}),
+    )
+    .await?
+    .json();
+    run.check(
+        "A review opens with that default filled in",
+        card["result"]["structuredContent"]["operations"][0]["input"]["kind"] == "human",
+        format!("isError={}", card["result"]["isError"]),
+    );
+    let refused = mcp_call(
+        &addr,
+        &auth,
+        "tools/call",
+        json!({"name":"review_entries","arguments":{"operations":[{"key":"core.person.create","input":{"name":"Ada Walkthrough","surname":"Ada"}}]}}),
+    )
+    .await?
+    .json();
+    run.check(
+        "A review with a field the operation lacks is refused to the app, not opened for the person",
+        refused["result"]["isError"] == true
+            && refused.to_string().contains("operations[1].input.surname"),
+        format!("{}", refused["result"]["content"][0]["text"]),
+    );
     let args = json!({"name":"commit","arguments":{"operations":person_ops,"request_key":plan["result"]["structuredContent"]["request_key"],"without_review":true}});
     let (first, second) = tokio::join!(
         mcp_call(&addr, &auth, "tools/call", args.clone()),

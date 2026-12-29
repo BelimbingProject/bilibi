@@ -22,11 +22,12 @@ use serde_json::{json, Value};
 
 #[derive(Template)]
 #[template(
-    source = r#"{% import "components.html" as ui %}<div data-hook="ClipboardCopy">{% call ui::copy_box(id="software-terminal-update", label="From a terminal on the server:", text=command, copy_label="Copy command") %}{% endcall %}</div>"#,
+    source = r#"{% import "components.html" as ui %}<div data-hook="ClipboardCopy">{% call ui::copy_box(id=id, label="From a terminal on the server:", text=command, copy_label="Copy command") %}{% endcall %}</div>"#,
     ext = "html"
 )]
-struct TerminalCommand<'a> {
-    command: &'a str,
+pub(crate) struct TerminalCommand<'a> {
+    pub id: &'a str,
+    pub command: &'a str,
 }
 
 #[derive(Template)]
@@ -235,6 +236,7 @@ impl ReleaseFiles {
         scope: &Scope,
         display: &DisplayContext,
         active: bool,
+        backup: Option<Html>,
         job: Html,
         extra_details: Html,
     ) -> Result<Html> {
@@ -320,20 +322,26 @@ impl ReleaseFiles {
             }
             _ => Html::text("Update status unavailable. See GitHub releases for details."),
         };
+        let mut items = vec![
+            Fact {
+                id: "software-update-installed",
+                title: "Installed version",
+                value: Html::text(update["current"].as_str().unwrap_or("Unknown")),
+            },
+            Fact {
+                id: "software-update-latest",
+                title: "Latest version",
+                value: latest,
+            },
+        ];
+        items.extend(backup.map(|value| Fact {
+            id: "software-last-backup",
+            title: "Last good backup",
+            value,
+        }));
         let mut body = render(Facts {
             id: "software-update-versions",
-            items: vec![
-                Fact {
-                    id: "software-update-installed",
-                    title: "Installed version",
-                    value: Html::text(update["current"].as_str().unwrap_or("Unknown")),
-                },
-                Fact {
-                    id: "software-update-latest",
-                    title: "Latest version",
-                    value: latest,
-                },
-            ],
+            items,
         })?;
         if update["reason"] == "unknown_installed_release" {
             body.push(&render(Alert {
@@ -418,6 +426,7 @@ impl ReleaseFiles {
                     };
                     let mut content = Html::text(explanation);
                     content.push(&render(TerminalCommand {
+                        id: "software-terminal-update",
                         command: &format!("sudo bilibi update {}", paths.name),
                     })?);
                     content

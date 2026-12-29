@@ -540,6 +540,22 @@ impl bilibi_notifications::NotificationSink for Notifications {
             .then_some(user))
         })
     }
+    fn installation_owner_address<'a>(
+        &'a self,
+        tx: &'a MutationTransaction<'_>,
+    ) -> bilibi_notifications::AddressFuture<'a> {
+        Box::pin(async move {
+            let Some(user) = self.installation_owner(tx).await? else {
+                return Ok(None);
+            };
+            Ok(
+                match crate::identity::standing(tx.sql(), tx.context().tenant, user).await? {
+                    crate::identity::Standing::Live(account) => Some(account.email),
+                    _ => None,
+                },
+            )
+        })
+    }
     fn committed(&self, tenant: i64, recipients: &[i64]) {
         self.changed(tenant, recipients);
     }

@@ -96,6 +96,17 @@ pub enum ControlKind {
     /// A typed value in the filter sheet (text or a number), unlike the
     /// toolbar's one search box.
     Text,
+    /// A field, how it compares and the value, as one filter.
+    Condition(Box<ToolbarCondition>),
+}
+
+/// The parts of a [`ToolbarControl::condition`] as `templates/lists.html` draws
+/// them, each with its screen-reader name, and the button that removes it.
+#[derive(Clone, Debug)]
+pub struct ToolbarCondition {
+    pub parts: Vec<(String, Field)>,
+    pub remove_event: String,
+    pub remove_value: String,
 }
 
 /// A toolbar combobox as `templates/lists.html` draws it: the server-searched
@@ -249,6 +260,48 @@ impl ToolbarControl {
         self
     }
 
+    /// One field condition, drawn and removed as one filter: `field` chooses
+    /// what is narrowed (its first choice removes the condition, so the phone
+    /// chip's × works), `operator` and `value` follow once a field is chosen.
+    /// Each posts the name its [`Field`] carries (`Field::in_form(FILTERS_FORM,
+    /// ..)`), and `label` is read to screen readers only. The × raises
+    /// `remove_event` with `index` as its value.
+    pub fn condition(
+        id: &str,
+        field: Field,
+        operator: Option<Field>,
+        value: Option<Field>,
+        remove_event: &str,
+        index: usize,
+    ) -> Self {
+        let parts = [Some(field), operator, value]
+            .into_iter()
+            .flatten()
+            .map(|mut part| {
+                let label = std::mem::take(&mut part.label);
+                (label, part.wrapper_class("mb-0"))
+            })
+            .collect();
+        let condition = ToolbarCondition {
+            parts,
+            remove_event: remove_event.into(),
+            remove_value: index.to_string(),
+        };
+        Self::new(
+            ControlKind::Condition(Box::new(condition)),
+            id,
+            "Field filter",
+            Field::default(),
+        )
+    }
+
+    pub fn condition_parts(&self) -> Option<&ToolbarCondition> {
+        match &self.kind {
+            ControlKind::Condition(condition) => Some(condition),
+            _ => None,
+        }
+    }
+
     pub fn label_text(&self) -> String {
         crate::field_labels::field_label(&self.identity, &self.label)
     }
@@ -259,6 +312,11 @@ impl ToolbarControl {
             ControlKind::Search => self.hint = hint.into(),
             ControlKind::MultiSelect(control) => control.hint = hint.into(),
             ControlKind::Combobox(control) => control.search.hint = hint.into(),
+            ControlKind::Condition(condition) => {
+                if let Some((_, value)) = condition.parts.last_mut() {
+                    value.hint = hint.into();
+                }
+            }
             ControlKind::Select | ControlKind::Date | ControlKind::Text => {
                 self.field.hint = hint.into()
             }
@@ -347,8 +405,23 @@ impl ToolbarControl {
     /// combobox away from its unset choice, a date with a day, a multi-select
     /// with a tick, a text with a value. A search is never a chip.
     pub fn chip(&self) -> Option<FilterChip> {
+        if let ControlKind::Condition(condition) = &self.kind {
+            let mut shown = condition.parts.iter().map(|(_, part)| {
+                part.options
+                    .iter()
+                    .find(|choice| choice.value == part.value)
+                    .map_or_else(|| part.value.clone(), |choice| choice.label.clone())
+            });
+            let label = shown.next()?;
+            let value = shown.collect::<Vec<_>>().join(" ");
+            return Some(FilterChip {
+                id: self.id.clone(),
+                label,
+                value: value.trim().to_owned(),
+            });
+        }
         let value = match &self.kind {
-            ControlKind::Search => return None,
+            ControlKind::Search | ControlKind::Condition(_) => return None,
             ControlKind::Combobox(control) => {
                 if control.picked.value == control.unset {
                     return None;
@@ -477,7 +550,7 @@ impl<'a> FilterToolbar<'a> {
                 } else {
                     let chip = control.chip()?;
                     Some(match control.kind {
-                        ControlKind::Text | ControlKind::Date => {
+                        ControlKind::Text | ControlKind::Date | ControlKind::Condition(_) => {
                             format!("{} {}", chip.label, chip.value)
                         }
                         _ => chip.value,

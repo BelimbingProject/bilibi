@@ -466,16 +466,10 @@ impl Board {
                 );
             }
             "filter_tasks" => {
-                let posted = params::form_values_checked(value, "task", params::FIELD_LIMIT)
-                    .map_err(Error::refused)?;
-                let mut mapped = HashMap::new();
-                if let Some(search) = posted.get("search") {
-                    mapped.insert("search".to_owned(), search.clone());
-                }
-                if let Some(status) = posted.get("status") {
-                    mapped.insert("task_status".to_owned(), status.clone());
-                }
-                self.tasks.apply_filters(&mapped);
+                self.tasks.apply_filters(
+                    &params::form_values_checked(value, FILTERS_FORM, params::FIELD_LIMIT)
+                        .map_err(Error::refused)?,
+                );
             }
             "sort_tasks" => {
                 self.tasks.next_sort(get("sort").unwrap_or_default());
@@ -918,38 +912,41 @@ impl Board {
                 self.tasks.sort_dir == Some(SortDir::Desc),
             )
         });
-        let search = Field::in_form("task", "search")
-            .id("schedule-task-search")
-            .kind(InputKind::Search)
-            .label("Search task label")
-            .label_class("sr-only")
-            .wrapper_class("mb-0")
-            .placeholder("Search task label…")
-            .attr("maxlength", "255")
-            .attr("data-debounce", "300")
-            .autocomplete("off")
-            .value(self.tasks.search.clone())
-            .class("w-full rounded-md border border-control-line bg-surface px-3 py-1.5 text-sm text-ink focus:border-brand-strong focus:outline-none focus:ring-2 focus:ring-brand-strong/30");
-        let select = Field::in_form("task", "status")
-            .id("schedule-task-status")
-            .kind(InputKind::Select)
-            .label("Filter task status")
-            .label_class("sr-only")
-            .wrapper_class("mb-0")
-            .value(status.clone())
-            .options(choices(&[
-                ("All task statuses", ""),
-                ("Never run", "never"),
-                ("Running", "running"),
-                ("Succeeded", "succeeded"),
-                ("Failed", "failed"),
-                ("Skipped", "skipped"),
-                ("Paused", "paused"),
-                ("Disabled", "disabled"),
-                ("Blocked", "blocked"),
-                ("Off", "off"),
-            ]))
-            .class("rounded-md border border-control-line bg-surface px-3 py-1.5 text-sm text-ink focus:border-brand-strong focus:outline-none");
+        let form = self.tasks.filters_form();
+        let toolbar = render(FilterToolbar {
+            event: "filter_tasks",
+            class: "mb-0",
+            ..FilterToolbar::new(
+                "schedule-task-filters",
+                vec![
+                    ToolbarControl::search(
+                        "schedule-task-search",
+                        "search",
+                        "Search task label",
+                        &form["search"],
+                        "Search task label…",
+                    ),
+                    ToolbarControl::select(
+                        "schedule-task-status",
+                        "task_status",
+                        "Filter task status",
+                        &form["task_status"],
+                        choices(&[
+                            ("All task statuses", ""),
+                            ("Never run", "never"),
+                            ("Running", "running"),
+                            ("Succeeded", "succeeded"),
+                            ("Failed", "failed"),
+                            ("Skipped", "skipped"),
+                            ("Paused", "paused"),
+                            ("Disabled", "disabled"),
+                            ("Blocked", "blocked"),
+                            ("Off", "off"),
+                        ]),
+                    ),
+                ],
+            )
+        })?;
         let compact = self.task_columns.mode() == RowMode::Compact;
         let mut rows = Vec::new();
         for task in shown.iter().flatten() {
@@ -1093,8 +1090,7 @@ impl Board {
             } else {
                 String::new()
             },
-            search,
-            status: select,
+            toolbar,
             unavailable,
             card,
         })
@@ -1826,8 +1822,7 @@ struct TimeField {
 #[template(path = "schedule_tasks.html")]
 struct TasksPanel {
     timezone_request: String,
-    search: Field,
-    status: Field,
+    toolbar: Html,
     unavailable: Html,
     card: Html,
 }

@@ -173,7 +173,7 @@ impl Panel {
         }
         let empty = rows.is_empty();
         let mut table = FlexTable::new("addresses-table", self.columns.flex_columns(), rows)
-            .sorted(Some(&self.sort_by), Some(self.sort_dir));
+            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
         self.columns.apply_to(&mut table);
         table.framed = false;
         table.caption = self.profile.caption;

@@ -26,7 +26,9 @@
 //! nothing. The owner prints one line per action it took.
 //!
 //! `--sender-admission` proves the route budgets (refusal, sender isolation,
-//! minute and hour limits, minute reset), hostname resolution (each hostname
+//! minute and hour limits, minute reset), the webhook sender budget shared by
+//! an IPv6 /64 with its refusals counted instead of written one by one,
+//! hostname resolution (each hostname
 //! names its tenant; an unknown hostname and a site that is off answer a bare
 //! 404), the cross-tenant refusal and the listener budget through the real
 //! HTTP host. `--refusals` adds each wrong
@@ -863,6 +865,83 @@ async fn sender_admission() -> Result<std::process::ExitCode> {
             expected,
         )?;
     }
+    // Attempts that prove nothing: every address in one IPv6 /64 spends one
+    // sender budget, and the lot is counted, never a row each.
+    {
+        let client = db.get().await?;
+        client
+            .execute(
+                "INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) VALUES('webhooks.sender_rate_limit',0,'global',0,'3'::jsonb,false) ON CONFLICT(key,tenant_id,scope_type,scope_id) DO UPDATE SET value=excluded.value",
+                &[],
+            )
+            .await?;
+    }
+    db.release();
+    tokio::time::sleep(Duration::from_secs(31)).await;
+    let audit_from: i64 = db
+        .get()
+        .await?
+        .query_one("SELECT coalesce(max(id),0) FROM base_audit_actions", &[])
+        .await?
+        .get(0);
+    db.release();
+    let unproven_timestamp = i64::try_from(second_now()?).map_err(|_| Error::Internal)?;
+    for (n, expected) in [(1_u8, 403_u16), (2, 403), (3, 403), (4, 503), (5, 503)] {
+        expect(
+            &format!("bad signature {n} of 5, each from a fresh address in one IPv6 /64"),
+            webhook_request(
+                &address,
+                &format!("2001:db8:7::{n:x}"),
+                unproven_timestamp,
+                &format!("unproven-{unproven_timestamp}-{n}"),
+                &"0".repeat(64),
+                webhook_body,
+            )
+            .await?,
+            expected,
+        )?;
+    }
+    let unproven_rows = "SELECT payload->>'reason',(payload->>'count')::bigint FROM base_audit_actions WHERE id>$1 AND event='webhook.delivery' ORDER BY 1";
+    {
+        let client = db.get().await?;
+        if !client
+            .query(unproven_rows, &[&audit_from])
+            .await?
+            .is_empty()
+        {
+            eprintln!("an attempt that proved nothing wrote its own audit row");
+            return Err(Error::Internal);
+        }
+        println!("five attempts that proved nothing wrote no audit row of their own");
+        client
+            .execute(
+                "DELETE FROM base_settings WHERE key='webhooks.sender_rate_limit' AND tenant_id=0 AND scope_type='global' AND scope_id=0",
+                &[],
+            )
+            .await?;
+    }
+    db.release();
+    tokio::time::sleep(Duration::from_secs(31)).await;
+    {
+        let client = db.get().await?;
+        let counted: Vec<(String, Option<i64>)> = client
+            .query(unproven_rows, &[&audit_from])
+            .await?
+            .iter()
+            .map(|row| (row.get(0), row.get(1)))
+            .collect();
+        if counted
+            != [
+                ("rate_limited".to_owned(), Some(2)),
+                ("verification_refused".to_owned(), Some(3)),
+            ]
+        {
+            eprintln!("refusals counted when the window closed: {counted:?}");
+            return Err(Error::Internal);
+        }
+        println!("the window closed with two counted rows: 3 refused verifications, 2 over the sender budget");
+    }
+    db.release();
     let second_in_hour = second_now()? % 3600;
     let second = second_in_hour % 60;
     if second_in_hour > 58 * 60 + 50 {

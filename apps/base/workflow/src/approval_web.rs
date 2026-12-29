@@ -1508,13 +1508,9 @@ impl State {
             let mut input = dialog.input.clone();
             input["reason"] = json!(self.reason.trim());
             let post = StepUpCode::posted(event);
-            let presented = match (dialog.step_up, &self.pages.engine.approval.step_up) {
-                (Some(key), Some(step_up)) => {
-                    step_up
-                        .present_for(request.scope, key, post.code, post.method)
-                        .await?
-                }
-                _ => request.scope.clone(),
+            let presented = match dialog.step_up {
+                Some(_) => bilibi_step_up::present_inline(request.scope, post.code, post.method),
+                None => request.scope.clone(),
             };
             let call = Call {
                 scope: &presented,

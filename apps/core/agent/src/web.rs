@@ -755,6 +755,7 @@ pub(crate) fn replacement(fields: &BTreeMap<String, Value>, has_matches: bool) -
 }
 pub(crate) struct DuplicateView {
     pub(crate) name: String,
+    pub(crate) permission: &'static str,
     pub(crate) approved_from: String,
     pub(crate) approved: Instant,
     pub(crate) last_used: String,
@@ -796,6 +797,7 @@ pub(crate) async fn duplicate_views(
         .map(|row| {
             Ok(DuplicateView {
                 name: row.agent_id.clone(),
+                permission: row.stored_permission.label(),
                 approved_from: row.approved_client.clone(),
                 approved: instant(
                     display,
@@ -821,6 +823,31 @@ pub(crate) fn replacement_choice(_duplicates: &[DuplicateView]) -> RadioGroup {
     )
     .label("Existing connections")
     .value("replace")
+}
+/// Who the approval is made as: the account and the tenant, which the card
+/// states as facts so a link opened from a message shows whose access it asks for.
+pub(crate) fn approver(scope: &Scope) -> String {
+    if scope.email.is_empty() || scope.email == scope.user_name {
+        scope.user_name.clone()
+    } else {
+        format!("{} · {}", scope.user_name, scope.email)
+    }
+}
+/// What approving gives, in the card's own words. A replacement keeps the
+/// lowest permission the person had left a replaced connection at.
+pub(crate) fn can_do(duplicates: &[ConnectionSummary]) -> String {
+    let kept = duplicates
+        .iter()
+        .map(|row| row.stored_permission)
+        .min()
+        .filter(|level| *level < bilibi_tenancy::AgentPermission::Full);
+    match kept {
+        Some(level) => format!(
+            "A replacement keeps the lowest permission it replaces: {}. A second connection can do what you can do. Change either in AI Connect.",
+            level.label()
+        ),
+        None => "This app can do what you can do. Change that in AI Connect.".to_owned(),
+    }
 }
 pub(crate) fn html<T: Template>(template: T) -> Result<String> {
     template.render().map_err(|_| Error::Internal)
@@ -857,7 +884,9 @@ enum AuthorizeEvent {
 #[derive(Template)]
 #[template(path = "authorize.html")]
 struct AuthorizeView<'a> {
-    origin: &'a str,
+    approver: String,
+    tenant: &'a str,
+    can_do: String,
     connections: Html,
     actions: Html,
     error: Option<&'a str>,
@@ -977,7 +1006,9 @@ impl AuthorizePage {
         let duplicates =
             duplicate_views(db, &self.pages, scope, &self.duplicates, &display).await?;
         html(AuthorizeView {
-            origin: &self.pages.origin,
+            approver: approver(scope),
+            tenant: &scope.tenant_name,
+            can_do: can_do(&self.duplicates),
             connections: Html::render(&Button {
                 id: "oauth-connections",
                 href: "/settings/ai-connections",
@@ -1761,7 +1792,7 @@ impl ConnectionsPage {
             .collect();
         CONNECTIONS.load(db, scope, &mut self.columns, ids).await?;
         let mut table = FlexTable::new("agent-connections", self.columns.flex_columns(), rows)
-            .phone_columns(&["agent", "handle", "status", "chat_delivery"]);
+            .phone_columns(&["agent", "status", "permission", "handle", "chat_delivery"]);
         self.columns.apply_to(&mut table);
         table.actions = true;
         table.empty = Some(TableEmpty::State(if let Some(error) = error {
@@ -2092,7 +2123,7 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                                 CommitStatus::refusal(
                                     "app name",
                                     label,
-                                    &["must use 1 to 255 printable characters"],
+                                    &["must use 1 to 64 printable characters"],
                                 )
                             } else {
                                 match self

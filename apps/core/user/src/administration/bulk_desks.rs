@@ -11,7 +11,7 @@ use bilibi_agent_api::{
     Error as ContractError,
 };
 use bilibi_company::OperatingCompany;
-use bilibi_database::{escape_like, Db, Error, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_security::Scope;
 use bilibi_ui::{
     params, Attrs, Button, ButtonVariant, Choice, Combobox, FlashMap, Form, Html, Modal,
@@ -142,7 +142,7 @@ async fn search_staff(
     query: &str,
 ) -> Result<Vec<PickedStaff>> {
     let trimmed = query.trim();
-    let pattern = (!trimmed.is_empty()).then(|| format!("%{}%", escape_like(trimmed)));
+    let pattern = (!trimmed.is_empty()).then(|| bilibi_database::like_contains(trimmed));
     let limit = PICKER_LIMIT as i64;
     let rows = client
         .query(

@@ -498,14 +498,10 @@ impl Index {
             "clear" => {
                 self.related = None;
                 self.series = None;
-                self.list.apply_filters(&HashMap::from([
-                    ("search".into(), String::new()),
-                    ("kind".into(), "all".into()),
-                    ("state".into(), "all".into()),
-                    ("mine".into(), "any".into()),
-                    ("tag".into(), String::new()),
-                    ("exclude_tag".into(), String::new()),
-                ]));
+                // Cleared shows closed activities too, not only the open default.
+                self.list.reset_filters();
+                self.list
+                    .apply_filters(&HashMap::from([("state".into(), "all".into())]));
             }
             "page" => self
                 .list

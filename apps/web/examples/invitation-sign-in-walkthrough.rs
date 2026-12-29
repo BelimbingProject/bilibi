@@ -502,6 +502,20 @@ async fn main() -> Result<()> {
         stale.status == 303 && cookie(&stale, "bilibi_return").is_empty(),
         decode_return(&cookie(&stale, "bilibi_return")),
     );
+    let connecting = get(
+        &addr,
+        &origin,
+        "/oauth/device?user_code=ABCD-EFGH",
+        &browser(&[&same, &signed_out, &stale]),
+    )
+    .await;
+    run.expect(
+        "an app's connection link opened after sign-out is kept for whoever signs in",
+        connecting.status == 303
+            && decode_return(&cookie(&connecting, "bilibi_return"))
+                == "/oauth/device?user_code=ABCD-EFGH",
+        decode_return(&cookie(&connecting, "bilibi_return")),
+    );
     let invited = get(
         &addr,
         &origin,

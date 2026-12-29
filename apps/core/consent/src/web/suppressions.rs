@@ -148,13 +148,10 @@ impl Index {
                 self.list.apply_filters(&filters);
             }
             "clear" => {
-                self.list.apply_filters(&HashMap::from([
-                    ("search".into(), String::new()),
-                    ("channel".into(), "all".into()),
-                    ("reason".into(), "all".into()),
-                    ("state".into(), "all".into()),
-                    ("company".into(), String::new()),
-                ]));
+                // Cleared shows lifted suppressions too, not only the active default.
+                self.list.reset_filters();
+                self.list
+                    .apply_filters(&HashMap::from([("state".into(), "all".into())]));
             }
             "page" => self
                 .list

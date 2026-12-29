@@ -137,7 +137,7 @@ fn read(text: &str, normalized: bool) -> Terms {
     let plain = (plain && query.is_some()).then(|| searched(&text));
     let prefix = plain
         .as_ref()
-        .map(|_| format!("{}%", like(&text.to_lowercase())));
+        .map(|_| format!("{}%", bilibi_database::escape_like(&text.to_lowercase())));
     let digits = plain
         .as_ref()
         .filter(|_| {
@@ -191,14 +191,6 @@ fn phrase(words: &[String]) -> String {
                 .join(" <-> ")
         ),
     }
-}
-
-/// `text` as a literal `LIKE` prefix: the escape character, `%` and `_`
-/// match themselves.
-fn like(text: &str) -> String {
-    text.replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_")
 }
 
 /// One kind as this reader searches it: its declaration, its Grid table as the

@@ -482,20 +482,19 @@ impl Panel {
             .collect())
     }
     fn arrange(&self, entries: Vec<Entry>) -> Vec<Entry> {
-        let search = self.list.search.trim().to_lowercase();
         let mut rows: Vec<Entry> = entries
             .into_iter()
             .filter(|entry| {
-                search.is_empty()
-                    || [
+                bilibi_ui::matches_search(
+                    &self.list.search,
+                    &[
                         entry.party_label.as_str(),
                         entry.text("title"),
                         entry.text("work_email"),
                         entry.text("work_phone"),
                         entry.status,
-                    ]
-                    .iter()
-                    .any(|value| value.to_lowercase().contains(&search))
+                    ],
+                )
             })
             .collect();
         let key = self.list.sort_by.clone().unwrap_or_else(|| "party".into());

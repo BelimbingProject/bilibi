@@ -36,4 +36,4 @@ Every step is safe to repeat, so the AI reruns the step that failed or was inter
 
 ## Not covered yet
 
-What the AI does after the install (updates beyond the Software page, connecting AI tools to the running server), backups and restore, and a hosted service are separate work.
+What the AI does after the install (updates beyond the Software page, connecting AI tools to the running server), [restoring a backup](../backup-and-restore.md), and a hosted service are separate work.

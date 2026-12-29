@@ -179,21 +179,6 @@ pub(crate) fn search(text: Option<&str>) -> Option<String> {
     (!text.is_empty()).then(|| text.chars().take(MAX_SEARCH).collect())
 }
 
-/// `%text%` with LIKE metacharacters made literal.
-pub(crate) fn contains_pattern(text: &str) -> String {
-    format!("%{}%", escape_like(text))
-}
-pub(crate) fn escape_like(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        if matches!(ch, '\\' | '%' | '_') {
-            out.push('\\');
-        }
-        out.push(ch);
-    }
-    out
-}
-
 /// A stable bounded page. `total_pages` is 0 for an empty result.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Page<T> {

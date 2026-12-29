@@ -286,7 +286,8 @@ pub fn sign_in_redirect(app: &App, had_credential: bool) -> Response {
 }
 
 /// Keep a same-origin GET address across sign-in. Shortly after a sign-out only
-/// an invitation link is kept: it is for whoever signs in to accept it.
+/// a link made for whoever signs in next is kept: an invitation to accept, or
+/// an app's connection request to approve or refuse.
 pub fn sign_in_redirect_to(
     app: &App,
     headers: &HeaderMap,
@@ -295,7 +296,11 @@ pub fn sign_in_redirect_to(
 ) -> Response {
     let mut response = sign_in_redirect(app, had_credential);
     let signed_out = cookie(headers, SIGNED_OUT_COOKIE).is_some();
-    if let Some(return_to) = return_to.filter(|path| !signed_out || path.starts_with("/accept/")) {
+    let for_whoever_signs_in = |path: &str| {
+        let page = path.split_once('?').map_or(path, |(page, _)| page);
+        path.starts_with("/accept/") || matches!(page, "/oauth/device" | "/oauth/authorize")
+    };
+    if let Some(return_to) = return_to.filter(|path| !signed_out || for_whoever_signs_in(path)) {
         set_return(app, &mut response, Some(return_to));
     }
     response

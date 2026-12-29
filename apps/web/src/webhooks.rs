@@ -14,7 +14,10 @@
 //! previous one closed, reads the `webhooks.*` settings once and holds them
 //! until it closes. It counts attempts per sender per handler before the body
 //! is read, and verified deliveries per handler; failed attempts never consume
-//! verified capacity. Refusals absorbed here (limits, unknown identifiers)
+//! verified capacity. A sender is its IPv4 address or the /64 network of its
+//! IPv6 address (`api::sender_key`), as at the agent edge. Refusals of a
+//! sender that proved nothing (limits, unknown identifiers, an unreadable or
+//! oversized body or query, a refused verification) are absorbed here: they
 //! become one audit row per handler and reason, with a count, when the window
 //! closes. Every other attempt is one audit action `webhook.delivery` carrying
 //! only the registered identifier (or `unknown`) and a host-owned reason:
@@ -324,7 +327,8 @@ impl Boundary {
         }
         Err(Error::Internal)
     }
-    /// An absorbed refusal outside admission counting (unknown identifiers).
+    /// An absorbed refusal outside admission counting (unknown identifiers,
+    /// and attempts refused before the sender proved anything).
     async fn refuse(self: &Arc<Self>, db: &Db, handler: &str, outcome: Outcome) -> Result<()> {
         for _ in 0..3 {
             self.limits(db).await?;
@@ -471,10 +475,19 @@ async fn verify_challenge(
         .unwrap_or(Err(DeliveryError::Retryable))
 }
 
-fn verification_failure(error: DeliveryError) -> Outcome {
+/// A refused verification proved nothing, so it is counted. One the owner
+/// could not finish is the host's own trouble and keeps its row.
+async fn verification_failure(
+    boundary: &Arc<Boundary>,
+    db: &Db,
+    handler: &str,
+    error: DeliveryError,
+) -> (Outcome, Record) {
     match error {
-        DeliveryError::Refused => Outcome::VerificationRefused,
-        DeliveryError::Retryable => Outcome::HandlerRetryable,
+        DeliveryError::Refused => {
+            unproven(boundary, db, handler, Outcome::VerificationRefused).await
+        }
+        DeliveryError::Retryable => (Outcome::HandlerRetryable, Record::Audit),
     }
 }
 
@@ -498,6 +511,20 @@ async fn read_body(body: Body, limits: &Limits) -> std::result::Result<Vec<u8>, 
     tokio::time::timeout(Duration::from_millis(limits.read_timeout_ms), read)
         .await
         .unwrap_or(Err(Outcome::BodyUnreadable))
+}
+
+/// An attempt refused before the sender proved anything joins the window's
+/// counts: a row each would let anyone grow the audit log at will.
+async fn unproven(
+    boundary: &Arc<Boundary>,
+    db: &Db,
+    handler: &str,
+    outcome: Outcome,
+) -> (Outcome, Record) {
+    match boundary.refuse(db, handler, outcome).await {
+        Ok(()) => (outcome, Record::Aggregated),
+        Err(_) => (Outcome::HostUnavailable, Record::Audit),
+    }
 }
 
 fn sender_key(id: &str, tenant: Option<i64>, sender: &str) -> String {
@@ -538,8 +565,8 @@ async fn dispatch(app: App, identifier: String, request: Request, is_challenge: 
     let mut unit = app.pool.open();
     let db = &mut unit;
     let boundary = app.webhooks.clone();
-    let sender = api::sender(&request);
-    let ip = sender.parse::<IpAddr>().ok();
+    let ip = api::peer_address(&request);
+    let sender = api::sender_key(ip);
     let tenant = app.public_scope().ok().map(|scope| scope.tenant());
     let registered = boundary.handlers.get_key_value(identifier.as_str());
     let handler = registered.map_or("unknown", |(id, _)| id);
@@ -551,13 +578,19 @@ async fn dispatch(app: App, identifier: String, request: Request, is_challenge: 
             Ok(()) => (Outcome::UnknownHandler, Record::Aggregated, None),
             Err(_) => (Outcome::HostUnavailable, Record::Audit, None),
         },
-        Some((id, handler)) if is_challenge => {
-            attempt_challenge(db, &boundary, id, handler.clone(), &sender, tenant, request).await
-        }
         Some((id, handler)) => {
-            let (outcome, record) =
-                attempt(db, &boundary, id, handler.clone(), &sender, tenant, request).await;
-            (outcome, record, None)
+            let from = From {
+                sender: &sender,
+                ip,
+                tenant,
+            };
+            if is_challenge {
+                attempt_challenge(db, &boundary, id, handler.clone(), from, request).await
+            } else {
+                let (outcome, record) =
+                    attempt(db, &boundary, id, handler.clone(), from, request).await;
+                (outcome, record, None)
+            }
         }
     };
     let outcome = if record == Record::Aggregated {
@@ -585,15 +618,24 @@ async fn dispatch(app: App, identifier: String, request: Request, is_challenge: 
     respond(outcome, challenge_answer)
 }
 
+/// Who an attempt came from: the admission key, the address the owner is
+/// told, and the public site's tenant.
+#[derive(Clone, Copy)]
+struct From<'a> {
+    sender: &'a str,
+    ip: Option<IpAddr>,
+    tenant: Option<i64>,
+}
+
 async fn attempt_challenge(
     db: &mut Db,
     boundary: &Arc<Boundary>,
     id: &'static str,
     handler: BoundHandler,
-    sender: &str,
-    tenant: Option<i64>,
+    from: From<'_>,
     request: Request,
 ) -> (Outcome, Record, Option<String>) {
+    let From { sender, ip, tenant } = from;
     match boundary
         .admit(
             db,
@@ -610,14 +652,16 @@ async fn attempt_challenge(
     }
     let raw_query = request.uri().query().unwrap_or("");
     if raw_query.len() > MAX_CHALLENGE_QUERY_BYTES {
-        return (Outcome::QueryTooLarge, Record::Audit, None);
+        let (outcome, record) = unproven(boundary, db, id, Outcome::QueryTooLarge).await;
+        return (outcome, record, None);
     }
     let query: Vec<(String, String)> = url::form_urlencoded::parse(raw_query.as_bytes())
         .into_owned()
         .take(MAX_CHALLENGE_PARAMS + 1)
         .collect();
     if query.len() > MAX_CHALLENGE_PARAMS {
-        return (Outcome::QueryTooLarge, Record::Audit, None);
+        let (outcome, record) = unproven(boundary, db, id, Outcome::QueryTooLarge).await;
+        return (outcome, record, None);
     }
     let headers: Vec<(String, Vec<u8>)> = request
         .headers()
@@ -628,18 +672,22 @@ async fn attempt_challenge(
     let owned = OwnedChallenge {
         query,
         headers,
-        ip: sender.parse().ok(),
+        ip,
         tenant,
     };
     let answer = match verify_challenge(db, &handler.service, &owned).await {
         Ok(answer) => answer,
-        Err(error) => return (verification_failure(error), Record::Audit, None),
+        Err(error) => {
+            let (outcome, record) = verification_failure(boundary, db, id, error).await;
+            return (outcome, record, None);
+        }
     };
     if answer.is_empty()
         || answer.len() > MAX_CHALLENGE_ANSWER_BYTES
         || !answer.bytes().all(|b| b.is_ascii_graphic())
     {
-        return (Outcome::VerificationRefused, Record::Audit, None);
+        let (outcome, record) = unproven(boundary, db, id, Outcome::VerificationRefused).await;
+        return (outcome, record, None);
     }
     match boundary
         .admit(
@@ -662,10 +710,10 @@ async fn attempt(
     boundary: &Arc<Boundary>,
     id: &'static str,
     handler: BoundHandler,
-    sender: &str,
-    tenant: Option<i64>,
+    from: From<'_>,
     request: Request,
 ) -> (Outcome, Record) {
+    let From { sender, ip, tenant } = from;
     let limits = match boundary
         .admit(
             db,
@@ -690,18 +738,18 @@ async fn attempt(
     db.release();
     let body = match read_body(request.into_body(), &limits).await {
         Ok(body) => body,
-        Err(outcome) => return (outcome, Record::Audit),
+        Err(outcome) => return unproven(boundary, db, id, outcome).await,
     };
     let owned = Owned {
         method,
         headers,
         body,
-        ip: sender.parse().ok(),
+        ip,
         tenant,
     };
     let verified = match verify(db, &handler.service, &owned).await {
         Ok(verified) => verified,
-        Err(error) => return (verification_failure(error), Record::Audit),
+        Err(error) => return verification_failure(boundary, db, id, error).await,
     };
     match boundary
         .admit(

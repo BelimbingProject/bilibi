@@ -631,23 +631,13 @@ impl LiveState<Scope, Error> for Actions {
                         ),
                         Some("page") => self.list.put_page(get("page")),
                         Some("grid") => {
-                            let values: HashMap<String, String> = event
-                                .as_object()
-                                .into_iter()
-                                .flatten()
-                                .filter_map(|(key, value)| {
-                                    Some((key.clone(), value.as_str()?.to_owned()))
-                                })
-                                .collect();
-                            match self.columns.handle(&values) {
-                                ColumnsOutcome::Sort(key) => {
-                                    if !self.list.next_sort(&key) {
-                                        return Err(Error::Invalid);
-                                    }
-                                }
-                                ColumnsOutcome::Update => requery = false,
-                                ColumnsOutcome::Noop => {}
-                            }
+                            let values = params::string_values_checked(event, params::FIELD_LIMIT)
+                                .map_err(Error::refused)?;
+                            let outcome = self
+                                .columns
+                                .handle_sort(&values, &mut self.list)
+                                .ok_or(Error::Invalid)?;
+                            requery = outcome != ColumnsOutcome::Update;
                         }
                         Some("toggle_retain") => {
                             self.toggle_retain(

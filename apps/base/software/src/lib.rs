@@ -1,6 +1,5 @@
-//! Software discovery, installed versions, and safe install and undo jobs.
-//! Operators build in their local Bilibi copy, then install a tested release
-//! through the separate installer.
+//! Software discovery, installed versions, and safe install and undo jobs. The
+//! release is built elsewhere and installed through the separate installer.
 //!
 //! Facts come from one place each: the running program for the Domains and
 //! versions (`bilibi_module_registry::Composition`, handed in by the host as
@@ -8,6 +7,7 @@
 //! this is, the published catalogue for what can be chosen, and the job
 //! tables here for history and add-ons.
 mod agent;
+mod backup;
 mod catalogue;
 mod discovery;
 mod follow;

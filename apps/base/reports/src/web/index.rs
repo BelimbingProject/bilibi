@@ -299,7 +299,6 @@ impl Index {
         // Stored reports page in one query with their search; the built-ins
         // that match follow them, so both count toward the pages.
         let search = self.state.search.trim().to_owned();
-        let needle = search.to_lowercase();
         // Area and Records offer only what the reader's catalog holds; a
         // value from an old link that is no longer offered clears.
         let sources = pages
@@ -349,11 +348,7 @@ impl Index {
                     .as_ref()
                     .is_none_or(|types| types.contains(&r.record_type))
             })
-            .filter(|r| {
-                needle.is_empty()
-                    || r.name.to_lowercase().contains(&needle)
-                    || r.description.to_lowercase().contains(&needle)
-            })
+            .filter(|r| bilibi_ui::matches_search(&search, &[&r.name, &r.description]))
             .collect();
         let sort = match self.state.sort_by.as_deref() {
             Some("record_type") => ListSort::RecordType,

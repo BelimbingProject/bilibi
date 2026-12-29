@@ -1066,15 +1066,10 @@ impl Postcodes {
             return Ok(Html::EMPTY);
         };
         let imported = self.imported_isos();
-        let needle = picker.search.trim().to_lowercase();
         let entries = picker
             .countries
             .iter()
-            .filter(|(name, iso)| {
-                needle.is_empty()
-                    || name.to_lowercase().contains(&needle)
-                    || iso.to_lowercase().contains(&needle)
-            })
+            .filter(|(name, iso)| bilibi_ui::matches_search(&picker.search, &[name, iso]))
             .map(|(name, iso)| PickerEntry {
                 iso: iso.clone(),
                 name: name.clone(),

@@ -74,7 +74,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
         filters: BTreeMap::from([
             (
                 MEMBERSHIP.into(),
-                bilibi_ui::Filter::one_of(&["", "active", "invited"], ""),
+                bilibi_ui::Filter::one_of(&["", "active", "disabled", "invited"], ""),
             ),
             (
                 RESET_REQUESTED.into(),
@@ -217,7 +217,6 @@ struct Index {
     pages: Pages,
     list: ListState,
     role_ids: Vec<i64>,
-    membership: Option<Membership>,
     repairs: crate::missing_desks::Repairs,
     reload_workplace: bool,
     linked_recovery: Option<(i64, i64)>,
@@ -253,7 +252,6 @@ impl Index {
             pages,
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
             role_ids: Vec::new(),
-            membership: None,
             repairs: Default::default(),
             reload_workplace: false,
             linked_recovery: None,
@@ -281,9 +279,6 @@ impl Index {
                 .unwrap_or("")
                 .split(','),
         );
-        self.membership = query
-            .get(MEMBERSHIP)
-            .and_then(|value| Membership::parse(value));
         self.linked_recovery = query
             .get("recoveryTenant")
             .and_then(|tenant| params::positive_id(Some(tenant)))
@@ -294,6 +289,13 @@ impl Index {
             );
         self.list.search = bounded_search(&self.list.search);
         self.list.page = self.list.page.min(MAX_PAGE);
+    }
+    /// The membership the list is narrowed to, if any.
+    fn membership(&self) -> Option<Membership> {
+        self.list
+            .filters
+            .get(MEMBERSHIP)
+            .and_then(|value| Membership::parse(value))
     }
     fn options(&self) -> Options {
         let sort_key = self.list.sort_by.as_deref().unwrap_or("name");
@@ -306,7 +308,7 @@ impl Index {
             // `""` and the PHP-falsey `"0"` disable search.
             search: Some(self.list.search.clone()).filter(|text| !text.is_empty() && text != "0"),
             role_ids: self.role_ids.clone(),
-            membership: self.membership,
+            membership: self.membership(),
             reset_requested: self
                 .list
                 .filters
@@ -756,7 +758,7 @@ impl Index {
                 "users-membership-filter",
                 MEMBERSHIP,
                 "Membership",
-                self.membership
+                self.membership()
                     .map(Membership::database_value)
                     .unwrap_or(""),
                 vec![
@@ -827,7 +829,7 @@ impl Index {
         let only_missing = without_desk
             && self.list.search.is_empty()
             && self.role_ids.is_empty()
-            && self.membership.is_none();
+            && self.membership().is_none();
         if page.entries.is_empty() {
             table.empty = Some(TableEmpty::Content(Html::text("No users found.")));
         }
@@ -920,7 +922,7 @@ impl Index {
                     .join(","),
             );
         }
-        if let Some(membership) = self.membership {
+        if let Some(membership) = self.membership() {
             query.insert(MEMBERSHIP.into(), membership.database_value().into());
         }
         if let Some((tenant, user)) = self.linked_recovery {
@@ -1003,9 +1005,6 @@ impl Index {
                     self.role_ids = normalize_role_ids(posted.iter().filter_map(Value::as_str));
                     self.list.page = 1;
                 }
-                self.membership = filters
-                    .get(MEMBERSHIP)
-                    .and_then(|value| Membership::parse(value));
             }
             "page" => self
                 .list

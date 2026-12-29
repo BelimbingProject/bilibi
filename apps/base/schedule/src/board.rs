@@ -165,13 +165,7 @@ fn day_start(date: Date, zone: &TimeZone) -> Result<SystemTime> {
 }
 fn like(search: &str) -> Option<String> {
     let search = search.trim();
-    (!search.is_empty()).then(|| {
-        let escaped = search
-            .replace('\\', "\\\\")
-            .replace('%', "\\%")
-            .replace('_', "\\_");
-        format!("%{escaped}%")
-    })
+    (!search.is_empty()).then(|| bilibi_database::like_contains(search))
 }
 
 impl Schedule {

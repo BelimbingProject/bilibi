@@ -810,22 +810,25 @@ impl PortalPage {
                 chosen.pill("customer-invite-person-pill", false),
             )
         });
-        let person = render(bilibi_ui::RecordPicker::new(
-            "customer-invite-person",
-            "invite",
-            "person_id",
-            fields::PERSON.label,
-            &draft.query,
-            &self.pages.records.picker_hits(&draft.hits),
-            selected
-                .as_ref()
-                .map(|(value, pill)| (value.as_str(), pill.clone())),
-            ("pick_person", "clear_person"),
-            errors("person_id")
-                .iter()
-                .map(|message| bilibi_ui::error_sentence(fields::PERSON.label, message))
-                .collect(),
-        ))?;
+        let person = render(
+            bilibi_ui::RecordPicker::new(
+                "customer-invite-person",
+                "invite",
+                "person_id",
+                fields::PERSON.label,
+                &draft.query,
+                &self.pages.records.picker_hits(&draft.hits),
+                selected
+                    .as_ref()
+                    .map(|(value, pill)| (value.as_str(), pill.clone())),
+                ("pick_person", "clear_person"),
+                errors("person_id")
+                    .iter()
+                    .map(|message| bilibi_ui::error_sentence(fields::PERSON.label, message))
+                    .collect(),
+            )
+            .required(),
+        )?;
         let affiliation = match draft.person {
             None => None,
             Some(chosen) => Some(self.affiliation_field(db, scope, chosen, draft).await?),

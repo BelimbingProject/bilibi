@@ -193,13 +193,7 @@ pub(crate) async fn list(
     let tenant = visible_tenant(client, scope).await?;
     let pattern = {
         let search = filter.search.trim();
-        (!search.is_empty()).then(|| {
-            let escaped = search
-                .replace('\\', "\\\\")
-                .replace('%', "\\%")
-                .replace('_', "\\_");
-            format!("%{escaped}%")
-        })
+        (!search.is_empty()).then(|| bilibi_database::like_contains(search))
     };
     let outcome = filter.outcome.map(Outcome::as_str);
     // One tenant's rows are an equality the timeline index serves; the

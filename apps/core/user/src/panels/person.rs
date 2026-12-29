@@ -20,9 +20,26 @@ use bilibi_security::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PageRequest},
     params, BuiltinColumn, Button, ButtonVariant, Card, Choice, ColumnsOutcome, ConfirmDialog,
-    Field, FlexRow, FlexTable, Form, Html, IconButton, IconKind, InputKind, ListColumns, Modal,
-    NoticeKind, PanelNotice, RecordLink, SectionHeading, SortDir, TableEmpty,
+    Field, FlexRow, FlexTable, Form, Html, IconButton, IconKind, InputKind, ListColumns, ListSpec,
+    ListState, Modal, NoticeKind, PanelNotice, RecordLink, SectionHeading, SortDir, TableEmpty,
 };
+use std::{
+    collections::HashMap,
+    sync::{Arc, LazyLock},
+};
+
+/// The panel's order: by name until a heading is pressed.
+static SORT: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
+    ListSpec {
+        sortable: ["name", "email", "company", "email_verified"]
+            .map(|key| (key.into(), SortDir::Asc))
+            .into(),
+        default_sort: Some("name".into()),
+        ..ListSpec::default()
+    }
+    .shared()
+    .expect("person accounts sort")
+});
 
 bilibi_table_columns::table_columns! { "core/user",
     static ACCOUNTS = bilibi_table_columns::TableColumns::new("users")
@@ -52,7 +69,8 @@ pub(crate) struct PersonAccounts {
     person: PersonId,
     framed: bool,
     columns: KeptColumns,
-    sort: (String, SortDir),
+    /// The accounts' order.
+    list: ListState,
     rows_changed: bool,
     notice: Option<(NoticeKind, String)>,
     /// Whether the link-account modal is open, with its selected value and refusal.
@@ -99,7 +117,7 @@ impl PersonAccounts {
             person,
             framed: request.framed,
             columns,
-            sort: ("name".into(), SortDir::Asc),
+            list: ListState::parse(&HashMap::new(), SORT.clone()).map_err(|_| Error::Internal)?,
             rows_changed: true,
             notice: None,
             linking: false,
@@ -113,21 +131,8 @@ impl PersonAccounts {
     fn dom(&self, part: &str) -> String {
         format!("{}-{part}", self.anchor)
     }
-    fn next_sort(&mut self, key: &str) {
-        if !["name", "email", "company", "email_verified"].contains(&key) {
-            return;
-        }
-        if self.sort.0 == key {
-            self.sort.1 = match self.sort.1 {
-                SortDir::Asc => SortDir::Desc,
-                SortDir::Desc => SortDir::Asc,
-            };
-        } else {
-            self.sort = (key.into(), SortDir::Asc);
-        }
-    }
     fn arrange(&self, mut users: Vec<PersonAccount>) -> Vec<PersonAccount> {
-        match self.sort.0.as_str() {
+        match self.list.sort_by.as_deref().unwrap_or("name") {
             "email" => users.sort_by_key(|u| (u.account.email.to_lowercase(), u.account.id)),
             "company" => users.sort_by_key(|u| {
                 (
@@ -144,7 +149,7 @@ impl PersonAccounts {
             }
             _ => users.sort_by_key(|u| (u.account.name.to_lowercase(), u.account.id)),
         }
-        if self.sort.1 == SortDir::Desc {
+        if self.list.sort_dir == Some(SortDir::Desc) {
             users.reverse();
         }
         users
@@ -236,8 +241,8 @@ impl PersonAccounts {
             .await?;
         let mut table = FlexTable::new("person-accounts-table", self.columns.flex_columns(), rows);
         self.columns.apply_to(&mut table);
-        table.sort_by = Some(self.sort.0.as_str());
-        table.sort_dir = Some(self.sort.1);
+        table.sort_by = self.list.sort_by.as_deref();
+        table.sort_dir = self.list.sort_dir;
         table.event = "accounts_grid";
         table.target = &self.anchor;
         table.sort_event = "accounts_sort";
@@ -473,25 +478,19 @@ impl PersonAccounts {
         value: &serde_json::Value,
     ) -> Result<()> {
         match event(value)? {
-            "accounts_sort" => self.next_sort(
-                value
-                    .get("sort")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or(""),
-            ),
-            "accounts_grid" => match self
-                .columns
-                .handle(
-                    db,
-                    scope,
-                    &params::string_values_checked(value, params::FIELD_LIMIT)
-                        .map_err(Error::refused)?,
-                )
-                .await
-            {
-                ColumnsOutcome::Sort(column) => self.next_sort(&column),
-                ColumnsOutcome::Update | ColumnsOutcome::Noop => self.rows_changed = false,
-            },
+            "accounts_sort" => {
+                let key = value.get("sort").and_then(serde_json::Value::as_str);
+                self.list.next_sort(key.unwrap_or(""));
+            }
+            "accounts_grid" => {
+                let values = params::string_values_checked(value, params::FIELD_LIMIT)
+                    .map_err(Error::refused)?;
+                let outcome = self
+                    .columns
+                    .handle_sort(db, scope, &values, &mut self.list)
+                    .await;
+                self.rows_changed = matches!(outcome, Some(ColumnsOutcome::Sort(_)));
+            }
             "clear_notice" => self.notice = None,
             "open_link_account" => {
                 self.pending_unlink = None;

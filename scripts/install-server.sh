@@ -23,6 +23,8 @@
 #   install-server.sh verify <instance> <file> --kind server-tools|installer|setup --tag <app-vX.Y.Z|setup-vX.Y.Z|nightly-YYYY-MM-DD[-HHMM]> [--proof <proof.json>]
 #   install-server.sh switch <instance> <release number>
 #   install-server.sh status [<instance>]
+#   install-server.sh backup <instance>
+#   install-server.sh restore <instance> [<backup> [--without-safety-backup]]   without a backup it lists them
 #   bilibi update <instance> [--to X.Y.Z | --undo]
 #   install-server.sh --json <command> ...   one JSON line per step, for an AI agent or script
 #
@@ -39,6 +41,8 @@ shopt -s inherit_errexit
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=scripts/lib/versions.sh
 source "$here/lib/versions.sh"
+# shellcheck source=scripts/lib/backup.sh
+source "$here/lib/backup.sh"
 root=/opt/bilibi
 unit_name='bilibi@'
 installer_unit='bilibi-installer@'
@@ -53,6 +57,7 @@ log=/var/log/bilibi-install-server.log
 os_family=
 pg_bin=
 pg_service=
+changed_unit=
 
 usage() {
     sed -n '2,/^set /p' "${BASH_SOURCE[0]}" | sed -n 's/^# \{0,1\}//p' >&2
@@ -210,6 +215,9 @@ apt_repo() {
 install_debian_packages() {
     export DEBIAN_FRONTEND=noninteractive
     apt_install ca-certificates curl openssl python3 iproute2 sudo
+    # Reading text from a PDF (apps/base/media); poppler-data covers Chinese,
+    # Japanese and Korean text.
+    apt_install bubblewrap poppler-utils poppler-data util-linux
     if ! apt_candidate "postgresql-$pg"; then
         apt_repo pgdg https://www.postgresql.org/media/keys/ACCC4CF8.asc \
             "deb [signed-by=@KEYRING@] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main"
@@ -230,6 +238,7 @@ dnf_install() {
 }
 install_rhel_packages() {
     dnf_install ca-certificates curl openssl python3 iproute sudo policycoreutils-python-utils firewalld dnf-plugins-core
+    dnf_install bubblewrap poppler-utils poppler-data util-linux
     if ! rpm -q pgdg-redhat-repo >/dev/null 2>&1; then
         say "installing the PostgreSQL PGDG repository (details in $log)"
         dnf install -y -q "https://download.postgresql.org/pub/repos/yum/reporpms/EL-10-$(uname -m)/pgdg-redhat-repo-latest.noarch.rpm" >>"$log" 2>&1 ||
@@ -460,23 +469,23 @@ render_waiting_page() { # <instance> <site> <out>
     # This file is static while the app is offline. Identify its address and
     # folder, never cache a server role that an operator can change in settings.
     python3 - "$here/waiting-page.html" "$3" "$2" "$1" <<'PY'
-import html, sys
+import html, re, sys
 source, out, site, instance = sys.argv[1:]
 page = open(source, encoding="utf-8").read()
-def swap(old, new):
+def fill(element, inside):
+    # By id, never by its wording: the page's words are edited on their own.
     global page
-    if page.count(old) != 1:
-        sys.exit(f"waiting-page.html no longer has exactly one {old[:40]!r}; update install-server.sh")
-    page = page.replace(old, new)
-swap('<title>Bilibi is starting</title>',
-     '<title>Bilibi is updating</title>')
-swap('<p class="instance" id="waiting-instance" hidden><span class="role" id="waiting-role"></span><span id="waiting-site"></span></p>',
-     f'<p class="instance" id="waiting-instance"><span class="role" id="waiting-role">{html.escape(instance)}</span><span id="waiting-site">{html.escape(site)}</span></p>')
-swap('<h1 id="waiting-heading">Bilibi is starting</h1>', f'<h1 id="waiting-heading">Bilibi is updating</h1>')
-swap('<p id="waiting-text">You can continue when it\'s ready; this page will reload automatically.</p>',
-     f'<p id="waiting-text">Bilibi is switching to a new release or restarting. Back in about a minute. You can continue when it\'s ready; this page will reload automatically.</p>')
-swap('<p class="hint" id="waiting-hint">Taking longer than usual. If you started Bilibi, check the <code>./bilibi start</code> terminal for errors.</p>',
-     f'<p class="hint" id="waiting-hint">Taking longer than usual. The server owner can check the service with <code>systemctl status bilibi@{html.escape(instance)}</code> and <code>journalctl -u bilibi@{html.escape(instance)}</code>.</p>')
+    page, found = re.subn(rf'(<(\w+)[^>]* id="{element}"[^>]*>).*?(</\2>)', lambda m: m[1] + inside + m[3], page, flags=re.S)
+    if found != 1:
+        sys.exit(f"waiting-page.html no longer has exactly one element with the id {element}; update install-server.sh")
+where = html.escape(instance)
+page = re.sub('<title>.*?</title>', '<title>Bilibi is updating</title>', page, count=1)
+fill('waiting-role', where)
+fill('waiting-site', html.escape(site))
+page = page.replace(' id="waiting-instance" hidden', ' id="waiting-instance"')
+fill('waiting-heading', 'Bilibi is updating')
+fill('waiting-text', "Bilibi is switching to a new release or restarting. Back in about a minute. You can continue when it's ready; this page will reload automatically.")
+fill('waiting-hint', f'Taking longer than usual. The server owner can check the service with <code>systemctl status bilibi@{where}</code> and <code>journalctl -u bilibi@{where}</code>.')
 open(out, "w", encoding="utf-8").write(page)
 PY
 }
@@ -573,20 +582,35 @@ configure_firewall() {
     firewall-cmd --permanent --query-service=https >/dev/null || { firewall-cmd --permanent --add-service=https >/dev/null; changed=1; }
     [[ -z $changed ]] || firewall-cmd --reload >/dev/null
 }
+# install_unit sets changed_unit when a running service needs a restart.
 install_unit() {
     local file reload=
-    for file in "$unit_name.service" "$installer_unit.service" "$installer_path.path"; do
+    for file in "$unit_name.service" "$installer_unit.service" "$installer_path.path" "$backup_unit.service" "$backup_unit.timer"; do
         if ! cmp -s "$here/server/$file" "/etc/systemd/system/$file"; then
             install -m 0644 "$here/server/$file" "/etc/systemd/system/$file"
             reload=1
+            [[ $file != "$unit_name.service" ]] || changed_unit=1
         fi
     done
     [[ -z $reload ]] || systemctl daemon-reload
+    configure_apparmor
+}
+# The AppArmor profile bilibi@.service names. Only AppArmor 4 (Ubuntu 24.04,
+# Debian 13) knows its rule; the service starts without it elsewhere.
+configure_apparmor() {
+    local profile=/etc/apparmor.d/bilibi
+    [[ -f /etc/apparmor.d/abi/4.0 && $(cat /sys/module/apparmor/parameters/enabled 2>/dev/null) == Y ]] || return 0
+    if ! cmp -s "$here/server/bilibi.apparmor" "$profile"; then
+        install -m 0644 "$here/server/bilibi.apparmor" "$profile"
+        changed_unit=1
+    fi
+    # A container may not be allowed to load profiles; everything else still works.
+    apparmor_parser -r "$profile" >>"$log" 2>&1 || say "Warning: could not load $profile, so Bilibi cannot read text from PDFs; see $log"
 }
 install_bilibi_command() {
     install -d -m 0755 -o root -g root "$root/lib" /usr/local/bin
     install -m 0755 -o root -g root "$here/install-server.sh" "$root/install-server.sh"
-    install -m 0644 -o root -g root "$here/lib/versions.sh" "$root/lib/versions.sh"
+    install -m 0644 -o root -g root "$here/lib/versions.sh" "$here/lib/backup.sh" "$here/lib/backup.py" "$root/lib/"
     install -m 0755 -o root -g root "$here/server/bilibi" /usr/local/bin/bilibi
 }
 # start_installer <instance>: the installer service for an instance, once the
@@ -786,16 +810,17 @@ EOF
     configure_selinux "$instance"
     configure_caddy_environment
     write_caddy_site "$instance" "$site" "$port" "$tls" "$caddy_env" "$public_site" "$public_port" "$staff_bind" "$public_bind"
-    if [[ -n $changed_identity || $old_origin != "https://$site" || $old_public_origin != "$public_origin" || $old_public_bind != "$public_backend" ]]; then
+    if [[ -n $changed_identity || -n $changed_unit || $old_origin != "https://$site" || $old_public_origin != "$public_origin" || $old_public_bind != "$public_backend" ]]; then
         if systemctl is-active --quiet "$unit_name$instance"; then
             systemctl restart "$unit_name$instance"
-            wait_healthy "$instance" || fail "$instance did not become ready with the new listener configuration"
+            wait_healthy "$instance" || fail "$instance did not become ready after its service or listener changed"
         fi
     fi
     configure_firewall
     install_bilibi_command
     systemctl enable "$unit_name$instance" >/dev/null 2>&1
     start_installer "$instance"
+    start_backups "$instance"
 
     say "$instance: $([[ -n $created ]] && echo created || echo updated) as $role at https://$site (backend 127.0.0.1:$port), files under $dir"
     [[ -z $public_site ]] || say "$instance: the public listener answers for the hostnames of each workspace's public site. Once a workspace exists, add $public_site to it under Administration, Public site (or run: $0 public-hostname $instance --tenant <id> --hostname $public_site)."
@@ -1049,6 +1074,7 @@ installer() {
     systemctl enable --now "$installer_path$instance.path" >/dev/null 2>&1
     systemctl enable "$installer_unit$instance" >/dev/null 2>&1
     systemctl start "$installer_unit$instance"
+    start_backups "$instance"
     if [[ -n $web_active ]]; then
         systemctl restart "$unit_name$instance"
     fi
@@ -1131,8 +1157,9 @@ with_env() { # <instance> <command...>
     local instance=$1 user; shift
     user=$(instance_account a "$instance")
     local dir; dir=$(instance_dir "$instance")
+    # env_file is set only by a restore (lib/backup.sh).
     # shellcheck disable=SC2016 # the inner shell expands $1 and $2
-    runuser -u "$user" -- bash -c 'set -a; . "$1"; set +a; shift; export HOME="$2"; shift; exec "$@"' -- "$dir/env" "$dir/data" "$@"
+    runuser -u "$user" -- bash -c 'set -a; . "$1"; set +a; shift; export HOME="$2"; shift; exec "$@"' -- "${env_file:-$dir/env}" "$dir/data" "$@"
 }
 lock_installation() {
     local instance=$1 reply
@@ -1514,8 +1541,8 @@ status() {
 json_command() {
     local step=${1:-} output result
     case $step in
-        create|trust|release|installer|verify|mail|create-owner|switch|status) ;;
-        *) printf '%s\n' '{"step":"input","state":"failed","code":"INVALID_COMMAND","next":"Use create, trust, release, installer, verify, mail, create-owner, switch or status."}'; return 2 ;;
+        create|trust|release|installer|verify|mail|create-owner|switch|status|backup|restore) ;;
+        *) printf '%s\n' '{"step":"input","state":"failed","code":"INVALID_COMMAND","next":"Use create, trust, release, installer, verify, mail, create-owner, switch, status, backup or restore."}'; return 2 ;;
     esac
     if ! command -v python3 >/dev/null; then
         printf '%s\n' '{"step":"preflight","state":"failed","code":"PYTHON_MISSING","next":"Install Python 3 and retry."}'
@@ -1573,7 +1600,7 @@ hold_run_lock() {
 
 detect_os
 case ${1:-} in
-    create|trust|release|mail|create-owner|tenant-provision|two-factor-reset|identity-recover|identity-delete|identity-retention|installer|github-app|verify|switch) hold_run_lock ;;
+    create|trust|release|mail|create-owner|tenant-provision|two-factor-reset|identity-recover|identity-delete|identity-retention|installer|github-app|verify|switch|backup|restore) hold_run_lock ;;
 esac
 case ${1:-} in
     create) shift; create "$@" ;;
@@ -1591,5 +1618,7 @@ case ${1:-} in
     verify) shift; verify_command "$@" ;;
     switch) shift; switch "$@" ;;
     status) shift; status "$@" ;;
+    backup) shift; backup "$@" ;;
+    restore) shift; restore "$@" ;;
     *) usage ;;
 esac

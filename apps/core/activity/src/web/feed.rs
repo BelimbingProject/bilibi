@@ -312,9 +312,7 @@ impl Feed {
                     .map_err(Error::refused)?;
                 self.list.apply_filters(&filters);
             }
-            "clear" => self
-                .list
-                .apply_filters(&HashMap::from([("search".into(), String::new())])),
+            "clear" => self.list.reset_filters(),
             "page" => self
                 .list
                 .put_page(value.get("page").and_then(Value::as_str)),
