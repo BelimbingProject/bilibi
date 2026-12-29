@@ -179,7 +179,8 @@ addEventListener('message', event => {
             return;
           }
           expect(action.textContent==='Import 426 on Bilibi','Import must name the count and Bilibi.');
-          expect(doc.querySelector('#status').textContent.includes('Review, edit, and import.'),'Import status must explain the workflow.');
+          expect(doc.querySelector('#status').hidden && doc.querySelector('#approve-reason').textContent.startsWith('Saves to '),'A ready import says once what it saves, and where.');
+          expect(doc.querySelector('#reviews').hidden || !doc.querySelector('#reviews').textContent.includes('Name: '),'The changes must not repeat what the grid shows.');
           expect(doc.documentElement.dataset.theme==='dark','The frame must honor the host theme.');
           const grid=doc.querySelector('.import-grid');
           expect(grid.rows.length===51 && grid.rows[1].getBoundingClientRect().height<=42 &&

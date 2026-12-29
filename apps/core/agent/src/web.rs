@@ -640,6 +640,7 @@ impl BrowserReviewPage {
         }
         if message.get("method").and_then(Value::as_str) == Some("open") {
             let mut card = review.card.clone();
+            card["tenant_name"] = json!(agent_scope.tenant_name);
             if (scope.tenant(), scope.user()) != (review.tenant, review.user) {
                 card["other_tenant"] = json!(true);
             }
