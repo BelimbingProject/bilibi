@@ -166,8 +166,10 @@ impl CoverState {
         let Some(draft) = &self.modal else {
             return Ok(Html::EMPTY);
         };
-        let mut required = Attrs::default();
-        required.required = true;
+        let required = Attrs {
+            required: true,
+            ..Attrs::default()
+        };
         let fields = render(
             Combobox::new("document-cover-assignee", "cover[assignee_user_id]")
                 .label("Assigned to")
@@ -247,7 +249,7 @@ async fn load_choices(
                     Choice::new(label, uid.to_string())
                 })
                 .collect();
-            choices.sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()));
+            choices.sort_by_key(|a| a.label.to_lowercase());
             Ok((choices, true))
         }
         Err(crate::WriteError::Forbidden) => {

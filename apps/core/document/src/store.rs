@@ -1048,7 +1048,7 @@ impl Store<'_> {
         let (days, expiry_condition) = match filter.expiry {
             Some(crate::ExpiryFilter::Expired | crate::ExpiryFilter::Soon) => (
                 "WITH days AS MATERIALIZED (SELECT company_id, base_company_today($1, company_id) AS today FROM (SELECT DISTINCT company_id FROM core_documents WHERE tenant_id=$1) filing)",
-                "EXISTS (SELECT 1 FROM days f WHERE f.company_id=d.company_id AND (($11::text = 'expired' AND d.expires_on < f.today) OR ($11::text = 'soon' AND d.expires_on >= f.today AND d.expires_on <= f.today + 30)))",
+                "$13::bigint[] IS NULL AND EXISTS (SELECT 1 FROM days f WHERE f.company_id=d.company_id AND (($11::text = 'expired' AND d.expires_on < f.today) OR ($11::text = 'soon' AND d.expires_on >= f.today AND d.expires_on <= f.today + 30)))",
             ),
             Some(crate::ExpiryFilter::NeedsReminder) => (
                 "",
