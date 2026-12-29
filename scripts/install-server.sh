@@ -460,23 +460,23 @@ render_waiting_page() { # <instance> <site> <out>
     # This file is static while the app is offline. Identify its address and
     # folder, never cache a server role that an operator can change in settings.
     python3 - "$here/waiting-page.html" "$3" "$2" "$1" <<'PY'
-import html, sys
+import html, re, sys
 source, out, site, instance = sys.argv[1:]
 page = open(source, encoding="utf-8").read()
-def swap(old, new):
+def fill(element, inside):
+    # By id, never by its wording: the page's words are edited on their own.
     global page
-    if page.count(old) != 1:
-        sys.exit(f"waiting-page.html no longer has exactly one {old[:40]!r}; update install-server.sh")
-    page = page.replace(old, new)
-swap('<title>Bilibi is starting</title>',
-     '<title>Bilibi is updating</title>')
-swap('<p class="instance" id="waiting-instance" hidden><span class="role" id="waiting-role"></span><span id="waiting-site"></span></p>',
-     f'<p class="instance" id="waiting-instance"><span class="role" id="waiting-role">{html.escape(instance)}</span><span id="waiting-site">{html.escape(site)}</span></p>')
-swap('<h1 id="waiting-heading">Bilibi is starting</h1>', f'<h1 id="waiting-heading">Bilibi is updating</h1>')
-swap('<p id="waiting-text">You can continue when it\'s ready; this page will reload automatically.</p>',
-     f'<p id="waiting-text">Bilibi is switching to a new release or restarting. Back in about a minute. You can continue when it\'s ready; this page will reload automatically.</p>')
-swap('<p class="hint" id="waiting-hint">Taking longer than usual. If you started Bilibi, check the <code>./bilibi start</code> terminal for errors.</p>',
-     f'<p class="hint" id="waiting-hint">Taking longer than usual. The server owner can check the service with <code>systemctl status bilibi@{html.escape(instance)}</code> and <code>journalctl -u bilibi@{html.escape(instance)}</code>.</p>')
+    page, found = re.subn(rf'(<(\w+)[^>]* id="{element}"[^>]*>).*?(</\2>)', lambda m: m[1] + inside + m[3], page, flags=re.S)
+    if found != 1:
+        sys.exit(f"waiting-page.html no longer has exactly one element with the id {element}; update install-server.sh")
+where = html.escape(instance)
+page = re.sub('<title>.*?</title>', '<title>Bilibi is updating</title>', page, count=1)
+fill('waiting-role', where)
+fill('waiting-site', html.escape(site))
+page = page.replace(' id="waiting-instance" hidden', ' id="waiting-instance"')
+fill('waiting-heading', 'Bilibi is updating')
+fill('waiting-text', "Bilibi is switching to a new release or restarting. Back in about a minute. You can continue when it's ready; this page will reload automatically.")
+fill('waiting-hint', f'Taking longer than usual. The server owner can check the service with <code>systemctl status bilibi@{where}</code> and <code>journalctl -u bilibi@{where}</code>.')
 open(out, "w", encoding="utf-8").write(page)
 PY
 }
