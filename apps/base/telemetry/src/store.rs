@@ -176,19 +176,20 @@ async fn born<'a>(
     Ok(())
 }
 
-/// Stores one batch of effects. `false` when the broker changed or was
-/// removed since the listener connected: nothing is written.
+/// Stores one batch of effects, and answers how many readings it added to the
+/// history. `None` when the broker changed or was removed since the listener
+/// connected: nothing is written.
 pub(crate) async fn apply(
     client: &mut ClientWrapper,
     fence: Fence,
     cache: &mut Cache,
     kept: &mut Kept,
     effects: &[Effect],
-) -> Result<bool> {
+) -> Result<Option<i64>> {
     let tx = client.transaction().await?;
     // The share lock holds off a settings change until this batch commits.
     if tx.query_opt("SELECT id FROM base_telemetry_brokers WHERE tenant_id=$1 AND id=$2 AND version=$3 AND removed_at IS NULL FOR SHARE", &[&fence.tenant, &fence.broker, &fence.version]).await?.is_none() {
-        return Ok(false);
+        return Ok(None);
     }
     if cache.machines.len() > CACHE_MAX || cache.metrics.len() > CACHE_MAX {
         *cache = Cache::default();
@@ -248,41 +249,73 @@ pub(crate) async fn apply(
         tx.execute("UPDATE base_telemetry_machines SET last_seen_at=now() WHERE tenant_id=$1 AND id=ANY($2)", &[&fence.tenant, &ids]).await?;
     }
     if !effects.is_empty() {
-        let held: i64 = tx.query_one("UPDATE base_telemetry_brokers SET last_message_at=now(),readings=readings+$3 WHERE tenant_id=$1 AND id=$2 RETURNING readings", &[&fence.tenant, &fence.broker, &added]).await?.get(0);
-        if added > 0 {
-            kept.full.history = trim(&tx, fence, kept.limits.history, held, added).await?;
-        }
+        tx.execute("UPDATE base_telemetry_brokers SET last_message_at=now(),readings=readings+$3 WHERE tenant_id=$1 AND id=$2", &[&fence.tenant, &fence.broker, &added]).await?;
     }
     tx.commit().await?;
-    Ok(true)
+    Ok(Some(added))
 }
 
-/// Deletes this broker's oldest readings when its tenant holds more than
-/// `limit`. A broker gives way only past what the others leave it or its equal
-/// share, whichever is more, so one full broker never starves another. `true`
-/// when readings had to go.
-async fn trim(
+/// Deletes up to `most` of a listed broker's readings, oldest first, only
+/// those older than `days` when given. The broker is held first, so two
+/// deletions of one history never lock each other out.
+async fn drop_oldest(
     tx: &UnitTransaction<'_>,
-    fence: Fence,
-    limit: i64,
-    held: i64,
-    added: i64,
-) -> Result<bool> {
-    let others = tx.query_one("SELECT COALESCE(sum(readings),0)::bigint,count(*) FROM base_telemetry_brokers WHERE tenant_id=$1 AND id<>$2 AND removed_at IS NULL", &[&fence.tenant, &fence.broker]).await?;
-    let (used, brokers): (i64, i64) = (others.get(0), others.get(1));
-    let excess = held - (limit - used).max(limit / (brokers + 1));
-    if excess <= 0 {
-        return Ok(false);
+    tenant: i64,
+    broker: i64,
+    days: Option<i32>,
+    most: i64,
+) -> Result<i64> {
+    if tx.query_opt("SELECT id FROM base_telemetry_brokers WHERE tenant_id=$1 AND id=$2 AND removed_at IS NULL FOR NO KEY UPDATE", &[&tenant, &broker]).await?.is_none() {
+        return Ok(0);
     }
-    // In steps, so a lowered limit never holds up the messages.
-    let step = excess.min(added.max(PRUNE_BATCH));
-    let gone = tx.execute("DELETE FROM base_telemetry_readings WHERE ctid=ANY(ARRAY(SELECT ctid FROM base_telemetry_readings WHERE broker_id=$2 AND tenant_id=$1 ORDER BY at LIMIT $3))", &[&fence.tenant, &fence.broker, &step]).await? as i64;
+    let gone = tx.execute("DELETE FROM base_telemetry_readings WHERE ctid=ANY(ARRAY(SELECT ctid FROM base_telemetry_readings WHERE broker_id=$2 AND tenant_id=$1 AND at<COALESCE(now()-make_interval(days=>$3),'infinity') ORDER BY at LIMIT $4))", &[&tenant, &broker, &days, &most]).await? as i64;
     tx.execute(
         "UPDATE base_telemetry_brokers SET readings=readings-$3 WHERE tenant_id=$1 AND id=$2",
-        &[&fence.tenant, &fence.broker, &gone],
+        &[&tenant, &broker, &gone],
     )
     .await?;
-    Ok(true)
+    Ok(gone)
+}
+
+/// Holds the tenant's history to `limit` after `added` readings arrived: the
+/// broker holding the most gives way, down to no less than an equal share, so
+/// a full or quiet broker never starves another. `true` when the history was
+/// over.
+pub(crate) async fn trim(
+    client: &mut ClientWrapper,
+    tenant: i64,
+    limit: i64,
+    added: i64,
+) -> Result<bool> {
+    // In steps, so a lowered limit never holds up the messages.
+    let mut step = added.max(PRUNE_BATCH);
+    let mut over = false;
+    while step > 0 {
+        let tx = client.transaction().await?;
+        // One listener of a tenant trims at a time, on a fresh total.
+        tx.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended('base/telemetry.history',$1))",
+            &[&tenant],
+        )
+        .await?;
+        let Some(most) = tx.query_opt("SELECT id,readings,(sum(readings) OVER ())::bigint,count(*) OVER () FROM base_telemetry_brokers WHERE tenant_id=$1 AND removed_at IS NULL ORDER BY readings DESC,id LIMIT 1", &[&tenant]).await? else {
+            break;
+        };
+        let (broker, held): (i64, i64) = (most.get(0), most.get(1));
+        let (total, brokers): (i64, i64) = (most.get(2), most.get(3));
+        if total <= limit {
+            break;
+        }
+        over = true;
+        let most = (total - limit).min(held - limit / brokers).min(step);
+        let gone = drop_oldest(&tx, tenant, broker, None, most).await?;
+        tx.commit().await?;
+        if gone == 0 {
+            break;
+        }
+        step -= gone;
+    }
+    Ok(over)
 }
 
 /// Marks a new connection: every machine waits for its birth certificate
@@ -324,8 +357,10 @@ pub(crate) async fn disconnected(
 
 /// Deletes one batch of history older than the broker keeps. `true` while
 /// more remains.
-pub(crate) async fn prune(client: &ClientWrapper, fence: Fence, days: i32) -> Result<bool> {
-    let gone: i64 = client.query_one("WITH gone AS (DELETE FROM base_telemetry_readings WHERE ctid=ANY(ARRAY(SELECT ctid FROM base_telemetry_readings WHERE broker_id=$2 AND tenant_id=$1 AND at<now()-make_interval(days=>$3) LIMIT $4)) RETURNING 1), counted AS (UPDATE base_telemetry_brokers SET readings=readings-(SELECT count(*) FROM gone) WHERE tenant_id=$1 AND id=$2) SELECT count(*) FROM gone", &[&fence.tenant, &fence.broker, &days, &PRUNE_BATCH]).await?.get(0);
+pub(crate) async fn prune(client: &mut ClientWrapper, fence: Fence, days: i32) -> Result<bool> {
+    let tx = client.transaction().await?;
+    let gone = drop_oldest(&tx, fence.tenant, fence.broker, Some(days), PRUNE_BATCH).await?;
+    tx.commit().await?;
     Ok(gone == PRUNE_BATCH)
 }
 

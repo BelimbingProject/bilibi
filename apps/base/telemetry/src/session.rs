@@ -13,6 +13,10 @@ use std::{
 
 /// A node is asked for its births at most this often.
 const ASK_EVERY: Duration = Duration::from_secs(30);
+/// Rows are held to the broker's limits when they are stored. This many times
+/// as much is remembered, so new names that arrive first never crowd out ones
+/// already kept.
+const HEADROOM: usize = 2;
 
 /// One edge node (`device` empty) or one device under it.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -64,8 +68,12 @@ struct Node {
     give_up: Option<Instant>,
     /// Alias to device, name and data type; unique across the edge node.
     aliases: HashMap<u64, (String, String, Option<u32>)>,
-    /// Data type of every value named in a birth, by device and name.
-    types: HashMap<(String, String), u32>,
+    /// The aliases each device holds, so forgetting one costs only its own.
+    named: HashMap<String, HashSet<u64>>,
+    /// Data type of every value named in a birth, by device and then name.
+    types: HashMap<String, HashMap<String, u32>>,
+    /// How many names `types` holds.
+    values: usize,
     devices: HashSet<String>,
     asked: Option<Instant>,
     /// Some of its values did not fit, so asking again would not help.
@@ -119,7 +127,7 @@ impl Node {
     fn held(&self) -> Held {
         Held {
             devices: self.devices.len(),
-            values: self.types.len(),
+            values: self.values,
             aliases: self.aliases.len(),
         }
     }
@@ -146,8 +154,27 @@ impl Node {
     }
 
     fn forget(&mut self, device: &str) {
-        self.aliases.retain(|_, (owner, ..)| owner != device);
-        self.types.retain(|(owner, _), _| owner != device);
+        if let Some(types) = self.types.remove(device) {
+            self.values -= types.len();
+        }
+        for alias in self.named.remove(device).unwrap_or_default() {
+            self.aliases.remove(&alias);
+        }
+    }
+
+    fn alias(&mut self, alias: u64, device: &str, name: &str, datatype: Option<u32>) {
+        let held = (device.to_owned(), name.to_owned(), datatype);
+        if let Some((before, ..)) = self.aliases.insert(alias, held) {
+            if before != device {
+                if let Some(aliases) = self.named.get_mut(&before) {
+                    aliases.remove(&alias);
+                }
+            }
+        }
+        self.named
+            .entry(device.to_owned())
+            .or_default()
+            .insert(alias);
     }
 
     /// A birth certificate's metrics, remembering their aliases and types, as
@@ -170,8 +197,7 @@ impl Node {
             };
             if let Some(alias) = metric.alias {
                 if self.aliases.len() < room.aliases || self.aliases.contains_key(&alias) {
-                    self.aliases
-                        .insert(alias, (device.into(), name.into(), metric.datatype));
+                    self.alias(alias, device, name, metric.datatype);
                 } else {
                     self.cut = true;
                 }
@@ -182,13 +208,15 @@ impl Node {
             let mut leaves = Vec::new();
             sparkplug::leaves(name, metric.datatype, metric, &mut leaves);
             for leaf in leaves {
-                let key = (device.to_owned(), leaf.name.clone());
-                if self.types.len() >= room.values && !self.types.contains_key(&key) {
+                let types = self.types.entry(device.to_owned()).or_default();
+                if self.values >= room.values && !types.contains_key(&leaf.name) {
                     self.cut = true;
                     continue;
                 }
                 let datatype = leaf.datatype.unwrap_or_default();
-                self.types.insert(key, datatype);
+                if types.insert(leaf.name.clone(), datatype).is_none() {
+                    self.values += 1;
+                }
                 samples.push(Sample {
                     value: sparkplug::stored(datatype, leaf.metric),
                     unit: sparkplug::unit(leaf.metric),
@@ -228,7 +256,11 @@ impl Node {
             let mut leaves = Vec::new();
             sparkplug::leaves(name, datatype, metric, &mut leaves);
             for leaf in leaves {
-                let Some(born) = self.types.get(&(device.to_owned(), leaf.name.clone())) else {
+                let born = self
+                    .types
+                    .get(device)
+                    .and_then(|types| types.get(&leaf.name));
+                let Some(born) = born else {
                     known = false;
                     continue;
                 };
@@ -364,10 +396,10 @@ impl Session {
         now: Instant,
     ) -> Vec<Effect> {
         let key = (topic.group.to_owned(), topic.node.to_owned());
+        let machines = self.limits.machines.saturating_mul(HEADROOM);
+        let values = self.limits.values.saturating_mul(HEADROOM);
         // Edge nodes and devices are machines alike.
-        if !self.nodes.contains_key(&key)
-            && self.nodes.len() + self.held.devices >= self.limits.machines
-        {
+        if !self.nodes.contains_key(&key) && self.nodes.len() + self.held.devices >= machines {
             self.full.machines = true;
             return Vec::new();
         }
@@ -383,10 +415,10 @@ impl Session {
             aliases: self.held.aliases - own.aliases,
         };
         let room = Held {
-            devices: self.limits.machines.saturating_sub(nodes + others.devices),
-            values: self.limits.values.saturating_sub(others.values),
+            devices: machines.saturating_sub(nodes + others.devices),
+            values: values.saturating_sub(others.values),
             // Aliases also name templates and the protocol's own metrics.
-            aliases: (2 * self.limits.values).saturating_sub(others.aliases),
+            aliases: values.saturating_mul(2).saturating_sub(others.aliases),
         };
         let (out, full) = node.handle(topic, payload, received, now, self.reorder, room);
         let own = node.held();

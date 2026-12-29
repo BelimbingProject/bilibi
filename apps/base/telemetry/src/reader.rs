@@ -301,14 +301,19 @@ async fn flush(db: &mut Db, fence: Fence, inbox: &mut Inbox) -> Result<bool, Cod
     }
     let stored = async {
         let client = db.get_mut().await?;
-        store::apply(
+        let added = store::apply(
             client,
             fence,
             &mut inbox.cache,
             &mut inbox.kept,
             &inbox.waiting,
         )
-        .await
+        .await?;
+        if let Some(added) = added.filter(|added| *added > 0) {
+            let limit = inbox.kept.limits.history;
+            inbox.kept.full.history = store::trim(client, fence.tenant, limit, added).await?;
+        }
+        Ok::<_, bilibi_database::Error>(added.is_some())
     }
     .await;
     db.release();
@@ -386,7 +391,7 @@ async fn pump(
         }
         if due && (pruning || pruned.is_none_or(|at| now - at >= PRUNE_EVERY)) {
             let more =
-                async { store::prune(db.get().await?, fence, broker.history_days).await }.await;
+                async { store::prune(db.get_mut().await?, fence, broker.history_days).await }.await;
             db.release();
             pruning = more.map_err(|_| STORE)?;
             pruned = Some(now);

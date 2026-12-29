@@ -1120,6 +1120,18 @@ async fn walk(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
     proof
         .limit(db, &mut broker, "telemetry.history_readings_max", 5)
         .await?;
+    // A switched-off broker of the same tenant that already holds readings.
+    let quiet = proof
+        .create(
+            db,
+            &BrokerDraft {
+                name: "Quiet broker".into(),
+                enabled: false,
+                ..draft.clone()
+            },
+        )
+        .await?;
+    db.get().await?.execute("WITH old AS (INSERT INTO base_telemetry_readings(tenant_id,broker_id,metric_id,at,value,number) SELECT 1,$1,-1,now()-n*interval '1 second','1',1 FROM generate_series(1,4) n RETURNING 1) UPDATE base_telemetry_brokers SET readings=(SELECT count(*) FROM old) WHERE id=$1", &[&quiet]).await?;
     broker.publish("NBIRTH/Line1", Some(0), node_birth(9))?;
     for (seq, value) in (1u8..).zip([10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0]) {
         broker.publish(
@@ -1131,6 +1143,18 @@ async fn walk(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
     }
     until(db, "the newest readings are kept", "SELECT count(*) BETWEEN 1 AND 5 AND count(*) FILTER (WHERE value='17')=1 FROM base_telemetry_readings").await?;
     holds(db, "and the count follows", COUNTED).await?;
+    holds(
+        db,
+        "a quiet broker gives way too, down to its share",
+        &format!(
+            "SELECT count(*) BETWEEN 2 AND 3 FROM base_telemetry_readings WHERE broker_id={quiet}"
+        ),
+    )
+    .await?;
+    db.get()
+        .await?
+        .batch_execute(&format!("DELETE FROM base_telemetry_readings WHERE broker_id={quiet}; DELETE FROM base_telemetry_brokers WHERE id={quiet}"))
+        .await?;
     proof.limited(db, id, "history_limit").await?;
     proof
         .limit(

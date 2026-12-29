@@ -372,6 +372,13 @@ impl Telemetry {
         draft: &BrokerDraft,
     ) -> Result<Checked<Broker>> {
         bilibi_authz::authorize_key(tx.sql(), scope, MANAGE).await?;
+        // Two adds at once must not both pass the broker limit.
+        tx.sql()
+            .execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended('base/telemetry.brokers',$1))",
+                &[&scope.tenant()],
+            )
+            .await?;
         let clean = match self.check(tx.sql(), scope, None, draft).await? {
             Ok(clean) => clean,
             Err(errors) => return Ok(Err(errors)),
