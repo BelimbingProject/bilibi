@@ -640,6 +640,21 @@ pub struct Button<'a> {
     pub body: Html,
 }
 
+impl Button<'_> {
+    /// Open a link in its own tab without leaving the current live page.
+    pub fn in_new_tab(&self) -> impl Template + '_ {
+        #[derive(Template)]
+        #[template(
+            source = r#"{% import "components.html" as ui %}{% call ui::button(variant=link.variant, class=link.class, href=link.href, id=link.id, download=link.download, new_tab=true) %}{{ link.body }}{% endcall %}"#,
+            ext = "html"
+        )]
+        struct NewTab<'a> {
+            link: &'a Button<'a>,
+        }
+        NewTab { link: self }
+    }
+}
+
 /// A copy icon for a text the person pastes elsewhere, carrying the
 /// `ClipboardCopy` hook: it writes the clipboard and turns the glyph into a
 /// check named "Copied" for a moment. A refused copy changes nothing and
