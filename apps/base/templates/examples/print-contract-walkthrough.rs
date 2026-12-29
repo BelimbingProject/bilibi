@@ -18,7 +18,8 @@ const EN: &str = r#"{"blocks":[
         {"field":"description"},
         {"field":"quantity"},
         {"field":"price","heading":"Price"},
-        {"field":"total","heading":"Total"}
+        {"field":"total","heading":"Total"},
+        {"field":"wording","heading":"As printed","numeric":true}
     ]}
 ]}"#;
 const MS: &str = r#"{"blocks":[
@@ -64,12 +65,21 @@ const COLUMNS: &[PrintField] = &[
         required_output: false,
         sample: money(Decimal::from_parts(1250, 0, 0, false, 0), "MYR", 2),
     },
+    PrintField {
+        id: "wording",
+        labels: &[],
+        kind: PrintKind::Text,
+        optional: true,
+        required_output: false,
+        sample: PrintValue::Text("RM 1,250.00 only"),
+    },
 ];
 const SAMPLE_ROW: PrintFacts<'static> = &[
     ("description", COLUMNS[0].sample),
     ("quantity", COLUMNS[1].sample),
     ("price", COLUMNS[2].sample),
     ("total", COLUMNS[3].sample),
+    ("wording", COLUMNS[4].sample),
 ];
 
 const fn money(amount: Decimal, currency: &str, places: u32) -> PrintValue<'_> {
@@ -242,6 +252,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(preview.contains("<td>Sample &lt;material&gt;<br>Handle &amp; store</td>"));
     // A unit price keeps its digits, and an amount is padded and grouped.
     assert!(preview.contains(">MYR 0.0125</td>") && preview.contains(">MYR 1,250.00</td>"));
+    // Number columns align right, and so does text the owner already worded.
+    assert!(preview.contains(r#"<th scope="col" class="numeric">Quantity</th>"#));
+    assert!(preview.contains(r#"<td class="numeric">2</td>"#));
+    assert!(preview.contains(r#"<td class="numeric">MYR 0.0125</td>"#));
+    assert!(preview.contains(r#"<td class="numeric">MYR 1,250.00</td>"#));
+    assert!(preview.contains(r#"<th scope="col" class="numeric">As printed</th>"#));
+    assert!(preview.contains(r#"<td class="numeric">RM 1,250.00 only</td>"#));
+    assert!(preview.contains(r#"<th scope="col">Description</th>"#));
+    let plain = EN.replace(r#""numeric":true"#, r#""numeric":false"#);
+    let plain_preview = contract.compile("en", &plain)?.preview()?;
+    assert!(plain_preview.contains("<td>RM 1,250.00 only</td>"));
+    assert!(plain_preview.contains(r#"<td class="numeric">MYR 1,250.00</td>"#));
+    assert!(!plain_preview.contains(r#"class="numeric">RM 1,250.00 only</td>"#));
     // Yen has no decimals, but a figure issued with some is not rounded away.
     for (issued, shown) in [("1250", "JPY 1,250"), ("8.24", "JPY 8.24")] {
         let row: PrintFacts<'_> = &[
