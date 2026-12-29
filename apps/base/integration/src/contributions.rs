@@ -83,7 +83,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, CONNECTOR_PRIVATE_NETWORKS, 
     value_type: ValueType::Boolean, scopes: &[ScopeKind::Global], default: || json!(false), nullable: false, encrypted: false,
     minimum: None, maximum: None, validator: None,
     editor: Some(Editor { group: "Connectors", label: "Connectors may reach private networks",
-        help: "Allow mail servers and phone systems on private ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7). Loopback and local addresses still need Connector destinations allowed, and link-local or cloud metadata remain refused.",
+        help: "Allow mail servers, phone systems and machine brokers on private ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7). Loopback and local addresses still need Connector destinations allowed, and link-local or cloud metadata remain refused.",
         capability: None, reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, CONNECTOR_ALLOWED_DESTINATIONS, provenance!(), &Setting::Definition(Definition {
