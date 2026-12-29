@@ -99,7 +99,19 @@ Rocky Linux and RHEL keep SELinux enforcing. The installer labels Bilibi's writa
 
 On Rocky Linux and RHEL, the installer starts firewalld without removing or changing existing services. It adds only the standard `http` and `https` services. The Bilibi backend remains bound to `127.0.0.1` and is not opened in the firewall.
 
-For applications that read text from unsaved PDFs, install [the Media reader dependencies](../apps/base/media/README.md#text-from-an-unsaved-pdf) on each application server. Check that the service account can run Bubblewrap with user namespaces. The reader refuses the file if the sandbox cannot start.
+For applications that read text from unsaved PDFs, install [the Media reader dependencies](../apps/base/media/README.md#text-from-an-unsaved-pdf) on each application server. Because `bilibi@.service` runs with `NoNewPrivileges=yes`, check the service account under `setpriv --no-new-privs` (a plain shell test gives a false positive on Ubuntu 24.04, where `NoNewPrivileges=yes` blocks `/etc/apparmor.d/bwrap` under the default `kernel.apparmor_restrict_unprivileged_userns=1`):
+
+```sh
+sudo -u <service-account> setpriv --no-new-privs \
+  /usr/bin/prlimit --as=268435456 --cpu=2 --core=0 --fsize=0 --nofile=64 -- \
+  /usr/bin/bwrap --unshare-all --unshare-user --disable-userns --die-with-parent --new-session --cap-drop ALL \
+  --ro-bind /usr/lib /usr/lib --symlink usr/lib lib \
+  --ro-bind-try /usr/lib64 /usr/lib64 --symlink usr/lib64 lib64 \
+  --ro-bind-try /usr/share/poppler /usr/share/poppler \
+  --ro-bind /usr/bin/pdfinfo /reader --remount-ro / /reader -v
+```
+
+On Ubuntu 24.04 servers that enable PDF text reading, set `kernel.apparmor_restrict_unprivileged_userns = 0` in `/etc/sysctl.d/60-bilibi-userns.conf`, run `sudo sysctl --system`, and repeat the check above (and the same check for `/usr/bin/pdftotext`). When the binaries or sandbox cannot start, the reader refuses with `PdfReaderUnavailable` and never falls back without isolation.
 
 ## What the script creates
 

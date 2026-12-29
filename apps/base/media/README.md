@@ -69,9 +69,9 @@ refuse with `MimeDetectionUnavailable` instead of trusting the client.
 
 Call `Media::pdf_text(db, scope, bytes)` after authorising the action. It reads one complete upload from memory, returning untrusted UTF-8 text. Nothing is stored. A later upload still goes through all ordinary checks. Never pass a stored asset to this method instead of checking read access.
 
-- The file must be one unencrypted PDF page with selectable text, at most 8 MiB. The installation's smaller upload limit and attachment type restrictions still apply. Scans, damaged documents, extra pages and output over 64 KiB are refused.
+- The file must be an unencrypted PDF with selectable text, at most 8 MiB. The installation's smaller upload limit and attachment type restrictions still apply. Scans, damaged documents and output over 64 KiB are refused.
 - A bound scanner checks the bytes first, subject to its tenant permission, size and timeout. The same scan policy as storage applies. No stored verdict, background job or retry follows a refusal.
-- The Linux host needs Poppler (`pdfinfo` and `pdftotext`), `prlimit` and Bubblewrap with `--disable-userns` under `/usr/bin`. The service account must be able to create the sandbox. There is no unisolated fallback. On Debian the packages are `poppler-utils`, `util-linux` and `bubblewrap`.
+- The Linux host needs Poppler (`pdfinfo` and `pdftotext`), `prlimit` and Bubblewrap with `--disable-userns` under `/usr/bin`. The service account must be able to create the sandbox under `NoNewPrivileges=yes`; otherwise reads refuse with `PdfReaderUnavailable`, with no unisolated fallback. On Debian and Ubuntu the packages are `poppler-utils`, `util-linux` and `bubblewrap`.
 - Two reads can run at once per process. The parsers share a three-second deadline after scanning. Each has a 256 MiB address space and two CPU seconds, with read-only libraries and character maps, no network and no document path. Diagnostics are discarded.
 
 Run the `pdf-text` mode of `scan-walkthrough` below to check the host and scan policy.

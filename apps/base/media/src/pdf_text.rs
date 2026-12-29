@@ -4,7 +4,7 @@ use crate::{scan, upload, Error, Media, Result, ScanFacts, Verdict};
 use bilibi_authz::SystemScope;
 use bilibi_database::Db;
 use bilibi_tenancy::Scope;
-use std::{io, process::Stdio, time::Duration};
+use std::{process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::Command,
@@ -18,10 +18,10 @@ const TEXT_BYTES: usize = 64 << 10;
 static READERS: Semaphore = Semaphore::const_new(2);
 
 impl Media {
-    /// Read selectable text from one single-page PDF in memory. The owner
-    /// authorizes the action and supplies the complete upload. No storage,
-    /// queue entry or scan verdict is kept. Never use this in place of a
-    /// stored file's read checks or treat its text as trusted instructions.
+    /// Read selectable text from one PDF in memory. The owner authorizes the
+    /// action and supplies the complete upload. No storage, queue entry or
+    /// scan verdict is kept. Never use this in place of a stored file's read
+    /// checks or treat its text as trusted instructions.
     pub async fn pdf_text(&self, db: &mut Db, scope: &Scope, bytes: &[u8]) -> Result<String> {
         if bytes.is_empty() || bytes.len() > FILE_BYTES {
             return Err(Error::InvalidSize);
@@ -87,18 +87,23 @@ async fn extract(bytes: &[u8]) -> Result<String> {
     // Metadata precedes these fields and can include newlines. Require
     // exactly one of each so metadata cannot supply a competing value.
     let info = reader("/usr/bin/pdfinfo", &["-f", "1", "-l", "1", "-"], bytes).await?;
-    let field = |key: &str, expected: &str| {
-        info.lines()
+    let single = |key: &str| {
+        let mut values = info
+            .lines()
             .filter_map(|line| line.strip_prefix(key))
-            .map(str::trim)
-            .eq([expected])
+            .map(str::trim);
+        match (values.next(), values.next()) {
+            (Some(value), None) => Some(value),
+            _ => None,
+        }
     };
-    if !field("Pages:", "1") || !field("Encrypted:", "no") {
+    let pages = single("Pages:").and_then(|value| value.parse::<u32>().ok());
+    if pages.is_none_or(|count| count == 0) || single("Encrypted:") != Some("no") {
         return Err(Error::InvalidUpload);
     }
     let text = reader(
         "/usr/bin/pdftotext",
-        &["-l", "1", "-enc", "UTF-8", "-nopgbrk", "-", "-"],
+        &["-enc", "UTF-8", "-nopgbrk", "-", "-"],
         bytes,
     )
     .await?;
@@ -109,10 +114,11 @@ async fn extract(bytes: &[u8]) -> Result<String> {
     Ok(text.to_owned())
 }
 
-async fn reader(program: &str, args: &[&str], bytes: &[u8]) -> Result<String> {
+fn sandbox(program: &str, args: &[&str]) -> Command {
     // Fixed paths only. Bubblewrap's PID namespace exits with its parent,
     // including on cancellation. A host without isolation has no fallback.
-    let mut child = Command::new("/usr/bin/prlimit")
+    let mut command = Command::new("/usr/bin/prlimit");
+    command
         .env_clear()
         .current_dir("/")
         .args([
@@ -154,43 +160,86 @@ async fn reader(program: &str, args: &[&str], bytes: &[u8]) -> Result<String> {
             "/",
             "/reader",
         ])
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .args(args);
+    command
+}
+
+async fn probe(program: &str) -> bool {
+    let Ok(mut child) = sandbox(program, &["-v"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .kill_on_drop(true)
         .spawn()
-        .map_err(|_| Error::InvalidUpload)?;
-    let mut stdin = child.stdin.take().ok_or(Error::InvalidUpload)?;
-    let mut stdout = child
-        .stdout
-        .take()
-        .ok_or(Error::InvalidUpload)?
-        .take(TEXT_BYTES as u64 + 1);
-    let mut stderr = child.stderr.take().ok_or(Error::InvalidUpload)?;
-    let mut output = Vec::new();
-    // Never collect diagnostics (they can quote the file). A repaired or
-    // truncated file can still yield text and exit successfully.
-    let feed = async move {
-        stdin.write_all(bytes).await?;
-        stdin.shutdown().await
+    else {
+        return false;
     };
-    let read = async {
-        if stdout.read_to_end(&mut output).await? > TEXT_BYTES {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        Ok(())
-    };
-    let diagnostics = async {
-        if stderr.read(&mut [0]).await? != 0 {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        Ok(())
-    };
-    let (_, _, _, status) = tokio::try_join!(feed, read, diagnostics, child.wait())
-        .map_err(|_| Error::InvalidUpload)?;
-    if !status.success() {
-        return Err(Error::InvalidUpload);
+    child.wait().await.is_ok_and(|status| status.success())
+}
+
+async fn reader(program: &str, args: &[&str], bytes: &[u8]) -> Result<String> {
+    enum Failure {
+        TooLarge,
+        Process,
     }
-    String::from_utf8(output).map_err(|_| Error::InvalidUpload)
+
+    let mut output = Vec::new();
+    let result = {
+        let mut child = sandbox(program, args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|_| Error::PdfReaderUnavailable)?;
+        let mut stdin = child.stdin.take().ok_or(Error::PdfReaderUnavailable)?;
+        let mut stdout = child
+            .stdout
+            .take()
+            .ok_or(Error::PdfReaderUnavailable)?
+            .take(TEXT_BYTES as u64 + 1);
+        let mut stderr = child.stderr.take().ok_or(Error::PdfReaderUnavailable)?;
+        // Never collect diagnostics (they can quote the file). A repaired or
+        // truncated file can still yield text and exit successfully.
+        let feed = async move {
+            stdin.write_all(bytes).await.map_err(|_| Failure::Process)?;
+            stdin.shutdown().await.map_err(|_| Failure::Process)
+        };
+        let read = async {
+            if stdout
+                .read_to_end(&mut output)
+                .await
+                .map_err(|_| Failure::Process)?
+                > TEXT_BYTES
+            {
+                return Err(Failure::TooLarge);
+            }
+            Ok(())
+        };
+        let diagnostics = async {
+            if stderr.read(&mut [0]).await.map_err(|_| Failure::Process)? != 0 {
+                return Err(Failure::Process);
+            }
+            Ok(())
+        };
+        let wait = async {
+            let status = child.wait().await.map_err(|_| Failure::Process)?;
+            if !status.success() {
+                return Err(Failure::Process);
+            }
+            Ok(())
+        };
+        tokio::try_join!(feed, read, diagnostics, wait)
+    };
+    match result {
+        Ok(_) => String::from_utf8(output).map_err(|_| Error::InvalidUpload),
+        Err(Failure::TooLarge) => Err(Error::InvalidUpload),
+        Err(Failure::Process) => {
+            if probe(program).await {
+                Err(Error::InvalidUpload)
+            } else {
+                Err(Error::PdfReaderUnavailable)
+            }
+        }
+    }
 }

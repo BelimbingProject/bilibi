@@ -104,6 +104,8 @@ pub enum Error {
     DisallowedType,
     #[error("File type detection is unavailable on this host")]
     MimeDetectionUnavailable,
+    #[error("PDF text reading is unavailable on this host")]
+    PdfReaderUnavailable,
     #[error("The upload could not be inspected")]
     InvalidUpload,
     #[error("The upload rules are invalid")]

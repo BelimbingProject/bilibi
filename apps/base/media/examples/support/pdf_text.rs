@@ -39,8 +39,11 @@ pub(super) async fn run(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Resul
         "First",
         vec![Block::PageBreak, Block::Text("Second".into())],
     )?;
+    let pages = media.pdf_text(db, &manager, &two).await.map_err(internal)?;
+    assert!(pages.contains("First") && pages.contains("Second"));
+    println!("ok: multi-page PDF text extracted");
+
     for bytes in [
-        two,
         document("", vec![])?,
         b"%PDF-1.7\nbroken\n%%EOF".to_vec(),
         b"not a PDF".to_vec(),
@@ -54,7 +57,7 @@ pub(super) async fn run(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Resul
         media.pdf_text(db, &manager, &vec![0; (8 << 20) + 1]).await,
         Err(Error::InvalidSize)
     ));
-    println!("ok: extra page, blank page, damage, wrong type and oversize refused");
+    println!("ok: blank page, damage, wrong type and oversize refused");
 
     setting(&setup, &mut check, "media.scan.policy", json!("required")).await?;
     assert!(matches!(
