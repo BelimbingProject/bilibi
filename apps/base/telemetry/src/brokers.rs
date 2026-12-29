@@ -414,6 +414,7 @@ impl Telemetry {
                 .keep(tx, scope, READER, &created.id.to_string())
                 .await?;
         }
+        self.notify_after_commit(tx, tenant);
         Ok(Ok(created))
     }
 
@@ -478,6 +479,7 @@ impl Telemetry {
         if after.enabled {
             self.residents.keep(tx, scope, READER, &key).await?;
         }
+        self.notify_after_commit(tx, tenant);
         Ok(Ok(after))
     }
 
@@ -520,6 +522,7 @@ impl Telemetry {
         let key = id.to_string();
         self.residents.release(tx, scope, READER, &key).await?;
         self.residents.keep(tx, scope, READER, &key).await?;
+        self.notify_after_commit(tx, tenant);
         Ok(())
     }
 }

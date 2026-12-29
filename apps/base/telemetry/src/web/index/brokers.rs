@@ -57,17 +57,20 @@ fn outcome(
 const CONNECTOR_SETTINGS: &str = "/system/settings?keys=integration.connector_private_networks,integration.connector_allowed_destinations";
 
 /// System Settings, on the one limit a broker has reached.
-fn limit_setting(code: &str) -> Option<(&'static str, &'static str)> {
+fn limit_setting(code: &str) -> Option<(&'static str, &'static str, &'static str)> {
     Some(match code {
         "machine_limit" => (
+            "Too many machines. ",
             "Raise the machine limit",
             "/system/settings?keys=telemetry.broker_machines_max",
         ),
         "value_limit" => (
+            "Too many values. ",
             "Raise the value limit",
             "/system/settings?keys=telemetry.broker_values_max",
         ),
         "history_limit" => (
+            "History is full. ",
             "Raise the history limit",
             "/system/settings?keys=telemetry.history_readings_max",
         ),
@@ -110,20 +113,28 @@ fn problem(id: &str, status: &BrokerStatus, allows: bool) -> Result<Html> {
     let (code, link) = match status {
         BrokerStatus::Failed(code) => (
             code,
-            (code == "destination_refused")
-                .then_some(("Allow in System Settings", CONNECTOR_SETTINGS)),
+            (code == "destination_refused").then_some((
+                "Address not allowed. ",
+                "Allow in System Settings",
+                CONNECTOR_SETTINGS,
+            )),
         ),
         BrokerStatus::Limited(code) => (code, limit_setting(code)),
         _ => return Ok(Html::text("—")),
     };
     Ok(match link.filter(|_| allows) {
-        Some((title, href)) => render(ActionLink {
-            id: &format!("telemetry-broker-{id}-allow"),
-            title,
-            href,
-            body: Html::text(title),
-            ..ActionLink::default()
-        })?,
+        Some((lead, title, href)) => {
+            let mut out = Html::text(lead);
+            out.push(&render(ActionLink {
+                id: &format!("telemetry-broker-{id}-allow"),
+                icon: "forward",
+                title,
+                href,
+                body: Html::text(title),
+                ..ActionLink::default()
+            })?);
+            out
+        }
         None => Html::text(advice(code)),
     })
 }
@@ -411,15 +422,23 @@ impl Index {
                     value: &key,
                     disabled: false,
                 })?;
-                for (base, event, suffix) in [
-                    (IconButton::edit("Edit"), "edit", "edit"),
-                    (IconButton::delete("Delete"), "request_remove", "delete"),
+                let edit_aria = format!("Edit {}", broker.name);
+                let delete_aria = format!("Delete {}", broker.name);
+                for (base, event, suffix, aria_label) in [
+                    (IconButton::edit("Edit"), "edit", "edit", edit_aria.as_str()),
+                    (
+                        IconButton::delete("Delete"),
+                        "request_remove",
+                        "delete",
+                        delete_aria.as_str(),
+                    ),
                 ] {
                     actions.push(&render(IconButton {
                         id: &format!("telemetry-broker-{key}-{suffix}"),
                         event,
                         name: "key",
                         value: &key,
+                        aria_label,
                         button_type: "button",
                         ..base
                     })?);
@@ -556,6 +575,7 @@ impl Index {
             id: "telemetry-broker-dialog",
             title: if editing { "Edit broker" } else { "New broker" },
             cancel_event: "close",
+            close_icon: true,
             flash: Some(flash_map(&self.flash)),
             body: render(Form {
                 id: "telemetry-broker-form",

@@ -56,9 +56,32 @@ const SECRET_OWNER: &str = "base/telemetry.broker";
 pub struct Telemetry {
     pub(crate) settings: Arc<Settings>,
     pub(crate) residents: Arc<Residents>,
+    changes: tokio::sync::broadcast::Sender<bilibi_ui::page::Change>,
 }
 
 impl Telemetry {
+    pub(crate) fn subscribe(&self) -> bilibi_ui::page::Subscription {
+        bilibi_ui::page::Subscription {
+            receiver: self.changes.subscribe(),
+        }
+    }
+
+    pub(crate) fn notify(&self, tenant: i64) {
+        let _ = self
+            .changes
+            .send(bilibi_ui::page::Change { tenant, user: None });
+    }
+
+    pub(crate) fn notify_after_commit(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        tenant: i64,
+    ) {
+        let sender = self.changes.clone();
+        tx.after_commit(move || {
+            let _ = sender.send(bilibi_ui::page::Change { tenant, user: None });
+        });
+    }
     pub(crate) fn open_password(&self, tenant: i64, broker: i64, sealed: &Value) -> Option<String> {
         self.settings
             .open_owned(SECRET_OWNER, tenant, broker, sealed)
@@ -164,9 +187,11 @@ inventory::submit! {
         ],
         services: &[
             Service { id: SERVICE, factory: |services| {
+                let (changes, _) = tokio::sync::broadcast::channel(64);
                 let telemetry = Arc::new(Telemetry {
                     settings: services.get("base/settings.store")?,
                     residents: services.get(bilibi_residents::SERVICE)?,
+                    changes,
                 });
                 operations::bind(telemetry.clone())?;
                 Ok(telemetry)

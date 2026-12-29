@@ -283,7 +283,7 @@ impl WriteHandler for Write {
                     }
                     json!({
                         "summary": format!("Delete the broker “{}”", current.name),
-                        "consequence": "Its machines and their history are deleted for good.",
+                        "consequence": "Machines and history from this broker are deleted for good.",
                         "before": current.facts(),
                     })
                 }
