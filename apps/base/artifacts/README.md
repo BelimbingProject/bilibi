@@ -66,6 +66,8 @@ module-local PDF serializer, and store through `Owned::generate_pdf` or
 printing and signed render URLs are below (A4); AES-256 passwords and queued
 rendering are in the last sections (A5).
 
+Use `pdf::check_layout` to check whether a document will fit and print before a download. It applies the same limits as `pdf::render` and discards each completed page.
+
 Implement `PdfOwner` on the trusted adapter. `generate_pdf` authorizes `Create`, then calls `pdf_data` with the unit's read client to select the facts the actor may see. It releases the connection before calling `render_pdf` with those typed facts, then reacquires it to validate and store the PDF. Storage rechecks authority, so refused output stores nothing.
 
 ```rust,ignore

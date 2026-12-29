@@ -44,21 +44,27 @@ pub struct Document {
 }
 
 #[derive(Default)]
-struct Pages {
-    done: Vec<Vec<String>>,
+struct Pages<'a> {
+    output: Option<&'a mut Vec<Vec<String>>>,
+    completed: usize,
     current: Vec<String>,
 }
-impl Pages {
+impl Pages<'_> {
     fn new_page(&mut self) {
         if !self.current.is_empty() {
-            self.done.push(std::mem::take(&mut self.current));
+            self.completed += 1;
+            if let Some(output) = &mut self.output {
+                output.push(std::mem::take(&mut self.current));
+            } else {
+                self.current.clear();
+            }
         }
     }
     fn line(&mut self, line: String) -> Result<()> {
         if self.current.len() == LINES {
             self.new_page();
         }
-        if self.done.len() >= MAX_PAGES {
+        if self.completed >= MAX_PAGES {
             return Err(Error::InvalidDocument);
         }
         self.current.push(line);
@@ -117,7 +123,7 @@ fn table_row(cells: &[String], count: usize, width: usize) -> Result<Vec<String>
         })
         .collect())
 }
-fn table(pages: &mut Pages, headers: &[String], rows: &[Vec<String>]) -> Result<()> {
+fn table(pages: &mut Pages<'_>, headers: &[String], rows: &[Vec<String>]) -> Result<()> {
     let count = headers.len();
     if !(1..=MAX_TABLE_COLUMNS).contains(&count) {
         return Err(Error::InvalidDocument);
@@ -159,22 +165,32 @@ fn table(pages: &mut Pages, headers: &[String], rows: &[Vec<String>]) -> Result<
 
 /// Serialize an owner-selected document. Errors never echo document contents.
 pub fn render(document: &Document) -> Result<Vec<u8>> {
-    let mut pages = Pages::default();
+    let mut output = Vec::new();
+    let mut pages = Pages {
+        output: Some(&mut output),
+        ..Pages::default()
+    };
+    layout(document, &mut pages)?;
+    Ok(serialize(&output, document))
+}
+
+/// Apply the same text, table and pagination limits as rendering without
+/// retaining completed pages or serializing a file.
+pub fn check_layout(document: &Document) -> Result<()> {
+    layout(document, &mut Pages::default())
+}
+
+fn layout(document: &Document, pages: &mut Pages<'_>) -> Result<()> {
     pages.lines(wrap(&document.title, COLUMNS)?)?;
     for block in &document.blocks {
         match block {
             Block::Text(text) => pages.lines(wrap(text, COLUMNS)?)?,
             Block::PageBreak => pages.new_page(),
-            Block::Table { headers, rows } => table(&mut pages, headers, rows)?,
+            Block::Table { headers, rows } => table(pages, headers, rows)?,
         }
     }
-    let Pages { mut done, current } = pages;
-    // The title guarantees at least one line, so `current` is only empty after
-    // a trailing break; an empty last page is dropped, never emitted.
-    if !current.is_empty() {
-        done.push(current);
-    }
-    Ok(serialize(&done, document))
+    pages.new_page();
+    Ok(())
 }
 
 /// Raw Latin-1 operand with PDF string escaping; the one seam for content, so
