@@ -11,6 +11,7 @@
 //! capture; manual deletion is an audited mutation. `web` is the API Exchanges
 //! list and detail (`/system/api-exchanges`).
 mod agent;
+mod callbacks;
 mod contributions;
 mod destination;
 mod privacy;
@@ -23,6 +24,7 @@ mod transport;
 mod web;
 pub mod webhooks;
 pub use agent::{DELETE_EXCHANGE, GET_EXCHANGE, LIST_EXCHANGES, PAYLOAD_EXCHANGE};
+pub use callbacks::{Callback, Refusal, Seen};
 pub use contributions::{
     WebhookLimits, CONNECTOR_ALLOWED_DESTINATIONS, CONNECTOR_PRIVATE_NETWORKS, DELETE,
     EXCHANGE_RETENTION_DAYS, LIST, PAYLOAD, RETENTION_DAYS, WEBHOOK_SETTINGS,
@@ -398,6 +400,7 @@ pub struct Integration {
     /// status bar's AI tag) once an agent request for their account is
     /// recorded. A send with no live subscriber is not a failure.
     agent_activity: broadcast::Sender<bilibi_ui::page::Change>,
+    callbacks: callbacks::Callbacks,
 }
 impl Integration {
     pub(crate) fn new(
@@ -405,6 +408,7 @@ impl Integration {
         independent: Arc<bilibi_database::Independent>,
         settings: Arc<bilibi_settings::Settings>,
         scorers: scorer::Scorers,
+        callbacks: callbacks::Callbacks,
     ) -> Result<Self> {
         let (agent_activity, _) = broadcast::channel(128);
         Ok(Self {
@@ -414,6 +418,7 @@ impl Integration {
             scorers,
             clients: transport::Clients::new()?,
             agent_activity,
+            callbacks,
         })
     }
     /// A live panel's subscription to the signed-in account's agent activity:
@@ -998,14 +1003,16 @@ inventory::submit! {
             ("base-integration-007-payload-index", include_str!("../migrations/007-payload-index.sql")),
             ("base-integration-008-scorer-deliveries", include_str!("../migrations/008-scorer-deliveries.sql")),
             ("base-integration-009-refused-outcome", include_str!("../migrations/009-refused-outcome.sql")),
-            ("base-integration-010-webhook-receipts", include_str!("../migrations/010-webhook-receipts.sql"))],
+            ("base-integration-010-webhook-receipts", include_str!("../migrations/010-webhook-receipts.sql")),
+            ("base-integration-011-callback-status", include_str!("../migrations/011-callback-status.sql"))],
         services: &[Service { id: SERVICE, factory: |services| {
             let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
             let settings = services.get::<bilibi_settings::Settings>("base/settings.store")?;
             let catalog = bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?;
             let composition = services.get::<bilibi_module_registry::Composition>("bootstrap.composition")?;
             let scorers = scorer::Scorers::from_catalog(&catalog, &composition)?;
-            let integration = Integration::new(boundary, services.get(bilibi_database::INDEPENDENT)?, settings, scorers)
+            let callbacks = callbacks::Callbacks::from_catalog(&catalog)?;
+            let integration = Integration::new(boundary, services.get(bilibi_database::INDEPENDENT)?, settings, scorers, callbacks)
                 .map_err(|_| bilibi_module_registry::RegistryError::Service("base/integration HTTP client".into()))?;
             Ok(Arc::new(integration))
         } }, Service { id: "base/integration.pages", factory: |services| {

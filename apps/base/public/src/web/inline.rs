@@ -51,8 +51,8 @@ impl SitePage {
             }
             return render(empty);
         };
-        let origin_value = match (origin, site.enabled, site.primary()) {
-            (Some(origin), _, _) => render(Cluster {
+        let origin_value = match origin {
+            Some(origin) => render(Cluster {
                 parts: vec![
                     Html::text(origin),
                     render(CopyButton {
@@ -62,9 +62,7 @@ impl SitePage {
                     })?,
                 ],
             })?,
-            (None, false, Some(_)) => Html::text("Turn the site on to use the primary hostname."),
-            (None, _, Some(_)) => Html::text("This installation has no public listener yet."),
-            (None, _, None) => Html::text("Add a hostname below."),
+            None => Html::text(super::callbacks::no_origin(Some(site))),
         };
         let mut title_field =
             InlineField::new("public-site-title", "title", "Edit site title", &site.title)

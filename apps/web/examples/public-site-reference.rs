@@ -283,7 +283,7 @@ inventory::submit! {
     }
 }
 inventory::submit! { Contribution::new(WEBHOOKS, "public_reference.challenge", provenance!(), &Webhook {
-    identifier: CHALLENGE_ID, service: CHALLENGE_WEBHOOK, receives_deliveries: false,
+    identifier: CHALLENGE_ID, name: "Reference challenge", service: CHALLENGE_WEBHOOK, receives_deliveries: false,
     default_verified_delivery_limit: None,
 }) }
 inventory::submit! { Contribution::new(CREDENTIAL_PATHS, "public_reference.open", provenance!(), &CredentialPath { path: OPEN }) }
@@ -564,6 +564,35 @@ fn second_now() -> Result<u64> {
         .as_secs())
 }
 
+/// What the tenant's Public site page and `base.public.callback.list` read:
+/// whether the address was checked, whether a message arrived, and the reason
+/// of a refusal newer than the success it follows.
+async fn expect_callback(
+    db: &bilibi_database::Db,
+    tenant: i64,
+    identifier: &str,
+    expected: (bool, bool, Option<&str>),
+    what: &str,
+) -> Result<()> {
+    let row = db
+        .get()
+        .await?
+        .query_opt(
+            "SELECT checked_at IS NOT NULL,received_at IS NOT NULL,CASE WHEN refused_at>COALESCE(CASE refusal WHEN 'check' THEN checked_at ELSE received_at END,'-infinity') THEN refusal END FROM base_integration_callback_status WHERE tenant_id=$1 AND identifier=$2",
+            &[&tenant, &identifier],
+        )
+        .await?;
+    let found = row
+        .as_ref()
+        .map(|row| (row.get(0), row.get(1), row.get::<_, Option<&str>>(2)));
+    if found != Some(expected) {
+        eprintln!("callback {identifier} of tenant {tenant}: expected {expected:?}, got {found:?}");
+        return Err(Error::Internal);
+    }
+    println!("tenant {tenant}'s callback {identifier} shows {what}");
+    Ok(())
+}
+
 async fn sender_admission() -> Result<std::process::ExitCode> {
     let webhook_secret = std::env::var(bilibi_base::integration::reference_webhook::SECRET_ENV)
         .map_err(|_| Error::Invalid)?;
@@ -753,6 +782,14 @@ async fn sender_admission() -> Result<std::process::ExitCode> {
         }
         println!("webhook mutation attributed to its declared receiving principal");
     }
+    expect_callback(
+        db,
+        1,
+        "integration-reference",
+        (false, true, Some("signature")),
+        "the accepted message and the later bad signature",
+    )
+    .await?;
     let audit_failure_timestamp = i64::try_from(second_now()?).map_err(|_| Error::Internal)?;
     let audit_failure_nonce = format!("audit-failure-{audit_failure_timestamp}");
     let audit_failure_signature = bilibi_base::integration::reference_webhook::sign(
@@ -1083,6 +1120,33 @@ async fn sender_admission() -> Result<std::process::ExitCode> {
         return Err(Error::Internal);
     }
     println!("webhook challenge on tenant 1: 200");
+    expect_callback(
+        db,
+        1,
+        CHALLENGE_ID,
+        (true, false, None),
+        "the provider's check of the address",
+    )
+    .await?;
+    expect(
+        "webhook address opened in a browser refused",
+        request(
+            &address,
+            "GET",
+            &format!("/webhooks/{CHALLENGE_ID}"),
+            reader,
+        )
+        .await?,
+        403,
+    )?;
+    expect_callback(
+        db,
+        1,
+        CHALLENGE_ID,
+        (true, false, None),
+        "no refusal for an address only opened in a browser",
+    )
+    .await?;
     expect(
         "webhook challenge with wrong verify_token refused",
         request(
@@ -1117,6 +1181,22 @@ async fn sender_admission() -> Result<std::process::ExitCode> {
         .await?,
         403,
     )?;
+    expect_callback(
+        db,
+        1,
+        CHALLENGE_ID,
+        (true, false, Some("check")),
+        "the wrong verify token",
+    )
+    .await?;
+    expect_callback(
+        db,
+        2,
+        CHALLENGE_ID,
+        (false, false, Some("check")),
+        "only its own refused check",
+    )
+    .await?;
     expect(
         "webhook challenge on POST-only handler refused",
         request(
