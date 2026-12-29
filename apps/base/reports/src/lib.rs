@@ -120,9 +120,7 @@ pub enum ReportError {
     Refused(String),
     /// Over the read's cost or time bound: a prepared export, which runs in
     /// the background under the larger bounds, may still produce it.
-    #[error(
-        "This report is too heavy to show here ({0}). Prepare it as an export instead; it runs in the background and the bell says when it is ready."
-    )]
+    #[error("This report exceeds the reading limit ({0}). Narrow the report filters.")]
     TooHeavy(&'static str),
     #[error(
         "This export is too large to read inline ({byte_size} bytes; limit is {max_bytes} bytes)."

@@ -75,7 +75,7 @@ Tenant report previews validate drafts on the plan's transaction using [Grid's t
 |---|---|---|
 | `reports.page_size` | 50 | 10–100 (Grid's page bound) |
 | `reports.max_groups` | 500 | 10–Grid's `MAX_RESULT_GROUPS` |
-| `reports.export_rows` | 1,000 | 100–Grid's `MAX_OFFSET` (a larger list is prepared instead) |
+| `reports.export_rows` | 1,000 | 100–Grid's `MAX_OFFSET` (a larger list needs a prepared export where available) |
 | `reports.queued_export_rows` | Grid's `MAX_OFFSET` | 100–Grid's `MAX_OFFSET` (a prepared export pages through Grid too) |
 | `reports.export_days` | 7 | 1–90 (never past `artifacts.retention_days`) |
 | `reports.max_subscriptions` | 20 | 1–200 per person; concurrent creates serialize the count and insert per tenant and owner |
