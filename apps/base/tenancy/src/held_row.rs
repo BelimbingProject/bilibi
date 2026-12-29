@@ -64,13 +64,17 @@ const MARK: &str =
 /// nothing, yet PostgreSQL still writes it to disk and waits for that, and a
 /// page load asks these checks many times. There, and in a read-only
 /// transaction, which may not lock, the row is only read. `select` and `lock`
-/// are the caller's own constants, never request input.
+/// are the caller's own constants, never request input. A page load outside a
+/// transaction already knows that it is, and asks only for the row.
 pub async fn held_row(
     client: &dyn ProofClient,
     select: &'static str,
     lock: &'static str,
     params: &[&(dyn ToSql + Sync)],
 ) -> Result<Option<Row>> {
+    if bilibi_database::page_load::answers::outside_transaction() {
+        return client.query_opt(select, params).await;
+    }
     let mode = client
         .query_opt(MARK, &[])
         .await?

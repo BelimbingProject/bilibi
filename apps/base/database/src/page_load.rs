@@ -200,6 +200,16 @@ pub mod answers {
         Some((load, turn))
     }
 
+    /// Whether an answer given now would be kept.
+    pub fn remembering() -> bool {
+        usable(false).is_some()
+    }
+    /// Whether this is a load whose unit has no transaction open, so that a
+    /// row lock would end with its own statement.
+    pub fn outside_transaction() -> bool {
+        usable(true).is_some()
+    }
+
     /// The answer this load already has, or the one `ask` gives, kept for the
     /// rest of the load. An error is never kept.
     pub async fn remember<Q, A>(question: Q, ask: impl Future<Output = Result<A>>) -> Result<A>

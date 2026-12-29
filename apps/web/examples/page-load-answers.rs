@@ -35,7 +35,15 @@ async fn verdicts(db: &Db, scope: &Scope) -> Result<Vec<String>, Failure> {
     let mut found = Vec::new();
     for key in bilibi_authz::vocabulary()?.capabilities.keys() {
         let holds = bilibi_authz::holds(client, scope, key).await;
-        found.push(format!("{key}: {holds:?}"));
+        let decided = bilibi_authz::decide(client, scope, key).await;
+        let reach = bilibi_authz::reach_proof(client, scope, key).await;
+        found.push(format!("{key}: {holds:?} {decided:?} {reach:?}"));
+    }
+    for company in [None, Some(1), Some(2)] {
+        let held =
+            bilibi_authz::effective_capabilities_in_company(client, scope, scope.user(), company)
+                .await;
+        found.push(format!("holds in {company:?}: {held:?}"));
     }
     // 2 is no desk of anyone here, 100 is another tenant's, 9999 is nobody's.
     for company in [1, 2, 100, 9999] {
@@ -283,6 +291,19 @@ async fn main() -> Result<(), Failure> {
         .services
         .get::<MutationBoundary>("base/database.mutations")?;
     grants.reconcile(&mut db).await?;
+    // Every way to hold a key: the clerk has a role through a group, one key of
+    // it denied and another allowed directly at a narrower reach; the manager
+    // has a role bound to company 1 and another bound to a second company.
+    db.get().await?.batch_execute(
+        "INSERT INTO authz_groups(tenant_id,source,group_id,label,company_id) VALUES(1,'walkthrough',1,'Night shift',NULL); \
+         INSERT INTO authz_group_roles(tenant_id,source,group_id,role_id) SELECT 1,'walkthrough',1,id FROM roles WHERE tenant_id=1 AND code='hr'; \
+         INSERT INTO authz_group_members(tenant_id,source,group_id,user_id) VALUES(1,'walkthrough',1,3); \
+         INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed,reach) \
+             SELECT 1,3,k.capability,k.nth>1,CASE k.nth WHEN 2 THEN 'own' WHEN 3 THEN 'team' ELSE 'all' END \
+             FROM (SELECT c.capability,row_number() OVER (ORDER BY c.capability) AS nth FROM role_capabilities c JOIN roles r ON r.id=c.role_id AND r.tenant_id=c.tenant_id WHERE r.tenant_id=1 AND r.code='hr') k WHERE k.nth<=3 \
+             ON CONFLICT DO NOTHING; \
+         INSERT INTO principal_roles(tenant_id,user_id,role_id,company_id) SELECT 1,1,id,CASE code WHEN 'sales' THEN 1 ELSE 2 END FROM roles WHERE tenant_id=1 AND code IN ('sales','user_viewer');",
+    ).await?;
 
     let mut scopes = Vec::new();
     for account in ["admin", "manager", "viewer", "staff", "manager@other"] {

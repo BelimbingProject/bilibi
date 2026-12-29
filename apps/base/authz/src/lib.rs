@@ -1,4 +1,5 @@
 //! Live authorization, immutable contributed vocabulary, and field withholding.
+mod account;
 mod answers;
 mod capability_names;
 pub mod decision_logs;
@@ -248,7 +249,8 @@ pub(crate) struct Judged {
 /// (`denied_impersonation_reach`): the viewed account's records are not the
 /// operator's own or team's.
 ///
-/// A page load decides one key in one company once ([`Scope::remembered`]).
+/// A page load decides one key in one company once ([`Scope::remembered`]),
+/// from one read of everything the account holds ([`account`]).
 pub(crate) async fn user_judgement(
     client: &dyn ProofClient,
     scope: &Scope,
@@ -290,23 +292,16 @@ async fn judge_now(
     Ok(match vocabulary()?.capabilities.get(key) {
         None => denied("denied_unknown_capability"),
         Some(cap) => {
-            let row = client
-                .query_opt(
-                    GRANTS_SQL,
-                    &[&scope.tenant(), &scope.user(), &key, &company],
-                )
-                .await?
-                .ok_or(Error::Internal)?;
-            let (live, operator): (bool, bool) = (row.get(6), row.get(7));
-            if !live {
+            let facts = account::facts(client, scope, scope.user(), key, company).await?;
+            if !facts.live {
                 denied("denied_invalid_actor_context")
             } else if !cap.definition.admits(scope.actor().kind()) {
                 denied("denied_audience")
-            } else if cap.definition.is_platform() && !operator {
+            } else if cap.definition.is_platform() && !facts.operator {
                 denied("denied_platform_scope")
             } else {
                 let portal = cap.definition.audience == Audience::Portal;
-                let viewed = judge(&row, portal, cap.definition.reach);
+                let viewed = judge(&facts, portal, cap.definition.reach);
                 match scope.impersonator() {
                     None if cap.definition.audience == Audience::Owner
                         || (cap.definition.audience == Audience::PlatformOrOwner
@@ -336,14 +331,10 @@ async fn judge_now(
                     }
                     None => viewed,
                     Some(impersonator) => {
-                        let row = client
-                            .query_opt(
-                                GRANTS_SQL,
-                                &[&scope.tenant(), &impersonator.user(), &key, &company],
-                            )
-                            .await?
-                            .ok_or(Error::Internal)?;
-                        let operator = judge(&row, portal, cap.definition.reach);
+                        let facts =
+                            account::facts(client, scope, impersonator.user(), key, company)
+                                .await?;
+                        let operator = judge(&facts, portal, cap.definition.reach);
                         let decision = intersection(viewed.decision, operator.decision);
                         if decision.allowed && operator.reach != Reach::All {
                             denied("denied_impersonation_reach")
@@ -392,29 +383,6 @@ pub async fn authorize_proof(client: &dyn ProofClient, scope: &Scope, key: &str)
 const LIVE_TENANT_SQL: &str =
     "SELECT id FROM tenants WHERE id=$1 AND status='active' AND deleted_at IS NULL";
 const OPERATOR_SQL: &str = "SELECT o.tenant_id FROM platform_operator o JOIN tenants t ON t.id=o.tenant_id WHERE o.singleton AND o.tenant_id=$1 AND t.status='active' AND t.deleted_at IS NULL";
-/// Everything one user decision reads, in one statement: the direct deny, the
-/// direct allow's reach, grant-all, a role grant, the group that gives one,
-/// the widest role reach (`judge` reads these six), then whether the tenant is
-/// live and whether it is the platform operator's.
-const GRANTS_SQL: &str = "\
-WITH held AS MATERIALIZED ( \
-    SELECT role_id, company_id, via FROM authz_roles_for($1,$2,$4) \
-), \
-given AS MATERIALIZED ( \
-    SELECT h.via, CASE r.reach WHEN 'all' THEN 2 WHEN 'team' THEN 1 ELSE 0 END AS rank \
-    FROM held h \
-    JOIN role_capabilities r ON r.tenant_id=$1 AND r.role_id=h.role_id \
-    WHERE r.capability=$3 \
-) \
-SELECT \
-    EXISTS(SELECT 1 FROM principal_capabilities WHERE tenant_id=$1 AND user_id=$2 AND capability=$3 AND NOT is_allowed), \
-    (SELECT CASE reach WHEN 'all' THEN 2 WHEN 'team' THEN 1 ELSE 0 END FROM principal_capabilities WHERE tenant_id=$1 AND user_id=$2 AND capability=$3 AND is_allowed), \
-    EXISTS(SELECT 1 FROM held h JOIN roles r ON r.tenant_id=$1 AND r.id=h.role_id WHERE r.grant_all AND h.company_id IS NULL), \
-    EXISTS(SELECT 1 FROM given WHERE via IS NULL), \
-    (SELECT min(via) FROM given), \
-    (SELECT max(rank) FROM given), \
-    EXISTS(SELECT 1 FROM tenants WHERE id=$1 AND status='active' AND deleted_at IS NULL), \
-    EXISTS(SELECT 1 FROM platform_operator o JOIN tenants t ON t.id=o.tenant_id WHERE o.singleton AND o.tenant_id=$1 AND t.status='active' AND t.deleted_at IS NULL)";
 const SYSTEM_GRANT_SQL: &str = "SELECT is_allowed FROM authz_system_grants WHERE tenant_id=$1 AND principal=$2 AND capability=$3";
 async fn system_grant_admissible(
     client: &dyn ProofClient,
@@ -508,7 +476,7 @@ const GROUP_ROLE: &str = "group_role_capability";
 /// supports reach, a direct allow reaches as far as it says, capping every
 /// role and team role; otherwise grant-all reaches all and a role grant as
 /// far as the widest role that gives the key.
-fn judge(row: &tokio_postgres::Row, portal: bool, ranged: bool) -> Judged {
+fn judge(facts: &account::Facts, portal: bool, ranged: bool) -> Judged {
     let ranked = |rank: Option<i32>| {
         if ranged {
             Reach::from_rank(rank.unwrap_or(2))
@@ -516,23 +484,21 @@ fn judge(row: &tokio_postgres::Row, portal: bool, ranged: bool) -> Judged {
             Reach::All
         }
     };
-    let role_reach = || ranked(row.get::<_, Option<i32>>(5));
-    let direct = row.get::<_, Option<i32>>(1);
-    let (decision, reach) = if row.get::<_, bool>(0) {
+    let (decision, reach) = if facts.denied {
         (Decision::deny("denied_explicitly"), Reach::All)
-    } else if direct.is_some() {
-        (Decision::allow("direct_capability"), ranked(direct))
-    } else if row.get::<_, bool>(2) && !portal {
+    } else if facts.direct.is_some() {
+        (Decision::allow("direct_capability"), ranked(facts.direct))
+    } else if facts.grant_all && !portal {
         (Decision::allow("grant_all"), Reach::All)
-    } else if row.get::<_, bool>(3) {
-        (Decision::allow("role_capability"), role_reach())
-    } else if row.get::<_, Option<String>>(4).is_some() {
-        (Decision::allow(GROUP_ROLE), role_reach())
+    } else if facts.role {
+        (Decision::allow("role_capability"), ranked(facts.rank))
+    } else if facts.via.is_some() {
+        (Decision::allow(GROUP_ROLE), ranked(facts.rank))
     } else {
         (Decision::deny("denied_missing_capability"), Reach::All)
     };
     let via = (decision.reason == GROUP_ROLE)
-        .then(|| row.get::<_, Option<String>>(4))
+        .then(|| facts.via.clone())
         .flatten();
     Judged {
         decision,
@@ -564,9 +530,7 @@ pub(crate) async fn is_operator(client: &impl GenericClient, tenant: i64) -> Res
 }
 /// [`is_operator`] for the scope's own tenant, asked once in a page load.
 pub(crate) async fn is_operator_scope(client: &impl GenericClient, scope: &Scope) -> Result<bool> {
-    scope
-        .remembered(answers::OperatorTenant, is_operator(client, scope.tenant()))
-        .await
+    bilibi_tenancy::in_operator_tenant(client.client(), scope).await
 }
 async fn log(
     client: &impl GenericClient,
