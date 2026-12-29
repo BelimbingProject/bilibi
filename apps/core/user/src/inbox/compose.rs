@@ -12,13 +12,11 @@ pub(super) struct Compose {
     title: String,
     details: String,
     path: String,
+    path_errors: Vec<String>,
     error: String,
 }
 
 impl Compose {
-    pub(super) fn has_recipient(&self) -> bool {
-        self.selected.is_some()
-    }
     pub(super) fn open() -> Self {
         Self {
             editing: true,
@@ -55,6 +53,9 @@ impl Compose {
         }
         .inline();
         picker.placeholder = "Search by name".into();
+        if self.selected.is_none() {
+            picker.display = Html::text("Choose a colleague");
+        }
         for (show, value, label) in [
             (more, "next", "Next matches"),
             (self.page > 1, "previous", "Previous matches"),
@@ -96,7 +97,12 @@ impl Compose {
                 .id("alert-path")
                 .value(&self.path)
                 .label("Page link")
-                .hint("Use a path such as /activities."),
+                .hint(if self.path_errors.is_empty() {
+                    "Use a path such as /activities."
+                } else {
+                    ""
+                })
+                .errors(self.path_errors.clone()),
         ))?);
         if !self.error.is_empty() {
             fields.push(&fragment(Html::render(&bilibi_ui::Alert {
@@ -194,7 +200,9 @@ impl Compose {
                 self.title = draft.remove("title").unwrap_or_default();
                 self.details = draft.remove("details").unwrap_or_default();
                 self.path = draft.remove("path").unwrap_or_default();
+                self.path_errors.clear();
                 let Some(to) = self.selected.as_ref().filter(|_| !self.editing) else {
+                    self.editing = true;
                     self.error = "Choose a colleague.".into();
                     return Ok(false);
                 };
@@ -225,7 +233,8 @@ impl Compose {
                                 "title" => "Title",
                                 "details" => "Details",
                                 "path" => {
-                                    sentences.push("Enter a page link such as /activities.".into());
+                                    self.path_errors
+                                        .push("Enter a page link such as /activities.".into());
                                     continue;
                                 }
                                 _ => {

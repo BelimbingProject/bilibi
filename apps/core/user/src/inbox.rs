@@ -531,9 +531,6 @@ impl Inbox {
     ) -> Result<Option<String>> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
         match get("type").ok_or(Error::Invalid)? {
-            "cancel_recipient" if self.compose.as_ref().is_some_and(|c| !c.has_recipient()) => {
-                self.compose = None
-            }
             "open_alert" | "choose_recipient" | "cancel_recipient" | "search_recipient"
             | "pick_recipient" | "send_alert" => {
                 let Door::Staff(contracts) = &self.door else {

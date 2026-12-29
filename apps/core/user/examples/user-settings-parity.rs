@@ -511,6 +511,7 @@ async fn alerts(
             &format!("search for {query:?} puts {expected} first"),
         )?;
     }
+    alert_recipients::draft(db, app, colleague).await?;
     alert_recipients::run(db, contracts, plans, colleague_agent, &checker).await?;
     let found = contracts
         .read(db, &staff, COLLEAGUES, &json!({"name":"profile"}))
