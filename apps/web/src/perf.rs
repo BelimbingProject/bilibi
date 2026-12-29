@@ -61,9 +61,10 @@ impl Middleware {
     }
 }
 
-/// Static assets are served by fixed handlers and are not business work.
+/// Static assets and an outside check's minute-by-minute call are not business
+/// work.
 fn observable(route: &str) -> bool {
-    !["/assets/", "/fonts/", "/favicon"]
+    !["/assets/", "/fonts/", "/favicon", crate::health::PATH]
         .iter()
         .any(|prefix| route.starts_with(prefix))
 }

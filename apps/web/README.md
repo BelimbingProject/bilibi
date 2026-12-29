@@ -2,6 +2,10 @@
 
 Bilibi serves one staff router and, when `PUBLIC_ORIGIN` and `PUBLIC_BIND_ADDR` are set, one public router from separate listeners ([ADR 34](../../docs/architecture/decisions/34-two-sites-listener-boundary.md)). The listener selects the site; the staff router also requires the exact `Host` of `APP_ORIGIN`, and the public router a hostname of a workspace's public site that is on (`base/public`'s `Public::resolve`, at `PUBLIC_ORIGIN`'s port); another host gets a bare 404. Staff credentials, pages, downloads, `/live`, `/api/v1`, `/mcp`, OAuth, `/.well-known` and SCIM exist only on the staff listener. Public pages and token links (`base/public`), the customer portal, `/visitor/v1` and `/webhooks` exist only on the public listener. The hostname names the tenant: a public page, link, portal page, customer or visitor session of one tenant is nobody on another tenant's hostname. On the public listener every hostname lookup that is not answered from the last five seconds first spends its sender's lookup budget, on every path, so made-up hostnames are bounded before they reach the database; the listener budget follows the lookup. Omit both public settings to serve only the staff site.
 
+# Health address
+
+`GET /health` (`src/health.rs`) is for an outside uptime check. It is on both listeners, needs no sign-in, and answers `200 {"status":"ok"}` when Bilibi reaches its database within three seconds, else `503 {"status":"unavailable"}`. It says nothing else, because anyone may ask. Perf does not record it.
+
 # Units of work
 
 **Web is the host: it opens one unit of work (`Db`) per request, live event, agent call, webhook, download and command, and hands it down; nothing below it reaches the pool (ADR 38, `apps/base/database/README.md`).**

@@ -65,6 +65,7 @@ def refusal(error):
 
 def addresses(origin, public):
     """(name, URL, JSON body to post or None, whether the answer is Bilibi's own)."""
+    yield 'Health check at /health', f'{origin}/health', None, lambda a: a.get('status') in ('ok', 'unavailable')
     yield 'AI app discovery', f'{origin}/.well-known/oauth-authorization-server', None, lambda a: 'issuer' in a
     yield 'AI app sign-in', f'{origin}/oauth/token', {}, refusal('invalid_request')
     yield 'AI app requests at /mcp', f'{origin}/mcp', HELLO, refusal('invalid_token')
