@@ -3791,6 +3791,14 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     );
 
     let (replaced_id, replaced_tokens) = connect(db, &grants, &actor, "Replaced MCP").await?;
+    // The person had lowered this connection before the app asks to connect again.
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_agent_connections SET permission_level='review' WHERE id=$1",
+            &[&replaced_id],
+        )
+        .await?;
     let replacement_start = grants.start_device(db, CLIENT_ID, "Replaced MCP").await?;
     let mut replace_query = std::collections::HashMap::new();
     replace_query.insert("user_code".into(), replacement_start.user_code.clone());
@@ -3807,6 +3815,29 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         })
         .await?
         .ok_or(Error::Internal)?;
+    let card = device_live
+        .update(bilibi_ui::page::LiveRequest {
+            scope: &actor,
+            credential: "walkthrough-1-1",
+            input: bilibi_ui::page::LiveInput::Refresh,
+            db,
+        })
+        .await?
+        .html;
+    for expected in [
+        "An app is asking to connect as you.",
+        "id=\"device-approver\"",
+        "id=\"device-tenant\"",
+        "Replaced MCP · Ask before saving · approved",
+        "A replacement keeps the lowest permission it replaces: Ask before saving.",
+    ] {
+        if !card.contains(expected) {
+            return Err(format!("the approval card does not show: {expected}").into());
+        }
+    }
+    if card.contains("wants to connect") {
+        return Err("the approval card puts the app's own name in its sentence".into());
+    }
     let approve_replace = json!({"type": "approve", "replacement": "replace"});
     device_live
         .update(bilibi_ui::page::LiveRequest {
@@ -3858,6 +3889,21 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         Ok(_) => return Err(Error::Internal.into()),
     }
     println!("replaced connection clears enabled_session_id and lists enabled=false");
+    let kept_level: String = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT permission_level FROM core_agent_connections WHERE agent_id='Replaced MCP' AND revoked_at IS NULL",
+            &[],
+        )
+        .await?
+        .get(0);
+    if kept_level != "review" {
+        return Err(
+            format!("the replacement started at {kept_level}, not the lowered level").into(),
+        );
+    }
+    println!("the card names the account, the tenant and the kept permission; the replacement starts at: {kept_level}");
 
     println!("\n== cross-tenant portable AI Connect continuity ==");
     let sessions = services.get::<bilibi_base::session::Sessions>(bilibi_base::session::SERVICE)?;

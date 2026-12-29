@@ -9,8 +9,7 @@
 <div data-shared-ui>
 {% call feedback::flash_group() %}{% endcall %}
 {% if let Some(request) = request %}
-{% let summary = "{} wants to connect to this workspace."|format(request.client_name) %}
-{% call ui::header(subtitle=summary, actions=connections, pin=false) %}Connect an app{% endcall %}
+{% call ui::header(subtitle="An app is asking to connect as you.", actions=connections, pin=false) %}Connect an app{% endcall %}
 {% else %}
 {% call ui::header(actions=connections, pin=false) %}Connect an app{% endcall %}
 {% endif %}
@@ -31,7 +30,8 @@
 {% call forms::form(id="oauth-consent-form", event="approve", actions=actions) %}
 {% call ui::facts(id="oauth-client-details") %}
 {% call ui::fact(title="App name (self-declared)") %}{{ request.client_name }}{% endcall %}
-{% call ui::fact(title="Address", id="oauth-bilibi-address") %}{{ origin }}{% endcall %}
+{% call ui::fact(title="Signed in as", id="oauth-approver") %}{{ approver }}{% endcall %}
+{% call ui::fact(title="Tenant", id="oauth-tenant") %}{{ tenant }}{% endcall %}
 {% endcall %}
 {% call ui::facts() %}
 {% call ui::fact(title="Return host") %}{{ request.return_host }}{% endcall %}
@@ -39,11 +39,11 @@
 {% endcall %}
 {% if !duplicates.is_empty() %}
 {% for duplicate in duplicates %}
-{% call ui::facts() %}{% call ui::fact(title="Already connected") %}{{ duplicate.name }} · approved {% call time::datetime(instant=duplicate.approved) %}{% endcall %} · from {{ duplicate.approved_from }} · {{ duplicate.last_used }}{% endcall %}{% endcall %}
+{% call ui::facts() %}{% call ui::fact(title="Already connected") %}{{ duplicate.name }} · {{ duplicate.permission }} · approved {% call time::datetime(instant=duplicate.approved) %}{% endcall %} · from {{ duplicate.approved_from }} · {{ duplicate.last_used }}{% endcall %}{% endcall %}
 {% endfor %}
 {% call forms::radio_group(group=replacement) %}{% endcall %}
 {% endif %}
-{% call ui::section_heading(title="What this app can do", description="This app can do what you can do. Change that in AI Connect.") %}{% endcall %}
+{% call ui::section_heading(title="What this app can do", description=can_do) %}{% endcall %}
 {% endcall %}
 <p id="oauth-approval-ai" class="mt-2 text-xs text-ink-muted">It stays connected after you sign out.</p>
 </div>

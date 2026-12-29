@@ -36,11 +36,6 @@ pub struct AuthorizationRequest {
     pub scope: String,
 }
 
-fn printable_label(value: &str) -> bool {
-    (1..=255).contains(&value.len())
-        && !value.trim().is_empty()
-        && !value.chars().any(char::is_control)
-}
 fn valid_redirect_uri(uri: &str) -> bool {
     if uri.contains(['#', '*', '\\']) || uri.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return false;
@@ -171,7 +166,7 @@ impl ClientRegistration {
         let refused = |why| Err((OAuthError::InvalidClientMetadata, why));
         let name = self.client_name.as_deref().unwrap_or(crate::DEFAULT_APP);
         let responses: &[&str] = if code { &["code"] } else { &[] };
-        if !printable_label(name) {
+        if !crate::valid_label(name) {
             return refused("has a client_name that cannot be shown");
         }
         if self.token_endpoint_auth_method.as_deref().unwrap_or("none") != "none" {
