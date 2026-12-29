@@ -2253,6 +2253,7 @@ dependencies = [
  "bilibi-locale",
  "bilibi-menu",
  "bilibi-module-registry",
+ "bilibi-monitor",
  "bilibi-notifications",
  "bilibi-schedule",
  "bilibi-settings",
