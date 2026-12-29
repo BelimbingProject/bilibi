@@ -8,6 +8,7 @@ use crate::{
     web::{figures, result},
     Kind, Report, ReportError, Reports, RunInput, RunResult, EXPORT,
 };
+use bilibi_artifacts::pdf;
 use bilibi_audit::{record_action, Attribution};
 use bilibi_database::Db;
 use bilibi_database::Error;
@@ -165,7 +166,10 @@ impl Reports {
         }
         let cap = self.export_rows(db, scope).await?;
         let table = self.tabulate(db, scope, report, input, cap, false).await?;
-        render(&table, format).map(|_| ())
+        match format {
+            Format::Csv => Ok(()),
+            Format::Pdf => pdf::check_layout(&pdf_document(table)?).map_err(pdf_error),
+        }
     }
 
     /// The same file within `cap` rows; the queued export and a scheduled
@@ -186,12 +190,15 @@ impl Reports {
             crate::authorize(&**client, scope, EXPORT).await?;
         }
         let (id, builtin) = (report.id, report.builtin);
-        let table = self
+        let mut table = self
             .tabulate(db, scope, report, input, cap, background)
             .await?;
-        let bytes = render(&table, format)?;
+        let filename = format!("{}.{}", slug(&table.name), format.key());
+        let (rows, empty) = (table.records, table.empty);
+        let mut reference_names = std::mem::take(&mut table.reference_names);
+        let bytes = render(table, format)?;
         let client = db.get().await.map_err(Error::from)?;
-        let mut details = json!({"semantic": true, "source": "Reports", "summary": format!("Report exported as {}", format.key().to_uppercase()), "report_id": id, "rows": table.records, "format": format.key()});
+        let mut details = json!({"semantic": true, "source": "Reports", "summary": format!("Report exported as {}", format.key().to_uppercase()), "report_id": id, "rows": rows, "format": format.key()});
         if let Some(key) = builtin {
             details["builtin"] = json!(key);
         }
@@ -204,16 +211,15 @@ impl Reports {
             true,
         )
         .await?;
-        let mut reference_names = table.reference_names;
         reference_names.sort();
         reference_names.dedup();
         Ok(File {
             reference_names,
-            filename: format!("{}.{}", slug(&table.name), format.key()),
+            filename,
             content_type: format.content_type(),
             bytes,
-            rows: table.records,
-            empty: table.empty,
+            rows,
+            empty,
         })
     }
 
@@ -490,49 +496,55 @@ impl Report {
 
 /// The table in `format`. A PDF holds 20 columns and Latin-1 text; anything
 /// else is refused in words rather than altered.
-pub(crate) fn render(table: &Tabled, format: Format) -> Outcome<Vec<u8>> {
+fn render(table: Tabled, format: Format) -> Outcome<Vec<u8>> {
     match format {
         Format::Csv => {
             let mut out = String::new();
-            line(&mut out, table.headers.iter().cloned());
-            for row in &table.rows {
-                line(&mut out, row.iter().cloned());
+            line(&mut out, table.headers);
+            for row in table.rows {
+                line(&mut out, row);
             }
             Ok(out.into_bytes())
         }
-        Format::Pdf => {
-            use bilibi_artifacts::pdf::{self, Block, Document, Metadata};
-            if table.headers.len() > PDF_COLUMNS {
-                return Err(ReportError::Refused(format!(
-                    "A PDF holds at most {PDF_COLUMNS} columns; this result has {}. Download it as CSV instead.",
-                    table.headers.len()
-                )));
-            }
-            let mut blocks = Vec::new();
-            if !table.description.is_empty() {
-                blocks.push(Block::Text(table.description.clone()));
-            }
-            // Column labels are Grid's own words, whose link mark `›` the
-            // PDF's Latin-1 font lacks; the data itself is never altered.
-            blocks.push(Block::Table {
-                headers: table.headers.iter().map(|h| h.replace('›', ">")).collect(),
-                rows: table.rows.clone(),
-            });
-            pdf::render(&Document {
-                title: table.name.clone(),
-                metadata: Metadata {
-                    subject: Some("Report".into()),
-                    ..Metadata::default()
-                },
-                blocks,
-            })
-            .map_err(|error| match error {
-                bilibi_artifacts::Error::UnsupportedText => ReportError::Refused(
-                    "This result holds characters a PDF here cannot print. Download it as CSV instead.".into(),
-                ),
-                _ => ReportError::Refused("The PDF could not be made. Download it as CSV instead.".into()),
-            })
-        }
+        Format::Pdf => pdf::render(&pdf_document(table)?).map_err(pdf_error),
+    }
+}
+
+fn pdf_document(table: Tabled) -> Outcome<pdf::Document> {
+    use pdf::{Block, Document, Metadata};
+    if table.headers.len() > PDF_COLUMNS {
+        return Err(ReportError::Refused(format!(
+            "A PDF holds at most {PDF_COLUMNS} columns; this result has {}. Download it as CSV instead.",
+            table.headers.len()
+        )));
+    }
+    let mut blocks = Vec::new();
+    if !table.description.is_empty() {
+        blocks.push(Block::Text(table.description));
+    }
+    // Column labels are Grid's own words, whose link mark `›` the
+    // PDF's Latin-1 font lacks; the data itself is never altered.
+    blocks.push(Block::Table {
+        headers: table.headers.iter().map(|h| h.replace('›', ">")).collect(),
+        rows: table.rows,
+    });
+    Ok(Document {
+        title: table.name,
+        metadata: Metadata {
+            subject: Some("Report".into()),
+            ..Metadata::default()
+        },
+        blocks,
+    })
+}
+
+fn pdf_error(error: bilibi_artifacts::Error) -> ReportError {
+    match error {
+        bilibi_artifacts::Error::UnsupportedText => ReportError::Refused(
+            "This result holds characters a PDF here cannot print. Download it as CSV instead."
+                .into(),
+        ),
+        _ => ReportError::Refused("The PDF could not be made. Download it as CSV instead.".into()),
     }
 }
 
