@@ -72,7 +72,7 @@ company reach. The generic field editor never accepts `status`.
 
 **The platform operator's tenant-setup scope (`Scope::setup_operator`, [ADR 36](../../../docs/architecture/decisions/36-operator-runs-tenant-setup-not-business-data.md)) reaches only the tenant's own companies, never its trade.**
 
-- Own companies are the tenant's workplaces: the primary company, the companies in its hierarchy (the primary company's parent chain and descendants) and the companies where any of its staff has an explicit desk assignment (`WorkAccess::staffed`, answered by Core User).
+- Own companies for setup and record management include the primary company, its ancestors and descendants, and companies with a retained explicit desk row (`WorkAccess::staffed`, answered by Core User). A retained desk row can protect a company record even after the account is deleted. [Workplace eligibility](../../../docs/architecture/decisions/19-company-work-access-and-page-scope.md#desk-is-the-access-gate-for-company-scoped-work) uses `WorkAccess::staffed_for_work`.
 - For such a scope `authorize_record_target`, `authorize_target`, `detail`, `require_writable` and the directory admit only own companies, and `list`, `list_by_name` and `core.company.list` list only them (`src/setup.rs`). Their own fields are setup; addresses stay with the tenant.
 - Customers, vendors, prospects and partners, company relationships, relationship roles, duplicate matches and hierarchies are the tenant's business data: their facades refuse a setup scope outright.
 
@@ -80,7 +80,7 @@ company reach. The generic field editor never accepts `status`.
 
 **Contacts you trade with, workplaces you work in.** The top bar’s **Switch desk** lists reachable operating companies. Core User owns [staff desk assignments](../user/README.md#desks) and their audit. Workplace access grants no action capabilities.
 
-A customer, vendor or prospect link keeps an outside partner out of the desk list. The primary company, its ancestors and descendants, and companies where a non-deleted staff account holds an explicit desk remain workplaces even when they trade with each other. **All desks** and desks left by deleted accounts do not qualify a linked company. The same rule applies to invitations before sign-in.
+See [which companies count as workplaces](../../../docs/architecture/decisions/19-company-work-access-and-page-scope.md#desk-is-the-access-gate-for-company-scoped-work) when companies in the same group trade with each other.
 
 `Scope::current_company()` is the chosen desk while the user still reaches it, else their remembered or first valid desk, or none. It is the default company on a create form and a list filter. Tenant-wide management still permits managing company records but adds no desks. Use the record and setup checks in [Capabilities and reach](#capabilities-and-reach) for a company itself, and `authorize_work_target` plus the owner's capability for company-owned operational records. `authorize_work_target` implements the [work-access rules in ADR 19](../../../docs/architecture/decisions/19-company-work-access-and-page-scope.md). It accepts the caller’s object-safe `ProofClient`, so owner transactions and proof callbacks keep the same connection. Use `work_companies`, `reaches_work` and `work_keys` to check role grants across the eligible workplaces.
 
@@ -92,7 +92,7 @@ A customer, vendor or prospect link keeps an outside partner out of the desk lis
 | `ActorVerifier::reaches_company` | Core User, through `reachable` | Proves the stored choice on every authentication; a choice the account no longer reaches is dropped from the scope and the session edge forgets it |
 | `UserService::choose_company` | Core User | [Desk selection contract](../user/README.md#current-company) |
 | `POST /session/company` | Web | The top bar's form ([Web README](../../web/README.md)) |
-| `core.company.reachable` | Company | Operating companies where the caller holds a desk (or all-desks for non-archived ones) and `admin.company.view` (`work_companies`), excluding trading partners; an archived one with an explicit desk stays listed read-only |
+| `core.company.reachable` | Company | Operating companies where the caller holds a desk (or all-desks for non-archived ones) and `admin.company.view` (`work_companies`); an archived one with an explicit desk stays listed read-only |
 
 The dashboard's Current company card follows `current_company()`. The switcher lists every live desk by name, with a type-to-find box past eight. While viewing as another account, choices follow the desk intersection in [ADR 19](../../../docs/architecture/decisions/19-company-work-access-and-page-scope.md#desk-is-the-access-gate-for-company-scoped-work). Leaving restores the operator's choice. Switching desks never crosses a tenant.
 

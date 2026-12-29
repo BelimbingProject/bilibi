@@ -100,8 +100,8 @@ pub(crate) async fn partner_links(client: &dyn ProofClient, scope: &Scope) -> Re
 }
 
 /// `Operating` is a company the tenant trades as. `Trading` is a customer,
-/// vendor or prospect outside the group. `Missing` is deleted, another tenant,
-/// or not a company.
+/// vendor or prospect that does not qualify as a workplace. `Missing` is
+/// deleted, another tenant, or not a company.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OperatingStanding {
     Operating,

@@ -425,7 +425,11 @@ impl UserService {
             })
             .await?;
         crate::desks::end_unstaffed_workplaces(
-            tx, &scope, &self.sso_grants, &self.sessions, workplaces,
+            tx,
+            &scope,
+            &self.sso_grants,
+            &self.sessions,
+            workplaces,
         )
         .await?;
         let ended = self.sessions.revoke(tx, user, None).await?;

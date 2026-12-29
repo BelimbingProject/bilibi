@@ -120,12 +120,14 @@ impl bilibi_company::WorkAccess for crate::UserService {
                            JOIN users u ON u.tenant_id=d.tenant_id AND u.id=d.user_id
                            WHERE d.tenant_id=$1 AND u.kind='staff' AND u.deleted_at IS NULL";
             let row = match company {
-                Some(id) => client
-                    .query_opt(
-                        &format!("{staffed} AND d.company_id=$2)"),
-                        &[&tenant, &id.get()],
-                    )
-                    .await?,
+                Some(id) => {
+                    client
+                        .query_opt(
+                            &format!("{staffed} AND d.company_id=$2)"),
+                            &[&tenant, &id.get()],
+                        )
+                        .await?
+                }
                 None => client.query_opt(&format!("{staffed})"), &[&tenant]).await?,
             }
             .ok_or(Error::Internal)?;
@@ -576,9 +578,8 @@ async fn write_record(
     .await
 }
 
-/// Removes one staff account's desk at `company`: that company's
-/// provider-sourced roles for the account are revoked and its sessions end in
-/// the same transaction. `false` when the account had no desk there.
+/// Rechecks workplace standing after deleting the desk because the removed
+/// assignment itself may have kept a trading company open.
 async fn remove_desk_in(
     tx: &mut MutationTransaction<'_>,
     service: &crate::UserService,
@@ -604,29 +605,28 @@ async fn remove_desk_in(
             .await?
             .is_some_and(|company| !company.archived);
     let removed_desks: Vec<i64> = rows.iter().map(|row| row.get(0)).collect();
-    tx
-        .mutate(move |sql| {
-            Box::pin(async move {
-                sql.execute(
-                    "DELETE FROM user_desks WHERE tenant_id=$1 AND company_id=$2 AND user_id=$3",
-                    &[&tenant, &company_id, &user_id],
-                )
-                .await?;
-                Ok((
-                    (),
-                    removed_desks
-                        .into_iter()
-                        .map(|id| Change {
-                            kind: "user.desk".into(),
-                            id,
-                            old: json!({"user_id": user_id, "company_id": company_id}),
-                            new: Value::Null,
-                        })
-                        .collect(),
-                ))
-            })
+    tx.mutate(move |sql| {
+        Box::pin(async move {
+            sql.execute(
+                "DELETE FROM user_desks WHERE tenant_id=$1 AND company_id=$2 AND user_id=$3",
+                &[&tenant, &company_id, &user_id],
+            )
+            .await?;
+            Ok((
+                (),
+                removed_desks
+                    .into_iter()
+                    .map(|id| Change {
+                        kind: "user.desk".into(),
+                        id,
+                        old: json!({"user_id": user_id, "company_id": company_id}),
+                        new: Value::Null,
+                    })
+                    .collect(),
+            ))
         })
-        .await?;
+    })
+    .await?;
     let operating = bilibi_company::is_operating_in(tx.sql(), tenant, company_id).await?;
     let removed = (!(can_use_all_desks && operating)).then_some(user_id);
     let mut affected = if operating {
@@ -670,20 +670,28 @@ pub(crate) async fn staffing_accounts(
     companies: &[i64],
     users: &[i64],
 ) -> Result<Vec<i64>> {
-    let mut accounts = bilibi_authz::grants::Grants::company_identity_role_holders(
-        client, scope, companies,
-    ).await?;
-    accounts.extend(client.query(
-        "SELECT id FROM users WHERE tenant_id=$1 AND kind='staff' AND deleted_at IS NULL
+    let mut accounts =
+        bilibi_authz::grants::Grants::company_identity_role_holders(client, scope, companies)
+            .await?;
+    accounts.extend(
+        client
+            .query(
+                "SELECT id FROM users WHERE tenant_id=$1 AND kind='staff' AND deleted_at IS NULL
          AND last_desk_id=ANY($2)",
-        &[&scope.tenant(), &companies],
-    ).await?.into_iter().map(|row| row.get::<_, i64>(0)));
+                &[&scope.tenant(), &companies],
+            )
+            .await?
+            .into_iter()
+            .map(|row| row.get::<_, i64>(0)),
+    );
     accounts.extend_from_slice(users);
     accounts.sort_unstable();
     accounts.dedup();
     Ok(accounts)
 }
 
+/// Lock credentials and sessions before companies and accounts. Reject a
+/// newly affected company or account instead of taking a late lock out of order.
 pub(crate) async fn lock_staffing_transition(
     tx: &MutationTransaction<'_>,
     scope: &Scope,
@@ -699,26 +707,37 @@ pub(crate) async fn lock_staffing_transition(
     };
     let accounts = staffing_accounts(sql, scope, &workplaces, users).await?;
     let credentials: Vec<_> = accounts.iter().map(|&user| (tenant, user)).collect();
-    sessions.lock_plan_credentials(sql, &credentials, None).await?;
+    sessions
+        .lock_plan_credentials(sql, &credentials, None)
+        .await?;
     let mut companies = workplaces.clone();
     companies.extend(scope.current_company().map(OrganisationId::get));
     sql.query(
         "SELECT id FROM companies WHERE tenant_id=$1 AND id=ANY($2) ORDER BY id FOR NO KEY UPDATE",
         &[&tenant, &companies],
-    ).await?;
+    )
+    .await?;
     sql.query(
         "SELECT id FROM users WHERE tenant_id=$1 AND id=ANY($2) ORDER BY id FOR NO KEY UPDATE",
         &[&tenant, &accounts],
-    ).await?;
+    )
+    .await?;
     let new_workplace = target.is_none()
-        && staffed_workplaces(sql, scope, users).await?
-            .iter().any(|company| !workplaces.contains(company));
-    let new_account = staffing_accounts(sql, scope, &workplaces, users).await?
-        .iter().any(|user| accounts.binary_search(user).is_err());
+        && staffed_workplaces(sql, scope, users)
+            .await?
+            .iter()
+            .any(|company| !workplaces.contains(company));
+    let new_account = staffing_accounts(sql, scope, &workplaces, users)
+        .await?
+        .iter()
+        .any(|user| accounts.binary_search(user).is_err());
     if new_workplace || new_account {
         return Err(Error::Conflict);
     }
-    workplaces.into_iter().map(|id| OrganisationId::new(id).map_err(|_| Error::Internal)).collect()
+    workplaces
+        .into_iter()
+        .map(|id| OrganisationId::new(id).map_err(|_| Error::Internal))
+        .collect()
 }
 
 pub(crate) async fn end_unstaffed_workplaces(
@@ -745,11 +764,17 @@ async fn closed_workplace(
     removed: Option<i64>,
 ) -> Result<Vec<i64>> {
     let tenant = scope.tenant();
-    let users: Vec<i64> = tx.sql().query(
-        "SELECT id FROM users WHERE tenant_id=$1 AND kind='staff' AND deleted_at IS NULL
+    let users: Vec<i64> = tx
+        .sql()
+        .query(
+            "SELECT id FROM users WHERE tenant_id=$1 AND kind='staff' AND deleted_at IS NULL
          AND (all_desks OR id=$2) ORDER BY id",
-        &[&tenant, &removed],
-    ).await?.into_iter().map(|row| row.get(0)).collect();
+            &[&tenant, &removed],
+        )
+        .await?
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect();
     clear_lost_desk(tx, scope, grants, company, &users).await
 }
 
@@ -762,11 +787,17 @@ async fn clear_lost_desk(
 ) -> Result<Vec<i64>> {
     let tenant = scope.tenant();
     let company_id = company.get();
-    let remembered: Vec<i64> = tx.sql().query(
-        "SELECT id FROM users WHERE tenant_id=$1 AND id=ANY($2) AND last_desk_id=$3
+    let remembered: Vec<i64> = tx
+        .sql()
+        .query(
+            "SELECT id FROM users WHERE tenant_id=$1 AND id=ANY($2) AND last_desk_id=$3
          ORDER BY id",
-        &[&tenant, &users, &company_id],
-    ).await?.into_iter().map(|row| row.get(0)).collect();
+            &[&tenant, &users, &company_id],
+        )
+        .await?
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect();
     if !remembered.is_empty() {
         tx.mutate(move |sql| Box::pin(async move {
             sql.execute(
@@ -781,7 +812,9 @@ async fn clear_lost_desk(
             }).collect()))
         })).await?;
     }
-    grants.revoke_company_identity_roles_in(tx, scope, company, users).await
+    grants
+        .revoke_company_identity_roles_in(tx, scope, company, users)
+        .await
 }
 
 async fn end_lost_workplace_sessions(

@@ -70,9 +70,15 @@ pub(crate) fn bind(
     records: Arc<bilibi_records::Records>,
     grants: Arc<bilibi_authz::grants::Grants>,
 ) -> bilibi_module_registry::Result<()> {
-    BOUND.set(Bound { sessions, records, grants }).map_err(|_| {
-        bilibi_module_registry::RegistryError::Service("duplicate user privacy binding".into())
-    })
+    BOUND
+        .set(Bound {
+            sessions,
+            records,
+            grants,
+        })
+        .map_err(|_| {
+            bilibi_module_registry::RegistryError::Service("duplicate user privacy binding".into())
+        })
 }
 
 pub(crate) async fn forget_opened(
@@ -293,10 +299,16 @@ impl Handler for Accounts {
             grant.check_subject(scope, subject)?;
             let bound = BOUND.get().ok_or(Error::Internal)?;
             let tenant = scope.tenant();
-            let ids: Vec<i64> = tx.sql().query(
-                "SELECT id FROM users WHERE tenant_id=$1 AND person_id=$2 ORDER BY id",
-                &[&tenant, &subject.person.get()],
-            ).await?.into_iter().map(|row| row.get(0)).collect();
+            let ids: Vec<i64> = tx
+                .sql()
+                .query(
+                    "SELECT id FROM users WHERE tenant_id=$1 AND person_id=$2 ORDER BY id",
+                    &[&tenant, &subject.person.get()],
+                )
+                .await?
+                .into_iter()
+                .map(|row| row.get(0))
+                .collect();
             let workplaces =
                 crate::desks::lock_staffing_transition(tx, scope, &bound.sessions, &ids, None)
                     .await?;
@@ -307,13 +319,19 @@ impl Handler for Accounts {
                     &[&tenant, &subject.person.get(), &ERASED],
                 )
                 .await?;
-            if !users.iter().map(|row| row.get::<_, i64>(0)).eq(ids.iter().copied()) {
+            if !users
+                .iter()
+                .map(|row| row.get::<_, i64>(0))
+                .eq(ids.iter().copied())
+            {
                 return Err(Error::Conflict);
             }
-            tx.sql().query(
-                "SELECT id FROM users WHERE tenant_id=$1 AND id=ANY($2) ORDER BY id FOR UPDATE",
-                &[&tenant, &ids],
-            ).await?;
+            tx.sql()
+                .query(
+                    "SELECT id FROM users WHERE tenant_id=$1 AND id=ANY($2) ORDER BY id FOR UPDATE",
+                    &[&tenant, &ids],
+                )
+                .await?;
             let held_users = holds.records(tx.sql(), grant, USER_KIND, &ids).await?;
             let mut erased = Erased::default();
             let transfers: Vec<i64> = tx
@@ -751,8 +769,13 @@ impl Handler for Accounts {
                     }));
             }
             crate::desks::end_unstaffed_workplaces(
-                tx, scope, &bound.grants, &bound.sessions, workplaces,
-            ).await?;
+                tx,
+                scope,
+                &bound.grants,
+                &bound.sessions,
+                workplaces,
+            )
+            .await?;
             let invitations: Vec<i64> = tx
                 .sql()
                 .query(

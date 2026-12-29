@@ -96,7 +96,11 @@ pub(crate) async fn staffed_for_work(
     company: Option<OrganisationId>,
 ) -> Result<Vec<OrganisationId>> {
     match ACCESS.get() {
-        Some(access) => access.staffed_for_work(client, WorkTenant(tenant), company).await,
+        Some(access) => {
+            access
+                .staffed_for_work(client, WorkTenant(tenant), company)
+                .await
+        }
         None => Ok(Vec::new()),
     }
 }
