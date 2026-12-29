@@ -42,7 +42,7 @@ struct Filing {
 
 pub(crate) use listing::{day_counts, list, my_work};
 use visibility::shared_readable;
-pub(crate) use visibility::{readable_proof, readable_proof_many};
+pub(crate) use visibility::{editable_rows, readable_proof, readable_proof_many};
 
 const COLUMNS: &str = "a.id,a.company_id,a.subject,a.status,a.previous_open_status,a.priority,a.direction,a.starts_at,a.ends_at,a.due_at,a.start_at,a.location,a.join_url,a.meeting_type,a.call_outcome,a.description,a.internal_notes,a.related_kind,a.related_id,a.shared,a.assignee_user_id,a.created_by,a.created_at,a.updated_at,a.closed_at,a.reminded_at,a.series_id,a.series_index,a.reminder_minutes,a.reminder_email,a.version,(SELECT array_agg(t.code ORDER BY t.created_at,t.code) FROM core_activity_tags t WHERE t.tenant_id=a.tenant_id AND t.activity_id=a.id) AS tags";
 /// The activities the reader takes part in, with `$2` the reader's account:

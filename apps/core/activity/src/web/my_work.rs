@@ -115,9 +115,14 @@ impl MyWork {
                 )
             })
             .collect();
+        let editable = if self.args.editing {
+            Default::default()
+        } else {
+            crate::store::editable_rows(&**db.get().await?, scope, &work.entries).await?
+        };
         let mut rows = Vec::with_capacity(work.entries.len());
         for activity in &work.entries {
-            rows.push(self.row(db, scope, &clock, activity, &named).await?);
+            rows.push(self.row(editable.contains(&activity.id), &clock, activity, &named)?);
         }
         let mut body = render(SectionHeading {
             id: "my-work-heading",
@@ -172,10 +177,9 @@ impl MyWork {
         empty
     }
 
-    async fn row(
+    fn row(
         &self,
-        db: &Db,
-        scope: &Scope,
+        editable: bool,
         clock: &Clock,
         activity: &crate::Activity,
         named: &HashMap<(&str, &str), &bilibi_records::Resolved>,
@@ -213,10 +217,7 @@ impl MyWork {
             "when".into(),
             bilibi_ui::flex_table::Cell::instant(clock.instant(activity.when())),
         );
-        if !self.args.editing
-            && activity.shape().closing().is_some()
-            && self.pages.activities.may_edit(db, scope, activity).await?
-        {
+        if editable && activity.shape().closing().is_some() {
             row.actions.push(&render(IconButton {
                 id: &format!("my-work-close-{id}"),
                 aria_label: &format!("Mark done for {}", activity.title),
