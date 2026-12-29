@@ -1179,7 +1179,8 @@ impl CompanyPage {
         let mut changed = false;
         let mut index = 0;
         self.field_filters.retain_mut(|filter| {
-            let part = |name: &str| get(format!("filters[c{index}_{name}]"));
+            let row = index;
+            let part = |name: &str| get(format!("filters[c{row}_{name}]"));
             index += 1;
             let Some(field) = part("field") else {
                 return true;
