@@ -5,7 +5,7 @@
 //! code receives the unit (`bilibi_database::Db`) its host opened and has no
 //! way to reach the pool. `Db` takes at most one connection from here.
 use bilibi_database::{host, Background, Db, Error, Independent, Result};
-use deadpool_postgres::{Manager, Pool as Raw, Runtime, Status, Timeouts};
+use deadpool_postgres::{Manager, Pool as Raw, QueueMode, Runtime, Status, Timeouts};
 use std::time::Duration;
 use tokio_postgres::NoTls;
 
@@ -120,6 +120,8 @@ pub fn pool_with(url: &str, limits: PoolLimits) -> Result<Pool> {
         Raw::builder(Manager::new(config.clone(), NoTls))
             .max_size(size)
             .wait_timeout(Some(limits.wait))
+            // The connection used last has the statements prepared and planned.
+            .queue_mode(QueueMode::Lifo)
             .runtime(Runtime::Tokio1)
             .build()
             .map_err(|_| Error::Internal)

@@ -8,7 +8,10 @@
 use crate::Reach;
 use bilibi_database::Result;
 use bilibi_tenancy::{AccountKind, Scope};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::LazyLock,
+};
 use tokio_postgres::GenericClient;
 
 pub async fn effective_capabilities(
@@ -150,7 +153,32 @@ pub async fn holds_any_in_companies(
 /// `role_ranks` reads the actor's role grants once. The shell asks this for
 /// every menu key in every operating company on each page, so a lookup per key
 /// and company would repeat that read thousands of times.
-const COMPANIES_HOLDING_ANY_SQL: &str = "\
+///
+/// The impersonator's half is a text of its own. PostgreSQL keeps a plan only
+/// when it costs no more than one made for the values at hand, and a text that
+/// covers both never does for a person acting as themselves: it was planned
+/// again on every page, which took ten times as long as running it. The text for
+/// one person answers nothing when it is given an impersonator.
+fn holding_sql(impersonated: bool) -> String {
+    let (actor, direct_of, roles_of, held_by_both, bound_to_both) = if impersonated {
+        (
+            IMPERSONATOR,
+            "pc.user_id IN ($2, $3)",
+            "p.user_id IN ($2, $3)",
+            HELD_BY_BOTH,
+            BOUND_TO_BOTH,
+        )
+    } else {
+        (
+            "",
+            "pc.user_id=$2",
+            "p.user_id=$2",
+            "$3::bigint IS NULL",
+            "$3::bigint IS NULL",
+        )
+    };
+    format!(
+        "\
 WITH live AS ( \
     SELECT 1 FROM tenants WHERE id=$1 AND status='active' AND deleted_at IS NULL \
 ), \
@@ -161,22 +189,20 @@ targets(company_id) AS ( \
     SELECT DISTINCT id FROM unnest($4::bigint[]) AS id \
 ), \
 actors(uid, is_impersonator) AS ( \
-    SELECT $2::bigint, false \
-    UNION ALL \
-    SELECT $3::bigint, true WHERE $3::bigint IS NOT NULL \
+    SELECT $2::bigint, false {actor}\
 ), \
 direct AS ( \
     SELECT pc.user_id, pc.capability, pc.is_allowed, pc.reach \
     FROM principal_capabilities pc \
     WHERE pc.tenant_id=$1 \
-      AND (pc.user_id=$2 OR ($3::bigint IS NOT NULL AND pc.user_id=$3)) \
+      AND {direct_of} \
       AND pc.capability = ANY($5::text[]) \
 ), \
 user_roles AS ( \
     SELECT p.user_id, p.role_id, p.company_id \
     FROM effective_principal_roles p \
     WHERE p.tenant_id=$1 \
-      AND (p.user_id=$2 OR ($3::bigint IS NOT NULL AND p.user_id=$3)) \
+      AND {roles_of} \
       AND (p.company_id IS NULL OR p.company_id = ANY($4::bigint[])) \
 ), \
 grant_all AS ( \
@@ -237,15 +263,7 @@ holding AS ( \
     SELECT DISTINCT v.company_id, v.cap \
     FROM allowed v \
     WHERE NOT v.is_impersonator \
-      AND ( \
-          $3::bigint IS NULL \
-          OR EXISTS ( \
-              SELECT 1 FROM allowed imp \
-              WHERE imp.is_impersonator \
-                AND imp.company_id = v.company_id \
-                AND imp.cap = v.cap \
-          ) \
-      ) \
+      AND {held_by_both} \
 ), \
 bound AS ( \
     SELECT DISTINCT p.company_id, rc.capability AS cap \
@@ -260,38 +278,48 @@ bound AS ( \
           SELECT 1 FROM principal_capabilities d \
           WHERE d.tenant_id=$1 AND d.user_id=$2 AND d.capability=rc.capability AND NOT d.is_allowed \
       ) \
-      AND ( \
-          $3::bigint IS NULL \
-          OR ( \
-              NOT EXISTS ( \
-                  SELECT 1 FROM principal_capabilities d \
-                  WHERE d.tenant_id=$1 AND d.user_id=$3 AND d.capability=rc.capability AND NOT d.is_allowed \
-              ) \
-              AND ( \
-                  EXISTS ( \
-                      SELECT 1 FROM principal_capabilities a \
-                      WHERE a.tenant_id=$1 AND a.user_id=$3 AND a.capability=rc.capability AND a.is_allowed \
-                  ) \
-                  OR EXISTS ( \
-                      SELECT 1 FROM effective_principal_roles op \
-                      JOIN roles r ON r.tenant_id=op.tenant_id AND r.id=op.role_id \
-                      WHERE op.tenant_id=$1 AND op.user_id=$3 AND op.company_id IS NULL AND r.grant_all \
-                  ) \
-                  OR EXISTS ( \
-                      SELECT 1 FROM effective_principal_roles op \
-                      JOIN role_capabilities orc ON orc.tenant_id=op.tenant_id AND orc.role_id=op.role_id \
-                      WHERE op.tenant_id=$1 AND op.user_id=$3 \
-                        AND (op.company_id IS NULL OR op.company_id=p.company_id) \
-                        AND orc.capability=rc.capability \
-                  ) \
-              ) \
-          ) \
-      ) \
+      AND {bound_to_both} \
 ) \
 SELECT company_id, cap FROM holding \
 UNION \
 SELECT company_id, cap FROM bound \
-LIMIT $10";
+LIMIT $10"
+    )
+}
+const IMPERSONATOR: &str = "UNION ALL SELECT $3::bigint, true ";
+const HELD_BY_BOTH: &str = "\
+EXISTS ( \
+    SELECT 1 FROM allowed imp \
+    WHERE imp.is_impersonator \
+      AND imp.company_id = v.company_id \
+      AND imp.cap = v.cap \
+)";
+const BOUND_TO_BOTH: &str = "\
+NOT EXISTS ( \
+    SELECT 1 FROM principal_capabilities d \
+    WHERE d.tenant_id=$1 AND d.user_id=$3 AND d.capability=rc.capability AND NOT d.is_allowed \
+) \
+AND ( \
+    EXISTS ( \
+        SELECT 1 FROM principal_capabilities a \
+        WHERE a.tenant_id=$1 AND a.user_id=$3 AND a.capability=rc.capability AND a.is_allowed \
+    ) \
+    OR EXISTS ( \
+        SELECT 1 FROM effective_principal_roles op \
+        JOIN roles r ON r.tenant_id=op.tenant_id AND r.id=op.role_id \
+        WHERE op.tenant_id=$1 AND op.user_id=$3 AND op.company_id IS NULL AND r.grant_all \
+    ) \
+    OR EXISTS ( \
+        SELECT 1 FROM effective_principal_roles op \
+        JOIN role_capabilities orc ON orc.tenant_id=op.tenant_id AND orc.role_id=op.role_id \
+        WHERE op.tenant_id=$1 AND op.user_id=$3 \
+          AND (op.company_id IS NULL OR op.company_id=p.company_id) \
+          AND orc.capability=rc.capability \
+    ) \
+)";
+/// For a person acting as themselves.
+static HOLDING_SQL: LazyLock<String> = LazyLock::new(|| holding_sql(false));
+static HOLDING_IMPERSONATED_SQL: LazyLock<String> = LazyLock::new(|| holding_sql(true));
 
 fn stamp(companies: &[i64], keys: &[&str], limit: Option<i64>) -> Vec<(i64, String)> {
     let mut pairs = Vec::new();
@@ -484,9 +512,14 @@ async fn holding_pairs_now(
         return Ok(Vec::new());
     }
     let with_bound = !bound_keys.is_empty();
+    let sql = if impersonator.is_some() {
+        HOLDING_IMPERSONATED_SQL.as_str()
+    } else {
+        HOLDING_SQL.as_str()
+    };
     let rows = client
         .query(
-            COMPANIES_HOLDING_ANY_SQL,
+            sql,
             &[
                 &scope.tenant(),
                 &scope.user(),
