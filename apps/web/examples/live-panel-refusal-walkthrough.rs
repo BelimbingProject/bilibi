@@ -366,7 +366,56 @@ async fn main() -> Result<()> {
         saw.join(", "),
     );
 
-    for (id, event) in [(2, "refused"), (3, "missing"), (4, "failed")] {
+    println!("== the page's own action beside a refusing panel");
+    let reply = send(
+        &mut socket,
+        json!({"type": "event", "target": "page", "payload": {"type": "open"}, "request_id": 2}),
+    )
+    .await?;
+    let saw = summary(&reply);
+    run.expect(
+        "the action is answered under its request with its confirmation",
+        answered(&reply, 2) && confirming(&reply),
+        saw.join(", "),
+    );
+    run.expect(
+        "the refusing panel stays an empty anchor and no error is sent",
+        has(&saw, &format!("{REFUSED}:empty")) && !errors(&saw),
+        saw.join(", "),
+    );
+    run.expect(
+        "it wrote nothing: no shell, and the shared anchor's panel is not sent again",
+        body_only(&reply) && !has(&saw, SHOWN),
+        saw.join(", "),
+    );
+    send(
+        &mut socket,
+        json!({"type": "event", "target": "page", "payload": {"type": "cancel"}, "request_id": 3}),
+    )
+    .await?;
+
+    println!("== a mounted panel's permission is withdrawn");
+    WITHDRAWN.store(true, Ordering::SeqCst);
+    let reply = send(
+        &mut socket,
+        json!({"type": "event", "target": "page", "payload": {"type": "open"}, "request_id": 4}),
+    )
+    .await?;
+    let saw = summary(&reply);
+    run.expect(
+        "the action still opens its confirmation",
+        answered(&reply, 4) && confirming(&reply),
+        saw.join(", "),
+    );
+    run.expect(
+        "the withdrawn panel becomes an empty anchor, its sibling is left alone, no error",
+        has(&saw, &format!("{LATER}:empty")) && !has(&saw, SHOWN) && !errors(&saw),
+        saw.join(", "),
+    );
+
+    // Errors invalidate the panel cache. Exercise them after the checks
+    // for unchanged anchors, then write on the same connection.
+    for (id, event) in [(5, "refused"), (6, "missing"), (7, "failed")] {
         let reply = send(
             &mut socket,
             json!({"type": "event", "target": "page", "payload": {"type": event}, "request_id": id}),
@@ -384,53 +433,6 @@ async fn main() -> Result<()> {
             summary(&reply).join(", "),
         );
     }
-
-    println!("== the page's own action beside a refusing panel");
-    let reply = send(
-        &mut socket,
-        json!({"type": "event", "target": "page", "payload": {"type": "open"}, "request_id": 5}),
-    )
-    .await?;
-    let saw = summary(&reply);
-    run.expect(
-        "the action is answered under its request with its confirmation",
-        answered(&reply, 5) && confirming(&reply),
-        saw.join(", "),
-    );
-    run.expect(
-        "the refusing panel stays an empty anchor and no error is sent",
-        has(&saw, &format!("{REFUSED}:empty")) && !errors(&saw),
-        saw.join(", "),
-    );
-    run.expect(
-        "it wrote nothing: no shell, and the shared anchor's panel is not sent again",
-        body_only(&reply) && !has(&saw, SHOWN),
-        saw.join(", "),
-    );
-    send(
-        &mut socket,
-        json!({"type": "event", "target": "page", "payload": {"type": "cancel"}, "request_id": 6}),
-    )
-    .await?;
-
-    println!("== a mounted panel's permission is withdrawn");
-    WITHDRAWN.store(true, Ordering::SeqCst);
-    let reply = send(
-        &mut socket,
-        json!({"type": "event", "target": "page", "payload": {"type": "open"}, "request_id": 7}),
-    )
-    .await?;
-    let saw = summary(&reply);
-    run.expect(
-        "the action still opens its confirmation",
-        answered(&reply, 7) && confirming(&reply),
-        saw.join(", "),
-    );
-    run.expect(
-        "the withdrawn panel becomes an empty anchor, its sibling is left alone, no error",
-        has(&saw, &format!("{LATER}:empty")) && !has(&saw, SHOWN) && !errors(&saw),
-        saw.join(", "),
-    );
 
     println!("== a page action that may have written");
     let reply = send(
