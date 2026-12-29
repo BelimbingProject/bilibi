@@ -176,22 +176,28 @@ pub(crate) async fn saved(
                     })?,
                 );
         if !paused {
-            let at = text("next_run_at")
-                .parse::<jiff::Timestamp>()
-                .map_err(|_| Error::Internal)?;
-            row = row.slot(
-                "next",
-                Html::text(&display.render(at, Format::DateTime, Precision::Minute).text),
-            );
+            let next = match text("last_result") {
+                "queue_full" => Html::text("Automatic retry when the queue has room"),
+                "away" => Html::text("When the app returns"),
+                _ => {
+                    let at = r["retry_at"]
+                        .as_str()
+                        .unwrap_or_else(|| text("next_run_at"))
+                        .parse::<jiff::Timestamp>()
+                        .map_err(|_| Error::Internal)?;
+                    Html::text(&display.render(at, Format::DateTime, Precision::Minute).text)
+                }
+            };
+            row = row.slot("next", next);
         }
         let result = match text("last_result") {
             "access_lost" => "Check access in AI Connect.",
             "connection_off" => "Turn on the app in AI Connect.",
             "conversation_limit" => "Ask for a higher chat limit.",
-            "company_unavailable" => "Check the company sign-in in AI Connect.",
+            "company_unavailable" => "Check company sign-in",
             "away" => "Switch the app back to this tenant.",
             "expired" => "Chat history expired",
-            "queue_full" => "Open the app to collect messages.",
+            "queue_full" => "Chat queue full",
             _ => match text("message_status") {
                 "queued" => "Waiting for the app",
                 "delivered" | "read" => "Collected",
@@ -201,6 +207,7 @@ pub(crate) async fn saved(
             },
         };
         let href = match text("last_result") {
+            "queue_full" => None,
             "access_lost" | "connection_off" | "company_unavailable" | "away" => {
                 Some("/settings/ai-connections".into())
             }
