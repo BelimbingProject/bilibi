@@ -15,7 +15,9 @@ read base.software.open {"propose":{"domains":["finance"]}}
 
 The answer includes Finance’s description, official repository, a release that accepts this server’s Bilibi version, whether the exact commits were recorded as tested together, and `local_steps`. A proposal highlights entries; it creates no job.
 
-Copy the block from **Installation commands** on the uninstalled entry or use the agent operation’s `local_steps`. The catalogue generates the commands for a recommended release from a BelimbingProject repository with a safe module ID and a full commit ID. Run the whole block in your Bilibi checkout, keeping any other mounted Domains and Extensions. The block stops at the first failed command, including a refused `add`.
+On a local app maker launch with the default catalogue, matching Platform commits in the build and `composition/catalogue.toml` select the application pins. **Installation commands** then gives one command, such as `./bilibi add finance`, to run in the application folder. The `maker_commit` is the application's choice, even for an unpublished Domain. It makes no release or test claim.
+
+For a published release, copy the block from **Installation commands** on the uninstalled entry or use the agent operation’s `local_steps`. The catalogue generates the commands for a recommended release from a BelimbingProject repository with a safe module ID and a full commit ID. Run the whole block in your Bilibi checkout, keeping any other mounted Domains and Extensions. The block stops at the first failed command, including a refused `add`.
 
 The block starts with `./bilibi add` using `--kind`, `--source` and `--commit` to mount the exact release, even when the local checkout’s catalogue does not list it. If the folder already exists at another commit, `add` leaves it in place and prints the steps for moving it after you have saved your work. Extensions mount under `apps/extensions/<id>`.
 

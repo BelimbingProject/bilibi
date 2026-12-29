@@ -68,6 +68,13 @@ fn latest_label(
     Option<String>,
     Option<bilibi_ui::flex_table::Instant>,
 ) {
+    if let Some(commit) = item["maker_commit"].as_str() {
+        return (
+            super::short_commit(commit).into(),
+            Some(commit.into()),
+            None,
+        );
+    }
     let Some(version) = item["latest_version"]
         .as_str()
         .or_else(|| item["recommended_version"].as_str())
@@ -199,7 +206,7 @@ impl Modules {
                     BuiltinColumn::new("kind", "Kind"),
                     BuiltinColumn::new("installed", "Installed version"),
                     BuiltinColumn::new("installed_at", "Installed date"),
-                    BuiltinColumn::new("latest", "Latest version"),
+                    BuiltinColumn::new("latest", "Available version"),
                     BuiltinColumn::new("compatibility", "Compatibility"),
                     BuiltinColumn::new("description", "Description"),
                 ],

@@ -25,6 +25,7 @@ import sys
 import termios
 import threading
 import time
+import tomllib
 
 
 spec = importlib.util.spec_from_file_location('dev_status', Path(__file__).with_name('dev-status.py'))
@@ -68,6 +69,29 @@ OWNER_PID = DEV / "owner.pid"
 # start-app.sh prepares these after the owner starts. Transfer only these values
 # over the private control socket; never persist credentials or log the payload.
 APP_ENVIRONMENT = {'DATABASE_URL', 'APP_ORIGIN', 'BIND_ADDR', 'PUBLIC_ORIGIN', 'PUBLIC_BIND_ADDR'}
+
+
+def maker_catalogue():
+    """Match the same checkout as ./bilibi add on each watched restart.
+
+    A remote development build may have no .git directory. Only the local
+    launcher can check the application pins against the working checkout.
+    """
+    application = os.environ.get('BILIBI_APPLICATION_ROOT')
+    if not application:
+        return {}
+    path = Path(application) / 'composition/catalogue.toml'
+    if not path.is_file():
+        return {}
+    try:
+        pins = tomllib.loads(path.read_text())
+        head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+        if pins.get('platform') == head:
+            return {'BILIBI_MAKER_PINS': json.dumps(pins),
+                    'BILIBI_MAKER_CATALOGUE': Path('catalogue.json').read_text()}
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        say(f'Cannot read the application catalogue: {error}', file=sys.stderr)
+    return {}
 
 
 def reply(connection, result):
@@ -299,7 +323,7 @@ def watch(command):
                             app = spawn(
                                 [str(DEV.resolve() / "bilibi-dev"), "run"],
                                 start_new_session=True, stdin=subprocess.DEVNULL,
-                                env={**os.environ, **app_environment},
+                                env={**os.environ, **app_environment, **maker_catalogue()},
                             )
                             PID.write_text(f"{app.pid}\n")
                             reply(connection, 0)

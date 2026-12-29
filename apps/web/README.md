@@ -15,6 +15,8 @@ Bilibi serves one staff router and, when `PUBLIC_ORIGIN` and `PUBLIC_BIND_ADDR` 
 
 # Sign-in
 
+On a new local app maker database, the launcher uses the application folder name for the company and tenant. Set `BILIBI_DEV_COMPANY` before the first start to choose another name. The administrator signs in as `admin@example.test` with the initial password `bilibi-dev`. This launch skips development samples. A standalone Platform checkout still uses the development seed. Existing bootstrap receipts keep their accounts and passwords.
+
 The host's `/` and `/login` forms continue to `/login/challenge` when [Core User's sign-in policy](../core/user/README.md#sign-in-admission) requires 2FA. Only the sign-in card looks up the installation owner's company and shows it directly below the wordmark.
 
 The pending credential uses a separate HttpOnly, SameSite=Lax cookie scoped to `/login/challenge` so a provider redirect can reach the challenge. It never becomes `__Host-bilibi_session`. GET reads enrolled methods only. POST checks Origin and the pending CSRF before starting a challenge, verifying a code or cancelling. Admission replaces it with a fresh `__Host-bilibi_session` cookie (`Secure`, `Path=/`, no `Domain`) and follows the account's normal landing page; expiry returns to sign-in. The anonymous shared card has no shell or live transport.

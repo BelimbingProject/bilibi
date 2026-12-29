@@ -24,6 +24,7 @@ HOST_PATTERN = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*(?:\.[a-z0-9]+(?:-[a-z0-9]+)
 DEFAULT_HOST = "bilibi.localhost"
 # The lines .env may set, each with its check. Keep .env.example in step.
 SETTINGS = {
+    "BILIBI_DEV_COMPANY": lambda value: 0 < len(value.strip()) <= 100 and value.isprintable(),
     "BILIBI_DEV_HOST": lambda value: bool(HOST_PATTERN.fullmatch(value)),
     "BILIBI_DEV_PORT": lambda value: value.isdigit() and 1024 <= int(value) <= 65535,
     "BILIBI_OPEN_BROWSER": lambda value: value in ("0", "1"),
@@ -89,6 +90,10 @@ def main():
         raise ValueError("BILIBI_DEV_HOST must be a name under .localhost, such as my-bilibi.localhost.")
     # The launcher names this file when it tells someone how to rename an instance.
     exports["BILIBI_DEV_ENV_FILE"] = str(env_file)
+    if application:
+        company = os.environ.get("BILIBI_DEV_COMPANY") or exports.get("BILIBI_DEV_COMPANY")
+        exports["BILIBI_DEV_COMPANY"] = company or application.name[:100] or "My company"
+        exports["BILIBI_APPLICATION_ROOT"] = str(application)
     for key, value in exports.items():
         print(f"export {key}={shlex.quote(value)}")
 
