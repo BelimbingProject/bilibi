@@ -1318,6 +1318,11 @@
           const label = `${this.el.dataset.createLabel} ${query}`
           if (create.textContent !== label) create.textContent = label
         }
+        const empty = this.list.querySelector('[data-empty-results]')
+        if (empty) {
+          const hideEmpty = Boolean(create && !create.hidden)
+          if (empty.hidden !== hideEmpty) empty.hidden = hideEmpty
+        }
         const stale = !this.current()
         if (this.popup.hasAttribute('data-stale') !== stale) this.popup.toggleAttribute('data-stale', stale)
         const options = this.options()
