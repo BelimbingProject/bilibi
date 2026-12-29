@@ -210,21 +210,33 @@ impl Sweep {
                     let count = to_expire.len() as i64;
                     tx.mutate(move |sql| {
                         Box::pin(async move {
-                            let mut changes = Vec::with_capacity(to_expire.len());
-                            for before in to_expire {
-                                let row = sql
-                                    .query_one(
-                                        &format!(
-                                            "UPDATE core_documents d
+                            // Locks were taken in ID order. RETURNING has no order
+                            // guarantee, so pair the same IDs before recording changes.
+                            let ids: Vec<_> = to_expire.iter().map(|doc| doc.id).collect();
+                            let rows = sql
+                                .query(
+                                    &format!(
+                                        "WITH expired AS (
+                                             UPDATE core_documents d
                                              SET status = $3, version = d.version + 1, updated_at = now()
-                                             WHERE d.tenant_id = $1 AND d.id = $2
-                                             RETURNING {}",
-                                            store::COLUMNS
-                                        ),
-                                        &[&tenant, &before.id, &EXPIRED],
-                                    )
-                                    .await?;
+                                             WHERE d.tenant_id = $1 AND d.id = ANY($2)
+                                             RETURNING {}
+                                         )
+                                         SELECT * FROM expired ORDER BY id",
+                                        store::COLUMNS
+                                    ),
+                                    &[&tenant, &ids, &EXPIRED],
+                                )
+                                .await?;
+                            if rows.len() != to_expire.len() {
+                                return Err(Error::Internal);
+                            }
+                            let mut changes = Vec::with_capacity(to_expire.len());
+                            for (before, row) in to_expire.into_iter().zip(rows) {
                                 let after = store::from_row(&row)?;
+                                if before.id != after.id {
+                                    return Err(Error::Internal);
+                                }
                                 changes.push(Change {
                                     kind: RECORD.into(),
                                     id: after.id,
