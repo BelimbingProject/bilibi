@@ -96,6 +96,7 @@ bilibi-company = { path = "apps/core/company" }
 
 inventory = "0.3"
 bilibi-module-registry = { path = "apps/base/module_registry" }
+bilibi-monitor = { path = "apps/base/monitor" }
 bilibi-base = { path = "apps/base" }
 bilibi-core = { path = "apps/core" }
 bilibi-domains = { path = "apps/domains" }

@@ -39,8 +39,7 @@ The Health card's Mail line is `Mailer::ready()` (`base/mail`): the
 transport when it can send, or why it cannot, such as a Production
 installation without `MAIL_HOST`.
 
-Unavailable probes stay visible. Disk capacity has no installed portable
-probe. Queue supplies job states but no executor-heartbeat health boundary;
+Unavailable probes stay visible. The Health card's **Problems** line lists what [`base/monitor`](../monitor/README.md) has open, and Disk free and total come from its probe. Queue supplies job states but no executor-heartbeat health boundary;
 its health is unavailable rather than inferring an active executor from an
 empty or reachable queue. The Resident readers line counts readings by state (`bilibi_residents::health_status`), platform-wide and without any reader, key or tenant. Perf combines recorder and history-store health and
 reports disabled collection explicitly. Settings has no value cache; its row

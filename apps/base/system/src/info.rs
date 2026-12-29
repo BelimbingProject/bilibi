@@ -6,7 +6,7 @@ use bilibi_database::Db;
 use bilibi_database::Result;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{Card, Fact, Facts, Header, Html};
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
 #[derive(Template)]
 #[template(
@@ -47,33 +47,6 @@ fn bytes(value: Option<i64>) -> Option<String> {
             unit = next;
         }
         format!("{size:.1} {unit}")
-    })
-}
-/// Capacity of the filesystem holding `/`, in bytes.
-#[derive(Clone, Copy)]
-struct Disk {
-    free: i64,
-    total: i64,
-}
-#[expect(
-    unsafe_code,
-    reason = "the standard library has no filesystem capacity call"
-)]
-fn root_filesystem() -> Option<Disk> {
-    let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
-    // SAFETY: the path is a NUL-terminated literal and `stat` is only read after
-    // the call reports success, which means it was fully written.
-    let stat = unsafe {
-        if libc::statvfs(c"/".as_ptr(), stat.as_mut_ptr()) != 0 {
-            return None;
-        }
-        stat.assume_init()
-    };
-    let unit = stat.f_frsize as u128;
-    let size = |blocks: u128| i64::try_from(blocks * unit).ok();
-    Some(Disk {
-        free: size(stat.f_bavail as u128)?,
-        total: size(stat.f_blocks as u128)?,
     })
 }
 fn text(value: impl ToString) -> Option<String> {
@@ -151,7 +124,7 @@ pub(super) async fn page(db: &mut Db, pages: &SystemPages, scope: &Scope) -> Res
     .await
     .ok()
     .flatten();
-    let disk = tokio::task::spawn_blocking(root_filesystem)
+    let disk = tokio::task::spawn_blocking(|| bilibi_monitor::disk_space(Path::new("/")))
         .await
         .ok()
         .flatten();
@@ -176,6 +149,21 @@ pub(super) async fn page(db: &mut Db, pages: &SystemPages, scope: &Scope) -> Res
         _ if !diagnostics.recording => "Disabled (history available)".to_owned(),
         _ => pages.perf.health_status(db).await,
     };
+    // What the monitor has found and told the owner about.
+    let problems = tokio::time::timeout(Duration::from_secs(3), async {
+        let client = db.get().await?;
+        bilibi_monitor::open_problems(&**client).await
+    })
+    .await
+    .ok()
+    .and_then(|result| result.ok())
+    .map(|titles| {
+        if titles.is_empty() {
+            "None".to_owned()
+        } else {
+            titles.join("; ")
+        }
+    });
     // What the mailer would do with a message now: a dev mailbox outside a
     // development installation refuses, and this is where an operator sees why.
     let mail = match tokio::time::timeout(Duration::from_secs(3), pages.mailer.ready(db)).await {
@@ -261,14 +249,21 @@ pub(super) async fn page(db: &mut Db, pages: &SystemPages, scope: &Scope) -> Res
                 ("Hostname", hostname),
                 // The root filesystem. A failed
                 // probe stays "Unavailable", never a made-up capacity.
-                ("Disk free", bytes(disk.map(|disk| disk.free))),
-                ("Disk total", bytes(disk.map(|disk| disk.total))),
+                (
+                    "Disk free",
+                    bytes(disk.and_then(|disk| i64::try_from(disk.free).ok())),
+                ),
+                (
+                    "Disk total",
+                    bytes(disk.and_then(|disk| i64::try_from(disk.total).ok())),
+                ),
             ],
         )?,
         card(
             "health",
             "Health",
             vec![
+                ("Problems", problems),
                 ("Database", text(connected)),
                 ("Cache", text("Settings read directly from PostgreSQL")),
                 ("Queue", queue),

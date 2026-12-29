@@ -121,6 +121,11 @@ pub trait NotificationSink: Send + Sync {
     ) -> RecordFuture<'a>;
     /// Resolve the active installation owner inside this transaction.
     fn installation_owner<'a>(&'a self, tx: &'a MutationTransaction<'_>) -> OwnerFuture<'a>;
+    /// The active installation owner's email address, inside this transaction.
+    fn installation_owner_address<'a>(
+        &'a self,
+        tx: &'a MutationTransaction<'_>,
+    ) -> AddressFuture<'a>;
     /// Called once after commit; delivery wakes only these recipients.
     fn committed(&self, tenant: i64, recipients: &[i64]);
     /// Which of `recipients` `record` would accept now in the transaction's
@@ -157,6 +162,7 @@ pub trait NotificationSink: Send + Sync {
 }
 pub type ChoseFuture<'a> = Pin<Box<dyn Future<Output = Result<bool>> + Send + 'a>>;
 pub type OwnerFuture<'a> = Pin<Box<dyn Future<Output = Result<Option<i64>>> + Send + 'a>>;
+pub type AddressFuture<'a> = Pin<Box<dyn Future<Output = Result<Option<String>>> + Send + 'a>>;
 pub type EligibleFuture<'a> = Pin<Box<dyn Future<Output = Result<Vec<i64>>> + Send + 'a>>;
 
 /// Bind exactly once during service installation. An unbound sink fails boot;
@@ -294,6 +300,16 @@ impl NotificationBoundary {
     /// Sole recipient of installation-wide notices, when active in this tenant.
     pub async fn installation_owner(&self, tx: &MutationTransaction<'_>) -> Result<Option<i64>> {
         self.sink()?.installation_owner(tx).await
+    }
+    /// The owner's address, only for an email that cannot go through a
+    /// notification because it reports that the queue or mail itself failed
+    /// (`base/monitor`). Everything else calls [`Self::notify`], which sends
+    /// where the person chose.
+    pub async fn installation_owner_address(
+        &self,
+        tx: &MutationTransaction<'_>,
+    ) -> Result<Option<String>> {
+        self.sink()?.installation_owner_address(tx).await
     }
     /// The recipients among `recipients` that can be notified now, sorted
     /// and without repeats.

@@ -1,0 +1,43 @@
+# Server problems
+
+**Use it for:** telling the installation owner about something wrong with the server that nobody is looking at, by adding a check.
+
+**Not for:** telling people about their own work (use `base/notifications`), or whether the server is up at all (the [`/health` address](../../web/README.md#health-address) and an outside check).
+
+The server runs every check each five minutes. A problem found twice running goes to the owner's bell and email once, and is listed on **System Info** until a later run finds it gone.
+
+| Problem | When |
+| --- | --- |
+| The server disk is almost full | The data folder or the system disk has less free than `monitor.disk_free_percent`. It clears with 2 points to spare. |
+| Background jobs are stuck | A job has been due longer than `monitor.job_wait_minutes` and no slot took it. Jobs waiting their turn in a per-tenant order are not counted. |
+| Bilibi cannot send email | No mail server is set up, or it refuses the connection or sign-in. |
+
+## Settings
+
+All three are under **Server problems** in System Settings, for the server owner.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `monitor.email_owner` | on | Email the owner. The bell gets them either way. |
+| `monitor.disk_free_percent` | 10 | Disk space warning, 1 to 90. |
+| `monitor.job_wait_minutes` | 30 | Stuck job warning, 5 to 1440. |
+
+## Add a check
+
+A module that owns something that can fail unseen, such as a backup, contributes it here. Do not send your own mail about it.
+
+1. Implement `Check`: return `Some(Problem)` while it is wrong and `None` when it is fine. A `Problem` is a short title and one sentence on what to do.
+2. Register it as a service holding `CheckService`.
+3. Contribute `ServerCheck { service }` under `CHECKS`. The entry id (`backup`) names the problem; keep it across releases.
+
+`src/checks.rs` holds three to copy.
+
+## How it sends
+
+- The email goes straight to the mail server, never through the queue, so stuck jobs cannot hold it back.
+- An email that fails is tried again each run. A mail outage is therefore reported once mail works again; until then the bell and System Info show it.
+- A server that is down or switched off cannot report itself. Watch `/health` from outside ([server install](../../../docs/server-install.md#watching-that-it-is-up)).
+
+## Walkthrough
+
+`examples/monitor-walkthrough.rs` opens, mails, repeats and clears problems against a disposable database: `scripts/run-walkthroughs.sh monitor`.

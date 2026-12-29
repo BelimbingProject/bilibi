@@ -57,6 +57,15 @@ impl Transport for Smtp {
                 .map_err(|error| Error::Delivery(error.to_string()))
         })
     }
+    fn probe(&self) -> SendFuture<'_> {
+        Box::pin(async move {
+            match self.transport.test_connection().await {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(Error::Delivery("the relay refused the connection".into())),
+                Err(error) => Err(Error::Delivery(error.to_string())),
+            }
+        })
+    }
     fn describe(&self) -> String {
         format!("SMTP relay {}:{}", self.host, self.port)
     }

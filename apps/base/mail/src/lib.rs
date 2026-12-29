@@ -72,6 +72,11 @@ pub enum Error {
 /// A transport receives a message already validated and rendered to RFC 5322.
 pub trait Transport: Send + Sync {
     fn send_raw<'a>(&'a self, envelope: &'a Envelope, bytes: &'a [u8]) -> SendFuture<'a>;
+    /// Whether the transport would take a message now, without sending one.
+    /// The default has nothing to ask.
+    fn probe(&self) -> SendFuture<'_> {
+        Box::pin(async { Ok(()) })
+    }
     /// A concrete development mailbox, never inferred from a log description.
     fn dev_mailbox(&self) -> Option<&Mailbox> {
         None
@@ -127,6 +132,12 @@ impl Mailer {
     }
     pub fn dev_mailbox(&self) -> Option<&Mailbox> {
         self.transport.dev_mailbox()
+    }
+    /// Connects and signs in to the mail server without sending, so an outage
+    /// is found before a message is lost to it. [`Mailer::ready`] answers
+    /// whether one is set up at all.
+    pub async fn probe(&self) -> Result<()> {
+        self.transport.probe().await
     }
     /// Whether `deliver` may send now. SMTP always may. The dev mailbox may
     /// only on an installation whose stored role is development; elsewhere
