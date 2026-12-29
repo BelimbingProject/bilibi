@@ -1,0 +1,11 @@
+# AppArmor profile for bilibi@.service, installed by scripts/install-server.sh.
+# Ubuntu refuses user namespaces to programs without a profile that allows them,
+# and the PDF text reader needs one for its sandbox (apps/base/media). The
+# profile restricts nothing else, and the server's rule stays on for every
+# other program.
+abi <abi/4.0>,
+
+profile bilibi flags=(unconfined) {
+  userns,
+  include if exists <local/bilibi>
+}
