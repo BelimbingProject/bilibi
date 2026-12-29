@@ -295,9 +295,11 @@ impl BrowserReviewPage {
         let receipt = if review.pending() {
             Html::EMPTY
         } else {
-            self.pages
-                .review_receipt(db, scope, Some(&self.review), None)
-                .await?
+            Box::pin(
+                self.pages
+                    .review_receipt(db, scope, Some(&self.review), None),
+            )
+            .await?
         };
         self.render(review, open, tenant_off, receipt)
     }
@@ -676,14 +678,16 @@ impl BrowserReviewPage {
             reviews: &self.pages.reviews,
             chat: None,
         };
-        let result = mcp::card_call(
+        // The dispatcher includes every plan and commit path. Keep its
+        // future out of the enclosing Chat and standalone live updates.
+        let result = Box::pin(mcp::card_call(
             db,
             &self.pages.registry,
             &self.pages.plans,
             session,
             name,
             arguments,
-        )
+        ))
         .await?;
         self.event(
             db,

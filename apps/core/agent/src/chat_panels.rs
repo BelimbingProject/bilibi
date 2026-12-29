@@ -109,11 +109,7 @@ pub(crate) async fn aside(
 ) -> Result<Html> {
     let mut html = presence;
     html.push(&reviews(pages, db, scope).await?);
-    html.push(
-        &pages
-            .review_receipt(db, scope, None, uncertain_frame)
-            .await?,
-    );
+    html.push(&Box::pin(pages.review_receipt(db, scope, None, uncertain_frame)).await?);
     html.push(&offers(scope));
     if let Some(states) = bot_states {
         if states.has_any_connection() {
@@ -184,7 +180,7 @@ pub(crate) async fn review_bridge(
         return Err(Error::Invalid);
     }
     let page = BrowserReviewPage::for_frame(pages.clone(), review.to_owned(), frame.to_owned());
-    let answer = page.answer(db, scope, payload).await?;
+    let answer = Box::pin(page.answer(db, scope, payload)).await?;
     // Keep the actual card through acknowledgement and subsequent live
     // refreshes. A new mount has no checked draft and gets the receipt.
     if answer.events.iter().any(|(_, event)| {
