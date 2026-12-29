@@ -42,6 +42,7 @@ KEYS = {"statements", "bytes", "grows", "reason"}
 EMAIL = "ai@agent.my"
 PASSWORD = "bilibi-dev"
 QUIET = 0.3
+SETTLE = 30
 
 spec = importlib.util.spec_from_file_location("check", ROOT / "scripts/check.py")
 check = importlib.util.module_from_spec(spec)
@@ -102,10 +103,13 @@ class Relay:
 
     def settled(self):
         """The count once nothing has been sent for a moment."""
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + SETTLE
         last = self.statements
         since = time.monotonic()
-        while time.monotonic() < deadline and time.monotonic() - since < QUIET:
+        while time.monotonic() - since < QUIET:
+            if time.monotonic() > deadline:
+                raise SystemExit(f"page-budget: the app still sent statements {SETTLE} s after the last page, so pages "
+                                 "cannot be counted. Find the loop that runs under `serve-pages` (apps/web/src/main.rs).")
             time.sleep(0.05)
             if self.statements != last:
                 last, since = self.statements, time.monotonic()
@@ -180,7 +184,7 @@ def budget(container):
 
 
 def measure(browser, relay, path):
-    """(status, statements, bytes) for one open: the lower of two, as background work only adds."""
+    """(status, statements, bytes) for one open: the lower of two, as a first open also warms what later ones reuse."""
     loads = []
     for _ in range(2):
         before = relay.settled()
@@ -221,7 +225,7 @@ def database_address():
 
 def start(app, port, url, log):
     env = {**os.environ, "DATABASE_URL": url, "BIND_ADDR": f"127.0.0.1:{port}", "APP_ORIGIN": f"http://localhost:{port}"}
-    server = subprocess.Popen([app, "run"], env=env, stdout=log, stderr=subprocess.STDOUT, cwd=ROOT)
+    server = subprocess.Popen([app, "serve-pages"], env=env, stdout=log, stderr=subprocess.STDOUT, cwd=ROOT)
     browser = Browser(port)
     for _ in range(120):
         if server.poll() is not None:

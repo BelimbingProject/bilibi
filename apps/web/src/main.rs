@@ -210,7 +210,9 @@ async fn serve() -> Result<()> {
             bilibi_web::media_cleanup(&pool, tenant, hours).await?;
         }
         Some("media-reconcile") => bilibi_web::media_reconcile(&pool).await?,
-        None | Some("run") => {
+        // `serve-pages` answers requests and runs no job, schedule or reader
+        // loop, so scripts/page-budget.py counts only what a page asks for.
+        command_name @ (None | Some("run" | "serve-pages")) => {
             let origin =
                 std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://localhost:3000".into());
             let bind = std::env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:3000".into());
@@ -334,24 +336,36 @@ async fn serve() -> Result<()> {
             let software: Arc<bilibi_base::software::Software> =
                 app.services.get(bilibi_base::software::SERVICE)?;
             let (stop, stopped) = tokio::sync::watch::channel(false);
-            // Each loop is a unit of work, released between its rounds.
-            let settling =
-                tokio::spawn(software.clone().run_settling(pool.open(), stopped.clone()));
-            let updates = tokio::spawn(
-                software
-                    .clone()
-                    .run_update_checks(pool.open(), stopped.clone()),
-            );
-            // This program downloads a GitHub release, then hands the checked
-            // folder to the installer.
-            let downloading = tokio::spawn(software.run_downloads(pool.open(), stopped.clone()));
-            let history = {
-                let (perf, pool, stopped) = (app.perf.clone(), pool.clone(), stopped.clone());
-                tokio::spawn(async move { perf.run(&pool, stopped).await })
-            };
-            let worker = tokio::spawn(executor.run(stopped.clone()));
-            let readers = tokio::spawn(residents.run(stopped.clone()));
-            let ticker = tokio::spawn(scheduler.run(stopped));
+            let loops = (command_name != Some("serve-pages")).then(|| {
+                // Each loop is a unit of work, released between its rounds.
+                let settling =
+                    tokio::spawn(software.clone().run_settling(pool.open(), stopped.clone()));
+                let updates = tokio::spawn(
+                    software
+                        .clone()
+                        .run_update_checks(pool.open(), stopped.clone()),
+                );
+                // This program downloads a GitHub release, then hands the checked
+                // folder to the installer.
+                let downloading =
+                    tokio::spawn(software.run_downloads(pool.open(), stopped.clone()));
+                let history = {
+                    let (perf, pool, stopped) = (app.perf.clone(), pool.clone(), stopped.clone());
+                    tokio::spawn(async move { perf.run(&pool, stopped).await })
+                };
+                let worker = tokio::spawn(executor.run(stopped.clone()));
+                let readers = tokio::spawn(residents.run(stopped.clone()));
+                let ticker = tokio::spawn(scheduler.run(stopped));
+                (
+                    updates,
+                    settling,
+                    downloading,
+                    worker,
+                    readers,
+                    history,
+                    ticker,
+                )
+            });
             let signal = stop.clone();
             let notice = app.clone();
             tokio::spawn(async move {
@@ -402,13 +416,16 @@ async fn serve() -> Result<()> {
                 staff_server.await.map_err(|_| Error::Internal)
             };
             let _ = stop.send(true);
-            updates.await.map_err(|_| Error::Internal)?;
-            settling.await.map_err(|_| Error::Internal)??;
-            downloading.await.map_err(|_| Error::Internal)??;
-            worker.await.map_err(|_| Error::Internal)??;
-            readers.await.map_err(|_| Error::Internal)??;
-            history.await.map_err(|_| Error::Internal)??;
-            ticker.await.map_err(|_| Error::Internal)??;
+            if let Some((updates, settling, downloading, worker, readers, history, ticker)) = loops
+            {
+                updates.await.map_err(|_| Error::Internal)?;
+                settling.await.map_err(|_| Error::Internal)??;
+                downloading.await.map_err(|_| Error::Internal)??;
+                worker.await.map_err(|_| Error::Internal)??;
+                readers.await.map_err(|_| Error::Internal)??;
+                history.await.map_err(|_| Error::Internal)??;
+                ticker.await.map_err(|_| Error::Internal)??;
+            }
             result?;
         }
         _ => return Err(Error::Invalid),

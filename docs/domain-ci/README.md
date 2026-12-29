@@ -53,7 +53,7 @@ The check compares your change with the commit it starts from; for a push to `ma
 
 ## Page budget
 
-**Every menu page of your repository is opened after the boot, and its statements and size are printed.** [`scripts/page-budget.py`](../../scripts/page-budget.py) loads the development sample, signs in as its administrator and counts what each page sends to PostgreSQL.
+**Every menu page of your repository is opened after the boot, and its statements and size are printed.** [`scripts/page-budget.py`](../../scripts/page-budget.py) loads the development sample, signs in as its administrator and counts what each page sends to PostgreSQL. The app is started with `bilibi-web serve-pages`, which answers requests without its job, schedule and reader loops, so only the page's own statements are counted.
 
 | To | Do this |
 | --- | --- |
