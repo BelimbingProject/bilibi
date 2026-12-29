@@ -163,7 +163,12 @@ impl Records {
 
     /// Whether the next message carries the page: yes, unless the record on it
     /// is the one the person left out.
-    pub(crate) fn next_line(&self, left_out: Option<&Reference>, framed: bool) -> Result<Html> {
+    pub(crate) fn next_line(
+        &self,
+        left_out: Option<&Reference>,
+        narrowed: Option<&Reference>,
+        framed: bool,
+    ) -> Result<Html> {
         let Some(record) = &self.next else {
             return Ok(Html::EMPTY);
         };
@@ -179,7 +184,7 @@ impl Records {
             left_out: left_out == Some(record),
             pill: Html::render(&pill).map_err(|_| Error::Internal)?,
             label,
-            earlier: self.earlier.then(|| path(Some(record), None)),
+            earlier: (self.earlier && narrowed != Some(record)).then(|| path(Some(record), None)),
         })
         .map_err(|_| Error::Internal)
     }
@@ -190,7 +195,7 @@ impl Records {
     source = r#"{%- import "components.html" as ui -%}
 <div id="chat-next-about" class="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-ink-muted">
 {%- if left_out -%}
-{% call ui::button(id="chat-about-include", button_type="button", event="include_record") %}Ask about {{ label }}{% endcall %}
+{% call ui::button(id="chat-about-include", button_type="button", event="include_record") %}Include {{ label }}{% endcall %}
 {%- else -%}
 <span class="inline-flex min-w-0 items-center gap-1">About {{ pill }}{% call ui::icon_button(icon="close", label="Leave out {}"|format(label), id="chat-about-leave-out", context=bilibi_ui::IconContext::Inline, event="leave_out_record") %}{% endcall %}</span>
 {%- endif -%}

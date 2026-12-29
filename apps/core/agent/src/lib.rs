@@ -18,6 +18,7 @@ mod chat_push;
 mod chat_push_ops;
 mod chat_push_ui;
 mod chat_shutoff;
+mod chat_thread;
 mod chat_transport;
 mod chat_wake;
 mod chat_web;
