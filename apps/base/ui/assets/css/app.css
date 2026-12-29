@@ -1399,6 +1399,13 @@ dialog .ui-form > [data-form-actions] {
   white-space: nowrap;
 }
 
+/* A file name or URL used as a value must fit its column, even in a card. */
+.flex-table [data-viewport] td[data-phone-role="field"] > a[href]:not(.ui-button),
+[data-fact] > dd > a[href]:not(.ui-button) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 @container flex-table (width < 40rem) {
   .flex-table [data-row-height] {
     display: none;
@@ -1527,6 +1534,7 @@ dialog .ui-form > [data-form-actions] {
     min-width: 0;
     align-items: baseline;
     text-align: left;
+    overflow-wrap: anywhere;
     font-size: var(--text-xs);
     line-height: var(--text-xs--line-height);
     color: var(--color-ink);

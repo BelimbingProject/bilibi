@@ -1549,7 +1549,6 @@ impl Detail {
         let mut body = render(SectionHeading {
             id: "document-revisions-heading",
             title: "Revisions",
-            description: "Newest first, with one file per revision.",
             actions,
             ..SectionHeading::default()
         })?;
@@ -1559,7 +1558,8 @@ impl Detail {
         REVISIONS
             .load_keyed(db, scope, &mut self.revisions, keys)
             .await?;
-        let mut table = FlexTable::new("document-revisions", self.revisions.flex_columns(), rows);
+        let mut table = FlexTable::new("document-revisions", self.revisions.flex_columns(), rows)
+            .phone_columns(&["revision", "file", "label", "at"]);
         table.event = "grid";
         self.revisions.apply_to(&mut table);
         table.caption = "Revisions";
