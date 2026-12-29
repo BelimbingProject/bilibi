@@ -309,10 +309,10 @@ impl Registered {
     }
 
     pub(crate) fn validate_company(&self, named: Option<i64>) -> Result<(), crate::WriteError> {
-        if !self.company_scoped && named.is_some() {
+        if self.keep_desk && named.is_some() {
             return Err(crate::refused(
                 "company_id",
-                "Only company-scoped types accept a company.",
+                "This type uses your selected desk. Omit company_id.",
             ));
         }
         Ok(())

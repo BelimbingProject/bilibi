@@ -65,7 +65,7 @@ inventory::submit! { Contribution::new(bilibi_bulk_data::KEEP_DESK, "core.compan
 ```
 
 - Boot accepts only a tenant-wide type owned by the contributor. Each key has its own declaration.
-- Each pass captures the desk selected when it starts. Continuing, reassigning or undoing it uses that same workplace. With no desk selected, `Scope::current_company()` stays empty. The company that stores the file supplies no authority. Only company-scoped types accept `company_id`.
+- Each pass captures the desk selected when it starts. Continuing, reassigning or undoing it uses that same workplace. With no desk selected, `Scope::current_company()` stays empty. The company that stores the file supplies no authority. Desk-retaining types refuse `company_id`.
 - [Queue](../queue/README.md) checks access to that desk on every attempt and before writes. A desk switch leaves queued work in place. Losing access stops the job and prevents continuing it from another desk. The owner still checks its own permissions for each operation.
 - The records, run history and files keep their tenant-wide access rules. Company-scoped jobs use their authorised target company. Older runs with an unknown workplace keep their history. Continuing or undoing a desk-retaining run requires a recorded workplace.
 

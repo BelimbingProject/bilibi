@@ -331,6 +331,7 @@ impl BulkData {
                 .types
                 .get(run.record_type.as_str())
                 .ok_or(Error::NotFound)?;
+            require_undo_run(&scope, registered, &run)?;
             let undo = registered.undo.ok_or(Error::NotFound)?;
             let next = client.query_opt(
                 "SELECT row_number,record_id,record_version FROM base_bulk_data_rows WHERE tenant_id=$1 AND run_id=$2 AND pass='run' AND outcome='create' AND record_id IS NOT NULL AND record_version IS NOT NULL AND row_number>$3 AND undo_outcome IS NULL ORDER BY row_number LIMIT 1",
