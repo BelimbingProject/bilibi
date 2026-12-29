@@ -20,7 +20,9 @@
 //! bytes, purge and its removal job, and the audit trail. `no-scanner` shows
 //! the policy without a scanner: `when_available` stores unscanned, `required`
 //! refuses, and the quarantine list over more than 10,000 unscanned files
-//! counts at most that many while every file stays reachable by id. `serve` runs the real Bilibi host with the fixture scanner (unless
+//! counts at most that many while every file stays reachable by id. `pdf-text`
+//! checks `Media::pdf_text` and `UploadEntry::share` against the real sandbox
+//! (`support/pdf_text.rs`). `serve` runs the real Bilibi host with the fixture scanner (unless
 //! `BILIBI_SCAN_FIXTURE=none`), the fixture ticket owner and the executor, for
 //! the Malware scan page and `/media/attachments/{public_id}`.
 //!

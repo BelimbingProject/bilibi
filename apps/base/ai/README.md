@@ -101,6 +101,6 @@ The contributed daily schedule `base/ai-interaction-retention` (03:41 UTC) delet
 - hosted providers at a loopback address or name refused before any connection, the same address reached when marked local;
 - the installation, company, automation and domain switches (including company `ai.company_enabled` opt-out for system principals), `disabled`, `not_configured`, and `ai.system_calls_per_day` (`budget_exhausted`, including `0` and daily cap exhaustion) with no model call;
 - invalid requests;
-- a generated answer, timeouts, HTTP error, malformed and empty replies, redirect, unreachable server;
+- `default_destination` and `generate_at` (a routing change under the same provider name returns `not_configured` without sending), a generated answer, timeouts, HTTP error, malformed and empty replies, redirect, unreachable server;
 - no pooled connection held while the provider works;
 - one text-free row per call, tenant isolation, the operator pages, and retention only through the schedule.
