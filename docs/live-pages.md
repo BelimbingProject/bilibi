@@ -345,6 +345,8 @@ What a module does:
 | Changes what one of its panels should show, without a write | Return a changed `PanelSpec`, which remounts that panel. |
 | Declares panels | Draw each target with `LivePanelStack` or `LivePanelAnchor`. A target written by hand still works, but it is refreshed on every click. |
 
+On staff live pages for a Domain’s [registered records](../apps/base/records/README.md#register-a-kind-owner), Web adds the wildcard `record.activities` and `record.documents` panels below the page. Register the kind with its detail path. Web takes the kind and canonical ID from `Records::record_on_path` and supplies `panel`, `kind` and `id`. A page that already places either embed keeps its placement. Each panel counts toward the 32-panel limit, with the page’s own panels taking priority. Portal pages and other wildcard slots keep their own placement rules.
+
 On record pages, render `bilibi_ui::LivePanelStack` with the rendered sections as `parts` and only the bottom-stack `PanelSpec::id` values as `panel_ids`, both in display order. Render each panel target once. Use `bilibi_ui::LivePanelAnchor` for header History and other standalone targets. Keep the page header and host dialogs outside the stack.
 
 Each bottom-stack provider renders its own card without an outer margin. The wide stack uses the [standard section spacing](../DESIGN.md#compact-scale) between rendered sections and mounted panels. Empty anchors, including refused mounts, take no space.

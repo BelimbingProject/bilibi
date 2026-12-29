@@ -210,7 +210,6 @@ impl Panel {
         let mut body = render(SectionHeading {
             id: &heading_id,
             title: "Documents",
-            description: "Documents that relate to this record.",
             actions,
             ..SectionHeading::default()
         })?;
@@ -237,9 +236,7 @@ impl Panel {
         table.target = anchor;
         table.caption = "Documents";
         table.framed = false;
-        table.empty = Some(TableEmpty::Content(Html::text(
-            "No documents you may see relate to this record yet.",
-        )));
+        table.empty = Some(TableEmpty::Content(Html::text("No documents to show.")));
         body.push(&render(table)?);
         if page.total > ROWS {
             body.push(&render(ActionLink {

@@ -297,7 +297,7 @@ The subject is `core.activity.activity:<id>` and the key `<id>:<version>`. The p
 | `core/activity.person` | `Record { kind: "core/person" }`: related to the person, or where they are a guest | `panel`, `person_id` |
 | `core/activity.record` | `Record { kind: "*" }`, slot `record.activities` | `panel`, and the record's `base/records` `kind` and `id` |
 
-Any record page shows the generic panel by placing `core/activity.record` with its own kind and id; the panel checks the record with `base/records.check` before it reads.
+Web [places the generic panel](../../../docs/live-pages.md#server-declared-panels-and-background-updates) on registered Domain records. Other record pages can place `core/activity.record` with their own kind and ID. The panel checks the record with `base/records.check` before it reads.
 
 ## Agent operations
 
