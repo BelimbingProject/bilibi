@@ -2,6 +2,7 @@
 //! Owners validate/lock reference facts and write through the outer audit transaction.
 use crate::plan_work_company::{Workplace, WorkplaceSource};
 use crate::receipt::Receipt;
+use crate::review_binding::{Bindings, Pass};
 use crate::{
     input::step_scope, plan_prepare::PreviewFacts, DoorError, Error, Handler, MissingCapability,
     Registry, Result, CONTENT_NOTICE,
@@ -194,9 +195,10 @@ fn discard_unrecovered<T>(db: &mut Db, result: &Result<T>) {
 enum PreviewReceipt<'a> {
     None,
     Issue,
+    Recheck(&'a Bindings),
     Batch {
         id: &'a str,
-        rows: &'a [usize],
+        rows: Option<&'a [usize]>,
         browser: bool,
         encoded: String,
     },
@@ -628,15 +630,14 @@ impl Plans {
         browser: bool,
     ) -> Result<Value> {
         // Commit keys cover the submitted operations before preview defaults.
-        let receipt = match rows {
-            None => PreviewReceipt::None,
-            Some(rows) if rows.len() == operations.len() => PreviewReceipt::Batch {
-                id,
-                rows,
-                browser,
-                encoded: canonical(&json!(operations)).to_string(),
-            },
-            Some(_) => return Err(Error::Forbidden),
+        if rows.is_some_and(|rows| rows.len() != operations.len()) {
+            return Err(Error::Forbidden);
+        }
+        let receipt = PreviewReceipt::Batch {
+            id,
+            rows,
+            browser,
+            encoded: canonical(&json!(operations)).to_string(),
         };
         self.preview_inner(
             db,
@@ -662,8 +663,12 @@ impl Plans {
         let prepared = self
             .prepare_previews(db, None, authority, operations, None, &mut source)
             .await?;
-        // A door issues a receipt. An ordinary page preview only reads.
-        let client = if matches!(receipt, PreviewReceipt::Issue) {
+        // Only cards with owner facts to retain write a pending receipt.
+        let saves_batch = matches!(receipt, PreviewReceipt::Batch { .. }) && operations.iter().any(|op| {
+            self.registry.operations.get(op.key.as_str()).is_some_and(|registered|
+                matches!(registered.definition.handler, Handler::SafeWrite(owner) if owner.review_binding().is_some()))
+        });
+        let client = if matches!(receipt, PreviewReceipt::Issue) || saves_batch {
             db.get_mut().await
         } else {
             db.get_mut_to_read().await
@@ -739,14 +744,24 @@ impl Plans {
                 self.plan_scope(&tx, &identity.scope, &identity.scope, operations, source),
             )
             .await?;
+        let mut captured = Bindings::new();
+        let mut bindings = match receipt {
+            PreviewReceipt::Issue | PreviewReceipt::Batch { .. } => Pass::Capture(&mut captured),
+            PreviewReceipt::Recheck(reviewed) => Pass::Verify(reviewed),
+            PreviewReceipt::None => Pass::Unbound,
+        };
         let (results, valid, _) = self
             .previews(
                 PreviewTransaction::Plain(&mut tx),
                 &plan_scope,
                 operations,
                 prepared,
+                &mut bindings,
             )
             .await?;
+        if !valid {
+            captured.clear();
+        }
         let instance = Instance::resolve(&self.settings, &tx).await?;
         let mut shown_operations = json!(operations);
         if let Some(items) = shown_operations.as_array_mut() {
@@ -780,16 +795,25 @@ impl Plans {
         match receipt {
             PreviewReceipt::Issue => {
                 response["request_key"] =
-                    json!(Receipt::issue(&tx, &identity, &encoded, &plan_scope).await?)
+                    json!(Receipt::issue(&tx, &identity, &encoded, &plan_scope, &captured).await?)
             }
             PreviewReceipt::Batch {
                 id,
                 rows,
                 browser,
                 encoded,
-            } if valid => {
-                response["submission"] =
-                    crate::receipt::submission(&identity, id, rows, browser, &encoded)?;
+            } if valid && (rows.is_some() || !captured.is_empty()) => {
+                response["submission"] = crate::receipt::submission(
+                    &tx,
+                    &identity,
+                    &plan_scope,
+                    id,
+                    rows,
+                    browser,
+                    &encoded,
+                    &captured,
+                )
+                .await?;
             }
             _ => {}
         }
@@ -910,15 +934,22 @@ impl Plans {
         operations: &[PlannedOperation],
         key: &str,
     ) -> Result<Value> {
-        let (workplace, answer) = self
+        let (receipt, answer) = self
             .previous(db, scope, authority, operations, Some(key), None)
             .await?;
         if let Some(answer) = answer {
             return Ok(json!({"committed":answer}));
         }
-        let source = WorkplaceSource::Plan(workplace.ok_or(Error::Forbidden)?);
+        let receipt = receipt.ok_or(Error::Forbidden)?;
+        let source = WorkplaceSource::Plan(receipt.workplace.ok_or(Error::Forbidden)?);
         let mut plan = self
-            .preview_inner(db, authority, operations, PreviewReceipt::None, source)
+            .preview_inner(
+                db,
+                authority,
+                operations,
+                PreviewReceipt::Recheck(&receipt.reviewed),
+                source,
+            )
             .await?;
         plan["request_key"] = json!(key);
         Ok(plan)
@@ -932,7 +963,7 @@ impl Plans {
         operations: &[PlannedOperation],
         key: Option<&str>,
         review_commit: Option<&crate::review_batches::ReviewCommit<'_>>,
-    ) -> Result<(Option<Workplace>, Option<Value>)> {
+    ) -> Result<(Option<Receipt>, Option<Value>)> {
         let client = db
             .get_mut_to_read()
             .await
@@ -958,7 +989,7 @@ impl Plans {
             ),
             None => None,
         };
-        Ok((receipt.and_then(|r| r.workplace), answer))
+        Ok((receipt, answer))
     }
 
     async fn commit_inner(
@@ -996,16 +1027,20 @@ impl Plans {
         let mut source = review_commit.map_or(WorkplaceSource::Current, |review| {
             WorkplaceSource::Card(review.id)
         });
+        let mut pending = None;
         if external {
-            let (workplace, answer) = self
+            let (receipt, answer) = self
                 .previous(db, scope, authority, operations, request.key, review_commit)
                 .await?;
             if let Some(answer) = answer {
                 return Ok(answer);
             }
-            if let Some(workplace) = workplace {
-                source = WorkplaceSource::Plan(workplace);
+            if review_commit.is_none() {
+                if let Some(workplace) = receipt.as_ref().and_then(|r| r.workplace) {
+                    source = WorkplaceSource::Plan(workplace);
+                }
             }
+            pending = receipt;
         }
         let staged = async {
             let preview_prepared = self
@@ -1028,6 +1063,7 @@ impl Plans {
                     review_commit,
                     &preview_prepared,
                     source,
+                    pending.as_ref().map(|r| &r.reviewed),
                 )
                 .await?;
             Ok::<_, Error>((preview_prepared, prepared))
@@ -1121,6 +1157,13 @@ impl Plans {
                 ),
             )
             .await?;
+        if let Some(workplace) = receipt.as_ref().and_then(|r| r.workplace) {
+            if workplace.company != work_scope.current_company()
+                || workplace.tenant != work_scope.tenant()
+            {
+                return Err(crate::plan_work_company::replan().into());
+            }
+        }
         let claimed = match request.review_commit {
             Some(claim) => Some(
                 crate::review_batches::verify_and_claim(
@@ -1192,6 +1235,10 @@ impl Plans {
                     &session.work_scope,
                     operations,
                     preview_prepared,
+                    &mut session
+                        .receipt
+                        .as_ref()
+                        .map_or(Pass::Unbound, |r| Pass::Verify(&r.reviewed)),
                 )
                 .await;
             let (results, valid, reservations, can_retry_simulated) = match preview_result {
@@ -1229,6 +1276,10 @@ impl Plans {
                     &sim_session.work_scope,
                     operations,
                     preview_prepared,
+                    &mut sim_session
+                        .receipt
+                        .as_ref()
+                        .map_or(Pass::Unbound, |r| Pass::Verify(&r.reviewed)),
                 )
                 .await;
             let CommitSession { tx, .. } = sim_session;
@@ -1334,6 +1385,9 @@ impl Plans {
             let mut resolved_inputs = Vec::with_capacity(operations.len());
             let mut audit_events = Vec::new();
             let step_reservations = crate::PreviewReservations::default();
+            let mut reviewed = receipt
+                .as_ref()
+                .map_or(Pass::Unbound, |r| Pass::Verify(&r.reviewed));
             for (index, op) in operations.iter().enumerate() {
                 let registered = self
                     .registry
@@ -1364,7 +1418,7 @@ impl Plans {
                 // commit_prepared so handlers checking a transaction-local review
                 // fence see prior steps' writes and their own live review here.
                 if preview_before_step && !owner.simulates_preview() {
-                    if let Err(error) = owner
+                    match owner
                         .preview_for_commit(
                             &crate::TransactionRead(tx.sql(), &step_reservations),
                             &scope,
@@ -1373,15 +1427,28 @@ impl Plans {
                         )
                         .await
                     {
-                        return Err(MissingCapability::owner_error(
-                            tx.sql(),
-                            registered.definition.key,
-                            registered.definition.capability,
-                            Some(&input),
-                            &scope,
-                            error,
-                        )
-                        .await);
+                        Ok(output) => {
+                            if owner.review_binding().is_some() {
+                                reviewed.observe(
+                                    index,
+                                    registered,
+                                    &input,
+                                    false,
+                                    output.envelope(&op.key),
+                                )?;
+                            }
+                        }
+                        Err(error) => {
+                            return Err(MissingCapability::owner_error(
+                                tx.sql(),
+                                registered.definition.key,
+                                registered.definition.capability,
+                                Some(&input),
+                                &scope,
+                                error,
+                            )
+                            .await)
+                        }
                     }
                 }
                 let staged = prepared[index].as_ref();
@@ -1390,7 +1457,11 @@ impl Plans {
                 if claimed.is_some() {
                     tx.track_step_records();
                 }
-                let result = match owner.commit_prepared(&mut tx, &scope, &input, staged).await {
+                let commit_input = reviewed.commit_input(index, owner, &input)?;
+                let result = match owner
+                    .commit_prepared(&mut tx, &scope, &commit_input, staged)
+                    .await
+                {
                     Ok(result) => result,
                     Err(error) => {
                         return Err(MissingCapability::owner_error(

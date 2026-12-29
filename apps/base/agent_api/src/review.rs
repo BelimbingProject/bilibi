@@ -845,6 +845,14 @@ pub async fn open(
                 )
                 .into());
             };
+            if let Some(field) = owner
+                .review_binding()
+                .filter(|field| op.input.get(*field).is_some())
+            {
+                return Err(
+                    crate::invalid(field, format!("Leave `{field}` out of the review.")).into(),
+                );
+            }
             let review_schema = review_schemas
                 .entry(&op.key)
                 .or_insert_with(|| description["input"].clone());

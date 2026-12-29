@@ -17,6 +17,7 @@ pub(crate) struct ReviewCommit<'a> {
     pub reviews: &'a crate::Reviews,
     pub trusted_card: bool,
     pub rows: Option<&'a [usize]>,
+    pub check: Option<&'a str>,
     pub unchanged: &'a [usize],
 }
 

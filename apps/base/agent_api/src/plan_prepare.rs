@@ -274,6 +274,7 @@ impl Plans {
         review_commit: Option<&crate::review_batches::ReviewCommit<'_>>,
         preview_prepared: &[PreviewFacts],
         source: WorkplaceSource<'_>,
+        reviewed: Option<&crate::review_binding::Bindings>,
     ) -> Result<Vec<Option<Value>>> {
         let stagers = self.stagers(operations);
         let mut prepared = vec![None; operations.len()];
@@ -319,12 +320,15 @@ impl Plans {
                 )
                 .await?;
             }
+            use crate::review_binding::Pass;
+            let mut bindings = reviewed.map_or(Pass::Unbound, Pass::Verify);
             let (results, valid, _) = self
                 .previews(
                     PreviewTransaction::Plain(&mut tx),
                     &work_scope,
                     operations,
                     preview_prepared,
+                    &mut bindings,
                 )
                 .await?;
             if !valid {
