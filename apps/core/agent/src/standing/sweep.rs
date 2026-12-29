@@ -1,5 +1,5 @@
-//! One tenant sweep. Lock one request at a time and advance its clock in the
-//! transaction that queues the message or records why it could not run.
+//! One tenant sweep. Lock one request at a time and, in one transaction,
+//! advance its schedule when a message is queued or record why it could not run.
 use super::{AgentAccess, CHAT_VIEW, KIND};
 use crate::{
     chat::{Destination, Thread, REASON_TENANT_MOVED},

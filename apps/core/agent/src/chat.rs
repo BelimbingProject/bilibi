@@ -1084,8 +1084,8 @@ impl AgentAccess {
             .clamp(1, 1000))
     }
 
-    /// Rechecks `target` and its queue depth under lock, then queues the staff
-    /// message in the caller's send transaction.
+    /// Rechecks `target` and its queue depth under lock, opens a new thread if
+    /// requested, and queues the staff message in the caller's send transaction.
     pub(crate) async fn insert_staff_message(
         &self,
         tx: &mut MutationTransaction<'_>,
