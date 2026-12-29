@@ -1,7 +1,12 @@
 //! Notifications and AI apps share the sender's hourly alert limit.
 //! A successful write confirms the inbox entry. Delivery depends on the
 //! recipient's choices and whether the entry has already been read.
-use crate::{alerts::own, notification_agent::users, staff_choices, UserService};
+use crate::{
+    alerts::own,
+    notification_agent::users,
+    staff_choices::{self, StaffChoice, MATCHING_STAFF, STAFF_CHOICE_MAX},
+    UserService,
+};
 use bilibi_agent_api::{
     invalid, Channels, Definitions, Handler, Operation, OperationClient, OperationFuture,
     ReadHandler, WriteHandler, DEFINITIONS, SIGNED_IN,
@@ -33,14 +38,14 @@ inventory::submit! { Contribution::new(bilibi_settings::DEFINITIONS, PER_HOUR, P
 
 struct Alert {
     recipient: i64,
-    /// The recipient's name, when it is not the sender.
+    /// The same name and account number shown in the picker.
     colleague: Option<String>,
     notice: Notice,
 }
 
 impl UserService {
     /// Checks one alert and words it. The preview and the write share it, so
-    /// what was reviewed is what is sent.
+    /// what was reviewed is what is recorded.
     async fn alert(
         &self,
         client: &Client,
@@ -83,6 +88,12 @@ impl UserService {
                 .as_i64()
                 .filter(|id| *id > 0)
                 .ok_or_else(|| invalid("user_id", "must be a positive id"))?;
+            if recipient == scope.user() {
+                return Err(invalid(
+                    "user_id",
+                    "Choose another account. Use core.user.notification.alert_me to alert yourself.",
+                ));
+            }
             if staff_choices::live_staff(client, scope.tenant(), &[recipient])
                 .await?
                 .is_empty()
@@ -92,8 +103,6 @@ impl UserService {
                     format!("is not an active colleague. Find one with {COLLEAGUES}"),
                 ));
             }
-        }
-        if recipient != scope.user() {
             let rows = client
                 .query(
                     "SELECT id,name FROM users WHERE tenant_id=$1 AND id=ANY($2)",
@@ -109,7 +118,13 @@ impl UserService {
             };
             let sender: String = name(scope.user())?.chars().take(SENDER_MAX).collect();
             title = format!("{sender}: {title}");
-            colleague = Some(name(recipient)?);
+            colleague = Some(
+                StaffChoice {
+                    id: recipient,
+                    name: name(recipient)?,
+                }
+                .picker_label(),
+            );
         }
         let mut notice = Notice::new(title).kind(KIND).body(details).icon("notify");
         if let Some(path) = path {
@@ -181,8 +196,14 @@ impl WriteHandler for Send {
             let alert = users.alert(sql, scope, input, self.to_colleague).await?;
             users.within_limit(sql, scope).await?;
             let summary = match &alert.colleague {
-                Some(name) => format!("Send {name} the alert “{}”", alert.notice.title),
-                None => format!("Send yourself the alert “{}”", alert.notice.title),
+                Some(name) => format!(
+                    "Add the alert “{}” to notifications for {name}",
+                    alert.notice.title
+                ),
+                None => format!(
+                    "Add the alert “{}” to your notifications",
+                    alert.notice.title
+                ),
             };
             Ok(json!({"summary":summary,"to":alert.colleague,"title":alert.notice.title,"details":alert.notice.body,"path":alert.notice.url}).into())
         })
@@ -211,9 +232,51 @@ impl WriteHandler for Send {
                 .notifications
                 .send_in(tx, scope, alert.recipient, &alert.notice)
                 .await?;
-            Ok(json!({"added":true,"to":alert.colleague,"title":alert.notice.title}).into())
+            let summary = match &alert.colleague {
+                Some(name) => format!("Recorded a notification for {name}."),
+                None => "Added to your notifications.".into(),
+            };
+            Ok(json!({"added":true,"summary":summary,"to":alert.colleague,"title":alert.notice.title}).into())
         })
     }
+}
+
+/// The dialog and the operation show the same accounts. Look one row ahead
+/// so a full last page does not offer an empty next page.
+pub(crate) async fn colleagues(
+    client: &Client,
+    scope: &Scope,
+    name: &str,
+    page: i64,
+) -> bilibi_database::Result<(Vec<StaffChoice>, bool)> {
+    own(scope)?;
+    authorize_key(client, scope, SEND).await?;
+    let size = STAFF_CHOICE_MAX as i64;
+    let rows = client
+        .query(
+            &format!(
+                "SELECT u.id,u.name {MATCHING_STAFF} AND u.id<>$3 \
+                 ORDER BY lower(u.name),u.id LIMIT $4 OFFSET $5"
+            ),
+            &[
+                &scope.tenant(),
+                &name.to_lowercase(),
+                &scope.user(),
+                &(size + 1),
+                &((page - 1) * size),
+            ],
+        )
+        .await?;
+    let more = rows.len() > STAFF_CHOICE_MAX;
+    let choices = rows
+        .into_iter()
+        .take(STAFF_CHOICE_MAX)
+        .map(|row| StaffChoice {
+            id: row.get(0),
+            name: row.get(1),
+        })
+        .collect();
+    Ok((choices, more))
 }
 
 struct Colleagues;
@@ -232,10 +295,16 @@ impl ReadHandler for Colleagues {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let sql = client.sql_client().await?;
-            authorize_key(sql, scope, SEND).await?;
             let name = input["name"].as_str().unwrap_or_default().trim();
-            let found = staff_choices::search_live_staff(sql, scope.tenant(), name, None).await?;
-            Ok(json!({"colleagues":found.into_iter().map(|one| json!({"user_id":one.id,"name":one.name})).collect::<Vec<_>>()}).into())
+            let page = input["page"].as_i64().unwrap_or(1);
+            let (found, more) = colleagues(sql, scope, name, page).await?;
+            Ok(json!({
+                "page":page,"page_size":STAFF_CHOICE_MAX,"next_page":more.then_some(page + 1),
+                "colleagues":found.into_iter().map(|one| json!({
+                    "user_id":one.id,"name":one.name,"label":one.picker_label()
+                })).collect::<Vec<_>>()
+            })
+            .into())
         })
     }
 }
@@ -256,13 +325,21 @@ fn colleague_schema() -> Value {
     )
 }
 fn alert_output() -> Value {
-    json!({"type":"object","properties":{"added":{"type":"boolean","description":"Added to notifications. Delivery by email or other channels is not confirmed."},"to":{"type":"string","nullable":true},"title":{"type":"string"}}})
+    json!({"type":"object","properties":{"added":{"type":"boolean","description":"Added to notifications. Delivery by email or other channels is not confirmed."},"summary":{"type":"string"},"to":{"type":"string","nullable":true},"title":{"type":"string"}}})
 }
 fn name_schema() -> Value {
-    json!({"type":"object","properties":{"name":{"type":"string","maxLength":staff_choices::STAFF_SEARCH_MAX,"description":"The start of any word in their name. Leave out to list the first 20."}}})
+    json!({"type":"object","properties":{
+        "name":{"type":"string","maxLength":staff_choices::STAFF_SEARCH_MAX,"description":"The start of any word in their name."},
+        "page":{"type":"integer","minimum":1,"maximum":1_000_000,"description":"Start at 1. For more matches, use next_page with the same name."}
+    }})
 }
 fn colleagues_output() -> Value {
-    json!({"type":"object","properties":{"colleagues":{"type":"array","items":{"type":"object","properties":{"user_id":{"type":"integer"},"name":{"type":"string"}}}}}})
+    json!({"type":"object","properties":{
+        "page":{"type":"integer"},"page_size":{"type":"integer"},"next_page":{"type":"integer","nullable":true},
+        "colleagues":{"type":"array","items":{"type":"object","properties":{
+            "user_id":{"type":"integer"},"name":{"type":"string"},"label":{"type":"string"}
+        }}}
+    }})
 }
 
 pub(crate) const ALERT_COLLEAGUE: &str = "core.user.notification.alert_colleague";
@@ -271,6 +348,6 @@ inventory::submit! { Contribution::new(DEFINITIONS,"core/user.alerts",Provenance
     operations:&[
         Operation{key:"core.user.notification.alert_me",title:"Alert me",summary:"Send your person an alert, for example when something you watch for them happens. Confirm only that the alert was added to notifications. It needs no approval, so do not ask them first. The number an hour is limited.",keywords:&["alert","notify","notification","remind","tell","message","watch", "let me know", "tell me when", "send me a message"],capability:SIGNED_IN,input:me_schema,output:alert_output,handler:Handler::SafeWrite(&Send{to_colleague:false}),channels:Channels::Every,step_up:&[]},
         Operation{key:ALERT_COLLEAGUE,title:"Alert a colleague",summary:"Send one colleague an alert. The title starts with your person's name. Confirm only that the alert was added to notifications. The number an hour is limited.",keywords:&["alert","notify","notification","colleague","tell","message", "let someone know", "send a colleague a message"],capability:SEND,input:colleague_schema,output:alert_output,handler:Handler::SafeWrite(&Send{to_colleague:true}),channels:Channels::Every,step_up:&[]},
-        Operation{key:COLLEAGUES,title:"Find a colleague to alert",summary:"Search active colleagues by name and read the user_id that core.user.notification.alert_colleague takes.",keywords:&["colleague","staff","person","find","alert","notify"],capability:SEND,input:name_schema,output:colleagues_output,handler:Handler::Read(&Colleagues),channels:Channels::Every,step_up:&[]},
+        Operation{key:COLLEAGUES,title:"Find a colleague to alert",summary:"Search active colleagues by name. Follow next_page for more matches. If names repeat, use the account labels to check who is meant before passing user_id to core.user.notification.alert_colleague.",keywords:&["colleague","staff","person","find","alert","notify"],capability:SEND,input:name_schema,output:colleagues_output,handler:Handler::Read(&Colleagues),channels:Channels::Every,step_up:&[]},
     ],guides:&[],
 })}

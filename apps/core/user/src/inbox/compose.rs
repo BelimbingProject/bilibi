@@ -1,12 +1,14 @@
 use super::{fragment, Call, ContractError, Db, Error, Html, Result, Scope, Value};
 use crate::{alert_agent, staff_choices, StaffChoice, StaffInlinePicker};
-use bilibi_ui::{Attrs, Button, ButtonVariant, Field, Form, InputKind, Modal};
+use bilibi_ui::{Attrs, Button, ButtonVariant, Field, Form, InputKind, Modal, PickerHit};
 
 #[derive(Default)]
 pub(super) struct Compose {
     selected: Option<StaffChoice>,
     editing: bool,
     query: String,
+    page: i64,
+    list_generation: u64,
     error: String,
 }
 
@@ -17,24 +19,24 @@ impl Compose {
     pub(super) fn open() -> Self {
         Self {
             editing: true,
+            page: 1,
             ..Default::default()
         }
     }
-    async fn choices(&self, db: &Db, scope: &Scope) -> Result<Vec<StaffChoice>> {
+    async fn choices(&self, db: &Db, scope: &Scope) -> Result<(Vec<StaffChoice>, bool)> {
         let client = db.get().await?;
-        crate::alerts::own(scope)?;
-        bilibi_authz::authorize_key(&**client, scope, alert_agent::SEND).await?;
-        staff_choices::search_live_staff(&**client, scope.tenant(), &self.query, None).await
+        alert_agent::colleagues(client, scope, &self.query, self.page).await
     }
 
     pub(super) async fn render(&self, db: &Db, scope: &Scope) -> Result<Html> {
-        let hits = if self.editing {
+        let (hits, more) = if self.editing {
             self.choices(db, scope).await?
         } else {
-            vec![]
+            (vec![], false)
         };
+        let id = format!("alert-to-{}", self.list_generation);
         let mut picker = StaffInlinePicker {
-            id: "alert-to",
+            id: &id,
             label: "To",
             selected: self.selected.as_ref(),
             editable: true,
@@ -50,7 +52,20 @@ impl Compose {
         }
         .inline();
         picker.placeholder = "Search by name".into();
-        let mut body = fragment(Html::render(&picker))?;
+        for (show, value, label) in [
+            (more, "next", "Next matches"),
+            (self.page > 1, "previous", "Previous matches"),
+        ] {
+            if show {
+                picker.hits.push(PickerHit {
+                    value: value.into(),
+                    label: label.into(),
+                    kind_label: String::new(),
+                    instant: None,
+                });
+            }
+        }
+        let recipient = fragment(Html::render(&picker))?;
         let mut fields = fragment(Html::render(
             &Field::named("title")
                 .id("alert-title")
@@ -90,19 +105,22 @@ impl Compose {
             body: Html::text("Send alert"),
             ..Default::default()
         }))?;
-        body.push(&fragment(Html::render(&Form {
+        let message = fragment(Html::render(&Form {
             id: "alert-form",
             event: "send_alert",
             body: fields,
             actions,
             ..Default::default()
-        }))?);
+        }))?;
         fragment(Html::render(&Modal {
             id: "alert-dialog",
             title: "Alert a colleague",
             cancel_event: "close_alert",
             close_icon: true,
-            body,
+            body: fragment(Html::render(&bilibi_ui::LivePanelStack {
+                parts: &[recipient, message],
+                panel_ids: &[],
+            }))?,
             ..Default::default()
         }))
     }
@@ -120,27 +138,50 @@ impl Compose {
         let text = |k: &str| value[k].as_str().unwrap_or_default().trim();
         match text("type") {
             "choose_recipient" => {
+                if self.editing {
+                    self.list_generation += 1;
+                }
                 self.editing = true;
                 self.query.clear();
+                self.page = 1;
             }
             "cancel_recipient" => self.editing = false,
             "search_recipient" => {
+                self.page = 1;
                 self.query = text("staff[search]")
                     .chars()
                     .take(staff_choices::STAFF_SEARCH_MAX)
                     .collect()
             }
-            "pick_recipient" => {
-                let id = bilibi_ui::params::positive_id(value["record"].as_str())
-                    .ok_or(Error::Invalid)?;
-                self.selected = self
-                    .choices(db, scope)
-                    .await?
-                    .into_iter()
-                    .find(|c| c.id == id);
-                self.editing = self.selected.is_none();
-                self.error.clear();
-            }
+            "pick_recipient" => match text("record") {
+                "next" => {
+                    if self.choices(db, scope).await?.1 {
+                        self.page += 1;
+                    }
+                    self.list_generation += 1;
+                }
+                "previous" => {
+                    if self.page > 1 {
+                        self.page -= 1;
+                    }
+                    self.list_generation += 1;
+                }
+                _ => {
+                    let id = bilibi_ui::params::positive_id(value["record"].as_str())
+                        .ok_or(Error::Invalid)?;
+                    self.selected = self
+                        .choices(db, scope)
+                        .await?
+                        .0
+                        .into_iter()
+                        .find(|c| c.id == id);
+                    self.editing = self.selected.is_none();
+                    if self.editing {
+                        self.list_generation += 1;
+                    }
+                    self.error.clear();
+                }
+            },
             "send_alert" => {
                 let Some(to) = self.selected.as_ref().filter(|_| !self.editing) else {
                     self.error = "Choose a colleague.".into();

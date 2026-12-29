@@ -422,7 +422,7 @@ async fn alerts(
         .await?;
     let scope = owner.request(None).scope(db).await?;
     let own_page = format!("/users/{}", scope.user());
-    let sent = owner
+    let saved = owner
         .commit(
             db,
             plans,
@@ -431,7 +431,10 @@ async fn alerts(
             None,
         )
         .await?;
-    println!("alerted: {}", sent["results"][0]);
+    ensure(
+        saved["results"][0]["result"]["result"]["summary"] == "Added to your notifications.",
+        "a personal alert confirms the notification entry",
+    )?;
     let listed = contracts
         .read(db, &scope, "core.user.notification.list", &json!({}))
         .await?;
@@ -508,6 +511,7 @@ async fn alerts(
             &format!("search for {query:?} puts {expected} first"),
         )?;
     }
+    alert_recipients::run(db, contracts, plans, colleague_agent, &checker).await?;
     let found = contracts
         .read(db, &staff, COLLEAGUES, &json!({"name":"profile"}))
         .await?;
@@ -607,10 +611,10 @@ async fn alerts(
                 &format!("{what} is refused until approved"),
             )?;
             plans.commit(db, &committing, &request, &operations).await?;
-            println!("PASS {what} is sent once approved");
+            println!("PASS {what} is recorded once approved");
         } else {
             unapproved?;
-            println!("PASS {what} is sent without approval");
+            println!("PASS {what} is recorded without approval");
         }
     }
 
@@ -1521,5 +1525,7 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+#[path = "support/alert_recipients.rs"]
+mod alert_recipients;
 #[path = "support/confirmation.rs"]
 mod confirmation;
