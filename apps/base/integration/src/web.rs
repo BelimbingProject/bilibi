@@ -372,7 +372,8 @@ impl Index {
             "host".into(),
             render(HostCell {
                 host: exchange.host.as_deref().unwrap_or(&exchange.endpoint),
-                path: (!compact).then_some(exchange.path.as_str()),
+                // A row with no host already shows its path above.
+                path: (!compact && exchange.host.is_some()).then_some(exchange.path.as_str()),
             })?,
         );
         row.slots.insert(

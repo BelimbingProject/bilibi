@@ -23,6 +23,12 @@
 //! only the registered identifier (or `unknown`) and a host-owned reason:
 //! never a body, header, signature, callback error or verified context. If
 //! that row cannot be written, the delivery is refused.
+//!
+//! An attempt whose sender proved itself (the owner's `verify` passed and the
+//! handler ran, or a check was answered) is also an incoming API exchange of
+//! the public site's tenant (`exchange`). No other attempt writes one.
+mod exchange;
+
 use crate::{api, App};
 use axum::{
     body::Body,
@@ -131,10 +137,15 @@ impl Outcome {
         )
     }
 }
-/// Whether an attempt gets its own audit row or joins the window's aggregate.
+/// What an attempt leaves behind.
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Record {
+    /// The sender proved itself: an audit row and an API exchange.
+    Proven,
+    /// An audit row only: the host or the owner could not finish, before the
+    /// sender proved anything.
     Audit,
+    /// Counted into the window's audit rows.
     Aggregated,
 }
 
@@ -579,6 +590,7 @@ async fn deliver(
 }
 
 async fn dispatch(app: App, identifier: String, request: Request, is_challenge: bool) -> Response {
+    let started = Instant::now();
     // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
     let db = &mut unit;
@@ -643,7 +655,20 @@ async fn dispatch(app: App, identifier: String, request: Request, is_challenge: 
             .note_callback(db, tenant, id, is_challenge, seen)
             .await;
     }
-    respond(outcome, challenge_answer)
+    let response = respond(outcome, challenge_answer);
+    if let (Record::Proven, Some((id, handler)), Some(tenant)) = (record, registered, tenant) {
+        let attempt = exchange::Attempt {
+            tenant,
+            identifier: id,
+            principal: handler.principal,
+            check: is_challenge,
+            outcome,
+            status: response.status(),
+            started,
+        };
+        exchange::record(db, &boundary, attempt).await;
+    }
+    response
 }
 
 /// Who an attempt came from: the admission key, the address the owner is
@@ -727,7 +752,7 @@ async fn attempt_challenge(
         )
         .await
     {
-        Ok(Some(_)) => (Outcome::Accepted, Record::Audit, Some(answer)),
+        Ok(Some(_)) => (Outcome::Accepted, Record::Proven, Some(answer)),
         Ok(None) => (Outcome::RateLimited, Record::Aggregated, None),
         Err(_) => (Outcome::HostUnavailable, Record::Audit, None),
     }
@@ -794,9 +819,9 @@ async fn attempt(
         Err(_) => return (Outcome::HostUnavailable, Record::Audit),
     }
     match handle(db, boundary, &handler, &owned, verified).await {
-        Ok(()) => (Outcome::Accepted, Record::Audit),
-        Err(DeliveryError::Refused) => (Outcome::HandlerRefused, Record::Audit),
-        Err(DeliveryError::Retryable) => (Outcome::HandlerRetryable, Record::Audit),
+        Ok(()) => (Outcome::Accepted, Record::Proven),
+        Err(DeliveryError::Refused) => (Outcome::HandlerRefused, Record::Proven),
+        Err(DeliveryError::Retryable) => (Outcome::HandlerRetryable, Record::Proven),
     }
 }
 

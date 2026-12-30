@@ -6,7 +6,9 @@ use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, Format, Precision};
 use bilibi_tenancy::Scope;
-use bilibi_ui::{BuiltinColumn, Cluster, CopyButton, FlexRow, FlexTable, Html, Instant};
+use bilibi_ui::{
+    BuiltinColumn, Cluster, CopyButton, FlexRow, FlexTable, Html, IconButton, Instant,
+};
 use std::time::SystemTime;
 
 pub(super) fn builtins() -> Vec<BuiltinColumn> {
@@ -79,6 +81,8 @@ impl SitePage {
             .display
             .display(&**client, scope, None, locale)
             .await?;
+        // The history is Integration's page, which would refuse anyone else.
+        let history = bilibi_authz::holds(&**client, scope, bilibi_integration::LIST).await?;
         self.callbacks
             .load(&callbacks, |callback| callback.seen.identifier.to_owned());
         let mut rows = Vec::with_capacity(callbacks.len());
@@ -118,6 +122,16 @@ impl SitePage {
                 .slot("checked", self::at(&display, seen.checked_at, "—")?)
                 .slot("received", self::at(&display, seen.received_at, never)?)
                 .slot("latest_refusal", refusal);
+            if history {
+                let link = format!("{id}-history");
+                row.actions = render(IconButton {
+                    id: &link,
+                    href: &seen.history_path(),
+                    aria_label: &format!("Call history for {}", seen.name),
+                    class: "ui-named-action",
+                    ..IconButton::new("history", "Call history")
+                })?;
+            }
             row.dom_id = Some(id);
             rows.push(row);
         }
@@ -133,6 +147,7 @@ impl SitePage {
         ];
         self.callbacks.apply_to(&mut table);
         table.framed = false;
+        table.actions = history;
         table.caption = "Callback addresses";
         render(table)
     }

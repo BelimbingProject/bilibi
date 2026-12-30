@@ -330,7 +330,11 @@ registered identifier, `kind` (`delivery` or `challenge`), `method` (`POST` or `
 `handler_refused`, `handler_retryable`, `host_unavailable`). Refusals of a sender that proved nothing (`rate_limited`,
 `unknown_handler`, `verification_refused`, `body_too_large`, `query_too_large`, `body_unreadable`) are absorbed: they become one row per identifier and reason with a `count` when
 the window closes, so no one without the owner's secret adds a row per attempt. No body, header, signature, callback error or verified
-context is ever recorded, and webhooks do not enter the exchange log. The outcome is also noted for the tenant's **Callback addresses** list ([Integration](../base/integration/README.md#inbound-webhooks)); a note that fails is logged and changes no answer. A delivery whose audit row cannot be written is unavailable so the sender retries.
+context is ever recorded.
+
+An attempt whose sender proved itself (the handler ran after `verify`, or a challenge was answered) is also an incoming API exchange of the public site's tenant, written with `record_incoming_principal` (`src/webhooks/exchange.rs`): `webhook.delivery` or `webhook.check`, the method, `/webhooks/{identifier}` without a query, the status answered, the time taken and the host reason of a refusal. Every other attempt writes none, so a stranger cannot grow the log; an accepted count of rows is bounded by `webhooks.rate_limit`. A row that cannot be written is logged and changes no answer.
+
+The outcome is also noted for the tenant's **Callback addresses** list ([Integration](../base/integration/README.md#inbound-webhooks)); a note that fails is logged and changes no answer. A delivery whose audit row cannot be written is unavailable so the sender retries.
 
 # Response compression and caching
 

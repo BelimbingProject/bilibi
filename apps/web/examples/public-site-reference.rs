@@ -593,6 +593,38 @@ async fn expect_callback(
     Ok(())
 }
 
+/// The tenant's API exchanges at one callback address, as (operation, status,
+/// error, count). Every row names that address alone, with no query, person,
+/// header or body.
+async fn expect_exchanges(
+    db: &bilibi_database::Db,
+    tenant: i64,
+    identifier: &str,
+    expected: &[(&str, i16, Option<&str>, i64)],
+    what: &str,
+) -> Result<()> {
+    let rows = db
+        .get()
+        .await?
+        .query(
+            "SELECT operation,response_status,error_class,count(*),bool_and(endpoint='/webhooks/'||$2::text AND method=CASE operation WHEN 'webhook.check' THEN 'GET' ELSE 'POST' END AND user_id IS NULL AND num_nonnulls(request_headers,request_body,response_headers,response_body)=0) FROM base_integration_exchanges WHERE tenant_id=$1 AND direction='incoming' AND path='/webhooks/'||$2::text GROUP BY 1,2,3 ORDER BY 1,2,3",
+            &[&tenant, &identifier],
+        )
+        .await?;
+    let found: Vec<(&str, i16, Option<&str>, i64)> = rows
+        .iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3)))
+        .collect();
+    if found != expected || !rows.iter().all(|row| row.get::<_, bool>(4)) {
+        eprintln!(
+            "exchanges at {identifier} of tenant {tenant}: expected {expected:?}, got {found:?}"
+        );
+        return Err(Error::Internal);
+    }
+    println!("tenant {tenant}'s exchanges at {identifier} hold {what}");
+    Ok(())
+}
+
 async fn sender_admission() -> Result<std::process::ExitCode> {
     let webhook_secret = std::env::var(bilibi_base::integration::reference_webhook::SECRET_ENV)
         .map_err(|_| Error::Invalid)?;
@@ -790,6 +822,17 @@ async fn sender_admission() -> Result<std::process::ExitCode> {
         "the accepted message and the later bad signature",
     )
     .await?;
+    expect_exchanges(
+        db,
+        1,
+        "integration-reference",
+        &[
+            ("webhook.delivery", 202, None, 501),
+            ("webhook.delivery", 403, Some("handler_refused"), 1),
+        ],
+        "each proven delivery, and neither the bad signature nor the one over the limit",
+    )
+    .await?;
     let audit_failure_timestamp = i64::try_from(second_now()?).map_err(|_| Error::Internal)?;
     let audit_failure_nonce = format!("audit-failure-{audit_failure_timestamp}");
     let audit_failure_signature = bilibi_base::integration::reference_webhook::sign(
@@ -840,6 +883,41 @@ async fn sender_admission() -> Result<std::process::ExitCode> {
         }
         println!("accepted response retained the committed owner receipt");
     }
+    let unlogged_timestamp = i64::try_from(second_now()?).map_err(|_| Error::Internal)?;
+    let unlogged_nonce = format!("unlogged-{unlogged_timestamp}");
+    let unlogged_signature = bilibi_base::integration::reference_webhook::sign(
+        webhook_secret.as_bytes(),
+        1,
+        unlogged_timestamp,
+        &unlogged_nonce,
+        webhook_body.as_bytes(),
+    );
+    db.get()
+        .await?
+        .batch_execute(
+            "CREATE FUNCTION walkthrough_refuse_exchange() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'walkthrough: exchange log unavailable'; END $$; CREATE TRIGGER walkthrough_refuse_exchange BEFORE INSERT ON base_integration_exchanges FOR EACH ROW EXECUTE FUNCTION walkthrough_refuse_exchange();",
+        )
+        .await?;
+    db.release();
+    expect(
+        "a delivery whose exchange cannot be written is answered as usual",
+        webhook_request(
+            &address,
+            "198.51.100.6",
+            unlogged_timestamp,
+            &unlogged_nonce,
+            &unlogged_signature,
+            webhook_body,
+        )
+        .await?,
+        202,
+    )?;
+    db.get()
+        .await?
+        .batch_execute(
+            "DROP TRIGGER walkthrough_refuse_exchange ON base_integration_exchanges; DROP FUNCTION walkthrough_refuse_exchange();",
+        )
+        .await?;
     {
         let client = db.get().await?;
         client
@@ -950,6 +1028,25 @@ async fn sender_admission() -> Result<std::process::ExitCode> {
             return Err(Error::Internal);
         }
         println!("five attempts that proved nothing wrote no audit row of their own");
+        expect_exchanges(
+            db,
+            1,
+            "integration-reference",
+            &[
+                ("webhook.delivery", 202, None, 502),
+                ("webhook.delivery", 403, Some("handler_refused"), 1),
+            ],
+            "nothing for the five that proved nothing",
+        )
+        .await?;
+        expect_exchanges(
+            db,
+            2,
+            "integration-reference",
+            &[("webhook.delivery", 202, None, 1)],
+            "its own delivery only",
+        )
+        .await?;
         client
             .execute(
                 "DELETE FROM base_settings WHERE key='webhooks.sender_rate_limit' AND tenant_id=0 AND scope_type='global' AND scope_id=0",
@@ -1197,6 +1294,15 @@ async fn sender_admission() -> Result<std::process::ExitCode> {
         "only its own refused check",
     )
     .await?;
+    expect_exchanges(
+        db,
+        1,
+        CHALLENGE_ID,
+        &[("webhook.check", 200, None, 1)],
+        "the accepted check, not the refused ones",
+    )
+    .await?;
+    expect_exchanges(db, 2, CHALLENGE_ID, &[], "nothing").await?;
     expect(
         "webhook challenge on POST-only handler refused",
         request(
