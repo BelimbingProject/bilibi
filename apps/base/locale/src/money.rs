@@ -68,3 +68,39 @@ pub fn unit_price(price: Decimal, places: u32) -> String {
 pub fn money_in_full(amount: Decimal, places: u32) -> String {
     money(amount, amount.normalize().scale().max(places))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn amount(text: &str) -> Decimal {
+        text.parse().unwrap()
+    }
+
+    #[test]
+    fn half_a_unit_rounds_away_from_zero() {
+        for (exact, places, rounded) in [
+            ("0.125", 2, "0.13"),
+            ("-0.125", 2, "-0.13"),
+            ("0.135", 2, "0.14"),
+            ("0.1249", 2, "0.12"),
+            ("2.5", 0, "3"),
+            ("1.0005", 3, "1.001"),
+            ("7", 2, "7.00"),
+            ("-0.001", 2, "0.00"),
+        ] {
+            assert_eq!(round_money(amount(exact), places).to_string(), rounded);
+        }
+    }
+
+    #[test]
+    fn shown_money_keeps_its_places_and_groups() {
+        assert_eq!(money(amount("-1234.565"), 2), "-1,234.57");
+        assert_eq!(money(amount("999999.995"), 2), "1,000,000.00");
+        assert_eq!(money(amount("1234.5"), 0), "1,235");
+        assert_eq!(unit_price(amount("47.6"), 2), "47.60");
+        assert_eq!(unit_price(amount("0.0125"), 2), "0.0125");
+        // An issued figure is shown in full, never rounded again.
+        assert_eq!(money_in_full(amount("1.23456"), 2), "1.23456");
+    }
+}

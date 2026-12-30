@@ -73,6 +73,14 @@ if [[ ! -x "$app" ]]; then
   exit 1
 fi
 
+# After the build, in its profile, so Cargo compiles only the tested crates again.
+step 'Small tests of money and permission rules'
+if [[ "$build" == release ]]; then
+  python3 scripts/check.py test --release
+else
+  python3 scripts/check.py test
+fi
+
 step 'Browser write contracts are available to AI Connect'
 "$app" page-writes
 
