@@ -42,7 +42,7 @@ Use `NotificationBoundary::installation_owner` inside the mutation transaction w
 
 ## To-do sources
 
-**Register one source per kind of work.** The bell and `core.user.todo.list` both call `NotificationBoundary::todos`. The owner reads live work, decides who may see it and supplies the next action. Opening the bell and marking a notification read never complete work.
+**Register one source per kind of work.** The bell, My work and `core.user.todo.list` call `NotificationBoundary::todos`. The owner reads live work, decides who may see it and supplies the next action. Opening the bell and marking a notification read never complete work.
 
 In the service factory call `NotificationBoundary::register_todos` with a `TodoSource`. Give it a unique stable `key` such as `core.activity`, a short `label` and one `role`.
 

@@ -1,5 +1,5 @@
-//! One live worklist for the shell and agent reads. Owners enforce eligibility
-//! before filtering, counting or disclosing any values.
+//! One live worklist for the shell, My work and agent reads. Owners enforce
+//! eligibility before filtering, counting or disclosing any values.
 use super::{local_path, NotificationBoundary};
 use bilibi_database::{Db, Error, Result};
 use bilibi_security::Scope;
