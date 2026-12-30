@@ -351,7 +351,20 @@ fn css() -> Cow<'static, str> {
     source!("app.css", include_str!(env!("BILIBI_EMBEDDED_CSS")))
 }
 fn live_js() -> Cow<'static, str> {
-    let script = source!("live.js", include_str!("../assets/live.js"));
+    // One function cut into files, so they are joined with nothing between.
+    let script = [
+        source!("live.js", include_str!("../assets/live.js")),
+        source!("live_replies.js", include_str!("../assets/live_replies.js")),
+        source!("live_patch.js", include_str!("../assets/live_patch.js")),
+        source!("live_intents.js", include_str!("../assets/live_intents.js")),
+        source!(
+            "live_navigation.js",
+            include_str!("../assets/live_navigation.js")
+        ),
+    ]
+    .iter()
+    .map(AsRef::as_ref)
+    .collect::<String>();
     Cow::Owned(
         script
             .replace(
