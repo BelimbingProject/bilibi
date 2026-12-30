@@ -301,7 +301,7 @@ A spec declared with `UploadSpec::resumable(name, max_file_size)` (issue 141) su
 The location hook is `bilibi_ui::LocationAction` (`apps/base/ui/src/forms.rs`, macro
 `forms::location_action`), since a Domain owns no JavaScript. The owner
 renders a button with its event, label and any `value(key, value)` pairs the
-event should carry; the `LocationAction` hook (`apps/base/ui/assets/hooks.js`)
+event should carry; the `LocationAction` hook (`apps/base/ui/assets/widgets.js`)
 asks `navigator.geolocation` on click (high accuracy, no cached fix, 15 s
 unless `timeout_ms` says otherwise) and raises one `bilibi:event` per click:
 the values plus `latitude`, `longitude` and `accuracy` (metres), or the values

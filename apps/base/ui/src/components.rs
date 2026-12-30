@@ -923,7 +923,7 @@ pub struct AppFrame<'a> {
 /// now ("Source: manual · Unverified"), so a closed fold still reads true.
 /// It is a native `<details>`; the live patcher keeps the open state the
 /// person gave it, so `open` only decides the first render, and the `Fold`
-/// hook (`assets/hooks.js`) opens it whenever `open` turns true later, which
+/// hook (`assets/widgets.js`) opens it whenever `open` turns true later, which
 /// is how an error inside it is never hidden.
 #[derive(Template, Debug, Default)]
 #[template(
@@ -942,7 +942,7 @@ pub struct Fold<'a> {
 /// or rarely used part of a page ("Move to a new phone?"). Use it instead of a
 /// `Fold` inside a `Card`. `title` names it, `summary` says what it holds now,
 /// and `card_actions` float at the right of the header without toggling it.
-/// `id` names the `<details>`, so the `Fold` hook (`assets/hooks.js`) keeps the
+/// `id` names the `<details>`, so the `Fold` hook (`assets/widgets.js`) keeps the
 /// person's open state across patches and opens it whenever `open` turns true,
 /// which is how an error inside it is never hidden; the surface is `{id}-card`.
 #[derive(Template, Debug, Default)]

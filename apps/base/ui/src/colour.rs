@@ -1,7 +1,7 @@
 //! Colour choices use theme-role chips.
 //! Each choice is the banner surface, border and text colour, with the name
 //! inside the chip. The native select owns submission, reset and disabled
-//! state; `ColourInput` in hooks.js adds the chip list, keeping the select
+//! state; `ColourInput` in colour_input.js adds the chip list, keeping the select
 //! as a no-script fallback.
 use crate::{Field, InputKind, StatusKind};
 use askama::Template;

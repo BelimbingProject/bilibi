@@ -153,7 +153,7 @@ ui-icon-button grid shrink-0 place-items-center transition focus-visible:outline
 {% endmacro %}
 
 {#- A copy icon for a text the person pastes elsewhere. It must sit inside an
-    element with data-hook="ClipboardCopy" (assets/hooks.js): the hook writes
+    element with data-hook="ClipboardCopy" (assets/clipboard.js): the hook writes
     the clipboard and turns the glyph into a check named "Copied" for a
     moment. A refused copy changes nothing and nothing goes to the server. -#}
 {% macro copy_button(id, text, label="Copy") %}

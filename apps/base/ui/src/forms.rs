@@ -231,7 +231,7 @@ fn join_classes(fixed: &str, extra: &str) -> String {
 /// as "6 Nov 2026" (`bilibi_datetime`'s format), a `datetime-local`
 /// `yyyy-mm-ddTHH:MM` as "6 Nov 2026, 14:30" and a `time` as "14:30";
 /// anything else (a refused entry sent back with its error) as given.
-/// `DateInput` in `assets/hooks.js` writes the same.
+/// `DateInput` in `assets/date_input.js` writes the same.
 pub(crate) fn date_text(kind: &str, value: &str) -> String {
     let shown = match kind {
         "datetime-local" => jiff::civil::DateTime::strptime("%Y-%m-%dT%H:%M", value)
@@ -336,7 +336,7 @@ impl InputKind {
     }
 
     /// A date, a date and time, or a time: drawn as the shared typed box
-    /// (`DateInput` in `assets/hooks.js`), never the browser's own control.
+    /// (`DateInput` in `assets/date_input.js`), never the browser's own control.
     pub fn is_date(&self) -> bool {
         matches!(self, Self::Date | Self::DatetimeLocal | Self::Time)
     }
@@ -858,7 +858,7 @@ impl Field {
 
     /// What the date box shows for this field's `yyyy-mm-dd` value: the one
     /// date format, "6 Nov 2026" (`bilibi_datetime`'s `DATE`, and `DateInput`
-    /// in `assets/hooks.js`). A value that is not a date (a refused entry
+    /// in `assets/date_input.js`). A value that is not a date (a refused entry
     /// sent back with its error) is shown as typed.
     pub fn date_text(&self) -> String {
         date_text(self.kind.name(), &self.value)
@@ -1965,7 +1965,7 @@ impl Form<'_> {
 }
 
 /// A button that asks the browser for its position before raising its event
-/// The `LocationAction` hook (`assets/hooks.js`) keeps the button
+/// The `LocationAction` hook (`assets/widgets.js`) keeps the button
 /// busy with `working` while the browser locates, then with `sending` (when
 /// given) until the page answers, and raises `event` once per click with the
 /// control's `values` plus `latitude`, `longitude` and `accuracy` (metres), or

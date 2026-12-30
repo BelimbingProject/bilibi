@@ -13,7 +13,7 @@
 //!   small to see and for every row when a chart windows or groups a tail into
 //!   `"Other"`.
 //! - An axis chart keeps 1:1 user units (one unit is one px) so `text-xs`
-//!   (11 px) labels never scale. The browser (`ChartFit` in `assets/hooks.js`)
+//!   (11 px) labels never scale. The browser (`ChartFit` in `assets/chart_fit.js`)
 //!   fits the plot to its card width and turns or thins labels to avoid
 //!   overlap, scrolling horizontally only when categories need more width than
 //!   the container holds, up to 3,200 px. Past the category cap, a date axis

@@ -62,7 +62,7 @@
     a <dialog> inside the form, so its controls still post with the form and
     the patcher keeps it open across replies; on a wide screen CSS draws it as
     `contents` (`[data-filter-sheet]` in assets/css/components.css). The FilterSheet
-    hook (assets/hooks.js) only opens, closes and resets. -#}
+    hook (assets/filter_sheet.js) only opens, closes and resets. -#}
 {% macro filter_toolbar(toolbar) %}
 <form id="{{ toolbar.id }}" data-event="{{ toolbar.event }}" data-change data-hook="FilterSheet" class="ui-compact-controls mb-2 flex flex-wrap items-start gap-x-3 gap-y-2{% if !toolbar.class.is_empty() %} {{ toolbar.class }}{% endif %}"{% if !toolbar.target.is_empty() %} data-target="{{ toolbar.target }}"{% endif %}>
 {% for control in toolbar.controls %}{% if control.is_search() %}{% call toolbar_control(control=control) %}{% endcall %}{% endif %}{% endfor %}
