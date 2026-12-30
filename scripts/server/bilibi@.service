@@ -38,7 +38,10 @@ ReadWritePaths=/proc/sys/user
 # allows them (server/bilibi.apparmor). "-" lets hosts without AppArmor start.
 AppArmorProfile=-bilibi
 ProtectControlGroups=yes
-RestrictSUIDSGID=yes
+# No RestrictSUIDSGID: it makes systemd refuse openat2, which Bubblewrap needs
+# since 0.12 (Debian's update, Arch), so the PDF reader could not start. It would
+# add little: NoNewPrivileges stops set-user-ID programs from raising this
+# service, and other accounts cannot enter the folders it may write.
 LockPersonality=yes
 
 [Install]
