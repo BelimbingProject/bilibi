@@ -530,7 +530,9 @@ impl Search {
                 .iter()
                 .filter_map(|kind| {
                     let record_kind = kind.record_kind?;
-                    if !standing.admits(kind.access) {
+                    // A checked kind's source lists rows its owner refuses, so
+                    // matching its titles would count and exclude by them.
+                    if kind.decl.checked || !standing.admits(kind.access) {
                         return None;
                     }
                     let table = catalog.table(kind.id)?;

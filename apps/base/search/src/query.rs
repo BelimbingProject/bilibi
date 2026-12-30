@@ -20,7 +20,7 @@ pub const MAX_WORDS: usize = 8;
 pub const MAX_KIND_HITS: i64 = 500;
 /// The most matches of a checked kind put to its owner in one search; past
 /// them its count says "or more".
-pub const MAX_CHECKED: i64 = 2_000;
+pub const MAX_CHECKED: usize = 2_000;
 /// The fewest digits a query needs before phone-like fields match it:
 /// `2024` is a year, `77221900` a phone number.
 pub const MIN_DIGITS: usize = 6;
@@ -631,22 +631,21 @@ fn grouped(filter: &str) -> String {
     )
 }
 
-/// One checked kind's matches, keys only, best first: `limit` of them after
-/// the first `offset`, for its owner to check before the kind is counted and
-/// listed. Binds `$1` to `$11` as [`suggestions`] does.
+/// One checked kind's matches, keys only, best first, for its owner to check
+/// before the kind is counted and listed: at most one past [`MAX_CHECKED`],
+/// which tells that there are more. Binds `$1` to `$11` as [`suggestions`]
+/// does.
 pub fn candidates(
     planned: &Planned<'_>,
-    limit: i64,
-    offset: i64,
     lookup: Lookup<'_>,
     related_targets: &[RelatedTarget<'_>],
     survivors_sql: &str,
 ) -> String {
     format!(
-        "{} SELECT id FROM hits {ORDER} OFFSET {offset}",
+        "{} SELECT id FROM hits {ORDER}",
         hits(
             std::slice::from_ref(planned),
-            offset + limit,
+            MAX_CHECKED as i64 + 1,
             lookup,
             related_targets,
             survivors_sql

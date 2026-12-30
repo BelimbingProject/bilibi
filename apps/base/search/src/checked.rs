@@ -34,20 +34,7 @@ impl Search {
     ) -> Result<Option<Vec<Checked>>> {
         let mut allowed = Vec::new();
         for plan in planned.iter().filter(|plan| plan.kind.decl.checked) {
-            let (lookup, targets, survivors_sql, params) = inputs;
-            match self
-                .checked(
-                    tx,
-                    scope,
-                    plan,
-                    need,
-                    lookup,
-                    targets,
-                    survivors_sql,
-                    params,
-                )
-                .await?
-            {
+            match self.checked(tx, scope, plan, need, inputs).await? {
                 Some(checked) => allowed.push(checked),
                 None => return Ok(None),
             }
@@ -55,77 +42,60 @@ impl Search {
         Ok(Some(allowed))
     }
 
-    /// Puts one checked kind's matches to its record owner, best first and a
-    /// batch at a time, until `need` are readable, the matches run out or
-    /// [`query::MAX_CHECKED`] were asked about. `None` when the matches are
-    /// too many to rank within the bounds.
-    pub(crate) async fn checked(
+    /// Ranks one checked kind's matches once, then puts them to its record
+    /// owner, best first and a batch at a time, until `need` are readable, the
+    /// matches run out or [`query::MAX_CHECKED`] were asked about. `None` when
+    /// the matches are too many to rank within the bounds.
+    async fn checked(
         &self,
         tx: &tokio_postgres::Transaction<'_>,
         scope: &Scope,
         plan: &Planned<'_>,
         need: i64,
-        lookup: query::Lookup<'_>,
-        related_targets: &[query::RelatedTarget<'_>],
-        survivors_sql: &str,
-        params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+        (lookup, related_targets, survivors_sql, params): Inputs<'_, '_>,
     ) -> Result<Option<Checked>> {
         let record_kind = plan.kind.record_kind.ok_or(Error::Internal)?;
-        // The search box needs a few; a results page counts up to its bound.
-        let mut batch = (need * 4).clamp(20, query::MAX_KIND_HITS);
-        let mut targets = match plan.kind.decl.related {
+        let targets = match plan.kind.decl.related {
             Some(_) => related_targets,
             None => &[],
         };
+        let related = !targets.is_empty();
+        let sql = query::candidates(plan, lookup, targets, survivors_sql);
+        let mut rows = query::execute(tx, scope, &sql, params, related).await?;
+        if rows.is_none() && related {
+            // As the search itself does: direct matches only.
+            let sql = query::candidates(plan, lookup, &[], survivors_sql);
+            rows = query::execute(tx, scope, &sql, params, false).await?;
+        }
+        let Some(rows) = rows else {
+            return Ok(None);
+        };
+        let mut ids: Vec<String> = rows
+            .iter()
+            .map(|row| row.try_get(0))
+            .collect::<std::result::Result<_, _>>()?;
+        let past = ids.len() > query::MAX_CHECKED;
+        ids.truncate(query::MAX_CHECKED);
+        let need = usize::try_from(need).map_err(|_| Error::Internal)?;
+        // The search box needs a few; a results page counts up to its bound.
+        let most = query::MAX_KIND_HITS as usize;
+        let mut batch = (need * 4).clamp(20, most);
         let mut keys = Vec::new();
-        let mut asked = 0i64;
-        loop {
-            let limit = batch.min(query::MAX_CHECKED - asked);
-            let rows = match query::execute(
-                tx,
-                scope,
-                &query::candidates(plan, limit, asked, lookup, targets, survivors_sql),
-                params,
-                !targets.is_empty(),
-            )
-            .await?
-            {
-                Some(rows) => rows,
-                None if !targets.is_empty() => {
-                    // As the search itself does: direct matches only, ranked afresh.
-                    targets = &[];
-                    keys.clear();
-                    asked = 0;
-                    batch = (need * 4).clamp(20, query::MAX_KIND_HITS);
-                    continue;
-                }
-                None => return Ok(None),
-            };
-            let ids: Vec<String> = rows
-                .iter()
-                .map(|row| row.try_get(0))
-                .collect::<std::result::Result<_, _>>()?;
+        let mut rest = &ids[..];
+        while !rest.is_empty() && keys.len() < need {
+            let (asked, later) = rest.split_at(batch.min(rest.len()));
             let readable = self
                 .records
-                .readable_many(tx, scope, record_kind, &ids)
+                .readable_many(tx, scope, record_kind, asked)
                 .await?;
-            asked += ids.len() as i64;
-            keys.extend(ids.iter().filter(|id| readable.contains(*id)).cloned());
-            if keys.len() as i64 >= need || (ids.len() as i64) < limit {
-                return Ok(Some(Checked {
-                    kind: plan.kind.id,
-                    keys,
-                    more: false,
-                }));
-            }
-            if asked >= query::MAX_CHECKED {
-                return Ok(Some(Checked {
-                    kind: plan.kind.id,
-                    keys,
-                    more: true,
-                }));
-            }
-            batch = (batch * 2).min(query::MAX_KIND_HITS);
+            keys.extend(asked.iter().filter(|id| readable.contains(*id)).cloned());
+            rest = later;
+            batch = (batch * 2).min(most);
         }
+        Ok(Some(Checked {
+            kind: plan.kind.id,
+            more: past && keys.len() < need,
+            keys,
+        }))
     }
 }

@@ -368,6 +368,42 @@ async fn main() -> Result<(), Failure> {
         "the admin's quarry count stops at the usual bound",
         count(&page) == (500, true) && titles(&page).len() == 20,
     )?;
+
+    // Two activities of the manager's point at the withheld note: neither the
+    // count on a page without them nor an excluded word may tell its name.
+    let company = manager.current_company().ok_or("no company")?.get();
+    client
+        .execute(
+            "INSERT INTO principal_capabilities (tenant_id,user_id,capability,is_allowed) VALUES ($1,$2,'core.activity.view',true)
+             ON CONFLICT (tenant_id,user_id,capability) DO UPDATE SET is_allowed = EXCLUDED.is_allowed",
+            &[&tenant, &withheld],
+        )
+        .await?;
+    client
+        .execute(
+            "INSERT INTO core_activities(tenant_id,company_id,subject,status,related_kind,related_id,shared,assignee_user_id,created_by,starts_at,ends_at)
+             SELECT $1,$2,'Site visit ' || n,'scheduled',$4,(SELECT id::text FROM reference_checked_notes WHERE title='Harbour crane invoice'),false,$3,$3,now()+interval '1 hour',now()+interval '2 hours' FROM generate_series(1,2) n",
+            &[&tenant, &company, &withheld, &NOTE_KIND],
+        )
+        .await?;
+    let past = search
+        .find(db, &manager, "invoice", Some("activities"), 9, 20)
+        .await?;
+    prove(
+        "a page past the end counts no activity by its withheld note's name",
+        past.hits.is_empty() && past.total(Some("activities")) == 0,
+    )?;
+    let excluded = search
+        .find(db, &manager, "visit -invoice", Some("activities"), 1, 20)
+        .await?;
+    prove(
+        "excluding a word of the withheld note's name hides none of its activities",
+        excluded.hits.len() == 2
+            && excluded
+                .hits
+                .iter()
+                .all(|hit| !hit.detail.iter().any(|line| line.contains("invoice"))),
+    )?;
     println!("checked-kinds walkthrough: all checks passed");
     Ok(())
 }
