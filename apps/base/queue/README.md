@@ -78,11 +78,12 @@ One failed heartbeat (a database error) does not end the attempt if the next bea
 A slot or the endings loop that ends while the process runs, by a panic or an unexpected return, is started again after a poll interval. The log names which loop and the cause. Shutdown is not that end: the loop returns because the process is stopping, often before the supervisor notices the watch, and that return is not logged and not restarted.
 
 A slot that ran a job claims the next at once, so a busy process is not capped at
-one job a second per slot; it waits a poll interval only when it claimed nothing
-(or hit an error). A job that failed waits in the database (`available_at`, the
+one job a second per slot; it waits only when it claimed nothing (or hit an error). A job that failed waits in the database (`available_at`, the
 retry backoff), so claiming at once never runs it early.
 
-Every slot polls once a second when idle. A poll reads expired leases
+Idle slots do not each poll: one of them watches the queue for all, with one statement a second (`store::next_due`), and opens the claim transaction only when a job is due, a lease ran out or a waiting job came from an AI connection. When it claims a job, the next idle slot takes the watch and looks at once, so a burst still fills every slot. A committed enqueue, retry or resume wakes the watching slot in the same process at once, and a job due within the second is claimed when it is due. A job another process queued is found at the next poll.
+
+A claim reads expired leases
 (`base_queue_expired_leases`) and due ordinary jobs (`base_queue_claim_ordinary`), and seeks directly to the oldest job in each FIFO group (`base_queue_tenant_fifo`).
 It considers due times only for those heads and ordinary jobs.
 Both time searches compare with
@@ -269,4 +270,4 @@ Queue's implementation modules are private. Import `Execution`, `Executor`, `Con
 BILIBI_DISPOSABLE_QUEUE_DEMO=yes cargo run -p bilibi-queue --example throughput-walkthrough
 ```
 
-On a fresh disposable database it runs one slot with a one-second poll interval and proves that 30 quick jobs finish in a fraction of 30 seconds, each exactly once; that an idle queue is polled about once a second rather than spun on; that a failing job still waits its backoff before its next attempt and is discarded after its last; and that 250 cancelled jobs with an ending hook are all told in less than one ten-second poll, the loop going straight from one full batch to the next.
+On a fresh disposable database it runs one slot with a one-second poll interval and proves that 30 quick jobs finish in a fraction of 30 seconds, each exactly once; that an idle slot opens no claim; that a failing job still waits its backoff before its next attempt and is discarded after its last; and that 250 cancelled jobs with an ending hook are all told in less than one ten-second poll, the loop going straight from one full batch to the next. With ten slots and a five-second poll it then proves that a committed job starts at once, that ten one-second jobs run together, and that a job due in two seconds runs when it is due.

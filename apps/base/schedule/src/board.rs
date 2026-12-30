@@ -307,12 +307,15 @@ impl Schedule {
         let Ok(latest) = occurrence::latest_scheduled(client, &keys).await else {
             return DueWork::Unknown;
         };
+        let Ok(timings) = self.timings(client, &keys).await else {
+            return DueWork::Unknown;
+        };
         let mut due = false;
         for task in tasks
             .iter()
             .filter(|task| !task.disabled && task.waits_to_delete.is_none() && !task.suppressed)
         {
-            let Ok(timing) = self.timing(client, task.key).await else {
+            let Some(Ok(timing)) = timings.get(task.key) else {
                 return DueWork::Unknown;
             };
             let Ok(previous) = timing.previous(now) else {

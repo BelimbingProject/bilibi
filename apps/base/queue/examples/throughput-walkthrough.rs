@@ -27,6 +27,8 @@ bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 const WORKER: &str = "queue/throughput";
 /// Jobs the quick run enqueues. At one job a second they would take 30 s.
 const JOBS: i64 = 30;
+/// How long a slow job runs.
+const SLOW: Duration = Duration::from_secs(1);
 /// The system principal the ending hook runs as.
 const PRINCIPAL: &str = "queue-throughput";
 /// Cancelled jobs whose owner is told: more than one batch of 100.
@@ -38,7 +40,7 @@ fn allowed(args: Value) -> Result<Value> {
         .filter(|object| object.len() == 1)
         .and_then(|object| object.get("mode"))
         .and_then(Value::as_str);
-    if matches!(mode, Some("quick" | "fail" | "cancel")) {
+    if matches!(mode, Some("quick" | "fail" | "cancel" | "slow")) {
         Ok(args)
     } else {
         Err(Error::Invalid)
@@ -59,6 +61,10 @@ impl Handler for Quick {
         Box::pin(async move {
             match args["mode"].as_str() {
                 Some("fail") => Outcome::Retry("walkthrough_failure"),
+                Some("slow") => {
+                    tokio::time::sleep(SLOW).await;
+                    Outcome::Completed
+                }
                 _ => Outcome::Completed,
             }
         })
@@ -233,10 +239,9 @@ async fn main() -> Result<()> {
         .await?
         .get(0);
     println!("{updates} queue updates in 3 idle seconds");
-    // Each poll tries lease recovery and a claim. Allow up to six polls.
     check(
-        "idle, a slot claims about once a second, not in a loop",
-        (1..=12).contains(&updates),
+        "idle, a slot only looks: it opens no claim until there is something to claim",
+        updates == 0,
     )?;
     client
         .batch_execute("DROP TRIGGER queue_walkthrough_count_update ON base_queue_jobs")
@@ -348,6 +353,80 @@ async fn main() -> Result<()> {
         "every ended job is told, in less than one poll interval",
         waiting >= ENDED && left == 0 && took < poll,
     )?;
+
+    println!("== ten idle slots and a five-second poll: a job does not wait for the poll");
+    let executor = Executor::from_services(
+        &services,
+        &pool,
+        Config {
+            concurrency: 10,
+            poll_interval: Duration::from_secs(5),
+            lease_seconds: 30,
+            max_runtime: Duration::from_secs(30),
+        },
+    )?;
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let running = tokio::spawn(executor.run(stopped));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let mut enqueued = async |mode: &str, count: usize, delay: f64| -> Result<Duration> {
+        let mut tx = boundary
+            .begin(
+                &mut client,
+                actor.mutation_context("queue.throughput.enqueue"),
+            )
+            .await?;
+        let mut jobs = Vec::new();
+        for _ in 0..count {
+            jobs.push(
+                queue
+                    .enqueue_for(&mut tx, &actor, WORKER, json!({"mode":mode}))
+                    .await?
+                    .id(),
+            );
+        }
+        tx.sql()
+            .execute(
+                "UPDATE base_queue_jobs SET available_at=clock_timestamp()+make_interval(secs=>$2) WHERE id=ANY($1)",
+                &[&jobs, &delay],
+            )
+            .await?;
+        tx.commit().await?;
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(20) {
+            let left: i64 = client
+                .query_one(
+                    "SELECT count(*) FROM base_queue_jobs WHERE id=ANY($1) AND state<>'completed'",
+                    &[&jobs],
+                )
+                .await?
+                .get(0);
+            if left == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        Ok(started.elapsed())
+    };
+    let one = enqueued("quick", 1, 0.0).await?;
+    println!("one job finished {one:.2?} after its commit");
+    check(
+        "a committed job wakes the watching slot",
+        one < Duration::from_secs(1),
+    )?;
+    let burst = enqueued("slow", 10, 0.0).await?;
+    println!("ten one-second jobs finished in {burst:.2?}");
+    check(
+        "each slot that takes a job passes the watch on, so ten jobs run together",
+        burst < SLOW * 3,
+    )?;
+    let later = enqueued("quick", 1, 2.0).await?;
+    println!("a job due in two seconds finished after {later:.2?}");
+    check(
+        "a waiting job runs when it is due, not before and not a poll later",
+        (Duration::from_millis(1900)..Duration::from_secs(3)).contains(&later),
+    )?;
+    let _ = stop.send(true);
+    let _ = running.await;
     println!("Throughput walkthrough passed.");
     Ok(())
 }

@@ -332,6 +332,7 @@ impl Queue {
             }
             _ => None,
         };
+        store::wake_on_commit(tx);
         tx.mutate(move |sql|Box::pin(async move {
             let (kind, actor_id, principal, person, organisation, affiliation, company, ai_connection) = match &actor {
                 Actor::User { user, person, organisation, affiliation, company, ai_connection } => ("user", *user, None, *person, *organisation, *affiliation, *company, *ai_connection),

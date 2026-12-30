@@ -94,7 +94,7 @@ impl Resident for SourceReader {
 
 | Event | What happens |
 | --- | --- |
-| Claim | Each process polls once a second and claims due readings with `FOR UPDATE SKIP LOCKED`, up to its capacity, writing its owner label and a fresh lease token |
+| Claim | Each process looks once a second with one statement and, when something is due, claims due readings with `FOR UPDATE SKIP LOCKED`, up to its capacity, writing its owner label and a fresh lease token |
 | Heartbeat | Every 10 seconds (a third of the default 30-second lease), one update renews eligible leases; a follow-up read distinguishes locked leases from lost ones when any did not renew |
 | Owner dies | Its leases run out; readings become due without backoff (`owner_lost` is recorded). Takeover waits for a successful poll by a process that declares the reader and has spare capacity |
 | Lease lost | A confirmed loss cancels the reader immediately; an unproven renewal cancels it before the conservative lease deadline minus grace. `Reading::begin` refuses writes without a live lease |
