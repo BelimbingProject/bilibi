@@ -7,7 +7,9 @@ use crate::{transport::Paths, MANAGE};
 use bilibi_database::Error;
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_monitor::{Check, CheckFuture, CheckService, Problem, ServerCheck, CHECKS};
-use bilibi_settings::{Definition, Editor, ScopeKind, Setting, Settings, ValueType, DEFINITIONS};
+use bilibi_settings::{
+    Definition, Editor, ScopeKind, Setting, Settings, Validator, ValueType, DEFINITIONS,
+};
 use jiff::Timestamp;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -15,6 +17,7 @@ use std::sync::Arc;
 // backup.py reads these from the database; keep its defaults (`SETTINGS`
 // there) equal to these.
 pub(crate) const NIGHTLY: &str = "software.nightly_backup";
+pub(crate) const COPY_FOLDER: &str = "software.backup_copy_folder";
 
 macro_rules! setting {
     ($key:expr, $type:ident, $default:expr, $min:expr, $max:expr, $label:literal, $help:literal) => {
@@ -56,6 +59,20 @@ setting!(
     "Older backups are deleted, but never the last good one (server owner only)."
 );
 
+inventory::submit! { Contribution::new(DEFINITIONS, COPY_FOLDER, Provenance {
+    module: "base/software", source: file!(), line: line!(),
+}, &Setting::Definition(Definition {
+    value_type: ValueType::String, scopes: &[ScopeKind::Global], default: || json!(""),
+    nullable: false, encrypted: false, minimum: None, maximum: None,
+    validator: Some(Validator {
+        accepts: |value: &Value| value.as_str().is_some_and(|path| path.is_empty() ||
+            (path.starts_with('/') && path.len() <= 4096 && !path.chars().any(char::is_control))),
+        message: "Enter an absolute folder path, or leave it blank.",
+    }),
+    editor: Some(Editor { group: "Software", label: "Second backup folder",
+        help: "Enter a folder on another disk, or leave blank.", capability: Some(MANAGE), reveal_duration_ms: 5_000 }),
+})) }
+
 /// Two missed nights. One late night is a server that was off for a while.
 const LATE_SECONDS: i64 = 48 * 3600;
 
@@ -78,7 +95,12 @@ pub(crate) fn read(paths: &Paths) -> Option<Record> {
 
 /// The `nightly_backup` fact of `base.software.status`. `reason` names a file
 /// or a disk of the server, so only accounts that manage software get it.
-pub(crate) fn json(record: Option<&Record>, on: bool, can_manage: bool) -> Value {
+pub(crate) fn json(
+    record: Option<&Record>,
+    on: bool,
+    copy_configured: bool,
+    can_manage: bool,
+) -> Value {
     let Some(Record { facts, written }) = record else {
         return json!({"state": "not_set_up"});
     };
@@ -91,9 +113,17 @@ pub(crate) fn json(record: Option<&Record>, on: bool, can_manage: bool) -> Value
     let old = at(good)
         .or(*written)
         .is_none_or(|at| Timestamp::now().as_second() - at.as_second() > LATE_SECONDS);
-    let failed = facts["last_try"]["ok"] == false;
+    let attempt = &facts["last_try"];
+    let pending_too_long = attempt["pending"] == true
+        && at(attempt)
+            .is_none_or(|at| Timestamp::now().as_second() - at.as_second() > LATE_SECONDS);
+    let copy_failed = attempt["copy_failed"] == true && copy_configured;
+    let failed = (attempt["ok"] == false && (attempt["copy_failed"] != true || copy_configured))
+        || (pending_too_long && copy_configured);
+    let copy_unsupported = copy_configured && facts["copy_supported"] != true;
     let state = match (on, failed, old, good.is_object()) {
         (false, ..) => "off",
+        _ if copy_unsupported => "copy_unavailable",
         (_, true, ..) => "failed",
         (_, _, true, _) => "late",
         (.., true) => "good",
@@ -103,6 +133,7 @@ pub(crate) fn json(record: Option<&Record>, on: bool, can_manage: bool) -> Value
         "state": state,
         "last_good": good.is_object().then(|| json!({"at": good["at"], "bytes": good["bytes"], "files": good["files"]})),
         "last_try_at": facts["last_try"]["at"],
+        "copy_failed": copy_failed,
     });
     if can_manage && state == "failed" {
         nightly["reason"] = facts["last_try"]["message"].clone();
@@ -122,24 +153,45 @@ impl Check for Watched {
             let Some(paths) = &self.paths else {
                 return Ok(None);
             };
-            let on = {
+            let (on, copy_configured) = {
                 let client = db.get().await?;
-                self.settings
+                let on = self
+                    .settings
                     .get_global(&**client, NIGHTLY)
                     .await
                     .map_err(|_| Error::Internal)?
-                    .as_bool()
-                    .unwrap_or(true)
+                    != false;
+                let folder = self
+                    .settings
+                    .get_global(&**client, COPY_FOLDER)
+                    .await
+                    .map_err(|_| Error::Internal)?;
+                (on, folder.as_str().is_some_and(|value| !value.is_empty()))
             };
             // The Software page's judgement, so the two never disagree.
-            let title = match json(read(paths).as_ref(), on, false)["state"].as_str() {
+            let state = json(read(paths).as_ref(), on, copy_configured, true);
+            let title = match state["state"].as_str() {
+                Some("copy_unavailable") => "The second backup copy is not active",
+                Some("failed") if state["copy_failed"] == true => "The second backup copy failed",
                 Some("failed") => "The last backup failed",
                 Some("late") => "No backup in the last two days",
                 _ => return Ok(None),
             };
             Ok(Some(Problem {
                 title: title.into(),
-                body: format!("On the server, run: sudo bilibi backup {}", paths.name),
+                body: if state["state"] == "copy_unavailable" {
+                    "Update the server tools to start the second backup copy.".into()
+                } else if state["copy_failed"] == true {
+                    format!(
+                        "{} On the server, run: sudo bilibi backup {}",
+                        state["reason"]
+                            .as_str()
+                            .unwrap_or("Check the second backup folder."),
+                        paths.name
+                    )
+                } else {
+                    format!("On the server, run: sudo bilibi backup {}", paths.name)
+                },
             }))
         })
     }

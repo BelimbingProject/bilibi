@@ -11,6 +11,7 @@ use bilibi_ui::{ActionLink, Alert, Html, StatusKind};
 use serde_json::Value;
 
 const GUIDE: &str = "https://github.com/BelimbingProject/bilibi/blob/main/docs/server-install.md#backup-and-restore";
+const UPDATE_GUIDE: &str = "https://github.com/BelimbingProject/bilibi/blob/main/docs/backup-and-restore.md#update-server-tools";
 
 /// The value of "Last good backup", or `None` on a development run.
 pub(super) fn last(display: &DisplayContext, status: &Value) -> Result<Option<Html>> {
@@ -48,25 +49,45 @@ pub(super) fn problem(status: &Value, paths: Option<&Paths>, can_manage: bool) -
     let nightly = &status["nightly_backup"];
     let what = match text(&nightly["state"]) {
         "not_set_up" => "This server has no nightly backup.",
+        "copy_unavailable" => "The second backup copy is not active.",
+        "failed" if nightly["copy_failed"] == true => "The second backup copy failed.",
         "failed" => "The last backup failed.",
         "late" => "This server has no backup from the last two days.",
         _ => return Ok(Html::EMPTY),
     };
-    let mut body = Html::text(what);
+    let reason = nightly["reason"].as_str();
+    let copy_reason = can_manage && nightly["state"] == "failed" && nightly["copy_failed"] == true;
+    let mut body = Html::text(if copy_reason {
+        reason.unwrap_or(what)
+    } else {
+        what
+    });
     let mut command = Html::EMPTY;
     if !can_manage {
         body.push(&Html::text(" Tell the server owner."));
-    } else if nightly["state"] == "not_set_up" {
+    } else if nightly["state"] == "not_set_up" || nightly["state"] == "copy_unavailable" {
         body.push(&Html::text(" "));
         body.push(&render(ActionLink {
             id: "software-backup-setup",
-            href: GUIDE,
-            title: "Set up nightly backup",
-            body: Html::text("Set up nightly backup"),
+            href: if nightly["state"] == "copy_unavailable" {
+                UPDATE_GUIDE
+            } else {
+                GUIDE
+            },
+            title: if nightly["state"] == "copy_unavailable" {
+                "Update server tools"
+            } else {
+                "Set up nightly backup"
+            },
+            body: Html::text(if nightly["state"] == "copy_unavailable" {
+                "Update server tools"
+            } else {
+                "Set up nightly backup"
+            }),
             ..ActionLink::default()
         })?);
     } else {
-        if let Some(reason) = nightly["reason"].as_str() {
+        if let (false, Some(reason)) = (copy_reason, reason) {
             body.push(&Html::text(&format!(" {reason}")));
         }
         let name = paths.map_or("production", |paths| paths.name.as_str());

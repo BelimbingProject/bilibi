@@ -1611,7 +1611,7 @@ dialog .ui-form > [data-form-actions] {
 
   /* An in-place editor takes the field's width: left to shrink, its text
    * wrapped word by word and its pencil squeezed to a sliver. */
-  .flex-table:not([data-phone-table]) [data-viewport] td[data-phone-role="field"] > [data-hook="InlineEdit"] {
+  .flex-table:not([data-phone-table]) [data-viewport] td[data-phone-role="field"] > :is([data-hook="InlineEdit"], [data-hook="InlineForm"]) {
     flex: 1 1 0%;
   }
 

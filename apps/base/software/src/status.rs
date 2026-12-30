@@ -188,9 +188,14 @@ impl Software {
             }
             let plugins = jobs::plugins_json(&**client, tenant).await?;
             let on = self.settings.get_global(&**client, backup::NIGHTLY).await? != false;
+            let copy_folder = self
+                .settings
+                .get_global(&**client, backup::COPY_FOLDER)
+                .await?;
+            let copy_configured = copy_folder.as_str().is_some_and(|value| !value.is_empty());
             let nightly = disk
                 .as_ref()
-                .map(|disk| backup::json(disk.backup.as_ref(), on, can_manage));
+                .map(|disk| backup::json(disk.backup.as_ref(), on, copy_configured, can_manage));
             (instance, job, undo, backups, keep, plugins, recent, nightly)
         };
         let (release_trust, uploads, installed_asset) = match disk {

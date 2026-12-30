@@ -13,4 +13,5 @@ ExecStart=/opt/bilibi/install-server.sh backup %i --if-due
 Nice=15
 IOSchedulingClass=idle
 PrivateTmp=yes
-ProtectHome=yes
+# The owner may select a mounted folder under /home for the second copy.
+ProtectHome=no
