@@ -31,6 +31,17 @@ pub(super) fn no_origin(site: Option<&Site>) -> &'static str {
     }
 }
 
+/// The address and its copy button, never broken apart on a wide screen: the
+/// other columns wrap instead.
+#[derive(Template)]
+#[template(
+    source = r#"<span class="sm:whitespace-nowrap">{{ line }}</span>"#,
+    ext = "html"
+)]
+struct AddressLine {
+    line: Html,
+}
+
 /// The datetime tag through the shared instant markup.
 #[derive(Template)]
 #[template(
@@ -98,7 +109,7 @@ impl SitePage {
                         text: address,
                         label: "Copy address",
                     })?);
-                    line
+                    render(AddressLine { line })?
                 }
                 None => Html::text(no_origin(site)),
             };
