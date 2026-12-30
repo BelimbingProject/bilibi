@@ -4,7 +4,7 @@
 
 ## The short version
 
-Publish your application's protected `app-vX.Y.Z` tag, then download its setup archive, installer and server-tools assets. Verify `bilibi-server-tools.tar.gz` before you extract or run its root-owned script. Pin one release proof policy per instance: GitHub artifact attestations, or the operator's Ed25519 public key for builds from any CI. The runtime needs neither Cargo nor a Rust compiler; Production receives the tested programs and never builds them. On a fresh Ubuntu, Debian, Rocky Linux 10 or RHEL 10 server, a GitHub-attested application uses:
+Publish your application's protected `app-vX.Y.Z` tag, then download its setup archive, installer and server-tools assets. Verify `bilibi-server-tools.tar.gz` before you extract or run its root-owned script. Pin one release proof policy per instance: GitHub artifact attestations, or the operator's Ed25519 public key for builds from any CI. The runtime needs neither Cargo nor a Rust compiler; Production receives the tested programs and never builds them. On a fresh Ubuntu, Debian, Rocky Linux 10, RHEL 10 or Omarchy server, a GitHub-attested application uses:
 
 ```sh
 sudo scripts/install-server.sh create production --role production --site app.example.com --public-site shop.example.com
@@ -91,24 +91,34 @@ You may already have questions: where do the files go, how does a page know it i
 
 ## Supported systems
 
-The installer supports Ubuntu, Debian, Rocky Linux 10 and RHEL 10 on a systemd server.
+The installer supports Ubuntu, Debian, Rocky Linux 10, RHEL 10 and Omarchy (Arch Linux) on a systemd server.
 
-On Ubuntu and Debian, it installs PostgreSQL 18 from the official PostgreSQL APT repository and Caddy from the official Caddy repository. On Rocky Linux and RHEL, it installs PostgreSQL 18 from PGDG, including the contrib package used by migrations (`btree_gist`, `unaccent`), and Caddy from the official Caddy COPR repository.
+On Ubuntu and Debian, it installs PostgreSQL 18 from the official PostgreSQL APT repository when the system has none of its own, and Caddy from the system's own packages. On Rocky Linux and RHEL, it installs PostgreSQL 18 from PGDG, including the contrib package used by migrations (`btree_gist`, `unaccent`), and Caddy from the official Caddy COPR repository. On Omarchy and Arch Linux, both come from the system's own packages.
 
 Rocky Linux and RHEL keep SELinux enforcing. The installer labels Bilibi's writable folders and Caddy's waiting page, and it allows Caddy to connect to the local Bilibi service. It stops with instructions if SELinux is disabled or permissive.
 
-On Rocky Linux and RHEL, the installer starts firewalld without removing or changing existing services. It adds only the standard `http` and `https` services. The Bilibi backend remains bound to `127.0.0.1` and is not opened in the firewall.
+On Rocky Linux and RHEL, the installer starts firewalld without removing or changing existing services. It adds only the standard `http` and `https` services. The Bilibi backend remains bound to `127.0.0.1` and is not opened in the firewall. On Omarchy, whose `ufw` firewall is on from the start, it opens the same two web ports.
 
-Each system below was set up from an empty official cloud image in a real virtual machine, booted with its own kernel. The installed service then read text from real PDFs, refused bad files and applied the scanner rules.
+**On Omarchy and Arch Linux:**
 
-| System | `create` | PDF text under the service |
+- Update the system first (`omarchy update`, or `pacman -Syu`). `create` never updates it for you, and stops with this advice when a package is too old to download.
+- Before an update that brings a new PostgreSQL major version, take a [backup](backup-and-restore.md). PostgreSQL does not start on the older data until you move it; Bilibi needs PostgreSQL 18.
+- Omarchy asks for its disk passphrase at every start, so Bilibi waits for a person after a reboot. To start unattended, turn on Passwordless Login under Setup › Security. The disk then unlocks by itself, so its encryption no longer protects a stolen machine.
+
+Each system below was tested in a real virtual machine, booted with its own kernel from the system's official image: `create`, a signed release and the installer service, a backup, and a reboot, after which Bilibi answered over HTTPS again. The installed service then read text from real PDFs, refused bad files and applied the scanner rules.
+
+| System | Bilibi in service, also after a reboot | PDF text under the service |
 | --- | --- | --- |
+| Omarchy 4.6, installed from its own installer image | works | works |
+| Arch Linux | works | works |
 | Ubuntu 26.04 | works | works |
 | Ubuntu 24.04 | works | works |
 | Debian 13 | works | works |
 | Debian 12 | works | works |
 | Rocky Linux 10 | works | works |
 | RHEL 10 | not tested; it uses the Rocky Linux path | not tested |
+
+These tests used a certificate Caddy makes itself (`--tls internal`), because the machines had no public address, and x86-64 processors only.
 
 `create` installs Poppler and Bubblewrap for the PDF reader. Where AppArmor 4 is on (Ubuntu, Debian 13), it also loads the profile `/etc/apparmor.d/bilibi`, which lets the Bilibi service build [the reader's sandbox](../apps/base/media/README.md#text-from-an-unsaved-pdf). The server's rule stays on for every other program.
 
@@ -189,7 +199,7 @@ The installer adds Caddy's Cloudflare DNS module and stores the token only in `/
 
 Caddy keeps serving other instances while one is created or changed: the installer reloads it, and restarts it only when a token file, the systemd override or the Caddy binary changed.
 
-The Cloudflare module makes `/usr/bin/caddy` a custom build, so a normal package update would replace it with the stock build and Caddy would then fail on the `dns cloudflare` directive. The installer therefore holds the `caddy` package whenever you use `--tls cloudflare` (`apt-mark hold caddy` on Ubuntu and Debian, `dnf versionlock` on Rocky Linux and RHEL).
+The Cloudflare module makes `/usr/bin/caddy` a custom build, so a normal package update would replace it with the stock build and Caddy would then fail on the `dns cloudflare` directive. The installer therefore holds the `caddy` package whenever you use `--tls cloudflare` (`apt-mark hold caddy` on Ubuntu and Debian, `dnf versionlock` on Rocky Linux and RHEL, `IgnorePkg` in `/etc/pacman.conf` on Omarchy and Arch Linux).
 
 To update Caddy:
 

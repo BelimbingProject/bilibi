@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Set up a Bilibi server: one or more instances (dev, staging, production) under
 # /opt/bilibi, each with its own database, system service, address and release
-# folders. Run as root on Ubuntu, Debian, Rocky Linux 10 or RHEL 10. Safe to
-# rerun: it keeps what exists.
+# folders. Run as root on Ubuntu, Debian, Rocky Linux 10, RHEL 10 or Omarchy
+# (Arch Linux). Safe to rerun: it keeps what exists.
 # The layout, and why it is this way, is in docs/server-install.md.
 #
 #   install-server.sh create <instance> --role dev|staging|production --site <staff-host> [--public-site <public-host> | --no-public-site] [--staff-bind <address> | --no-staff-bind] [--public-bind <address>] [--port <n>] [--tls internal|cloudflare] [--cloudflare-token-stdin]
@@ -183,7 +183,8 @@ detect_os() {
             [[ ${VERSION_ID%%.*} == 10 ]] || fail "${PRETTY_NAME:-This RHEL-family system} is not supported" 'use Rocky Linux 10 or RHEL 10' OS_UNSUPPORTED
             os_family=rhel; pg_bin="/usr/pgsql-$pg/bin"; pg_service="postgresql-$pg"
             ;;
-        *) fail "${PRETTY_NAME:-This operating system} is not supported" 'use Ubuntu, Debian, Rocky Linux 10 or RHEL 10' OS_UNSUPPORTED ;;
+        *' arch '*) os_family=arch; pg_bin=/usr/bin; pg_service=postgresql ;;
+        *) fail "${PRETTY_NAME:-This operating system} is not supported" 'use Ubuntu, Debian, Rocky Linux 10, RHEL 10 or Omarchy' OS_UNSUPPORTED ;;
     esac
 }
 apt_installed() { dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q '^install ok installed$'; }
@@ -253,10 +254,29 @@ install_rhel_packages() {
         dnf_install caddy
     fi
 }
+pacman_install() {
+    local missing
+    # -T prints what is not installed and then exits with an error.
+    missing=$(pacman -T "$@" || true)
+    [[ -n $missing ]] || return 0
+    say "installing ${missing//$'\n'/ } (details in $log)"
+    # Never refresh the package list alone: new packages on an older system can
+    # break it. Updating the whole system is the owner's decision.
+    # shellcheck disable=SC2086 # one word per package
+    pacman -S --needed --noconfirm --noprogressbar $missing >>"$log" 2>&1 ||
+        fail "could not install ${missing//$'\n'/ }" "bring this system up to date (Omarchy: omarchy update, Arch Linux: pacman -Syu), then rerun the same command; $log has the details" PACKAGE_INSTALL_FAILED
+}
+install_arch_packages() {
+    pacman_install ca-certificates curl openssl python iproute2 sudo bubblewrap poppler poppler-data util-linux postgresql caddy github-cli
+    local have
+    have=$("$pg_bin/postgres" --version | sed -E 's/^[^0-9]*([0-9]+).*/\1/')
+    [[ $have == "$pg" ]] || fail "this system has PostgreSQL $have, and Bilibi needs PostgreSQL $pg" "install the PostgreSQL $pg package, or use a Bilibi release made for PostgreSQL $have" PACKAGE_INSTALL_FAILED
+}
 install_packages() {
     case $os_family in
         debian) install_debian_packages ;;
         rhel) install_rhel_packages ;;
+        arch) install_arch_packages ;;
     esac
 }
 ensure_github_cli() {
@@ -275,6 +295,7 @@ ensure_github_cli() {
                 fail 'could not add the GitHub CLI repository' "see $log, then rerun the same command" PACKAGE_INSTALL_FAILED
             dnf install -y -q gh >>"$log" 2>&1 || fail 'could not install GitHub CLI' "see $log, then rerun the same command" PACKAGE_INSTALL_FAILED
             ;;
+        arch) pacman_install github-cli ;;
     esac
     gh attestation verify --help >/dev/null 2>&1 ||
         fail 'the installed GitHub CLI cannot verify release provenance' "install a current gh from https://cli.github.com/packages (see $log), then rerun the same command" PACKAGE_INSTALL_FAILED
@@ -282,6 +303,10 @@ ensure_github_cli() {
 hold_caddy_package() {
     if [[ $os_family == debian ]]; then
         apt-mark hold caddy >>"$log" 2>&1 || fail 'could not hold the caddy package' "see $log"
+    elif [[ $os_family == arch ]]; then
+        pacman-conf IgnorePkg | grep -qx caddy ||
+            sed -i '/^\[options\]/a # Bilibi: this Caddy carries the Cloudflare module\nIgnorePkg = caddy' /etc/pacman.conf
+        pacman-conf IgnorePkg | grep -qx caddy || fail 'could not hold the caddy package' 'add "IgnorePkg = caddy" under [options] in /etc/pacman.conf, then rerun the same command'
     else
         dnf_install python3-dnf-plugin-versionlock
         dnf versionlock add caddy >>"$log" 2>&1 || fail 'could not lock the caddy package' "see $log"
@@ -292,7 +317,20 @@ ensure_cloudflare_module() {
     hold_caddy_package
     caddy list-modules 2>/dev/null | grep -qx dns.providers.cloudflare && return 0
     say "adding Caddy's Cloudflare DNS module (details in $log)"
-    caddy add-package github.com/caddy-dns/cloudflare >>"$log" 2>&1 || fail "could not add Caddy's Cloudflare DNS module" "see $log"
+    if ! caddy add-package --help >/dev/null 2>&1; then
+        # Debian, Ubuntu and Arch ship a Caddy without add-package. This is the download it makes.
+        local build arch=amd64
+        [[ $(uname -m) != aarch64 ]] || arch=arm64
+        build=$(mktemp /usr/bin/.caddy.XXXXXX)
+        if ! curl -fsSL -o "$build" "https://caddyserver.com/api/download?os=linux&arch=$arch&p=github.com/caddy-dns/cloudflare" 2>>"$log" ||
+            ! chmod 0755 "$build" || ! "$build" list-modules 2>>"$log" | grep -x dns.providers.cloudflare >/dev/null; then
+            rm -f -- "$build"
+            fail "could not add Caddy's Cloudflare DNS module" "check the server's internet access, then rerun the same command; $log has the details" NETWORK_UNREACHABLE
+        fi
+        mv -T "$build" /usr/bin/caddy
+    else
+        caddy add-package github.com/caddy-dns/cloudflare >>"$log" 2>&1 || fail "could not add Caddy's Cloudflare DNS module" "see $log"
+    fi
     caddy_restart=1
     if [[ $os_family == rhel ]] && selinuxenabled; then
         semanage fcontext -a -t bin_t /usr/bin/caddy 2>/dev/null || semanage fcontext -m -t bin_t /usr/bin/caddy
@@ -413,7 +451,7 @@ retire_worker() {
 postgres_port() {
     case $os_family in
         debian) pg_lsclusters -h | awk -v v="$pg" '$1 == v {print $3; exit}' ;;
-        rhel) runuser -u postgres -- "$pg_bin/psql" -d postgres -Atq -c 'SHOW port' 2>/dev/null || true ;;
+        rhel|arch) runuser -u postgres -- "$pg_bin/psql" -d postgres -Atq -c 'SHOW port' 2>/dev/null || true ;;
     esac
 }
 ensure_cluster() {
@@ -428,6 +466,15 @@ ensure_cluster() {
         rhel)
             if [[ ! -s "/var/lib/pgsql/$pg/data/PG_VERSION" ]]; then
                 "$pg_bin/postgresql-$pg-setup" initdb >>"$log" 2>&1 || fail "could not initialize PostgreSQL $pg" "see $log"
+            fi
+            systemctl enable --now "$pg_service" >/dev/null 2>&1 || fail "could not start PostgreSQL $pg" "check systemctl status $pg_service"
+            ;;
+        arch)
+            # Arch leaves the first cluster to the owner, and initdb alone would
+            # let every local account in without a password.
+            if [[ ! -s /var/lib/postgres/data/PG_VERSION ]]; then
+                runuser -u postgres -- "$pg_bin/initdb" -D /var/lib/postgres/data --locale=C.UTF-8 --encoding=UTF8 \
+                    --auth-local=peer --auth-host=scram-sha-256 >>"$log" 2>&1 || fail "could not initialize PostgreSQL $pg" "see $log"
             fi
             systemctl enable --now "$pg_service" >/dev/null 2>&1 || fail "could not start PostgreSQL $pg" "check systemctl status $pg_service"
             ;;
@@ -579,6 +626,10 @@ configure_caddy_environment() {
     systemctl daemon-reload
 }
 configure_firewall() {
+    # Omarchy turns on ufw, which refuses visitors until the web ports are open.
+    if [[ $os_family == arch ]] && command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; then
+        ufw allow 80,443/tcp >>"$log" 2>&1 || fail 'could not open the web ports in ufw' "see $log, then rerun the same command"
+    fi
     [[ $os_family == rhel ]] || return 0
     systemctl enable --now firewalld >/dev/null 2>&1 || fail 'could not start firewalld' 'check systemctl status firewalld'
     local changed=
