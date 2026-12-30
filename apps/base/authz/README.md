@@ -263,7 +263,7 @@ Use `holds` on a page connection (or `holds_proof` on a proof connection) to dec
 
 ## Running evidence
 
-No unit tests. Use a private migrated database and run:
+The pure rules (`src/judge.rs`, reach, audiences and withheld fields) have small tests, which `./bilibi check` runs. For the rest, use a private migrated database and run:
 
 ```sh
 BILIBI_AUTHZ_DEMO=disposable cargo run -p bilibi-web --example p6-authz

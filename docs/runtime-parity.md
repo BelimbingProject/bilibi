@@ -1,6 +1,6 @@
 # Runtime smoke and evidence
 
-Bilibi has no unit tests. Use this checklist to record real app evidence. The walkthrough fixture (`fixtures/walkthrough`) installs into the disposable database. Future fixtures should be versioned when their records or expected behavior change; do not turn these cases into unit tests.
+Bilibi has no unit tests of behaviour, only small ones of pure money and permission rules. Use this checklist to record real app evidence. The walkthrough fixture (`fixtures/walkthrough`) installs into the disposable database. Future fixtures should be versioned when their records or expected behavior change; do not turn these cases into unit tests.
 
 ## Isolated setup
 
@@ -84,6 +84,7 @@ Every example under `apps/**/examples` that checks and exits runs, each on its o
 - **A failed run on main:** the `Alert on main` job lists the pull requests merged since the last green `main` run in the run summary and in the issue `Walkthroughs failed on main` (opened, or commented on when it is already open), and closes that issue after the next green run. It runs after every `main` run, push or scheduled, and never on a pull request, so a failure names the changes that could have caused it.
 - **Fixture-only examples:** an example that only inserts a fixed ledger for a page to show is `NOT_RUN`, with the reason: the two audit ledger fixtures (`actions-fixture`, `mutations-fixture`) are run by hand and then read on `/audit/actions` and `/audit/mutations`, as `apps/base/audit_views/README.md` says. They prove nothing by themselves, so a pull request does not run them.
 
+- **Small tests:** the job that builds the app also runs every small test of a money or permission rule (`scripts/check.py test`), which takes seconds there.
 - **Run them yourself:** `DATABASE_URL=postgres://…/postgres scripts/run-walkthroughs.sh [name…]`, with a role that may create databases. The script's header lists the programs some walkthroughs call (Chromium, qpdf, pdftotext, node, the language model).
 - **Add an example:** add its line to `WALKTHROUGHS` in that script (the database it starts from, its environment, its steps). One that cannot run unattended (it only serves a page for a browser, or needs something a person supplies) goes in `NOT_RUN` with the reason. The check fails while an example is in neither list.
 - **Mounted compositions:** the `mounted` group (events, ports, watchers, session-ended) mounts a reference container from `fixtures/containers` under `apps/domains`, rebuilds without `--locked`, runs and unmounts. Its steps `@mount:`, `@unmount:`, `@expect:` and `@absent:` are described in the script's header. It runs in the `Walkthroughs (mounted)` job on a GitHub-hosted runner like the other jobs, for fork pull requests too: the runner is disposable and the repository is public. Locally, run `WALKTHROUGH_GROUP=mounted scripts/run-walkthroughs.sh` in a checkout with nothing mounted and no tracked change: it refuses otherwise, and `scripts/run-walkthroughs.sh --unmount` removes any fixture container a killed run left.
@@ -144,7 +145,7 @@ Case and interaction step:
 
 Run the [Platform checks](../README.md#checks).
 
-Then run the affected route or interaction in the app and attach the relevant evidence record. `cargo check`/Clippy and screenshots complement each other; neither replaces the live behavior check. Do not run `cargo test` or add Rust, browser-hook, or Python unit tests.
+Then run the affected route or interaction in the app and attach the relevant evidence record. `cargo check`/Clippy and screenshots complement each other; neither replaces the live behavior check. Do not add Rust, browser-hook, or Python unit tests of behaviour.
 
 For two-session or stateful behavior, record both actors and sequence: conflicting saves, permission/session revocation, archived writes, cross-tenant reads, audit rollback, job retry/restart, duplicate schedule claim, workflow replay, and token replay. Capture only bounded, redacted database evidence that demonstrates the claimed result.
 

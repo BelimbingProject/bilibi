@@ -19,7 +19,7 @@ Every Domain or Extension repository runs the Platform's gates with itself mount
 | `build_args` | Build your own proof binaries with the app |
 | `after` | Run them after the gates; binaries are in `$BILIBI_BUILD_DIR` |
 
-- Both workflows call `scripts/domain-ci.sh`. Each phase checks module discovery and CSS compilation and coverage (the stylesheet it builds is compiled in through `BILIBI_DEV_CSS`, as `./bilibi` does), then resolves and pins `Cargo.lock`. `DOMAIN_CI_PHASE=lint` runs the [source rules](#what-the-check-refuses), fmt and Clippy (`-D warnings`) without PostgreSQL; when a mounted container provides `fixtures/walkthrough/Cargo.toml`, the lint phase also format-checks and Clippy-checks that walkthrough workspace (`--locked` when it carries its own `Cargo.lock`, otherwise seeded from the composed `Cargo.lock` against the Platform pin) without running the walkthroughs against PostgreSQL. `DOMAIN_CI_PHASE=build` builds the binary, migrates a fresh database, applies production seeds, boots the app, loads `GET /` and runs the [page budget](#page-budget). The default `all` phase combines lint and build. Set `DATABASE_URL` to an empty PostgreSQL 18 database for `all` or `build`.
+- Both workflows call `scripts/domain-ci.sh`. Each phase checks module discovery and CSS compilation and coverage (the stylesheet it builds is compiled in through `BILIBI_DEV_CSS`, as `./bilibi` does), then resolves and pins `Cargo.lock`. `DOMAIN_CI_PHASE=lint` runs the [source rules](#what-the-check-refuses), fmt and Clippy (`-D warnings`) without PostgreSQL; when a mounted container provides `fixtures/walkthrough/Cargo.toml`, the lint phase also format-checks and Clippy-checks that walkthrough workspace (`--locked` when it carries its own `Cargo.lock`, otherwise seeded from the composed `Cargo.lock` against the Platform pin) without running the walkthroughs against PostgreSQL. `DOMAIN_CI_PHASE=build` builds the binary, runs the [small tests](#small-tests), migrates a fresh database, applies production seeds, boots the app, loads `GET /` and runs the [page budget](#page-budget). The default `all` phase combines lint and build. Set `DATABASE_URL` to an empty PostgreSQL 18 database for `all` or `build`.
 - `DOMAIN_CI_BUILD=release` is the script default and builds the composed release `bilibi-web` (`cargo build --release --locked -p bilibi-web`), skipping disposable walkthrough fixtures that Clippy (`--all-targets`) already checked. `DOMAIN_CI_BUILD=check` builds the composed debug `bilibi-web` for the boot check.
 - To build mounted proof binaries together with the app, pass Cargo package and binary selectors as arguments, for example `./scripts/domain-ci.sh -p my-fixture --bin my-proof`. The script always selects `bilibi-web`; the proof binaries use the same profile and target directory. With no arguments the build is unchanged.
 - For Platform compatibility, each affected pull request uses a debug build. A push to `main` uses a locked release build and also runs a debug build to warm the cache for pull requests; on `main`, each non-Finance mount pins its commit once in catalogue selection so the debug row runs the combined lint and debug boot gates (`all`) and the release row runs only the release build and boot gates (`build`) without repeating fmt and Clippy. Manual runs and calls from the Release workflow use the locked release build. A newer push to `main` cancels the older push run, so waiting runs do not hold the runners pull requests need; pull request, scheduled, manual and release runs finish.
@@ -33,7 +33,7 @@ Every Domain or Extension repository runs the Platform's gates with itself mount
 
 ## What the check refuses
 
-**`./bilibi check` in the Platform clone where your Domain or Extension is mounted runs the same checks as CI, except the build and boot.** `./bilibi check rules` is the quick part. If you also changed the Platform in that clone, its own source rules run too.
+**`./bilibi check` in the Platform clone where your Domain or Extension is mounted runs the same checks as CI, except the build and boot.** It runs only the [small tests](#small-tests) of the crates you changed. `./bilibi check rules` is the quick part. If you also changed the Platform in that clone, its own source rules run too.
 
 A source rule fails only on a problem your change adds. Old problems are counted in the output and the job summary, and `./bilibi check rules --all` lists them.
 
@@ -41,7 +41,8 @@ A source rule fails only on a problem your change adds. Old problems are counted
 | --- | --- |
 | A module crate without the Platform's lints | Add `[lints]` with `workspace = true` to its `Cargo.toml` |
 | `#[allow]` or unsafe code in a crate without the lints | `#[expect(<lint>, reason = "<why>")]`, and no unsafe code |
-| A unit test, `window.confirm`, a rendered `TODO(copy)` or a skipped form read | A walkthrough, `ConfirmDialog`, the real sentence, `.map_err(Error::refused)?` |
+| A test that waits, or reaches a database, the network, files or the UI | A walkthrough; see [Small tests](#small-tests) |
+| `window.confirm`, a rendered `TODO(copy)` or a skipped form read | `ConfirmDialog`, the real sentence, `.map_err(Error::refused)?` |
 | A list that does not name its table | `// columns: NAME`, or `// no table: <reason>` ([table columns](../../apps/base/table_columns/README.md#checks)) |
 | A page template with its own vertical gap | `page`, `stack`, `card` or `form` ([Spacing](../../DESIGN.md#spacing)) |
 | Money rounded outside the shared rule | `bilibi_locale::round_money` or `bilibi_currency::Places`, or `// money-rounding: <reason>` ([ADR 48](../architecture/decisions/48-one-money-rounding-rule.md)) |
@@ -50,6 +51,10 @@ A source rule fails only on a problem your change adds. Old problems are counted
 | `Pending::Temporary` | A write declared in `PageWrites` |
 
 The check compares your change with the commit it starts from; for a push to `main`, the commit before the push. A Platform run that mounts your repository only reports these problems. The shared workflow checks out full history for this; a workflow of your own needs `fetch-depth: 0` on its checkout step, or the check fails in CI.
+
+## Small tests
+
+**A pure money or permission rule may have small tests; walkthroughs prove everything else.** Write `#[test]` functions in `#[cfg(test)] mod tests` at the end of the rule's own library file. There is nothing to set up: CI runs every small test, the Platform's too, right after it builds the app. `./bilibi check` runs those of the crates you changed, and `./bilibi check test` runs all.
 
 ## Page budget
 

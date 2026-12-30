@@ -10,6 +10,8 @@ is a pass there:
     rules     the source rules below and scripts/db-hosts.py (seconds, no compile);
               when the Platform is checked, also its own maps and catalogue
     lint      rustfmt, and Clippy with warnings as errors
+    test      the small tests of money and permission rules (AGENTS.md, Checks): in CI
+              and when named, all of them; else those in the crates the change edits
 
 A source rule never fails on a problem that was already there. It reads the
 files as they are now and as they were where the branch left its main branch,
@@ -20,8 +22,9 @@ number of old problems can only fall, and a rule added to the Platform later
 does not break a Domain that moves to it. A line that moved to another file, or
 was edited and still breaks the rule, is not new.
 
-Usage: check.py [prepare] [rules] [lint] [--all]
-  --all   also list the old problems, to fix them
+Usage: check.py [prepare] [rules] [lint] [test] [--all] [--release]
+  --all      also list the old problems, to fix them
+  --release  run the small tests on a release build, to reuse one CI made
 """
 import argparse
 from collections import Counter
@@ -39,7 +42,7 @@ from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
-STEPS = ("prepare", "rules", "lint")
+STEPS = ("prepare", "rules", "lint", "test")
 CONTAINER_FILE = "bilibi.container.toml"
 SUFFIXES = (".rs", ".html", ".sql", ".js", ".mjs", ".ts", "Cargo.toml")
 COMMENT = ("//", "/*", "*")
@@ -256,15 +259,24 @@ def containers():
             for marker in sorted((ROOT / "apps" / layer).glob(f"*/{CONTAINER_FILE}"))]
 
 
+def changed_files(repository):
+    """The files the change adds, edits or removes, committed or not; None when this checkout cannot say."""
+    base = base_commit(repository)
+    if not base:
+        return None
+    changed = git(repository, "diff", "--name-only", "--no-renames", "-z", base)
+    changed += git(repository, "ls-files", "-z", "--others", "--exclude-standard")
+    return set(changed.split("\0")) - {""}
+
+
 def platform_changed():
     """Whether the Platform checkout has changes of its own, beyond what mounting rewrites."""
-    base = base_commit(ROOT)
-    if not base:
+    changed = changed_files(ROOT)
+    if changed is None:
         return True
     rewritten = {"Cargo.lock", *(f"apps/{layer}/{file}" for layer in ("base", "core", "domains", "extensions")
                                  for file in ("Cargo.toml", "src/lib.rs"))}
-    changed = git(ROOT, "diff", "--name-only", "--no-renames", "-z", base) + git(ROOT, "ls-files", "-z", "--others", "--exclude-standard")
-    return any(path and path not in rewritten for path in changed.split("\0"))
+    return bool(changed - rewritten)
 
 
 def platform_judged():
@@ -398,6 +410,32 @@ def lint():
             lock.unlink(missing_ok=True)
 
 
+def test(everything, release):
+    """Run the crates that have small tests: all of them in CI and for `check test`, else only those this change edits.
+
+    CI runs them after building the app, and all together, so Cargo reuses that build. Alone they compile most of it.
+    """
+    small = script("forbidden-code").TESTS
+    folders = set()
+    for repository in [*containers(), ROOT]:
+        files = files_now(repository)
+        touched = changed_files(repository) if not everything else None
+        edited = files if touched is None else touched & files.keys()
+        crates = {path.rpartition("/src/")[0] for path in edited if "/src/" in path}
+        folders |= {repository / crate for crate in crates
+                    if any(path.startswith(f"{crate}/src/") and small.search(text) for path, text in files.items())}
+    names = sorted(package["name"] for package in script("db-hosts").metadata()["packages"]
+                   if Path(package["manifest_path"]).parent in folders)
+    if not names:
+        print("\n== Small tests: none for this change", flush=True)
+        return
+    stylesheet = Path(os.environ.setdefault("BILIBI_DEV_CSS", str(ROOT / ".local/dev/app.css")))
+    if not stylesheet.is_file():
+        run("The stylesheet builds", SCRIPTS / "build-assets.sh", "--output", stylesheet)
+    run("Small tests of money and permission rules", "cargo", "test", "--locked", "--lib", "--quiet",
+        *(["--release"] if release else []), *(argument for name in names for argument in ("-p", name)))
+
+
 def main():
     sys.stdout.reconfigure(line_buffering=True)
     os.chdir(ROOT)
@@ -406,6 +444,7 @@ def main():
     parser = argparse.ArgumentParser(prog="./bilibi check", description="Check your change the way CI does.")
     parser.add_argument("steps", nargs="*", metavar="step", help=f"only these steps: {', '.join(STEPS)}")
     parser.add_argument("--all", action="store_true", help="also list the old problems, to fix them")
+    parser.add_argument("--release", action="store_true", help="run the small tests on a release build")
     args = parser.parse_args()
     if unknown := [step for step in args.steps if step not in STEPS]:
         parser.error(f"unknown step {unknown[0]}; the steps are {', '.join(STEPS)}")
@@ -416,6 +455,8 @@ def main():
         rules(args.all)
     if "lint" in steps:
         lint()
+    if "test" in steps:
+        test(IN_CI or "test" in args.steps, args.release)
 
 
 if __name__ == "__main__":

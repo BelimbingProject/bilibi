@@ -935,7 +935,9 @@ impl Activities {
         };
         let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
-        store::series(&**client, &scope, id).await.map(Some)
+        store::repeating::series(&**client, &scope, id)
+            .await
+            .map(Some)
     }
     /// The checks a repeating create makes, with no write: the validated
     /// draft and one draft per occurrence.
@@ -1018,7 +1020,7 @@ impl Activities {
         version: i64,
         apply: Apply,
     ) -> WriteResult<Vec<Activity>> {
-        store::prepare_delete_series(client, scope, id, version, apply).await
+        store::repeating::prepare_delete_series(client, scope, id, version, apply).await
     }
     /// Removes occurrence `id` (fenced on `version`) and the later ones, or
     /// every live occurrence, held and completed ones included.

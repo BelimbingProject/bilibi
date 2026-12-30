@@ -26,6 +26,7 @@ Authoritative contracts (point to them, do not copy them): `apps/base/module_reg
 - **Production grade, no demo mode.** No demo seeds, fake data paths or feature flags for hypotheticals. Examples and walkthroughs install `fixtures/walkthrough` into a disposable database.
 - **Deep modules.** One small facade per module; the crate root exports the facade, its service ID and its public types, everything else is private (`mod`, not `pub mod`). Do not widen a surface to reach a helper. Narrow existing extra `pub mod`s when you touch them.
 - **Clean breaks, no shims.** When you rename, move or narrow something, move every caller in the same change (with companion PRs) instead of leaving aliases, re-exports, wrappers or deprecated copies of the old form. Record the old -> new mapping in the PR's upgrade notes for code outside the catalogue. This holds while breaking changes are cheap (Bilibi pre-1.0, few consumers); revisit when they become too costly.
+- **Do not break Domains without need.** When you change something an official Domain or Extension uses, prefer a change that does not break it: each break costs every Domain a companion PR. Break it only for a reason, and state that reason in the upgrade notes.
 - **Bilibi has production data (the trial site is production).** Every upgrade must keep the data an installed site holds, so a schema change ships a migration that converts existing rows and never drops or resets real data. Code still makes clean breaks, with no old APIs, columns or code paths kept alive for compatibility unless a real outside user depends on them. Development and walkthrough databases stay disposable.
 - **Configurable.** A value an operator could reasonably set is a setting, not a constant or an environment-only value; its human interface follows [ADR 33](docs/architecture/decisions/33-pages-for-business-actions-and-customisations.md). Secrets are encrypted, never shown back, never logged.
 
@@ -73,7 +74,7 @@ A friction defect is a defect of the same class as a security defect.
 
 ## Checks
 
-Bilibi has **no unit tests**. Do not add `#[test]`, `#[cfg(test)]` or a test crate.
+Behaviour is proved by running Bilibi: the app and the walkthroughs. The only unit tests are **small tests of pure money and permission rules**, because one slip there costs money or opens a record, and with no database, network or UI they catch it in seconds: `#[test]` functions in `#[cfg(test)] mod tests` at the end of the rule's own file. Change such a rule and its test together. Do not write tests of anything else.
 
 ```sh
 ./bilibi check
