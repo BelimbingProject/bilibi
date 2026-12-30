@@ -11,6 +11,7 @@
 //! `shell.search.records` panel), the `/search` page and agents all search
 //! through the operation `base.search.records`, which calls this facade, so
 //! they find the same records.
+mod checked;
 mod contributions;
 mod model;
 mod query;
@@ -121,11 +122,14 @@ pub struct Hit {
 pub struct Count {
     pub kind: &'static Kind,
     pub matched: u64,
+    /// A checked kind had more matches than its owner was asked about, so
+    /// there may be more the reader may open.
+    pub more: bool,
 }
 impl Count {
     /// The count stopped at the bound: there may be more.
     pub fn capped(&self) -> bool {
-        self.matched >= MAX_KIND_HITS as u64
+        self.more || self.matched >= MAX_KIND_HITS as u64
     }
 }
 
@@ -498,7 +502,7 @@ impl Search {
         };
         let catalog = bilibi_grid::Catalog::for_scope(tx, scope).await?;
         let standing = self.standing(tx, scope).await?;
-        let planned: Vec<Planned<'_>> = self
+        let mut planned: Vec<Planned<'_>> = self
             .reach(&catalog, &standing, |kind| tuning.searched(kind))
             .filter_map(|kind| {
                 Some(Planned {
@@ -513,6 +517,7 @@ impl Search {
                         .chain(kind.decl.digits)
                         .filter_map(|field| Some((*field, catalog.field_mask(kind.id, field)?)))
                         .collect(),
+                    allowed: None,
                 })
             })
             .collect();
@@ -567,19 +572,7 @@ impl Search {
         let pattern = prefix.unwrap_or_default();
         let plain = terms.plain.as_deref().unwrap_or_default();
         let survivors_sql = bilibi_records::Records::survivors_sql();
-        let (filter, limit, offset) = match mode {
-            Mode::Suggest => (String::new(), 0i64, 0i64),
-            Mode::Page {
-                kind,
-                page,
-                page_size,
-            } => (
-                kind.unwrap_or_default().to_owned(),
-                i64::try_from(page_size).map_err(|_| Error::Invalid)?,
-                i64::try_from((page - 1).saturating_mul(page_size)).map_err(|_| Error::Invalid)?,
-            ),
-        };
-        let mut params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = vec![
+        let base: [&(dyn tokio_postgres::types::ToSql + Sync); 11] = [
             &tenant,
             &user,
             &company,
@@ -592,12 +585,41 @@ impl Search {
             &normalized.candidates,
             &terms.digits,
         ];
+        // A checked kind's matches go to its owner first; the statement below
+        // then counts and lists only the keys it let this reader read.
+        let need = match mode {
+            Mode::Suggest => tuning.suggestions.max(1),
+            Mode::Page { .. } => query::MAX_KIND_HITS,
+        };
+        let checked = (lookup, &related_targets[..], survivors_sql, &base[..]);
+        let Some(allowed) = self.allowed(tx, scope, &planned, need, checked).await? else {
+            found.broad = true;
+            return Ok(found);
+        };
+        let (filter, limit, offset) = match mode {
+            Mode::Suggest => (String::new(), 0i64, 0i64),
+            Mode::Page {
+                kind,
+                page,
+                page_size,
+            } => (
+                kind.unwrap_or_default().to_owned(),
+                i64::try_from(page_size).map_err(|_| Error::Invalid)?,
+                i64::try_from((page - 1).saturating_mul(page_size)).map_err(|_| Error::Invalid)?,
+            ),
+        };
+        let mut params = base.to_vec();
         if matches!(mode, Mode::Page { .. }) {
             params.extend([
                 &filter as &(dyn tokio_postgres::types::ToSql + Sync),
                 &limit,
                 &offset,
             ]);
+        }
+        let mut keys = allowed.iter();
+        for plan in planned.iter_mut().filter(|plan| plan.kind.decl.checked) {
+            params.push(&keys.next().ok_or(Error::Internal)?.keys);
+            plan.allowed = Some(params.len());
         }
         let build = |targets: &[query::RelatedTarget<'_>]| match mode {
             Mode::Suggest => {
@@ -660,6 +682,9 @@ impl Search {
                             .get(planned.kind.id)
                             .and_then(Value::as_u64)
                             .unwrap_or(0),
+                        more: allowed
+                            .iter()
+                            .any(|checked| checked.kind == planned.kind.id && checked.more),
                     })
                     .collect();
             }

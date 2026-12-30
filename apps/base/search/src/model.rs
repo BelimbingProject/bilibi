@@ -64,6 +64,11 @@ pub struct Searchable {
     /// as this reader may view it, both matches searches and leads the line
     /// under the title, with no stored name copy on the holder.
     pub related: Option<(&'static str, &'static str)>,
+    /// Each hit is also put to the record owner's read rule (the
+    /// `base/records` owner of this table's record kind) before the kind is
+    /// counted and listed, for an owner whose rule a Grid source cannot say in
+    /// SQL (a record readable only when every record it links to is).
+    pub checked: bool,
 }
 
 /// A field whose listed values mean the record is retired or archived.
@@ -95,6 +100,7 @@ impl Searchable {
             custom: None,
             normalized: false,
             related: None,
+            checked: false,
         }
     }
     pub const fn subtitle(self, fields: &'static [&'static str]) -> Self {
@@ -154,6 +160,15 @@ impl Searchable {
     pub const fn related(self, kind: &'static str, id: &'static str) -> Self {
         Self {
             related: Some((kind, id)),
+            ..self
+        }
+    }
+    /// Keep only the hits the record owner's read rule admits for this
+    /// reader, checked before the kind is counted and listed. The table must
+    /// be a `base/records` kind.
+    pub const fn checked(self) -> Self {
+        Self {
+            checked: true,
             ..self
         }
     }
@@ -336,13 +351,23 @@ pub(crate) fn installed(catalog: &Catalog) -> Result<&'static [Kind]> {
             .find(|route| route.method == Method::Get && route.path == decl.link)
             .map(|route| route.access)
             .ok_or_else(|| invalid(at, format!("link {} is no page route", decl.link)))?;
+        let record_kind = record_kinds
+            .iter()
+            .find(|kind| kind.table == decl.table)
+            .map(|kind| kind.key);
+        if decl.checked && record_kind.is_none() {
+            return Err(invalid(
+                at,
+                format!(
+                    "checked table {} is no base/records kind, so no owner can check its hits",
+                    decl.table
+                ),
+            ));
+        }
         kinds.push(Kind {
             id: decl.table,
             label: table.label(),
-            record_kind: record_kinds
-                .iter()
-                .find(|kind| kind.table == decl.table)
-                .map(|kind| kind.key),
+            record_kind,
             owner: at.module,
             decl,
             access,

@@ -61,6 +61,7 @@ CREATE INDEX companies_name_trgm
 | `state` | A protected field and the values that mean "no longer current". Such records stay findable and marked, and rank after current records in the same match tier |
 | `updated` | A date or time the results page shows |
 | `.custom(field)` | The hidden Grid field holding a stored generated `tsvector` of the row's tenant custom values (`jsonb_to_tsvector('simple', custom_fields, '["string"]')`, over `bilibi_searchable_json(custom_fields)` with `.normalized()`, GIN-indexed). The full query matches the built-in vector combined with the tenant's active text fields (text, long text, link, phone, email; [Custom Fields](../custom_fields/README.md#reports-lists-and-search)): both GIN indexes select candidates by any positive normalized term or any lexeme of the accepted plain-text alternative, and the combined vector applies every required word, phrase and exclusion, so an archived field, a code or a yes/no never matches. Its words rank lowest (weight D) |
+| `.checked()` | Each match is also put to the record owner's read rule (`RecordOwner::authorize_many` of the table's `base/records` kind) before the kind is counted and listed, for an owner whose rule its Grid source cannot say in SQL, such as a record readable only when every record it links to is. Boot refuses it on a table that is no `base/records` kind. See [What a search does](#what-a-search-does) |
 | `.off()` | Not searched until an operator turns the kind on |
 
 Discovery refuses a malformed declaration and a second one for the same table. Boot refuses an unknown table, a table of another module, a field the table does not declare or of the wrong kind, and a link that is no page route or is public.
@@ -77,8 +78,9 @@ Another module that owns extra context for a searchable table it does not own (s
 - **Title matches.** For a kind with `.title_trigrams()`, a plain lookup with at least three letters or digits can match a literal part of the title or a close spelling. Every query word must match for a close spelling. For example, `custmer` finds Customer Services and `stom` finds Customer Services. Quoted phrases and exclusions use the full-text rules.
 - **Ranking.** An exact title comes first, followed by full-text and field-prefix matches, then title substrings and close spellings. Within each tier, current records come first. Full-text matches use `ts_rank_cd` and the owner's field weights, and close spellings use trigram similarity. The kind's boost multiplies the score, then newer records break ties. Results keep each kind's hits together and order the kinds by their best hit. On a results page a kind's group can continue on the next page.
 - **Fresh.** The vector is a generated column of the owner's row, so a record is findable as soon as its write commits. There is no index to keep in step.
+- **Checked kinds.** A kind declared `.checked()` has its matches read first, keys only and best first, in batches (20 or more for the search box, 500 for a results page), each put to its record owner in the same snapshot (`Records::readable_many`, one owner call per 100 keys). Reading stops once enough are readable (the search box's few, or a results page's count bound), the matches run out, or 2,000 were asked about. The statement then ranks, counts and pages only the keys the owner admitted, so a count, a page and the search box never hold a record the reader may not open, and pages stay full. Past 2,000 asked the kind's count says "or more" (`capped`).
 - **Bounded.** A query that matches too many records to rank within the bounds returns no hits and asks for another word. Results pages count up to 500 matches per kind ("500+").
-- **Private.** Query text is not stored or logged, and audit records no search event. Each search logs two capability decisions, the contract's and the owner's own, plus those of owners asked to name related records or enrich sublines.
+- **Private.** Query text is not stored or logged, and audit records no search event. Each search logs two capability decisions, the contract's and the owner's own, plus those of owners asked to name related records, check a checked kind's matches or enrich sublines.
 
 ## Callers
 
@@ -124,4 +126,5 @@ No unit tests. On a disposable database with the walkthrough fixture, signed in 
 | Type a query, change it and press Enter before the answer comes | The earlier query's records are gone at once; Enter opens nothing of them |
 | `%`, `'"`, `&|!:*`, 1,000 characters | Results or none, never an error |
 | Turn a kind off (`search.kinds`), hide another (Search tab) | Both leave the box, `/search` and `base.search.records` |
+| A checked kind's record that links to a record the reader may not read, searched by a word only it has | Not in the box, on `/search` or from `base.search.records`, and not counted; a reader who may read every linked record finds it |
 | `EXPLAIN` of the statement | The GIN index of each kind is used |
