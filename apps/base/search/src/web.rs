@@ -73,6 +73,8 @@ struct Answer {
 struct AnswerCount {
     kind: String,
     matched: u64,
+    #[serde(default)]
+    capped: bool,
 }
 #[derive(Deserialize)]
 struct AnswerHit {
@@ -115,6 +117,7 @@ impl Answer {
                     Ok(Count {
                         kind: kind(&count.kind)?,
                         matched: count.matched,
+                        more: count.capped,
                     })
                 })
                 .collect::<Result<_>>()?,

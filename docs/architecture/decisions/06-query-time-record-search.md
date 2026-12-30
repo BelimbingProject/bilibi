@@ -30,6 +30,7 @@ What a search must not do:
 | Callers | Top bar, `/search`, agents | One contract, `base.search.records`, over one facade; one capability, `base.search.records.list` |
 
 - **Trimming by construction.** The catalog keeps only the tables the reader may read and drops restricted fields; each branch applies the owner's [scoped Grid source](../../../apps/base/search/README.md#what-a-search-does) in the same statement as the match. A kind is also offered only when its record page admits the reader.
+- **Owner checks where SQL cannot say the rule.** A kind whose owner's read rule is not a row filter (a record readable only when every record it links to is) declares `.checked()`: its matches go to the owner's `base/records` read rule, in bounded batches in the same snapshot, before the statement counts and lists them, so search still shows no record the person could not open. Such a kind is not matched through records that point at it.
 - **No oracle.** The vector holds only fields no operator can restrict. A restrictable field (a personal email) may be a prefix or digits field, matched only for a reader no held role restricts or masks.
 - **Zero lag.** The vector is a generated column of the owner's row, so it changes in the same transaction as the record. There is no indexing pipeline, queue or reindex job.
 - **Bound input.** Words are letters and digits, bound as parameters; user text never becomes `tsquery` syntax. 200 characters and 8 words count.

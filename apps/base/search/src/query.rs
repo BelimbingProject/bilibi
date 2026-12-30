@@ -18,6 +18,9 @@ pub const MAX_TEXT: usize = 200;
 pub const MAX_WORDS: usize = 8;
 /// The most hits one kind ranks for a results page; its count stops there.
 pub const MAX_KIND_HITS: i64 = 500;
+/// The most matches of a checked kind put to its owner in one search; past
+/// them its count says "or more".
+pub const MAX_CHECKED: usize = 2_000;
 /// The fewest digits a query needs before phone-like fields match it:
 /// `2024` is a year, `77221900` a phone number.
 pub const MIN_DIGITS: usize = 6;
@@ -201,6 +204,9 @@ pub struct Planned<'a> {
     pub table: &'a Table,
     pub boost: f64,
     pub masked: Vec<(&'static str, &'static str)>,
+    /// For a checked kind, the parameter holding the keys its owner let this
+    /// reader read (`text[]`): the branch keeps only those rows.
+    pub allowed: Option<usize>,
 }
 impl Planned<'_> {
     fn masked(&self, field: &str) -> bool {
@@ -485,7 +491,14 @@ fn branch(
     let sub1 = subtitle_of(planned, 1);
     let related_kind = text_of(table, decl.related.map(|(kind, _)| kind));
     let related_id = text_of(table, decl.related.map(|(_, id)| id));
-    let source = table.scoped_source();
+    let source = match planned.allowed {
+        Some(at) => format!(
+            "(SELECT * FROM {} k WHERE ({})::text = ANY(${at}::text[]))",
+            table.scoped_source(),
+            column_on("k", table, table.key()).expect("grid keeps the key field")
+        ),
+        None => table.scoped_source(),
+    };
     if let Some((rk_field, rid_field)) = decl.related.filter(|_| !related_targets.is_empty()) {
         let rk_col = column(table, rk_field).expect("checked related kind field");
         let rid_col = column(table, rid_field).expect("checked related id field");
@@ -615,6 +628,28 @@ const COLUMNS: &str =
 fn grouped(filter: &str) -> String {
     format!(
         "ranked AS (SELECT *, row_number() OVER ({ORDER}) AS pos FROM hits{filter}), grouped AS (SELECT *, min(pos) OVER (PARTITION BY kind) AS lead FROM ranked)"
+    )
+}
+
+/// One checked kind's matches, keys only, best first, for its owner to check
+/// before the kind is counted and listed: at most one past [`MAX_CHECKED`],
+/// which tells that there are more. Binds `$1` to `$11` as [`suggestions`]
+/// does.
+pub fn candidates(
+    planned: &Planned<'_>,
+    lookup: Lookup<'_>,
+    related_targets: &[RelatedTarget<'_>],
+    survivors_sql: &str,
+) -> String {
+    format!(
+        "{} SELECT id FROM hits {ORDER}",
+        hits(
+            std::slice::from_ref(planned),
+            MAX_CHECKED as i64 + 1,
+            lookup,
+            related_targets,
+            survivors_sql
+        )
     )
 }
 
