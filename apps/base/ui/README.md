@@ -44,7 +44,7 @@ event.files = vec![FileLink {
 }];
 ```
 
-For record mutations, use `History::records` with `RecordEvent` and the shared `history_panel.html` disclosure. Pass rendered, authorized diff values such as zone-aware times and restricted markers. Set a creation's summary and fold its fields behind **Show all**. The panel draws the same list and filters in a full-screen sheet on a phone. The owner bounds the trail and applies the filters and field permissions.
+For record mutations, use `History::records` with `RecordEvent` and the shared `history_panel.html` disclosure. Pass rendered, authorized diff values such as zone-aware times and restricted markers. Set a creation's summary and fold its fields behind **Show all**. Pass the number of entries as `count`; at `0` the control stays, without a number or filters. The panel draws the same list and filters in a full-screen sheet on a phone. The owner bounds the trail and applies the filters and field permissions.
 
 The page header (`ui::header`) holds the target of the page's History (`PAGE_HISTORY`) when the host draws a page that [declares one](../authz/README.md#history-of-a-page). A page never places it.
 

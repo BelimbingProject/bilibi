@@ -14,7 +14,7 @@ use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use serde_json::Value;
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::HashSet,
     time::{Duration, SystemTime},
 };
 use tokio_postgres::{error::SqlState, types::ToSql, Client, GenericClient, Row, Transaction};
@@ -544,7 +544,7 @@ pub struct MutationPage {
 
 impl MutationEntry {
     /// The one place a stored mutation leaves this crate: sensitive values stay here.
-    fn from_row(row: &tokio_postgres::Row) -> Self {
+    pub(crate) fn from_row(row: &tokio_postgres::Row) -> Self {
         let (mut old_values, mut new_values) = (row.get(13), row.get(14));
         let masked = crate::sensitive::mask(row.get(6), &mut old_values, &mut new_values);
         Self {
@@ -583,30 +583,23 @@ impl MutationEntry {
         if fields.is_empty() {
             return;
         }
-        let mut withheld: Vec<String> = fields
-            .iter()
-            .filter(|field| {
-                let old = self.old_values.get(field.as_str());
-                let new = self.new_values.get(field.as_str());
-                (old.is_some() || new.is_some())
-                    && (self.event != "updated" || old != new || self.masked.contains(field))
-            })
-            .cloned()
-            .collect();
-        withheld.sort();
-        for values in [&mut self.old_values, &mut self.new_values] {
-            if let Value::Object(object) = values {
-                for field in fields {
-                    object.remove(field);
-                }
+        let mut withheld = Vec::new();
+        for field in fields {
+            let old = crate::take_field(&mut self.old_values, field);
+            let new = crate::take_field(&mut self.new_values, field);
+            if (!old.is_empty() || !new.is_empty())
+                && (self.event != "updated" || old != new || self.masked.contains(field))
+            {
+                withheld.push(field.clone());
             }
         }
+        withheld.sort();
         self.masked.retain(|masked| !fields.contains(masked));
         self.withheld = withheld;
     }
 }
 
-const MUTATION_COLUMNS: &str =
+pub(crate) const MUTATION_COLUMNS: &str =
     "m.id,m.actor_type,m.actor_id,m.actor_role,m.impersonator_id,m.system_principal,\
  m.auditable_type,m.auditable_id,m.subject_name,m.subject_id,m.subject_identifier,m.source,m.event,\
  coalesce(m.old_values,'{}'::jsonb),coalesce(m.new_values,'{}'::jsonb),m.trace_id,m.occurred_at,m.agent_self_report,m.client_identity,m.actor_tenant_id,m.agent_permission,\
@@ -692,106 +685,4 @@ pub async fn list_mutations(
         more: listed.more,
         timed_out: listed.timed_out,
     })
-}
-
-/// Which mutations of `kind` [`kinds_history`] counts: those whose values
-/// before or after contain the object `holding`, of record `id` when named.
-#[derive(Clone, Debug)]
-pub struct KindFilter {
-    pub kind: String,
-    pub id: Option<String>,
-    pub holding: Value,
-}
-
-/// The latest mutations of any record written under one of `kinds`, newest
-/// first: the trail of a whole set of records, such as the company's
-/// customisations, where `subject_history` reads one record's. A kind named in
-/// `filters` counts only the mutations one of its filters admits; a kind
-/// without one counts them all.
-pub async fn kinds_history(
-    client: &impl GenericClient,
-    scope: &Scope,
-    kinds: &[String],
-    filters: &[KindFilter],
-    limit: i64,
-) -> Result<Vec<MutationEntry>> {
-    if kinds.is_empty() || kinds.iter().any(String::is_empty) || !(1..=200).contains(&limit) {
-        return Err(Error::Invalid);
-    }
-    let filtered: Vec<&str> = filters.iter().map(|filter| filter.kind.as_str()).collect();
-    let records: Vec<Option<&str>> = filters.iter().map(|filter| filter.id.as_deref()).collect();
-    let contained: Vec<&Value> = filters.iter().map(|filter| &filter.holding).collect();
-    Ok(client
-        .query(
-            &format!(
-                "SELECT {MUTATION_COLUMNS} FROM base_audit_mutations m \
-                 WHERE m.tenant_id=$1 AND m.auditable_type=ANY($2) \
-                 AND (m.auditable_type<>ALL($3::text[]) OR EXISTS (\
-                   SELECT 1 FROM unnest($3::text[], $4::jsonb[], $6::text[]) AS f(kind, filter, record) \
-                   WHERE f.kind=m.auditable_type AND (f.record IS NULL OR m.auditable_id=f.record) AND (m.old_values @> f.filter OR m.new_values @> f.filter))) \
-                 ORDER BY m.occurred_at DESC, m.id DESC LIMIT $5"
-            ),
-            &[&scope.tenant(), &kinds, &filtered, &contained, &limit, &records],
-        )
-        .await?
-        .iter()
-        .map(MutationEntry::from_row)
-        .collect())
-}
-
-/// The latest mutations of one record, newest first. A record may be known under several
-/// kinds (its current one and a legacy one), so `kinds` is a list.
-pub async fn subject_history(
-    client: &impl GenericClient,
-    scope: &Scope,
-    kinds: &[String],
-    id: &str,
-    limit: i64,
-) -> Result<Vec<MutationEntry>> {
-    if kinds.is_empty() || kinds.iter().any(String::is_empty) || id.is_empty() {
-        return Err(Error::Invalid);
-    }
-    if !(1..=200).contains(&limit) {
-        return Err(Error::Invalid);
-    }
-    Ok(client
-        .query(
-            &format!(
-                "SELECT {MUTATION_COLUMNS} FROM base_audit_mutations m \
-                 WHERE m.tenant_id=$1 AND m.auditable_type=ANY($2) AND m.auditable_id=$3 \
-                 ORDER BY m.occurred_at DESC, m.id DESC LIMIT $4"
-            ),
-            &[&scope.tenant(), &kinds, &id, &limit],
-        )
-        .await?
-        .iter()
-        .map(MutationEntry::from_row)
-        .collect())
-}
-
-/// Which of a bounded set of traces have an action of the given event and
-/// evidence. Returns only trace IDs, never the action payload.
-pub async fn action_traces(
-    client: &impl GenericClient,
-    scope: &Scope,
-    traces: &[&str],
-    event: &str,
-    evidence: &Value,
-) -> Result<BTreeSet<String>> {
-    if traces.is_empty() {
-        return Ok(BTreeSet::new());
-    }
-    if traces.len() > 200 || event.is_empty() || !evidence.is_object() {
-        return Err(Error::Invalid);
-    }
-    Ok(client
-        .query(
-            "SELECT DISTINCT a.trace_id FROM base_audit_actions a \
-             WHERE a.tenant_id=$1 AND a.trace_id=ANY($2) AND a.event=$3 AND a.payload @> $4",
-            &[&scope.tenant(), &traces, &event, &evidence],
-        )
-        .await?
-        .into_iter()
-        .map(|row| row.get(0))
-        .collect())
 }

@@ -21,6 +21,12 @@ bilibi_authz::page_history!(
     Shows::None("Each row opens a page with its own History.")
 );
 
+bilibi_authz::history_names!(
+    "core/product",
+    ["product_price"],
+    [("product", "products"), ("selling_company", "companies")]
+);
+
 /// The product's own changes, and its prices at the company the reader works
 /// in: each to whoever may change that part.
 struct Product;
@@ -46,7 +52,8 @@ impl HistoryOwner for Product {
                     sets.push(
                         TrailSet::new("product_price", "Price", &["effective_on"])
                             .holding("product", id)
-                            .holding("selling_company", company.get()),
+                            .holding("selling_company", company.get())
+                            .overriding(),
                     );
                 }
             }

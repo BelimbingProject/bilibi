@@ -21,6 +21,8 @@ bilibi_authz::page_history!(
     Shows::None("Each row opens a page with its own History.")
 );
 
+bilibi_authz::history_names!("core/team", ["team"], [("parent_id", "teams")]);
+
 /// Whoever may manage teams and works in the team's company.
 struct Managers;
 impl HistoryOwner for Managers {

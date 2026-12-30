@@ -83,6 +83,28 @@ bilibi_authz::page_history!(
     Shows::None("The company does not exist or is chosen here once; its own page has the History.")
 );
 
+bilibi_authz::history_names!(
+    "core/company",
+    ["company"],
+    [
+        ("parent_id", "companies"),
+        ("legal_entity_type_id", "company_legal_entity_types"),
+    ]
+);
+bilibi_authz::history_names!(
+    "core/company",
+    ["company.department"],
+    [("department_type_id", "company_department_types")]
+);
+bilibi_authz::history_names!(
+    "core/company",
+    ["company.relationship"],
+    [
+        ("source_organisation_id", "companies"),
+        ("role_id", "company_relationship_roles"),
+    ]
+);
+
 /// Whether the reader may change this company's record: the update permission,
 /// and a desk there or the right that covers a customer or vendor (ADR 19).
 async fn may_edit(db: &Db, scope: &Scope, id: i64) -> Result<bool> {
@@ -186,9 +208,9 @@ impl HistoryOwner for Relationships {
                 return Ok(None);
             };
             let client = db.get().await?;
-            let sets = client
+            let mut sets: Vec<TrailSet> = client
                 .query(
-                    "SELECT r.id,k.name FROM company_relationships r \
+                    "SELECT r.id,k.name,r.source_organisation_id=$2 FROM company_relationships r \
                      JOIN company_relationship_roles k ON k.tenant_id=r.tenant_id AND k.id=r.role_id \
                      WHERE r.tenant_id=$1 AND (r.source_organisation_id=$2 OR r.target_organisation_id=$2)",
                     &[&scope.tenant(), &company],
@@ -196,11 +218,22 @@ impl HistoryOwner for Relationships {
                 .await?
                 .iter()
                 .map(|row| {
-                    TrailSet::new("company.relationship", row.get::<_, String>(1), &[])
+                    let other: &[&str] = if row.get(2) {
+                        &["target"]
+                    } else {
+                        &["source_organisation_id"]
+                    };
+                    TrailSet::new("company.relationship", row.get::<_, String>(1), other)
                         .of(row.get::<_, i64>(0))
                 })
                 .collect();
-            Ok(Trail::sets(sets))
+            // A company without one yet still has the History, and a removed
+            // relationship keeps its own.
+            sets.push(
+                TrailSet::new("company.relationship", "Relationship", &["target"])
+                    .holding("source_organisation_id", company),
+            );
+            Ok(Some(Trail::listing(sets)))
         })
     }
 }

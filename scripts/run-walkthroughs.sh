@@ -134,6 +134,7 @@ WALKTHROUGHS=(
   'base|audit-sensitive-fields|apps/base/audit_views|sensitive-fields|migrate|BILIBI_DISPOSABLE_AUDIT_FIXTURE=yes|-'
   'base|audit-history-kinds|apps/base/audit_views|history-kinds|migrate|BILIBI_DISPOSABLE_AUDIT_FIXTURE=yes|-|serve'
   'base|audit-page-history|apps/base/audit_views|page-history|migrate|BILIBI_DISPOSABLE_AUDIT_FIXTURE=yes|-'
+  'base|audit-history-reading|apps/base/audit_views|history-reading|migrate|BILIBI_DISPOSABLE_AUDIT_FIXTURE=yes|-'
   'base|bulk-custom-import|apps/base/bulk_data|custom-import-walkthrough|none|BILIBI_BULK_DATA_DEMO=disposable|-'
   'base|bulk-import|apps/base/bulk_data|import-walkthrough|none|BILIBI_BULK_DATA_DEMO=disposable|-'
   'base|bulk-universal-import|apps/base/bulk_data|universal-import-walkthrough|none|BILIBI_BULK_DATA_DEMO=disposable|-'

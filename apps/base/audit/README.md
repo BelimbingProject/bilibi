@@ -153,9 +153,8 @@ Core User checks access before calling this executor from the query editor. See 
 `list_actions` (period, search, actor type, one actor, event family, result, diagnostics,
 bounded page), `toggle_retained` (the mutable bookmark; the recorded bit never
 changes), `recent_mutations` (latest mutations on the given record kinds, newest first), `list_mutations` (period, search, event, one record, actor type, one actor, bounded
-page), `subject_history` (one record's latest mutations under any of its
-kinds) and `kinds_history` (the latest mutations of every record under a set
-of kinds, for a page that lists a whole set such as Company customisations; a kind given a `KindFilter` counts only the mutations of the record it names, or whose values before or after contain what it holds). `action_traces` tells which of a bounded set of traces have an action with a given event and evidence, returning trace IDs only. `lock_action` locks one action as `toggle_retained` does, so a caller changing several in one transaction takes them in ID order. `MutationEntry::withhold` takes a reader's withheld fields out of an
+page). `src/trail.rs` holds what a History panel reads: `subject_history` (one record's latest mutations under any of its
+kinds) and `trail` (the latest mutations of several `TrailPart`s: one record of a kind, the mutations of a kind whose values before or after contain what the part holds, or all of a kind; it reads on from the last mutation already read). `action_traces` tells which of a bounded set of traces have an action with a given event and evidence, returning trace IDs only. `lock_action` locks one action as `toggle_retained` does, so a caller changing several in one transaction takes them in ID order. `MutationEntry::withhold` takes a reader's withheld fields out of an
 entry and names them instead. They never ask who may read: this crate sits
 below Authz, so the screens in `base/audit_views` own the capability vocabulary,
 the checks and which fields are withheld.
@@ -307,7 +306,7 @@ console outcome recorded, and an HTTP/browser smoke of the running app.
 
 `agent_permission` (migration `base-audit-019-agent-permission`) records the effective AI Connect permission on every AI write the person did not approve, on `base_audit_mutations` and `base_audit_actions` (and immutable under erasure). Values are `skip_review`, `full` and, since `base-audit-021-unapproved-review-permission`, `review` for a write whose owner needs no approval, sent at Ask before saving; approved writes keep it null. Audit Actions, Data Mutations and Record History show the plain level as **AI Connect · Save without asking**, **AI Connect · Full access** or **AI Connect · Ask before saving, no approval needed**.
 
-`agent_connection_id` (migration `base-audit-020-agent-connection`) records the durable AI connection ID on `base_audit_mutations` and `base_audit_actions` (immutable under erasure). Reads (`list_actions`, `list_mutations`, `subject_history`, `kinds_history`) fall back to the action payload's `agent_connection` for pre-migration rows, and `list_actions` `actor_type = "ai"` matches `agent_connection_id IS NOT NULL` as well.
+`agent_connection_id` (migration `base-audit-020-agent-connection`) records the durable AI connection ID on `base_audit_mutations` and `base_audit_actions` (immutable under erasure). Reads (`list_actions`, `list_mutations`, `subject_history`, `trail`) fall back to the action payload's `agent_connection` for pre-migration rows, and `list_actions` `actor_type = "ai"` matches `agent_connection_id IS NOT NULL` as well.
 
 ## Record revision attribution
 

@@ -27,6 +27,8 @@ bilibi_authz::page_history!(
     Shows::None("A person's own calendar links and choices, which nobody else sees.")
 );
 
+bilibi_authz::history_names!("core/activity", [RECORD], [("created_by", "users")]);
+
 /// Whoever may change the activity: its creator, its assignee, or a person
 /// whose permission reaches it.
 struct Whose;

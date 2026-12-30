@@ -289,7 +289,7 @@ Width is a shared decision. Every page uses `PageVariant`. `List` and `Detail` t
 - **Choices:** `InlineChoice`. The read state is the trigger.
 - The field shows "Saving…" where the person typed. A refusal is never a silent revert.
 - Outcomes use `CommitStates`. A saved write shows the standard success flash and nothing beside the fact (no "Saved" badge); a refusal or failure stays beside its fact until it is fixed. A refused write must not return a fatal error. Contract: `docs/inline-editing.md`.
-- Back is a plain link (`BackLink`). Every page that edits saved records has **History** first in the title row's actions, once there is a change to show, for whoever may edit there. The page's owner [declares it](apps/base/authz/README.md#history-of-a-page) and the host draws it. Never place it in the page, and never show changes as a tab or a table.
+- Back is a plain link (`BackLink`). Every page that edits saved records has **History** first in the title row's actions, for whoever may edit there, with the number of entries once there are any. The page's owner [declares it](apps/base/authz/README.md#history-of-a-page) and the host draws it. Never place it in the page, and never show changes as a tab or a table.
 - A quiet action that submits uses `ActionLink` with `href` and `method`.
 
 ## History

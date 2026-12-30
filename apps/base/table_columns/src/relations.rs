@@ -232,6 +232,48 @@ pub(crate) async fn read_names(
     }
 }
 
+/// The names of `table`'s records this reader may know, by `id`, for a page
+/// that holds their ids and no list: a change in History. The Grid catalog
+/// answers first, under the reader's own permissions; the table's owner names
+/// the rest ([`OwnedTable::named`]). A record neither names is absent.
+pub async fn record_names(
+    db: &mut Db,
+    scope: &Scope,
+    table: &str,
+    ids: &[String],
+) -> Result<HashMap<String, String>> {
+    let reference = Reference {
+        column: "id".into(),
+        table: table.to_owned(),
+        key: "id".into(),
+        label: String::new(),
+    };
+    let mut names = HashMap::new();
+    if let Some(provider) = provider() {
+        let display = crate::display::context(db.get().await?, scope).await?;
+        let read = LinkedRead {
+            reference: &reference,
+            keys: ids.to_vec(),
+            paths: Vec::new(),
+            name: true,
+        };
+        for (id, cells) in provider.read(db, scope, &read, &display).await? {
+            if let Some(cell) = cells.get("").filter(|cell| !cell.text.is_empty()) {
+                names.insert(id, cell.text.clone());
+            }
+        }
+    }
+    let rest: Vec<String> = ids
+        .iter()
+        .filter(|id| !names.contains_key(*id))
+        .cloned()
+        .collect();
+    if !rest.is_empty() {
+        names.extend(read_names(db, scope, &reference, &rest).await?);
+    }
+    Ok(names)
+}
+
 /// Speak for a table the module owns:
 ///
 /// ```ignore

@@ -313,7 +313,7 @@ impl Mutations {
         let mut entries = shown.page.entries.clone();
         {
             let client = db.get().await?;
-            crate::withhold::withhold(&**client, scope, &mut entries).await?;
+            crate::withhold::withhold(&**client, scope, entries.iter_mut().collect()).await?;
         }
         let form = self.list.filters_form();
         let mut toolbar = FilterToolbar::new(
@@ -380,7 +380,7 @@ impl Mutations {
         for (reference, row) in refs.iter().zip(resolved) {
             subjects.insert((reference.kind.as_str(), reference.id.as_str()), row);
         }
-        let extra_users = subjects::referenced_user_ids(&entries);
+        let extra_users = subjects::referenced_user_ids(&self.pages.records, &entries);
         let role_ids = subjects::referenced_role_ids(&entries);
         let (names, roles) = {
             let client = db.get().await?;
@@ -410,15 +410,17 @@ impl Mutations {
             companies,
             settings: self.pages.settings.clone(),
         };
+        let mut wanted = diff::Wanted::default();
+        for mutation in entries.iter().filter(|row| self.open.contains(&row.id)) {
+            wanted.entry(&self.pages.records, mutation);
+        }
         let references = diff::References::read(
             &self.pages.records,
             self.pages.settings.clone(),
             &names,
             db,
             scope,
-            entries
-                .iter()
-                .filter(|mutation| self.open.contains(&mutation.id)),
+            wanted,
         )
         .await;
         let mut rows = Vec::new();
@@ -514,7 +516,7 @@ pub(crate) fn diff_lines(
 ) -> Result<Vec<DiffLine>> {
     let mut lines = Vec::new();
     for mut row in diff::rows(entry) {
-        references.apply(records, entry, &mut row);
+        references.apply(records, entry, &mut row, Some(display));
         let (old_class, new_class) = if row.sensitive {
             ("", "")
         } else {

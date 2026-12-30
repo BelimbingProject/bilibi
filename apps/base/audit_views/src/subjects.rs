@@ -112,6 +112,7 @@ fn entry_user_id(entry: &MutationEntry) -> Option<i64> {
 /// Positive user IDs referenced in subjects or open diffs of `entries`, so
 /// `Names::read_with_users` resolves actors and subjects in one directory call.
 pub(crate) fn referenced_user_ids<'a>(
+    records: &Records,
     entries: impl IntoIterator<Item = &'a MutationEntry>,
 ) -> Vec<i64> {
     let mut ids = BTreeSet::new();
@@ -119,16 +120,7 @@ pub(crate) fn referenced_user_ids<'a>(
         if let Some(id) = entry_user_id(entry) {
             ids.insert(id);
         }
-        for values in [&entry.old_values, &entry.new_values] {
-            if let Some(id) = values.get("user_id").and_then(parse_positive_id) {
-                ids.insert(id);
-            }
-            if entry.auditable_type.starts_with("authz.") {
-                if let Some(id) = values.get("user").and_then(parse_positive_id) {
-                    ids.insert(id);
-                }
-            }
-        }
+        ids.extend(diff::user_ids(records, entry));
     }
     ids.into_iter().collect()
 }
