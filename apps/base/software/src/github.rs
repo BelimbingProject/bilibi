@@ -10,6 +10,7 @@
 //! host (`redirect.rs`).
 mod app;
 mod settings;
+mod tools;
 
 use crate::{release_proof, transport, Software, SoftwareError, SoftwareResult};
 use bilibi_database::Result;
@@ -264,6 +265,8 @@ impl Software {
     }
 }
 
+pub(crate) use tools::download as download_server_tools;
+
 /// The identity an install review binds, and the download checks again.
 #[derive(Clone, Debug)]
 pub(crate) struct Pin {
@@ -358,7 +361,7 @@ pub(crate) async fn recheck(
     scope: &Scope,
     pin: &Pin,
     token: Option<&str>,
-) -> std::result::Result<(), String> {
+) -> std::result::Result<Value, String> {
     let repo = fetch_repo(
         &software.integration,
         Origin::User(scope),
@@ -431,7 +434,7 @@ pub(crate) async fn recheck(
             return Err("The operator proof changed after it was reviewed. Nothing was downloaded. Review the release again.".into());
         }
     }
-    Ok(())
+    Ok(release)
 }
 
 pub(crate) fn asset_request(repository: &str, asset_id: i64, token: Option<&str>) -> Outgoing {

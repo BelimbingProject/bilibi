@@ -212,6 +212,7 @@ impl Software {
         filename: &str,
         bytes: Vec<u8>,
         proof: Option<(String, Vec<u8>)>,
+        server_files: Vec<(String, Vec<u8>)>,
     ) -> Result<std::result::Result<Upload, String>> {
         let client = db.get().await?;
         authorize_operator(&**client, scope, MANAGE).await?;
@@ -295,6 +296,7 @@ impl Software {
                 serde_json::to_vec(&admission).map_err(|_| "The release admission record could not be made.".to_owned())?,
             )
             .map_err(|error| format!("The release admission record could not be saved: {error}."))?;
+            save_server_files(&into, &target, &server_files)?;
             let mut facts = transport::folder_facts(&into);
             facts["verified"] = json!(true);
             facts["uploaded_as"] = json!(filename);
@@ -465,7 +467,7 @@ impl Software {
         db.release();
         // One fresh token for the recheck, download and provenance check.
         let token = self.github_token(&scope, &pin.repository).await?;
-        crate::github::recheck(self, &scope, &pin, token.as_deref()).await?;
+        let published = crate::github::recheck(self, &scope, &pin, token.as_deref()).await?;
         let size = pin.bytes;
         if let Some(free) = transport::free_bytes(&paths.incoming()) {
             let need = size.saturating_mul(2) + DISK_MARGIN;
@@ -588,13 +590,13 @@ impl Software {
         if let (Some(proof_id), Some(proof_digest)) =
             (pin.proof_asset_id, pin.proof_digest.as_deref())
         {
-            self.download_proof_asset(
+            self.download_asset(
                 &scope,
                 &pin.repository,
-                proof_id,
-                proof_digest,
+                (proof_id, proof_digest),
                 token.as_deref(),
                 &proof_part,
+                64 * 1024,
             )
             .await?;
         }
@@ -660,7 +662,19 @@ impl Software {
         .await
         .map_err(|_| "the check did not finish".to_owned());
         let (program_sha, program_bytes) = checked??;
+        // The release installs without them, so a failure is only reported.
+        let tools_missing = crate::github::download_server_tools(
+            self,
+            &scope,
+            &pin,
+            token.as_deref(),
+            &published,
+            &into,
+        )
+        .await
+        .err();
         let detail = json!({
+            "server_tools_missing": tools_missing,
             "message": format!("Downloaded {} from GitHub repository {} (tag {}) and checked it", pin.name, pin.repository, pin.tag),
             "path": into.display().to_string(),
             "folder": folder,
@@ -699,25 +713,32 @@ impl Software {
         Ok(true)
     }
 
-    async fn download_proof_asset(
+    /// One smaller file of the release: an operator proof or a server file,
+    /// checked against the code GitHub lists for it.
+    pub(crate) async fn download_asset(
         &self,
         scope: &Scope,
         repository: &str,
-        asset_id: i64,
-        expected_digest: &str,
+        (asset_id, expected_digest): (i64, &str),
         token: Option<&str>,
         path: &Path,
+        limit: u64,
     ) -> std::result::Result<(), String> {
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(|name| name.trim_end_matches(".part"))
+            .unwrap_or("the file");
         let file = tokio::fs::File::create(path)
             .await
-            .map_err(|error| format!("could not save the operator proof: {error}"))?;
+            .map_err(|error| format!("{name} could not be saved: {error}."))?;
         let mut sink = file;
         let request = crate::github::asset_request(repository, asset_id, token)
             .timeout(DOWNLOAD_TIMEOUT)
-            .max_body_bytes(64 * 1024);
+            .max_body_bytes(limit);
         let call = Call {
             system: "github".into(),
-            operation: "releases.proof_download".into(),
+            operation: "releases.file_download".into(),
             ..Call::default()
         };
         let reply = self
@@ -728,18 +749,16 @@ impl Software {
         drop(sink);
         if reply.status != 200 {
             return Err(format!(
-                "GitHub refused the operator proof download with status {}.",
+                "GitHub refused the download of {name} with status {}.",
                 reply.status
             ));
         }
-        let got = crate::github::digest_of(path).map_err(|error| {
-            format!("The downloaded operator proof could not be checked: {error}")
-        })?;
+        let got = crate::github::digest_of(path)
+            .map_err(|error| format!("{name} could not be checked: {error}."))?;
         if got != expected_digest {
-            return Err(
-                "The downloaded operator proof does not match the check code that was reviewed."
-                    .into(),
-            );
+            return Err(format!(
+                "{name} does not match the check code GitHub lists for it."
+            ));
         }
         Ok(())
     }
@@ -788,6 +807,34 @@ fn instance_lock(paths: &Paths) -> std::result::Result<fs::File, String> {
     })
 }
 
+/// Uploaded server files, kept under their published names for root to check.
+fn save_server_files(
+    into: &Path,
+    target: &str,
+    files: &[(String, Vec<u8>)],
+) -> std::result::Result<(), String> {
+    if files.is_empty() {
+        return Ok(());
+    }
+    let published = transport::server_files(target);
+    let folder = into.join(transport::SERVER_TOOLS_DIR);
+    transport::make_group_dir(&folder)
+        .map_err(|error| format!("The server files could not be saved: {error}."))?;
+    for (name, bytes) in files {
+        if !published
+            .iter()
+            .any(|known| name.strip_suffix(".proof.json").unwrap_or(name) == known)
+        {
+            return Err(format!(
+                "{name} is not one of this release's server files. Choose {} and {}, and their .proof.json files if Release trust says Operator key. Nothing was installed.",
+                published[0], published[1]
+            ));
+        }
+        fs::write(folder.join(name), bytes)
+            .map_err(|error| format!("The server files could not be saved: {error}."))?;
+    }
+    Ok(())
+}
 fn check_folder(dir: &Path) -> std::result::Result<String, String> {
     let sha = transport::verify_checksum(dir)?;
     transport::built_for_this_server(dir)?;

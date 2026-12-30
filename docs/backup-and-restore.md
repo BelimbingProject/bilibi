@@ -59,7 +59,7 @@ The server remembers the destination after its first copy and warns if that disk
 
 ## Update server tools
 
-If Software says the second copy is not active, download the server-tools archive and installer for the current application release. [Verify the server-tools archive](server-install.md#verify-the-server-tools-first), extract it, then run its [`installer` command](server-install.md#the-installer-service) for this instance. The command updates the backup service and its tools.
+If Software says the second copy is not active, download the server-tools archive and installer for the current application release. [Verify the server-tools archive](server-install.md#verify-the-server-tools-first), extract it, then run its [`installer` command](server-install.md#the-installer-service) for this instance. The command updates the backup service and its tools. Do this once for each instance: from then on, [every update from the Software page](server-install.md#updates-also-bring-the-server-files) brings them.
 
 ## Restore
 

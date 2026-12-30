@@ -59,6 +59,7 @@ bilibi_table_columns::table_columns! { "base/software",
 
 mod modules;
 mod nightly;
+mod server_tools;
 
 pub const PATH: &str = "/system/software";
 pub(crate) const PAGES: &str = "base/software.pages";
@@ -744,7 +745,15 @@ impl View {
         } else {
             self.catalogue(db, scope).await?
         };
-        let mut content = nightly::problem(&status, pages.software.paths.as_ref(), can_manage)?;
+        let paths = pages.software.paths.as_ref();
+        let mut content = nightly::problem(&status, paths, can_manage)?;
+        // That warning already leads to the same step.
+        if !matches!(
+            text(&status["nightly_backup"]["state"]),
+            "not_set_up" | "copy_unavailable"
+        ) {
+            content.push(&server_tools::notice(paths, can_manage)?);
+        }
         content.push(&if releases {
             let active = status["job"]["state"] == "queued" || status["job"]["state"] == "running";
             let mut details = if can_manage {

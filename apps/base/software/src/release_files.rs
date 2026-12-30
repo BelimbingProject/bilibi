@@ -48,6 +48,7 @@ pub const PATH: &str = "/system/software/releases";
 const UPLOAD: &str = "release_file";
 /// An operator-signed release's detached DSSE proof.
 const PROOF: &str = "release_proof";
+const SERVER_FILES: &str = "server_files";
 /// A release file is a compressed program: tens of megabytes, so the input
 /// is resumable and a dropped connection carries on where it stopped.
 const UPLOAD_BYTES: u64 = bilibi_ui::upload::MAX_FILE_SIZE;
@@ -104,6 +105,7 @@ impl ReleaseFiles {
                     "application/x-gzip",
                 ]),
                 UploadSpec::new(PROOF, 64 * 1024).accept([".json", "application/json"]),
+                UploadSpec::new(SERVER_FILES, UPLOAD_BYTES).max_entries(4),
             ]),
             // no table: files waiting on this server's disk
             waiting: KeptColumns::later(
@@ -203,10 +205,16 @@ impl ReleaseFiles {
             .into_iter()
             .next()
             .map(|file| (file.name, file.bytes));
+        let server_files = self
+            .uploads
+            .consume(SERVER_FILES)
+            .into_iter()
+            .map(|file| (file.name, file.bytes))
+            .collect();
         match self
             .pages
             .software
-            .take_upload(db, scope, &file.name, file.bytes, proof)
+            .take_upload(db, scope, &file.name, file.bytes, proof, server_files)
             .await?
         {
             Ok(upload) => {
@@ -462,8 +470,14 @@ impl ReleaseFiles {
             .input(PROOF, "release-files-proof")
             .label("Operator proof")
             .hint("Required when Release trust says Operator key: choose the .proof.json published beside this exact archive.");
+        let server_files = self
+            .uploads
+            .input(SERVER_FILES, "release-files-server")
+            .label("Server files")
+            .hint("Optional: choose bilibi-server-tools.tar.gz and the bilibi-installer file of this release, with their .proof.json files when Release trust says Operator key.");
         let mut inputs = render(archive)?;
         inputs.push(&render(proof)?);
+        inputs.push(&render(server_files)?);
         let form = render(Form {
             id: "release-files-upload-form",
             event: "upload_release",
