@@ -569,7 +569,7 @@ impl State {
                 match self
                     .pages
                     .engine
-                    .approval_history(
+                    .approval_page_history(
                         db,
                         scope,
                         id,
@@ -912,6 +912,12 @@ impl State {
                     record.push(link("Request details", &history.owner_url)?);
                     parts.push(render(Cluster { parts: record })?);
                     if !history.summary.is_empty() {
+                        if request.decided() {
+                            parts.push(render(SectionHeading {
+                                title: "Current record",
+                                ..SectionHeading::default()
+                            })?);
+                        }
                         let client = db.get().await?;
                         let locale = self
                             .pages
