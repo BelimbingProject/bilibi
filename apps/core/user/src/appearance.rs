@@ -10,7 +10,6 @@ use askama::Template;
 use bilibi_authz::RecordPanel;
 use bilibi_database::Db;
 use bilibi_database::Error;
-use bilibi_module_registry::contributions::Access;
 use bilibi_security::Scope;
 use bilibi_ui::{
     page::{
@@ -44,31 +43,6 @@ pub fn panels() -> bilibi_module_registry::Result<Vec<RecordPanel>> {
     let mut found = bilibi_authz::record_panels(APPEARANCE_SLOT, "appearance-panel")?;
     found.retain(|panel| panel.slot == APPEARANCE_SLOT);
     Ok(found)
-}
-
-async fn allowed_panels(
-    client: &impl tokio_postgres::GenericClient,
-    scope: &Scope,
-    panels: &[RecordPanel],
-) -> Result<Vec<PanelSpec>, Error> {
-    let mut active = Vec::new();
-    for panel in panels {
-        let allowed = match panel.access {
-            Access::SignedIn => true,
-            Access::Capability(key) => {
-                match bilibi_authz::authorize_key(client, scope, key).await {
-                    Ok(()) => true,
-                    Err(Error::Forbidden) => false,
-                    Err(error) => return Err(error),
-                }
-            }
-            _ => false,
-        };
-        if allowed {
-            active.push(panel.spec([("panel".into(), panel.anchor.clone())].into()));
-        }
-    }
-    Ok(active)
 }
 
 struct ThemeChoice {
@@ -113,7 +87,11 @@ impl Stored {
         let client = db.get().await?;
         let presentation = crate::presentation(users, &**client, scope).await?;
         let installation = users.locales.resolve_global(&**client, scope, None).await?;
-        let panels = allowed_panels(&**client, scope, discovered).await?;
+        let panels = bilibi_authz::admitted_panels(&**client, scope, discovered)
+            .await?
+            .into_iter()
+            .map(|panel| panel.spec([("panel".into(), panel.anchor.clone())].into()))
+            .collect();
         let show_ownership = bilibi_tenancy::ownership_visible(&**client, scope).await?;
         Ok(Self {
             presentation,

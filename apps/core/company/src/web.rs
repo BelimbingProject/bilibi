@@ -47,13 +47,9 @@ pub struct Pages {
     pub record_panels: Vec<RecordPanel>,
 }
 /// The panels other modules contribute for a company record (Address's
-/// `company.addresses`), discovered so Company imports none of them. Only
-/// signed-in and single-capability panels are placed here.
+/// `company.addresses`), discovered so Company imports none of them.
 pub fn record_panels() -> bilibi_module_registry::Result<Vec<RecordPanel>> {
-    use bilibi_module_registry::contributions::Access;
-    let mut panels = bilibi_authz::record_panels("core/company", "company-panel")?;
-    panels.retain(|panel| matches!(panel.access, Access::SignedIn | Access::Capability(_)));
-    Ok(panels)
+    bilibi_authz::record_panels("core/company", "company-panel")
 }
 fn record_id(request: &PageRequest<'_, Scope>) -> Result<i64> {
     request
