@@ -143,6 +143,15 @@
 [data-hook="MultiSelect"][data-server-search] [data-stale] [data-empty-results] { display: none; }
 .ui-multi-field[data-disabled] { background: var(--color-surface-sunken); opacity: 0.65; }
 .ui-multi-field[data-disabled] :is(button, .ui-multi-remove) { cursor: not-allowed; }
+/* Inside forms and dialogs, expand MultiSelect options in-flow so the open
+ * list never covers buttons, hints or section headings below the field.
+ * Filter toolbar MultiSelects (`data-filter-multi`) and inline editors, which
+ * sit in table cells and record facts and save on blur, stay floating. */
+[data-hook="MultiSelect"]:not([data-filter-multi], [data-role="editor"] *) .floating-list {
+  position: static;
+  inset: auto;
+  width: 100%;
+}
 
 /* Shared colour input. The chip is the banner's surface, border and ink,
  * with the name inside, rather than a swatch beside a separate label. */
@@ -1151,6 +1160,12 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
   margin-top: --spacing(4) !important;
 }
 
+/* A card holding only a heading and its actions keeps the panel's padding
+ * even: the gap under a heading is for what follows it. */
+[data-card-body] > [data-section-heading]:only-child {
+  margin-bottom: 0;
+}
+
 [data-section-heading] + :is([data-table-frame][data-unframed], [data-card][data-opens-table]),
 .ui-wide-stack > :not([hidden], [data-live-panel-slot].ui-panel-empty) ~ :is(
   [data-table-frame][data-unframed],
@@ -1169,15 +1184,15 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
   margin-bottom: 0 !important;
 }
 
-[data-page] > :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot].ui-panel-empty)) ~ :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot].ui-panel-empty)) {
+[data-page] > :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot].ui-panel-empty, [data-section-id].ui-panel-empty:not([data-editing]))) ~ :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot].ui-panel-empty, [data-section-id].ui-panel-empty:not([data-editing]))) {
   margin-top: --spacing(4) !important;
 }
 
-[data-page] > [data-page-header] + :where(:not(dialog, [hidden], [data-live-panel-slot].ui-panel-empty)) {
+[data-page] > [data-page-header] + :where(:not(dialog, [hidden], [data-live-panel-slot].ui-panel-empty, [data-section-id].ui-panel-empty:not([data-editing]))) {
   margin-top: 0 !important;
 }
 
-[data-page] > [data-section-heading] + :where(:not(dialog, [hidden], [data-live-panel-slot].ui-panel-empty)) {
+[data-page] > [data-section-heading] + :where(:not(dialog, [hidden], [data-live-panel-slot].ui-panel-empty, [data-section-id].ui-panel-empty:not([data-editing]))) {
   margin-top: --spacing(3) !important;
 }
 
@@ -1188,7 +1203,7 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
   margin-top: --spacing(4) !important;
 }
 
-[data-page] > :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot].ui-panel-empty)) ~ :is(
+[data-page] > :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot].ui-panel-empty, [data-section-id].ui-panel-empty:not([data-editing]))) ~ :is(
   [data-table-frame][data-unframed],
   [data-card][data-opens-table]
 ) {
@@ -1339,7 +1354,7 @@ dialog .ui-form > [data-form-actions] {
     [data-table-frame][data-unframed],
     [data-card][data-opens-table]
   ),
-  [data-page] > :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot].ui-panel-empty)) ~ :is(
+  [data-page] > :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot].ui-panel-empty, [data-section-id].ui-panel-empty:not([data-editing]))) ~ :is(
     [data-table-frame][data-unframed],
     [data-card][data-opens-table]
   ),
@@ -1417,7 +1432,7 @@ dialog .ui-form > [data-form-actions] {
   }
 }
 
-[data-section-id].ui-panel-empty:not([data-editing]) {
+:is([data-section-id], [data-widget-id]).ui-panel-empty:not([data-editing]) {
   display: none;
 }
 
@@ -2095,7 +2110,9 @@ dialog .ui-form > [data-form-actions] {
 
 /* The list a form field opens beneath itself: `multi_select` and `combobox`.
  * The field wrapper is the `floating-scope`, the control the list hangs from
- * is the `floating-anchor`, and the list is the `floating-list`.
+ * is the `floating-anchor`, and the list is the `floating-list`. A form's
+ * `multi_select` is the exception and opens in the page flow (see
+ * `[data-hook="MultiSelect"]` above).
  *
  * The list is fixed to the viewport and placed by its anchor, so no ancestor
  * that scrolls or clips (a modal dialog, a card, a tile) can cut it off or
