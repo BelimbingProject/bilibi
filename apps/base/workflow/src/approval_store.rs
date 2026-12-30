@@ -77,6 +77,10 @@ impl Controls {
     }
 }
 impl ApprovalRequest {
+    pub(crate) fn decided(&self) -> bool {
+        matches!(self.state.as_str(), "approved" | "rejected")
+    }
+
     fn enforce(&self, mut case: ApprovalCase) -> Result<ApprovalCase> {
         // A pre-snapshot round must be recalled and resubmitted, never guessed.
         let saved = self.controls.as_ref().ok_or(Error::Conflict)?;
@@ -986,10 +990,36 @@ impl Engine {
         after: i64,
         limit: i64,
     ) -> Result<ApprovalHistory> {
+        self.read_approval_history(db, scope, id, after, limit, false)
+            .await
+    }
+
+    /// The decision page labels the current record separately from the votes.
+    pub(crate) async fn approval_page_history(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        id: i64,
+        after: i64,
+        limit: i64,
+    ) -> Result<ApprovalHistory> {
+        self.read_approval_history(db, scope, id, after, limit, true)
+            .await
+    }
+
+    async fn read_approval_history(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        id: i64,
+        after: i64,
+        limit: i64,
+        show_current: bool,
+    ) -> Result<ApprovalHistory> {
         let client = db.get_mut_to_read().await?;
         let sql = client.transaction().await?;
         let history = self
-            .approval_history_on(&sql, scope, id, after, limit)
+            .read_approval_history_on(&sql, scope, id, after, limit, show_current)
             .await?;
         sql.commit().await?;
         Ok(history)
@@ -1003,6 +1033,19 @@ impl Engine {
         id: i64,
         after: i64,
         limit: i64,
+    ) -> Result<ApprovalHistory> {
+        self.read_approval_history_on(sql, scope, id, after, limit, false)
+            .await
+    }
+
+    async fn read_approval_history_on(
+        &self,
+        sql: &Transaction<'_>,
+        scope: &Scope,
+        id: i64,
+        after: i64,
+        limit: i64,
+        show_current: bool,
     ) -> Result<ApprovalHistory> {
         if !(1..=100).contains(&limit) || after < 0 {
             return Err(Error::Invalid);
@@ -1038,7 +1081,7 @@ impl Engine {
         if facts.company != saved.company {
             return Err(Error::Forbidden);
         }
-        let summary = if facts.revision == saved.revision {
+        let summary = if facts.revision == saved.revision || (show_current && saved.decided()) {
             facts.summary
         } else {
             Vec::new()

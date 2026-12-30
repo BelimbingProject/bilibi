@@ -93,7 +93,7 @@ impl Dialog {
         } else {
             ("Request rejection", "Reject")
         };
-        let mut detail = item.waiting_label().to_owned();
+        let mut detail = item.label.clone();
         if let Some(amount) = item.amount_text() {
             detail.push_str(&format!(" · {amount}"));
         }
