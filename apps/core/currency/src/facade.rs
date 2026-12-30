@@ -482,6 +482,22 @@ impl Currencies {
         }
         Ok(options)
     }
+    /// The decimal places of a code, withdrawn ones included, for a record
+    /// that already holds it. `None` for a code ISO never had. The list is
+    /// the same for every tenant, so it takes no scope.
+    pub async fn minor_units(
+        &self,
+        client: &(impl GenericClient + Sync),
+        code: &str,
+    ) -> Result<Option<u32>> {
+        let Some(code) = normalize(code) else {
+            return Ok(None);
+        };
+        Ok(client
+            .query_opt("SELECT minor_units FROM currencies WHERE code=$1", &[&code])
+            .await?
+            .map(|row| row.get::<_, i16>(0) as u32))
+    }
     /// Whether the ISO 4217 list has been imported. A module that must work
     /// without it asks this before it refuses a code the list does not hold.
     /// It reads no tenant data.

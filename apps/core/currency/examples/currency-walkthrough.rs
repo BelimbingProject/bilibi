@@ -604,6 +604,9 @@ async fn main() -> Result<(), Error> {
 
     println!("== codes a preview or a saved record holds");
     assert!(currencies.is_installed(sql).await?);
+    assert_eq!(currencies.minor_units(sql, "jpy").await?, Some(0));
+    assert_eq!(currencies.minor_units(sql, "HRK").await?, Some(2));
+    assert_eq!(currencies.minor_units(sql, "XYZ").await?, None);
     let previewed = currencies.preview_check(sql, &admin, "nok").await?;
     assert_eq!(
         previewed.map(|c| (c.code, c.used)),

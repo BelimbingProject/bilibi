@@ -12,6 +12,7 @@ The one currency list, the currencies each tenant has used, a base currency, dat
 | A dropdown that must keep the codes a record already holds | `currencies.choices_with_saved(client, scope, &saved)` adds each one `choices` does not offer |
 | Check a code in a preview, marking nothing | `currencies.preview_check(client, scope, code)`, the same refusals as `check` |
 | Whether the ISO list is imported | `currencies.is_installed(client)` |
+| The decimal places of a stored code, without a scope | `currencies.minor_units(client, code)`, withdrawn codes included |
 | Check a code for a **new** record | `currencies.check(&mut tx, scope, code)` in the commit, on the write's own transaction; refuses `Unknown` and `Withdrawn`, and marks the currency used |
 | Work out a line, a tax, a split, a part or a conversion | `currency.places()` (see [Money arithmetic](#money-arithmetic)) |
 | Convert an amount | `currencies.convert(client, scope, &Request::new(amount, "USD", "MYR", date))` |
@@ -83,7 +84,7 @@ Never keep a free-text currency code, your own minor-units list or your own rate
 | `admin.currency.manage` | Choose the base currency, the `currency.rates.max_age_days` editor |
 | `admin.currency.rates.manage` | Add, change and delete rates |
 
-All three are tenant capabilities contributed to `tenant_owner`. `current`, `choices`, `choices_with_saved`, `combobox`, `get`, `preview_check`, `check`, `is_installed`, `rate`, `convert`, `display_currency` and `convert_to_display` need only the sealed scope, since the calling module authorises its own operation; the personal display-currency panel and `core.currency.display.read`/`.set` need only a signed-in account (`SIGNED_IN`) and refuse impersonation, system principals and setup operators on write. Every write rechecks its authority inside its transaction, and every statement carries the tenant predicate.
+All three are tenant capabilities contributed to `tenant_owner`. `current`, `choices`, `choices_with_saved`, `combobox`, `get`, `preview_check`, `check`, `is_installed`, `minor_units`, `rate`, `convert`, `display_currency` and `convert_to_display` need only the sealed scope (`is_installed` and `minor_units` read the shared list and take none), since the calling module authorises its own operation; the personal display-currency panel and `core.currency.display.read`/`.set` need only a signed-in account (`SIGNED_IN`) and refuse impersonation, system principals and setup operators on write. Every write rechecks its authority inside its transaction, and every statement carries the tenant predicate.
 
 ## Pages and agents
 
