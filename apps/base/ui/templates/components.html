@@ -45,11 +45,13 @@
     Its words read in sentence case: only the first letter is raised, so a
     stored lower-case value ("draft") reads "Draft" and "Set up" stays "Set
     up". capitalise=false leaves a record's name as written (a record
-    reference pill). Never `capitalize`, which raised every word ("Set Up", "Past Due");
+    reference pill). wrap=true lets a chosen record pill wrap across lines
+    inside its container instead of forcing a single nowrap line. Never
+    `capitalize`, which raised every word ("Set Up", "Past Due");
     ::first-letter needs the inline-block text box (a flex box has none). -#}
-{% macro badge(kind=bilibi_ui::BadgeKind::Neutral, dot=false, class="", capitalise=true) %}
+{% macro badge(kind=bilibi_ui::BadgeKind::Neutral, dot=false, class="", capitalise=true, wrap=false) %}
 {%- let _ = dot -%}
-<span data-badge class="inline-flex shrink-0 items-center whitespace-nowrap rounded-full px-1.5 py-px text-xs font-medium {{ kind.class() }}{% if !class.is_empty() %} {{ class }}{% endif %}"><span class="inline-block whitespace-nowrap{% if capitalise %} first-letter:uppercase{% endif %}">{{ caller() }}</span></span>
+<span data-badge class="inline-flex {% if wrap %}min-w-0 max-w-full whitespace-normal rounded-xl px-2 py-0.5{% else %}shrink-0 whitespace-nowrap rounded-full px-1.5 py-px{% endif %} items-center text-xs font-medium {{ kind.class() }}{% if !class.is_empty() %} {{ class }}{% endif %}"><span class="inline-block min-w-0 max-w-full {% if wrap %}whitespace-normal [overflow-wrap:anywhere]{% else %}whitespace-nowrap{% endif %}{% if capitalise %} first-letter:uppercase{% endif %}">{{ caller() }}</span></span>
 {% endmacro %}
 
 {#- Multiple status badges on one wrapping line with 4 px spacing. -#}
