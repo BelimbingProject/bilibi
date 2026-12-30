@@ -143,6 +143,14 @@
 [data-hook="MultiSelect"][data-server-search] [data-stale] [data-empty-results] { display: none; }
 .ui-multi-field[data-disabled] { background: var(--color-surface-sunken); opacity: 0.65; }
 .ui-multi-field[data-disabled] :is(button, .ui-multi-remove) { cursor: not-allowed; }
+/* Inside forms and dialogs, expand MultiSelect options in-flow so the open
+ * list never covers buttons, hints or section headings below the field.
+ * Filter toolbar MultiSelects (`data-filter-multi`) stay floating overlays. */
+[data-hook="MultiSelect"]:not([data-filter-multi]) .floating-list {
+  position: static;
+  inset: auto;
+  width: 100%;
+}
 
 /* Shared colour input. The chip is the banner's surface, border and ink,
  * with the name inside, rather than a swatch beside a separate label. */
@@ -1169,15 +1177,15 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
   margin-bottom: 0 !important;
 }
 
-[data-page] > :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot].ui-panel-empty)) ~ :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot].ui-panel-empty)) {
+[data-page] > :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot].ui-panel-empty, [data-section-id].ui-panel-empty:not([data-editing]))) ~ :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot].ui-panel-empty, [data-section-id].ui-panel-empty:not([data-editing]))) {
   margin-top: --spacing(4) !important;
 }
 
-[data-page] > [data-page-header] + :where(:not(dialog, [hidden], [data-live-panel-slot].ui-panel-empty)) {
+[data-page] > [data-page-header] + :where(:not(dialog, [hidden], [data-live-panel-slot].ui-panel-empty, [data-section-id].ui-panel-empty:not([data-editing]))) {
   margin-top: 0 !important;
 }
 
-[data-page] > [data-section-heading] + :where(:not(dialog, [hidden], [data-live-panel-slot].ui-panel-empty)) {
+[data-page] > [data-section-heading] + :where(:not(dialog, [hidden], [data-live-panel-slot].ui-panel-empty, [data-section-id].ui-panel-empty:not([data-editing]))) {
   margin-top: --spacing(3) !important;
 }
 
@@ -1188,7 +1196,7 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
   margin-top: --spacing(4) !important;
 }
 
-[data-page] > :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot].ui-panel-empty)) ~ :is(
+[data-page] > :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot].ui-panel-empty, [data-section-id].ui-panel-empty:not([data-editing]))) ~ :is(
   [data-table-frame][data-unframed],
   [data-card][data-opens-table]
 ) {
@@ -1339,7 +1347,7 @@ dialog .ui-form > [data-form-actions] {
     [data-table-frame][data-unframed],
     [data-card][data-opens-table]
   ),
-  [data-page] > :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot].ui-panel-empty)) ~ :is(
+  [data-page] > :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot].ui-panel-empty, [data-section-id].ui-panel-empty:not([data-editing]))) ~ :is(
     [data-table-frame][data-unframed],
     [data-card][data-opens-table]
   ),
@@ -1417,7 +1425,7 @@ dialog .ui-form > [data-form-actions] {
   }
 }
 
-[data-section-id].ui-panel-empty:not([data-editing]) {
+:is([data-section-id], [data-widget-id]).ui-panel-empty:not([data-editing]) {
   display: none;
 }
 

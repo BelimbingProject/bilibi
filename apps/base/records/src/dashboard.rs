@@ -106,25 +106,38 @@ impl Panel {
         let mut body = render(SectionHeading {
             id: "recently-opened-heading",
             title: "Recently opened",
-            description: "Records you opened or changed, newest first.",
             ..SectionHeading::default()
         })?;
         RECENTS
             .load_keyed(db, scope, &mut self.columns, keys)
             .await?;
-        let mut table = FlexTable::new("recently-opened", self.columns.flex_columns(), rows)
-            .phone_columns(&["record"]);
-        self.columns.apply_to(&mut table);
-        table.caption = "Recently opened";
-        table.framed = false;
-        table.empty = Some(TableEmpty::Content(render(
-            EmptyState::missing(
-                "Nothing opened yet.",
-                "Open a company, a contact or another record and it stays here.",
-            )
-            .id("recently-opened-empty"),
-        )?));
-        body.push(&render(table)?);
+        if rows.is_empty() {
+            body.push(&render(bilibi_ui::Card {
+                id: "recently-opened-empty-card",
+                body: render(
+                    EmptyState::missing(
+                        "Nothing opened yet.",
+                        "Open a company, contact or other record to see it here.",
+                    )
+                    .id("recently-opened-empty"),
+                )?,
+                ..bilibi_ui::Card::default()
+            })?);
+        } else {
+            let mut table = FlexTable::new("recently-opened", self.columns.flex_columns(), rows)
+                .phone_columns(&["record"]);
+            self.columns.apply_to(&mut table);
+            table.caption = "Recently opened";
+            table.framed = false;
+            table.empty = Some(TableEmpty::Content(render(
+                EmptyState::missing(
+                    "Nothing opened yet.",
+                    "Open a company, contact or other record to see it here.",
+                )
+                .id("recently-opened-empty"),
+            )?));
+            body.push(&render(table)?);
+        }
         let id = self.args.id();
         render(Shell { id: &id, body })
     }

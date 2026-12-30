@@ -1118,8 +1118,8 @@
   function markPanel(slot) {
     const empty = !!slot.firstElementChild?.matches(':empty');
     slot.classList.toggle('ui-panel-empty', empty);
-    const section = slot.parentElement;
-    if (section?.matches('[data-section-id]')) section.classList.toggle('ui-panel-empty', empty);
+    const panel = slot.parentElement;
+    if (panel?.matches('[data-section-id], [data-widget-id]')) panel.classList.toggle('ui-panel-empty', empty);
   }
 
   function touch(node, context) {

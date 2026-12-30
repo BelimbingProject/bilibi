@@ -103,11 +103,6 @@ impl MyWork {
 
     async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<Html> {
         let clock = Clock::new(db, &self.pages, scope, self.zone.zone.as_deref()).await?;
-        let mut body = render(SectionHeading {
-            id: "my-work-heading",
-            title: "My work",
-            ..SectionHeading::default()
-        })?;
         let mut parts = Vec::new();
         let todos = self
             .pages
@@ -139,8 +134,19 @@ impl MyWork {
                 ..Alert::default()
             })?);
         }
+        let has_other_parts = !parts.is_empty();
+        let mut body = render(SectionHeading {
+            id: "my-work-heading",
+            title: "My work",
+            description: if has_other_parts {
+                ""
+            } else {
+                "Activities overdue, today and the next 7 days."
+            },
+            ..SectionHeading::default()
+        })?;
         if bilibi_authz::holds(&**db.get().await?, scope, crate::VIEW).await? {
-            parts.push(self.calendar(db, scope, &clock).await?);
+            parts.push(self.calendar(db, scope, &clock, has_other_parts).await?);
         } else if parts.is_empty() {
             parts.push(render(
                 bilibi_ui::EmptyState::missing("No work waiting.", "").id("my-work-empty"),
@@ -153,7 +159,13 @@ impl MyWork {
         self.frame(body)
     }
 
-    async fn calendar(&mut self, db: &mut Db, scope: &Scope, clock: &Clock) -> Result<Html> {
+    async fn calendar(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        clock: &Clock,
+        show_heading: bool,
+    ) -> Result<Html> {
         self.columns.ready(db, scope).await?;
         let until = window_end(Timestamp::now(), &clock.zone);
         let work = match self.pages.activities.my_work(db, scope, until).await {
@@ -185,12 +197,16 @@ impl MyWork {
         for activity in &work.entries {
             rows.push(self.row(editable.contains(&activity.id), clock, activity, &named)?);
         }
-        let mut body = render(SectionHeading {
-            id: "my-work-activities",
-            title: "Activities",
-            description: "Overdue, today and the next 7 days.",
-            ..SectionHeading::default()
-        })?;
+        let mut body = if show_heading {
+            render(SectionHeading {
+                id: "my-work-activities",
+                title: "Activities",
+                description: "Overdue, today and the next 7 days.",
+                ..SectionHeading::default()
+            })?
+        } else {
+            Html::EMPTY
+        };
         body.push(&super::activity_notice("my-work", &self.notice)?);
         WORK.load(
             db,
@@ -199,14 +215,22 @@ impl MyWork {
             work.entries.iter().map(|activity| activity.id),
         )
         .await?;
-        let mut table = FlexTable::new("my-work", self.columns.flex_columns(), rows)
-            .phone_columns(&["activity", "when", "about"]);
-        self.columns.apply_to(&mut table);
-        table.caption = "Activities";
-        table.framed = false;
-        table.actions = true;
-        table.empty = Some(TableEmpty::Content(render(self.empty())?));
-        body.push(&render(table)?);
+        if rows.is_empty() {
+            body.push(&render(bilibi_ui::Card {
+                id: "my-work-empty-card",
+                body: render(self.empty())?,
+                ..bilibi_ui::Card::default()
+            })?);
+        } else {
+            let mut table = FlexTable::new("my-work", self.columns.flex_columns(), rows)
+                .phone_columns(&["activity", "when", "about"]);
+            self.columns.apply_to(&mut table);
+            table.caption = "Activities";
+            table.framed = false;
+            table.actions = true;
+            table.empty = Some(TableEmpty::Content(render(self.empty())?));
+            body.push(&render(table)?);
+        }
         if work.total > work.entries.len() as i64 && !self.args.editing {
             body.push(&render(ActionLink {
                 id: "my-work-all",
