@@ -236,7 +236,7 @@ You can find the shared files under `~/.cache/bilibi`, or under `$XDG_CACHE_HOME
 
 The Platform's default Cargo development profile keeps file and line numbers in backtraces. When you need full debug symbols, run `CARGO_PROFILE_DEV_DEBUG=2 ./bilibi cargo build -p bilibi-web`. The hosted Walkthroughs workflow keeps the approved `CARGO_PROFILE_DEV_DEBUG=0` exception until there are comparable measurements across its shards.
 
-Bilibi has no unit tests. Run the Platform checks from the clone's root.
+Run the Platform checks from the clone's root. They include the small tests of money and permission rules, the only unit tests Bilibi has.
 
 ```sh
 ./bilibi check

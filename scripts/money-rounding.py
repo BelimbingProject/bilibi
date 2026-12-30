@@ -15,7 +15,8 @@ and templates:
 
 A place that is right as it is (a rate, a quantity, a score) says so in a
 comment on the line or just above it: `// money-rounding: <reason>`. Walkthroughs
-(`examples/`, `fixtures/`) may print and type places as they like, not round.
+(`examples/`, `fixtures/`) and small tests (`mod tests`) may print and type places
+as they like, not round.
 
 It does not read SQL `round(`, or a literal format precision other than 2 or 3
 (those show sizes, times and percentages); review catches money cut that way.
@@ -34,6 +35,7 @@ ROUNDING = re.compile(
 )
 CUT = re.compile(r"\{[^{}\"]*:[^{}\"\s]*\.(?:[23]|\*|\w+\$)\??\}")
 TYPED = re.compile(r"\b(round_money|money|unit_price|money_in_full|Places::new)\s*\(")
+TESTS = re.compile(r"^#\[cfg\(test\)\]\s*mod tests \{", re.M)
 REASON = re.compile(r"money-rounding:\s*(\S.{9,})")
 COMMENT = ("//", "/*", "*", "{#", "<!--")
 
@@ -79,11 +81,13 @@ def problems(path, text):
         return []
     lines = text.splitlines()
     found = {}
+    tests = TESTS.search(text)
+    shown = text[:tests.start()] if tests else text
     rules = [(ROUNDING, USE)]
     if not WALKTHROUGH & set(path.split("/")):
         rules += [(CUT, SHOW), (TYPED, PLACES)]
     for pattern, message in rules:
-        for match in pattern.finditer(text):
+        for match in pattern.finditer(text if pattern is ROUNDING else shown):
             if pattern is TYPED and not re.fullmatch(r"\d+(?:_?u\d+)?", last_argument(text, match.end())):
                 continue
             index = text.count("\n", 0, match.start())

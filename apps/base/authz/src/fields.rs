@@ -414,3 +414,25 @@ pub fn apply_masks(value: &mut Value, masks: &BTreeMap<String, &'static str>) {
         _ => {}
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_restricted_field_is_neither_shown_nor_accepted() {
+        let fields = HashSet::from(["salary".to_owned()]);
+        let mut rows = json!([{"name": "A", "salary": 10}, {"name": "B", "salary": null}]);
+        mask(&mut rows, &fields);
+        assert_eq!(rows, json!([{"name": "A"}, {"name": "B"}]));
+
+        assert!(refuse_attempts(&json!({"name": "A"}), &fields).is_ok());
+        for attempt in [json!({"salary": 10}), json!({"salary": null})] {
+            assert!(matches!(
+                refuse_attempts(&attempt, &fields),
+                Err(Error::Forbidden)
+            ));
+        }
+    }
+}
