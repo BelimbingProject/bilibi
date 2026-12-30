@@ -52,7 +52,7 @@ A feature is done when a first-time person, or their AI, finishes the real task 
 
 ## Tokens
 
-Use semantic roles. Never use arbitrary colors. Values live in `apps/base/ui/assets/css/app.css`.
+Use semantic roles. Never use arbitrary colors. Values live in `apps/base/ui/assets/css/theme.css`.
 
 | Role | Meaning |
 | --- | --- |
@@ -130,7 +130,7 @@ Shared UI sizes follow the sidebar's 12 px text and tight row rhythm; pages do n
 | Feedback | 8 px vertically and 12 px horizontally; panel notices use 6 px vertically |
 | Spacing | 4 px steps, owned by the shared layout. See [Spacing](#spacing) |
 
-The scale lives in `apps/base/ui/assets/css/app.css`. Keep named sizes and shared macros; a caller's padding utilities do not change card density. Standard and compact table row zooms remain available. The `shell-browser` walkthrough measures the sidebar rows and fails above 16 px on a fine pointer or below 40 px on a coarse pointer.
+The scale lives in `apps/base/ui/assets/css/theme.css`. Keep named sizes and shared macros; a caller's padding utilities do not change card density. Standard and compact table row zooms remain available. The `shell-browser` walkthrough measures the sidebar rows and fails above 16 px on a fine pointer or below 40 px on a coarse pointer.
 
 ## Spacing
 
@@ -283,7 +283,7 @@ Width is a shared decision. Every page uses `PageVariant`. `List` and `Detail` t
 - **Earn every panel, heading and number.** Never repeat the page title, status or active tab in a subtitle or child heading. Keep [secondary history](apps/base/ui/README.md#history) closed by default. Show every score, priority or rank with its scale or reason, and hide `0` when no scoring rule applies.
 - A section is a card with a heading, optional count, description and actions, then its facts or table. When the actions do not fit beside the heading (four buttons on a phone), they move to their own row under it; they never cover the heading.
 - Facts wrap long identifiers without changing the copied text. They read like the filled-in form without its boxes: a small muted label (the floated label's size and ink) over the value, no dividers. They flow on a grid that follows the card's width: one column on a phone, two on a normal screen, three on a wide one. A long text or `pre` value takes the whole row. Split a card's facts into several `Facts` to start a new row, as Address Details does for its street lines.
-- An inline editor opens as the floating field in the fact's place and size, so nothing moves between reading and editing (`[data-fact]` in `assets/css/app.css`).
+- An inline editor opens as the floating field in the fact's place and size, so nothing moves between reading and editing (`[data-fact]` in `assets/css/record_facts.css`).
 - **Text facts:** `InlineEdit`. Enter or leaving commits. Escape cancels.
 - **Long text:** `InlineLongText`. Saves on blur.
 - **Choices:** `InlineChoice`. The read state is the trigger.

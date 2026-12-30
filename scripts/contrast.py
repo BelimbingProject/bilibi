@@ -210,9 +210,15 @@ def check(label, foreground, background, minimum, failures):
     return ratio
 
 
+def stylesheet():
+    """app.css with each file it imports put where the import stands."""
+    return re.sub(r'^@import "\./([\w-]+\.css)";$',
+                  lambda found: APP.with_name(found[1]).read_text(), APP.read_text(), flags=re.M)
+
+
 def main():
     palette = load_palette()
-    css = APP.read_text()
+    css = stylesheet()
     light_decl, dark_decl = load_themes(css)
     # Focus and control-line are declared once and follow the theme's own
     # brand and ink roles, the way the browser resolves the variables.

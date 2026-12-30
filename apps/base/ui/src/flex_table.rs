@@ -229,7 +229,7 @@ impl Lens {
     }
 }
 
-/// How a band position is painted (`app.css` `.flex-table [data-scale]`).
+/// How a band position is painted (`components.css` `.flex-table [data-scale]`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Scale {
     Sequential,

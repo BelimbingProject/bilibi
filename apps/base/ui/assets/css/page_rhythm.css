@@ -1,0 +1,354 @@
+/* Keep the horizontal scroll affordance visible against the surface it
+ * scrolls: the table's viewport and the board's column strip share one themed
+ * horizontal scrollbar, never the browser's light one in the dark theme. */
+.flex-table [data-viewport]::-webkit-scrollbar:horizontal,
+[data-board-scroller]::-webkit-scrollbar:horizontal { height: 12px; }
+.flex-table [data-viewport]::-webkit-scrollbar-track:horizontal,
+[data-board-scroller]::-webkit-scrollbar-track:horizontal { background: var(--color-surface-sunken); }
+.flex-table [data-viewport]::-webkit-scrollbar-thumb:horizontal,
+[data-board-scroller]::-webkit-scrollbar-thumb:horizontal { background: var(--color-ink-subtle); border: 3px solid var(--color-surface-sunken); border-radius: 6px; }
+/* Chrome 158 ignores ::-webkit-scrollbar, so the board also names the track
+ * and thumb with the standard property; older WebKit takes the rules above. */
+[data-board-scroller] { scrollbar-color: var(--color-ink-subtle) var(--color-surface-sunken); }
+/* A tab strip that scrolls (a phone, a narrow tile) keeps its thin bar quiet
+ * in both themes: the browser's own bar is light even in the dark theme. */
+[data-tab-scroller] { scrollbar-color: var(--color-ink-subtle) transparent; }
+
+/* The notch of an unframed table sits its own height (`h-3.5`, 14 px) above
+ * the table, out of flow. Reserving 28 px (`--spacing(7)`) clears the 14 px
+ * notch and leaves 14 px of air below a card header border or preceding
+ * sibling; under a page header (`pb-3`, 12 px) the 16 px (`--spacing(4)`)
+ * step gives the same 14 px of air. Screen-reader-only headings take no room.
+ * The component marks its frame `data-unframed` only when it draws a notch or
+ * a record count there; no page carries the notch's height. */
+[data-table-frame][data-unframed] {
+  margin-top: --spacing(7);
+}
+
+/* A table with neither keeps the field gap under a form's buttons. */
+.ui-form + [data-table-frame]:not([data-unframed]) {
+  margin-top: --spacing(3);
+}
+
+/* A titleless card wrapping an unframed table puts the table flush with the
+ * card's top border so the notch sits above the card instead of inside an
+ * empty bordered strip above the table header. */
+[data-card] > [data-card-body]:first-child > :is(
+  [data-table-frame][data-unframed]:first-child,
+  .sr-only:first-child + [data-table-frame][data-unframed]
+) {
+  margin-top: 0;
+}
+
+[data-live-panel-slot].ui-panel-empty,
+[data-page-header-actions]:not(:has(> :not(.ui-panel-empty))) {
+  display: none;
+}
+
+/* 16 px between groups in a wide stack. Unlayered and important so a card's
+ * own margin cannot widen one gap. Empty panel slots take no space. */
+.ui-wide-stack > :not([hidden], [data-live-panel-slot].ui-panel-empty) {
+  margin-top: 0 !important;
+}
+
+.ui-wide-stack > :nth-last-child(n + 2 of :not([hidden], [data-live-panel-slot].ui-panel-empty)) {
+  margin-bottom: --spacing(4) !important;
+}
+
+.ui-wide-stack > :is(
+  [data-table-frame][data-unframed],
+  [data-card][data-opens-table]
+) {
+  margin-top: --spacing(4) !important;
+}
+
+/* A card holding only a heading and its actions keeps the panel's padding
+ * even: the gap under a heading is for what follows it. */
+[data-card-body] > [data-section-heading]:only-child {
+  margin-bottom: 0;
+}
+
+[data-section-heading] + :is([data-table-frame][data-unframed], [data-card][data-opens-table]),
+.ui-wide-stack > :not([hidden], [data-live-panel-slot].ui-panel-empty) ~ :is(
+  [data-table-frame][data-unframed],
+  [data-card][data-opens-table]
+) {
+  margin-top: --spacing(7) !important;
+}
+
+/* Page rhythm (DESIGN.md, Compact scale). One scale for every page:
+ * 12 px under the title (the header's own padding, and under a section
+ * heading), 16 px between the groups that follow. `!important` because a
+ * page-owned `mt-*` or `space-y-*` is a utility and would otherwise win;
+ * the macros also discard those classes. A dialog keeps its own placement.
+ * A table frame keeps the notch margin above, which is inside the card. */
+[data-page] > :not(dialog) {
+  margin-bottom: 0 !important;
+}
+
+[data-page] > :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot].ui-panel-empty, [data-section-id].ui-panel-empty:not([data-editing]))) ~ :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot].ui-panel-empty, [data-section-id].ui-panel-empty:not([data-editing]))) {
+  margin-top: --spacing(4) !important;
+}
+
+[data-page] > [data-page-header] + :where(:not(dialog, [hidden], [data-live-panel-slot].ui-panel-empty, [data-section-id].ui-panel-empty:not([data-editing]))) {
+  margin-top: 0 !important;
+}
+
+[data-page] > [data-section-heading] + :where(:not(dialog, [hidden], [data-live-panel-slot].ui-panel-empty, [data-section-id].ui-panel-empty:not([data-editing]))) {
+  margin-top: --spacing(3) !important;
+}
+
+[data-page] > :is(
+  [data-table-frame][data-unframed],
+  [data-card][data-opens-table]
+) {
+  margin-top: --spacing(4) !important;
+}
+
+[data-page] > :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot].ui-panel-empty, [data-section-id].ui-panel-empty:not([data-editing]))) ~ :is(
+  [data-table-frame][data-unframed],
+  [data-card][data-opens-table]
+) {
+  margin-top: --spacing(7) !important;
+}
+
+/* The same 16 px between cards one wrapper under the page (a page-owned
+ * stack div). Named stacks and forms already own their gap, so a second
+ * margin here would add to it. */
+[data-page] > :not([data-page-header], [data-card], form, dialog, .ui-stack, .ui-wide-stack, .ui-form, .ui-surface, .ui-dashboard) > [data-card] {
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+}
+
+[data-page] > :not([data-page-header], [data-card], form, dialog, .ui-stack, .ui-wide-stack, .ui-form, .ui-surface, .ui-dashboard) > [data-card] + [data-card] {
+  margin-top: --spacing(4) !important;
+}
+
+[data-page] > :not([data-page-header], [data-card], form, dialog, .ui-stack, .ui-wide-stack, .ui-form, .ui-surface, .ui-dashboard) > :is(
+  [data-table-frame][data-unframed],
+  [data-card][data-opens-table]
+) {
+  margin-top: --spacing(4) !important;
+}
+
+[data-page] > :not([data-page-header], [data-card], form, dialog, .ui-stack, .ui-wide-stack, .ui-form, .ui-surface, .ui-dashboard) > :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot].ui-panel-empty)) ~ :is(
+  [data-table-frame][data-unframed],
+  [data-card][data-opens-table]
+) {
+  margin-top: --spacing(7) !important;
+}
+
+/* A form's fields are 12 px apart; its action row is 16 px below them
+ * (the 12 px gap plus 4 px). A form inside a card does not add its own
+ * padding: the card's 12 px is the inset, and a second padding pushed the
+ * fields off the heading. */
+.ui-form {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: --spacing(3);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.ui-form > [data-form-actions],
+:is(.ui-form > div:last-child):has(> button, > a),
+.ui-form > :last-child:not(:first-child):is(button, .ui-button) {
+  margin-top: --spacing(1) !important;
+}
+
+@layer components {
+  /* Bare buttons placed directly inside `.ui-form` keep their intrinsic width
+   * instead of stretching across the form column; utilities (`w-full`,
+   * `sm:w-full`, `self-stretch`, `self-end`) still override this cleanly. */
+  .ui-form > :is(button, .ui-button):not(.w-full) {
+    align-self: flex-start;
+  }
+}
+
+dialog .ui-form > [data-form-actions] {
+  justify-content: flex-end;
+}
+
+[data-card-body] form {
+  padding: 0 !important;
+}
+
+/* 12 px between the pieces of one surface. 16 px between groups when a
+ * page stacks them by class instead of the page rhythm. */
+.ui-surface {
+  display: flex;
+  flex-direction: column;
+  gap: --spacing(3);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.ui-stack {
+  display: flex;
+  flex-direction: column;
+  gap: --spacing(4);
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Entry forms keep a full-width header and tab strip so title, subtitle, Back
+ * and tabs stay aligned with list and detail pages, while the form body below
+ * them stops at the narrow reading width (max-w-2xl, 42rem), even when that
+ * child is a .ui-surface, .ui-stack or .ui-form (which set max-width: 100%). */
+[data-page="form"] > :not([data-page-header], [data-hook="TabStrip"], dialog, #flash-group) {
+  max-width: min(42rem, 100%);
+}
+
+/* A replaced `mt-6` / `p-5` on one element. The stack above owns the gap
+ * between its children, so a child's own margin must not add to it. */
+.ui-before { margin-top: --spacing(4); }
+.ui-after { margin-bottom: --spacing(4); }
+.ui-inset { padding: --spacing(3); }
+
+.ui-stack > *,
+.ui-surface > *,
+.ui-form > * {
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+  min-width: 0;
+}
+
+:is(.ui-stack, .ui-surface, .ui-form) > :is(
+  [data-table-frame][data-unframed],
+  [data-card][data-opens-table]
+) {
+  margin-top: 0.875rem !important;
+}
+
+/* On coarse pointers the unframed notch grows from 14 px to 40 px, so reserve
+ * the matching 26 px of extra top clearance above unframed tables and titleless
+ * cards that wrap them to keep the same 14 px of air below preceding content. */
+@media (pointer: coarse) {
+  [data-table-frame][data-unframed] {
+    margin-top: calc(var(--spacing-control) + 0.875rem);
+  }
+
+  [data-card] > [data-card-body]:first-child > :is(
+    [data-table-frame][data-unframed]:first-child,
+    .sr-only:first-child + [data-table-frame][data-unframed]
+  ) {
+    margin-top: 0;
+  }
+
+  .ui-wide-stack > :is(
+    [data-table-frame][data-unframed],
+    [data-card][data-opens-table]
+  ),
+  [data-page] > :is(
+    [data-table-frame][data-unframed],
+    [data-card][data-opens-table]
+  ),
+  [data-page] > :not([data-page-header], [data-card], form, dialog, .ui-stack, .ui-wide-stack, .ui-form, .ui-surface, .ui-dashboard) > :is(
+    [data-table-frame][data-unframed],
+    [data-card][data-opens-table]
+  ) {
+    margin-top: calc(var(--spacing-control) + 0.125rem) !important;
+  }
+
+  [data-section-heading] + :is([data-table-frame][data-unframed], [data-card][data-opens-table]),
+  .ui-wide-stack > :not([hidden], [data-live-panel-slot].ui-panel-empty) ~ :is(
+    [data-table-frame][data-unframed],
+    [data-card][data-opens-table]
+  ),
+  [data-page] > :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot].ui-panel-empty, [data-section-id].ui-panel-empty:not([data-editing]))) ~ :is(
+    [data-table-frame][data-unframed],
+    [data-card][data-opens-table]
+  ),
+  [data-page] > :not([data-page-header], [data-card], form, dialog, .ui-stack, .ui-wide-stack, .ui-form, .ui-surface, .ui-dashboard) > :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot].ui-panel-empty)) ~ :is(
+    [data-table-frame][data-unframed],
+    [data-card][data-opens-table]
+  ) {
+    margin-top: calc(var(--spacing-control) + 0.875rem) !important;
+  }
+
+  :is(.ui-stack, .ui-surface, .ui-form) > :is(
+    [data-table-frame][data-unframed],
+    [data-card][data-opens-table]
+  ) {
+    margin-top: var(--spacing-control) !important;
+  }
+}
+
+.ui-form :is(input:not([type="checkbox"]):not([type="radio"]), textarea, select) {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.ui-form textarea {
+  resize: vertical;
+}
+
+.ui-group-gap {
+  gap: --spacing(4);
+}
+
+/* Dashboard widgets. One column on phones, two on medium viewports, and three
+ * from xl so each declared Widget.size has a distinct width: Small = 1/3,
+ * Medium = 2/3 (wide enough for embedded FlexTables to stay tabular), and
+ * Large = full row. Cards stay in flat DOM order so Move up/down and
+ * drag-to-reorder always match visual order. */
+.ui-dashboard {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: --spacing(4);
+}
+
+.ui-dashboard > [data-widget-id] {
+  min-width: 0;
+}
+
+@media (min-width: 48rem) {
+  .ui-dashboard {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .ui-dashboard > [data-widget-size="medium"],
+  .ui-dashboard > [data-widget-size="large"] {
+    grid-column: span 2;
+  }
+}
+
+@media (min-width: 80rem) {
+  .ui-dashboard {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .ui-dashboard > [data-widget-size="small"] {
+    grid-column: span 1;
+  }
+
+  .ui-dashboard > [data-widget-size="medium"] {
+    grid-column: span 2;
+  }
+
+  .ui-dashboard > [data-widget-size="large"] {
+    grid-column: span 3;
+  }
+}
+
+:is([data-section-id], [data-widget-id]).ui-panel-empty:not([data-editing]) {
+  display: none;
+}
+
+/* Reserve right space on section headings while Customize is open so the
+ * floating reorder/remove toolbar never overlaps a panel's subtitle on
+ * narrow (1/3 desktop or phone) cards. */
+.ui-dashboard[data-sort-enabled="true"] [data-section-heading],
+[data-section-id][data-editing] [data-section-heading] {
+  padding-right: calc(4 * var(--spacing-button) + 1.5rem);
+}
+
+@media (pointer: coarse) {
+  .ui-dashboard[data-sort-enabled="true"] [data-section-heading],
+  [data-section-id][data-editing] [data-section-heading] {
+    padding-right: calc(4 * var(--spacing-control) + 1.5rem);
+  }
+}

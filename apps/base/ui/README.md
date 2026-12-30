@@ -261,7 +261,7 @@ let picker = AccentPicker { id: "brand-accent", label: "Accent colour", event: "
 - **The picker** draws one button per `Accent`: a dot in that palette, its name and a tick on the one in effect (`aria-pressed`). A click raises `event` with the accent's stored value as `key`; the owner saves it and answers.
 - **One palette source.** `data-accent-sample` gives a dot the steps that `data-accent` gives the page, so the picker uses no inline style or colour of its own.
 
-The source is [`src/accent.rs`](src/accent.rs), the macro is in [`templates/components.html`](templates/components.html) and the look is `.ui-accent-*` in [`assets/css/app.css`](assets/css/app.css). The running specimen is `/assets/ui-components.html#specimen-accent`; [Branding's Brand page](../branding/README.md#change-it) is the running use.
+The source is [`src/accent.rs`](src/accent.rs), the macro is in [`templates/components.html`](templates/components.html) and the look is `.ui-accent-*` in [`assets/css/theme.css`](assets/css/theme.css). The running specimen is `/assets/ui-components.html#specimen-accent`; [Branding's Brand page](../branding/README.md#change-it) is the running use.
 
 ## Worksheet saves
 

@@ -20,7 +20,7 @@
     when `brand` has them, in the interface face; otherwise the Bilibi mark,
     then "bilibi" in lowercase in its own face, on one line. `href` is the way
     home and `label` says where it goes, after the name ("Bilibi home"). The
-    look is `.ui-wordmark` in assets/css/app.css. -#}
+    look is `.ui-wordmark` in assets/css/theme.css. -#}
 {% macro wordmark(href, brand, size=bilibi_ui::WordmarkSize::Sidebar, id="", label="home") %}
 <a href="{{ href }}"{% if !id.is_empty() %} id="{{ id }}"{% endif %} aria-label="{{ brand.product() }} {{ label }}"{% if brand.custom() %} data-brand="own"{% if !brand.name.is_empty() %} title="{{ brand.name }}"{% endif %}{% endif %} class="ui-wordmark {{ size.class() }}{% if brand.custom() %} ui-wordmark-own{% endif %} rounded-sm transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong">{% if brand.custom() %}{% if let Some(logo) = brand.logo %}<img src="{{ logo }}" alt="" height="{{ size.mark_pixels() }}" decoding="async" loading="eager" aria-hidden="true">{% endif %}{% if !brand.name.is_empty() %}<span aria-hidden="true" title="{{ brand.name }}">{{ brand.name }}</span>{% endif %}{% else %}<img src="{{ bilibi_ui::Assets::url("/favicon.svg") }}" alt="" width="{{ size.mark_pixels() }}" height="{{ size.mark_pixels() }}" decoding="async" loading="eager" aria-hidden="true"><span aria-hidden="true" title="bilibi">bilibi</span>{% endif %}</a>
 {% endmacro %}
@@ -28,7 +28,7 @@
 {#- The installation accent as a choice (bilibi_ui::AccentPicker): one button
     per palette of bilibi_ui::Accent, each a dot in that palette beside its
     name, the one in effect pressed and ticked. A click raises `event` with the
-    palette as `key`. The look is `.ui-accent-*` in assets/css/app.css. -#}
+    palette as `key`. The look is `.ui-accent-*` in assets/css/theme.css. -#}
 {% macro accent_picker(control) %}
 <div id="{{ control.id }}" role="group" aria-label="{{ control.label }}" class="ui-accent-picker">{% for accent in bilibi_ui::Accent::ALL %}<button type="button" id="{{ control.id }}-{{ accent.as_str() }}" class="ui-accent-swatch" aria-pressed="{% if accent == control.value %}true{% else %}false{% endif %}" data-role="write" data-event="{{ control.event }}" data-value-key="{{ accent.as_str() }}"><span class="ui-accent-dot" data-accent-sample="{{ accent.as_str() }}" aria-hidden="true"></span><span>{{ accent.label() }}</span>{% call icon(name="check", class="ui-accent-check size-4 shrink-0") %}{% endcall %}</button>{% endfor %}</div>
 {% endmacro %}
@@ -315,7 +315,7 @@ ui-icon-button grid shrink-0 place-items-center transition focus-visible:outline
     with no border showing, and the label sits where that field floats its
     label, in the same size and ink (FLOATING_LABEL_CLASS, src/forms.rs). The
     text lands where the field's text does, so an inline editor opens as the
-    field in the same place (`[data-fact]` in assets/css/app.css). A long text
+    field in the same place (`[data-fact]` in assets/css/record_facts.css). A long text
     or preformatted value takes the whole row. Unbroken identifiers wrap
     within the cell without changing the text a person copies. -#}
 {% macro fact(title, id="") %}

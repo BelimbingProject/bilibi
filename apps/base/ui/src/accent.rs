@@ -1,7 +1,7 @@
 //! Choosing an installation's accent (`DESIGN.md`, Character, Adopter
 //! brand). `AccentPicker` offers every palette of [`Accent`] as a named
 //! swatch. The macro in `templates/components.html` owns the DOM and
-//! `.ui-accent-*` in `assets/css/app.css` the look: the palettes are the ones
+//! `.ui-accent-*` in `assets/css/theme.css` the look: the palettes are the ones
 //! the page itself takes from `data-accent`, so a swatch cannot drift from
 //! what choosing it draws.
 use crate::Accent;

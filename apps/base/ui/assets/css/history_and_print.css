@@ -1,0 +1,229 @@
+/* Paper-white print preview sheet (always crisp dark ink on white paper, even in dark mode) */
+[data-print-sheet] {
+  background-color: #ffffff;
+  color: #171717;
+  border-color: #d4d4d4;
+}
+[data-print-sheet] :is(h2, p, td, dd) {
+  color: #171717;
+}
+[data-print-sheet] :is(th, dt, .italic) {
+  color: #525252;
+}
+[data-print-sheet] :is(div, tr, thead, tbody, dl) {
+  border-color: #e5e5e5;
+}
+
+/* Clean document printing when a [data-print-sheet] preview is open */
+@media print {
+  #app-topbar,
+  #app-sidebar,
+  #app-sidebar-drag,
+  #app-statusbar,
+  [data-page-header],
+  [data-print-hide] {
+    display: none !important;
+  }
+  #app-shell,
+  #app-content {
+    display: block !important;
+    height: auto !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    background: #fff !important;
+  }
+  [data-print-sheet] {
+    border: 0 !important;
+    box-shadow: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    max-width: none !important;
+  }
+}
+
+/* History groups by the day shown on the same clock as the top bar. */
+[data-live-expanded]:has(> .ui-history-panel) {
+  @apply sm:floating-scope;
+}
+[data-live-expanded]:has(> .ui-history-panel) > button {
+  @apply sm:floating-anchor;
+}
+.ui-history-panel {
+  @apply sm:floating-tip z-40 mt-2 w-[min(38rem,calc(50vw-1rem))] flex-col gap-2 rounded-xl border border-line bg-surface p-3 text-left shadow-xl;
+  max-height: min(34rem, 75dvh);
+}
+@media (width >= 40rem) {
+  @supports not (anchor-scope: --floating-list) {
+    .ui-history-panel {
+      position: fixed;
+      inset: 2.75rem 1rem auto auto;
+    }
+  }
+}
+.ui-history-filters {
+  @apply grid items-center gap-2;
+  grid-template-columns: auto repeat(2, minmax(0, 1fr)) auto;
+}
+.ui-history-filters > * {
+  min-width: 0;
+  margin: 0;
+}
+.ui-history-filters select {
+  width: 100%;
+}
+.ui-history-fields {
+  width: fit-content;
+  margin-block-start: 0.25rem;
+  line-height: 2;
+}
+@media (pointer: coarse) {
+  .ui-history-filters .ui-button {
+    min-height: 40px;
+  }
+  .ui-history-fields {
+    line-height: 40px;
+  }
+}
+@media (width < 40rem) {
+  .ui-history-panel {
+    @apply fixed inset-0 z-50 m-0 w-full rounded-none border-0 shadow-none;
+    max-height: none;
+  }
+}
+.ui-history {
+  container-type: inline-size;
+  font-size: var(--text-sm);
+}
+.ui-history-entry {
+  display: grid;
+  grid-template-columns: 7rem minmax(0, 1fr);
+  column-gap: 0.5rem;
+  padding-block: 0.375rem;
+}
+.ui-history-entry:last-child,
+.ui-history-entry:has(+ .ui-history-entry > [data-history-day]:not([hidden])) {
+  border-bottom: 1px solid var(--color-line);
+  padding-bottom: 0.625rem;
+}
+.ui-history-date {
+  padding-top: 0.125rem;
+}
+.ui-history-body {
+  position: relative;
+  grid-column: 2;
+  display: grid;
+  grid-template-columns: 1.125rem minmax(0, 1fr);
+  align-content: start;
+  column-gap: 0.5rem;
+  padding-inline-end: 0.25rem;
+}
+.ui-history-circle {
+  display: grid;
+  place-items: center;
+  width: 1.125rem;
+  height: 1.125rem;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: -0.04em;
+  line-height: 1;
+}
+/* Heroicons' 24px pencil extends to the corners of its viewBox; at 14px its
+ * tips touch an 18px circle's inner edge, so scale it slightly to keep a gap. */
+.ui-history-circle > .ui-history-pencil {
+  width: 0.6875rem;
+  height: 0.6875rem;
+}
+.ui-history-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  align-content: center;
+  gap: 0.125rem 0.5rem;
+  min-width: 0;
+}
+.ui-history-body:has(.ui-history-details) > .ui-history-line {
+  padding-inline-end: 2rem;
+}
+.ui-history-notes {
+  grid-column: 2;
+  min-width: 0;
+}
+.ui-history-notes > p,
+.ui-history-notes > div {
+  margin-block-start: 0.25rem;
+}
+.ui-history-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.125rem 1rem;
+  margin-block-start: 0.25rem;
+  overflow-wrap: anywhere;
+}
+.ui-history-files li {
+  display: flex;
+  align-items: baseline;
+  column-gap: 0.25rem;
+  min-width: 0;
+}
+.ui-history-files li > span {
+  flex: none;
+}
+.ui-history-facts {
+  display: grid;
+  grid-template-columns: minmax(0, 8rem) minmax(0, 1fr);
+  gap: 0.125rem 0.5rem;
+  margin-block-start: 0.375rem;
+  overflow-wrap: anywhere;
+}
+.ui-history-facts dt {
+  color: var(--color-ink-muted);
+}
+.ui-history-details {
+  position: absolute;
+  inset-block-start: -0.3125rem;
+  inset-inline-end: 0;
+  cursor: pointer;
+  list-style: none;
+}
+.ui-history-details::-webkit-details-marker {
+  display: none;
+}
+.ui-history-details:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+.ui-history-notes details[open] .ui-history-details {
+  background: var(--color-surface-sunken);
+}
+@media (pointer: coarse) {
+  .ui-history-details {
+    inset-block-start: 0;
+  }
+  .ui-history-files a {
+    display: inline-block;
+    min-height: 40px;
+    padding-block: 0.625rem;
+  }
+  .ui-history-body:has(.ui-history-details) {
+    min-height: 40px;
+  }
+  .ui-history-body:has(.ui-history-details) > .ui-history-line {
+    padding-inline-end: 2.75rem;
+  }
+  .ui-history-body:has(.ui-history-details) > .ui-history-notes {
+    padding-inline-end: 2.75rem;
+  }
+}
+@container (width < 36rem) {
+  .ui-history-entry {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ui-history-date {
+    margin-bottom: 0.375rem;
+  }
+  .ui-history-body {
+    grid-column: 1;
+  }
+}

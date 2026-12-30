@@ -16,7 +16,7 @@ Three installation (global) settings hold the brand. Nothing set means Bilibi's 
 | `branding.logo` | None | Media asset ID of a PNG, JPEG or WebP image of at most 1 MiB, in the platform operator's workspace |
 | `branding.accent` | `lime` | `lime`, `teal`, `cyan`, `indigo`, `violet` or `fuchsia` |
 
-- **Accent is a fixed set.** Pages allow no inline style, and each palette is checked in the light and dark themes. None is a status colour. The palettes live in `apps/base/ui/assets/css/app.css` (Adopter accent).
+- **Accent is a fixed set.** Pages allow no inline style, and each palette is checked in the light and dark themes. None is a status colour. The palettes live in `apps/base/ui/assets/css/theme.css` (Adopter accent).
 
 ## Where it shows
 

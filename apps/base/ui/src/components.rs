@@ -104,7 +104,7 @@ impl IconKind {
 }
 
 /// `Nav` is the sidebar pin and tile control: it renders the `nav-icon-button`
-/// utility from `assets/css/app.css` instead of repeating that utility list on
+/// utility from `assets/css/navigation.css` instead of repeating that utility list on
 /// every button. Other icon buttons keep `Utilities`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Chrome {
