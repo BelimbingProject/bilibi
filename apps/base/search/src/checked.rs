@@ -72,7 +72,7 @@ impl Search {
     ) -> Result<Option<Checked>> {
         let record_kind = plan.kind.record_kind.ok_or(Error::Internal)?;
         // The search box needs a few; a results page counts up to its bound.
-        let batch = (need * 4).clamp(20, query::MAX_KIND_HITS);
+        let mut batch = (need * 4).clamp(20, query::MAX_KIND_HITS);
         let mut targets = match plan.kind.decl.related {
             Some(_) => related_targets,
             None => &[],
@@ -81,20 +81,23 @@ impl Search {
         let mut asked = 0i64;
         loop {
             let limit = batch.min(query::MAX_CHECKED - asked);
-            let sql = |targets: &[query::RelatedTarget<'_>]| {
-                query::candidates(plan, limit, asked, lookup, targets, survivors_sql)
-            };
-            let rows = match query::execute(tx, scope, &sql(targets), params, !targets.is_empty())
-                .await?
+            let rows = match query::execute(
+                tx,
+                scope,
+                &query::candidates(plan, limit, asked, lookup, targets, survivors_sql),
+                params,
+                !targets.is_empty(),
+            )
+            .await?
             {
                 Some(rows) => rows,
                 None if !targets.is_empty() => {
-                    // As the search itself does: direct matches only.
+                    // As the search itself does: direct matches only, ranked afresh.
                     targets = &[];
-                    match query::execute(tx, scope, &sql(targets), params, false).await? {
-                        Some(rows) => rows,
-                        None => return Ok(None),
-                    }
+                    keys.clear();
+                    asked = 0;
+                    batch = (need * 4).clamp(20, query::MAX_KIND_HITS);
+                    continue;
                 }
                 None => return Ok(None),
             };
@@ -122,6 +125,7 @@ impl Search {
                     more: true,
                 }));
             }
+            batch = (batch * 2).min(query::MAX_KIND_HITS);
         }
     }
 }

@@ -284,8 +284,9 @@ async fn main() -> Result<(), Failure> {
     let client = bilibi_walkthrough_fixture::checking().await?;
     let (tenant, withheld) = (manager.tenant(), manager.user());
     // Two crane notes, one withheld from the manager; thirty ledger notes,
-    // every other one withheld; 2,050 quarry notes all withheld but the
-    // oldest, which no owner is asked about within the bound.
+    // every other one withheld; 2,050 quarry notes all withheld but
+    // "Quarry 1", so far fewer than the page's bound are readable after the
+    // owner was asked about 2,000.
     client
         .execute(
             "INSERT INTO reference_checked_notes(tenant_id,title,withheld_from) VALUES
