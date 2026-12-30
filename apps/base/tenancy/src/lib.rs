@@ -1881,7 +1881,9 @@ inventory::submit! {
             ("005-tenancy-operator", include_str!("../migrations/005-operator.sql")),
             ("009-tenancy-hierarchy", include_str!("../migrations/009-hierarchy.sql")),
             ("base-tenancy-010-oversight", include_str!("../migrations/010-oversight.sql")),
+            ("base-tenancy-013-stage-suspended-tenants", include_str!("../migrations/013-stage-suspended-tenants.sql")),
             ("base-tenancy-011-status", include_str!("../migrations/011-status.sql")),
+            ("base-tenancy-014-restore-suspended-tenants", include_str!("../migrations/014-restore-suspended-tenants.sql")),
             ("base-tenancy-012-name-version", include_str!("../migrations/012-name-version.sql")),
         ],
         services: &[
