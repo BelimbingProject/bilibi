@@ -110,10 +110,16 @@ pub(crate) fn mask(kind: &str, old: &mut Value, new: &mut Value) -> Vec<String> 
     changed
 }
 
-/// Replaces the value of `field` with [`MASKED`] and returns what it held.
-/// Nothing is there to hide in a missing, empty or erased value, which stays.
-fn cover(values: &mut Value, field: &str) -> Option<Value> {
-    let value = values.as_object_mut()?.get_mut(field)?;
+/// Replaces the value of `field` with [`MASKED`], in each row of a list, and
+/// returns what it held. Nothing is there to hide in a missing, empty or
+/// erased value, which stays.
+fn cover(values: &mut Value, field: &str) -> Vec<Value> {
+    if let Value::Array(rows) = values {
+        return rows.iter_mut().flat_map(|row| cover(row, field)).collect();
+    }
+    let Some(value) = values.as_object_mut().and_then(|row| row.get_mut(field)) else {
+        return Vec::new();
+    };
     let empty = match &*value {
         Value::Null => true,
         Value::String(text) => text.is_empty() || text == ERASED,
@@ -121,5 +127,8 @@ fn cover(values: &mut Value, field: &str) -> Option<Value> {
         Value::Object(inner) => inner.is_empty(),
         _ => false,
     };
-    (!empty).then(|| std::mem::replace(value, Value::String(MASKED.into())))
+    if empty {
+        return Vec::new();
+    }
+    vec![std::mem::replace(value, Value::String(MASKED.into()))]
 }

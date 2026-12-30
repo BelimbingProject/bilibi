@@ -4,6 +4,7 @@
 //! lists that row's changes too, with no change to the record's page. Typed
 //! contributions, validated at boot, discovered with no central list; a module
 //! that is not mounted declares none.
+use bilibi_authz::history::{HistoryPart, PartOwner, HISTORY_PARTS};
 use bilibi_module_registry::{Catalog, Consumer, Entry, RegistryError, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -60,15 +61,29 @@ fn validate(entries: &[Entry]) -> Result<()> {
 }
 inventory::submit! { Consumer::new::<HistoryKind>(HISTORY_KINDS, "base/audit_views", validate) }
 
-/// The linked modules' kinds by the record kind they extend.
-pub(crate) fn by_record(catalog: &Catalog) -> Result<BTreeMap<&'static str, Vec<&'static str>>> {
-    let mut kinds: BTreeMap<&'static str, Vec<&'static str>> = BTreeMap::new();
-    for entry in catalog.entries::<HistoryKind>(HISTORY_KINDS)? {
-        let declared = entry.get::<HistoryKind>()?;
-        kinds
-            .entry(declared.record)
-            .or_default()
-            .push(declared.kind);
+/// What linked modules add to a record's History, by the record's audit kind.
+pub(crate) struct Extensions {
+    /// Kinds written under the record's own id ([`HISTORY_KINDS`]).
+    pub kinds: BTreeMap<&'static str, Vec<&'static str>>,
+    /// Owners of rows with ids of their own
+    /// (`bilibi_authz::history::HISTORY_PARTS`).
+    pub parts: BTreeMap<&'static str, Vec<&'static dyn PartOwner>>,
+}
+impl Extensions {
+    pub(crate) fn read(catalog: &Catalog) -> Result<Self> {
+        let mut kinds: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for entry in catalog.entries::<HistoryKind>(HISTORY_KINDS)? {
+            let declared = entry.get::<HistoryKind>()?;
+            kinds
+                .entry(declared.record)
+                .or_default()
+                .push(declared.kind);
+        }
+        let mut parts: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for entry in catalog.entries::<HistoryPart>(HISTORY_PARTS)? {
+            let part = entry.get::<HistoryPart>()?;
+            parts.entry(part.record).or_default().push(part.owner);
+        }
+        Ok(Self { kinds, parts })
     }
-    Ok(kinds)
 }

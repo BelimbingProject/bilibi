@@ -51,6 +51,7 @@ impl HistoryOwner for RulesHistory {
             let (engine, parties) = RULES.get().ok_or(Error::Internal)?;
             let client = db.get().await?;
             let mut sets = Vec::new();
+            let mut admitted = false;
             for (_, case) in engine.registry.approval_cases.values() {
                 let mut keys = vec![case.policy_capability];
                 if reader == Reader::Auditor {
@@ -76,6 +77,7 @@ impl HistoryOwner for RulesHistory {
                 {
                     continue;
                 }
+                admitted = true;
                 // A change does not say its company; the published version does.
                 let versions = client
                     .query(
@@ -88,7 +90,8 @@ impl HistoryOwner for RulesHistory {
                         .of(version.get::<_, i64>(0))
                 }));
             }
-            Ok(Trail::sets(sets))
+            // A policy nobody saved yet still has the History.
+            Ok(admitted.then(|| Trail::listing(sets)))
         })
     }
 }

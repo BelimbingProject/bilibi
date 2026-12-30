@@ -351,11 +351,34 @@ bilibi_authz::page_history!("core/person", SERVICE, ["detail"], Shows::Record {
 
 - Use `AnyOf` only when the permission covers every such record in the tenant. A permission held for one company or with a reach needs `Editors::Owner` or `Shows::Owner`, and the check refuses it in `AnyOf`.
 - An owner treats the address as request input: it checks the tenant, the company and the record, as the write would, and answers `false` or `None` for one the reader may not edit.
-- Decide what the write decides, not only its permission: an address needs every company that uses it, an account administrator may not touch an owner's account. `Trail::hiding(fields)` leaves out what the page itself never shows, such as a recovery address.
+- Decide what the write decides, not only its permission: an address needs every company that uses it, an account administrator may not touch an owner's account. `Trail::hiding(fields)` leaves out what the page itself never shows, such as a recovery address. For every reader alike, end the declaration with `hiding: ["request_id"]`; it works with each `Shows`. A hidden field may still be the one a set is found by.
 - `TrailSet::of(id)` limits a set to one record and `holding(field, value)` to changes whose values hold the pair. Name each record with the fields its audit values carry.
-- Mark a set whose rows replace a default with `overriding()`, as labels do, so the first one counts as a change. Settings always do.
+- A set of live rows, each `of(id)`, loses the changes of a removed row. End the list with a set that finds them by the parent their values hold: `TrailSet::new(kind, "Line", &["item"]).holding("order_id", order)`. A kind whose values do not hold the parent needs it added to them.
+- Return `Trail::listing(sets)` once the reader may edit the page, so a page without a record yet has its History too. `Trail::sets(sets)` refuses when the list is empty.
+- `overriding()` opens an added row, for one that people look for when it is added, such as a dated price. It reads **Added**. `replacing_default()` is for a row that replaces a default, as a renamed label does: the first one reads **Set**. Settings always do.
 - `Reader::Auditor` skips only the edit permission. The audit permission keeps opening everything the page's History covers.
 - `bilibi-web page-writes`, which CI runs on every change to code, checks Platform pages: an editable page without a declaration, a declaration of a page that does not exist, and a permission none of the page's writes needs are refused. A Domain or Extension page is checked once it declares one.
+
+### Names behind ids
+
+**A field that holds another record's id shows the record's name once the module that writes the audit kind says which table it points at.**
+
+```rust
+bilibi_authz::history_names!("core/company", ["company.department"], [("department_type_id", "company_department_types")]);
+```
+
+- Accounts, companies, people and kinds `base/records` registers are [named without it](../audit_views/README.md#how-a-value-reads) when the key ends in their name.
+- The table's owner says once how a record is named and to whom, for lists and History alike: [`owned_table!`](../table_columns/README.md#say-only-what-the-database-cannot). `users` is the accounts. Until the owner does, or when the reader may not see the name, the number shows.
+
+### Rows beside another module's record
+
+**A module whose rows belong to another module's record, under ids of their own, adds them to that record's History without a change to the page.**
+
+```rust
+bilibi_authz::history_part!("factory/routing", "product", &Publishes);
+```
+
+`Publishes` is a `PartOwner`: for one record and reader it returns the `TrailSet`s this person may see now, or none. It is asked wherever a page shows that record by id, after the page has admitted the reader, and it checks its own permission and company. Rows that share the record's id use [`HISTORY_KINDS`](../audit_views/README.md#kinds-other-modules-add-history_kinds).
 
 The panel, its AI read and what a reader sees of other modules' rows are in [Audit views](../audit_views/README.md#history-of-a-page).
 

@@ -20,8 +20,8 @@ mod table;
 pub use cells::{date_cell, instant_cell};
 pub use declaration::{composite, declared, Declared, TableColumns, TABLES};
 pub use relations::{
-    Access, Described, Linked, LinkedCells, LinkedRead, NameSource, OwnedTable, Reference,
-    Relations, RelationsProvider, OWNED, RELATIONS,
+    record_names, Access, Described, Linked, LinkedCells, LinkedRead, NameSource, OwnedTable,
+    Reference, Relations, RelationsProvider, OWNED, RELATIONS,
 };
 pub use sensitive::{Mask, SensitiveColumns};
 pub use table::{Coverage, Offers};

@@ -10,6 +10,9 @@
 //!
 //! The type is Authz's, because every module with a page depends on Authz and
 //! `base/audit_views` sits above most of them.
+mod beside;
+pub use beside::{HistoryNames, HistoryPart, PartOwner, HISTORY_NAMES, HISTORY_PARTS};
+
 use bilibi_database::{Db, Result};
 use bilibi_module_registry::{
     contributions::{Access, Method, PageWrites, Route, PAGE_WRITES, ROUTES},
@@ -28,6 +31,9 @@ pub struct PageHistory {
     pub service: &'static str,
     pub operations: &'static [&'static str],
     pub shows: Shows,
+    /// Fields of the page's own kinds its History leaves out for everyone, as
+    /// [`Trail::hiding`] does for one reader.
+    pub hidden: &'static [&'static str],
 }
 
 /// What one page's History lists.
@@ -78,16 +84,20 @@ pub struct HistorySet {
     pub name: &'static [&'static str],
     pub filter: &'static [(&'static str, &'static str)],
     pub editors: &'static [&'static str],
-    /// Whether each row replaces a default; see [`HistorySet::overriding`].
+    /// Whether an added row is opened; see [`HistorySet::overriding`].
     pub overrides: bool,
 }
 
 /// Declares the History of a page's operations: the module, the page service,
-/// the operations and what they show ([`Shows`]). An owner of several
-/// histories on one service declares each with operations of its own.
+/// the operations and what they show ([`Shows`]). `hiding: ["request_id"]` at
+/// the end leaves those fields out of it. An owner of several histories on one
+/// service declares each with operations of its own.
 #[macro_export]
 macro_rules! page_history {
     ($module:literal, $service:expr, [$first:literal $(, $rest:literal)* $(,)?], $shows:expr $(,)?) => {
+        $crate::page_history!($module, $service, [$first $(, $rest)*], $shows, hiding: []);
+    };
+    ($module:literal, $service:expr, [$first:literal $(, $rest:literal)* $(,)?], $shows:expr, hiding: [$($hidden:expr),* $(,)?] $(,)?) => {
         $crate::inventory::submit! {
             $crate::Contribution::new(
                 $crate::history::PAGE_HISTORY,
@@ -97,6 +107,7 @@ macro_rules! page_history {
                     service: $service,
                     operations: &[$first $(, $rest)*],
                     shows: $shows,
+                    hidden: &[$($hidden),*],
                 },
             )
         }
@@ -153,8 +164,10 @@ pub struct TrailSet {
     /// The one record of the kind, where its values do not name it.
     pub id: Option<String>,
     pub filter: Map<String, Value>,
-    /// Whether each row replaces a default; see [`TrailSet::overriding`].
+    /// Whether an added row is opened; see [`TrailSet::overriding`].
     pub overrides: bool,
+    /// Whether each row replaces a default; see [`TrailSet::replacing_default`].
+    pub replaces_default: bool,
 }
 impl Trail {
     /// One record's trail.
@@ -166,17 +179,23 @@ impl Trail {
         }
     }
     /// Leaves out what the page does not show this reader: a change to these
-    /// fields alone is no change here.
+    /// fields alone is no change here. A set still finds its rows by a hidden
+    /// field, and its title stays.
     pub fn hiding(mut self, fields: &[&str]) -> Self {
         self.hidden = fields.iter().map(|field| (*field).to_owned()).collect();
         self
     }
     /// The trail of whole sets; `None` when the reader may see none of them.
     pub fn sets(sets: Vec<TrailSet>) -> Option<Self> {
-        (!sets.is_empty()).then(|| Self {
+        (!sets.is_empty()).then(|| Self::listing(sets))
+    }
+    /// The trail of whole sets on a page this reader may edit, also while it
+    /// holds no record yet: the History is there and empty.
+    pub fn listing(sets: Vec<TrailSet>) -> Self {
+        Self {
             sets,
             ..Self::default()
-        })
+        }
     }
 }
 impl TrailSet {
@@ -188,16 +207,24 @@ impl TrailSet {
             id: None,
             filter: Map::new(),
             overrides: false,
+            replaces_default: false,
         }
     }
-    /// Each row replaces a default, as a renamed label does, so writing the
-    /// first one changes what people see: the page counts it as a change, not
-    /// as a record made. A setting (`base/settings`) always is one.
+    /// Adding a row is itself the change people look for, as a dated price is:
+    /// it reads **Added** and shows its values open.
     pub fn overriding(mut self) -> Self {
         self.overrides = true;
         self
     }
-    /// Only the changes to the record `id`.
+    /// Each row replaces a default, as a renamed label does: the first one
+    /// reads **Set**. A setting (`base/settings`) always is one.
+    pub fn replacing_default(mut self) -> Self {
+        self.replaces_default = true;
+        self.overriding()
+    }
+    /// Only the changes to the record `id`. An owner that lists its live rows
+    /// this way loses the History of a removed one: add a last set that finds
+    /// them by the parent their values hold ([`TrailSet::holding`]).
     pub fn of(mut self, id: impl ToString) -> Self {
         self.id = Some(id.to_string());
         self
@@ -275,6 +302,22 @@ impl PageHistory {
     /// The changes `reader` may see at `address` now, asked again for every
     /// read. `None` is a refusal.
     pub async fn trail(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        address: &BTreeMap<String, String>,
+        reader: Reader,
+    ) -> Result<Option<Trail>> {
+        let mut trail = self.shown(db, scope, address, reader).await?;
+        if let Some(trail) = &mut trail {
+            trail
+                .hidden
+                .extend(self.hidden.iter().map(|field| (*field).to_owned()));
+        }
+        Ok(trail)
+    }
+
+    async fn shown(
         &self,
         db: &Db,
         scope: &Scope,
@@ -421,6 +464,9 @@ fn validate(entries: &[Entry]) -> bilibi_module_registry::Result<()> {
                     }) =>
             {
                 Some("needs sets with an audit kind, a title and the capabilities that edit them")
+            }
+            _ if page.hidden.iter().any(|field| field.is_empty()) => {
+                Some("hides a field without a name")
             }
             Shows::None(reason) if !(10..=200).contains(&reason.trim().chars().count()) => {
                 Some("needs a one-line reason of 10 to 200 characters")

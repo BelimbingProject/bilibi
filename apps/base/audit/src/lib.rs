@@ -14,16 +14,17 @@ pub use partitions::{partition_preview, remove_partition, AuditLedger, Partition
 mod read;
 mod search;
 mod sensitive;
+mod trail;
+pub use trail::{action_traces, subject_history, trail, TrailPart};
 mod verification;
 pub use erasure::{
     due_evidence, erase_actions, erase_deferred, erase_record, holds_values, ActionsErased,
     Cleared, DueEvidence, Minimum,
 };
 pub use read::{
-    action_traces, kinds_history, list_actions, list_mutations, lock_action, oversight_activity,
-    recent_mutations, subject_history, toggle_retained, ActionEntry, ActionPage, ActionQuery,
-    KindFilter, MutationEntry, MutationPage, MutationQuery, RecentMutation, EVENT_FAMILIES,
-    MAX_COUNT, MAX_EXACT, MAX_PAGE_SIZE, MAX_SEARCH,
+    list_actions, list_mutations, lock_action, oversight_activity, recent_mutations,
+    toggle_retained, ActionEntry, ActionPage, ActionQuery, MutationEntry, MutationPage,
+    MutationQuery, RecentMutation, EVENT_FAMILIES, MAX_COUNT, MAX_EXACT, MAX_PAGE_SIZE, MAX_SEARCH,
 };
 pub use search::{
     mutation_principal_candidates, MutationPrincipalCandidates, MutationSearchMatches,
@@ -283,7 +284,7 @@ impl RedactionPolicy {
             .extend(fields.iter().map(|field| (*field).to_owned()));
         self
     }
-    /// Top-level fields are redacted by name; every string loses NUL, which
+    /// Top-level fields are redacted by name, in each row of a list; every string loses NUL, which
     /// `jsonb` cannot hold. Values are otherwise stored in full.
     pub fn apply(&self, kind: &str, value: &Value) -> Value {
         match value {
@@ -307,8 +308,24 @@ impl RedactionPolicy {
                     })
                     .collect(),
             ),
+            // A list of rows recorded as one change.
+            Value::Array(rows) => {
+                Value::Array(rows.iter().map(|row| self.apply(kind, row)).collect())
+            }
             other => sanitize(other),
         }
+    }
+}
+/// Takes `field` out of recorded values and returns what it held: one value
+/// for a record, one for each row that has it for a list of rows.
+pub(crate) fn take_field(values: &mut Value, field: &str) -> Vec<Value> {
+    match values {
+        Value::Object(record) => record.remove(field).into_iter().collect(),
+        Value::Array(rows) => rows
+            .iter_mut()
+            .flat_map(|row| take_field(row, field))
+            .collect(),
+        _ => Vec::new(),
     }
 }
 fn sanitize(value: &Value) -> Value {

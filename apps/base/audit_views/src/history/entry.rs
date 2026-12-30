@@ -1,4 +1,4 @@
-use super::{Panel, Trail};
+use super::{Panel, Shown, Trail};
 use crate::{diff, mutations, present};
 use bilibi_audit::MutationEntry;
 use bilibi_database::{Error, Result};
@@ -7,7 +7,7 @@ use bilibi_ui::{
     history::{Circle, Details, Diff, Event, Person, RecordChange, RecordEvent},
     Html,
 };
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 /// Rows the record's owner wrote for one save: it may record a change per field.
 pub(super) fn same_save(a: &MutationEntry, b: &MutationEntry) -> bool {
@@ -19,34 +19,8 @@ pub(super) fn same_save(a: &MutationEntry, b: &MutationEntry) -> bool {
         && a.auditable_id == b.auditable_id
 }
 
-/// One entry per save and record, holding only what the page shows as
-/// fields. `rows` are newest first and already withheld for this reader.
-pub(super) fn by_save(rows: Vec<MutationEntry>) -> Vec<MutationEntry> {
-    let mut saves: Vec<MutationEntry> = Vec::with_capacity(rows.len());
-    for row in rows {
-        match saves.iter_mut().find(|save| same_save(save, &row)) {
-            Some(save) => add_earlier(save, row),
-            None => saves.push(row),
-        }
-    }
-    for save in &mut saves {
-        let blank = save.event != "updated";
-        for values in [&mut save.old_values, &mut save.new_values] {
-            if let Value::Object(fields) = values {
-                for bookkeeping in ["id", "tenant_id", "version", "created_at", "updated_at"] {
-                    fields.remove(bookkeeping);
-                }
-                if blank {
-                    drop_blank(fields);
-                }
-            }
-        }
-    }
-    saves
-}
-
 /// The earlier row's old values win; the later row's new values stay.
-fn add_earlier(save: &mut MutationEntry, earlier: MutationEntry) {
+pub(super) fn add_earlier(save: &mut MutationEntry, earlier: MutationEntry) {
     if let (Value::Object(old), Value::Object(before)) = (&mut save.old_values, earlier.old_values)
     {
         old.extend(before);
@@ -67,21 +41,6 @@ fn add_earlier(save: &mut MutationEntry, earlier: MutationEntry) {
             }
         }
     }
-}
-
-/// A creation or deletion has nothing to say about a field that holds nothing.
-/// An empty `company_ids` means all companies, so it stays.
-fn drop_blank(fields: &mut Map<String, Value>) {
-    fields.retain(|field, value| match value {
-        Value::Null => false,
-        Value::String(text) => !text.is_empty(),
-        Value::Array(items) => !items.is_empty() || field == "company_ids",
-        Value::Object(inner) => {
-            drop_blank(inner);
-            true
-        }
-        _ => true,
-    });
 }
 
 #[derive(Clone)]
@@ -154,13 +113,14 @@ impl Panel {
         &self,
         trail: &Trail,
         references: &diff::References,
-        entry: &MutationEntry,
+        shown: &Shown,
         actor: Actor,
     ) -> Result<RecordEvent<'static>> {
+        let entry = &shown.entry;
         let id = format!("{}-entry-{}", self.id, entry.id);
-        let overridden = trail.overridden(entry);
         let (circle, status) = match entry.event.as_str() {
-            "created" if overridden.is_some() => (Circle::Edit, "Set".into()),
+            "created" if shown.replaces_default => (Circle::Edit, "Set".into()),
+            "created" if shown.overrides => (Circle::Created, "Added".into()),
             "created" => (Circle::Created, "Created".into()),
             "updated" => (Circle::Edit, "Edited".into()),
             "deleted" => (Circle::Neutral, "Deleted".into()),
@@ -168,7 +128,7 @@ impl Panel {
         };
         let when = jiff::Timestamp::try_from(entry.occurred_at).map_err(|_| Error::Internal)?;
         let records = &self.pages.records;
-        let mut lines = mutations::diff_lines(
+        let lines = mutations::diff_lines(
             &trail.display,
             &id,
             entry,
@@ -176,9 +136,6 @@ impl Panel {
             "text-danger-ink",
             "text-success-ink",
         )?;
-        if let Some(set) = overridden {
-            lines.retain(|line| !set.says(&line.field));
-        }
         let masked = trail.masks.get(&entry.auditable_type);
         let sensitive = lines.iter().any(|line| {
             line.sensitive
@@ -187,7 +144,7 @@ impl Panel {
                 || line.capture_redacted
                 || masked.is_some_and(|fields| fields.contains_key(&line.field))
         });
-        let created = entry.event == "created" && overridden.is_none();
+        let created = entry.event == "created" && !shown.overrides;
         let count = match lines.len() {
             1 => "1 field".into(),
             n => format!("{n} fields"),
@@ -195,11 +152,10 @@ impl Panel {
         let mut event = Event::new(id, when, status);
         event.circle = circle;
         event.person = Person::named(actor.label);
-        if lines.is_empty() {
-            event.comment = Some("No field changes recorded.".into());
-        } else if created {
+        // An added or removed row may have nothing to say beyond its heading.
+        if created && !lines.is_empty() {
             event.comment = Some(format!("Created with {count}."));
-        } else {
+        } else if !lines.is_empty() {
             event.tags.push(count);
         }
         if sensitive {
@@ -230,7 +186,7 @@ impl Panel {
             .collect();
         Ok(RecordEvent {
             event,
-            title: trail.heading(entry),
+            title: trail.heading(records, references, shown),
             changes,
             collapsed: created,
         })

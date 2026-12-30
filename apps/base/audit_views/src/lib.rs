@@ -225,7 +225,7 @@ inventory::submit! {
                     directory: services.get("base/principal_directory.directory")?,
                     records: services.get(bilibi_records::SERVICE)?,
                     settings: services.get("base/settings.store")?,
-                    extensions: Arc::new(extensions::by_record(&catalog)?),
+                    extensions: Arc::new(extensions::Extensions::read(&catalog)?),
                     declared: Arc::new(bilibi_authz::history::pages(&catalog)?),
                 };
                 history::bind(&catalog, panels.clone(), services.get("base/tenancy.parties")?)?;

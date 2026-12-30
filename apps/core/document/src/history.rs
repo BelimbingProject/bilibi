@@ -21,6 +21,15 @@ bilibi_authz::page_history!(
     Shows::None("Each row opens a page with its own History.")
 );
 
+bilibi_authz::history_names!(
+    "core/document",
+    [RECORD],
+    [
+        ("related_document_id", "documents"),
+        ("expiry_activity_id", "activities"),
+    ]
+);
+
 /// Whoever may manage documents and was given this one to manage.
 struct Managers;
 impl RecordEditors for Managers {

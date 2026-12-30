@@ -16,7 +16,7 @@ pub(crate) type Masks = BTreeMap<String, BTreeMap<String, &'static str>>;
 pub(crate) async fn withhold(
     client: &(impl tokio_postgres::GenericClient + Sync),
     scope: &Scope,
-    entries: &mut [MutationEntry],
+    mut entries: Vec<&mut MutationEntry>,
 ) -> Result<Masks> {
     let kinds: Vec<&str> = entries
         .iter()
@@ -31,7 +31,7 @@ pub(crate) async fn withhold(
     // A masked field shows its partial old and new values (ADR 05); only the
     // rest of what is restricted is taken out.
     let masked = bilibi_authz::fields::masked_by_record_type(client, scope, &kinds).await?;
-    for entry in entries {
+    for entry in &mut entries {
         let masks = masked.get(&entry.auditable_type);
         // A masked change whose partial values read the same (two emails at
         // one domain) would vanish from the diff; it shows as withheld instead.

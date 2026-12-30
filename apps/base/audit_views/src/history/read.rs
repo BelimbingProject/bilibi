@@ -165,25 +165,19 @@ impl Bound {
         }
         let panels = &self.panels;
         let trail = panels.trail(db, scope, source).await?;
-        let references = diff::References::read(
-            &panels.records,
-            panels.settings.clone(),
-            &trail.names,
-            db,
-            scope,
-            &trail.entries,
-        )
-        .await;
+        let shown: Vec<&super::Shown> = trail.entries.iter().collect();
+        let references = panels.references(db, scope, &trail.names, &shown).await;
         let changes = trail
             .entries
             .iter()
-            .map(|entry| {
+            .map(|shown| {
+                let entry = &shown.entry;
                 let at =
                     jiff::Timestamp::try_from(entry.occurred_at).map_err(|_| Error::Internal)?;
                 let fields: Vec<Value> = diff::rows(entry)
                     .into_iter()
                     .map(|mut row| {
-                        references.apply(&panels.records, entry, &mut row);
+                        references.apply(&panels.records, entry, &mut row, None);
                         let field = trail.field_label(&panels.records, entry, &row.field);
                         if row.withheld {
                             json!({"field": field, "restricted": true})
@@ -198,7 +192,7 @@ impl Bound {
                     "at": at.to_string(),
                     "event": entry.event,
                     "by": entry::Actor::new(entry, &trail).label,
-                    "record": trail.heading(entry),
+                    "record": trail.heading(&panels.records, &references, shown),
                     "fields": fields,
                 }))
             })
@@ -211,6 +205,7 @@ fn plain(value: &DiffValue) -> Value {
     match value {
         DiffValue::Absent => Value::Null,
         DiffValue::Instant(at) => json!(at.to_string()),
+        DiffValue::Date(date) => json!(date.to_string()),
         DiffValue::Text(text) => json!(text),
     }
 }

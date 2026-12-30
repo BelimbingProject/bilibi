@@ -109,9 +109,30 @@ A field its owner declares in [`SENSITIVE_FIELDS`](../audit/README.md#sensitive-
 
 The panel (`audit.page-history`) receives the page's service, operation and address from the server and asks the declaration again on every read, so nothing the browser sends chooses a record, a kind or a permission, and a grant that goes closes an open panel. AI connections read the same trail with `base.audit_views.record.history`, which takes the page's path and first checks that the page itself opens for the person.
 
-**History** appears when the trail contains a change and counts the saves that qualify. A record's own creation is excluded, while adding a contributed record counts as a change to its parent. On a collection, creating a record is excluded from the count, except where the row replaces a default (a setting, a renamed label): setting it for the first time is a change, shown as **Set**. The count stays visible when a filter finds no matches.
+**History** is on the title row for everyone in the table above, also before the first change. The number beside it counts the entries the panel lists, and is left out while there are none. It stays when a filter finds no matches.
+
+| A save that | Reads |
+| --- | --- |
+| Changes nothing, or only fields the page hides | Not listed, and it does not use up the limit |
+| Replaces a default for the first time (a setting, a renamed label) | **Set** |
+| Adds a row to a set marked `overriding()`, such as a dated price | **Added**, with the values open |
+| Creates any other record | **Created**, with the values behind **Show all** |
 
 The quiet **History** action opens the [shared History panel](../ui/README.md#history) beside the record. On a phone the panel fills the screen. It lists up to 50 recent mutations, newest first, with one entry for each save and record it changed, and times in the top-bar zone. An edit recorded as one row per field still shows as one entry. Record ID, tenant ID, version and the created and updated times are left out, as are empty fields of a creation or deletion. Field and Person narrow that trail. Mine picks changes attributed to the signed-in account, including its AI changes. All clears the filters.
+
+### How a value reads
+
+| Stored | Shown |
+| --- | --- |
+| An id | The name, when this reader may see it. Otherwise the number: "Company #5", "User 7" |
+| `2026-02-01` | A date, with no time |
+| A time | The top-bar zone, with seconds |
+| A list of objects | One line for each row added or removed, and for each field that changed in a row: "Sections › Revenue › Sign". A new order is one line |
+| Yes or no, a permission, a setting's level | Words |
+
+These need nothing from a page: `user_id`, `<role>_user_id`, `company_id`, `<role>_company_id`, `person_id`, `<role>_person_id`, `<kind>_id` of a kind `base/records` registers, and the plural of each. For any other id the module that writes the kind says which table it points at, with [`history_names!`](../authz/README.md#names-behind-ids). Data Mutations names them the same way. Every name is read with this reader's own permissions, so a name they may not see is a number to them.
+
+### What an entry shows
 
 Each entry shows the status, actor and any record-set title. An edit shows only the changed fields. A creation shows a summary and **Show all**. A deletion shows the removed values. Details holds the entry ID, exact time and audit attribution. AI changes show `AI@handle` when the directory knows the handle and **AI** otherwise. Imports identified by a recorded job outcome carry the **Import** tag and show who started the import in Details.
 
@@ -134,6 +155,13 @@ Place it with the [standalone live panel anchor](../../../docs/live-pages.md#ser
 
 The shared `DisclosureDismiss` hook preserves the open state across live patches. Close, Escape or a click outside dismisses the panel. The server reads the trail again on opening, filtering and host updates, so an open panel follows an in-page edit.
 
+### Rows other modules keep beside a record
+
+| The other module's row | Use |
+| --- | --- |
+| Has the record's own id | `HISTORY_KINDS`, below |
+| Has an id of its own | [`history_part!`](../authz/README.md#rows-beside-another-modules-record) |
+
 ### Kinds other modules add (`HISTORY_KINDS`)
 
 **A module that keeps its own row beside another module's record, keyed by the same id, adds its audit kind to that record's History; the record's page does not change.** A CRM profile beside a Core company is the case: its changes then show in the company's History beside the company's own.
@@ -148,7 +176,7 @@ inventory::submit! { Contribution::new(bilibi_audit_views::HISTORY_KINDS, "cx.pr
 - A reader without the audit permission sees a contributed kind when the Grid table that claims it (`record_types`) says which permissions read it and they hold all of them for every record. A kind no table claims stays with the audit permission.
 - Checked at boot: both are audit kinds of at most 255 characters without `,`, they differ, a pair is declared once, and one record takes at most `HISTORY_KINDS_PER_RECORD` (6) added kinds, so with its own and a legacy one it stays within the embed's limit of 8.
 - The reader's withheld fields apply per kind, as for the record's own (the contributor's Grid table names its record type).
-- `examples/history-kinds.rs` declares one, writes two changes through the mutation boundary and serves the app: company 1's History lists them. `examples/page-history.rs` checks who sees what: an editor, a viewer, an auditor, another company, another workspace, a request made by hand and an AI connection.
+- `examples/history-kinds.rs` declares one, writes two changes through the mutation boundary and serves the app: company 1's History lists them. `examples/page-history.rs` checks who sees what: an editor, a viewer, an auditor, another company, another workspace, a request made by hand and an AI connection. `examples/history-reading.rs` checks how a change reads: names, dates, empty saves, hidden fields, lists and other modules' rows.
 
 ## Recent activity (dashboard)
 

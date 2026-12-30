@@ -34,6 +34,16 @@ bilibi_authz::page_history!(
     Shows::None("Shows a passage of an article, which is edited on the article's page.")
 );
 
+bilibi_authz::history_names!(
+    "core/knowledge",
+    [ARTICLE_RECORD],
+    [
+        ("author_id", "users"),
+        ("parent_article_id", "core_knowledge_articles"),
+        ("category_id", "core_knowledge_categories"),
+    ]
+);
+
 /// Whoever may change the article: an author whose draft it is, any author
 /// once it is published, and a knowledge manager. A review that locks the
 /// draft for a while does not take its History away.

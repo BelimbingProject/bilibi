@@ -61,7 +61,7 @@ bilibi_table_columns::owned_table! { "base/authz",
 }
 ```
 
-Name a table with `NameSource::Column` only when any reader of a referring list may see that name. Use `NameSource::Read` for a rule, and name nothing when the record has its own visibility (an activity, a document): the list then shows its number.
+The same name shows in [History](../authz/README.md#names-behind-ids), which reads it with `record_names`. Name a table with `NameSource::Column` only when any reader of a referring list may see that name. Use `NameSource::Read` for a rule, and name nothing when the record has its own visibility (an activity, a document): the list then shows its number.
 
 ## What a reader sees
 

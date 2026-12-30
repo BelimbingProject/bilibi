@@ -180,7 +180,8 @@ impl HistoryOwner for SingleSignOn {
                     Err(error) => return Err(error),
                 }
             }
-            Ok(Trail::sets(
+            // A company without a connection yet still has the History.
+            Ok(Some(Trail::listing(
                 client
                     .query(
                         "SELECT id FROM user_identity_providers WHERE tenant_id=$1 AND company_id=$2",
@@ -193,7 +194,7 @@ impl HistoryOwner for SingleSignOn {
                             .of(row.get::<_, i64>(0))
                     })
                     .collect(),
-            ))
+            )))
         })
     }
 }

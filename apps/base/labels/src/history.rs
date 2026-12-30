@@ -68,7 +68,7 @@ fn renames(section: &str) -> Result<Vec<TrailSet>> {
         })
         .collect();
     sets.push(TrailSet::new(KIND, title("Label"), &["subject"]));
-    Ok(sets.into_iter().map(TrailSet::overriding).collect())
+    Ok(sets.into_iter().map(TrailSet::replacing_default).collect())
 }
 
 /// The latest changes to every kind of customisation the page lists, each
