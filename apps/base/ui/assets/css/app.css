@@ -1151,6 +1151,7 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
   margin-top: --spacing(4) !important;
 }
 
+[data-section-heading] + :is([data-table-frame][data-unframed], [data-card][data-opens-table]),
 .ui-wide-stack > :not([hidden], [data-live-panel-slot].ui-panel-empty) ~ :is(
   [data-table-frame][data-unframed],
   [data-card][data-opens-table]
@@ -1333,6 +1334,7 @@ dialog .ui-form > [data-form-actions] {
     margin-top: calc(var(--spacing-control) + 0.125rem) !important;
   }
 
+  [data-section-heading] + :is([data-table-frame][data-unframed], [data-card][data-opens-table]),
   .ui-wide-stack > :not([hidden], [data-live-panel-slot].ui-panel-empty) ~ :is(
     [data-table-frame][data-unframed],
     [data-card][data-opens-table]
