@@ -125,7 +125,34 @@ pub const NO_FLASH: FlashMap<'static> = FlashMap {
     info: "",
 };
 
-impl FlashMap<'_> {
+impl<'a> FlashMap<'a> {
+    /// Render the complete outlet once in this crate, including its connection banners.
+    pub fn outlet(
+        self,
+        id: &'a str,
+        local: bool,
+        href: &'a str,
+    ) -> impl Template + askama::filters::HtmlSafe + 'a {
+        #[derive(Template)]
+        #[template(
+            source = r#"{% import "feedback.html" as ui %}{% call ui::flash_outlet(id=id, messages=messages, local=local, success_href=href) %}{% endcall %}"#,
+            ext = "html"
+        )]
+        struct Outlet<'a> {
+            id: &'a str,
+            messages: FlashMap<'a>,
+            local: bool,
+            href: &'a str,
+        }
+        impl askama::filters::HtmlSafe for Outlet<'_> {}
+        Outlet {
+            id,
+            messages: self,
+            local,
+            href,
+        }
+    }
+
     pub fn message(&self, kind: StatusKind) -> &str {
         match kind {
             StatusKind::Error => self.error,

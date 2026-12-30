@@ -34,6 +34,11 @@
     messages only hide when closed and send the page no `clear-flash`: the
     landing outlet's, which belong to no page. -#}
 {% macro flash_group(id="flash-group", messages=bilibi_ui::NO_FLASH, local=false, success_href="") %}
+{%- let flash = bilibi_ui::FlashMap { error: messages.error.as_ref(), warning: messages.warning.as_ref(), success: messages.success.as_ref(), info: messages.info.as_ref() } -%}
+{{- flash.outlet(id, local.to_owned(), success_href) -}}
+{% endmacro %}
+
+{% macro flash_outlet(id, messages, local, success_href) %}
 <div id="{{ id }}" aria-live="polite" class="ui-toast-rail">
 {% call flash(kind=bilibi_ui::StatusKind::Error, message=messages.error, local=local) %}{% endcall %}
 {% call flash(kind=bilibi_ui::StatusKind::Warning, message=messages.warning, local=local) %}{% endcall %}
