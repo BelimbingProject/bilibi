@@ -147,7 +147,7 @@ fn build(services: &bilibi_module_registry::Services) -> bilibi_module_registry:
 inventory::submit! {
     Module {
         id: "base/picklists", layer: bilibi_module_registry::Layer::Base,
-        dependencies: &["base/table_columns", "base/module_registry", "base/database", "base/tenancy", "base/authz", "base/datetime", "base/locale", "base/ui", "base/audit", "base/agent_api", "base/menu"],
+        dependencies: &["base/table_columns", "base/module_registry", "base/database", "base/tenancy", "base/authz", "base/datetime", "base/locale", "base/grid", "base/ui", "base/audit", "base/agent_api", "base/menu"],
         migrations: &[("base-picklists-001-values", include_str!("../migrations/001-values.sql")), ("base-picklists-002-tenant-lists", include_str!("../migrations/002-tenant-lists.sql"))],
         services: &[
             Service { id: SERVICE, factory: |services| {
@@ -155,7 +155,7 @@ inventory::submit! {
                 operations::bind( lists.clone())?;
                 Ok(lists)
             } },
-            Service { id: PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(web::Pages {
+            Service { id: PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(web::Pages { views: services.get(bilibi_grid::PAGE_VIEWS)?,
                 lists: services.get(SERVICE)?,
                 contracts: services.get(bilibi_agent_api::page::SERVICE)?,
             })))) },

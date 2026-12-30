@@ -5,6 +5,7 @@ use super::{catalog, layout, table_path, text, DatabaseTables};
 use crate::render;
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
+use bilibi_grid::KeptColumns;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PageRequest},
@@ -36,7 +37,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 pub(super) struct Index {
     tables: DatabaseTables,
     list: ListState,
-    columns: ListColumns,
+    columns: KeptColumns,
     framed: bool,
     /// The last view recorded, so a redraw of the same view is not repeated.
     recorded: Option<Value>,
@@ -53,36 +54,43 @@ struct Entry {
 
 impl Index {
     pub(super) fn new(tables: DatabaseTables, request: &PageRequest<'_, Scope>) -> Result<Self> {
+        let views = tables.views.clone();
         Ok(Self {
             tables,
             list: ListState::parse(request.query, SPEC.clone()).map_err(|_| Error::Internal)?,
             // no table: each row is a database table, not a record
-            columns: ListColumns::mount(
-                "database-tables",
-                vec![
-                    BuiltinColumn::new("table", super::fields::get("table").label)
-                        .sortable("table_name"),
-                    BuiltinColumn::new("module", super::fields::get("module").label)
-                        .sortable("module_name"),
-                    BuiltinColumn::new("migration", super::fields::get("migration").label)
-                        .sortable("migration_file"),
-                    {
-                        let mut rows = BuiltinColumn::new("rows", "Rows (estimate)")
-                            .sortable("rows")
-                            .right();
-                        rows.kind = ColumnType::Integer;
-                        rows
-                    },
-                ],
-            )
-            .map(|columns| columns.with_record_fields(super::fields::ALL.iter().copied()))
-            .map_err(|_| Error::Internal)?,
+            columns: KeptColumns::later(
+                views.clone(),
+                "base-system-tables",
+                ListColumns::mount(
+                    "database-tables",
+                    vec![
+                        BuiltinColumn::new("table", super::fields::get("table").label)
+                            .sortable("table_name"),
+                        BuiltinColumn::new("module", super::fields::get("module").label)
+                            .sortable("module_name"),
+                        BuiltinColumn::new("migration", super::fields::get("migration").label)
+                            .sortable("migration_file"),
+                        {
+                            let mut rows = BuiltinColumn::new("rows", "Rows (estimate)")
+                                .sortable("rows")
+                                .right();
+                            rows.kind = ColumnType::Integer;
+                            rows
+                        },
+                    ],
+                )
+                .map(|columns| columns.with_record_fields(super::fields::ALL.iter().copied()))
+                .map_err(|_| Error::Internal)?,
+                &Default::default(),
+            ),
             framed: request.framed,
             recorded: None,
         })
     }
 
     pub(super) async fn body(&mut self, db: &Db, scope: &Scope) -> Result<Html> {
+        self.columns.ready(db, scope).await?;
         let header = Header {
             title: Html::text("Database tables"),
             ..Header::default()
@@ -249,11 +257,15 @@ impl LiveState<Scope, Error> for Index {
                         .list
                         .put_page(value.get("page").and_then(Value::as_str)),
                     Some("grid") => {
-                        if let bilibi_ui::list_columns::ColumnsOutcome::Sort(key) =
-                            self.columns.handle(
+                        if let bilibi_ui::list_columns::ColumnsOutcome::Sort(key) = self
+                            .columns
+                            .handle(
+                                request.db,
+                                request.scope,
                                 &params::string_values_checked(value, params::FIELD_LIMIT)
                                     .map_err(Error::refused)?,
                             )
+                            .await
                         {
                             self.list.next_sort(&key);
                         }

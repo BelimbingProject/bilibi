@@ -182,7 +182,7 @@ inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PA
 inventory::submit! {
     Module {
         id: "base/residents", layer: Layer::Base,
-        dependencies: &["base/table_columns", "base/module_registry", "base/database", "base/tenancy", "base/authz", "base/ui", "base/menu", "base/datetime", "base/locale"],
+        dependencies: &["base/table_columns", "base/module_registry", "base/database", "base/tenancy", "base/authz", "base/grid", "base/ui", "base/menu", "base/datetime", "base/locale"],
         migrations: &[("base-residents-001-readings", include_str!("../migrations/001-readings.sql"))],
         services: &[
             Service { id: SERVICE, factory: |_| {
@@ -190,7 +190,7 @@ inventory::submit! {
                 Ok(Arc::new(Residents { readers: Readers::from_catalog(&catalog)? }))
             } },
             Service { id: PAGES, factory: |services| {
-                Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
+                Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages { views: services.get(bilibi_grid::PAGE_VIEWS)?,
                     residents: services.get(SERVICE)?,
                     tenants: services.get("base/tenancy.tenants")?,
                     display: services.get("base/datetime.display")?,

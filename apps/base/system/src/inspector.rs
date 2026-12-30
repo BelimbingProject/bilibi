@@ -4,6 +4,7 @@ use super::{render, SystemPages, MENU_VIEW};
 use askama::Template;
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
+use bilibi_grid::KeptColumns;
 use bilibi_menu::Requirement;
 use bilibi_module_registry::contributions::Method;
 use bilibi_tenancy::Scope;
@@ -43,35 +44,42 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 pub(super) struct Inspector {
     pages: SystemPages,
     list: ListState,
-    columns: ListColumns,
+    columns: KeptColumns,
 }
 impl Inspector {
     pub(super) fn new(pages: SystemPages, query: &HashMap<String, String>) -> Result<Self> {
+        let views = pages.views.clone();
         Ok(Self {
             pages,
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
             // no table: the menu items the installed modules declare in code
-            columns: ListColumns::mount(
-                "menu-inspector",
-                [
-                    ("id", "ID"),
-                    ("label", "Label"),
-                    ("parent", "Parent"),
-                    ("kind", "Kind"),
-                    ("capability", "Capability"),
-                    ("route", "Route"),
-                    ("served", "Served"),
-                    ("source", "Source"),
-                    ("allowed", "Allowed"),
-                ]
-                .into_iter()
-                .map(|(id, label)| BuiltinColumn::new(id, label))
-                .collect(),
-            )
-            .map_err(|_| Error::Internal)?,
+            columns: KeptColumns::later(
+                views.clone(),
+                "base-system-menu",
+                ListColumns::mount(
+                    "menu-inspector",
+                    [
+                        ("id", "ID"),
+                        ("label", "Label"),
+                        ("parent", "Parent"),
+                        ("kind", "Kind"),
+                        ("capability", "Capability"),
+                        ("route", "Route"),
+                        ("served", "Served"),
+                        ("source", "Source"),
+                        ("allowed", "Allowed"),
+                    ]
+                    .into_iter()
+                    .map(|(id, label)| BuiltinColumn::new(id, label))
+                    .collect(),
+                )
+                .map_err(|_| Error::Internal)?,
+                &Default::default(),
+            ),
         })
     }
     pub(super) async fn body(&mut self, db: &Db, scope: &Scope) -> Result<String> {
+        self.columns.ready(db, scope).await?;
         let client = db.get().await?;
         let allowed = bilibi_authz::effective_capabilities(&**client, scope).await?;
         let all = self.pages.menu.items();
@@ -250,7 +258,9 @@ impl LiveState<Scope, Error> for Inspector {
                         .list
                         .put_page(value.get("page").and_then(Value::as_str)),
                     Some("grid") => {
-                        self.columns.handle(&values(value));
+                        self.columns
+                            .handle(request.db, request.scope, &values(value))
+                            .await;
                     }
                     _ => return Err(Error::Invalid),
                 },

@@ -272,7 +272,7 @@ inventory::submit! {
             Ok(records)
         } }, Service { id: dashboard::SERVICE, factory: |services| {
             let records: Arc<Records> = services.get(SERVICE)?;
-            Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(dashboard::Pages::new(records)))))
+            Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(dashboard::Pages::new(records, services.get(bilibi_grid::PAGE_VIEWS)?)))))
         } }],
     }
 }

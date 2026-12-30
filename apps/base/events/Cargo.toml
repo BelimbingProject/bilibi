@@ -22,6 +22,7 @@ bilibi-queue = { path = "../queue" }
 bilibi-schedule.workspace = true
 bilibi-settings.workspace = true
 bilibi-ui.workspace = true
+bilibi-grid.workspace = true
 inventory.workspace = true
 jiff = "0.2.38"
 serde_json.workspace = true

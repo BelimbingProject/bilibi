@@ -336,6 +336,12 @@ impl Board {
         let period_params = period_params(query);
         let clock = DisplayContext::anonymous().clock(None, Timestamp::now());
         let initial_period = Period::parse(|key| period_params.get(key).cloned(), clock.today);
+        let mut task_columns = columns("schedule-tasks", task_builtins())?
+            .with_record_fields(task_fields::ALL.iter().copied());
+        task_columns.from_prefixed_params("task_", query);
+        let mut run_columns = columns("schedule-runs", run_builtins())?
+            .with_record_fields(run_fields::ALL.iter().copied());
+        run_columns.from_prefixed_params("run_", query);
         Ok(Self {
             core,
             tab,
@@ -344,10 +350,8 @@ impl Board {
             period_params,
             period: None,
             period_filter: PeriodFilter::new("schedule-history-period", initial_period, &clock),
-            task_columns: columns("schedule-tasks", task_builtins())?
-                .with_record_fields(task_fields::ALL.iter().copied()),
-            run_columns: columns("schedule-runs", run_builtins())?
-                .with_record_fields(run_fields::ALL.iter().copied()),
+            task_columns,
+            run_columns,
             audience: Audience::Operator,
             browser_zone: None,
             timezone_request: uuid::Uuid::new_v4().to_string(),
@@ -407,6 +411,8 @@ impl Board {
         query.remove("task_page");
         query.remove("task_page_size");
         query.extend(self.runs.to_params());
+        query.extend(self.task_columns.to_prefixed_params("task_"));
+        query.extend(self.run_columns.to_prefixed_params("run_"));
         if let Some(period) = &self.period {
             query.extend(period.params().into_iter().map(|(k, v)| (k.to_owned(), v)));
         }
@@ -1902,6 +1908,8 @@ impl LiveState<Scope, Error> for Board {
                     let (tab, tasks, runs) = parse(values)?;
                     (self.tab, self.tasks, self.runs) = (tab, tasks, runs);
                     self.period_params = period_params(values);
+                    self.task_columns.from_prefixed_params("task_", values);
+                    self.run_columns.from_prefixed_params("run_", values);
                 }
                 LiveInput::Event(value) => self.event(&mut request, value).await?,
             }

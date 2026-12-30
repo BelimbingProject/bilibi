@@ -281,7 +281,7 @@ impl Public {
 inventory::submit! {
     Module {
         id: "base/public", layer: bilibi_module_registry::Layer::Base,
-        dependencies: &["base/table_columns", "base/module_registry", "base/database", "base/settings", "base/ui", "base/authz", "base/media", "base/tenancy", "base/agent_api", "base/menu", "base/queue", "base/schedule", "base/integration", "base/datetime", "base/locale"],
+        dependencies: &["base/table_columns", "base/module_registry", "base/database", "base/settings", "base/grid", "base/ui", "base/authz", "base/media", "base/tenancy", "base/agent_api", "base/menu", "base/queue", "base/schedule", "base/integration", "base/datetime", "base/locale"],
         migrations: &[
             ("base-public-001-sites", include_str!("../migrations/001-sites.sql")),
             ("base-public-002-actions", include_str!("../migrations/002-actions.sql")),
@@ -305,7 +305,7 @@ inventory::submit! {
                     schedule: services.get("base/schedule.store")?,
                 }))))
             } },
-            Service { id: PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, Error>(Arc::new(web::Pages {
+            Service { id: PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, Error>(Arc::new(web::Pages { views: services.get(bilibi_grid::PAGE_VIEWS)?,
                 public: services.get(SERVICE)?,
                 contracts: services.get(bilibi_agent_api::page::SERVICE)?,
                 display: services.get("base/datetime.display")?,

@@ -174,7 +174,7 @@ pub trait SubjectAdapter: Send + Sync {
 
 inventory::submit! { bilibi_module_registry::Module {
     id:"base/workflow",layer:bilibi_module_registry::Layer::Base,
-    dependencies:&["base/table_columns", "base/module_registry","base/database","base/audit","base/authz","base/tenancy","base/queue","base/schedule","base/settings","base/ui","base/locale","base/datetime","base/notifications","base/principal_directory","base/step_up","base/agent_api","base/party_ids","base/templates","base/menu"],
+    dependencies:&["base/table_columns", "base/module_registry","base/database","base/audit","base/authz","base/tenancy","base/queue","base/schedule","base/settings","base/grid", "base/ui","base/locale","base/datetime","base/notifications","base/principal_directory","base/step_up","base/agent_api","base/party_ids","base/templates","base/menu"],
     migrations:&[("workflow-001-status-kernel",include_str!("../migrations/001-status.sql")),
         ("workflow-002-process-graphs",include_str!("../migrations/002-process.sql")),
         ("workflow-003-human-actions",include_str!("../migrations/003-human-actions.sql")),
@@ -214,7 +214,7 @@ inventory::submit! { bilibi_module_registry::Module {
             settings: services.get("base/settings.store")?,
         }))))
     }}, bilibi_module_registry::Service {id:"base/workflow.pages",factory:|services| {
-        Ok(Arc::new(bilibi_ui::page::PageService::<Scope, bilibi_database::Error>(Arc::new(web::Pages {
+        Ok(Arc::new(bilibi_ui::page::PageService::<Scope, bilibi_database::Error>(Arc::new(web::Pages { views: services.get(bilibi_grid::PAGE_VIEWS)?,
             engine: services.get("base/workflow.engine")?, contracts: services.get("base/agent_api.pages")?,
             display: services.get("base/datetime.display")?, locales: services.get("base/locale.locales")?,
             directory: services.get("base/principal_directory.directory")?,
@@ -231,12 +231,12 @@ inventory::submit! { bilibi_module_registry::Module {
         }))?;
         Ok(Arc::new(()))
     }},bilibi_module_registry::Service{id:authoring::web::PAGES,factory:|services|{
-        Ok(Arc::new(bilibi_ui::page::PageService::<Scope,bilibi_database::Error>(Arc::new(authoring::web::Pages{
+        Ok(Arc::new(bilibi_ui::page::PageService::<Scope,bilibi_database::Error>(Arc::new(authoring::web::Pages{ views: services.get(bilibi_grid::PAGE_VIEWS)?,
             engine:services.get("base/workflow.engine")?,contracts:services.get("base/agent_api.pages")?,
             display:services.get("base/datetime.display")?,locales:services.get("base/locale.locales")?,
         }))))
     }},bilibi_module_registry::Service{id:"base/workflow.approval-pages",factory:|services|{
-        Ok(Arc::new(bilibi_ui::page::PageService::<Scope,bilibi_database::Error>(Arc::new(approval_web::Pages{
+        Ok(Arc::new(bilibi_ui::page::PageService::<Scope,bilibi_database::Error>(Arc::new(approval_web::Pages{ views: services.get(bilibi_grid::PAGE_VIEWS)?,
             engine:services.get("base/workflow.engine")?,contracts:services.get("base/agent_api.pages")?,
             parties:services.get("base/tenancy.parties")?,directory:services.get("base/principal_directory.directory")?,display:services.get("base/datetime.display")?,locales:services.get("base/locale.locales")?,
         }))))

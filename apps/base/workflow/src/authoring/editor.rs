@@ -17,6 +17,7 @@ use super::{
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::DisplayContext;
+use bilibi_grid::KeptColumns;
 use bilibi_step_up::InlinePrompt;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -97,7 +98,7 @@ pub(crate) struct Editor {
     announcement: String,
     step_up_error: String,
     list: ListState,
-    columns: ListColumns,
+    columns: KeptColumns,
     notice: Option<(StatusKind, String)>,
 }
 
@@ -128,6 +129,7 @@ impl Editor {
         path: &HashMap<String, String>,
         query: &HashMap<String, String>,
     ) -> Result<Self> {
+        let views = pages.views.clone();
         let id = path
             .get("id")
             .and_then(|id| id.parse().ok())
@@ -150,14 +152,19 @@ impl Editor {
             step_up_error: String::new(),
             list: ListState::parse(query, VERSIONS.clone()).map_err(|_| Error::Internal)?,
             // columns: PUBLISHED
-            columns: ListColumns::mount(
-                "workflow-versions",
-                vec![
-                    BuiltinColumn::new("version", "Version"),
-                    BuiltinColumn::new("published", "Published"),
-                ],
-            )
-            .map_err(|_| Error::Internal)?,
+            columns: KeptColumns::later(
+                views.clone(),
+                "base-workflow-versions",
+                ListColumns::mount(
+                    "workflow-versions",
+                    vec![
+                        BuiltinColumn::new("version", "Version"),
+                        BuiltinColumn::new("published", "Published"),
+                    ],
+                )
+                .map_err(|_| Error::Internal)?,
+                &Default::default(),
+            ),
             notice: None,
         })
     }
@@ -380,7 +387,10 @@ impl Editor {
             "grid" => {
                 let posted = params::string_values_checked(value, params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
-                if matches!(self.columns.handle(&posted), ColumnsOutcome::Sort(_)) {
+                if matches!(
+                    self.columns.handle(db, scope, &posted).await,
+                    ColumnsOutcome::Sort(_)
+                ) {
                     return Err(Error::Invalid);
                 }
                 return Ok(());

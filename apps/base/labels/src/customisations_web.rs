@@ -154,11 +154,13 @@ impl Index {
                 ],
             ),
         };
+        let mut columns = columns.map_err(|_| Error::Internal)?;
+        columns.from_params(query);
         Ok(Self {
             pages,
             mode,
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
-            columns: columns.map_err(|_| Error::Internal)?,
+            columns,
             history: false,
             items: vec![],
             confirm: None,
@@ -689,6 +691,7 @@ impl LiveState<Scope, Error> for Index {
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => {
+                    self.columns.from_params(values);
                     self.list =
                         ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?;
                 }
@@ -708,7 +711,11 @@ impl LiveState<Scope, Error> for Index {
             let html = self.render(request.db, request.scope).await?;
             Ok(LiveBody {
                 html,
-                query: self.list.to_params(),
+                query: {
+                    let mut query = self.list.to_params();
+                    query.extend(self.columns.to_params());
+                    query
+                },
                 rows: self.shown,
                 ..LiveBody::default()
             })

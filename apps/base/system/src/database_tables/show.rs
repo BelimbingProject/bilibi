@@ -10,6 +10,7 @@ use crate::render;
 use askama::Template;
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
+use bilibi_grid::KeptColumns;
 use bilibi_table_columns::Mask;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -39,12 +40,12 @@ pub(super) struct Show {
     tab: &'static str,
     spec: Arc<ListSpec>,
     list: ListState,
-    data: Option<ListColumns>,
-    schema: ListColumns,
-    indexes: ListColumns,
-    constraints: ListColumns,
-    outgoing: ListColumns,
-    incoming: ListColumns,
+    data: Option<KeptColumns>,
+    schema: KeptColumns,
+    indexes: KeptColumns,
+    constraints: KeptColumns,
+    outgoing: KeptColumns,
+    incoming: KeptColumns,
     recorded: Option<Value>,
 }
 
@@ -134,60 +135,80 @@ impl Show {
                 .map_err(|_| Error::Internal)?,
             )
         };
+        let kept = |page: &str, columns| {
+            KeptColumns::later(tables.views.clone(), page, columns, &Default::default())
+        };
+        // The data table's columns are the opened table's own.
+        let data = data.map(|columns| kept(&format!("base-system-data-{}", table.name), columns));
         Ok(Self {
             name: table.name,
             tab: tab(request.query),
             list: ListState::parse(request.query, spec.clone()).map_err(|_| Error::Internal)?,
             spec,
             data,
-            schema: columns(
-                "database-table-columns",
-                &[
-                    ("column", "Column"),
-                    ("type", "Type"),
-                    ("null", "Null"),
-                    ("default", "Default"),
-                    ("attributes", "Attributes"),
-                    ("references", "References"),
-                ],
-            )?,
-            indexes: columns(
-                "database-table-indexes",
-                &[
-                    ("name", "Name"),
-                    ("columns", "Columns"),
-                    ("type", "Type"),
-                    ("flags", "Flags"),
-                    ("definition", "Definition"),
-                ],
-            )?,
-            constraints: columns(
-                "database-table-constraints",
-                &[
-                    ("name", "Name"),
-                    ("type", "Type"),
-                    ("definition", "Definition"),
-                ],
-            )?,
-            outgoing: columns(
-                "database-table-outgoing",
-                &[
-                    ("column", "Column"),
-                    ("references", "References"),
-                    ("constraint", "Constraint"),
-                    ("on_delete", "On delete"),
-                ],
-            )?,
-            incoming: columns(
-                "database-table-incoming",
-                &[
-                    ("table", "Table"),
-                    ("column", "Column"),
-                    ("local", "Local column"),
-                    ("constraint", "Constraint"),
-                    ("on_delete", "On delete"),
-                ],
-            )?,
+            schema: kept(
+                "base-system-table-columns",
+                columns(
+                    "database-table-columns",
+                    &[
+                        ("column", "Column"),
+                        ("type", "Type"),
+                        ("null", "Null"),
+                        ("default", "Default"),
+                        ("attributes", "Attributes"),
+                        ("references", "References"),
+                    ],
+                )?,
+            ),
+            indexes: kept(
+                "base-system-table-indexes",
+                columns(
+                    "database-table-indexes",
+                    &[
+                        ("name", "Name"),
+                        ("columns", "Columns"),
+                        ("type", "Type"),
+                        ("flags", "Flags"),
+                        ("definition", "Definition"),
+                    ],
+                )?,
+            ),
+            constraints: kept(
+                "base-system-table-constraints",
+                columns(
+                    "database-table-constraints",
+                    &[
+                        ("name", "Name"),
+                        ("type", "Type"),
+                        ("definition", "Definition"),
+                    ],
+                )?,
+            ),
+            outgoing: kept(
+                "base-system-table-outgoing",
+                columns(
+                    "database-table-outgoing",
+                    &[
+                        ("column", "Column"),
+                        ("references", "References"),
+                        ("constraint", "Constraint"),
+                        ("on_delete", "On delete"),
+                    ],
+                )?,
+            ),
+            incoming: kept(
+                "base-system-table-incoming",
+                columns(
+                    "database-table-incoming",
+                    &[
+                        ("table", "Table"),
+                        ("column", "Column"),
+                        ("local", "Local column"),
+                        ("constraint", "Constraint"),
+                        ("on_delete", "On delete"),
+                    ],
+                )?,
+            ),
             tables,
             recorded: None,
         })
@@ -202,6 +223,18 @@ impl Show {
     }
 
     pub(super) async fn body(&mut self, db: &mut Db, scope: &Scope) -> Result<Html> {
+        for columns in [
+            &mut self.schema,
+            &mut self.indexes,
+            &mut self.constraints,
+            &mut self.outgoing,
+            &mut self.incoming,
+        ]
+        .into_iter()
+        .chain(self.data.as_mut())
+        {
+            columns.ready(db, scope).await?;
+        }
         let back = render(BackLink {
             href: INDEX,
             id: "database-table-back",
@@ -769,7 +802,7 @@ impl Show {
         Ok(body)
     }
 
-    fn columns_for(&mut self, event: &str) -> Option<&mut ListColumns> {
+    fn columns_for(&mut self, event: &str) -> Option<&mut KeptColumns> {
         match event {
             "grid" => self.data.as_mut(),
             "schema_grid" => Some(&mut self.schema),
@@ -870,7 +903,8 @@ impl LiveState<Scope, Error> for Show {
                         let outcome = self
                             .columns_for(event)
                             .ok_or(Error::Invalid)?
-                            .handle(&values);
+                            .handle(request.db, request.scope, &values)
+                            .await;
                         if let (ColumnsOutcome::Sort(key), "grid") = (outcome, event) {
                             self.list.next_sort(&key);
                         }

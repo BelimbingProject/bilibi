@@ -7,6 +7,7 @@ use crate::{records::MachineList, Broker, BrokerStatus, Machine, MANAGE};
 use bilibi_authz::{effective_capabilities, in_operator_tenant};
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::DisplayContext;
+use bilibi_grid::KeptColumns;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     list_state::FILTERS_FORM,
@@ -83,8 +84,8 @@ pub(super) struct Index {
     pages: Pages,
     framed: bool,
     state: ListState,
-    machines: ListColumns,
-    brokers: ListColumns,
+    machines: KeptColumns,
+    brokers: KeptColumns,
     rows: usize,
     draft: Option<Draft>,
     delete: Option<Broker>,
@@ -105,13 +106,24 @@ fn machine_columns() -> Vec<BuiltinColumn> {
 impl Index {
     pub(super) fn new(pages: Pages, query: &HashMap<String, String>, framed: bool) -> Result<Self> {
         // columns: MACHINES
-        let mut machines = ListColumns::mount("telemetry-machines", machine_columns())
+        let machines = ListColumns::mount("telemetry-machines", machine_columns())
             .map_err(|_| Error::Internal)?;
-        machines.from_params(query);
+        let machines = KeptColumns::later(
+            pages.views.clone(),
+            "base-telemetry-machines",
+            machines,
+            query,
+        );
         // columns: BROKERS
-        let mut brokers = ListColumns::mount("telemetry-brokers", broker_columns())
+        let brokers = ListColumns::mount("telemetry-brokers", broker_columns())
             .map_err(|_| Error::Internal)?;
-        brokers.from_prefixed_params("broker_", query);
+        let brokers = KeptColumns::later(
+            pages.views.clone(),
+            "base-telemetry-brokers",
+            brokers,
+            query,
+        )
+        .prefixed("broker_");
         Ok(Self {
             pages,
             framed,
@@ -160,7 +172,7 @@ impl Index {
                 } else {
                     &mut self.machines
                 };
-                if let ColumnsOutcome::Sort(key) = columns.handle(&posted) {
+                if let ColumnsOutcome::Sort(key) = columns.handle(db, scope, &posted).await {
                     if !self.state.next_sort(&key) {
                         return Err(Error::Invalid);
                     }
@@ -173,6 +185,8 @@ impl Index {
     }
 
     pub(super) async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        self.machines.ready(db, scope).await?;
+        self.brokers.ready(db, scope).await?;
         let telemetry = self.pages.telemetry.clone();
         let client = db.get().await?;
         let held = effective_capabilities(&**client, scope).await?;
@@ -420,8 +434,8 @@ impl LiveState<Scope, Error> for Index {
                 LiveInput::Params(values) => {
                     self.state =
                         ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?;
-                    self.machines.from_params(values);
-                    self.brokers.from_prefixed_params("broker_", values);
+                    self.machines.at_address(values);
+                    self.brokers.at_address(values);
                 }
                 LiveInput::Event(value) => {
                     self.event(request.db, request.scope, request.credential, value)
@@ -430,8 +444,8 @@ impl LiveState<Scope, Error> for Index {
             }
             let html = self.render(request.db, request.scope).await?;
             let mut query = self.state.to_params();
-            query.extend(self.machines.to_params());
-            query.extend(self.brokers.to_prefixed_params("broker_"));
+            query.extend(self.machines.params());
+            query.extend(self.brokers.params());
             Ok(LiveBody {
                 html,
                 query,

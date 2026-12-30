@@ -26,10 +26,13 @@ pub(crate) struct DatabaseTables {
     gate: gate::Gate,
     rules: Arc<bilibi_table_columns::SensitiveColumns>,
     owners: Arc<owners::Owners>,
+    /// Where each account's arrangement of a list is kept.
+    views: Arc<bilibi_grid::PageViews>,
 }
 impl DatabaseTables {
-    pub(crate) fn new(modules: &[&'static Module]) -> Self {
+    pub(crate) fn new(modules: &[&'static Module], views: Arc<bilibi_grid::PageViews>) -> Self {
         Self {
+            views,
             gate: gate::Gate,
             rules: Arc::new(bilibi_table_columns::SensitiveColumns::from_inventory()),
             owners: Arc::new(owners::Owners::new(modules)),

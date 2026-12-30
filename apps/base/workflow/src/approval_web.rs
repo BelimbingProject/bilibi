@@ -6,6 +6,7 @@ use crate::*;
 use askama::Template;
 use bilibi_agent_api::page::{Call, PageContracts};
 use bilibi_database::{Db, Error, Result};
+use bilibi_grid::KeptColumns;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{page::*, *};
 use serde_json::{json, Value};
@@ -72,6 +73,8 @@ pub(crate) const SERVICE: &str = "base/workflow.approval-pages";
 pub(crate) const VIEW: &str = "workflow.approvals.view";
 #[derive(Clone)]
 pub(crate) struct Pages {
+    /// Where each account's arrangement of a list is kept.
+    pub views: std::sync::Arc<bilibi_grid::PageViews>,
     pub engine: Arc<Engine>,
     pub contracts: Arc<PageContracts>,
     pub parties: Arc<bilibi_tenancy::PartyProofs>,
@@ -201,7 +204,7 @@ pub(super) struct State {
     workspace: bool,
     id: Option<i64>,
     list: ListState,
-    columns: ListColumns,
+    columns: KeptColumns,
     pub(super) routes: Vec<Choice>,
     companies: Vec<Choice>,
     /// The company a rules or cover form writes, the desk when it is reachable.
@@ -296,6 +299,13 @@ impl State {
                 "stage",
             ]);
         }
+        // Each list of this page keeps its own columns.
+        let columns = KeptColumns::later(
+            pages.views.clone(),
+            &format!("base-workflow-{}", req.operation),
+            columns,
+            &Default::default(),
+        );
         Ok(Self {
             pages: pages.clone(),
             mode: req.operation,
@@ -691,6 +701,7 @@ impl State {
     }
 
     async fn body(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        self.columns.ready(db, scope).await?;
         let (table, ids): (&'static bilibi_table_columns::TableColumns, Vec<i64>) = match self.mode
         {
             "cover" => {
@@ -1594,7 +1605,7 @@ impl State {
                 }
             }
             "grid" => {
-                let _ = self.columns.handle(&input);
+                let _ = self.columns.handle(request.db, request.scope, &input).await;
             }
             "clear-flash" => self.flash = None,
             "email_preference" => {

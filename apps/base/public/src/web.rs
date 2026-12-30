@@ -20,6 +20,7 @@ use bilibi_agent_api::{
     Error as ContractError,
 };
 use bilibi_database::{Db, Error, Result};
+use bilibi_grid::KeptColumns;
 use bilibi_tenancy::Scope;
 use bilibi_ui::page::{
     LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
@@ -75,6 +76,8 @@ fn builtins() -> Vec<BuiltinColumn> {
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
 pub struct Pages {
+    /// Where each account's arrangement of a list is kept.
+    pub views: std::sync::Arc<bilibi_grid::PageViews>,
     pub public: Arc<Public>,
     pub contracts: Arc<PageContracts>,
     pub display: Arc<bilibi_datetime::DisplayPolicy>,
@@ -140,8 +143,8 @@ struct View<'a> {
 struct SitePage {
     pages: Pages,
     list: ListState,
-    columns: ListColumns,
-    callbacks: ListColumns,
+    columns: KeptColumns,
+    callbacks: KeptColumns,
     site: Option<SiteDraft>,
     logo: Option<inline::LogoDraft>,
     statuses: CommitStates,
@@ -168,15 +171,26 @@ fn summary(
 
 impl SitePage {
     fn new(pages: &Pages, query: &HashMap<String, String>) -> Result<Self> {
+        let views = pages.views.clone();
         Ok(Self {
             pages: pages.clone(),
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
             // columns: HOSTNAMES
-            columns: ListColumns::mount("public-site-hostnames", builtins())
-                .map_err(|_| Error::Internal)?,
+            columns: KeptColumns::later(
+                views.clone(),
+                "base-public-hostnames",
+                ListColumns::mount("public-site-hostnames", builtins())
+                    .map_err(|_| Error::Internal)?,
+                &Default::default(),
+            ),
             // no table: the receivers the installed modules declare in code
-            callbacks: ListColumns::mount("public-site-callbacks", callbacks::builtins())
-                .map_err(|_| Error::Internal)?,
+            callbacks: KeptColumns::later(
+                views,
+                "base-public-callbacks",
+                ListColumns::mount("public-site-callbacks", callbacks::builtins())
+                    .map_err(|_| Error::Internal)?,
+                &Default::default(),
+            ),
             site: None,
             logo: None,
             statuses: CommitStates::default(),
@@ -369,6 +383,8 @@ impl SitePage {
     }
 
     async fn body(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        self.columns.ready(db, scope).await?;
+        self.callbacks.ready(db, scope).await?;
         let can_manage = bilibi_authz::holds(&**db.get().await?, scope, MANAGE).await?;
         let (site, origin) = self.site(db, scope).await?;
         let names: Vec<String> = site
@@ -528,9 +544,9 @@ impl SitePage {
                 let params = params::string_values_checked(value, params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
                 if kind == "grid" {
-                    self.columns.handle(&params);
+                    self.columns.handle(db, scope, &params).await;
                 } else {
-                    self.callbacks.handle(&params);
+                    self.callbacks.handle(db, scope, &params).await;
                 }
             }
             "edit_site" => {

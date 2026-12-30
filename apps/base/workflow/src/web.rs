@@ -9,6 +9,7 @@ use askama::Template;
 use bilibi_agent_api::page::{Call, PageContracts};
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy};
+use bilibi_grid::KeptColumns;
 use bilibi_locale::Locales;
 use bilibi_principal_directory::{PrincipalDirectory, PrincipalKind, PrincipalRef, Query};
 use bilibi_tenancy::Scope;
@@ -54,6 +55,8 @@ const WORK_LIMIT: i64 = 50;
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
 pub struct Pages {
+    /// Where each account's arrangement of a list is kept.
+    pub views: std::sync::Arc<bilibi_grid::PageViews>,
     pub engine: Arc<Engine>,
     pub contracts: Arc<PageContracts>,
     pub display: Arc<DisplayPolicy>,
@@ -205,7 +208,7 @@ pub struct State {
     work: Vec<PendingEntry>,
     failure: Option<Failure>,
     flash: Option<(StatusKind, String)>,
-    work_columns: ListColumns,
+    work_columns: KeptColumns,
 }
 
 fn columns(id: &str, builtins: Vec<BuiltinColumn>) -> Result<ListColumns> {
@@ -229,6 +232,7 @@ fn positive(text: &str) -> Option<i64> {
 
 impl State {
     fn new(pages: &Pages, path: &HashMap<String, String>) -> Result<Self> {
+        let views = pages.views.clone();
         Ok(Self {
             pages: pages.clone(),
             id: path.get("id").and_then(|id| positive(id)),
@@ -237,13 +241,18 @@ impl State {
             work: vec![],
             failure: None,
             flash: None,
-            work_columns: columns(
-                WORK_LIST,
-                vec![
-                    BuiltinColumn::new("label", "Work"),
-                    BuiltinColumn::new("status", "Status"),
-                ],
-            )?,
+            work_columns: KeptColumns::later(
+                views.clone(),
+                "base-workflow-work",
+                columns(
+                    WORK_LIST,
+                    vec![
+                        BuiltinColumn::new("label", "Work"),
+                        BuiltinColumn::new("status", "Status"),
+                    ],
+                )?,
+                &Default::default(),
+            ),
         })
     }
 
@@ -347,7 +356,7 @@ impl State {
         }
     }
 
-    fn grid(columns: &mut ListColumns, event: &Value) {
+    async fn grid(db: &mut Db, scope: &Scope, columns: &mut KeptColumns, event: &Value) {
         let params: HashMap<String, String> = event
             .as_object()
             .into_iter()
@@ -356,7 +365,10 @@ impl State {
             .collect();
         // Built-in columns here carry no sort key, so Sort never arrives;
         // Update and Noop both re-render what the arrangement now shows.
-        let _ = matches!(columns.handle(&params), ColumnsOutcome::Update);
+        let _ = matches!(
+            columns.handle(db, scope, &params).await,
+            ColumnsOutcome::Update
+        );
     }
 
     async fn display(&self, db: &Db, scope: &Scope) -> Result<DisplayContext> {
@@ -374,6 +386,7 @@ impl State {
     }
 
     async fn body(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        self.work_columns.ready(db, scope).await?;
         let ids = self.work.iter().map(|entry| entry.item.id);
         WORK.load(db, scope, &mut self.work_columns, ids).await?;
         let display = self.display(db, scope).await?;
@@ -534,7 +547,9 @@ impl LiveState<Scope, Error> for State {
                             self.flash = None;
                         }
                     }
-                    Some("work_grid") => Self::grid(&mut self.work_columns, event),
+                    Some("work_grid") => {
+                        Self::grid(request.db, scope, &mut self.work_columns, event).await
+                    }
                     _ => return Err(Error::Invalid),
                 },
             }

@@ -22,6 +22,7 @@ bilibi-schedule.workspace = true
 bilibi-settings = { path = "../settings" }
 bilibi-tenancy = { path = "../tenancy" }
 bilibi-ui.workspace = true
+bilibi-grid.workspace = true
 getrandom.workspace = true
 hmac.workspace = true
 inventory.workspace = true

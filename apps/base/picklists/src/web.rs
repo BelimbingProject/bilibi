@@ -24,6 +24,7 @@ use bilibi_agent_api::{
 };
 use bilibi_authz::effective_capabilities;
 use bilibi_database::{Db, Error, Result};
+use bilibi_grid::KeptColumns;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     list_state::FILTERS_FORM,
@@ -106,6 +107,8 @@ static VALUES_SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
 pub(crate) struct Pages {
+    /// Where each account's arrangement of a list is kept.
+    pub views: std::sync::Arc<bilibi_grid::PageViews>,
     pub lists: Arc<PickLists>,
     pub contracts: Arc<PageContracts>,
 }
@@ -226,7 +229,7 @@ struct Values {
     pages: Pages,
     list: ListInfo,
     state: ListState,
-    columns: ListColumns,
+    columns: KeptColumns,
     rows_changed: bool,
     /// Every value of the list, retired ones included, as last read.
     values: Vec<PickValue>,
@@ -289,9 +292,15 @@ fn outcome(
 impl Values {
     fn new(pages: Pages, list: ListInfo, query: &HashMap<String, String>) -> Result<Self> {
         // columns: STORED
-        let mut columns = ListColumns::mount("picklist-values", values_columns(&list))
+        let columns = ListColumns::mount("picklist-values", values_columns(&list))
             .map_err(|_| Error::Internal)?;
-        columns.from_params(query);
+        // Lists with a parent have one more column, so they keep their own.
+        let page = if list.parent.is_some() {
+            "base-picklists-parented-values"
+        } else {
+            "base-picklists-values"
+        };
+        let columns = KeptColumns::later(pages.views.clone(), page, columns, query);
         Ok(Self {
             pages,
             list: list.clone(),
@@ -373,10 +382,16 @@ impl Values {
                     .map_err(Error::refused)?,
             ),
             "page" => self.state.put_page(get("page")),
-            "grid" => match self.columns.handle(
-                &params::string_values_checked(value, params::FIELD_LIMIT)
-                    .map_err(Error::refused)?,
-            ) {
+            "grid" => match self
+                .columns
+                .handle(
+                    db,
+                    scope,
+                    &params::string_values_checked(value, params::FIELD_LIMIT)
+                        .map_err(Error::refused)?,
+                )
+                .await
+            {
                 ColumnsOutcome::Sort(_) => return Err(Error::Invalid),
                 ColumnsOutcome::Update | ColumnsOutcome::Noop => self.rows_changed = false,
             },
@@ -697,6 +712,7 @@ impl Values {
     }
 
     async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        self.columns.ready(db, scope).await?;
         let list = &self.list.clone();
         let client = db.get().await?;
         let standing = Standing::load(&**client, scope).await?;
@@ -1227,7 +1243,7 @@ impl LiveState<Scope, Error> for Values {
                 LiveInput::Params(values) => {
                     self.state = ListState::parse(values, VALUES_SPEC.clone())
                         .map_err(|_| Error::Internal)?;
-                    self.columns.from_params(values);
+                    self.columns.at_address(values);
                 }
                 LiveInput::Event(value) => {
                     self.event(request.db, request.scope, request.credential, value)
@@ -1236,7 +1252,7 @@ impl LiveState<Scope, Error> for Values {
             }
             let html = self.render(request.db, request.scope).await?;
             let mut query = self.state.to_params();
-            query.extend(self.columns.to_params());
+            query.extend(self.columns.params());
             Ok(LiveBody {
                 html,
                 query,

@@ -6,6 +6,7 @@ use bilibi_agent_api::{page::Call, Error as ContractError};
 use bilibi_authz::effective_capabilities;
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
+use bilibi_grid::KeptColumns;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     list_state::{ListState, PageCounts, FILTERS_FORM},
@@ -216,7 +217,7 @@ enum RowConfirm {
 pub(super) struct Index {
     pages: Pages,
     state: ListState,
-    columns: ListColumns,
+    columns: KeptColumns,
     history: History,
     framed: bool,
     rows_changed: bool,
@@ -232,6 +233,7 @@ impl Index {
         query: &HashMap<String, String>,
         framed: bool,
     ) -> Result<Self> {
+        let views = pages.views.clone();
         let actions = pages.bulk.any_reports_actions();
         let company_scoped = match history {
             History::Imports => pages.bulk.any_company_scoped(),
@@ -242,8 +244,13 @@ impl Index {
             pages,
             state: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
             // columns: EXPORTS, IMPORTS, UPDATES
-            columns: ListColumns::mount(history.id(), history.columns(actions, company_scoped))
-                .map_err(|_| Error::Internal)?,
+            columns: KeptColumns::later(
+                views.clone(),
+                &format!("base-bulk-data-{}", history.id()),
+                ListColumns::mount(history.id(), history.columns(actions, company_scoped))
+                    .map_err(|_| Error::Internal)?,
+                &Default::default(),
+            ),
             history,
             framed,
             rows_changed: true,
@@ -399,6 +406,7 @@ impl Index {
     }
 
     pub(super) async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        self.columns.ready(db, scope).await?;
         let pages = self.pages.clone();
         let object = db.get_mut_to_read().await?;
         let client: &tokio_postgres::Client = object;
@@ -774,10 +782,16 @@ impl LiveState<Scope, Error> for Index {
                             &params::form_values_checked(value, FILTERS_FORM, params::FIELD_LIMIT)
                                 .map_err(Error::refused)?,
                         ),
-                        "grid" => match self.columns.handle(
-                            &params::string_values_checked(value, params::FIELD_LIMIT)
-                                .map_err(Error::refused)?,
-                        ) {
+                        "grid" => match self
+                            .columns
+                            .handle(
+                                request.db,
+                                request.scope,
+                                &params::string_values_checked(value, params::FIELD_LIMIT)
+                                    .map_err(Error::refused)?,
+                            )
+                            .await
+                        {
                             ColumnsOutcome::Sort(_) => return Err(Error::Invalid),
                             ColumnsOutcome::Update | ColumnsOutcome::Noop => {
                                 self.rows_changed = false

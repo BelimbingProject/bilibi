@@ -3,8 +3,10 @@
 //! and filters in the address.
 use super::{instant, render, safe_id, text, InstantCell};
 use askama::Template;
-use bilibi_database::{Error, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::DisplayContext;
+use bilibi_grid::KeptColumns;
+use bilibi_tenancy::Scope;
 use bilibi_ui::{
     choices, flex_table::Cell, list_state::FILTERS_FORM, params, Alert, Badge, BadgeKind,
     BuiltinColumn, Card, ColumnsOutcome, Filter, FilterToolbar, FlexRow, FlexTable, Html,
@@ -26,7 +28,7 @@ const KINDS: [(&str, &str); 2] = [("domains", "Domain"), ("extensions", "Extensi
 
 pub(super) struct Modules {
     list: ListState,
-    columns: ListColumns,
+    columns: KeptColumns,
 }
 
 /// One row: a catalogue entry, or an installed module the catalogue omits.
@@ -195,24 +197,37 @@ fn entries(
 }
 
 impl Modules {
-    pub(super) fn new(query: &HashMap<String, String>) -> Result<Self> {
+    pub(super) fn new(
+        views: &std::sync::Arc<bilibi_grid::PageViews>,
+        query: &HashMap<String, String>,
+    ) -> Result<Self> {
         Ok(Self {
             list: parse(query)?,
             // no table: the installed and published components, read from the build and the catalogue
-            columns: ListColumns::mount(
-                "software-modules",
-                vec![
-                    BuiltinColumn::new("name", "Name"),
-                    BuiltinColumn::new("kind", "Kind"),
-                    BuiltinColumn::new("installed", "Installed version"),
-                    BuiltinColumn::new("installed_at", "Installed date"),
-                    BuiltinColumn::new("latest", "Available version"),
-                    BuiltinColumn::new("compatibility", "Compatibility"),
-                    BuiltinColumn::new("description", "Description"),
-                ],
-            )
-            .map_err(|_| Error::Internal)?,
+            columns: KeptColumns::later(
+                views.clone(),
+                "base-software-modules",
+                ListColumns::mount(
+                    "software-modules",
+                    vec![
+                        BuiltinColumn::new("name", "Name"),
+                        BuiltinColumn::new("kind", "Kind"),
+                        BuiltinColumn::new("installed", "Installed version"),
+                        BuiltinColumn::new("installed_at", "Installed date"),
+                        BuiltinColumn::new("latest", "Available version"),
+                        BuiltinColumn::new("compatibility", "Compatibility"),
+                        BuiltinColumn::new("description", "Description"),
+                    ],
+                )
+                .map_err(|_| Error::Internal)?,
+                &Default::default(),
+            ),
         })
+    }
+
+    /// Takes the account's columns before the list is first drawn.
+    pub(super) async fn ready(&mut self, db: &Db, scope: &Scope) -> Result<()> {
+        self.columns.ready(db, scope).await
     }
 
     /// The address changed (Back, a shared link): read the list's part again.
@@ -230,7 +245,13 @@ impl Modules {
     }
 
     /// Handles the list's own events; `false` leaves the event to the page.
-    pub(super) fn event(&mut self, kind: &str, value: &Value) -> Result<bool> {
+    pub(super) async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        kind: &str,
+        value: &Value,
+    ) -> Result<bool> {
         match kind {
             "modules_filters" => {
                 let posted = params::form_values_checked(value, FILTERS_FORM, params::FIELD_LIMIT)
@@ -243,7 +264,7 @@ impl Modules {
             "modules_grid" => {
                 let values = params::string_values_checked(value, params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
-                if let ColumnsOutcome::Sort(_) = self.columns.handle(&values) {
+                if let ColumnsOutcome::Sort(_) = self.columns.handle(db, scope, &values).await {
                     return Err(Error::Invalid);
                 }
             }

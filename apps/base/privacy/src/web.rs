@@ -23,6 +23,7 @@ use bilibi_agent_api::{
 use bilibi_authz::effective_capabilities;
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy, Format, Precision};
+use bilibi_grid::KeptColumns;
 use bilibi_locale::Locales;
 use bilibi_party_ids::OrganisationId;
 use bilibi_personal_data::{Identifier, Located};
@@ -162,6 +163,8 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
 pub(crate) struct Pages {
+    /// Where each account's arrangement of a list is kept.
+    pub views: std::sync::Arc<bilibi_grid::PageViews>,
     pub privacy: Arc<Privacy>,
     pub contracts: Arc<PageContracts>,
     pub parties: Arc<PartyProofs>,
@@ -342,7 +345,7 @@ struct RequestDialog {
 struct Requests {
     pages: Pages,
     state: ListState,
-    columns: ListColumns,
+    columns: KeptColumns,
     rows_changed: bool,
     rows: Vec<RequestView>,
     dialog: Option<RequestDialog>,
@@ -351,12 +354,18 @@ struct Requests {
 }
 impl Requests {
     fn new(pages: Pages, query: &HashMap<String, String>) -> Result<Self> {
+        let views = pages.views.clone();
         Ok(Self {
             pages,
             state: parse(query)?,
             // columns: REQUESTS
-            columns: ListColumns::mount("privacy-requests", request_columns())
-                .map_err(|_| Error::Internal)?,
+            columns: KeptColumns::later(
+                views.clone(),
+                "base-privacy-requests",
+                ListColumns::mount("privacy-requests", request_columns())
+                    .map_err(|_| Error::Internal)?,
+                &Default::default(),
+            ),
             rows_changed: true,
             rows: Vec::new(),
             dialog: None,
@@ -383,10 +392,16 @@ impl Requests {
             "page" => self
                 .state
                 .put_page(value.get("page").and_then(Value::as_str)),
-            "grid" => match self.columns.handle(
-                &params::string_values_checked(value, params::FIELD_LIMIT)
-                    .map_err(Error::refused)?,
-            ) {
+            "grid" => match self
+                .columns
+                .handle(
+                    db,
+                    scope,
+                    &params::string_values_checked(value, params::FIELD_LIMIT)
+                        .map_err(Error::refused)?,
+                )
+                .await
+            {
                 ColumnsOutcome::Sort(_) => return Err(Error::Invalid),
                 ColumnsOutcome::Update | ColumnsOutcome::Noop => self.rows_changed = false,
             },
@@ -527,6 +542,7 @@ impl Requests {
         Ok(())
     }
     async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        self.columns.ready(db, scope).await?;
         let pages = self.pages.clone();
         let client = db.get().await?;
         let display = display(&pages, client, scope).await?;
@@ -889,7 +905,7 @@ fn stopped_because(code: &str) -> &'static str {
 struct RequestPage {
     pages: Pages,
     id: i64,
-    columns: ListColumns,
+    columns: KeptColumns,
     rows_changed: bool,
     request: Option<RequestView>,
     rows: Vec<StoreRow>,
@@ -979,12 +995,18 @@ fn access_summary(result: &Option<Value>) -> String {
 }
 impl RequestPage {
     fn new(pages: Pages, id: i64) -> Result<Self> {
+        let views = pages.views.clone();
         Ok(Self {
             pages,
             id,
             // columns: STORES
-            columns: ListColumns::mount("privacy-request-stores", store_columns())
-                .map_err(|_| Error::Internal)?,
+            columns: KeptColumns::later(
+                views.clone(),
+                "base-privacy-request-stores",
+                ListColumns::mount("privacy-request-stores", store_columns())
+                    .map_err(|_| Error::Internal)?,
+                &Default::default(),
+            ),
             rows_changed: true,
             request: None,
             rows: Vec::new(),
@@ -1010,10 +1032,16 @@ impl RequestPage {
             .and_then(Value::as_str)
             .ok_or(Error::Invalid)?
         {
-            "grid" => match self.columns.handle(
-                &params::string_values_checked(value, params::FIELD_LIMIT)
-                    .map_err(Error::refused)?,
-            ) {
+            "grid" => match self
+                .columns
+                .handle(
+                    db,
+                    scope,
+                    &params::string_values_checked(value, params::FIELD_LIMIT)
+                        .map_err(Error::refused)?,
+                )
+                .await
+            {
                 ColumnsOutcome::Sort(_) => return Err(Error::Invalid),
                 ColumnsOutcome::Update | ColumnsOutcome::Noop => self.rows_changed = false,
             },
@@ -1293,6 +1321,7 @@ impl RequestPage {
         Ok(())
     }
     async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        self.columns.ready(db, scope).await?;
         let pages = self.pages.clone();
         let client = db.get().await?;
         let display = display(&pages, client, scope).await?;
@@ -1960,7 +1989,7 @@ enum HoldDialog {
 struct Holds {
     pages: Pages,
     state: ListState,
-    columns: ListColumns,
+    columns: KeptColumns,
     rows_changed: bool,
     rows: Vec<Hold>,
     /// What each listed hold keeps, as the list names it, by hold ID.
@@ -2001,12 +2030,17 @@ fn target_text(
 }
 impl Holds {
     fn new(pages: Pages, query: &HashMap<String, String>) -> Result<Self> {
+        let views = pages.views.clone();
         Ok(Self {
             pages,
             state: parse(query)?,
             // columns: HOLDS
-            columns: ListColumns::mount("privacy-holds", hold_columns())
-                .map_err(|_| Error::Internal)?,
+            columns: KeptColumns::later(
+                views.clone(),
+                "base-privacy-holds",
+                ListColumns::mount("privacy-holds", hold_columns()).map_err(|_| Error::Internal)?,
+                &Default::default(),
+            ),
             rows_changed: true,
             rows: Vec::new(),
             targets: HashMap::new(),
@@ -2033,10 +2067,16 @@ impl Holds {
             "page" => self
                 .state
                 .put_page(value.get("page").and_then(Value::as_str)),
-            "grid" => match self.columns.handle(
-                &params::string_values_checked(value, params::FIELD_LIMIT)
-                    .map_err(Error::refused)?,
-            ) {
+            "grid" => match self
+                .columns
+                .handle(
+                    db,
+                    scope,
+                    &params::string_values_checked(value, params::FIELD_LIMIT)
+                        .map_err(Error::refused)?,
+                )
+                .await
+            {
                 ColumnsOutcome::Sort(_) => return Err(Error::Invalid),
                 ColumnsOutcome::Update | ColumnsOutcome::Noop => self.rows_changed = false,
             },
@@ -2282,6 +2322,7 @@ impl Holds {
         Ok(())
     }
     async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        self.columns.ready(db, scope).await?;
         let pages = self.pages.clone();
         let search = self.state.search.trim().to_lowercase();
         let size = self.state.page_size as i64;
@@ -2635,25 +2676,31 @@ fn days_text(days: Option<i64>) -> String {
 struct Retention {
     pages: Pages,
     state: ListState,
-    columns: ListColumns,
+    columns: KeptColumns,
     rows_changed: bool,
     rows: Vec<ClassView>,
     flash: Option<(StatusKind, String)>,
 }
 impl Retention {
     fn new(pages: Pages, query: &HashMap<String, String>) -> Result<Self> {
+        let views = pages.views.clone();
         Ok(Self {
             pages,
             state: parse(query)?,
             // no table: the record classes the installed modules declare
-            columns: ListColumns::mount("privacy-retention", retention_columns())
-                .map_err(|_| Error::Internal)?,
+            columns: KeptColumns::later(
+                views.clone(),
+                "base-privacy-retention",
+                ListColumns::mount("privacy-retention", retention_columns())
+                    .map_err(|_| Error::Internal)?,
+                &Default::default(),
+            ),
             rows_changed: true,
             rows: Vec::new(),
             flash: None,
         })
     }
-    async fn event(&mut self, value: &Value) -> Result<()> {
+    async fn event(&mut self, db: &mut Db, scope: &Scope, value: &Value) -> Result<()> {
         match value
             .get("type")
             .and_then(Value::as_str)
@@ -2666,10 +2713,16 @@ impl Retention {
             "page" => self
                 .state
                 .put_page(value.get("page").and_then(Value::as_str)),
-            "grid" => match self.columns.handle(
-                &params::string_values_checked(value, params::FIELD_LIMIT)
-                    .map_err(Error::refused)?,
-            ) {
+            "grid" => match self
+                .columns
+                .handle(
+                    db,
+                    scope,
+                    &params::string_values_checked(value, params::FIELD_LIMIT)
+                        .map_err(Error::refused)?,
+                )
+                .await
+            {
                 ColumnsOutcome::Sort(_) => return Err(Error::Invalid),
                 ColumnsOutcome::Update | ColumnsOutcome::Noop => self.rows_changed = false,
             },
@@ -2679,6 +2732,7 @@ impl Retention {
         Ok(())
     }
     async fn render(&mut self, db: &Db, scope: &Scope) -> Result<String> {
+        self.columns.ready(db, scope).await?;
         let pages = self.pages.clone();
         let client = db.get().await?;
         let display = display(&pages, client, scope).await?;
@@ -2911,7 +2965,7 @@ impl LiveState<Scope, Error> for State {
                         page.event(request.db, request.scope, request.credential, value)
                             .await?
                     }
-                    Self::Retention(page) => page.event(value).await?,
+                    Self::Retention(page) => page.event(request.db, request.scope, value).await?,
                 },
             }
             if let Self::Requests(page) = self {

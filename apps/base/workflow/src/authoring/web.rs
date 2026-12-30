@@ -10,6 +10,7 @@ use bilibi_agent_api::{
 };
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::DisplayContext;
+use bilibi_grid::KeptColumns;
 use bilibi_module_registry::{
     contributions::{
         Access, CompanyScope, Method, PageSection, PageWrites, Pending, Route, PAGE_SECTIONS,
@@ -96,6 +97,8 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
 pub(crate) struct Pages {
+    /// Where each account's arrangement of a list is kept.
+    pub views: std::sync::Arc<bilibi_grid::PageViews>,
     pub engine: Arc<Engine>,
     pub contracts: Arc<PageContracts>,
     pub display: Arc<bilibi_datetime::DisplayPolicy>,
@@ -194,7 +197,7 @@ struct Index {
     pages: Pages,
     framed: bool,
     state: ListState,
-    columns: ListColumns,
+    columns: KeptColumns,
     rows: Vec<DefinitionSummary>,
     may_copy: bool,
     rows_changed: bool,
@@ -219,21 +222,27 @@ fn row_key(definition: &DefinitionSummary) -> String {
 
 impl Index {
     fn new(pages: Pages, framed: bool, query: &HashMap<String, String>) -> Result<Self> {
+        let views = pages.views.clone();
         Ok(Self {
             pages,
             framed,
             state: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
             // columns: DEFINITIONS
-            columns: ListColumns::mount(
-                "workflow-definitions",
-                vec![
-                    BuiltinColumn::new("name", "Name"),
-                    BuiltinColumn::new("key", "Key"),
-                    BuiltinColumn::new("published", "Published"),
-                    BuiltinColumn::new("draft", "Draft"),
-                ],
-            )
-            .map_err(|_| Error::Internal)?,
+            columns: KeptColumns::later(
+                views.clone(),
+                "base-workflow-definitions",
+                ListColumns::mount(
+                    "workflow-definitions",
+                    vec![
+                        BuiltinColumn::new("name", "Name"),
+                        BuiltinColumn::new("key", "Key"),
+                        BuiltinColumn::new("published", "Published"),
+                        BuiltinColumn::new("draft", "Draft"),
+                    ],
+                )
+                .map_err(|_| Error::Internal)?,
+                &Default::default(),
+            ),
             rows: Vec::new(),
             may_copy: false,
             rows_changed: true,
@@ -268,10 +277,16 @@ impl Index {
                     .map_err(Error::refused)?,
             ),
             "page" => self.state.put_page(get("page")),
-            "grid" => match self.columns.handle(
-                &params::string_values_checked(value, params::FIELD_LIMIT)
-                    .map_err(Error::refused)?,
-            ) {
+            "grid" => match self
+                .columns
+                .handle(
+                    db,
+                    scope,
+                    &params::string_values_checked(value, params::FIELD_LIMIT)
+                        .map_err(Error::refused)?,
+                )
+                .await
+            {
                 ColumnsOutcome::Sort(_) => return Err(Error::Invalid),
                 ColumnsOutcome::Update | ColumnsOutcome::Noop => self.rows_changed = false,
             },
@@ -311,6 +326,7 @@ impl Index {
     }
 
     async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        self.columns.ready(db, scope).await?;
         let display = self.pages.display(db, scope).await?;
         let rows: Vec<DefinitionSummary> = self
             .rows

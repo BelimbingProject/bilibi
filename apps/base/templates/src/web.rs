@@ -18,6 +18,7 @@ use askama::Template;
 use bilibi_agent_api::{page::PageContracts, Error as ContractError};
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
+use bilibi_grid::KeptColumns;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     inline::{InlineField, InlineLongText},
@@ -58,6 +59,8 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
 pub(crate) struct Pages {
+    /// Where each account's arrangement of a list is kept.
+    pub views: std::sync::Arc<bilibi_grid::PageViews>,
     pub contracts: Arc<PageContracts>,
 }
 
@@ -241,7 +244,7 @@ fn wording_use(entry: &Value) -> String {
 struct Index {
     pages: Pages,
     state: ListState,
-    columns: ListColumns,
+    columns: KeptColumns,
     rows: Vec<Row>,
     detail: Option<Detail>,
     rows_changed: bool,
@@ -250,20 +253,26 @@ struct Index {
 
 impl Index {
     fn new(pages: Pages, query: &HashMap<String, String>) -> Result<Self> {
+        let views = pages.views.clone();
         Ok(Self {
             pages,
             state: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
             // no table: the templates the installed modules declare in code
-            columns: ListColumns::mount(
-                "templates",
-                vec![
-                    BuiltinColumn::new("label", "Label"),
-                    BuiltinColumn::new("kind", "Type"),
-                    BuiltinColumn::new("used_for", "Used for"),
-                    BuiltinColumn::new("status", "Status"),
-                ],
-            )
-            .map_err(|_| Error::Internal)?,
+            columns: KeptColumns::later(
+                views.clone(),
+                "base-templates",
+                ListColumns::mount(
+                    "templates",
+                    vec![
+                        BuiltinColumn::new("label", "Label"),
+                        BuiltinColumn::new("kind", "Type"),
+                        BuiltinColumn::new("used_for", "Used for"),
+                        BuiltinColumn::new("status", "Status"),
+                    ],
+                )
+                .map_err(|_| Error::Internal)?,
+                &Default::default(),
+            ),
             rows: Vec::new(),
             detail: None,
             rows_changed: true,
@@ -289,6 +298,7 @@ impl Index {
 
     /// Every template, wording and print layout, with its published overrides.
     async fn load(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
+        self.columns.ready(db, scope).await?;
         let none = json!({});
         let wording = self
             .read(db, scope, "base.templates.catalogue.list", &none)
@@ -421,10 +431,16 @@ impl Index {
                     .map_err(Error::refused)?,
             ),
             "page" => self.state.put_page(get("page")),
-            "grid" => match self.columns.handle(
-                &params::string_values_checked(value, params::FIELD_LIMIT)
-                    .map_err(Error::refused)?,
-            ) {
+            "grid" => match self
+                .columns
+                .handle(
+                    db,
+                    scope,
+                    &params::string_values_checked(value, params::FIELD_LIMIT)
+                        .map_err(Error::refused)?,
+                )
+                .await
+            {
                 ColumnsOutcome::Sort(_) => return Err(Error::Invalid),
                 ColumnsOutcome::Update | ColumnsOutcome::Noop => self.rows_changed = false,
             },

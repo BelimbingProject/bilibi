@@ -42,6 +42,8 @@ pub struct SystemPages {
     tables: database_tables::DatabaseTables,
     boundary: Arc<MutationBoundary>,
     mailer: Arc<bilibi_mail::Mailer>,
+    /// Where each account's arrangement of a list is kept.
+    views: Arc<bilibi_grid::PageViews>,
 }
 impl SystemPages {
     pub fn new(
@@ -50,6 +52,7 @@ impl SystemPages {
         locales: Arc<Locales>,
         display: Arc<bilibi_datetime::DisplayPolicy>,
         perf: Arc<Recorder>,
+        views: Arc<bilibi_grid::PageViews>,
         catalog: &Catalog,
         modules: &[&'static Module],
     ) -> bilibi_module_registry::Result<Self> {
@@ -70,7 +73,8 @@ impl SystemPages {
                     .collect::<bilibi_module_registry::Result<_>>()?,
             ),
             modules: Arc::new(names),
-            tables: database_tables::DatabaseTables::new(modules),
+            tables: database_tables::DatabaseTables::new(modules, views.clone()),
+            views,
         })
     }
     async fn authorize(&self, db: &Db, scope: &Scope, capability: &str) -> Result<()> {
@@ -239,7 +243,7 @@ bilibi_menu::contribute!(
 );
 inventory::submit! {
     Module { id: "base/system", layer: bilibi_module_registry::Layer::Base,
-        dependencies: &["base/module_registry", "base/table_columns", "base/database", "base/authz", "base/datetime", "base/locale", "base/mail", "base/menu", "base/perf", "base/settings", "base/tenancy", "base/ui", "base/audit", "base/step_up", "base/queue", "base/residents", "base/monitor"],
+        dependencies: &["base/module_registry", "base/table_columns", "base/database", "base/authz", "base/datetime", "base/locale", "base/mail", "base/menu", "base/perf", "base/settings", "base/tenancy", "base/grid", "base/ui", "base/audit", "base/step_up", "base/queue", "base/residents", "base/monitor"],
         migrations: &[("base-system-001-feedback", include_str!("../migrations/001-feedback.sql")), ("base-system-002-feedback-connection", include_str!("../migrations/002-feedback-connection.sql"))], services: &[
         Service { id: "base/system.install-role", factory: |_| Ok(Arc::new(bilibi_database::seeds::SeedService(Arc::new(instance::InstallRole)))) },
         Service { id: SERVICE, factory: |services| {

@@ -24,6 +24,7 @@ bilibi-schedule.workspace = true
 bilibi-settings.workspace = true
 bilibi-tenancy.workspace = true
 bilibi-ui.workspace = true
+bilibi-grid.workspace = true
 icu_locale.workspace = true
 inventory.workspace = true
 jiff.workspace = true

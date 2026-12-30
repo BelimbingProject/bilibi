@@ -17,6 +17,7 @@ bilibi-party-ids.workspace = true
 bilibi-settings = { path = "../settings" }
 bilibi-tenancy = { path = "../tenancy" }
 bilibi-ui.workspace = true
+bilibi-grid.workspace = true
 inventory.workspace = true
 serde.workspace = true
 serde_json.workspace = true

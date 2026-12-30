@@ -187,7 +187,7 @@ bilibi_menu::contribute!(
 
 inventory::submit! {
     Module { id: "base/settings_editor", layer: bilibi_module_registry::Layer::Base,
-        dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/party_ids", "base/authz", "base/audit", "base/agent_api", "base/locale", "base/settings", "base/step_up", "base/ui", "base/menu", "base/media", "base/labels"],
+        dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/party_ids", "base/authz", "base/audit", "base/agent_api", "base/locale", "base/settings", "base/step_up", "base/grid", "base/ui", "base/menu", "base/media", "base/labels"],
         migrations: &[
             ("base-settings-editor-001-image-slots-backfill", include_str!("../migrations/001-image-slots-backfill.sql")),
             ("base-settings-editor-002-company-identity-image-slots-backfill", include_str!("../migrations/002-company-identity-image-slots-backfill.sql")),
@@ -229,7 +229,7 @@ inventory::submit! {
             let image_entries = catalog.entries::<ImageSetting>(IMAGE_SETTINGS)?;
             validate_image_delegation(&catalog)?;
             choices::validate(&catalog)?;
-            Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, Error>(Arc::new(web::Pages::new(web::Core {
+            Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, Error>(Arc::new(web::Pages::new(web::Core { views: services.get(bilibi_grid::PAGE_VIEWS)?,
                 settings,
                 boundary: services.get("base/database.mutations")?,
                 parties: services.get("base/tenancy.parties")?,

@@ -245,7 +245,7 @@ impl StepUpPolicy {
             pages: pages.clone(),
             tab: tab(query),
             state: parse(query)?,
-            columns: columns(),
+            columns: crate::web::at_address(columns(), query),
             pending: None,
             pending_expected: None,
             flash: None,
@@ -255,6 +255,7 @@ impl StepUpPolicy {
 
     fn query(&self) -> HashMap<String, String> {
         let mut query = self.state.to_params();
+        query.extend(self.columns.to_params());
         if self.tab != TABS[0].0 {
             query.insert("tab".into(), self.tab.into());
         }
@@ -784,6 +785,7 @@ impl LiveState<Scope, Error> for StepUpPolicy {
                 LiveInput::Params(values) => {
                     self.tab = tab(values);
                     self.state = parse(values)?;
+                    self.columns.from_params(values);
                 }
                 LiveInput::Event(value) => {
                     let get = |key: &str| value.get(key).and_then(|v| v.as_str());

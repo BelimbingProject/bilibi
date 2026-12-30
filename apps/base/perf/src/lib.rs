@@ -136,7 +136,7 @@ setting!(
 
 inventory::submit! {
     Module { id: "base/perf", layer: bilibi_module_registry::Layer::Base,
-        dependencies: &["base/table_columns", "base/module_registry", "base/database", "base/authz", "base/queue", "base/schedule", "base/settings", "base/dashboard", "base/tenancy", "base/datetime", "base/locale", "base/menu", "base/ui"],
+        dependencies: &["base/table_columns", "base/module_registry", "base/database", "base/authz", "base/queue", "base/schedule", "base/settings", "base/dashboard", "base/tenancy", "base/datetime", "base/locale", "base/menu", "base/grid", "base/ui"],
         migrations: &[("base-perf-001", include_str!("../migrations/001-perf.sql")), ("base-perf-002-diagnostics", include_str!("../migrations/002-diagnostics.sql")), ("base-perf-003-diagnostic-kind", include_str!("../migrations/003-diagnostic-kind.sql"))],
         services: &[
             Service { id: "base/perf.recorder", factory: |services| {
@@ -147,7 +147,7 @@ inventory::submit! {
                 Ok(Arc::new(recorder))
             } },
             Service { id: "base/perf.pages", factory: |services| {
-                Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(web::Pages {
+                Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(web::Pages { views: services.get(bilibi_grid::PAGE_VIEWS)?,
                     recorder: services.get("base/perf.recorder")?,
 
                     display: services.get("base/datetime.display")?,

@@ -21,6 +21,7 @@ use bilibi_agent_api::{
 use bilibi_authz::effective_capabilities;
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy, Format, Precision};
+use bilibi_grid::KeptColumns;
 use bilibi_locale::Locales;
 use bilibi_settings::Settings;
 use bilibi_system_instance::{Instance, Role};
@@ -68,6 +69,8 @@ const CATALOGUE_KEEP: Duration = Duration::from_secs(300);
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
 pub(crate) struct Pages {
+    /// Where each account's arrangement of a list is kept.
+    pub views: std::sync::Arc<bilibi_grid::PageViews>,
     pub settings: Arc<Settings>,
     pub contracts: Arc<PageContracts>,
     pub display: Arc<DisplayPolicy>,
@@ -213,7 +216,7 @@ struct View {
     pages: Pages,
     query: HashMap<String, String>,
     releases: crate::release_files::ReleaseFiles,
-    backups: ListColumns,
+    backups: KeptColumns,
     backup_list: ListState,
     modules: modules::Modules,
     propose: Vec<String>,
@@ -221,7 +224,7 @@ struct View {
     dialog: Option<Dialog>,
     flash: Option<(StatusKind, String)>,
     install_error: Option<String>,
-    columns: ListColumns,
+    columns: KeptColumns,
     rows_changed: bool,
     catalogue: Option<(std::time::Instant, Value)>,
 }
@@ -269,6 +272,7 @@ fn history_columns() -> Vec<BuiltinColumn> {
 
 impl View {
     fn new(pages: Pages, query: &HashMap<String, String>) -> Result<Self> {
+        let views = pages.views.clone();
         let propose = query
             .get("propose")
             .map(|list| {
@@ -290,17 +294,22 @@ impl View {
         Ok(Self {
             releases: crate::release_files::ReleaseFiles::new(pages.clone())?,
             // no table: backup files on this server's disk
-            backups: ListColumns::mount(
-                "software-backups",
-                vec![
-                    BuiltinColumn::new("taken_for", "Taken for"),
-                    BuiltinColumn::new("when", "When"),
-                    BuiltinColumn::new("size", "Size").right(),
-                ],
-            )
-            .map_err(|_| Error::Internal)?,
+            backups: KeptColumns::later(
+                views.clone(),
+                "base-software-backups",
+                ListColumns::mount(
+                    "software-backups",
+                    vec![
+                        BuiltinColumn::new("taken_for", "Taken for"),
+                        BuiltinColumn::new("when", "When"),
+                        BuiltinColumn::new("size", "Size").right(),
+                    ],
+                )
+                .map_err(|_| Error::Internal)?,
+                &Default::default(),
+            ),
             backup_list: ListState::parse(query, backup_spec).map_err(|_| Error::Internal)?,
-            modules: modules::Modules::new(query)?,
+            modules: modules::Modules::new(&views, query)?,
             pages,
             query: query.clone(),
             propose,
@@ -309,9 +318,14 @@ impl View {
             flash: None,
             install_error: None,
             // columns: JOBS
-            columns: ListColumns::mount("software-jobs", history_columns())
-                .map(|columns| columns.with_record_fields(job_fields::ALL.iter().copied()))
-                .map_err(|_| Error::Internal)?,
+            columns: KeptColumns::later(
+                views.clone(),
+                "base-software-jobs",
+                ListColumns::mount("software-jobs", history_columns())
+                    .map(|columns| columns.with_record_fields(job_fields::ALL.iter().copied()))
+                    .map_err(|_| Error::Internal)?,
+                &Default::default(),
+            ),
             rows_changed: true,
             catalogue: None,
         })
@@ -353,7 +367,7 @@ impl View {
             params::string_values_checked(value, params::FIELD_LIMIT).map_err(Error::refused)?;
         let get = |key: &str| value.get(key).and_then(Value::as_str);
         let kind = get("type").ok_or(Error::Invalid)?;
-        if self.modules.event(kind, value)? {
+        if self.modules.event(db, scope, kind, value).await? {
             self.modules.write_query(&mut self.query);
             return Ok(());
         }
@@ -481,11 +495,11 @@ impl View {
                 }
             }
             "grid_backups" => {
-                if let ColumnsOutcome::Sort(_) = self.backups.handle(&values) {
+                if let ColumnsOutcome::Sort(_) = self.backups.handle(db, scope, &values).await {
                     return Err(Error::Invalid);
                 }
             }
-            "grid" => match self.columns.handle(&values) {
+            "grid" => match self.columns.handle(db, scope, &values).await {
                 ColumnsOutcome::Sort(_) => return Err(Error::Invalid),
                 ColumnsOutcome::Update | ColumnsOutcome::Noop => self.rows_changed = false,
             },
@@ -662,6 +676,9 @@ impl View {
     }
 
     async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        self.backups.ready(db, scope).await?;
+        self.columns.ready(db, scope).await?;
+        self.modules.ready(db, scope).await?;
         let pages = self.pages.clone();
         let client = db.get().await?;
         let locale = pages.locales.resolve(&**client, scope, None).await?.locale;

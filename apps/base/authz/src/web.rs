@@ -38,6 +38,12 @@ use std::{
     time::SystemTime,
 };
 
+/// `columns` as the page's address arranged them.
+pub(crate) fn at_address(mut columns: ListColumns, query: &HashMap<String, String>) -> ListColumns {
+    columns.from_params(query);
+    columns
+}
+
 pub(crate) fn columns() -> ListColumns {
     let builtins = vec![
         {
@@ -578,15 +584,20 @@ impl Page<Scope, Error> for Pages {
             let mut title = None;
             let html = match request.operation {
                 "decision-logs" => {
-                    self.view(db, scope, &mut parse(request.query)?, &mut columns())
-                        .await?
+                    self.view(
+                        db,
+                        scope,
+                        &mut parse(request.query)?,
+                        &mut at_address(columns(), request.query),
+                    )
+                    .await?
                 }
                 "roles" => {
                     self.roles_view(
                         db,
                         scope,
                         &mut crate::roles_web::parse(request.query)?,
-                        &mut crate::roles_web::columns(),
+                        &mut at_address(crate::roles_web::columns(), request.query),
                     )
                     .await?
                 }
@@ -605,7 +616,7 @@ impl Page<Scope, Error> for Pages {
                     html
                 }
                 restrictions_web::OPERATION => {
-                    restrictions_web::Screen::mount(db, self, scope)
+                    restrictions_web::Screen::mount(db, self, scope, request.query)
                         .await?
                         .body(db, scope)
                         .await?
@@ -629,12 +640,12 @@ impl Page<Scope, Error> for Pages {
                 "decision-logs" => Box::new(DecisionLogs {
                     pages: self.clone(),
                     state: parse(request.query)?,
-                    columns: columns(),
+                    columns: at_address(columns(), request.query),
                 }),
                 "roles" => Box::new(crate::roles_web::Roles {
                     pages: self.clone(),
                     state: crate::roles_web::parse(request.query)?,
-                    columns: crate::roles_web::columns(),
+                    columns: at_address(crate::roles_web::columns(), request.query),
                 }),
                 "role-create" => {
                     let scope = request.scope.ok_or(Error::Unauthorized)?;
@@ -650,7 +661,7 @@ impl Page<Scope, Error> for Pages {
                 )),
                 restrictions_web::OPERATION => {
                     let scope = request.scope.ok_or(Error::Unauthorized)?;
-                    Box::new(restrictions_web::Screen::mount(db, self, scope).await?)
+                    Box::new(restrictions_web::Screen::mount(db, self, scope, request.query).await?)
                 }
                 crate::step_up_web::OPERATION => Box::new(crate::step_up_web::StepUpPolicy::mount(
                     self,
@@ -669,7 +680,10 @@ impl LiveState<Scope, Error> for DecisionLogs {
         Box::pin(async move {
             match request.input {
                 LiveInput::Refresh => {}
-                LiveInput::Params(values) => self.state = parse(values)?,
+                LiveInput::Params(values) => {
+                    self.columns.from_params(values);
+                    self.state = parse(values)?
+                }
                 LiveInput::Event(value) => {
                     let get = |key: &str| value.get(key).and_then(|v| v.as_str());
                     match get("type") {
@@ -700,7 +714,11 @@ impl LiveState<Scope, Error> for DecisionLogs {
                 .await?;
             Ok(LiveBody {
                 html,
-                query: self.state.to_params(),
+                query: {
+                    let mut query = self.state.to_params();
+                    query.extend(self.columns.to_params());
+                    query
+                },
                 ..LiveBody::default()
             })
         })

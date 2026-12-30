@@ -7,6 +7,7 @@ use crate::{Filter, Residents, State, Status, PAGE_SIZES};
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy, Format, Precision};
+use bilibi_grid::KeptColumns;
 use bilibi_locale::Locales;
 use bilibi_tenancy::{Scope, Tenants};
 use bilibi_ui::{
@@ -84,6 +85,8 @@ fn builtins() -> Vec<BuiltinColumn> {
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
 pub(crate) struct Pages {
+    /// Where each account's arrangement of a list is kept.
+    pub views: std::sync::Arc<bilibi_grid::PageViews>,
     pub residents: Arc<Residents>,
     pub tenants: Arc<Tenants>,
     pub display: Arc<DisplayPolicy>,
@@ -152,25 +155,30 @@ struct IndexView {
 struct Index {
     pages: Pages,
     state: ListState,
-    columns: ListColumns,
+    columns: KeptColumns,
     rows_changed: bool,
     rows: usize,
 }
 
 impl Index {
     fn new(pages: Pages, query: &HashMap<String, String>) -> Result<Self> {
+        let views = pages.views.clone();
         Ok(Self {
             pages,
             state: parse(query)?,
             // columns: READINGS
-            columns: ListColumns::mount("resident-readers", builtins())
-                .map_err(|_| Error::Internal)?,
+            columns: KeptColumns::later(
+                views.clone(),
+                "base-residents-readers",
+                ListColumns::mount("resident-readers", builtins()).map_err(|_| Error::Internal)?,
+                &Default::default(),
+            ),
             rows_changed: true,
             rows: 0,
         })
     }
 
-    fn event(&mut self, value: &Value) -> Result<()> {
+    async fn event(&mut self, db: &mut Db, scope: &Scope, value: &Value) -> Result<()> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
         match get("type").ok_or(Error::Invalid)? {
             "filters" => self.state.apply_filters(
@@ -178,10 +186,16 @@ impl Index {
                     .map_err(Error::refused)?,
             ),
             "page" => self.state.put_page(get("page")),
-            "grid" => match self.columns.handle(
-                &params::string_values_checked(value, params::FIELD_LIMIT)
-                    .map_err(Error::refused)?,
-            ) {
+            "grid" => match self
+                .columns
+                .handle(
+                    db,
+                    scope,
+                    &params::string_values_checked(value, params::FIELD_LIMIT)
+                        .map_err(Error::refused)?,
+                )
+                .await
+            {
                 ColumnsOutcome::Sort(_) => return Err(Error::Invalid),
                 ColumnsOutcome::Update | ColumnsOutcome::Noop => self.rows_changed = false,
             },
@@ -191,6 +205,7 @@ impl Index {
     }
 
     async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        self.columns.ready(db, scope).await?;
         let pages = self.pages.clone();
         let filter = Filter {
             search: self.state.search.clone(),
@@ -409,7 +424,7 @@ impl LiveState<Scope, Error> for Index {
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => self.state = parse(values)?,
-                LiveInput::Event(value) => self.event(value)?,
+                LiveInput::Event(value) => self.event(request.db, request.scope, value).await?,
             }
             let html = self.render(request.db, request.scope).await?;
             Ok(LiveBody {

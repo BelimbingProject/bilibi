@@ -6,6 +6,7 @@ mod view;
 use crate::{Filter, Kind, Outcome, Recorder, Windows, VIEW};
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::DisplayPolicy;
+use bilibi_grid::KeptColumns;
 use bilibi_locale::Locales;
 use bilibi_module_registry::{
     contributions::{Access, Embed, EmbedContext, Method, Route, EMBEDS, ROUTES},
@@ -77,6 +78,8 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 
 #[derive(Clone)]
 pub(super) struct Pages {
+    /// Where each account's arrangement of a list is kept.
+    pub views: std::sync::Arc<bilibi_grid::PageViews>,
     pub recorder: Arc<Recorder>,
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
@@ -93,9 +96,9 @@ struct Index {
     pages: Pages,
     list: ListState,
     tab: &'static str,
-    regressions: ListColumns,
-    slowest: ListColumns,
-    samples: ListColumns,
+    regressions: KeptColumns,
+    slowest: KeptColumns,
+    samples: KeptColumns,
     data: Option<view::Data>,
 }
 fn tab_id(query: &HashMap<String, String>) -> &'static str {
@@ -111,45 +114,61 @@ fn builtin(id: &str, label: &str, kind: ColumnType, right: bool) -> BuiltinColum
 }
 impl Index {
     fn new(pages: &Pages, query: &HashMap<String, String>) -> Result<Self> {
+        let views = pages.views.clone();
         Ok(Self {
             pages: pages.clone(),
             list: parse(query)?,
             tab: tab_id(query),
             // no table: an average over many samples
-            regressions: ListColumns::mount(
-                "performance-regression-table",
-                vec![
-                    BuiltinColumn::new("identity", "Page or job"),
-                    builtin("baseline", "Baseline avg", ColumnType::Float, true),
-                    builtin("current", "Current p95", ColumnType::Float, true),
-                    builtin("change", "Change", ColumnType::Float, true),
-                ],
-            )
-            .map_err(|_| Error::Internal)?,
+            regressions: KeptColumns::later(
+                views.clone(),
+                "base-perf-regressions",
+                ListColumns::mount(
+                    "performance-regression-table",
+                    vec![
+                        BuiltinColumn::new("identity", "Page or job"),
+                        builtin("baseline", "Baseline avg", ColumnType::Float, true),
+                        builtin("current", "Current p95", ColumnType::Float, true),
+                        builtin("change", "Change", ColumnType::Float, true),
+                    ],
+                )
+                .map_err(|_| Error::Internal)?,
+                &Default::default(),
+            ),
             // no table: an average over many samples
-            slowest: ListColumns::mount(
-                "performance-slowest-table",
-                vec![
-                    BuiltinColumn::new("identity", "Page or job"),
-                    builtin("samples", "Samples", ColumnType::Integer, true),
-                    builtin("average", "Average", ColumnType::Float, true),
-                    builtin("p95", "p95", ColumnType::Float, true),
-                ],
-            )
-            .map_err(|_| Error::Internal)?,
+            slowest: KeptColumns::later(
+                views.clone(),
+                "base-perf-slowest",
+                ListColumns::mount(
+                    "performance-slowest-table",
+                    vec![
+                        BuiltinColumn::new("identity", "Page or job"),
+                        builtin("samples", "Samples", ColumnType::Integer, true),
+                        builtin("average", "Average", ColumnType::Float, true),
+                        builtin("p95", "p95", ColumnType::Float, true),
+                    ],
+                )
+                .map_err(|_| Error::Internal)?,
+                &Default::default(),
+            ),
             // columns: SAMPLES
-            samples: ListColumns::mount(
-                "performance-sample-table",
-                vec![
-                    builtin("observed_at", "Observed", ColumnType::Datetime, false),
-                    BuiltinColumn::new("kind", "Kind"),
-                    BuiltinColumn::new("identity", "Page or job"),
-                    BuiltinColumn::new("outcome", "Outcome"),
-                    builtin("duration", "Duration", ColumnType::Integer, true),
-                    builtin("database", "Database", ColumnType::Integer, true),
-                ],
-            )
-            .map_err(|_| Error::Internal)?,
+            samples: KeptColumns::later(
+                views.clone(),
+                "base-perf-samples",
+                ListColumns::mount(
+                    "performance-sample-table",
+                    vec![
+                        builtin("observed_at", "Observed", ColumnType::Datetime, false),
+                        BuiltinColumn::new("kind", "Kind"),
+                        BuiltinColumn::new("identity", "Page or job"),
+                        BuiltinColumn::new("outcome", "Outcome"),
+                        builtin("duration", "Duration", ColumnType::Integer, true),
+                        builtin("database", "Database", ColumnType::Integer, true),
+                    ],
+                )
+                .map_err(|_| Error::Internal)?,
+                &Default::default(),
+            ),
             data: None,
         })
     }
@@ -166,6 +185,9 @@ impl Index {
         }
     }
     async fn load(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
+        self.regressions.ready(db, scope).await?;
+        self.slowest.ready(db, scope).await?;
+        self.samples.ready(db, scope).await?;
         let now = SystemTime::now();
         let hour = Duration::from_secs(3600);
         let recorder = &self.pages.recorder;
@@ -327,13 +349,13 @@ impl LiveState<Scope, Error> for Index {
                             .collect();
                         match event {
                             "samples_grid" => {
-                                self.samples.handle(&values);
+                                self.samples.handle(db, request.scope, &values).await;
                             }
                             "slowest_grid" => {
-                                self.slowest.handle(&values);
+                                self.slowest.handle(db, request.scope, &values).await;
                             }
                             _ => {
-                                self.regressions.handle(&values);
+                                self.regressions.handle(db, request.scope, &values).await;
                             }
                         }
                         reload = false;

@@ -139,7 +139,12 @@ pub(crate) struct Screen {
 }
 
 impl Screen {
-    pub(crate) async fn mount(db: &Db, pages: &Pages, scope: &Scope) -> Result<Self> {
+    pub(crate) async fn mount(
+        db: &Db,
+        pages: &Pages,
+        scope: &Scope,
+        query: &HashMap<String, String>,
+    ) -> Result<Self> {
         let mut screen = Self {
             pages: pages.clone(),
             // columns: RESTRICTIONS
@@ -154,6 +159,7 @@ impl Screen {
             selection: Selection::default(),
             flash: None,
         };
+        screen.columns.from_params(query);
         screen.load(db, scope).await?;
         Ok(screen)
     }
@@ -824,7 +830,11 @@ impl LiveState<Scope, Error> for Screen {
         Box::pin(async move {
             let before = self.flash.clone();
             match request.input {
-                LiveInput::Refresh | LiveInput::Params(_) => self.load(db, request.scope).await?,
+                LiveInput::Refresh => self.load(db, request.scope).await?,
+                LiveInput::Params(values) => {
+                    self.columns.from_params(values);
+                    self.load(db, request.scope).await?
+                }
                 LiveInput::Event(value) => {
                     self.event(db, request.scope, request.credential, value)
                         .await?
@@ -839,6 +849,7 @@ impl LiveState<Scope, Error> for Screen {
             };
             Ok(LiveBody {
                 html,
+                query: self.columns.to_params(),
                 notice,
                 ..LiveBody::default()
             })

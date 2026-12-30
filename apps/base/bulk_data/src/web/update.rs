@@ -6,6 +6,7 @@ use crate::{Outcome, UpdateRun, UpdateState, WriteError};
 use bilibi_agent_api::{page::Call, Error as ContractError};
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
+use bilibi_grid::KeptColumns;
 use bilibi_records::{Reference, Resolved};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -99,7 +100,7 @@ pub(super) struct UpdatePage {
     pages: Pages,
     id: i64,
     state: ListState,
-    columns: ListColumns,
+    columns: KeptColumns,
     rows_changed: bool,
     confirm: bool,
     flash: Option<(StatusKind, String)>,
@@ -113,6 +114,7 @@ impl UpdatePage {
         query: &HashMap<String, String>,
         framed: bool,
     ) -> Result<Self> {
+        let views = pages.views.clone();
         let id = path
             .get("id")
             .and_then(|id| id.parse::<i64>().ok())
@@ -123,8 +125,12 @@ impl UpdatePage {
             id,
             state: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
             // columns: ROWS
-            columns: ListColumns::mount("bulk-update-rows", builtins())
-                .map_err(|_| Error::Internal)?,
+            columns: KeptColumns::later(
+                views.clone(),
+                "base-bulk-update-rows",
+                ListColumns::mount("bulk-update-rows", builtins()).map_err(|_| Error::Internal)?,
+                &Default::default(),
+            ),
             rows_changed: true,
             confirm: false,
             flash: None,
@@ -133,6 +139,7 @@ impl UpdatePage {
     }
 
     pub(super) async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        self.columns.ready(db, scope).await?;
         let pages = self.pages.clone();
         let (run, may_stop, display, results, total) = {
             let object = db.get().await?;
@@ -538,10 +545,16 @@ impl LiveState<Scope, Error> for UpdatePage {
                             &params::form_values_checked(value, FILTERS_FORM, params::FIELD_LIMIT)
                                 .map_err(Error::refused)?,
                         ),
-                        "grid" => match self.columns.handle(
-                            &params::string_values_checked(value, params::FIELD_LIMIT)
-                                .map_err(Error::refused)?,
-                        ) {
+                        "grid" => match self
+                            .columns
+                            .handle(
+                                request.db,
+                                request.scope,
+                                &params::string_values_checked(value, params::FIELD_LIMIT)
+                                    .map_err(Error::refused)?,
+                            )
+                            .await
+                        {
                             ColumnsOutcome::Sort(_) => return Err(Error::Invalid),
                             ColumnsOutcome::Update | ColumnsOutcome::Noop => {
                                 self.rows_changed = false

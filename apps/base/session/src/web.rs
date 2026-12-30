@@ -254,11 +254,14 @@ struct Index {
 }
 impl Index {
     fn new(core: Arc<Core>, query: &HashMap<String, String>) -> Result<Self> {
+        // columns: SESSIONS
+        let mut columns =
+            ListColumns::mount("sessions", builtins()).map_err(|_| Error::Internal)?;
+        columns.from_params(query);
         Ok(Self {
             core,
             state: parse(query)?,
-            // columns: SESSIONS
-            columns: ListColumns::mount("sessions", builtins()).map_err(|_| Error::Internal)?,
+            columns,
             rows: Vec::new(),
             pending: None,
             flash: None,
@@ -631,7 +634,10 @@ impl LiveState<Scope, Error> for Index {
         Box::pin(async move {
             match request.input {
                 LiveInput::Refresh => {}
-                LiveInput::Params(values) => self.state = parse(values)?,
+                LiveInput::Params(values) => {
+                    self.columns.from_params(values);
+                    self.state = parse(values)?
+                }
                 LiveInput::Event(value) => {
                     self.event(db, request.scope, request.credential, value)
                         .await?
@@ -640,7 +646,11 @@ impl LiveState<Scope, Error> for Index {
             let html = self.render(db, request.scope).await?;
             Ok(LiveBody {
                 html,
-                query: self.state.to_params(),
+                query: {
+                    let mut query = self.state.to_params();
+                    query.extend(self.columns.to_params());
+                    query
+                },
                 rows: self.rows.len(),
                 ..LiveBody::default()
             })
@@ -677,12 +687,14 @@ struct Own {
 
 impl Own {
     fn new(core: Arc<Core>, query: &HashMap<String, String>) -> Result<Self> {
+        // columns: OWN
+        let mut columns =
+            ListColumns::mount("own-sessions", own_builtins()).map_err(|_| Error::Internal)?;
+        columns.from_params(query);
         Ok(Self {
             core,
             state: ListState::parse(query, OWN_SPEC.clone()).map_err(|_| Error::Internal)?,
-            // columns: OWN
-            columns: ListColumns::mount("own-sessions", own_builtins())
-                .map_err(|_| Error::Internal)?,
+            columns,
             rows: Vec::new(),
             pending: None,
             flash: None,
@@ -1062,6 +1074,7 @@ impl LiveState<Scope, Error> for Own {
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => {
+                    self.columns.from_params(values);
                     self.state =
                         ListState::parse(values, OWN_SPEC.clone()).map_err(|_| Error::Internal)?
                 }
@@ -1073,7 +1086,11 @@ impl LiveState<Scope, Error> for Own {
             let html = self.render(db, request.scope).await?;
             Ok(LiveBody {
                 html,
-                query: self.state.to_params(),
+                query: {
+                    let mut query = self.state.to_params();
+                    query.extend(self.columns.to_params());
+                    query
+                },
                 rows: self.rows.len(),
                 ..LiveBody::default()
             })

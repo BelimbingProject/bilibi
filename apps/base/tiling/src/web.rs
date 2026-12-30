@@ -37,6 +37,7 @@ use crate::layout::{At, Direction, Layout, Leaf, Node, Rect, Side, DEFAULT_VIEWP
 use crate::layouts::{Entry, Layouts, PUBLISH};
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
+use bilibi_grid::KeptColumns;
 use bilibi_menu::Menu;
 use bilibi_module_registry::contributions::{Method, Viewer};
 use bilibi_tenancy::Scope;
@@ -60,6 +61,8 @@ pub(crate) const WORKSPACE: &str = "/workspace";
 pub(crate) const SHARED_LAYOUTS: &str = "/workspace/shared-layouts";
 
 pub(crate) struct Core {
+    /// Where each account's arrangement of a list is kept.
+    pub(crate) views: Arc<bilibi_grid::PageViews>,
     menu: Arc<Menu>,
     pub(crate) layouts: Arc<Layouts>,
     pub(crate) contracts: Arc<bilibi_agent_api::page::PageContracts>,
@@ -70,8 +73,10 @@ impl Pages {
         menu: Arc<Menu>,
         layouts: Arc<Layouts>,
         contracts: Arc<bilibi_agent_api::page::PageContracts>,
+        views: Arc<bilibi_grid::PageViews>,
     ) -> Self {
         Self(Arc::new(Core {
+            views,
             menu,
             layouts,
             contracts,
@@ -354,7 +359,7 @@ struct Workspace {
     pin_open: bool,
     pin_label: String,
     pin_error: Option<String>,
-    shared_columns: ListColumns,
+    shared_columns: KeptColumns,
 }
 
 const SHARED_COLUMNS: &[(&str, &str)] = &[("label", "Label"), ("audience", "Audience")];
@@ -405,7 +410,12 @@ impl Workspace {
             pin_open: false,
             pin_label: String::new(),
             pin_error: None,
-            shared_columns: columns("workspace-shared-table", SHARED_COLUMNS)?,
+            shared_columns: KeptColumns::later(
+                core.views.clone(),
+                "base-tiling-shared",
+                columns("workspace-shared-table", SHARED_COLUMNS)?,
+                &Default::default(),
+            ),
             address,
         };
         if framed {
@@ -653,7 +663,8 @@ impl Workspace {
         &mut self,
         core: &Core,
         standing: &Standing,
-        _scope: &Scope,
+        db: &mut Db,
+        scope: &Scope,
         event: Event,
     ) -> Result<()> {
         let side = |side: &str| Side::parse(side);
@@ -880,7 +891,7 @@ impl Workspace {
                 self.layouts_open = false;
             }
             Event::SharedGrid { params } => {
-                let _ = self.shared_columns.handle(&params);
+                let _ = self.shared_columns.handle(db, scope, &params).await;
             }
             Event::ClearFlash { key } => {
                 if self
@@ -1441,7 +1452,7 @@ impl LiveState<Scope, Error> for Mounted {
                     let event: Event =
                         serde_json::from_value(value.clone()).map_err(|_| Error::Invalid)?;
                     self.workspace
-                        .event(&self.core, &standing, request.scope, event)
+                        .event(&self.core, &standing, request.db, request.scope, event)
                         .await?;
                 }
             }
@@ -1462,6 +1473,12 @@ impl LiveState<Scope, Error> for Mounted {
                         }),
                     ));
                 }
+            }
+            if self.workspace.layouts_open {
+                self.workspace
+                    .shared_columns
+                    .ready(request.db, request.scope)
+                    .await?;
             }
             let notice = self
                 .workspace

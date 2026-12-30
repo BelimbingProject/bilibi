@@ -6,6 +6,7 @@ use super::{feedback, render, SystemPages, INFO_VIEW};
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, Format, Precision};
+use bilibi_grid::KeptColumns;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     flex_table::{Cell, Instant},
@@ -117,29 +118,34 @@ fn source_label(source: &str, actor_name: &str, actor_connection: Option<i64>) -
 pub(super) struct Inbox {
     pages: SystemPages,
     list: ListState,
-    columns: ListColumns,
+    columns: KeptColumns,
     flash: Option<(StatusKind, String)>,
 }
 
 impl Inbox {
     pub(super) fn new(pages: SystemPages, query: &HashMap<String, String>) -> Result<Self> {
+        let views = pages.views.clone();
         // columns: FEEDBACK
-        let mut columns = ListColumns::mount(
-            "system-feedback",
-            [
-                ("source", "Source"),
-                ("kind", "Kind"),
-                ("summary", "Feedback"),
-                ("area", "Page / Area"),
-                ("status", "Status"),
-                ("created_at", "Submitted"),
-            ]
-            .into_iter()
-            .map(|(id, label)| BuiltinColumn::new(id, label))
-            .collect(),
-        )
-        .map_err(|_| Error::Internal)?;
-        columns.from_params(query);
+        let columns = KeptColumns::later(
+            views.clone(),
+            "base-system-feedback",
+            ListColumns::mount(
+                "system-feedback",
+                [
+                    ("source", "Source"),
+                    ("kind", "Kind"),
+                    ("summary", "Feedback"),
+                    ("area", "Page / Area"),
+                    ("status", "Status"),
+                    ("created_at", "Submitted"),
+                ]
+                .into_iter()
+                .map(|(id, label)| BuiltinColumn::new(id, label))
+                .collect(),
+            )
+            .map_err(|_| Error::Internal)?,
+            query,
+        );
         Ok(Self {
             pages,
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
@@ -149,6 +155,7 @@ impl Inbox {
     }
 
     pub(super) async fn body(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        self.columns.ready(db, scope).await?;
         let display = {
             let client = db.get().await?;
             let locale = self
@@ -382,7 +389,7 @@ impl LiveState<Scope, Error> for Inbox {
             match &request.input {
                 LiveInput::Params(q) => {
                     self.list = ListState::parse(q, SPEC.clone()).map_err(|_| Error::Internal)?;
-                    self.columns.from_params(q);
+                    self.columns.at_address(q);
                 }
                 LiveInput::Event(v) => {
                     let event = v.get("type").and_then(Value::as_str).unwrap_or("");
@@ -391,7 +398,9 @@ impl LiveState<Scope, Error> for Inbox {
                         "feedback_grid" => {
                             let values = params::string_values_checked(v, params::FIELD_LIMIT)
                                 .map_err(Error::refused)?;
-                            self.columns.handle(&values);
+                            self.columns
+                                .handle(request.db, request.scope, &values)
+                                .await;
                         }
                         "filters" => {
                             let values =
@@ -426,7 +435,7 @@ impl LiveState<Scope, Error> for Inbox {
             }
             let html = self.body(request.db, request.scope).await?;
             let mut query = self.list.to_params();
-            query.extend(self.columns.to_params());
+            query.extend(self.columns.params());
             Ok(LiveBody {
                 html,
                 query,

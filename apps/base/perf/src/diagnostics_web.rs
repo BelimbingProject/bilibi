@@ -5,6 +5,7 @@ use crate::{
 };
 use bilibi_authz::{authorize_operator, effective_capabilities};
 use bilibi_database::{Db, Error, Result};
+use bilibi_grid::KeptColumns;
 use bilibi_module_registry::Catalog;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -51,6 +52,8 @@ pub trait DiagnosticsWriter: Send + Sync {
 
 #[derive(Clone)]
 pub struct DiagnosticsPages {
+    /// Where each account's arrangement of a list is kept.
+    pub views: std::sync::Arc<bilibi_grid::PageViews>,
     recorder: Arc<Recorder>,
     providers: Arc<Vec<&'static Provider>>,
     display: Arc<bilibi_datetime::DisplayPolicy>,
@@ -63,10 +66,12 @@ impl DiagnosticsPages {
         recorder: Arc<Recorder>,
         display: Arc<bilibi_datetime::DisplayPolicy>,
         locales: Arc<bilibi_locale::Locales>,
+        views: Arc<bilibi_grid::PageViews>,
         catalog: &Catalog,
         writer: Arc<dyn DiagnosticsWriter>,
     ) -> bilibi_module_registry::Result<Self> {
         Ok(Self {
+            views,
             recorder,
             providers: Arc::new(diagnostic_providers(catalog)?),
             display,
@@ -259,7 +264,7 @@ fn availability(unavailable: bool, class: &str) -> Result<Html> {
 struct State {
     pages: DiagnosticsPages,
     panel: bool,
-    columns: ListColumns,
+    columns: KeptColumns,
     confirm_clear: bool,
     flash: Option<(StatusKind, String)>,
 }
@@ -279,6 +284,12 @@ impl State {
             ],
         )
         .map_err(|_| Error::Internal)?;
+        let columns = KeptColumns::later(
+            pages.views.clone(),
+            "base-perf-diagnostics",
+            columns,
+            &Default::default(),
+        );
         Ok(Self {
             pages,
             panel,
@@ -302,6 +313,7 @@ impl State {
     }
 
     async fn body(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        self.columns.ready(db, scope).await?;
         self.pages.authorize(db, scope).await?;
         let (display, can_manage, has_recorded) = {
             let client = db.get().await?;
@@ -530,7 +542,7 @@ impl LiveState<Scope, Error> for State {
                     Some("diagnostics_grid") => {
                         let values = params::string_values_checked(v, params::FIELD_LIMIT)
                             .map_err(Error::refused)?;
-                        self.columns.handle(&values);
+                        self.columns.handle(db, req.scope, &values).await;
                     }
                     Some("clear_diagnostic") => {
                         let raw = v.get("value").and_then(Value::as_str).unwrap_or("");

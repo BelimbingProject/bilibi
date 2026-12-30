@@ -22,6 +22,7 @@ bilibi-datetime = { path = "../datetime" }
 bilibi-locale = { path = "../locale" }
 bilibi-menu.workspace = true
 bilibi-ui.workspace = true
+bilibi-grid.workspace = true
 askama.workspace = true
 jiff = { version = "0.2.38", features = ["tzdb-bundle-always"] }
 inventory.workspace = true

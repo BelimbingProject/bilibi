@@ -782,6 +782,7 @@ inventory::submit! {
                     services.get(bilibi_agent_api::page::SERVICE)?,
                     services.get("base/datetime.display")?,
                     services.get("base/locale.locales")?,
+                    services.get(bilibi_grid::PAGE_VIEWS)?,
                 )))))
             }},
         ],
