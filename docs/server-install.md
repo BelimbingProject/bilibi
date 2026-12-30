@@ -99,9 +99,18 @@ Rocky Linux and RHEL keep SELinux enforcing. The installer labels Bilibi's writa
 
 On Rocky Linux and RHEL, the installer starts firewalld without removing or changing existing services. It adds only the standard `http` and `https` services. The Bilibi backend remains bound to `127.0.0.1` and is not opened in the firewall.
 
-**Reading text from a PDF works after `create` on Ubuntu 24.04 and 26.04 and Rocky Linux 10.** `create` installs Poppler and Bubblewrap and, on Ubuntu, loads the AppArmor profile `/etc/apparmor.d/bilibi`, which lets the Bilibi service build [the reader's sandbox](../apps/base/media/README.md#text-from-an-unsaved-pdf). The server's rule stays on for every other program.
+Each system below was set up from an empty official cloud image in a real virtual machine, booted with its own kernel. The installed service then read text from real PDFs, refused bad files and applied the scanner rules.
 
-Debian 12 and 13 cannot read PDFs under this service yet; reads answer `PdfReaderUnavailable`.
+| System | `create` | PDF text under the service |
+| --- | --- | --- |
+| Ubuntu 26.04 | works | works |
+| Ubuntu 24.04 | works | works |
+| Debian 13 | works | works |
+| Debian 12 | works | works |
+| Rocky Linux 10 | works | works |
+| RHEL 10 | not tested; it uses the Rocky Linux path | not tested |
+
+`create` installs Poppler and Bubblewrap for the PDF reader. Where AppArmor 4 is on (Ubuntu, Debian 13), it also loads the profile `/etc/apparmor.d/bilibi`, which lets the Bilibi service build [the reader's sandbox](../apps/base/media/README.md#text-from-an-unsaved-pdf). The server's rule stays on for every other program.
 
 On a server set up before this, run `create` again for each instance with the same `--role` and `--site`, then restart each instance with `sudo systemctl restart bilibi@<instance>`.
 
