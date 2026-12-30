@@ -800,6 +800,7 @@ pub(crate) const SIGN_IN_PER_SENDER: &str = "user.sign_in.per_sender_per_minute"
 /// staff and portal together: each costs a password hash, even for an
 /// unknown address, so a sender is bounded before any of that work.
 pub(crate) const RECOVERY_PER_SENDER: &str = "user.recovery.per_sender_per_minute";
+const JOINS_PER_SENDER: &str = "user.invitation.per_sender_per_minute";
 const GLOBAL: &[ScopeKind] = &[ScopeKind::Global];
 macro_rules! sign_in_setting {
     ($key:expr, $default:expr, $min:expr, $max:expr, $label:expr, $help:expr) => {
@@ -850,6 +851,14 @@ sign_in_setting!(
     "Password recovery requests per minute",
     "Most forgotten-password and reset requests one address can send per minute, on each server, staff and customer portal together."
 );
+sign_in_setting!(
+    JOINS_PER_SENDER,
+    30,
+    1.0,
+    10_000.0,
+    "New members per minute",
+    "How many people can set a password by invitation from the same address each minute on each server."
+);
 
 const KIND: Kind = Kind::SignIn;
 /// The system principal behind writes made before anyone is signed in
@@ -895,6 +904,10 @@ impl UserService {
     /// request reaches any password work.
     pub async fn recovery_per_sender(&self, db: &Db) -> Result<u32> {
         self.per_sender(db, RECOVERY_PER_SENDER).await
+    }
+    /// First passwords for verified staff invitations only.
+    pub async fn joins_per_sender(&self, db: &Db) -> Result<u32> {
+        self.per_sender(db, JOINS_PER_SENDER).await
     }
     async fn per_sender(&self, db: &Db, key: &str) -> Result<u32> {
         let client = db.get().await?;

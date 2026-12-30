@@ -91,6 +91,8 @@ pub struct Edge {
     /// Per-sender minutes of people signing in or recovering a password, kept
     /// apart so a flood of machine requests never crowds out a sign-in key.
     people: Throttle,
+    /// Verified invitation IDs, counted across senders.
+    invitations: Throttle,
     /// The per-sender budget and refusal counts of unauthenticated traffic.
     pub(crate) gate: crate::api_gate::Gate,
 }
@@ -109,6 +111,7 @@ impl Edge {
             users: services.get("core/user.accounts")?,
             machines: Throttle::default(),
             people: Throttle::default(),
+            invitations: Throttle::default(),
             gate: crate::api_gate::Gate::default(),
         })
     }
@@ -138,6 +141,25 @@ impl Edge {
             self.users.count_sign_in_refusal(kind, "throttled");
         }
         allowed
+    }
+
+    /// Only after Core User verified the link and the form passed validation.
+    /// One password attempt per link also bounds concurrent submissions before
+    /// the transaction spends the link. Repeats cost no other member a place.
+    pub(crate) fn admit_join(
+        &self,
+        invitation: &bilibi_user::InvitationAcceptance,
+        address: Option<IpAddr>,
+        per_minute: u32,
+    ) -> bool {
+        if !self
+            .invitations
+            .allow_among(&invitation.id.to_string(), 1, SENDER_KEYS)
+        {
+            self.users.count_sign_in_refusal("invitation", "throttled");
+            return false;
+        }
+        self.admit_person("invitation", address, per_minute)
     }
 }
 
