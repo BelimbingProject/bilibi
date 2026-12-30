@@ -94,6 +94,18 @@ pub struct Callback {
     /// The latest refusal, while nothing of the same kind succeeded since.
     pub refusal: Option<(SystemTime, Refusal)>,
 }
+impl Callback {
+    /// The API exchanges list narrowed to this address's incoming calls, over
+    /// its longest preset period.
+    pub fn history_path(&self) -> String {
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("direction", "incoming")
+            .append_pair("search", &format!("/webhooks/{}", self.identifier))
+            .append_pair("period", "last_90_days")
+            .finish();
+        format!("{}?{query}", crate::web::INDEX_PATH)
+    }
+}
 
 /// The last outcome noted per tenant and receiver, a provider's checks apart
 /// from its deliveries.
