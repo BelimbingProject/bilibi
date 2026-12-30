@@ -83,7 +83,7 @@ impl Resident for SourceReader {
 | `Reading::scope()` | The principal's sealed scope in the key's tenant. Hand it to owner facades; each decides by the principal's name and live grants. Never a borrowed user's scope |
 | `Reading::key()`, `tenant()` | The key this reading holds and its tenant |
 | `Reading::cancelled()` | Resolves when the process shuts down, the lease is lost, the key is released or the principal is refused. Stop within `Config::grace` (5 seconds); after that the reader is dropped |
-| `Reading::begin(client, action)` | Opens the audited transaction for a write. It locks this reading's live lease and proves the principal and capability again, so a reader whose lease moved on gets `Error::Conflict` instead of writing. Keep it short and never hold it over external IO: the lease cannot be renewed while the transaction holds it, and a reader that holds one for two heartbeats is cancelled |
+| `Reading::begin(client, action)` | Opens the audited transaction for a write. It locks this reading's live lease and proves the principal and capability again, so a reader whose lease moved on gets `Error::Conflict` instead of writing. The heartbeat still renews the lease while it is open, so a reader that writes all the time keeps its lease. Keep it short and never hold it over external IO: release, takeover and handback wait for it |
 | `Ended::Closed` | The connection ended in the ordinary way: start again after `Config::restart_delay` (1 second) |
 | `Ended::Failed(code)` | Start again after backoff. `code` is lowercase `[a-z][a-z0-9_]{0,63}` and is what operators see; error text, payloads and addresses are never stored |
 | Delivery | At least once across a takeover: a new owner may see an event the old one was handling. Make effects idempotent (a checkpoint, an idempotency key) |
@@ -95,7 +95,7 @@ impl Resident for SourceReader {
 | Event | What happens |
 | --- | --- |
 | Claim | Each process looks once a second with one statement and, when something is due, claims due readings with `FOR UPDATE SKIP LOCKED`, up to its capacity, writing its owner label and a fresh lease token |
-| Heartbeat | Every 10 seconds (a third of the default 30-second lease), one update renews eligible leases; a follow-up read distinguishes locked leases from lost ones when any did not renew |
+| Heartbeat | Every 10 seconds (a third of the default 30-second lease), one update renews eligible leases, including those whose reader has a write open; a follow-up read distinguishes locked leases from lost ones when any did not renew |
 | Owner dies | Its leases run out; readings become due without backoff (`owner_lost` is recorded). Takeover waits for a successful poll by a process that declares the reader and has spare capacity |
 | Lease lost | A confirmed loss cancels the reader immediately; an unproven renewal cancels it before the conservative lease deadline minus grace. `Reading::begin` refuses writes without a live lease |
 | Clean stop | On shutdown every reader is cancelled and waited for, then handback is attempted within the grace period. Successful handback makes the reading due at the next poll; otherwise its lease expires |
@@ -159,6 +159,7 @@ It migrates the database, installs the walkthrough fixture, starts private serve
 | One owner per key | Two processes, four keys: the worker capped at two holds two live readings and the other holds the rest; every key has one owner, and that owner's fenced, audited writes are the only ones for its lease |
 | Takeover | The owning process is killed; the other takes the keys that process still holds, within one lease, and the killed process's last write on each is before the new lease |
 | Fenced write | A reader whose lease was taken is refused by `Reading::begin` and cancelled; the unowned lease runs out and the reading starts again |
+| A long write | A write open longer than a lease keeps the lease; a release asked during a write returns only after it commits |
 | Failure and backoff | A reader that fails, then panics, is restarted after its backoff and then runs; one whose connection closes is restarted without a failure |
 | Release and keep | Two processes keep running while a released key is kept again; connection lifetime events prove the old reader stops before its replacement starts. The row is reused, then removed after final release; operator status excludes it |
 | Denied again | A saved deny stops the readers; clearing it starts them |

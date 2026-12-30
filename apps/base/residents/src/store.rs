@@ -214,13 +214,15 @@ pub(crate) async fn claim(
 pub(crate) struct Beat {
     /// Renewed: the lease runs a full length from now.
     pub renewed: Vec<i64>,
-    /// Still ours but not renewed, because the reader's own fenced
-    /// transaction holds the row. Anything in neither list is lost.
+    /// Still ours but not renewed, because a release not yet committed holds
+    /// the row. Anything in neither list is lost.
     pub busy: Vec<i64>,
 }
-/// One statement renews every reading the process holds. A row its reader has
-/// locked in `Reading::begin` is skipped, never waited for, so one slow owner
-/// transaction cannot delay the renewal of every other reading.
+/// One statement renews every reading the process holds. Renewal takes
+/// `FOR NO KEY UPDATE`, which the reader's own `FOR KEY SHARE` in
+/// `Reading::begin` allows: a reader that writes all the time still has its
+/// lease renewed. A row another owner transaction holds `FOR UPDATE` is
+/// skipped, never waited for, so it cannot delay the other readings.
 pub(crate) async fn heartbeat(
     db: &Db,
     ids: &[i64],
@@ -228,7 +230,7 @@ pub(crate) async fn heartbeat(
     lease_seconds: i32,
 ) -> Result<Beat> {
     let client = db.get().await?;
-    let renewed: Vec<i64> = client.query("WITH held AS (SELECT r.id FROM base_resident_readings r JOIN unnest($1::bigint[],$2::text[]) AS h(id,token) ON r.id=h.id AND r.lease_token=h.token WHERE r.state='running' AND r.lease_expires_at>clock_timestamp() FOR UPDATE OF r SKIP LOCKED) UPDATE base_resident_readings r SET lease_expires_at=clock_timestamp()+make_interval(secs=>$3::integer),heartbeat_at=clock_timestamp(),updated_at=clock_timestamp() FROM held WHERE r.id=held.id RETURNING r.id", &[&ids, &tokens, &lease_seconds]).await?.iter().map(|row| row.get(0)).collect();
+    let renewed: Vec<i64> = client.query("WITH held AS (SELECT r.id FROM base_resident_readings r JOIN unnest($1::bigint[],$2::text[]) AS h(id,token) ON r.id=h.id AND r.lease_token=h.token WHERE r.state='running' AND r.lease_expires_at>clock_timestamp() FOR NO KEY UPDATE OF r SKIP LOCKED) UPDATE base_resident_readings r SET lease_expires_at=clock_timestamp()+make_interval(secs=>$3::integer),heartbeat_at=clock_timestamp(),updated_at=clock_timestamp() FROM held WHERE r.id=held.id RETURNING r.id", &[&ids, &tokens, &lease_seconds]).await?.iter().map(|row| row.get(0)).collect();
     if renewed.len() == ids.len() {
         return Ok(Beat {
             renewed,
@@ -244,7 +246,8 @@ pub(crate) async fn heartbeat(
 }
 /// Hands a lease back: the reading waits `delay` and may then be claimed by
 /// any process. `code` records why it ended; `None` leaves the last error as
-/// it was (a clean stop is not an error). Fenced by the token.
+/// it was (a clean stop is not an error). Fenced by the token. `FOR UPDATE`
+/// waits for a write of this reading still in flight.
 pub(crate) async fn end(
     db: &Db,
     id: i64,
@@ -253,5 +256,5 @@ pub(crate) async fn end(
     failures: i32,
     code: Option<&str>,
 ) -> Result<bool> {
-    Ok(db.get().await?.query_one("WITH removed AS (DELETE FROM base_resident_readings WHERE id=$1 AND lease_token=$2 AND NOT kept RETURNING id), ended AS (UPDATE base_resident_readings SET state='waiting',lease_token=NULL,lease_expires_at=NULL,available_at=clock_timestamp()+make_interval(secs=>CASE WHEN state='stopping' THEN 0 ELSE $3::double precision END),failures=$4,last_error=COALESCE($5,last_error),last_error_at=CASE WHEN $5::text IS NULL THEN last_error_at ELSE clock_timestamp() END,updated_at=clock_timestamp() WHERE id=$1 AND state IN ('running','stopping') AND lease_token=$2 AND kept RETURNING id) SELECT EXISTS (SELECT 1 FROM removed UNION ALL SELECT 1 FROM ended)", &[&id, &token, &delay.as_secs_f64(), &failures, &code]).await?.get(0))
+    Ok(db.get().await?.query_one("WITH removed AS (DELETE FROM base_resident_readings WHERE id=$1 AND lease_token=$2 AND NOT kept RETURNING id), held AS (SELECT id AS held_id FROM base_resident_readings WHERE id=$1 AND lease_token=$2 AND kept FOR UPDATE), ended AS (UPDATE base_resident_readings SET state='waiting',lease_token=NULL,lease_expires_at=NULL,available_at=clock_timestamp()+make_interval(secs=>CASE WHEN state='stopping' THEN 0 ELSE $3::double precision END),failures=$4,last_error=COALESCE($5,last_error),last_error_at=CASE WHEN $5::text IS NULL THEN last_error_at ELSE clock_timestamp() END,updated_at=clock_timestamp() FROM held WHERE id=held_id AND state IN ('running','stopping') RETURNING id) SELECT EXISTS (SELECT 1 FROM removed UNION ALL SELECT 1 FROM ended)", &[&id, &token, &delay.as_secs_f64(), &failures, &code]).await?.get(0))
 }

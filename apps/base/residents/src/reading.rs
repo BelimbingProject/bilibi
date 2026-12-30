@@ -80,7 +80,9 @@ impl Reading {
     /// the principal's declaration and its grant again. The lease row stays
     /// locked until commit or rollback: keep the transaction short and never
     /// hold it over external IO. Reauthorize target-specific operations
-    /// inside it too.
+    /// inside it too. The lock is `FOR KEY SHARE`: the heartbeat still renews
+    /// the lease while this transaction is open, and release, takeover and
+    /// handback, which lock `FOR UPDATE`, wait for it.
     pub async fn begin<'a>(
         &self,
         client: &'a mut tokio_postgres::Client,
@@ -90,7 +92,7 @@ impl Reading {
             .boundary
             .begin(client, self.system.mutation_context(action))
             .await?;
-        let alive = tx.sql().query_opt("SELECT id FROM base_resident_readings WHERE id=$1 AND tenant_id=$2 AND state='running' AND lease_token=$3 AND lease_expires_at>clock_timestamp() FOR UPDATE", &[&self.id, &self.tenant(), &self.token]).await?.is_some();
+        let alive = tx.sql().query_opt("SELECT id FROM base_resident_readings WHERE id=$1 AND tenant_id=$2 AND state='running' AND lease_token=$3 AND lease_expires_at>clock_timestamp() FOR KEY SHARE", &[&self.id, &self.tenant(), &self.token]).await?.is_some();
         if !alive {
             return Err(Error::Conflict);
         }

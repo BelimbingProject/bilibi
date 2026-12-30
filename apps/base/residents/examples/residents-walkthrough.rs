@@ -114,6 +114,12 @@ impl Specimen {
             let id: i64 = sql.query_one("INSERT INTO resident_walkthrough_beats(tenant_id,key,owner) VALUES($1,$2,$3) RETURNING id", &[&tenant, &key, &owner]).await?.get(0);
             Ok(((), vec![Change { kind: "residents.specimen.beat".into(), id, old: Value::Null, new: json!({"key": key, "owner": owner}) }]))
         })).await?;
+        if reading.key() == "slow-1" {
+            // A write held open longer than the lease.
+            tx.sql()
+                .execute("SELECT pg_sleep($1)", &[&((LEASE + 2) as f64)])
+                .await?;
+        }
         tx.commit().await
     }
 }
@@ -154,6 +160,9 @@ impl Resident for Specimen {
                         return Ended::Closed;
                     }
                     _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+                }
+                if reading.key() == "slow-1" {
+                    self.note(db, reading, "writing").await;
                 }
                 match self.beat(db, reading).await {
                     Ok(()) => {}
@@ -680,6 +689,59 @@ async fn main() -> Result<()> {
         truth(db, "SELECT count(*) FILTER (WHERE event='created')=6 AND count(*) FILTER (WHERE event='deleted')=2 FROM base_audit_mutations WHERE auditable_type='base/residents.reader'").await?,
         "every keep and release is in the audit trail",
     )?;
+
+    println!("== A long write: the lease is renewed under it, and release waits for it");
+    keep(db, &manager, "slow-1").await?;
+    until(
+        db,
+        30,
+        "a write open longer than the lease commits",
+        "SELECT count(*)=1 FROM resident_walkthrough_beats WHERE key='slow-1'",
+    )
+    .await?;
+    check(
+        truth(db, "SELECT (SELECT starts=1 FROM base_resident_readings WHERE key='slow-1') AND NOT EXISTS (SELECT 1 FROM resident_walkthrough_events WHERE key='slow-1' AND what IN ('cancelled','refused_write'))").await?,
+        "its reader kept the lease: not cancelled, not started again",
+    )?;
+    until(
+        db,
+        20,
+        "the next write is open",
+        "SELECT count(*)=2 FROM resident_walkthrough_events WHERE key='slow-1' AND what='writing'",
+    )
+    .await?;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    {
+        let client = db.get_mut().await?;
+        let mut tx = boundary
+            .begin(
+                client,
+                manager.mutation_context("residents.specimen.release"),
+            )
+            .await?;
+        check(
+            residents
+                .release(&mut tx, &manager, READER, "slow-1")
+                .await?,
+            "slow-1 released during a write",
+        )?;
+        tx.commit().await?;
+    }
+    check(
+        truth(
+            db,
+            "SELECT count(*)=2 FROM resident_walkthrough_beats WHERE key='slow-1'",
+        )
+        .await?,
+        "release returned only after the open write committed",
+    )?;
+    until(
+        db,
+        20,
+        "the released reading is removed",
+        "SELECT NOT EXISTS (SELECT 1 FROM base_resident_readings WHERE key='slow-1')",
+    )
+    .await?;
 
     println!("== Denied again: the readers stop until the deny is cleared");
     grants
