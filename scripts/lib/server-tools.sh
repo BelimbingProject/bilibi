@@ -32,10 +32,16 @@ approve_server_tools() {
     work=$(server_tools_dir "$1")
     [[ ! -L $work ]] || fail 'the server tools folder cannot be a symbolic link'
     install -d -m 0700 -o root -g root "$work"
-    policy_digest "$(release_policy "$1")" >"$work/approved"
+    # The copy this run checked its installer against, so the trust a person
+    # accepts is the one that was checked, even if the file changed meanwhile.
+    [[ -n $pinned_policy ]] || fail 'the release trust of this run was not kept'
+    policy_digest "$pinned_policy" >"$work/approved"
     # Tools a person installs count as unknown, so the next update applies its own.
-    rm -f -- "$server_tools_record"
+    # What an earlier update prepared or kept is from before them: it is not used.
+    rm -rf -- "$server_tools_record" "$work/next" "$work/previous.tar"
 }
+# tools_built <record>: when the tools it names were made; 0 when there is none.
+tools_built() { python3 -I -c 'import json,sys; print(int(json.load(open(sys.argv[1]))["built"]))' "$1" 2>/dev/null || echo 0; }
 
 # refresh <instance> prepare|apply|undo: the installer service is sandboxed, and
 # AppArmor profiles cannot be loaded from inside it, so systemd runs the step.
@@ -76,6 +82,11 @@ refresh_step() {
         prepare) prepare_server_tools "$instance" "$work" ;;
         apply)
             [[ -f $work/next/scripts/install-server.sh ]] || fail 'the new server tools were not prepared'
+            # Another instance may have installed newer ones since `prepare`.
+            if (($(tools_built "$work/next/record.json") < $(tools_built "$server_tools_record"))); then
+                say 'This server already has newer server tools.'
+                return 0
+            fi
             # The new release's own script knows what it installs.
             "$work/next/scripts/install-server.sh" refresh-install "$instance"
             ;;
@@ -85,7 +96,7 @@ refresh_step() {
 }
 
 prepare_server_tools() {
-    local instance=$1 work=$2 target tag built newest file
+    local instance=$1 work=$2 target tag built file
     local files=()
     [[ -d $work && ! -L $work && -f $work/approved ]] ||
         fail 'no person has allowed updates to change the server tools yet' "run the installer command once on the server: $server_tools_guide" TOOLS_NOT_APPROVED
@@ -123,8 +134,7 @@ PY
         fail 'this release is from before updates could bring server tools'
     # Instances share these files. Never go back to an older set because one
     # instance is behind another.
-    newest=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["built"])' "$server_tools_record" 2>/dev/null || echo 0)
-    if ((built < newest)); then
+    if ((built < $(tools_built "$server_tools_record"))); then
         say 'This server already has newer server tools.'
         return 0
     fi

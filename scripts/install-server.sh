@@ -956,7 +956,7 @@ trust_command() {
 # root can enter, set $staged to that copy, and remove the folder on every exit.
 # Verify and use only the copy, so the original cannot change in between.
 staging=''
-pinned_policy='' # set while `refresh` checks a release under one private copy of the policy
+pinned_policy='' # set while `refresh` or `installer` checks a release under one private copy of the policy
 staged=''
 stage_source() {
     staging=$(mktemp -d /tmp/bilibi-stage.XXXXXX) || fail 'cannot create a private staging folder'
@@ -1116,6 +1116,12 @@ installer() {
     [[ -f $source ]] || fail "$source is not a file" "download bilibi-installer-x86_64-unknown-linux-gnu from the release and give its path" INVALID_INPUT
     stage_source "$source"
     lock_release_policy "$instance"
+    # One private copy of the release trust is checked here and accepted for the
+    # server tools below (approve_server_tools).
+    if [[ -f $(release_policy "$instance") && ! -L $(release_policy "$instance") ]]; then
+        pinned_policy=$staging/release.json
+        install -m 0600 -o root -g root "$(release_policy "$instance")" "$pinned_policy"
+    fi
     verify_provenance "$instance" "$staged" "$tag" installer "$(artifact_target installer "$source")" "$proof"
     install_packages
     local bin web_active=

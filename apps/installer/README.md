@@ -54,7 +54,7 @@ An update also brings the service files, server commands, backup job and install
 | When | `refresh` step | What root does |
 | --- | --- | --- |
 | End of the copy step, before the pause | `prepare` | Copies the files where only root can write, checks their proofs, unpacks them and installs missing packages |
-| Switch step, service stopped | `apply` | Keeps the files in place in `previous.tar`, then runs the new release's own script to install its files |
+| Switch step, service stopped | `apply` | Leaves the files alone when another instance installed newer ones since `prepare`. Otherwise keeps the files in place in `previous.tar`, then runs the new release's own script to install its files |
 | Switching back | `undo` | Puts the kept files back |
 
 The app and the installer hand over files and never say which publisher to trust: root reads the tag from its own `release-state.json` and compares the trust policy with the one [a person accepted](../../docs/server-install.md#updates-also-bring-the-server-files). A problem with the server files never stops the update; `server_tools` in the copy and switch steps, and the job's message, say what happened. Undo of a finished install leaves the server files at the newer set. The code is `src/server_tools.rs` and `scripts/lib/server-tools.sh`.
