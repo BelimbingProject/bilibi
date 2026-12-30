@@ -17,8 +17,7 @@ use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::{AccountIdentity, Authentication, PartyProofs, Scope};
 use bilibi_workflow::{
     ApprovalAccess, ApprovalAdapter, ApprovalCase, ApprovalDecisionAction, ApprovalIdentities,
-    ApprovalMode, ApprovalOutcome, ApprovalPolicy, ApprovalSeat, ApprovalSelector, ApprovalStage,
-    ApprovalSubject, ApprovalSummary, OwnerFuture, Subject,
+    ApprovalOutcome, ApprovalPolicy, ApprovalSubject, ApprovalSummary, OwnerFuture, Subject,
 };
 use std::{collections::BTreeMap, sync::Arc};
 use tokio_postgres::Transaction;
@@ -82,27 +81,12 @@ pub fn erasure_rules() -> ApprovalPolicy {
 /// One step, one approver holding `privacy.request.approve`. Installed only
 /// when an operator publishes it on Approval rules.
 fn default_policy(case: &ApprovalCase) -> ApprovalPolicy {
-    ApprovalPolicy {
-        stages: vec![ApprovalStage {
-            key: "approval".into(),
-            label: "Approval".into(),
-            mode: ApprovalMode::All,
-            seats: vec![ApprovalSeat {
-                key: "approver".into(),
-                label: "Approver".into(),
-                capability: case.decisions[0].capability.into(),
-                selector: ApprovalSelector::Capability,
-                delegation: case.delegation,
-                reminder_hours: Some(24),
-                escalation_hours: None,
-                escalation: None,
-            }],
-        }],
-        rules: vec![],
-        distinct_stages: case.distinct_stages,
-        approval_reason: case.approval_reason,
-        allow_preparer: false,
-    }
+    ApprovalPolicy::one_seat(
+        case,
+        ("approval", "Approval"),
+        ("approver", "Approver"),
+        Some(24),
+    )
 }
 
 tokio::task_local! {
@@ -212,14 +196,10 @@ impl Erasures {
         company: i64,
         account: i64,
     ) -> Result<bool> {
-        let other = match self
-            .authentication
-            .authenticate(sql, scope.tenant(), account, String::new())
-            .await
-        {
-            Ok(other) => other,
-            Err(Error::Unauthorized | Error::Forbidden | Error::NotFound) => return Ok(false),
-            Err(error) => return Err(error),
+        let Some(other) =
+            bilibi_workflow::candidate_scope(&self.authentication, sql, scope, account).await?
+        else {
+            return Ok(false);
         };
         let company = OrganisationId::new(company).map_err(|_| Error::Invalid)?;
         match requests::eligible_with(&self.parties, sql, &other, company, REQUEST_APPROVE).await {
@@ -229,6 +209,8 @@ impl Erasures {
         }
     }
 }
+// The defaults refuse reporting relationships, which the case declares none of,
+// and any override of an erasure's controls.
 impl ApprovalAdapter for Erasures {
     fn authorize_company<'a>(
         &'a self,
@@ -306,28 +288,6 @@ impl ApprovalAdapter for Erasures {
             }
             Ok(routed(&request, None))
         })
-    }
-    fn relationship<'a>(
-        &'a self,
-        _sql: &'a Transaction<'_>,
-        _scope: &'a Scope,
-        _subject: &'a Subject,
-        _key: &'a str,
-        _account: i64,
-    ) -> OwnerFuture<'a, bool> {
-        // The case declares no reporting relationship.
-        Box::pin(async { Err(Error::Invalid) })
-    }
-    fn authorize_control<'a>(
-        &'a self,
-        _sql: &'a Transaction<'_>,
-        _scope: &'a Scope,
-        _subject: &'a Subject,
-        _kind: &'a str,
-        _control_reference: &'a str,
-    ) -> OwnerFuture<'a, ()> {
-        // No business control of an erasure may be overridden.
-        Box::pin(async { Err(Error::Forbidden) })
     }
     fn validate_saved<'a>(
         &'a self,

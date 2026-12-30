@@ -1,9 +1,9 @@
 use crate::{Price, Product, Products, CODE_HINT, MANAGE, PAGES, PRICES_MANAGE};
 use askama::Template;
 use bilibi_agent_api::page::{Call, PageContracts};
+use bilibi_authz::{ProvenViewer, RecordPanel};
 use bilibi_database::{Db, Error, Result};
 use bilibi_grid::{PageColumns, PageViews};
-use bilibi_module_registry::contributions::Viewer;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{page::*, *};
 use serde_json::{json, Value};
@@ -49,7 +49,6 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     .shared()
     .expect("product list spec")
 });
-pub(crate) use crate::panels::{record_panels, RecordPanel};
 #[derive(Clone)]
 pub(crate) struct Pages {
     pub products: Arc<Products>,
@@ -342,26 +341,21 @@ impl State {
                 .currencies
                 .choices(client, scope)
                 .await?;
-            let viewer = Viewer {
-                capabilities: &held,
-                operator: permitted(bilibi_tenancy::prove_operator(client, scope).await)?,
-                owner: permitted(bilibi_tenancy::prove_owner(client, scope).await)?,
-            };
+            let viewer = ProvenViewer::prove(client, scope).await?;
             self.panels = self
                 .pages
                 .panels
                 .iter()
-                .filter(|p| p.access.admits(&viewer))
-                .map(|p| PanelSpec {
-                    id: p.id.clone(),
-                    embed: p.embed.into(),
-                    path: [
-                        ("id".into(), id.to_string()),
-                        ("product_id".into(), id.to_string()),
-                        ("kinds".into(), "product".into()),
-                    ]
-                    .into(),
-                    query: HashMap::new(),
+                .filter(|p| viewer.admits(p.access))
+                .map(|p| {
+                    p.spec(
+                        [
+                            ("id".into(), id.to_string()),
+                            ("product_id".into(), id.to_string()),
+                            ("kinds".into(), "product".into()),
+                        ]
+                        .into(),
+                    )
                 })
                 .collect();
         } else {

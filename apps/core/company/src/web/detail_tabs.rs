@@ -6,7 +6,6 @@ use crate::Company;
 use bilibi_database::{Db, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{page::PanelSpec, *};
-use std::collections::HashMap;
 use tokio_postgres::GenericClient;
 
 bilibi_table_columns::table_columns! { "core/company",
@@ -34,33 +33,22 @@ pub(super) async fn allowed_panels(
     scope: &Scope,
     id: i64,
 ) -> Result<Vec<AllowedPanel>> {
-    use bilibi_module_registry::contributions::Access;
-    let mut active = Vec::new();
-    for panel in record_panels {
-        let allowed = match panel.access {
-            Access::Capability(key) => bilibi_authz::holds(client, scope, key).await?,
-            Access::SignedIn => true,
-            _ => false,
-        };
-        if allowed {
-            active.push(AllowedPanel {
-                slot: panel.slot,
-                spec: PanelSpec {
-                    id: panel.anchor.clone(),
-                    embed: panel.embed.into(),
-                    path: [
-                        ("panel".into(), panel.anchor.clone()),
-                        ("id".into(), id.to_string()),
-                        ("company_id".into(), id.to_string()),
-                        ("kinds".into(), "company".into()),
-                    ]
-                    .into(),
-                    query: HashMap::new(),
-                },
-            });
-        }
-    }
-    Ok(active)
+    let admitted = bilibi_authz::admitted_panels(client, scope, record_panels).await?;
+    Ok(admitted
+        .into_iter()
+        .map(|panel| AllowedPanel {
+            slot: panel.slot,
+            spec: panel.spec(
+                [
+                    ("panel".into(), panel.anchor.clone()),
+                    ("id".into(), id.to_string()),
+                    ("company_id".into(), id.to_string()),
+                    ("kinds".into(), "company".into()),
+                ]
+                .into(),
+            ),
+        })
+        .collect())
 }
 
 fn operation_name(op: crate::lifecycle::Operation) -> (&'static str, &'static str) {

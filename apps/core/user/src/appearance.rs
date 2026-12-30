@@ -7,9 +7,10 @@
 //! another account.
 use crate::{PreferenceError, Presentation, UserService};
 use askama::Template;
+use bilibi_authz::RecordPanel;
 use bilibi_database::Db;
 use bilibi_database::Error;
-use bilibi_module_registry::contributions::{Access, Embed, EmbedContext, EMBEDS};
+use bilibi_module_registry::contributions::Access;
 use bilibi_security::Scope;
 use bilibi_ui::{
     page::{
@@ -17,7 +18,7 @@ use bilibi_ui::{
     },
     Choice, Field, FlashGroup, FlashMap, Header, Html, InputKind,
 };
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 const SAVED: &str = "Settings saved.";
 const APPEARANCE_SLOT: &str = "settings.appearance";
@@ -36,46 +37,19 @@ const MODE_CHOICES: [(&str, &str); 3] = [
     ("utc", "UTC (no conversion)"),
 ];
 
-/// An optional panel another module contributes to `/settings/appearance`
+/// The optional panels other modules contribute to `/settings/appearance`
 /// (`slot: "settings.appearance"`), discovered so `core/user` imports none of
 /// them.
-#[derive(Clone)]
-pub struct AppearancePanel {
-    anchor: String,
-    embed: &'static str,
-    access: Access,
-}
-
-pub fn panels() -> bilibi_module_registry::Result<Vec<AppearancePanel>> {
-    let mut found = Vec::new();
-    for entry in inventory::iter::<bilibi_module_registry::Contribution>
-        .into_iter()
-        .filter(|entry| entry.consumer == EMBEDS)
-    {
-        let embed = entry.get::<Embed>()?;
-        if embed.slot == APPEARANCE_SLOT
-            && matches!(
-                embed.context,
-                EmbedContext::Record {
-                    kind: APPEARANCE_SLOT
-                }
-            )
-        {
-            found.push(AppearancePanel {
-                anchor: format!("appearance-panel-{}", entry.id.replace(['.', '/'], "-")),
-                embed: entry.id,
-                access: embed.access,
-            });
-        }
-    }
-    found.sort_by(|a, b| a.embed.cmp(b.embed));
+pub fn panels() -> bilibi_module_registry::Result<Vec<RecordPanel>> {
+    let mut found = bilibi_authz::record_panels(APPEARANCE_SLOT, "appearance-panel")?;
+    found.retain(|panel| panel.slot == APPEARANCE_SLOT);
     Ok(found)
 }
 
 async fn allowed_panels(
     client: &impl tokio_postgres::GenericClient,
     scope: &Scope,
-    panels: &[AppearancePanel],
+    panels: &[RecordPanel],
 ) -> Result<Vec<PanelSpec>, Error> {
     let mut active = Vec::new();
     for panel in panels {
@@ -91,12 +65,7 @@ async fn allowed_panels(
             _ => false,
         };
         if allowed {
-            active.push(PanelSpec {
-                id: panel.anchor.clone(),
-                embed: panel.embed.into(),
-                path: HashMap::from([("panel".into(), panel.anchor.clone())]),
-                query: HashMap::new(),
-            });
+            active.push(panel.spec([("panel".into(), panel.anchor.clone())].into()));
         }
     }
     Ok(active)
@@ -139,7 +108,7 @@ impl Stored {
         db: &Db,
         users: &UserService,
         scope: &Scope,
-        discovered: &[AppearancePanel],
+        discovered: &[RecordPanel],
     ) -> Result<Self, Error> {
         let client = db.get().await?;
         let presentation = crate::presentation(users, &**client, scope).await?;
@@ -241,7 +210,7 @@ enum Event {
 
 pub struct AppearancePage {
     pub users: Arc<UserService>,
-    discovered: Vec<AppearancePanel>,
+    discovered: Vec<RecordPanel>,
     pub stored: Stored,
     notice: Notice,
     recipient: Change,
@@ -257,7 +226,7 @@ struct Notice {
 impl AppearancePage {
     pub fn new(
         users: Arc<UserService>,
-        discovered: Vec<AppearancePanel>,
+        discovered: Vec<RecordPanel>,
         stored: Stored,
         scope: &Scope,
     ) -> Self {

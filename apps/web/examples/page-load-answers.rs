@@ -4,7 +4,8 @@
 //! company, with all of them asking in the same load; a permission removed
 //! while a page loads counts from the next load; a write inside a load asks
 //! again in its transaction; and a decision, allowed or denied, is logged once
-//! in a load, and every time outside one. Explicit disposable DB with the walkthrough fixture
+//! in a load, and every time outside one. What a page shows (`ProvenViewer`) is
+//! what each capability, operator and owner check says on its own. Explicit disposable DB with the walkthrough fixture
 //! only; exits non-zero when a check does not hold.
 //!
 //! BILIBI_PAGE_LOAD_ANSWERS=disposable cargo run -p bilibi-web --example page-load-answers
@@ -70,6 +71,73 @@ async fn verdicts(db: &Db, scope: &Scope) -> Result<Vec<String>, Failure> {
     });
     found.push(format!("works in {companies:?}, withheld {restricted:?}"));
     Ok(found)
+}
+
+/// What a page may show each account is what every check says on its own.
+async fn shown(
+    db: &Db,
+    scopes: &[(&str, Scope)],
+    stage: &str,
+    operators: &[&str],
+    owners: &[&str],
+) -> Result<(), Failure> {
+    use bilibi_authz::ProvenViewer;
+    use bilibi_module_registry::contributions::Access;
+    let client = &**db.get().await?;
+    let proven = |error: Option<Error>| match error {
+        None => Ok(true),
+        Some(Error::Forbidden) => Ok(false),
+        Some(error) => Err(error),
+    };
+    let mut standings = Vec::new();
+    for (account, scope) in scopes {
+        let viewer = ProvenViewer::prove(client, scope).await?;
+        let operator = proven(bilibi_tenancy::prove_operator(client, scope).await.err())?;
+        let owner = proven(bilibi_tenancy::prove_owner(client, scope).await.err())?;
+        let (mut seen, mut hidden) = (0, 0);
+        for key in bilibi_authz::vocabulary()?.capabilities.keys() {
+            let holds = bilibi_authz::holds(client, scope, key).await?;
+            if viewer.admits(Access::Capability(key)) != holds
+                || viewer.admits(Access::OperatorCapability(key)) != (operator && holds)
+            {
+                return Err(format!("FAIL: {stage}, {account}: {key} shows wrongly").into());
+            }
+            *if holds { &mut seen } else { &mut hidden } += 1;
+        }
+        prove(
+            &format!("{stage}, {account}: {seen} capabilities show and {hidden} do not"),
+            seen > 0
+                && hidden > 0
+                && viewer.admits(Access::SignedIn)
+                && viewer.admits(Access::Operator) == operator
+                && viewer.admits(Access::Owner) == owner,
+        )?;
+        for kind in ["core/company", "core/person", "core/product"] {
+            let panels = bilibi_authz::record_panels(kind, "panel")?;
+            let admitted = bilibi_authz::admitted_panels(client, scope, &panels).await?;
+            let admitted: Vec<_> = admitted.into_iter().map(|panel| panel.embed).collect();
+            let expected: Vec<_> = panels
+                .iter()
+                .filter(|panel| viewer.admits(panel.access))
+                .map(|panel| panel.embed)
+                .collect();
+            if admitted != expected {
+                return Err(format!("FAIL: {stage}, {account}: panels of {kind}").into());
+            }
+        }
+        standings.push((*account, operator, owner));
+    }
+    let named = |test: fn(&(&str, bool, bool)) -> bool| -> Vec<&str> {
+        standings
+            .iter()
+            .filter(|one| test(one))
+            .map(|one| one.0)
+            .collect()
+    };
+    prove(
+        &format!("{stage}: operator {operators:?}, owner {owners:?}"),
+        named(|one| one.1) == operators && named(|one| one.2) == owners,
+    )
 }
 
 struct Proof<'a> {
@@ -365,6 +433,24 @@ async fn main() -> Result<(), Failure> {
         Ok::<_, Failure>(())
     })
     .await?;
+
+    let operators = ["admin", "manager", "viewer", "staff", "admin as viewer"];
+    shown(&db, &scopes, "operator tenant", &operators, &[]).await?;
+    db.get().await?.batch_execute(
+        "INSERT INTO user_bootstrap(id,tenant_name,company_name,company_code,admin_email,tenant_id,user_id,company_id) VALUES(1,'Tenant','Company','COMPANY','admin@example.test',1,4,1);",
+    ).await?;
+    shown(&db, &scopes, "with an owner", &operators, &["admin"]).await?;
+    db.get()
+        .await?
+        .batch_execute("DELETE FROM platform_operator;")
+        .await?;
+    shown(&db, &scopes, "customer tenant", &[], &[]).await?;
+    db.get()
+        .await?
+        .batch_execute(
+            "DELETE FROM user_bootstrap; INSERT INTO platform_operator(tenant_id) VALUES(1);",
+        )
+        .await?;
 
     let mut proof = Proof {
         db,

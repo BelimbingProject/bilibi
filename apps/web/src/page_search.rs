@@ -1,8 +1,7 @@
 //! Page navigation results shared by the top bar and agent discovery.
 use crate::App;
 use bilibi_base::{authz, menu, tenancy};
-use bilibi_database::Db;
-use bilibi_database::{Error, Result};
+use bilibi_database::{Db, Result};
 use bilibi_module_registry::contributions::{Access, Method, PageSection, Route, Viewer};
 use bilibi_tenancy::Scope;
 use bilibi_ui::SearchPage;
@@ -505,46 +504,39 @@ pub(crate) async fn hits(
         return Ok(Vec::new());
     }
     let client = db.get().await?;
-    let mut capabilities = authz::effective_capabilities(&**client, scope).await?;
+    let mut viewer = authz::ProvenViewer::prove(&**client, scope).await?;
     let menu_keys = app.menu.capability_keys();
     let keys: Vec<&str> = menu_keys.iter().copied().collect();
     let held = bilibi_company::work_keys(&**client, scope, &keys).await?;
     for key in menu_keys {
         if held.contains(key) {
-            capabilities.insert(key);
+            viewer.capabilities.insert(key);
         }
     }
-    let owner = match tenancy::prove_owner(&**client, scope).await {
-        Ok(_) => true,
-        Err(Error::Forbidden) => false,
-        Err(error) => return Err(error),
-    };
-    let operator = match tenancy::prove_operator(&**client, scope).await {
-        Ok(_) => true,
-        Err(Error::Forbidden) => false,
-        Err(error) => return Err(error),
-    };
-    let operator_company_missing = operator
+    let operator_company_missing = viewer.operator
         && matches!(
             bilibi_company::platform_operator_company(&**client).await,
             Ok(None)
         );
-    let special = special_access(db, app, scope, operator, &capabilities).await?;
-    let tree = app.menu.visible_staff_tree(&capabilities, owner);
-    let viewer = Viewer {
-        capabilities: &capabilities,
-        operator,
-        owner,
-    };
+    let special = special_access(db, app, scope, viewer.operator, &viewer.capabilities).await?;
+    let tree = app
+        .menu
+        .visible_staff_tree(&viewer.capabilities, viewer.owner);
     let origin = crate::api::origin(app);
     let words = search_query_words(&query);
-    let mut matches: Vec<_> = pages(app, &tree, viewer, special, operator_company_missing)
-        .into_iter()
-        .filter_map(|page| {
-            let rank = page_match(&page, &query, &words)?;
-            Some(((rank == PageMatch::Close, page.account, rank), page))
-        })
-        .collect();
+    let mut matches: Vec<_> = pages(
+        app,
+        &tree,
+        viewer.viewer(),
+        special,
+        operator_company_missing,
+    )
+    .into_iter()
+    .filter_map(|page| {
+        let rank = page_match(&page, &query, &words)?;
+        Some(((rank == PageMatch::Close, page.account, rank), page))
+    })
+    .collect();
     matches.sort_by_key(|(rank, _)| *rank);
     Ok(matches
         .into_iter()

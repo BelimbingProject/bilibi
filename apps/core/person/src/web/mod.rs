@@ -9,7 +9,7 @@ mod panels;
 use crate::{PersonId, PersonService};
 use askama::Template;
 use bilibi_agent_api::page::{Call, PageContracts};
-use bilibi_authz::effective_capabilities;
+use bilibi_authz::{effective_capabilities, RecordPanel};
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy};
 use bilibi_grid::PageViews;
@@ -29,13 +29,6 @@ inventory::submit! { bilibi_module_registry::Contribution::new(PAGE_WRITES, SERV
     pending: Pending::None,
 }) }
 
-#[derive(Clone)]
-pub struct RecordPanel {
-    anchor: String,
-    slot: &'static str,
-    embed: String,
-    access: bilibi_module_registry::contributions::Access,
-}
 #[derive(Clone)]
 pub struct Pages {
     pub persons: Arc<PersonService>,
@@ -71,35 +64,6 @@ impl Pages {
         Ok(effective_capabilities(&**client, scope)
             .await?
             .contains(capability))
-    }
-    /// Whether a contributed panel shows for this reader, by the shared
-    /// display check (`Access::admits`); only the proofs its access names run.
-    async fn embed_allowed(
-        &self,
-        db: &Db,
-        scope: &Scope,
-        access: bilibi_module_registry::contributions::Access,
-    ) -> Result<bool> {
-        use bilibi_module_registry::contributions::{Access, Viewer};
-        fn proven<T>(proof: Result<T>) -> Result<bool> {
-            match proof {
-                Ok(_) => Ok(true),
-                Err(Error::Forbidden) => Ok(false),
-                Err(error) => Err(error),
-            }
-        }
-        let client = db.get().await?;
-        let operator = matches!(
-            access.base(),
-            Access::Operator | Access::OperatorCapability(_)
-        ) && proven(bilibi_tenancy::prove_operator(&**client, scope).await)?;
-        let owner = matches!(access.base(), Access::Owner)
-            && proven(bilibi_tenancy::prove_owner(&**client, scope).await)?;
-        Ok(access.admits(&Viewer {
-            capabilities: &effective_capabilities(&**client, scope).await?,
-            operator,
-            owner,
-        }))
     }
     async fn display(&self, db: &Db, scope: &Scope) -> Result<DisplayContext> {
         let client = db.get().await?;
@@ -215,31 +179,8 @@ fn event(event: &Value) -> Result<&str> {
 /// People. A missing optional owner contributes nothing; the host reauthorizes
 /// each contributed panel independently on mount, event and refresh.
 pub fn person_panels() -> bilibi_module_registry::Result<Vec<RecordPanel>> {
-    use bilibi_module_registry::contributions::{Embed, EmbedContext, EMBEDS};
-    let mut panels = Vec::new();
-    // Services.install validates all inventory contributions before factories,
-    // but installs Services.catalog only after factories/readiness complete.
-    for entry in inventory::iter::<bilibi_module_registry::Contribution>
-        .into_iter()
-        .filter(|entry| entry.consumer == EMBEDS)
-    {
-        let embed = entry.get::<Embed>()?;
-        let person = matches!(
-            embed.context,
-            EmbedContext::Record {
-                kind: "core/person"
-            }
-        );
-        if person && entry.id != "person.contacts" {
-            panels.push(RecordPanel {
-                anchor: format!("person-panel-{}", entry.id.replace(['.', '/'], "-")),
-                slot: embed.slot,
-                embed: entry.id.into(),
-                access: embed.access,
-            });
-        }
-    }
-    panels.sort_by(|a, b| a.embed.cmp(&b.embed));
+    let mut panels = bilibi_authz::record_panels("core/person", "person-panel")?;
+    panels.retain(|panel| panel.embed != "person.contacts");
     Ok(panels)
 }
 

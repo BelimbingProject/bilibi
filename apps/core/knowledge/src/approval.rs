@@ -10,9 +10,8 @@ use bilibi_module_registry::{Contribution as Registration, Provenance};
 use bilibi_tenancy::Scope;
 use bilibi_workflow::{
     ApprovalAccess, ApprovalAdapter, ApprovalCase, ApprovalDecisionAction, ApprovalIdentities,
-    ApprovalMode, ApprovalOutcome, ApprovalPolicy, ApprovalSeat, ApprovalSelector, ApprovalStage,
-    ApprovalSubject, ApprovalSummary, Contribution, Load, Operation, OwnerFuture, Request, Subject,
-    SubjectAdapter, CONTRIBUTIONS,
+    ApprovalMode, ApprovalOutcome, ApprovalPolicy, ApprovalSubject, ApprovalSummary, Contribution,
+    Load, Operation, OwnerFuture, Request, Subject, SubjectAdapter, CONTRIBUTIONS,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -76,27 +75,15 @@ bilibi_workflow::declare_approval_case!(
 );
 
 fn default_policy(case: &ApprovalCase) -> ApprovalPolicy {
-    ApprovalPolicy {
-        stages: vec![ApprovalStage {
-            key: "review".into(),
-            label: "Article review".into(),
-            mode: ApprovalMode::Any,
-            seats: vec![ApprovalSeat {
-                key: "reviewer".into(),
-                label: "Article reviewer".into(),
-                capability: APPROVE.into(),
-                selector: ApprovalSelector::Capability,
-                delegation: false,
-                reminder_hours: None,
-                escalation_hours: None,
-                escalation: None,
-            }],
-        }],
-        rules: vec![],
-        distinct_stages: case.distinct_stages,
-        approval_reason: case.approval_reason,
-        allow_preparer: true,
-    }
+    let mut policy = ApprovalPolicy::one_seat(
+        case,
+        ("review", "Article review"),
+        ("reviewer", "Article reviewer"),
+        None,
+    );
+    policy.stages[0].mode = ApprovalMode::Any;
+    policy.allow_preparer = true;
+    policy
 }
 
 pub(crate) fn bind(owner: Arc<Knowledge>) -> bilibi_module_registry::Result<()> {
@@ -364,15 +351,10 @@ impl Reviews {
         if primary_company_on(&self.0, sql, scope).await? != Some(round.company) {
             return Ok(false);
         }
-        let candidate = match self
-            .0
-            .authentication
-            .authenticate(sql, scope.tenant(), account, String::new())
-            .await
-        {
-            Ok(s) => s,
-            Err(Error::Unauthorized | Error::Forbidden | Error::NotFound) => return Ok(false),
-            Err(e) => return Err(e),
+        let Some(candidate) =
+            bilibi_workflow::candidate_scope(&self.0.authentication, sql, scope, account).await?
+        else {
+            return Ok(false);
         };
         Ok(bilibi_authz::decide(sql, &candidate, VIEW).await?.allowed
             && bilibi_authz::decide(sql, &candidate, APPROVE)
@@ -494,17 +476,6 @@ impl ApprovalAdapter for Reviews {
         })
     }
 
-    fn cover_candidate<'a>(
-        &'a self,
-        _: &'a Transaction<'_>,
-        _: &'a Scope,
-        _: i64,
-        _: i64,
-        _: &'a bilibi_tenancy::AccountIdentity,
-    ) -> OwnerFuture<'a, bool> {
-        Box::pin(async { Ok(false) })
-    }
-
     fn candidate<'a>(
         &'a self,
         sql: &'a Transaction<'_>,
@@ -553,27 +524,6 @@ impl ApprovalAdapter for Reviews {
                 .ok_or(Error::Conflict)?;
             Ok(routed_subject(&round, rev.get(0)))
         })
-    }
-
-    fn relationship<'a>(
-        &'a self,
-        _: &'a Transaction<'_>,
-        _: &'a Scope,
-        _: &'a Subject,
-        _: &'a str,
-        _: i64,
-    ) -> OwnerFuture<'a, bool> {
-        Box::pin(async { Err(Error::Invalid) })
-    }
-    fn authorize_control<'a>(
-        &'a self,
-        _: &'a Transaction<'_>,
-        _: &'a Scope,
-        _: &'a Subject,
-        _: &'a str,
-        _: &'a str,
-    ) -> OwnerFuture<'a, ()> {
-        Box::pin(async { Err(Error::Forbidden) })
     }
 
     fn validate_saved<'a>(

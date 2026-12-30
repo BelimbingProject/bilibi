@@ -5,9 +5,9 @@
 //! open on another process is not a target. One person has one current
 //! workspace, the latest tab that mounted `/workspace`.
 use crate::layout::page_path;
-use bilibi_module_registry::contributions::Viewer;
+use bilibi_authz::ProvenViewer;
 use bilibi_ui::page::{Change, Subscription};
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -285,24 +285,14 @@ pub fn under_anchor(path: &str, anchor: &str) -> bool {
 }
 
 /// Whether `path` is a framed page this viewer may open.
-pub fn admit_page(
-    capabilities: &BTreeSet<&'static str>,
-    operator: bool,
-    owner: bool,
-    path: &str,
-) -> Admit {
+pub fn admit_page(viewer: &ProvenViewer, path: &str) -> Admit {
     let Ok(layouts) = crate::agent::layouts() else {
         return Admit::Unserved;
     };
     let Some(route) = layouts.route(path).filter(|route| route.framed) else {
         return Admit::Unserved;
     };
-    let viewer = Viewer {
-        capabilities,
-        operator,
-        owner,
-    };
-    if route.access.admits(&viewer) {
+    if viewer.admits(route.access) {
         Admit::Open
     } else {
         Admit::Forbidden

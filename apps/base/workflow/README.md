@@ -674,6 +674,17 @@ During its service factory, the owner binds one `ApprovalAdapter` with `Engine::
 
 The adapter proves company reach and subject visibility, returns the immutable revision, facts and complete preparer and beneficiary identities, resolves declared reporting relationships and rechecks saved decisions against live hard floors. Its `candidate` read must prove another account's company reach and subject visibility before routing or notification; names are not permission. Its `cover_candidate` read also proves the proposed cover account reaches the company before arranging cover. Its `maintenance` method supplies only safe routing facts to the named maintenance principal.
 
+Leave out what the case does not use. These defaults refuse:
+
+| Method | Without your own | Write your own when the case |
+| --- | --- | --- |
+| `cover_candidate` | nobody may cover | declares `delegation: true` |
+| `relationship` | every key is invalid | declares `relationships` |
+| `authorize_control` | no control may be overridden | lets a person record a control exception |
+
+- **`candidate_scope`** gives the other account's own live scope for `candidate` and `cover_candidate`, or `None` when it cannot sign in now.
+- **`ApprovalPolicy::one_seat`** builds a `default_policy` with one step and one approver, who is never the person that prepared the record.
+
 `apply_in` receives the current `MutationTransaction`. Call the owner's existing `_in` methods there. Capture every owner change once, open no inner transaction and perform no external I/O. Approval, rejection and recall all call this adapter before the request becomes terminal, so reservations and final effects cannot be lost.
 
 ### Company rules

@@ -181,7 +181,7 @@ pub struct Pages {
     pub contracts: Arc<bilibi_agent_api::page::PageContracts>,
     pub records: Arc<bilibi_records::Records>,
     pub labels: Arc<bilibi_labels::Labels>,
-    pub appearance_panels: Vec<appearance::AppearancePanel>,
+    pub appearance_panels: Vec<bilibi_authz::RecordPanel>,
 }
 
 impl Pages {

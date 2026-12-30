@@ -9,7 +9,7 @@ use bilibi_agent_api::{
     invalid, json::Output, Channels, Definitions, Error as AgentError, Handler, Operation,
     OperationFuture, ReadHandler, DEFINITIONS,
 };
-use bilibi_authz::effective_capabilities;
+use bilibi_authz::ProvenViewer;
 use bilibi_database::Db;
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::{Channel, Scope};
@@ -180,25 +180,15 @@ impl ReadHandler for ShowPage {
                 .await
                 .map_err(bilibi_database::Error::from)
                 .map_err(AgentError::Backend)?;
-            let capabilities = effective_capabilities(&**client, scope)
+            let viewer = ProvenViewer::prove(&**client, scope)
                 .await
                 .map_err(AgentError::Backend)?;
-            let operator = match bilibi_tenancy::prove_operator(&**client, scope).await {
-                Ok(_) => true,
-                Err(bilibi_database::Error::Forbidden) => false,
-                Err(error) => return Err(AgentError::Backend(error)),
-            };
-            let owner = match bilibi_tenancy::prove_owner(&**client, scope).await {
-                Ok(_) => true,
-                Err(bilibi_database::Error::Forbidden) => false,
-                Err(error) => return Err(AgentError::Backend(error)),
-            };
             if let Some(key) = &message_key {
                 if !remember(key) {
                     return Ok(answer(false, "", "not_asked", path, NOT_ASKED));
                 }
             }
-            match admit_page(&capabilities, operator, owner, path) {
+            match admit_page(&viewer, path) {
                 Admit::Open => {}
                 other => {
                     if let Some(key) = &message_key {

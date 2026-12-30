@@ -7,7 +7,7 @@ use bilibi_agent_api::{
     json::Output, Channels, Definitions, Error as AgentError, Handler, Operation, OperationFuture,
     ReadHandler, DEFINITIONS,
 };
-use bilibi_authz::effective_capabilities;
+use bilibi_authz::ProvenViewer;
 use bilibi_database::{Db, Error, Result};
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
 use bilibi_records::Reference;
@@ -15,7 +15,7 @@ use bilibi_tenancy::{Channel, ProofClient, Scope};
 use bilibi_tiling::{admit_page, current_view, page_target, Admit};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 use tokio_postgres::GenericClient;
 
@@ -88,35 +88,8 @@ pub struct OpenTileContext {
     pub focused: bool,
 }
 
-struct LiveAdmitter {
-    capabilities: BTreeSet<&'static str>,
-    operator: bool,
-    owner: bool,
-}
-
-impl LiveAdmitter {
-    async fn load(client: &(impl GenericClient + ProofClient), scope: &Scope) -> Result<Self> {
-        let capabilities = effective_capabilities(client, scope).await?;
-        let operator = match bilibi_tenancy::prove_operator(client, scope).await {
-            Ok(_) => true,
-            Err(Error::Forbidden) => false,
-            Err(error) => return Err(error),
-        };
-        let owner = match bilibi_tenancy::prove_owner(client, scope).await {
-            Ok(_) => true,
-            Err(Error::Forbidden) => false,
-            Err(error) => return Err(error),
-        };
-        Ok(Self {
-            capabilities,
-            operator,
-            owner,
-        })
-    }
-
-    fn admits(&self, pathname: &str) -> bool {
-        admit_page(&self.capabilities, self.operator, self.owner, pathname) == Admit::Open
-    }
+fn admits(viewer: &ProvenViewer, pathname: &str) -> bool {
+    admit_page(viewer, pathname) == Admit::Open
 }
 
 fn clean_component(value: &str, max_len: usize) -> Option<String> {
@@ -206,11 +179,11 @@ impl AgentAccess {
         let Some(view) = self.viewed_page(scope, framed) else {
             return Ok(None);
         };
-        let admitter = LiveAdmitter::load(client, scope).await?;
+        let viewer = ProvenViewer::prove(client, scope).await?;
         let Some((clean_path, pathname, filters)) = sanitize_path(&view.path) else {
             return Ok(None);
         };
-        if !admitter.admits(&pathname) {
+        if !admits(&viewer, &pathname) {
             return Ok(None);
         }
         let (record_kind, record_id) = match self.records.record_on_path(&pathname) {
@@ -222,7 +195,7 @@ impl AgentAccess {
             let Some((tile_path, tile_pathname, _)) = sanitize_path(&tile.path) else {
                 continue;
             };
-            if !admitter.admits(&tile_pathname) {
+            if !admits(&viewer, &tile_pathname) {
                 continue;
             }
             let (t_kind, t_id) = match self.records.record_on_path(&tile_pathname) {
@@ -268,12 +241,12 @@ impl AgentAccess {
         if ctx.company_id != expected_company {
             return Ok(None);
         }
-        let admitter = LiveAdmitter::load(client, scope).await?;
-        if !page_target(&ctx.pathname) || !admitter.admits(&ctx.pathname) {
+        let viewer = ProvenViewer::prove(client, scope).await?;
+        if !page_target(&ctx.pathname) || !admits(&viewer, &ctx.pathname) {
             return Ok(None);
         }
         ctx.open_tiles
-            .retain(|tile| page_target(&tile.pathname) && admitter.admits(&tile.pathname));
+            .retain(|tile| page_target(&tile.pathname) && admits(&viewer, &tile.pathname));
         Ok(serde_json::to_value(ctx).ok())
     }
 }

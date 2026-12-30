@@ -28,6 +28,7 @@ mod staff_roles;
 pub use staff::{OrdinaryJobs, ORDINARY_JOBS};
 mod step_up;
 mod step_up_web;
+mod viewer;
 pub mod vocabulary;
 mod web;
 use bilibi_database::{Error, Result};
@@ -48,6 +49,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 use tokio_postgres::{types::ToSql, GenericClient, Row};
+pub use viewer::{admitted_panels, record_panels, ProvenViewer, RecordPanel};
 pub use vocabulary::{
     Audience, CapabilityDefinition, EngagementRole, OfferedCapabilities, OptionalCapabilities,
     RoleDefinition, SystemPrincipalDefinition, Vocabulary, VocabularyContribution,

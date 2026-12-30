@@ -36,10 +36,11 @@
 use crate::layout::{At, Direction, Layout, Leaf, Node, Rect, Side, DEFAULT_VIEWPORT};
 use crate::layouts::{Entry, Layouts, PUBLISH};
 use askama::Template;
+use bilibi_authz::ProvenViewer;
 use bilibi_database::{Db, Error, Result};
 use bilibi_grid::KeptColumns;
 use bilibi_menu::Menu;
-use bilibi_module_registry::contributions::{Method, Viewer};
+use bilibi_module_registry::contributions::Method;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     field_base_class,
@@ -52,10 +53,7 @@ use bilibi_ui::{
     StatusKind, Tab, NO_FLASH,
 };
 use serde::Deserialize;
-use std::{
-    collections::{BTreeSet, HashMap},
-    sync::Arc,
-};
+use std::{collections::HashMap, sync::Arc};
 
 pub(crate) const WORKSPACE: &str = "/workspace";
 pub(crate) const SHARED_LAYOUTS: &str = "/workspace/shared-layouts";
@@ -104,9 +102,7 @@ struct PickerPage {
 /// The actor's standing, read once per render: the tiles and the picker are
 /// judged from it, and the layouts the account can open are listed from it.
 pub(crate) struct Standing {
-    capabilities: BTreeSet<&'static str>,
-    operator: bool,
-    owner: bool,
+    viewer: ProvenViewer,
     /// The company's shared layouts this account may see (`None` with no desk).
     shared: Option<Vec<Entry>>,
 }
@@ -114,24 +110,9 @@ pub(crate) struct Standing {
 impl Core {
     pub(crate) async fn standing(&self, db: &Db, scope: &Scope) -> Result<Standing> {
         let client = db.get().await?;
-        let capabilities = bilibi_authz::effective_capabilities(&**client, scope).await?;
-        let operator = match bilibi_tenancy::prove_operator(&**client, scope).await {
-            Ok(_) => true,
-            Err(Error::Forbidden) => false,
-            Err(error) => return Err(error),
-        };
-        let owner = match bilibi_tenancy::prove_owner(&**client, scope).await {
-            Ok(_) => true,
-            Err(Error::Forbidden) => false,
-            Err(error) => return Err(error),
-        };
+        let viewer = ProvenViewer::prove(&**client, scope).await?;
         let shared = Some(self.layouts.shared_visible(&**client, scope).await?);
-        Ok(Standing {
-            capabilities,
-            operator,
-            owner,
-            shared,
-        })
+        Ok(Standing { viewer, shared })
     }
 
     /// The route pattern a tile at `path` may follow: its page's own pattern
@@ -177,12 +158,7 @@ impl Core {
             return Reach::Unserved;
         };
         // A step-up page still opens in a tile; the frame shows its prompt.
-        let allowed = route.access.admits(&Viewer {
-            capabilities: &standing.capabilities,
-            operator: standing.operator,
-            owner: standing.owner,
-        });
-        if allowed {
+        if standing.viewer.admits(route.access) {
             Reach::Open
         } else {
             Reach::Forbidden
@@ -210,7 +186,7 @@ impl Core {
         }
         let tree = self
             .menu
-            .visible_staff_tree(&standing.capabilities, standing.owner);
+            .visible_staff_tree(&standing.viewer.capabilities, standing.viewer.owner);
         let mut out = Vec::new();
         walk(&tree, &[], &mut out);
         out
@@ -405,7 +381,7 @@ impl Workspace {
             pushes: Vec::new(),
             titles: HashMap::new(),
             shared: standing.shared.clone(),
-            can_publish: standing.capabilities.contains(PUBLISH),
+            can_publish: standing.viewer.capabilities.contains(PUBLISH),
             layouts_open: false,
             pin_open: false,
             pin_label: String::new(),
@@ -1407,7 +1383,7 @@ impl LiveState<Scope, Error> for Mounted {
                 LiveInput::Refresh => {
                     // Another tab may have published a workspace.
                     self.workspace.shared = standing.shared.clone();
-                    self.workspace.can_publish = standing.capabilities.contains(PUBLISH);
+                    self.workspace.can_publish = standing.viewer.capabilities.contains(PUBLISH);
                 }
                 LiveInput::Params(values) => {
                     // `open` arrives from the sidebar's tile control as a patch

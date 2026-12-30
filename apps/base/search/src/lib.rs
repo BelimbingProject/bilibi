@@ -23,14 +23,11 @@ pub use model::{Kind, Searchable, State};
 pub use query::{normalized_terms, terms, Terms, MAX_KIND_HITS, MAX_TEXT, MAX_WORDS};
 pub use subline::{Subline, SublineFuture, SublinePart, SublineProvider, SUBLINES};
 
-use bilibi_authz::authorize_key;
+use bilibi_authz::{authorize_key, ProvenViewer};
 use bilibi_database::{Db, Error, MutationBoundary, Result};
 use bilibi_datetime::DisplayPolicy;
 use bilibi_grid::FieldType;
-use bilibi_module_registry::{
-    contributions::{Access, Viewer},
-    Catalog, RegistryError,
-};
+use bilibi_module_registry::{Catalog, RegistryError};
 use bilibi_picklists::PickLists;
 use bilibi_records::{Records, Reference};
 use bilibi_settings::{Settings, Target};
@@ -206,31 +203,6 @@ impl Tuning {
             .and_then(Value::as_f64)
             .filter(|boost| (0.1..=10.0).contains(boost))
             .unwrap_or(1.0)
-    }
-}
-
-/// What opens a record page for this reader, decided by the shared display
-/// check ([`Access::admits`]); the page checks again when opened.
-struct Standing {
-    capabilities: BTreeSet<&'static str>,
-    operator: bool,
-    owner: bool,
-}
-impl Standing {
-    fn admits(&self, access: Access) -> bool {
-        access.admits(&Viewer {
-            capabilities: &self.capabilities,
-            operator: self.operator,
-            owner: self.owner,
-        })
-    }
-}
-
-fn proven<T>(result: Result<T>) -> Result<bool> {
-    match result {
-        Ok(_) => Ok(true),
-        Err(Error::Forbidden) => Ok(false),
-        Err(error) => Err(error),
     }
 }
 
@@ -431,21 +403,14 @@ impl Search {
         })
     }
 
+    /// What opens a record page for this reader, by the shared display check;
+    /// the page checks again when opened.
     async fn standing(
         &self,
         client: &(impl tokio_postgres::GenericClient + Sync),
         scope: &Scope,
-    ) -> Result<Standing> {
-        let needs =
-            |test: fn(Access) -> bool| self.kinds.iter().any(|kind| test(kind.access.base()));
-        let operator =
-            needs(|access| matches!(access, Access::Operator | Access::OperatorCapability(_)));
-        let owner = needs(|access| matches!(access, Access::Owner));
-        Ok(Standing {
-            capabilities: bilibi_authz::effective_capabilities(client, scope).await?,
-            operator: operator && proven(bilibi_tenancy::prove_operator(client, scope).await)?,
-            owner: owner && proven(bilibi_tenancy::prove_owner(client, scope).await)?,
-        })
+    ) -> Result<ProvenViewer> {
+        ProvenViewer::prove_for(client, scope, self.kinds.iter().map(|kind| kind.access)).await
     }
 
     /// The kinds `searched` keeps whose table the reader's catalog holds and
@@ -453,7 +418,7 @@ impl Search {
     fn reach<'a>(
         &'a self,
         catalog: &'a bilibi_grid::Catalog,
-        standing: &'a Standing,
+        standing: &'a ProvenViewer,
         searched: impl Fn(&Kind) -> bool + 'a,
     ) -> impl Iterator<Item = &'static Kind> + 'a {
         self.kinds.iter().filter(move |kind| {
