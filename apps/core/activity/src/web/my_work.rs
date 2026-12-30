@@ -135,22 +135,27 @@ impl MyWork {
             })?);
         }
         let has_other_parts = !parts.is_empty();
+        let sees_activities = bilibi_authz::holds(&**db.get().await?, scope, crate::VIEW).await?;
         let mut body = render(SectionHeading {
             id: "my-work-heading",
             title: "My work",
-            description: if has_other_parts {
-                ""
-            } else {
+            description: if sees_activities && !has_other_parts {
                 "Activities overdue, today and the next 7 days."
+            } else {
+                ""
             },
             ..SectionHeading::default()
         })?;
-        if bilibi_authz::holds(&**db.get().await?, scope, crate::VIEW).await? {
+        if sees_activities {
             parts.push(self.calendar(db, scope, &clock, has_other_parts).await?);
         } else if parts.is_empty() {
-            parts.push(render(
-                bilibi_ui::EmptyState::missing("No work waiting.", "").id("my-work-empty"),
-            )?);
+            parts.push(render(bilibi_ui::Card {
+                id: "my-work-empty-card",
+                body: render(
+                    bilibi_ui::EmptyState::missing("No work waiting.", "").id("my-work-empty"),
+                )?,
+                ..bilibi_ui::Card::default()
+            })?);
         }
         body.push(&render(LivePanelStack {
             parts: &parts,

@@ -1056,11 +1056,32 @@
   // A wrapper marked `data-keep-on-blur` is a bar a person works in rather
   // than a list they pick from: it closes on its own control and on Escape,
   // and on a click outside it only if it also carries `data-click-away`.
+  //
+  // A press outside moves focus before its click, on touch only after the
+  // finger has lifted. A list in the page flow that closed on that blur would
+  // move what is under the finger and the click would miss, so while `pressed`
+  // the blur is ignored and `away` runs after the click. A scroll
+  // (pointercancel) leaves the list open; a key ends the press.
+  const outsideWatch = (root, away) => {
+    const watch = {pressed: false}
+    const down = e => (watch.pressed = !root.contains(e.target))
+    const end = () => (watch.pressed = false)
+    const click = e => {
+      end()
+      if (!root.contains(e.target)) setTimeout(away)
+    }
+    const listeners = [["pointerdown", down], ["pointercancel", end], ["keydown", end], ["click", click]]
+    watch.start = () => listeners.forEach(([name, listen]) => document.addEventListener(name, listen, true))
+    watch.stop = () => {
+      end()
+      listeners.forEach(([name, listen]) => document.removeEventListener(name, listen, true))
+    }
+    return watch
+  }
+
   const DisclosureDismiss = {
     mounted() {
       this.pressing = false
-      this.outsidePress = false
-      this.outsideTimer = null
       this.listening = false
       this.trigger = this.el.querySelector("[aria-expanded]")
       this.keepOnBlur = this.el.hasAttribute("data-keep-on-blur")
@@ -1106,25 +1127,7 @@
         window.removeEventListener("keyup", this.onEscapeUp, true)
       }
 
-      this.onClickAway = e => {
-        this.outsidePress = false
-        if (!this.el.contains(e.target)) this.dismiss()
-      }
-
-      this.onOutsidePointerDown = e => {
-        this.outsidePress = !this.el.contains(e.target)
-      }
-
-      this.onOutsidePointerEnd = () => {
-        if (!this.outsidePress) return
-        clearTimeout(this.outsideTimer)
-        this.outsideTimer = setTimeout(() => {
-          this.outsidePress = false
-          if (this.el.isConnected && this.isOpen() && !this.el.contains(document.activeElement)) {
-            this.dismiss()
-          }
-        }, 0)
-      }
+      this.outside = outsideWatch(this.el, () => this.dismiss())
 
       this.onFocusOut = e => {
         if (this.keepOnBlur) return
@@ -1134,7 +1137,7 @@
           return
         }
 
-        if (this.outsidePress) return
+        if (this.outside.pressed) return
 
         if (e.relatedTarget && this.el.contains(e.relatedTarget)) return
 
@@ -1149,20 +1152,10 @@
 
         if (open) {
           window.addEventListener("keydown", this.onKeyDown, true)
-          if (this.clickAway) {
-            document.addEventListener("pointerdown", this.onOutsidePointerDown, true)
-            window.addEventListener("pointerup", this.onOutsidePointerEnd, true)
-            window.addEventListener("pointercancel", this.onOutsidePointerEnd, true)
-            document.addEventListener("click", this.onClickAway)
-          }
+          if (this.clickAway) this.outside.start()
         } else {
-          this.outsidePress = false
-          clearTimeout(this.outsideTimer)
           window.removeEventListener("keydown", this.onKeyDown, true)
-          document.removeEventListener("pointerdown", this.onOutsidePointerDown, true)
-          window.removeEventListener("pointerup", this.onOutsidePointerEnd, true)
-          window.removeEventListener("pointercancel", this.onOutsidePointerEnd, true)
-          document.removeEventListener("click", this.onClickAway)
+          this.outside.stop()
         }
       }
 
@@ -1181,17 +1174,13 @@
 
     destroyed() {
       this.expansion.disconnect()
-      clearTimeout(this.outsideTimer)
       this.el.removeEventListener("click", this.onClose)
       window.removeEventListener("keyup", this.onEscapeUp, true)
       this.trigger.removeEventListener("click", this.toggle)
       this.el.removeEventListener("pointerdown", this.onPointerDown)
       this.el.removeEventListener("focusout", this.onFocusOut)
       window.removeEventListener("keydown", this.onKeyDown, true)
-      document.removeEventListener("pointerdown", this.onOutsidePointerDown, true)
-      window.removeEventListener("pointerup", this.onOutsidePointerEnd, true)
-      window.removeEventListener("pointercancel", this.onOutsidePointerEnd, true)
-      document.removeEventListener("click", this.onClickAway)
+      this.outside.stop()
       window.removeEventListener("pointerup", this.onPressEnd)
       window.removeEventListener("pointercancel", this.onPressEnd)
     },
@@ -1555,43 +1544,21 @@
           if (!this.open) { this.open = true; this.paint() }
         }
       }
-      this.outsidePress = false
-      this.outsideTimer = null
-      this.onOutsidePointerDown = event => {
-        this.outsidePress = !this.el.contains(event.target)
+      this.shut = () => {
+        this.open = false
+        this.picked = false
+        this.active = -1
+        this.awaiting = null
+        this.added = false
+        this.paint()
       }
-      this.onOutsidePointerEnd = () => {
-        if (!this.outsidePress) return
-        clearTimeout(this.outsideTimer)
-        this.outsideTimer = setTimeout(() => {
-          this.outsidePress = false
-          if (this.el.isConnected && this.open && !this.el.contains(document.activeElement)) {
-            this.open = false
-            this.picked = false
-            this.active = -1
-            this.awaiting = null
-            this.added = false
-            this.paint()
-          }
-        }, 0)
-      }
-      this.onDocumentClick = event => {
-        this.outsidePress = false
-        if (this.open && !this.el.contains(event.target)) {
-          this.open = false
-          this.picked = false
-          this.active = -1
-          this.awaiting = null
-          this.added = false
-          this.paint()
-        }
-      }
+      this.outside = outsideWatch(this.el, () => { if (this.open && this.el.isConnected) this.shut() })
       this.onFocusOut = event => {
-        if (this.outsidePress) return
+        if (this.outside.pressed) return
         if (event.relatedTarget && this.el.contains(event.relatedTarget)) return
         this.wake()
         requestAnimationFrame(() => {
-          if (!this.outsidePress && !this.el.contains(document.activeElement)) { this.open = false; this.picked = false; this.active = -1; this.awaiting = null; this.added = false; this.paint() }
+          if (!this.outside.pressed && !this.el.contains(document.activeElement)) this.shut()
         })
       }
       this.onChange = event => event.stopPropagation()
@@ -1602,10 +1569,7 @@
       this.el.addEventListener("click", this.onClick)
       this.el.addEventListener("pointerdown", this.onPointer)
       this.el.addEventListener("focusout", this.onFocusOut)
-      document.addEventListener("pointerdown", this.onOutsidePointerDown, true)
-      window.addEventListener("pointerup", this.onOutsidePointerEnd, true)
-      window.addEventListener("pointercancel", this.onOutsidePointerEnd, true)
-      document.addEventListener("click", this.onDocumentClick)
+      this.outside.start()
       this.paintChips = () => {
         if (this.expandedChips && !this.el.hasAttribute('data-expanded-chips')) this.el.setAttribute('data-expanded-chips', '')
         const row = this.el.querySelector('.ui-multi-chips')
@@ -1655,11 +1619,7 @@
         this.resize?.disconnect()
         cancelAnimationFrame(this.frame)
         clearTimeout(this.timer)
-        clearTimeout(this.outsideTimer)
-        document.removeEventListener("pointerdown", this.onOutsidePointerDown, true)
-        window.removeEventListener("pointerup", this.onOutsidePointerEnd, true)
-        window.removeEventListener("pointercancel", this.onOutsidePointerEnd, true)
-        document.removeEventListener("click", this.onDocumentClick)
+        this.outside?.stop()
         this.input?.removeEventListener("input", this.onInput)
         this.input?.removeEventListener("change", this.onChange)
         this.input?.removeEventListener("focus", this.onFocus)
