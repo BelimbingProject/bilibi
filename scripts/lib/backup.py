@@ -31,6 +31,8 @@ import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
+import uuid
 from urllib.parse import unquote, urlsplit
 
 HOME = Path("/var/backups/bilibi")
@@ -42,7 +44,8 @@ BEFORE_RESTORE = "before a restore"
 KEY_LINE = re.compile(r"(BILIBI_[A-Z0-9_]*_KEY)=")
 ENV_LINE = re.compile(r"([A-Z][A-Z0-9_]*)=")
 # What the operator can change on the Settings page (apps/base/software/src/backup.rs).
-SETTINGS = {"software.nightly_backup": True, "software.backup_hour": 2, "software.backup_keep_days": 14}
+SETTINGS = {"software.nightly_backup": True, "software.backup_hour": 2, "software.backup_keep_days": 14,
+            "software.backup_copy_folder": ""}
 # Rows of every table, partitions counted once under their parent.
 COUNTS = """SELECT c.relname, (xpath('/row/n/text()', query_to_xml(
     format('SELECT count(*) AS n FROM public.%I', c.relname), false, true, '')))[1]::text
@@ -242,7 +245,7 @@ class Instance:
 
     def record(self, **facts):
         """What the Software page shows. It names no secret and no file."""
-        status = {**self.status(), "format": FORMAT, **facts}
+        status = {**self.status(), "format": FORMAT, "copy_supported": True, **facts}
         write_whole(self.status_file, (json.dumps(status, indent=1) + "\n").encode(), 0o640, self.account.pw_gid)
 
     def settings(self):
@@ -251,7 +254,8 @@ class Instance:
         for key, value in self.database.rows(
                 f"SELECT key, value #>> '{{}}' FROM base_settings WHERE key IN ({keys})"
                 " AND tenant_id = 0 AND scope_type = 'global' AND scope_id = 0;"):
-            found[key] = value == "true" if isinstance(SETTINGS[key], bool) else int(value)
+            default = SETTINGS[key]
+            found[key] = value == "true" if isinstance(default, bool) else int(value) if isinstance(default, int) else value
         return found
 
     def roots(self):
@@ -356,7 +360,10 @@ def due(instance):
     settings = instance.settings()
     if not settings["software.nightly_backup"]:
         return False
-    last = (instance.status().get("last_good") or {}).get("at", "1970-01-01T00:00:00Z")
+    status = instance.status()
+    if (status.get("last_try") or {}).get("ok") is False or (status.get("last_try") or {}).get("pending"):
+        return True
+    last = (status.get("last_good") or {}).get("at", "1970-01-01T00:00:00Z")
     hour = int(settings["software.backup_hour"])
     # The night of the business, not of the server: servers run on UTC.
     rows = instance.database.rows(
@@ -384,7 +391,7 @@ def check_space(instance, before):
                           " Free some space, then try again.")
 
 
-def take(instance, reason):
+def take(instance, reason, copy_requested=False):
     instance.prepare_home()
     database = instance.database
     started = now()
@@ -435,7 +442,11 @@ def take(instance, reason):
     latest.unlink(missing_ok=True)
     latest.symlink_to(name)
     os.replace(latest, instance.home / "latest")
-    instance.record(last_good=facts, last_try={"at": utc(started), "ok": True})
+    attempt = {"at": utc(started), "ok": True}
+    if copy_requested:
+        attempt = {"at": utc(now()), "pending": True, "copy_failed": True,
+                   "message": "The second backup copy did not finish. Try again."}
+    instance.record(last_good=facts, last_try=attempt)
     return facts
 
 
@@ -456,11 +467,117 @@ def prune(instance, days):
             print(f"{instance.name}: removed the backup {old.name}")
 
 
+def copy_backup(instance, facts, destination):
+    """Copy a finished backup and check every part before making it visible."""
+    root = Path(destination)
+    if not root.is_absolute() or not root.is_dir():
+        raise Problem(f"Mount {destination} or choose a different backup folder.")
+    resolved = root.resolve()
+    # Both the chosen path and its resolved path must be protected: otherwise
+    # someone could redirect a link in a writable parent before the root job runs.
+    for candidate in (root, resolved):
+        for folder in (candidate, *candidate.parents):
+            info = folder.stat()
+            if info.st_uid != 0 or info.st_mode & 0o022:
+                raise Problem(f"The second backup folder and its parents must be owned by root and not writable by others: {folder}.")
+    root = resolved
+    source = (instance.home / facts["name"]).resolve()
+    if root == source or source in root.parents:
+        raise Problem("The second backup folder cannot be inside a backup.")
+    # Keep secrets in a root-only folder and do not follow a pre-existing link.
+    target = root / f"bilibi-{instance.name}"
+    if target.is_symlink():
+        raise Problem(f"The second backup folder {target} is a link. Choose a folder instead.")
+    target.mkdir(mode=0o700, exist_ok=True)
+    info = target.stat()
+    if info.st_uid != 0 or info.st_mode & 0o077:
+        raise Problem(f"The second backup folder {target} must be private to root.")
+    identity = hashlib.sha256(str(root).encode()).hexdigest()
+    destinations = instance.status().get("copy_destinations") or {}
+    marker = target / ".bilibi-backup"
+    if identity in destinations:
+        token = destinations[identity]
+        if not marker.is_file() or marker.is_symlink() or marker.read_text() != token:
+            raise Problem(f"Mount {destination} or choose a different backup folder.")
+    else:
+        if marker.is_symlink():
+            raise Problem(f"The backup marker in {target} is a link. Choose another folder.")
+        if marker.is_file():
+            token = marker.read_text()
+        else:
+            if any(target.iterdir()):
+                raise Problem(f"{target} is not empty. Choose another folder.")
+            token = uuid.uuid4().hex
+            write_whole(marker, token.encode())
+        instance.record(copy_destinations={**destinations, identity: token})
+    # Make room for the next copy, keeping the newest finished one even when
+    # it is older than the retention period.
+    limit = (now() - datetime.timedelta(days=instance.settings()["software.backup_keep_days"])).strftime("%Y-%m-%dT%H%M%SZ")
+    finished = []
+    for old in target.iterdir():
+        if NAME.fullmatch(old.name) and old.is_dir() and not old.is_symlink():
+            try:
+                old_facts = read_manifest(old)
+            except Problem:
+                continue
+            if old_facts.get("instance") == instance.name and old_facts.get("name") == old.name:
+                finished.append(old)
+    finished.sort(key=lambda path: path.name, reverse=True)
+    for old in finished[1:]:
+        if old.name < limit:
+            shutil.rmtree(old)
+    partial = Path(tempfile.mkdtemp(prefix=".partial-", dir=target))
+    try:
+        shutil.copytree(source, partial, dirs_exist_ok=True)
+        manifest = read_manifest(source)
+        if digest(partial / "manifest.json") != digest(source / "manifest.json"):
+            raise Problem("The copied backup manifest does not match.")
+        damaged = [part for part, expected in manifest["sha256"].items()
+                   if digest(partial / part) != expected]
+        damaged += [entry["path"] for entry in read_files(source) if not intact(partial, entry)]
+        if damaged:
+            raise Problem(f"The copied backup is damaged: {', '.join(damaged[:3])}.")
+        # Flush the copied data before reporting a finished backup.
+        for folder, _, names in os.walk(partial, topdown=False):
+            for name in names:
+                with open(Path(folder) / name, "rb") as copied:
+                    os.fsync(copied.fileno())
+            descriptor = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
+        if not marker.is_file() or marker.is_symlink() or marker.read_text() != token:
+            raise Problem(f"Mount {destination} or choose a different backup folder.")
+        os.rename(partial, target / facts["name"])
+        descriptor = os.open(target, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+    finally:
+        if partial.exists():
+            shutil.rmtree(partial)
+    if finished and finished[0].name < limit:
+        shutil.rmtree(finished[0])
+    return target / facts["name"]
+
+
 def command_take(instance, args):
+    copying = False
     try:
         if args.if_due and not due(instance):
             return
-        facts = take(instance, BEFORE_RESTORE if args.before_restore else "nightly" if args.if_due else "on request")
+        settings = instance.settings() if not args.before_restore else None
+        destination = settings["software.backup_copy_folder"] if settings else ""
+        facts = take(instance, BEFORE_RESTORE if args.before_restore else "nightly" if args.if_due else "on request",
+                     copy_requested=bool(destination))
+        if settings:
+            prune(instance, settings["software.backup_keep_days"])
+            if destination:
+                copying = True
+                copy_backup(instance, facts, destination)
+                instance.record(last_try={"at": utc(now()), "ok": True})
     except Empty as empty:
         if not args.before_restore:
             raise
@@ -468,13 +585,11 @@ def command_take(instance, args):
         return
     except (Problem, OSError) as problem:
         at = utc(now())
-        instance.record(last_try={"at": at, "ok": False, "message": str(problem)})
-        raise Problem(f"{instance.name}: no backup was made. {problem}") from problem
+        instance.record(last_try={"at": at, "ok": False, "message": str(problem), "copy_failed": copying})
+        raise Problem(f"{instance.name}: the backup did not finish. {problem}") from problem
     print(f"{instance.name}: backed up as {facts['name']} ({human(facts['bytes'])}) in {instance.home}")
     print(f"  {many(facts['tables'], 'table')}, {many(facts['rows'], 'row')} and {many(facts['files'], 'file')}."
           " The dump was restored into a scratch database and every table matched.")
-    if not args.before_restore:  # it could remove the very backup being restored
-        prune(instance, instance.settings()["software.backup_keep_days"])
 
 
 # ---------------------------------------------------------------- restore
@@ -711,8 +826,7 @@ def command_done(instance, args):
 
 
 def command_ready(instance, _args):
-    if not instance.status():
-        instance.record()
+    instance.record()
 
 
 def command_tidy(instance, _args):
