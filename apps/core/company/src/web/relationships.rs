@@ -23,7 +23,6 @@ mod modals;
 mod panel;
 mod roles;
 mod table;
-// The date editor also supplies the panel's columns.
 use super::{admin_denied, link_fields};
 use crate::{
     organisation,
