@@ -4,7 +4,9 @@
 //! Stop; and it lists each row's result for the dry run or the real run,
 //! with the file of failed rows. The mapping is kept here as the person edits
 //! it, and sent with the contract that starts a pass.
-use super::{dismiss, is_run, render, status, view, when, Confirmation, Pages, INDEX};
+use super::{
+    dismiss, held_because, is_run, render, status, view, when, Confirmation, Pages, INDEX,
+};
 use crate::load::auto_mapping;
 use crate::{
     mapping::FieldErrors, FieldMap, Format, Kind, Mapping, Outcome, Pass, Policy, RowQuery, Run,
@@ -1670,11 +1672,11 @@ impl Detail {
                     .to_owned()
             })
         } else if run.held {
-            Some(if is_run {
-                "This import is waiting because AI Connect was turned off.".to_owned()
-            } else {
-                "This check is waiting because AI Connect was turned off.".to_owned()
-            })
+            Some(format!(
+                "This {} is waiting because {}.",
+                if is_run { "import" } else { "check" },
+                held_because(run.hold_reason.as_deref())
+            ))
         } else if run.stopped {
             Some(format!("Continue from row {}.", run.progress() + 1))
         } else if run.state == RunState::Paused {
@@ -1781,12 +1783,17 @@ impl Detail {
                     },
                     id: "import-undo-progress",
                     class: "",
-                    body: Html::text(if run.held {
-                        "This undo is waiting because AI Connect was turned off. Resume undo to continue."
+                    body: Html::text(&if run.held {
+                        format!(
+                            "This undo is waiting because {}. Resume undo to continue.",
+                            held_because(run.hold_reason.as_deref())
+                        )
                     } else if run.stopped {
                         "Undo stopped before it finished. Records already removed stay removed."
+                            .to_owned()
                     } else {
                         "Untouched records created by this import are being removed. Changed records stay."
+                            .to_owned()
                     }),
                 })?);
                 html

@@ -1,7 +1,7 @@
 //! `/updates/{id}`: one bulk update as its company reads it (issue 133): what
 //! it sets, on which records, its state and progress, Stop while it works,
 //! and each record's result. Live, so it follows the job. It reads like an import run.
-use super::{dismiss, render, view, when, Confirmation, Pages, UPDATES};
+use super::{dismiss, held_because, render, view, when, Confirmation, Pages, UPDATES};
 use crate::{Outcome, UpdateRun, UpdateState, WriteError};
 use bilibi_agent_api::{page::Call, Error as ContractError};
 use bilibi_database::Db;
@@ -244,8 +244,10 @@ impl UpdatePage {
         let note = match run.state {
             _ if run.held => Some((
                 StatusKind::Warning,
-                "This run is waiting because AI Connect was turned off. Resume it to continue, or cancel it."
-                    .to_owned(),
+                format!(
+                    "This run is waiting because {}. Resume it to continue, or cancel it.",
+                    held_because(run.hold_reason.as_deref())
+                ),
             )),
             _ if run.stopped => Some((StatusKind::Warning, format!("Stopped after {} of {records} records. Stop this update and start again for the rest.", run.progress))),
             UpdateState::Resolving => Some((StatusKind::Info, "Finding the records, once, with the version each has now. This page follows along; you can leave it.".to_owned())),

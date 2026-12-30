@@ -723,6 +723,7 @@ impl AgentAccess {
         let owner = self.viewer_connections_owner(tx.sql(), scope).await?;
         let (owner_t, owner_u, owner_id) =
             (owner.tenant(), owner.user(), owner.portable_identity());
+        let queue = self.queue.clone();
         let outcome = tx.mutate(move |sql| Box::pin(async move {
             let row = sql.query_opt(
                 "WITH previous AS (SELECT tenant_id,user_id,identity_id,enabled_session_id,permission_level,agent_id,COALESCE(display_label,agent_id) AS label FROM core_agent_connections WHERE id=$1 AND (($4::bigint IS NOT NULL AND identity_id=$4) OR (identity_id IS NULL AND tenant_id=$2 AND user_id=$3)) AND revoked_at IS NULL FOR UPDATE), updated AS (UPDATE core_agent_connections AS connection SET enabled_session_id=NULL,updated_at=now() FROM previous WHERE connection.id=$1 RETURNING previous.tenant_id,previous.user_id,previous.identity_id,previous.enabled_session_id AS previous_session_id,previous.permission_level AS old_permission,connection.permission_level AS new_permission,previous.agent_id,previous.label) SELECT tenant_id,user_id,identity_id,previous_session_id,old_permission,new_permission,agent_id,label FROM updated",
@@ -741,6 +742,8 @@ impl AgentAccess {
             .await?;
             let mut changes = vec![change("agent_connection", id, json!({"enabled":previous.is_some(),"permission":old_permission}), json!({"enabled":false,"session_bound":false,"permission":new_permission}))];
             changes.extend(chat_changes);
+            let (_, job_changes) = queue.hold_ai_for_connections_in(sql, &[id], bilibi_queue::AiConnectionEnd::SwitchedOff).await?;
+            changes.extend(job_changes);
             Ok(((conn_t, conn_u, conn_id, cancelled, agent_id, label), changes))
         })).await;
         let (conn_t, conn_u, conn_id, cancelled, agent_id, label) = match outcome {
@@ -769,6 +772,7 @@ impl AgentAccess {
         let owner = self.viewer_connections_owner(tx.sql(), scope).await?;
         let (owner_t, owner_u, owner_id) =
             (owner.tenant(), owner.user(), owner.portable_identity());
+        let queue = self.queue.clone();
         let outcome = tx.mutate(move |sql| Box::pin(async move {
             let row = sql.query_opt(
                 "SELECT tenant_id,user_id,identity_id,agent_id,COALESCE(display_label,agent_id),enabled_session_id FROM core_agent_connections WHERE id=$1 AND (($4::bigint IS NOT NULL AND identity_id=$4) OR (identity_id IS NULL AND tenant_id=$2 AND user_id=$3)) AND revoked_at IS NULL FOR UPDATE",
@@ -777,7 +781,7 @@ impl AgentAccess {
             let (conn_t, conn_u, conn_id, agent_id, label): (i64, i64, Option<i64>, String, String) =
                 (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4));
             let (changes, cancelled) =
-                revoke_rows(sql, conn_t, conn_u, Revoked::One(id), "turned_off").await?;
+                revoke_rows(&queue, sql, conn_t, conn_u, Revoked::One(id), "turned_off").await?;
             if changes.is_empty() { return Err(Error::NotFound); }
             Ok(((conn_t, conn_u, conn_id, agent_id, label, cancelled), changes))
         })).await;

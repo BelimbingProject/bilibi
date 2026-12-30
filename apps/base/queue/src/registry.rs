@@ -16,7 +16,8 @@ inventory::submit! { Consumer::new::<TenantFifo>(TENANT_FIFO, "base/queue", |_| 
 inventory::submit! { Consumer::new::<OnAiTenantOff>(AI_TENANT_OFF_POLICIES, "base/queue", |_| Ok(())) }
 
 /// What Queue does to a non-running AI-queued job of a worker when the tenant
-/// turns AI Connect off. Workers without an [`AI_TENANT_OFF_POLICIES`]
+/// turns AI Connect off, or when the connection that queued it is revoked or
+/// switched off. Workers without an [`AI_TENANT_OFF_POLICIES`]
 /// contribution default safely to [`OnAiTenantOff::Cancel`] so no owner is
 /// stranded with stuck `held` jobs and no browser resume path.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -25,8 +26,9 @@ pub enum OnAiTenantOff {
     /// cancels it in the browser. Contribute this only when the owner surfaces
     /// the held state and offers a browser Resume action.
     Hold,
-    /// Cancel the job with failure code `ai_tenant_off` in the switch-off
-    /// transaction so the owner's `EndingBinding` or stopped state runs.
+    /// Cancel the job in the switch-off transaction, with the reason as its
+    /// failure code (`ai_tenant_off`, or an `AiConnectionEnd` code), so the
+    /// owner's `EndingBinding` or stopped state runs.
     Cancel,
     /// Leave the job alone (for workers that must finish once queued).
     Finish,

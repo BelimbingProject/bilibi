@@ -1,4 +1,5 @@
 //! Durable insertion and lease-fenced execution. Owners must make effects idempotent.
+mod ai_hold;
 mod arguments;
 mod audit;
 mod claim_failures;
@@ -108,7 +109,8 @@ impl Queue {
     }
     /// Enqueues a continuation job from inside a running [`Execution`],
     /// preserving the originating `ai_connection_id` so slice 2+ of AI-started
-    /// work stays subject to the tenant's AI Connect switch.
+    /// work stays subject to the tenant's AI Connect switch and to its
+    /// connection being revoked or switched off.
     ///
     /// `scope` is the person the job runs as, in the execution's tenant. Only a
     /// system principal's execution (an installation-wide sweep) may queue it in
@@ -156,7 +158,31 @@ impl Queue {
         scope: &Scope,
         reason: &str,
     ) -> Result<AiSwitchOffOutcome> {
-        store::hold_ai_for_tenant(&self.workers, tx, scope, reason).await
+        ai_hold::hold_ai_for_tenant(&self.workers, tx, scope, reason).await
+    }
+    /// Stops what the AI `connections` started when their owner revokes them
+    /// or switches them off: records a hold marker for each and applies each
+    /// worker's [`OnAiTenantOff`] policy to every non-executing job they
+    /// queued, in every tenant they worked in. Call it inside the write that
+    /// ends the connections and return its changes from that write. The
+    /// connections' owner module is the only caller: it has already decided
+    /// who may end them.
+    pub async fn hold_ai_for_connections_in(
+        &self,
+        sql: &tokio_postgres::Transaction<'_>,
+        connections: &[i64],
+        why: AiConnectionEnd,
+    ) -> Result<(AiSwitchOffOutcome, Vec<Change>)> {
+        ai_hold::hold_ai_for_connections_in(&self.workers, sql, connections, why).await
+    }
+    /// Clears the hold markers of connections their owner switched back on.
+    /// Already-held jobs stay `held` until resumed or cancelled in the browser.
+    pub async fn clear_ai_hold_for_connections_in(
+        &self,
+        sql: &tokio_postgres::Transaction<'_>,
+        connections: &[i64],
+    ) -> Result<()> {
+        ai_hold::clear_ai_hold_for_connections_in(sql, connections).await
     }
     /// Clears the tenant AI-off hold marker when AI Connect turns back on.
     /// Already-held jobs stay `held` until resumed or cancelled in the browser.
@@ -165,7 +191,7 @@ impl Queue {
         tx: &MutationTransaction<'_>,
         scope: &Scope,
     ) -> Result<()> {
-        store::clear_ai_hold_for_tenant(tx, scope).await
+        ai_hold::clear_ai_hold_for_tenant(tx, scope).await
     }
     /// Enqueue by a named system principal (a scheduler or maintenance edge),
     /// never a browser. The audit context must already name that principal in
@@ -300,11 +326,11 @@ impl Queue {
             Actor::System(_) => None,
         };
         let ai_policy = self.workers.ai_policy(worker.id);
-        let ai_off_reason = if ai_conn.is_some() && ai_policy != OnAiTenantOff::Finish {
-            store::lock_ai_hold_shared(tx.sql(), tenant).await?;
-            store::ai_hold_reason(tx.sql(), tenant).await?
-        } else {
-            None
+        let ai_off_reason = match ai_conn {
+            Some(connection) if ai_policy != OnAiTenantOff::Finish => {
+                ai_hold::reason_at_insert(tx.sql(), tenant, connection).await?
+            }
+            _ => None,
         };
         tx.mutate(move |sql|Box::pin(async move {
             let (kind, actor_id, principal, person, organisation, affiliation, company, ai_connection) = match &actor {
@@ -358,7 +384,7 @@ enum Actor {
 inventory::submit! {
     Module {id:"base/queue",layer:bilibi_module_registry::Layer::Base,
         dependencies:&["base/module_registry","base/database","base/audit","base/tenancy","base/authz"],
-        migrations:&[("base-queue-001",include_str!("../migrations/001-queue.sql")),("base-queue-002",include_str!("../migrations/002-queue-system-actor.sql")),("base-queue-003-work-company",include_str!("../migrations/003-work-company.sql")),("base-queue-004-job-endings",include_str!("../migrations/004-job-endings.sql")),("base-queue-005-status-counts",include_str!("../migrations/005-status-counts.sql")),("base-queue-006-tenant-fifo",include_str!("../migrations/006-tenant-fifo.sql")),("base-queue-007-ai-connection-hold",include_str!("../migrations/007-ai-connection-hold.sql")),("base-queue-008-ai-hold-policy",include_str!("../migrations/008-ai-hold-policy.sql"))],
+        migrations:&[("base-queue-001",include_str!("../migrations/001-queue.sql")),("base-queue-002",include_str!("../migrations/002-queue-system-actor.sql")),("base-queue-003-work-company",include_str!("../migrations/003-work-company.sql")),("base-queue-004-job-endings",include_str!("../migrations/004-job-endings.sql")),("base-queue-005-status-counts",include_str!("../migrations/005-status-counts.sql")),("base-queue-006-tenant-fifo",include_str!("../migrations/006-tenant-fifo.sql")),("base-queue-007-ai-connection-hold",include_str!("../migrations/007-ai-connection-hold.sql")),("base-queue-008-ai-hold-policy",include_str!("../migrations/008-ai-hold-policy.sql")),("base-queue-009-ai-connection-holds",include_str!("../migrations/009-ai-connection-holds.sql"))],
         services:&[Service {id:"base/queue.store",factory:|_| {
             let catalog = Catalog::discover(&bilibi_module_registry::discover()?)?;
             Ok(Arc::new(Queue::new(Workers::from_catalog(&catalog)?)))
@@ -366,6 +392,7 @@ inventory::submit! {
     }
 }
 
+pub use ai_hold::{AiConnectionEnd, AiSwitchOffOutcome};
 pub use arguments::validate as validate_arguments;
 pub use execution::{
     CapabilityPolicy, Config, Ended, Ending, EndingBinding, EndingFuture, EndingService, Execution,
@@ -373,7 +400,7 @@ pub use execution::{
     ObserverBinding, ObserverService, Outcome, CAPABILITY_POLICIES, ENDINGS, HANDLERS, OBSERVERS,
 };
 pub use store::{
-    cancel_for, health_status, lookup, overdue, resume_for, retry_for, runs_as, states,
-    AiSwitchOffOutcome, JobStatus, State,
+    cancel_for, health_status, lookup, overdue, resume_for, retry_for, runs_as, states, JobStatus,
+    State,
 };
 pub const SERVICE: &str = "base/queue.store";
