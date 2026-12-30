@@ -718,13 +718,46 @@ async fn main() -> Result<(), Failure> {
         .await?
         .html;
     prove(
-        "My work keeps one activity, the reader's five review links and See all when a source fails",
+        "My work keeps one activity, the reader's five review links and named See all when a source fails",
         panel.contains("my-work-incomplete")
             && panel.matches(&format!("href=\"/activities/{}\"", task.id)).count() == 1
             && panel.matches("href=\"/ai/reviews/").count() == 5
+            && !panel.contains("target=\"_top\"")
+            && !panel.contains("data-record-select")
             && panel.contains("href=\"/ai/reviews\"")
+            && panel.contains("title=\"See all AI reviews\"")
+            && panel.contains(">See all AI reviews</a>")
             && panel.contains("Review order 6")
             && !panel.contains("Review order 7"),
+    )?;
+    let framed_panel = proof
+        .pages
+        .0
+        .render(PageRequest {
+            db,
+            operation: "my_work",
+            scope: Some(&manager),
+            path: &HashMap::from([("entry".into(), "my-work".into())]),
+            query: &HashMap::from([
+                ("editing".into(), "false".into()),
+                ("refresh".into(), "60000".into()),
+            ]),
+            body: &[],
+            framed: true,
+        })
+        .await?
+        .html;
+    prove(
+        "framed My work opens module to-dos in _top while keeping core activity record links",
+        framed_panel.matches("href=\"/ai/reviews/").count() == 5
+            && framed_panel.matches("target=\"_top\"").count() == 5
+            && !framed_panel.contains("data-path=\"/ai/reviews/")
+            && framed_panel.contains(&format!(
+                "data-path=\"/activities/{}\" data-record-select",
+                task.id
+            ))
+            && framed_panel.contains("title=\"See all AI reviews\"")
+            && framed_panel.contains(">See all AI reviews</a>"),
     )?;
     println!("activity to-do walkthrough passed");
     Ok(())

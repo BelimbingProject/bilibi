@@ -3,6 +3,7 @@
 use super::{close_activity, event, render, reopen_activity, BrowserZone, Clock, Pages, Region};
 use crate::contributions::CALENDAR_ADDRESS;
 use crate::Reference;
+use askama::Template;
 use bilibi_dashboard::{PanelArgs, PanelCache};
 use bilibi_database::{Db, Error, Result};
 use bilibi_grid::KeptColumns;
@@ -209,6 +210,7 @@ impl MyWork {
         if work.total > work.entries.len() as i64 && !self.args.editing {
             body.push(&render(ActionLink {
                 id: "my-work-all",
+                title: "View all on Calendar",
                 href: "/activities?display=list&mine=todo",
                 body: Html::text("View all on Calendar"),
                 ..ActionLink::default()
@@ -226,10 +228,12 @@ impl MyWork {
         }
         let mut actions = Html::EMPTY;
         if let Some(url) = see_all.filter(|_| !self.args.editing) {
+            let label = format!("See all {}", list.label);
             actions = render(ActionLink {
                 id: &format!("{id}-all"),
+                title: &label,
                 href: &url,
-                body: Html::text("See all"),
+                body: Html::text(&label),
                 ..ActionLink::default()
             })?;
         }
@@ -259,7 +263,15 @@ impl MyWork {
                     let value = bilibi_locale::money_in_full(amount.value, amount.value.scale());
                     title.push_str(&format!(" · {value} {}", amount.currency));
                 }
-                let link = self.link(&item.record_kind, &item.record_id, &item.url, &title)?;
+                let link = if self.args.editing {
+                    Html::text(&title)
+                } else {
+                    render(TodoLink {
+                        href: &item.url,
+                        text: &title,
+                        top: self.framed,
+                    })?
+                };
                 let mut row = FlexRow::new(index.to_string()).slot("item", link);
                 if let Some(due) = item.due_at {
                     row.cells
@@ -283,6 +295,7 @@ impl MyWork {
             empty = empty.action(
                 render(ActionLink {
                     id: "my-work-calendar",
+                    title: "Open calendar",
                     href: CALENDAR_ADDRESS,
                     body: Html::text("Open calendar"),
                     ..ActionLink::default()
@@ -293,21 +306,6 @@ impl MyWork {
         empty
     }
 
-    fn link(&self, kind: &str, record_id: &str, href: &str, title: &str) -> Result<Html> {
-        let body = Html::text(title);
-        if self.args.editing {
-            return Ok(body);
-        }
-        render(RecordLink {
-            workspace: self.framed,
-            kind,
-            record_id,
-            href,
-            class: "font-medium text-ink-strong hover:underline",
-            body,
-        })
-    }
-
     fn row(
         &self,
         editable: bool,
@@ -316,12 +314,18 @@ impl MyWork {
         named: &HashMap<(&str, &str), &bilibi_records::Resolved>,
     ) -> Result<FlexRow> {
         let id = activity.id.to_string();
-        let activity_cell = self.link(
-            crate::MODULE,
-            &id,
-            &format!("/activities/{id}"),
-            &activity.title,
-        )?;
+        let activity_cell = if self.args.editing {
+            Html::text(&activity.title)
+        } else {
+            render(RecordLink {
+                workspace: self.framed,
+                kind: crate::MODULE,
+                record_id: &id,
+                href: &format!("/activities/{id}"),
+                class: "font-medium text-ink-strong hover:underline",
+                body: Html::text(&activity.title),
+            })?
+        };
         let about = match activity.related.as_ref() {
             Some(related) => match named.get(&(related.kind.as_str(), related.id.as_str())) {
                 Some(resolved) if resolved.label.is_some() => {
@@ -366,6 +370,17 @@ impl MyWork {
             body,
         })
     }
+}
+
+#[derive(Template)]
+#[template(
+    source = r#"<a href="{{ href }}"{% if top %} target="_top"{% endif %} class="font-medium text-ink-strong hover:underline">{{ text }}</a>"#,
+    ext = "html"
+)]
+struct TodoLink<'a> {
+    href: &'a str,
+    text: &'a str,
+    top: bool,
 }
 
 fn forbidden() -> Html {
