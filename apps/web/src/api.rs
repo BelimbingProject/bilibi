@@ -88,8 +88,9 @@ pub struct Edge {
     /// Per-sender minutes of the machine edges: OAuth, MCP, SCIM and the SSO
     /// back-channel.
     machines: Throttle,
-    /// Per-sender minutes of people signing in or recovering a password, kept
-    /// apart so a flood of machine requests never crowds out a sign-in key.
+    /// Per-sender minutes of people signing in, accepting an invitation or
+    /// recovering a password, kept apart so a flood of machine requests never
+    /// crowds out a sign-in key.
     people: Throttle,
     /// Verified invitation IDs, counted across senders.
     invitations: Throttle,
@@ -126,9 +127,9 @@ impl Edge {
         let key = format!("{kind}:{}", sender_key(address));
         self.machines.allow_among(&key, per_minute, SENDER_KEYS)
     }
-    /// The same for a person signing in, recovering a password or starting
-    /// SSO, counted apart from the machine edges. Throttled requests fold into
-    /// the per-minute guest audit aggregate.
+    /// The same for a person signing in, accepting an invitation, recovering a
+    /// password or starting SSO, counted apart from the machine edges.
+    /// Throttled requests fold into the per-minute guest audit aggregate.
     pub(crate) fn admit_person(
         &self,
         kind: &'static str,
