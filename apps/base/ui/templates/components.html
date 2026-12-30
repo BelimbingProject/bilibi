@@ -9,7 +9,9 @@
     Only these shared fragments use the safe filter. -#}
 
 {#- Only embedded, trusted SVG bodies pass safe; caller names/classes stay escaped. -#}
-{% macro icon(name, class="size-4") %}
+{% macro icon(name, class="size-4") %}{{ bilibi_ui::Icon { name: name.as_ref(), class: class.as_ref() }|safe }}{% endmacro %}
+
+{% macro icon_svg(name, class) %}
 {%- let glyph = bilibi_ui::Icons::resolve(name) -%}
 <svg class="ui-icon {{ class }}" xmlns="http://www.w3.org/2000/svg" viewBox="{{ glyph.view_box }}" width="{{ glyph.size }}" height="{{ glyph.size }}" fill="{{ glyph.fill }}"{% if !glyph.stroke_width.is_empty() %} stroke="currentColor" stroke-width="{{ glyph.stroke_width }}"{% endif %} aria-hidden="true" focusable="false"><use href="{{ bilibi_ui::Assets::sprite_url(glyph.sprite()) }}#{{ glyph.name }}"></use></svg>
 {% endmacro %}

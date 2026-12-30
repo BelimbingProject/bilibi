@@ -352,7 +352,7 @@ pub fn button_class(class: &str) -> String {
 /// A named action icon or SVG from the embedded `crate::Icons` catalogue.
 #[derive(Template, Debug, Default)]
 #[template(
-    source = r#"{% import "components.html" as ui %}{% call ui::icon(name=name, class=class) %}{% endcall %}"#,
+    source = r#"{% import "components.html" as ui %}{% call ui::icon_svg(name=name, class=class) %}{% endcall %}"#,
     ext = "html"
 )]
 pub struct Icon<'a> {
