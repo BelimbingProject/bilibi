@@ -6,7 +6,7 @@ Bilibi is a rewrite of Belimbing, built in Rust. Belimbing was the first, in Lar
 
 Bilibi is MIT-licensed, like the earlier iterations. The architecture is the same four roots: Base, Core, Domains, and Extensions. Base and Core contain shared modules for the app that you want to build. The difference between Base and Core is that Base has no business logic, whereas the modules in Core deal with business records, such as companies, people and products. Your app includes the Core modules used by its web host, Domains and Extensions. This is where the [Bilibi app maker](https://github.com/BelimbingProject/bilibi-app-maker) comes in. It packages your Bilibi app into the smallest footprint possible, with no bloat, and serves exactly what you need. Domains are business areas, this is where the domain experts work with AI to build what they want. Extensions are company-specific changes, such as a custom report or a new feature. You own what you build, you can share it, sell it, or keep it to yourself. Bilibi is also the framework for building them: Domains and Extensions plug into its foundation and follow its rules.
 
-**Status:** version 0.2, in active development.
+**Status:** in active development, before 1.0. The latest release is [0.2.0](https://github.com/BelimbingProject/bilibi/releases/tag/v0.2.0). The `main` branch is on 0.3.0, not yet released, and this page describes `main`.
 
 - Security built in from the start: per-tenant isolation in every query, fine-grained permissions, append-only audit, two-factor step-up. Not certified for any compliance standard yet.
 - Agent-operable: people and AI bots act through the same checks.
@@ -31,19 +31,35 @@ Bilibi is MIT-licensed, like the earlier iterations. The architecture is the sam
 
 - You want a finished package, and someone else to blame when it does not fit.
 - Your people cannot describe how the work goes, or check whether what was built is correct.
-- You need it in production next month, with monitoring, support and backups in a second place already set up.
+- You need a stable 1.0 product. Before 1.0, an upgrade can need changes to your Domains and Extensions.
+- You need backups copied to a second place for you. A server keeps them on the same disk, and copying them off is your job.
 
 ## What works today
 
 - **Sign-in:** server-held sessions, Argon2id passwords, password reset, limits on wrong passwords (per account and per sender, operator settings), and optional [company OIDC single sign-on](apps/core/user/sso.md) with provider 2FA and role mapping, plus optional [SCIM provisioning](apps/core/user/scim.md) with immediate deactivation.
 - **Permissions:** roles, capabilities and direct grants; a deny always wins; sensitive fields can be masked.
-- **Backups:** a server backs up its database, uploaded files and keys every night, and [one command restores them](docs/backup-and-restore.md).
+- **Backups:** a server set up with `install-server.sh` backs up its database, uploaded files and keys every night, checks each backup with a test restore, and [restores one with a single command](docs/backup-and-restore.md).
+- **[Server problems](apps/base/monitor/README.md):** the installation owner is told when the disk is almost full, background jobs are stuck, email cannot be sent or backups fail. A server set up with `install-server.sh` also emails the owner when Bilibi stops answering. To hear that the machine itself is off, [check it from outside](docs/server-install.md#watching-that-it-is-up).
 - **Companies, people and addresses:** lists, details and inline edits, scoped to the tenant.
 - **[Knowledge](apps/core/knowledge/README.md#pages-record-panels-and-portal-help):** open Knowledge to write guides and policies, ask your AI for answers with citations, or publish customer help.
 - **Audit:** every change records old and new values and who made it, in the same save; append-only.
-- **Notifications and mail:** a live notification bell; mail goes to `.local/mailbox/` until an SMTP relay is set.
-- **Agent access:** agents sign in for a person through OAuth and work through `/api/v1` and `/mcp`. Connection details are on My settings, under AI Connect. The tab holds one prompt the person pastes into their AI bot, so the agent connects itself.
+- **Notifications and mail:** a live notification bell and a To do list. Email goes out through your SMTP relay; on your computer, without one, it is written to `.local/mailbox/`.
+- **Shared by every business area:** [approvals](apps/base/workflow/README.md), [search](apps/base/search/README.md), [saved reports](apps/base/reports/README.md), [fields you add yourself](apps/base/custom_fields/README.md), and [CSV import and export](apps/base/bulk_data/README.md).
+- **Agent access:** agents sign in for a person through OAuth and work through `/api/v1` and `/mcp`. Connection details are on My settings, under AI Connect. The tab holds one prompt the person pastes into their AI bot, so the agent connects itself. In AI Chat, a person can send the bot a message.
 - **Database tables:** an owner-only, read-only view of every table, with data, schema and relationships.
+
+### Business areas
+
+Each one is a separate repository that you add with `./bilibi add <name>`. All are still in development. CI builds each one with `main` and starts it.
+
+| Name | What it covers |
+| --- | --- |
+| [`finance`](https://github.com/BelimbingProject/bilibi-dom-finance) | Ledger, bills and payments, invoices and receipts, bank reconciliation, fixed assets, SST, Malaysian e-invoices and reports |
+| [`commerce`](https://github.com/BelimbingProject/bilibi-dom-commerce) | Quotations, sales orders, counter sales, delivery orders and returns |
+| [`people`](https://github.com/BelimbingProject/bilibi-dom-people) | Employment records, attendance, leave, claims, skills, training, performance and payroll |
+| [`people_connector`](https://github.com/BelimbingProject/bilibi-dom-people-connector) | Reads the People directory in the same installation; no outside HR system yet |
+| [`factory`](https://github.com/BelimbingProject/bilibi-dom-factory) | Stock and lots, formulas and routings, and production orders |
+| [`supply_chain`](https://github.com/BelimbingProject/bilibi-dom-supply-chain) | Suppliers, purchase requests and orders, goods received, warehouse transfers, picking and packing |
 
 ## Where to start
 
@@ -206,7 +222,7 @@ A Domain such as Finance is its own repository, mounted as a real folder (not a 
 
 Commerce adds Products, Quotations and Sales orders under the Commerce menu.
 
-`add` uses the official repository's default branch. Repeating it keeps an existing checkout, branch and edits, and refreshes discovery and the working dependency lock. A conflicting destination or different origin is refused for you to inspect. Generated composition and lock changes stay local to Platform. To build from a recommended release commit, use the [installation commands in Software](apps/base/software/README.md#add-a-domain).
+The other names are under [Business areas](#business-areas). `add` uses the official repository's default branch. Repeating it keeps an existing checkout, branch and edits, and refreshes discovery and the working dependency lock. A conflicting destination or different origin is refused for you to inspect. Generated composition and lock changes stay local to Platform. To build from a recommended release commit, use the [installation commands in Software](apps/base/software/README.md#add-a-domain).
 
 Rules for manual mounting, private repositories and unmounting: [`apps/domains/AGENTS.md`](apps/domains/AGENTS.md) and [`apps/extensions/AGENTS.md`](apps/extensions/AGENTS.md). Extensions use the same `add` command and mount under `apps/extensions/`.
 
@@ -253,6 +269,10 @@ Base keeps one copy of the small helpers every module needs; [`apps/base/HELPERS
 ## Limits
 
 - Bilibi creates its own schema; it does not adopt an existing database.
+- A server on release 0.2.0 with sign-in accounts cannot be updated to the current `main`. It has to [stay on 0.2.0](docs/upgrade-notes/v0.3.0.cutover.md#before-the-first-start).
+- The catalogue lists release 0.1.0 of Finance, Factory and Supply Chain. Those releases go with Bilibi 0.1, not with `main`.
+- Finance: an accountant has not reviewed the Malaysian starter chart and tax treatments. Full conversion of existing books and full statutory statements are not built.
+- People payroll does not calculate PCB, the Malaysian monthly income tax deduction.
 
 ## Read next for AI agents
 
