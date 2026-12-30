@@ -198,8 +198,18 @@ async fn main() -> Result<()> {
         "an expired invitation says so and offers a new link",
         late.status == 200
             && late.body.contains("This invitation link has expired.")
-            && late.body.contains("Send me a new link"),
+            && late.body.contains("Send me a new link")
+            && !late.body.contains("late@example.test")
+            && !late.body.contains("Other Manager"),
         late.status,
+    );
+    let invitation = get(&addr, &origin, &format!("/accept/{token}"), "").await;
+    run.expect(
+        "the password form identifies the invited address and inviter",
+        invitation.status == 200
+            && invitation.body.contains(MEMBER)
+            && invitation.body.contains("Other Manager"),
+        invitation.status,
     );
     let joined = post(
         &addr,
@@ -216,6 +226,12 @@ async fn main() -> Result<()> {
         "choosing a password signs the new member in and lands on home",
         joined.status == 303 && location(&joined) == "/dashboard" && !session.is_empty(),
         format!("status {} location {}", joined.status, location(&joined)),
+    );
+    let used = get(&addr, &origin, &format!("/accept/{token}"), "").await;
+    run.expect(
+        "a used link no longer identifies either person",
+        used.status == 404 && !used.body.contains(MEMBER) && !used.body.contains("Other Manager"),
+        used.status,
     );
     let home = get(&addr, &origin, "/dashboard", &session_cookie(&session)).await;
     run.expect(

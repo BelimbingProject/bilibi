@@ -36,11 +36,11 @@ pub struct Invitation {
     pub email: String,
 }
 
-/// The facts the emailed acceptance page may reveal to the bearer. The
-/// address itself stays private; the page only needs to choose between the
-/// existing sign-in and new-password flows.
+/// Details for the holder of a valid invitation link.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct InvitationAcceptance {
+    pub email: String,
+    pub inviter_name: Option<String>,
     pub tenant_name: String,
     pub existing_sign_in: bool,
 }
@@ -343,8 +343,11 @@ impl UserService {
             .query_opt(
                 "SELECT t.name,b.invitation_id IS NOT NULL,EXISTS(SELECT 1 FROM user_identities d
                      WHERE lower(d.email)=v.email AND d.kind='staff' AND d.deleted_at IS NULL
-                       AND (b.invitation_id IS NOT NULL OR (d.status='active' AND d.orphaned_at IS NULL)))
+                       AND (b.invitation_id IS NOT NULL OR (d.status='active' AND d.orphaned_at IS NULL))),
+                     v.email,inviter.name
                  FROM user_invitations v
+                 LEFT JOIN users inviter ON inviter.tenant_id=v.tenant_id AND inviter.id=v.invited_by
+                     AND inviter.deleted_at IS NULL
                  JOIN users u ON u.tenant_id=v.tenant_id AND u.id=v.user_id
                  JOIN tenants t ON t.id=v.tenant_id AND t.status='active' AND t.deleted_at IS NULL
                  LEFT JOIN user_tenant_owner_bootstraps b
@@ -361,6 +364,8 @@ impl UserService {
             return Err(InvitationError::DedicatedSignIn);
         }
         Ok(InvitationAcceptance {
+            email: row.get(3),
+            inviter_name: row.get(4),
             tenant_name: row.get(0),
             existing_sign_in,
         })
@@ -1015,7 +1020,7 @@ impl UserService {
     }
 
     /// Accepts an invitation for a new address and creates its home sign-in.
-    /// Returns the user. The acceptance page never renders the invited address.
+    /// Returns the user.
     pub async fn accept_new_member_invitation(
         &self,
         db: &mut Db,

@@ -1488,9 +1488,8 @@ async fn dedicated_owner_sign_in(db: &Db, app: &App) -> std::result::Result<Resp
     .await
 }
 
-/// `GET /accept/{token}`: opens the emailed tenant invitation without
-/// revealing the invited address. An existing account signs in first and
-/// returns to this exact link.
+/// `GET /accept/{token}`: opens the emailed tenant invitation.
+/// An existing account signs in first and returns to this exact link.
 pub async fn invitation_page(
     State(app): State<App>,
     headers: HeaderMap,
@@ -1523,6 +1522,8 @@ pub async fn invitation_page(
         &app,
         &InvitationForm {
             tenant_name: invitation.tenant_name,
+            email: invitation.email,
+            inviter_name: invitation.inviter_name,
             new_sign_in: !invitation.existing_sign_in,
             ..InvitationForm::default()
         },
@@ -1581,6 +1582,8 @@ pub async fn accept_invitation(
     }
     let mut form = InvitationForm {
         tenant_name: invitation.tenant_name.clone(),
+        email: invitation.email,
+        inviter_name: invitation.inviter_name,
         new_sign_in: !invitation.existing_sign_in,
         name: submission.name.clone(),
         ..InvitationForm::default()
