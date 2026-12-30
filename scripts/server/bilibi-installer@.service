@@ -27,9 +27,11 @@ Restart=on-failure
 RestartSec=3
 PrivateTmp=yes
 ProtectHome=yes
-ProtectKernelTunables=yes
 ProtectControlGroups=yes
-LockPersonality=yes
+# No ProtectKernelTunables or LockPersonality: before systemd 255 (Debian 12)
+# they switch on NoNewPrivileges, and then sudo cannot start or stop the
+# instance, so no update could be installed. The installer's account cannot
+# change kernel settings anyway.
 
 [Install]
 WantedBy=multi-user.target

@@ -179,6 +179,10 @@ Choose **Review** on a file. The install records the repository number, release 
 
 An upload is verified before it is kept: its published file name supplies the exact tag and target, and `release.json` must name the pinned repository and tag. GitHub trust retrieves the attestation using the server’s [GitHub access rules](../../../docs/server-install.md#private-application-repositories). Operator trust requires the detached `.proof.json` in the second upload control and verifies it offline, so neither GitHub nor any transparency log must be reachable. Verification failure removes the archive, proof and unpacked copy; the running release is untouched.
 
+### Server files of a release
+
+When this server's tools can take them (`/opt/bilibi/lib/server-tools.sh` exists), the download step also fetches the release's `bilibi-server-tools.tar.gz` and `bilibi-installer-<target>`, with their `.proof.json` files under operator trust, into `server-tools/` beside the program (`src/github/tools.rs`). An upload takes the same files under **Server files**. A missing file or failed download never stops the update: the reason is in `server_tools_missing` of the download step. Only root checks and uses these files; see [the installer's part](../../installer/README.md#server-files).
+
 ### What happens on the target
 
 1. Review an exact GitHub asset or a queued upload. GitHub review binds repository, release and asset IDs, tag, target and archive SHA-256. It checks the selected identity again at commit.

@@ -12,6 +12,7 @@ mod composition;
 mod flow;
 mod jobs;
 mod layout;
+mod server_tools;
 mod service;
 
 use backup::PgEnv;

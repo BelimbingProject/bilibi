@@ -23,6 +23,17 @@ pub const RELEASE_FILES: [&str; 6] = [
 /// The local record of the proof that admitted an archive. It is written
 /// after verification, never trusted from the archive itself.
 pub const ADMISSION_FILE: &str = "admission.json";
+/// The release's server tools and installer program, each with its proof, wait
+/// here inside the folder. Root checks them itself (`scripts/lib/server-tools.sh`).
+pub const SERVER_TOOLS_DIR: &str = "server-tools";
+pub const SERVER_TOOLS_FILE: &str = "bilibi-server-tools.tar.gz";
+/// The published names in `SERVER_TOOLS_DIR` for programs built for `target`.
+pub fn server_files(target: &str) -> [String; 2] {
+    [
+        SERVER_TOOLS_FILE.to_owned(),
+        format!("bilibi-installer-{target}"),
+    ]
+}
 /// Add-ons that travel with the release live here, inside the folder.
 pub const PLUGINS_DIR: &str = "plugins";
 /// The add-ons the release switches on, a list of `{id, name, publisher,
@@ -89,6 +100,13 @@ impl Paths {
     /// boundary shared by the application and its installer.
     pub fn installer_jobs(&self) -> PathBuf {
         self.incoming().join(INSTALLER_JOBS_DIR)
+    }
+    /// Whether this server's own tools can take newer ones from an update. The
+    /// server scripts put this file there since they can (`refresh`).
+    pub fn takes_server_tools(&self) -> bool {
+        self.dir
+            .parent()
+            .is_some_and(|root| root.join("lib/server-tools.sh").is_file())
     }
     /// Refuse a queue write when server setup has not prepared the activation
     /// directory. Creating it here would give it the application's private
@@ -324,7 +342,7 @@ fn unpack_into(reader: impl Read, into: &Path) -> Result<Unpacked, String> {
 }
 /// A folder of a received release, writable by the group so the installer
 /// (another user in it) can remove it once the release is in place.
-fn make_group_dir(dir: &Path) -> io::Result<()> {
+pub(crate) fn make_group_dir(dir: &Path) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     // The group comes from incoming/ (set-group-id); the program is not a
     // member of it, so it may not set that bit itself.

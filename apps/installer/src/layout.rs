@@ -307,11 +307,26 @@ pub fn verify_checksum(dir: &Path) -> Result<String, String> {
     Ok(sha.to_ascii_lowercase())
 }
 
+/// The names of the instance's settings, which this process has from its env
+/// file. Names only: the values stay out of the process list.
+fn variable_names() -> String {
+    std::env::vars_os()
+        .filter_map(|(name, _)| name.into_string().ok())
+        .filter(|name| {
+            name.bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
 pub fn release_command(limit: &str) -> Result<Command, String> {
     let user = std::env::var("BILIBI_RELEASE_USER")
         .map_err(|_| "the installer has no unprivileged release account".to_owned())?;
     let mut command = Command::new("sudo");
-    command.args(["-n", "-E", "-u", &user, "--", "/usr/bin/timeout", limit]);
+    // By name, never `-E`: the sudo of Ubuntu 26.04 (sudo-rs) ignores that.
+    command
+        .args(["-n", &format!("--preserve-env={}", variable_names())])
+        .args(["-u", &user, "--", "/usr/bin/timeout", limit]);
     Ok(command)
 }
 

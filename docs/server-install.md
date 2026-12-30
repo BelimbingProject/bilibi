@@ -105,24 +105,26 @@ On Rocky Linux and RHEL, the installer starts firewalld without removing or chan
 - Before an update that brings a new PostgreSQL major version, take a [backup](backup-and-restore.md). PostgreSQL does not start on the older data until you move it; Bilibi needs PostgreSQL 18.
 - Omarchy asks for its disk passphrase at every start, so Bilibi waits for a person after a reboot. To start unattended, turn on Passwordless Login under Setup › Security. The disk then unlocks by itself, so its encryption no longer protects a stolen machine.
 
-Each system below was tested in a real virtual machine, booted with its own kernel from the system's official image: `create`, a signed release and the installer service, a backup, and a reboot, after which Bilibi answered over HTTPS again. The installed service then read text from real PDFs, refused bad files and applied the scanner rules.
+Each system below was tested in a real virtual machine, booted with its own kernel from the system's official image: `create`, a signed release and the installer service, a backup, and a reboot, after which Bilibi answered over HTTPS again. The installed service then read text from real PDFs, refused bad files and applied the scanner rules. Last, an update ran through the installer service as the Software page starts it: it brought its new server files, went back completely when its service file did not start, and left the old files when their signature was wrong.
 
-| System | Bilibi in service, also after a reboot | PDF text under the service |
-| --- | --- | --- |
-| Omarchy 4.6, installed from its own installer image | works | works |
-| Arch Linux | works | works |
-| Ubuntu 26.04 | works | works |
-| Ubuntu 24.04 | works | works |
-| Debian 13 | works | works |
-| Debian 12 | works | works |
-| Rocky Linux 10 | works | works |
-| RHEL 10 | not tested; it uses the Rocky Linux path | not tested |
+| System | Bilibi in service, also after a reboot | PDF text under the service | Update brings the server files |
+| --- | --- | --- | --- |
+| Omarchy 4.6, installed from its own installer image | works | works | works |
+| Arch Linux | works | works | works |
+| Ubuntu 26.04 | works | works | works |
+| Ubuntu 24.04 | works | works | works |
+| Debian 13 | works | works | works |
+| Debian 12 | works | works | works |
+| Rocky Linux 10 | works | works | works |
+| RHEL 10 | not tested; it uses the Rocky Linux path | not tested | not tested |
+
+On Ubuntu 24.04, the updates were also done by hand on the Software page: an upload with its server files, and a public release from GitHub.
 
 These tests used a certificate Caddy makes itself (`--tls internal`), because the machines had no public address, and x86-64 processors only.
 
 `create` installs Poppler and Bubblewrap for the PDF reader. Where AppArmor 4 is on (Ubuntu, Debian 13), it also loads the profile `/etc/apparmor.d/bilibi`, which lets the Bilibi service build [the reader's sandbox](../apps/base/media/README.md#text-from-an-unsaved-pdf). The server's rule stays on for every other program.
 
-On a server set up before this, run `create` again for each instance with the same `--role` and `--site`, then restart each instance with `sudo systemctl restart bilibi@<instance>`.
+On a server set up before this, run the [`installer` command](#the-installer-service) of a current release once for each instance.
 
 ## What the script creates
 
@@ -339,7 +341,29 @@ sudo scripts/install-server.sh installer production /path/to/bilibi-installer-x8
   --tag app-v1.0.0 --proof /path/to/bilibi-installer-x86_64-unknown-linux-gnu.proof.json
 ```
 
-The script verifies the installer against the named instance’s pin, writes it to `/opt/bilibi/<instance>/installer` as root, enables its boot recovery service and path activation, and starts one recovery scan. Repeat the command for each instance that should use Software installs. Existing instances gain the new units when an operator reruns this same `installer` command. A stopped job is settled as described in [If the server restarts mid-way](../apps/installer/README.md#if-the-server-restarts-mid-way).
+The script verifies the installer against the named instance’s pin, installs any system package it misses, writes the installer to `/opt/bilibi/<instance>/installer` as root, enables its boot recovery service and path activation, and starts one recovery scan. Repeat the command for each instance that should use Software installs. A stopped job is settled as described in [If the server restarts mid-way](../apps/installer/README.md#if-the-server-restarts-mid-way).
+
+### Updates also bring the server files
+
+**After this command, every update from the Software page also updates the server itself.** Nobody has to log in for a new backup feature or a fix in the service file. An update brings these from its own release:
+
+| What | Where |
+| --- | --- |
+| The service files, the nightly backup job and its timer | `/etc/systemd/system/bilibi*@.*` |
+| The server commands, the backup program and the rule for the installer's own `sudo` commands | `/usr/local/bin/bilibi`, `/opt/bilibi/install-server.sh`, `/opt/bilibi/lib/`, `/etc/sudoers.d/bilibi-build` |
+| The installer program, used from the next update on | `/opt/bilibi/<instance>/installer` |
+| The AppArmor profile and missing system packages | `/etc/apparmor.d/bilibi`, the system's package manager |
+
+The settings in `env`, your own systemd drop-ins and the Caddy site files stay as they are.
+
+- **A server set up before this needs the `installer` command once,** with the script and installer of a current release, for each instance. Software › Releases says so until it is done.
+- **If the update goes back, the server files go back too.** When only the server files cannot be updated, the release still goes in, the old files stay, and the job result says why.
+- **Several instances share these files.** The newest set stays; an instance on an older release never brings older files back.
+- **An uploaded release** brings them when you also choose `bilibi-server-tools.tar.gz` and the `bilibi-installer` file under **Server files**.
+
+These files run as root, so root checks each one again with the instance's release trust. It accepts only the publisher that was trusted when a person last ran `installer`. After you change the release trust in Bilibi, run `installer` once more; until then, updates install the release and leave the server files alone. Otherwise someone who took over an owner's account could name their own publisher and gain the whole server.
+
+### How it starts
 
 The installer reads its own instance’s database and port from `env`. The service unit skips startup until the instance has a verified installer binary. See the [worker activation contract](../apps/base/software/README.md#how-a-worker-plugs-in) for queue activation and idle shutdown.
 
@@ -600,7 +624,7 @@ Keys in `env` (the service's environment; `README.md` explains each):
 
 **A proxy on another machine.** The script puts Caddy on the same machine, and Bilibi then sees each person's own address with nothing to set. If you put a load balancer or reverse proxy on another machine in front of Bilibi, add its address or network to **Trusted proxy addresses** in the Session settings (`session.trusted_proxies`, for example `10.0.0.5` or `10.1.0.0/16`). Until you do, everyone counts as the proxy's one address and shares one sign-in limit. List only proxies you run: anyone at a listed address can claim to be any client.
 
-Files outside `/opt/bilibi`: `/usr/local/bin/bilibi`, `/etc/systemd/system/bilibi@.service`, `/etc/systemd/system/bilibi-installer@.service`, `/etc/systemd/system/bilibi-installer@.path`, `/etc/systemd/system/bilibi-watch@.service`, `/etc/systemd/system/bilibi-watch@.timer`, `/etc/systemd/system/caddy.service.d/bilibi.conf`, `/etc/sudoers.d/bilibi-build`, the `identity.conf` drop-ins under `/etc/systemd/system/bilibi@<instance>.service.d/` and `/etc/systemd/system/bilibi-installer@<instance>.service.d/` and `/etc/systemd/system/bilibi-watch@<instance>.service.d/`, the log `/var/log/bilibi-install-server.log`, `/etc/caddy/sites/bilibi-<instance>.caddy`, and one `import` line in `/etc/caddy/Caddyfile`. Setup keeps the command's root-owned plumbing at `/opt/bilibi/install-server.sh` and `/opt/bilibi/lib/versions.sh`.
+Files outside `/opt/bilibi`: `/usr/local/bin/bilibi`, `/etc/systemd/system/bilibi@.service`, `/etc/systemd/system/bilibi-installer@.service`, `/etc/systemd/system/bilibi-installer@.path`, `/etc/systemd/system/bilibi-watch@.service`, `/etc/systemd/system/bilibi-watch@.timer`, `/etc/systemd/system/caddy.service.d/bilibi.conf`, `/etc/sudoers.d/bilibi-build`, the `identity.conf` drop-ins under `/etc/systemd/system/bilibi@<instance>.service.d/` and `/etc/systemd/system/bilibi-installer@<instance>.service.d/` and `/etc/systemd/system/bilibi-watch@<instance>.service.d/`, the log `/var/log/bilibi-install-server.log`, `/etc/caddy/sites/bilibi-<instance>.caddy`, and one `import` line in `/etc/caddy/Caddyfile`. Setup keeps the command's root-owned plumbing at `/opt/bilibi/install-server.sh` and `/opt/bilibi/lib/`. The server files' state is in `/opt/bilibi/server-tools.json` and, for each instance, in the root-only `/opt/bilibi/<instance>/server-tools/`.
 
 ## Where to go next
 

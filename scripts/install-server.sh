@@ -55,6 +55,9 @@ release_proof=$here/lib/release-proof.py
 github_app=$root/github-app.json
 pg=$POSTGRESQL_MAJOR
 log=/var/log/bilibi-install-server.log
+server_tools_guide='https://github.com/BelimbingProject/bilibi/blob/main/docs/server-install.md#the-installer-service'
+# shellcheck source=scripts/lib/server-tools.sh
+source "$here/lib/server-tools.sh"
 os_family=
 pg_bin=
 pg_service=
@@ -187,18 +190,19 @@ detect_os() {
         *) fail "${PRETTY_NAME:-This operating system} is not supported" 'use Ubuntu, Debian, Rocky Linux 10, RHEL 10 or Omarchy' OS_UNSUPPORTED ;;
     esac
 }
-apt_installed() { dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q '^install ok installed$'; }
+apt_installed() { dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -qE '^(install|hold) ok installed$'; }
 apt_candidate() { [[ -n $(apt-cache policy "$1" 2>/dev/null | awk '/Candidate:/ && $2 != "(none)" {print $2}') ]]; }
 apt_updated=
 # Package tool output goes to the log; the terminal gets one line per step.
-apt_update() { [[ -n $apt_updated ]] || { apt-get update -qq >>"$log" 2>&1; apt_updated=1; }; }
+apt_update() { [[ -n $apt_updated ]] || { apt-get -o DPkg::Lock::Timeout=300 update -qq >>"$log" 2>&1; apt_updated=1; }; }
 apt_install() {
     local p missing=()
     for p in "$@"; do apt_installed "$p" || missing+=("$p"); done
     ((${#missing[@]})) || return 0
     say "installing ${missing[*]} (details in $log)"
     apt_update
-    apt-get install -y -qq --no-install-recommends "${missing[@]}" >>"$log" 2>&1 ||
+    # Ubuntu and Debian update themselves in the background and hold the lock.
+    apt-get -o DPkg::Lock::Timeout=300 install -y -qq --no-install-recommends "${missing[@]}" >>"$log" 2>&1 ||
         fail "could not install ${missing[*]}" "see $log, then rerun the same command" PACKAGE_INSTALL_FAILED
 }
 # apt_repo <name> <key url> <sources line with @KEYRING@> [asc|gpg]: the key file extension matches its format
@@ -420,7 +424,7 @@ install_sudoers() {
     for name in $({ instances; [[ -z ${creating_instance:-} ]] || echo "$creating_instance"; } | sort -u); do
         valid_name "$name" || continue
         app=$(instance_account a "$name"); worker=$(instance_account w "$name")
-        printf '%s ALL=(root) NOPASSWD: /usr/bin/systemctl start bilibi@%s, /usr/bin/systemctl stop bilibi@%s, /usr/bin/python3 -I /opt/bilibi/release-proof.py write-instance %s\n' "$worker" "$name" "$name" "$name" >>"$rendered"
+        printf '%s ALL=(root) NOPASSWD: /usr/bin/systemctl start bilibi@%s, /usr/bin/systemctl stop bilibi@%s, /usr/bin/python3 -I /opt/bilibi/release-proof.py write-instance %s, /opt/bilibi/install-server.sh refresh %s prepare, /opt/bilibi/install-server.sh refresh %s apply, /opt/bilibi/install-server.sh refresh %s undo\n' "$worker" "$name" "$name" "$name" "$name" "$name" "$name" >>"$rendered"
         printf '%s ALL=(%s) NOPASSWD: SETENV: /usr/bin/timeout\n' "$worker" "$app" >>"$rendered"
     done
     chmod 0440 "$rendered"
@@ -665,7 +669,8 @@ configure_apparmor() {
 install_bilibi_command() {
     install -d -m 0755 -o root -g root "$root/lib" /usr/local/bin
     install -m 0755 -o root -g root "$here/install-server.sh" "$root/install-server.sh"
-    install -m 0644 -o root -g root "$here/lib/versions.sh" "$here/lib/backup.sh" "$here/lib/backup.py" "$root/lib/"
+    install -m 0644 -o root -g root "$here/lib/versions.sh" "$here/lib/backup.sh" "$here/lib/backup.py" \
+        "$here/lib/server-tools.sh" "$here/lib/release-proof.py" "$here/lib/github-app.py" "$root/lib/"
     install -m 0755 -o root -g root "$here/server/bilibi" /usr/local/bin/bilibi
 }
 # start_installer <instance>: the installer service for an instance, once the
@@ -951,6 +956,7 @@ trust_command() {
 # root can enter, set $staged to that copy, and remove the folder on every exit.
 # Verify and use only the copy, so the original cannot change in between.
 staging=''
+pinned_policy='' # set while `refresh` checks a release under one private copy of the policy
 staged=''
 stage_source() {
     staging=$(mktemp -d /tmp/bilibi-stage.XXXXXX) || fail 'cannot create a private staging folder'
@@ -989,7 +995,7 @@ artifact_target() {
 verify_provenance() {
     local instance=$1 artifact=$2 tag=$3 artifact_kind=$4 target=$5 proof=${6:-}
     local values trust_kind repository repository_id workflow release_trust
-    release_trust=$(release_policy "$instance")
+    release_trust=${pinned_policy:-$(release_policy "$instance")}
     local -a trust_values
     [[ -f $release_trust && ! -L $release_trust ]] || fail 'this instance has no release trust anchor' "pin the instance policy with: $0 trust $instance --github|--operator-key ..." TRUST_NOT_SET
     ensure_trust_directory "$instance"
@@ -1111,6 +1117,7 @@ installer() {
     stage_source "$source"
     lock_release_policy "$instance"
     verify_provenance "$instance" "$staged" "$tag" installer "$(artifact_target installer "$source")" "$proof"
+    install_packages
     local bin web_active=
     bin=$(installer_bin "$instance")
     systemctl is-active --quiet "$unit_name$instance" && web_active=1
@@ -1124,6 +1131,7 @@ installer() {
     install_release_proof
     retire_worker
     ensure_current_link "$instance"
+    approve_server_tools "$instance"
     install -m 0755 -o root -g root "$staged" "$bin.new" && mv -T "$bin.new" "$bin"
     exec {release_lock_fd}<&-
     systemctl enable --now "$installer_path$instance.path" >/dev/null 2>&1
@@ -1675,5 +1683,9 @@ case ${1:-} in
     status) shift; status "$@" ;;
     backup) shift; backup "$@" ;;
     restore) shift; restore "$@" ;;
+    refresh) shift; refresh "$@" ;;
+    refresh-step) shift; refresh_step "$@" ;;
+    refresh-packages) need_root refresh-packages; install_packages ;;
+    refresh-install) shift; install_server_tools "$@" ;;
     *) usage ;;
 esac

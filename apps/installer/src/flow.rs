@@ -14,6 +14,7 @@ use crate::{
     composition,
     jobs::{self, Job, Step},
     layout::{self, human, Layout},
+    server_tools,
     service::Service,
 };
 use serde_json::{json, Value};
@@ -543,13 +544,23 @@ impl<'a> Run<'a> {
         if !self.is_done("switch") {
             self.start("switch", &format!("Switching to release {release}"))
                 .await?;
+            // Before the start, so the new release runs under its own service file.
+            let mut tools = fetched["server_tools"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            if fetched["server_tools"]["ready"] == true {
+                tools = server_tools::apply(self.layout);
+                self.log(&tools);
+            }
             if let Err(reason) = self.switch_to(release).await {
                 self.fail("switch", &reason).await?;
                 return self.switch_back().await;
             }
+            let message = format!("The server is starting release {release}. {tools}");
             self.done(
                 "switch",
-                json!({"message": format!("The server is starting release {release}.")}),
+                json!({"message": message.trim_end(), "server_tools": tools}),
             )
             .await?;
         }
@@ -583,6 +594,13 @@ impl<'a> Run<'a> {
         {
             database.push(' ');
             database.push_str(line);
+        }
+        if let Some(tools) = self.detail("switch")["server_tools"]
+            .as_str()
+            .filter(|tools| !tools.is_empty())
+        {
+            database.push(' ');
+            database.push_str(tools);
         }
         let seconds = self.pause_seconds().await?;
         let from = match fetched["source_text"].as_str() {
@@ -884,7 +902,13 @@ impl<'a> Run<'a> {
             .collect();
         let now = candidate;
         let changes = composition::diff(&composition_of(&self.layout.release(current)), &now);
+        let tools = server_tools::prepare(
+            self.layout,
+            from,
+            self.detail("download")["server_tools_missing"].as_str(),
+        );
         Ok(json!({
+            "server_tools": tools,
             "message": format!("Copied {} as release {n}. Bilibi version: {}.", source.text, now["platform"]["version"].as_str().unwrap_or("not recorded")),
             "release": n, "previous": current, "source_release": wanted, "source": source.name, "source_text": source.text,
             "sha256": sha, "bytes": bytes, "program": program,
@@ -1087,6 +1111,9 @@ impl<'a> Run<'a> {
                 }
             }
         }
+        // The earlier release starts under the service file it ran with.
+        let tools = (self.detail("fetch")["server_tools"]["ready"] == true)
+            .then(|| server_tools::undo(self.layout));
         let answered = match self.switch_to(back.to).await {
             Ok(()) => self.service.wait_healthy(HEALTH_LIMIT).await.map(|_| ()),
             Err(why) => Err(why),
@@ -1107,6 +1134,7 @@ impl<'a> Run<'a> {
             );
         }
         notes.extend(problems);
+        notes.extend(tools);
         let seconds = self.pause_seconds().await?;
         if let Some(seconds) = seconds {
             notes.push(pause_sentence(seconds));
