@@ -39,6 +39,7 @@ const VARIABLES: &[Variable] = &[
         ALL,
     ),
     Variable::text("days", "Days the link works", "7", ALL),
+    Variable::optional_text("days_unit", "Unit for days", "days", ALL),
 ];
 
 inventory::submit! { Contribution::new(PLATFORM_CATALOGUE, REGISTRATION, provenance!(), &Template {
@@ -49,10 +50,10 @@ inventory::submit! { Contribution::new(PLATFORM_CATALOGUE, REGISTRATION, provena
     slots: SLOTS,
     variables: VARIABLES,
     base_language: "en",
-    defaults: &[DefaultText { language: "en", version: "1", slots: &[
+    defaults: &[DefaultText { language: "en", version: "2", slots: &[
         ("subject", "Confirm your request for {{site_title}}"),
         ("intro", "You asked for an account on {{site_title}}.\n\nOpen this link to confirm your email address:"),
-        ("closing", "The link expires in {{days}} day(s). {{site_title}} will then review your request. If you did not ask for this, you can ignore this email."),
+        ("closing", "The link expires in {{days}} {{days_unit}}. {{site_title}} will then review your request. If you did not ask for this, you can ignore this email."),
     ] }],
 }) }
 
@@ -64,10 +65,10 @@ inventory::submit! { Contribution::new(PLATFORM_CATALOGUE, INVITATION, provenanc
     slots: SLOTS,
     variables: VARIABLES,
     base_language: "en",
-    defaults: &[DefaultText { language: "en", version: "1", slots: &[
+    defaults: &[DefaultText { language: "en", version: "2", slots: &[
         ("subject", "You're invited to {{site_title}}"),
         ("intro", "You are invited to {{site_title}}.\n\nOpen this link to choose a password and finish setting up your account:"),
-        ("closing", "The link works once and expires in {{days}} day(s). If you did not expect this, you can ignore this email."),
+        ("closing", "The link works once and expires in {{days}} {{days_unit}}. If you did not expect this, you can ignore this email."),
     ] }],
 }) }
 

@@ -386,8 +386,9 @@ impl UserService {
         // Built here, sent after the commit on a background unit: nobody
         // waits for the email, and the mailer cannot use this transaction.
         let raw_token = token()?;
-        let message = owner_message(&name, email, tenant_name, &self.origin, &raw_token, days)
-            .map_err(|_| refused("owner_email", "is not an address mail can be sent to"))?;
+        let (message, link) =
+            owner_message(&name, email, tenant_name, &self.origin, &raw_token, days)
+                .map_err(|_| refused("owner_email", "is not an address mail can be sent to"))?;
         let invitation = self
             .invite_tenant_owner_in(
                 tx,
@@ -415,7 +416,7 @@ impl UserService {
             true,
         )
         .await?;
-        self.send_invitation_mail(tx, tenant, invitation.id, message, None);
+        self.send_invitation_mail(tx, tenant, invitation.id, message, Some(link));
         Ok(PreparedOwner {
             user: invitation.user,
             kind: "invitation",

@@ -449,11 +449,13 @@ impl Index {
             let id = format!("user-{}-revoke", user.id);
             render(&IconButton {
                 id: &id,
+                aria_label: &label,
                 title: "Revoke invitation",
+                class: "ui-named-action",
                 event: "request_revoke",
                 name: "id",
                 value: &user.id.to_string(),
-                ..IconButton::delete(&label)
+                ..IconButton::delete("Revoke")
             })?
         } else {
             Html::EMPTY
@@ -462,11 +464,13 @@ impl Index {
             let label = format!("Send {}'s invitation again", user.name);
             render(&IconButton {
                 id: &format!("user-{}-resend", user.id),
+                aria_label: &label,
                 title: "Send invitation again",
+                class: "ui-named-action",
                 event: "request_resend",
                 name: "id",
                 value: &user.id.to_string(),
-                ..IconButton::new("paper-airplane", &label)
+                ..IconButton::new("paper-airplane", "Resend")
             })?
         } else {
             Html::EMPTY
@@ -478,18 +482,22 @@ impl Index {
             if !own {
                 render(&IconButton {
                     id: &id,
+                    aria_label: &label,
                     title: "Remove user",
+                    class: "ui-named-action",
                     event: "request_delete",
                     name: "id",
                     value: &value,
-                    ..IconButton::delete(&label)
+                    ..IconButton::delete("Remove")
                 })?
             } else {
                 render(&IconButton {
                     id: &id,
+                    aria_label: &label,
                     disabled: true,
                     title: "You cannot remove your own membership",
-                    ..IconButton::delete(&label)
+                    class: "ui-named-action",
+                    ..IconButton::delete("Remove")
                 })?
             }
         } else {

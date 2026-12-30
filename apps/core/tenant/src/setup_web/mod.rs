@@ -669,21 +669,31 @@ impl SetupPage {
         Ok(())
     }
 
-    /// Opens the Invite dialog, with the Tenant Owner role chosen for
-    /// `owner`.
+    /// Opens the Invite dialog, with Tenant Owner selected for `owner` or the
+    /// default Staff role selected for workspace members.
     async fn open_invite(&mut self, db: &Db, scope: &Scope, owner: bool) -> Result<()> {
         let mut draft = InviteDraft {
             owner,
             ..InviteDraft::default()
         };
+        let setup = self.setup(db, scope).await?;
+        let client = db.get().await?;
         if owner {
-            let setup = self.setup(db, scope).await?;
-            let client = db.get().await?;
             draft.roles = self
                 .roles(&**client, &setup, OWNER_ROLE)
                 .await?
                 .into_iter()
                 .filter(|role| role.code.as_deref() == Some(OWNER_ROLE))
+                .map(|role| role.id)
+                .collect();
+        } else {
+            draft.roles = self
+                .staff_roles(&**client, &setup)
+                .await?
+                .into_iter()
+                .filter(|role| {
+                    role.is_system && role.code.as_deref() == Some(bilibi_authz::STAFF_ROLE)
+                })
                 .map(|role| role.id)
                 .collect();
         }

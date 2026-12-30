@@ -90,7 +90,7 @@ impl SetupPage {
         pagination: Option<Pagination<'_>>,
     ) -> Result<Html> {
         let mut table = FlexTable::new(id, columns.flex_columns(), rows).phone_columns(match id {
-            "tenant-setup-members" => &["name", "status", "roles"],
+            "tenant-setup-members" => &["name", "email", "status", "roles"],
             "tenant-setup-companies" => &["name", "registration_number"],
             _ => &[],
         });
@@ -179,22 +179,23 @@ impl SetupPage {
                 Some(invitation) if entry.membership == Membership::Invited => {
                     let mut actions = render(IconButton {
                         id: &format!("{ID}-{}-resend", entry.id),
+                        aria_label: &format!("Resend invitation for {}", entry.name),
                         title: "Send invitation again",
+                        class: "ui-named-action",
                         event: "request_resend",
                         name: "id",
                         value: &invitation.to_string(),
-                        ..IconButton::new(
-                            "paper-airplane",
-                            &format!("Send {}'s invitation again", entry.name),
-                        )
+                        ..IconButton::new("paper-airplane", "Resend")
                     })?;
                     actions.push(&render(IconButton {
                         id: &format!("{ID}-{}-revoke", entry.id),
+                        aria_label: &format!("Revoke invitation for {}", entry.name),
                         title: "Revoke invitation",
+                        class: "ui-named-action",
                         event: "request_revoke",
                         name: "id",
                         value: &invitation.to_string(),
-                        ..IconButton::delete(&format!("Revoke {}'s invitation", entry.name))
+                        ..IconButton::delete("Revoke")
                     })?);
                     actions
                 }

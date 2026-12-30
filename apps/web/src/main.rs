@@ -5,10 +5,16 @@ use std::io::IsTerminal;
 use std::sync::Arc;
 fn main() -> Result<()> {
     bilibi_base::watchers::enter_worker();
-    serve()
+    // Debug builds do not inline or shrink deep async match state machines, so
+    // Tokio's 2 MiB default worker stack can overflow on complex operations.
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(8 * 1024 * 1024)
+        .build()
+        .map_err(|_| Error::Internal)?
+        .block_on(serve())
 }
 
-#[tokio::main]
 async fn serve() -> Result<()> {
     bilibi_web::verify_descriptors()?;
     // What this program is made of needs no database (docs/versions.md).

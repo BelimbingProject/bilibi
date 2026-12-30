@@ -362,7 +362,7 @@ async fn main() -> Result<()> {
         before_mail,
         &origin,
         OWNER,
-        &format!("You are invited to become the owner of {workspace}."),
+        &format!("You are invited to set up {workspace} as its owner."),
     )?;
     let app = bilibi_web::App::new(&pool, &origin)?;
     let invitation = app
@@ -473,7 +473,7 @@ async fn main() -> Result<()> {
         mail_before_retry,
         &origin,
         retry_email,
-        &format!("You are invited to become the owner of {retry_workspace}."),
+        &format!("You are invited to set up {retry_workspace} as its owner."),
     )?;
     let delivered = retry_state(client, retry_workspace).await?;
     if !delivered.same_invitation(&original)
@@ -494,7 +494,7 @@ async fn main() -> Result<()> {
         mail_before_retry + 1,
         &origin,
         retry_email,
-        &format!("You are invited to become the owner of {retry_workspace}."),
+        &format!("You are invited to set up {retry_workspace} as its owner."),
     )?;
     let reissued = retry_state(client, retry_workspace).await?;
     expect_output(provision(retry_workspace, None, None)?, None)?;
@@ -601,7 +601,7 @@ async fn main() -> Result<()> {
         before,
         &origin,
         member_email,
-        &format!("You are invited to become the owner of {reserved_workspace}."),
+        &format!("You are invited to set up {reserved_workspace} as its owner."),
     )?;
     // Fixture setup creates an existing portable identity. Production
     // customer administrators create memberships only through invitations.
@@ -681,7 +681,7 @@ async fn main() -> Result<()> {
         before + 1,
         &origin,
         replacement_email,
-        &format!("You are invited to become the owner of {reserved_workspace}."),
+        &format!("You are invited to set up {reserved_workspace} as its owner."),
     )?;
     assert!(matches!(
         app.user.member_invitation(db, &owner_token).await,

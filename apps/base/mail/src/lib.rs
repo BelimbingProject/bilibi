@@ -260,6 +260,32 @@ impl Mailer {
         loaded: &LoadedBrand,
         reload_on_logo_change: bool,
     ) -> Result<BrandedRender> {
+        self.render_with_brand_action_on(client, message, loaded, reload_on_logo_change, None)
+            .await
+    }
+
+    /// Like [`Self::render_with_brand_on`], turning one caller-built URL on
+    /// its own line in the plain body into an HTML action button.
+    pub async fn render_linked_with_brand_on(
+        &self,
+        client: &tokio_postgres::Client,
+        message: &Message,
+        loaded: &LoadedBrand,
+        reload_on_logo_change: bool,
+        action: Option<&str>,
+    ) -> Result<BrandedRender> {
+        self.render_with_brand_action_on(client, message, loaded, reload_on_logo_change, action)
+            .await
+    }
+
+    async fn render_with_brand_action_on(
+        &self,
+        client: &tokio_postgres::Client,
+        message: &Message,
+        loaded: &LoadedBrand,
+        reload_on_logo_change: bool,
+        action: Option<&str>,
+    ) -> Result<BrandedRender> {
         let from = self.sender(client).await;
         let limits = self.limits_on(client).await?;
         if self.settings.is_none() || message.html.is_some() {
@@ -283,7 +309,7 @@ impl Mailer {
             logo,
         };
         Ok(BrandedRender::Ready(branded::render(
-            message, &from, limits, &brand, None,
+            message, &from, limits, &brand, action,
         )?))
     }
 

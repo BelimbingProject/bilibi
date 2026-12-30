@@ -218,6 +218,8 @@ pub struct ResetPasswordPage {
 pub struct InvitationForm {
     pub tenant_name: String,
     pub new_sign_in: bool,
+    pub name: String,
+    pub name_errors: Vec<String>,
     pub password_errors: Vec<String>,
     pub confirmation_errors: Vec<String>,
 }
@@ -227,6 +229,7 @@ pub struct InvitationForm {
 pub struct InvitationPage {
     pub tenant_name: String,
     pub new_sign_in: bool,
+    pub name: Html,
     pub password: Html,
     pub password_confirmation: Html,
 }
@@ -259,6 +262,17 @@ impl InvitationPage {
         Ok(Self {
             tenant_name: form.tenant_name.clone(),
             new_sign_in: form.new_sign_in,
+            name: Html::render(
+                &Field::in_form("invitation", "name")
+                    .id("invitation-name")
+                    .label("Your name (optional)")
+                    .value(&form.name)
+                    .autocomplete("name")
+                    .placeholder("e.g. Amina Yusof")
+                    .hint("Leave blank to keep the name from your invitation.")
+                    .errors(form.name_errors.clone())
+                    .wrapper_class("mb-3"),
+            )?,
             password: Html::render(
                 &SecretInput::in_form("invitation", "password", "password")
                     .id("invitation-password")

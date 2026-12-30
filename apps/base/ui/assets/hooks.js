@@ -774,10 +774,13 @@
         this.applyFilter()
       }
       this.onChange = event => { if (!this.serverSearch) event.stopPropagation() }
-      // An empty box focused by autofocus (a dialog opening) keeps its list
-      // shut until the person types, presses an arrow key or clicks the box,
-      // so the list never covers the field below it on arrival.
-      this.quiet = this.input.hasAttribute("autofocus") && !this.input.value
+      // A box focused on arrival (autofocus, or browser modal initial focus on
+      // the first control even when prefilled) keeps its list shut until the
+      // person types, presses an arrow key, or clicks the box, so it never
+      // covers fields underneath on open. Inline editors are exempt because the
+      // user explicitly opened the cell to edit it.
+      this.quiet = (this.input.hasAttribute("autofocus") && !this.input.value)
+        || (Boolean(this.el.closest("dialog")) && !this.el.closest("[data-inline-editing]") && document.activeElement === this.input)
       this.wake = () => { this.quiet = false }
       this.onFocus = () => { if (!this.quiet) this.openList(true) }
       this.onInputPointerDown = () => {
@@ -1292,10 +1295,10 @@
       this.popup = this.el.querySelector('[data-search-popup]')
       this.open = false
       this.active = -1
-      // An empty box focused by autofocus (a dialog opening) keeps its list
-      // shut until the person types, presses an arrow key or clicks the box,
-      // so the list never covers the actions below it on arrival.
-      this.quiet = this.input.hasAttribute("autofocus") && !this.input.value
+      // A box focused on arrival (autofocus, or modal initial focus) keeps its
+      // list shut until the person types, presses an arrow key, or clicks it.
+      this.quiet = (this.input.hasAttribute("autofocus") && !this.input.value)
+        || (Boolean(this.el.closest("dialog")) && !this.el.closest("[data-inline-editing]") && document.activeElement === this.input)
       this.wake = () => { this.quiet = false }
       this.current = () => (this.el.dataset.query || "").trim() === this.input.value.trim()
       this.options = () => [...this.list.querySelectorAll('[role="option"]')]

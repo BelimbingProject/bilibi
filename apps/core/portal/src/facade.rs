@@ -633,11 +633,13 @@ impl PortalService {
             })
             .await?;
         let days_text = days.to_string();
+        let days_unit = if days == 1 { "day" } else { "days" };
         let wording = self.templates.platform_wording(
             crate::wording::INVITATION,
             &[
                 ("site_title", bilibi_templates::Value::Text(&site.title)),
                 ("days", bilibi_templates::Value::Text(&days_text)),
+                ("days_unit", bilibi_templates::Value::Text(days_unit)),
             ],
         )?;
         let link = format!(
