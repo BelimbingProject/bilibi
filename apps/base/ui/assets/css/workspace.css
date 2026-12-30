@@ -1,0 +1,225 @@
+/* Toasts sit at the bottom right, above the status bar, in one column, so feedback never covers header actions. */
+.ui-toast-rail {
+  position: fixed;
+  bottom: calc(2rem + env(safe-area-inset-bottom));
+  right: 1rem;
+  z-index: 40;
+  display: flex;
+  width: min(24rem, calc(100vw - 2rem));
+  flex-direction: column;
+  gap: 0.5rem;
+  pointer-events: none;
+}
+.ui-toast-rail [data-local-flash-outlet] {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.ui-toast-rail [data-local-flash-outlet]:empty {
+  display: none;
+}
+.ui-toast-rail [data-flash] {
+  pointer-events: auto;
+}
+.ui-toast-rail [data-flash][data-dismissing="true"] {
+  pointer-events: none;
+}
+
+/* Framed workspace tiles forward their toasts to the outer shell's single rail
+ * (assets/ui.js). Keep the tile's own rail hidden unless standalone fallback
+ * explicitly reveals it. */
+body:has([data-framed="true"]) .ui-toast-rail:not([data-toast-fallback]) {
+  display: none;
+}
+
+/* An open modal dialog is promoted to the top layer and makes the rest of the
+ * page inert, so anything left in the layout's flash group paints under the
+ * dimmer and can be neither announced nor dismissed while one is open. Every
+ * dialog renders its own connection banners, and a dialog given `flash` also
+ * renders its own `:info` and `:error` copy and marks itself
+ * `data-owns-flash`. Hide the layout copy of whatever the open dialog carries,
+ * so the same message never appears twice. A dialog without that marker — the
+ * Design Library specimen's, say — leaves the layout flash in the DOM, dimmed
+ * behind the backdrop until the dialog closes. */
+body:has(dialog:modal[data-owns-flash]) #flash-group > #flash-info,
+body:has(dialog:modal[data-owns-flash]) #flash-group > #flash-error,
+body:has(dialog:modal) #flash-group > #connection-client-error {
+  visibility: hidden;
+}
+
+/* Reduced motion (parity finding M1). One global rule, not a per-component
+ * opt-out: a person who asked their operating system to reduce motion gets no
+ * transition or animation anywhere in the product. Durations collapse to a
+ * single frame rather than `none` so `transitionend` and `animationend`
+ * listeners still fire and state still settles. `!important` is deliberate:
+ * the drawer and any id-specific rule would otherwise outrank the universal
+ * selector. The page-loading bar is a canvas, so this block cannot reach it;
+ * apps/web/assets/vendor/topbar.js checks the same query and paints a static
+ * bar instead of trickling. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* The tiled workspace below the `lg` breakpoint shows one tile at a time: the
+ * focused tile fills the area and the strip of tabs above it switches. The
+ * tree is kept, not flattened, so widening the window restores the tiling.
+ * `!important` because the server positions each tile by inline style. */
+@media (max-width: 1023px) {
+  #workspace-tiles .workspace-tile:not([data-focused="true"]),
+  #workspace-tiles [data-split] {
+    display: none;
+  }
+
+  #workspace-tiles .workspace-tile[data-focused="true"] {
+    left: 0 !important;
+    top: 0 !important;
+    width: 100% !important;
+    height: 100% !important;
+  }
+}
+
+/* Touch screens have no hover to reveal a floating tile bar, and an
+ * always-visible floating bar would cover the framed page's header. Dock the
+ * controls into a single 40 px bar above the frame with a 40 px grip target
+ * and always-interactive Back, Forward, Flip and Close controls. */
+@media (pointer: coarse) {
+  [data-tile-controls] {
+    position: static;
+    --tw-translate-x: 0px;
+    --tw-translate-y: 0px;
+    translate: 0 0;
+    pointer-events: auto;
+    width: 100%;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.25rem;
+    border-bottom: 1px solid var(--color-line);
+    background-color: var(--color-surface);
+    padding-inline: 0.25rem;
+  }
+
+  [data-tile-controls] [data-role="tile-grip"] {
+    min-width: var(--spacing-control);
+    min-height: var(--spacing-control);
+    align-items: center;
+    padding: 0 0.5rem;
+  }
+
+  [data-tile-controls] [data-tile-grip-pill] {
+    border-radius: var(--radius-sm);
+  }
+
+  [data-tile-controls] [data-tile-bar] {
+    margin-inline-start: auto;
+    min-width: 0;
+    border: 0;
+    background-color: transparent;
+    padding: 0;
+    box-shadow: none;
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  [data-tile-controls] [data-tile-following] {
+    margin-top: 0;
+    margin-inline-end: 0.25rem;
+  }
+}
+
+/* List fill. A page shown in a workspace tile (`Layouts.app/1`, the
+ * `data-framed` shell) has one vertical scrollbar, and on a list page it is
+ * the table's: the page takes the tile's height, the table's scroll box
+ * (`data-table-region`, `table/1` and `flex_table/1`) takes the room left
+ * under the heading and filters, its heading row sticks, and the pager stays
+ * at the foot of the tile below it.
+ *
+ * The chain from the page to the scroll box has to be flex columns that may
+ * shrink, so the rules name the shapes a list page (`page/1`,
+ * `data-page="list"`) has: the table in a card (`data-card`), or in a plain
+ * wrapper. In either, the scroll box may sit one level further in, inside a
+ * `data-table-frame`: that is `flex_table/1`, whose frame also holds the notch
+ * and the customization bar above the table, and they keep their height
+ * while the table takes the rest. Only the last such block on the page
+ * takes the room; a smaller table above it keeps its height. A table nested
+ * any other way, a record or form page, and every page with no table are
+ * left alone and scroll in `#app-content` as before. So does every page in
+ * a tile under 24rem tall, where a heading and filters leave no useful room
+ * for rows.
+ *
+ * The scroll box has a floor, because a page with a great deal above its
+ * table would otherwise squeeze the table to a slit: a heading and one row
+ * in the shortest tile, and all but 24rem of a taller one. When the floor
+ * does not fit, the page overflows the tile height and `#app-content`
+ * scrolls it, so nothing becomes unreachable.
+ *
+ * Nothing here applies outside a tile: a page of its own keeps scrolling as
+ * a whole. */
+@media (min-height: 24rem) {
+  #app-shell[data-framed="true"] #app-content > [data-page="list"] {
+    &:has(
+      > * > [data-table-region],
+      > * > [data-table-frame] > [data-table-region],
+      > [data-card] > * > [data-table-region],
+      > [data-card] > * > [data-table-frame] > [data-table-region]
+    ) {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+    }
+
+    /* The opening `:is()` is tested first, so a page outside a tile never
+     * looks inside its elements for a table. */
+    :is(& > *):nth-last-child(
+      1 of :has(> [data-table-region]),
+      :has(> [data-table-frame] > [data-table-region]),
+      [data-card]:has(> * > [data-table-region]),
+      [data-card]:has(> * > [data-table-frame] > [data-table-region])
+    ) {
+      display: flex;
+      flex-direction: column;
+      flex: 1 1 auto;
+      min-height: 0;
+
+      &[data-card] > :has(> [data-table-region]),
+      &[data-card] > :has(> [data-table-frame] > [data-table-region]),
+      & > [data-table-frame]:has(> [data-table-region]),
+      &[data-card] > * > [data-table-frame]:has(> [data-table-region]) {
+        display: flex;
+        flex-direction: column;
+        flex: 1 1 auto;
+        min-height: 0;
+      }
+
+      & > [data-table-region],
+      & > [data-table-frame] > [data-table-region],
+      &[data-card] > * > [data-table-region],
+      &[data-card] > * > [data-table-frame] > [data-table-region] {
+        flex: 1 1 auto;
+        min-height: max(4.5rem, 100vh - 24rem);
+        overflow: auto;
+
+        & thead {
+          position: sticky;
+          top: 0;
+          z-index: 1;
+          /* A collapsed border scrolls away with the rows; a shadow stays. */
+          box-shadow: 0 1px 0 var(--color-line);
+        }
+
+        & tfoot {
+          position: sticky;
+          bottom: 0;
+          z-index: 1;
+          box-shadow: 0 -1px 0 var(--color-line);
+        }
+      }
+    }
+  }
+}

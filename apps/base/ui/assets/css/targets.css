@@ -1,0 +1,117 @@
+/* The shared button is one size everywhere: 24 px with 8 px side padding
+ * (the `button` macro in templates/components.html), on phones and touch
+ * screens too, so it reads with the sidebar's rows and the table text rather
+ * than with a floating field. Pages never size a button: `button_class`
+ * (src/components.rs) discards a caller's padding, height and text-size
+ * utilities. Only the compact fields of a toolbar or table have a smaller
+ * step of their own (`.ui-compact-controls`). */
+@utility ui-button {
+  min-height: var(--spacing-button);
+  max-width: 100%;
+}
+
+.ui-compact-controls .ui-field:not(:where(dialog:not([data-filter-sheet]), dialog[data-filter-sheet]:modal) .ui-field) {
+  min-height: var(--spacing-control-sm);
+  padding-block: 0.25rem;
+  font-size: var(--text-sm);
+  line-height: 1rem;
+}
+
+/* Numeric filter controls keep their label visible inline beside the input
+ * inside the same compact box so adjacent numeric bounds stay distinct after
+ * entry, with one outer focus border and no inner ring. */
+.ui-toolbar-numeric:focus-within {
+  border-color: var(--color-focus);
+  box-shadow: none;
+}
+.ui-toolbar-numeric:has([aria-invalid="true"]) {
+  border-color: var(--color-danger);
+}
+.ui-toolbar-numeric:has(input:disabled) {
+  cursor: not-allowed;
+  background-color: var(--color-surface-sunken);
+  color: var(--color-ink-subtle);
+}
+.ui-toolbar-numeric-input {
+  flex: 1 1 4.5rem;
+  min-width: 4.5rem;
+  border: 0;
+  font-size: inherit;
+  line-height: inherit;
+}
+.ui-toolbar-numeric-input:focus-visible {
+  outline: none;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+/* Choice controls have a 24 px target by default and a 40 px target on
+ * coarse pointers. Keep the visible mark inside the target so enlarging the
+ * hit box does not enlarge the tick itself. */
+.ui-choice-target {
+  min-width: var(--spacing-button);
+  min-height: var(--spacing-button);
+}
+
+/* Compact icon, tab, choice, switch and pager controls grow on a touch screen.
+ * Growing real boxes (rather than overlapping invisible hit areas) keeps
+ * neighbouring actions and table cells independently reachable. The shared
+ * button keeps its one 24 px size on every pointer and width. */
+@media (pointer: coarse) {
+  .ui-touch-target,
+  .ui-icon-button,
+  .ui-choice-target,
+  .ui-toggle,
+  .ui-tab-scroll,
+  [data-tab],
+  [data-shared-ui] label:has(input:is([type="checkbox"], [type="radio"])),
+  [data-pagination] button,
+  [data-pagination] select,
+  [data-table-customize] > button[aria-controls],
+  [data-hook^="Inline"] [data-role="trigger"],
+  .ui-compact-controls .ui-field:not(:where(dialog:not([data-filter-sheet])) .ui-field) {
+    min-height: var(--spacing-control);
+  }
+
+  .ui-icon-button,
+  .ui-touch-target,
+  .ui-choice-target,
+  .ui-tab-scroll,
+  [data-tab],
+  [data-pagination] button,
+  [data-table-customize] > button[aria-controls],
+  [data-hook^="Inline"] [data-role="trigger"] {
+    min-width: var(--spacing-control);
+  }
+
+  /* Centre short tab labels inside the 40 px coarse-pointer box. */
+  [data-tab] {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.25rem;
+  }
+
+  [data-table-customize] > button[aria-controls] > svg {
+    width: 1rem;
+    height: 1rem;
+  }
+
+  /* Keep the top-of-grid record count vertically centred beside the 40 px notch. */
+  [data-table-customize] > span {
+    min-height: var(--spacing-control);
+  }
+
+  [data-table-frame][data-unframed] > [data-table-customize] > button[aria-controls] {
+    top: calc(-1 * var(--spacing-control));
+  }
+
+  [data-table-frame][data-unframed] > [data-table-customize] > span {
+    top: calc(-1 * var(--spacing-control));
+    left: calc(var(--spacing-control) + --spacing(2));
+  }
+
+  .ui-field-reveal {
+    margin-left: -2.75rem;
+  }
+}

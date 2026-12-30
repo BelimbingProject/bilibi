@@ -4,7 +4,7 @@
 access/refresh tokens and PKCE authorization codes (ADR 0021). E3 is the service layer; E4 adds the
 `/oauth/device`, `/oauth/authorize` and `/settings/ai-connections` pages
 (`src/web.rs`, `templates/`). The host OAuth metadata/device/token endpoints
-and the bearer edge (E5) live in `apps/web/src/api.rs`. Use `AgentAccess`
+and the bearer edge (E5) live in `apps/web/src/api.rs` and `apps/web/src/api/`. Use `AgentAccess`
 (`core/agent.grants`, `src/lib.rs`) for every code, token and
 connection decision; never query `core_agent_*` tables from another module or
 compare a credential yourself.

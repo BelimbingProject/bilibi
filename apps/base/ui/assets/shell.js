@@ -27,7 +27,7 @@
 
   // An explicit light/dark choice stamps data-theme (the server stamps it on
   // first paint); "system" stamps nothing so prefers-color-scheme governs
-  // (assets/css/app.css).
+  // (assets/css/theme.css).
   function applyThemeToDoc(doc, theme) {
     if (!doc?.documentElement) return;
     const scheme = theme === 'light' || theme === 'dark' ? theme : 'light dark';

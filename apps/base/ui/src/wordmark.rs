@@ -2,7 +2,7 @@
 //! name when its `Brand` has them, otherwise the Bilibi mark, then "bilibi" in
 //! lowercase in its own face, on one line. The `wordmark` macro in
 //! `templates/components.html` owns the DOM and `.ui-wordmark` in
-//! `assets/css/app.css` the look.
+//! `assets/css/theme.css` the look.
 
 /// Where the wordmark is drawn: at the top of the workspace sidebar, or as the
 /// brand line of a credential page.

@@ -130,7 +130,7 @@ Web applies credential protections in `apps/web/src/live_frame.rs`:
 
 ## Browser adapter
 
-`apps/base/ui/assets/live.js` is the browser half. It owns the following behaviours:
+`apps/base/ui/assets/live.js` and the `live_*.js` files beside it, served together as `/assets/live.js`, are the browser half. It owns the following behaviours:
 
 - **Queue and request IDs.** The browser sends new intents in order with increasing `request_id` values. Except for password submissions described below, a retry of an unanswered action on the same control with unchanged values reuses its ID and sets `retry: true`. The form keeps its other submitted values, including generated defaults, across remount. Events raised offline wait for remount. The server echoes the ID and processes one action at a time. Each mounted instance keeps the last 32 action receipts when the socket resumes. A repeat returns the original notice or redirect with a fresh authorized view. An older ID or one reused with different input cannot run again. A retry without a receipt, including after a restart, asks the person to check the record. Any reply, a refusal included, ends the retry: the next press is a new action.
 - **Current password on named submits.** With a named `data-submit-event` (excluding `params` and `save`), an `autocomplete="current-password"` field goes only in the explicit submit event. The browser excludes it from change events and validation snapshots. A submission carrying a password requires an open socket and clears the field once accepted into the queue. If the connection drops before the reply, the browser keeps no password for retry. Check whether the change went through before submitting again with a fresh password entry and request ID.
@@ -301,7 +301,7 @@ A spec declared with `UploadSpec::resumable(name, max_file_size)` (issue 141) su
 The location hook is `bilibi_ui::LocationAction` (`apps/base/ui/src/forms.rs`, macro
 `forms::location_action`), since a Domain owns no JavaScript. The owner
 renders a button with its event, label and any `value(key, value)` pairs the
-event should carry; the `LocationAction` hook (`apps/base/ui/assets/hooks.js`)
+event should carry; the `LocationAction` hook (`apps/base/ui/assets/widgets.js`)
 asks `navigator.geolocation` on click (high accuracy, no cached fix, 15 s
 unless `timeout_ms` says otherwise) and raises one `bilibi:event` per click:
 the values plus `latitude`, `longitude` and `accuracy` (metres), or the values

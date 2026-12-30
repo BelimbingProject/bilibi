@@ -1,0 +1,143 @@
+/* The list a form field opens beneath itself: `multi_select` and `combobox`.
+ * The field wrapper is the `floating-scope`, the control the list hangs from
+ * is the `floating-anchor`, and the list is the `floating-list`. A form's
+ * `multi_select` is the exception and opens in the page flow (see
+ * `[data-hook="MultiSelect"]` above).
+ *
+ * The list is fixed to the viewport and placed by its anchor, so no ancestor
+ * that scrolls or clips (a modal dialog, a card, a tile) can cut it off or
+ * grow a scrollbar to hold it. It still follows the control when something
+ * scrolls, flips above the control when there is no room below, lines up
+ * with the control's other edge when it would run past the side of the
+ * screen, and hides when the control itself scrolls out of view. The scope keeps one field's
+ * anchor from answering for another's list, which is what lets every field
+ * use the same name.
+ *
+ * A browser without anchor positioning keeps the list absolute inside the
+ * wrapper: it opens in the same place and a clipping ancestor scrolls to
+ * show it. Do not give a field list `absolute` of its own; that is the
+ * clipped list this replaced. */
+@utility floating-scope {
+  anchor-scope: --floating-list;
+}
+
+@utility floating-anchor {
+  anchor-name: --floating-list;
+}
+
+@utility floating-list {
+  position: absolute;
+  left: 0;
+  width: 100%;
+
+  @supports (anchor-scope: --floating-list) {
+    position: fixed;
+    position-anchor: --floating-list;
+    top: anchor(bottom);
+    left: anchor(left);
+    width: anchor-size(width);
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+    position-visibility: anchors-visible;
+  }
+}
+
+/* The tooltip of a `hint_tip`, which can sit in a table header inside a
+ * viewport that scrolls. Like `floating-list` it is fixed to the viewport and
+ * placed by its button (a `floating-scope` wrapper around a `floating-anchor`
+ * button), so a short or empty table neither cuts it off nor grows a
+ * scrollbar; it keeps its own width. `data-end` opens it leftward, for a
+ * right-aligned heading. A browser without anchor positioning keeps it
+ * absolute beneath the button. */
+@utility floating-tip {
+  position: absolute;
+  top: 100%;
+  left: 0;
+
+  &[data-end] {
+    left: auto;
+    right: 0;
+  }
+
+  @supports (anchor-scope: --floating-list) {
+    position: fixed;
+    position-anchor: --floating-list;
+    top: anchor(bottom);
+    left: anchor(left);
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+    position-visibility: anchors-visible;
+
+    &[data-end] {
+      left: auto;
+      right: anchor(right);
+    }
+  }
+}
+
+/* A combobox choice with a code (`Choice::detail`) draws name and code over the
+ * plain input, whose text goes transparent until the person edits it. The
+ * Combobox hook sets `data-editing` on the wrapper from the first input until
+ * the choice is committed, restored or cancelled. The input keeps the
+ * accessible value; the layer is `aria-hidden`. The layer sits where the
+ * input draws its text, inside the input's 1px border. */
+.ui-combobox-display {
+  display: none;
+  pointer-events: none;
+  position: absolute;
+  inset: 1px 2.25rem 1px calc(0.75rem + 1px);
+  align-items: center;
+  /* The size of the input's own text (`text-base`, 1rem on a phone). */
+  font-size: var(--text-base);
+  line-height: 1.25rem;
+  color: var(--color-ink);
+}
+
+@media (width < 40rem) {
+  .ui-combobox-display {
+    font-size: 1rem;
+  }
+}
+
+.ui-combobox-display.ui-combobox-display-inset {
+  top: 0;
+  align-items: flex-start;
+  padding-top: calc(0.875rem + 1px);
+}
+
+.ui-combobox-display > span {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ui-combobox-display > span + span {
+  flex-shrink: 0;
+  margin-left: 0.35em;
+}
+
+/* `Combobox::detail_below` keeps the code to the list's second line. */
+.ui-combobox-display.ui-combobox-display-name-only > span + span {
+  display: none;
+}
+
+[data-hook="Combobox"][data-detailed]:not([data-editing]) [data-combobox-display] {
+  display: flex;
+}
+
+[data-hook="Combobox"][data-detailed]:not([data-editing]) input[role="combobox"] {
+  color: transparent;
+}
+
+/* Focus selects the whole value; keep that selection from painting over the display layer. */
+[data-hook="Combobox"][data-detailed]:not([data-editing]) input[role="combobox"]::selection {
+  background: transparent;
+  color: transparent;
+}
+
+/* A toolbar combobox (`ToolbarControl::combobox`) holds only the text typed
+ * to find a choice, so the choice it stands at is its placeholder, drawn as
+ * a value. */
+[data-filter-control] input[role="combobox"]::placeholder {
+  color: var(--color-ink);
+  opacity: 1;
+}

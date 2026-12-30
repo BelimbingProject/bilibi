@@ -70,7 +70,7 @@ never treated as stored.
    ticked codes joined by `,` (`bilibi_custom_fields::codes_value` reads
    them). The choice vocabulary and its validation stay with the owner.
    Give the editor no width of its own: inside a fact it fills the fact's
-   floating-field box (`[data-fact]` in `assets/css/app.css`). The owner may change the available choices on every render; no client-side vocabulary or separate refresh event is needed.
+   floating-field box (`[data-fact]` in `assets/css/record_facts.css`). The owner may change the available choices on every render; no client-side vocabulary or separate refresh event is needed.
 
 The choice shell retains its editor while active, while a reply is outstanding, or while a refused/unconfirmed draft is kept. An idle shell adopts the latest owner-rendered editor, including background changes; a kept draft is released only by its confirmed save or cancellation. This refreshes both native select options and Combobox choices without replacing the trigger or moving focus. A background patch never acknowledges a pending write or replaces an active
 draft's original value. The live transport sends commits in order and matches

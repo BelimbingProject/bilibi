@@ -3,7 +3,7 @@
   Served by Caddy (scripts/local-https-api.py registers it) when the proxy is up
   but the Bilibi backend is not answering: a rebuild, a restart or a crash.
   Self-contained on purpose: the backend that serves /assets is the thing that
-  is down. Colors are the app's light/dark tokens (apps/base/ui/assets/css/app.css).
+  is down. Colors are the app's light/dark tokens (apps/base/ui/assets/css/theme.css).
   Caddy marks the response with X-Bilibi-Waiting; the script polls the same
   address and reloads once an answer arrives without that header.
   On a server, scripts/install-server.sh renders one copy per instance: it fills

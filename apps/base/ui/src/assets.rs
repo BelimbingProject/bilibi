@@ -351,7 +351,20 @@ fn css() -> Cow<'static, str> {
     source!("app.css", include_str!(env!("BILIBI_EMBEDDED_CSS")))
 }
 fn live_js() -> Cow<'static, str> {
-    let script = source!("live.js", include_str!("../assets/live.js"));
+    // One function cut into files, so they are joined with nothing between.
+    let script = [
+        source!("live.js", include_str!("../assets/live.js")),
+        source!("live_replies.js", include_str!("../assets/live_replies.js")),
+        source!("live_patch.js", include_str!("../assets/live_patch.js")),
+        source!("live_intents.js", include_str!("../assets/live_intents.js")),
+        source!(
+            "live_navigation.js",
+            include_str!("../assets/live_navigation.js")
+        ),
+    ]
+    .iter()
+    .map(AsRef::as_ref)
+    .collect::<String>();
     Cow::Owned(
         script
             .replace(
@@ -378,6 +391,19 @@ fn ui_js() -> Cow<'static, str> {
 fn hooks_js() -> Cow<'static, str> {
     join_scripts(&[
         source!("hooks.js", include_str!("../assets/hooks.js")),
+        source!("code_input.js", include_str!("../assets/code_input.js")),
+        source!("colour_input.js", include_str!("../assets/colour_input.js")),
+        source!("combobox.js", include_str!("../assets/combobox.js")),
+        source!("secrets.js", include_str!("../assets/secrets.js")),
+        source!("disclosure.js", include_str!("../assets/disclosure.js")),
+        source!("widgets.js", include_str!("../assets/widgets.js")),
+        source!("step_up_code.js", include_str!("../assets/step_up_code.js")),
+        source!("clipboard.js", include_str!("../assets/clipboard.js")),
+        source!("date_input.js", include_str!("../assets/date_input.js")),
+        source!("filter_sheet.js", include_str!("../assets/filter_sheet.js")),
+        source!("switch_input.js", include_str!("../assets/switch_input.js")),
+        source!("chat.js", include_str!("../assets/chat.js")),
+        source!("chart_fit.js", include_str!("../assets/chart_fit.js")),
         source!("inline.js", include_str!("../assets/inline.js")),
         source!("upload.js", include_str!("../assets/upload.js")),
         source!("tiling.js", include_str!("../assets/tiling.js")),

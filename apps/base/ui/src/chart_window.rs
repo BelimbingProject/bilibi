@@ -452,7 +452,7 @@ pub(crate) fn format_number(value: f64) -> String {
 }
 
 /// Computed axis margins, height, label positions and visibility for one width.
-/// Mirrored in `ChartFit` (`assets/hooks.js`) so resizing to the card width keeps
+/// Mirrored in `ChartFit` (`assets/chart_fit.js`) so resizing to the card width keeps
 /// 11px axis labels unscaled and free of overlap.
 pub(crate) struct AxisLayout {
     pub(crate) left: f64,

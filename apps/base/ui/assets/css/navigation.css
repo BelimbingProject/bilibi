@@ -1,0 +1,304 @@
+/* Sidebar pin and tile buttons. One utility, not the same 342-byte utility
+ * list on every destination: that list was most of the sidebar's bytes.
+ * `icon_button` with `chrome={:nav}` is the only caller. The box is 24px so
+ * the hit target meets the minimum; the glyph stays the small icon. */
+@utility nav-icon-button {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: calc(var(--spacing) * 6);
+  height: calc(var(--spacing) * 6);
+  border-radius: var(--radius-sm);
+  color: var(--color-ink-muted);
+  opacity: 0%;
+  transition-property: color, background-color, border-color, outline-color, text-decoration-color, fill, stroke, --tw-gradient-from, --tw-gradient-via, --tw-gradient-to, opacity, box-shadow, transform, translate, scale, rotate, filter, -webkit-backdrop-filter, backdrop-filter, display, content-visibility, overlay, pointer-events;
+  transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
+  transition-duration: var(--tw-duration, var(--default-transition-duration));
+
+  @media (pointer: coarse) {
+    opacity: 100%;
+  }
+
+  &:hover {
+    @media (hover: hover) {
+      background-color: var(--color-surface-sunken);
+      color: var(--color-ink);
+    }
+  }
+
+  &:is(:where(.group):hover *) {
+    @media (hover: hover) {
+      opacity: 100%;
+    }
+  }
+
+  &:focus-visible {
+    opacity: 100%;
+    --tw-outline-style: none;
+    outline-style: none;
+    --tw-ring-color: color-mix(in oklab, var(--color-brand-strong) 40%, transparent);
+    --tw-ring-shadow: var(--tw-ring-inset,) 0 0 0 calc(1px + var(--tw-ring-offset-width)) var(--tw-ring-color, currentcolor);
+    box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
+  }
+
+  &:disabled {
+    cursor: not-allowed;
+    color: var(--color-ink-faint);
+    opacity: 50%;
+  }
+}
+
+/* Menu typography & font colors matching Belimbing */
+.app-nav-menu {
+  font-family: var(--font-sans);
+  font-weight: 350;
+  letter-spacing: -0.01em;
+  color: var(--color-link);
+}
+
+.app-nav-menu .app-nav-item,
+.app-nav-menu .app-nav-parent,
+.app-nav-menu .app-nav-container,
+.app-nav-menu .app-nav-parent-link,
+#app-pinned .app-pinned-link {
+  font-weight: 350;
+  font-size: 0.75rem;
+  line-height: 0.875rem;
+  color: var(--color-link);
+}
+
+.app-nav-menu .app-nav-item:hover,
+.app-nav-menu .app-nav-parent:hover,
+.app-nav-menu .app-nav-container:hover,
+.app-nav-menu .app-nav-parent-link:hover,
+#app-pinned .app-pinned-link:hover {
+  color: var(--color-ink);
+}
+
+/* Active menu item styling */
+.app-nav-menu .app-nav-item[aria-current="page"],
+.app-nav-menu .app-nav-parent-link[aria-current="page"] {
+  font-weight: 350;
+  color: var(--color-brand-ink);
+  background-color: var(--color-surface);
+  box-shadow: inset 2px 0 0 var(--color-brand-strong);
+}
+
+/* The current section's words are brand-ink. The caret stays lime: that is
+ * the marker, and lime text on the sidebar is about 2.8:1. */
+.app-nav-menu .app-nav-parent.text-brand-ink,
+.app-nav-menu .app-nav-parent.text-brand-ink .app-nav-container,
+.app-nav-menu .app-nav-parent.text-brand-ink .app-nav-parent-link,
+.app-nav-menu .app-nav-parent.text-brand-ink .app-nav-label {
+  color: var(--color-brand-ink);
+}
+
+.app-nav-menu .app-nav-parent.text-brand-ink .app-nav-caret {
+  color: var(--color-brand-strong);
+}
+
+/* Sidebar rows: the owner's compact reference is the 12/14px type with no
+ * vertical padding, a 15 to 16px row (2026-11-27 build), held at 16px. #1149 added 6px each side
+ * and a 24px minimum, and #1222 only brought that to 5px, so the menu stayed
+ * loose. A coarse pointer gets a 40px tap target instead. */
+.app-nav-menu .app-nav-item,
+.app-nav-menu .app-nav-parent-link,
+.app-nav-menu .app-nav-container {
+  padding-block: 0;
+  min-height: 1rem;
+}
+
+#app-pinned .app-pinned-link {
+  padding-block: 0.25rem;
+  min-height: 1.5rem;
+}
+
+/* Every other menu row keeps a 24px rhythm: one line of 12/14px type with 4px
+ * above and below, so an icon, a chip or a 16px line box still fits. A coarse
+ * pointer gets the 40px tap target for the same row.
+ * The shell browser walkthrough measures the sidebar rows. */
+.ui-menu-item {
+  padding-block: 0.25rem;
+  min-height: 1.5rem;
+  font-size: 0.75rem;
+  line-height: 0.875rem;
+}
+
+/* A colour chip carries a 2px border around its 14px line, so this row needs
+ * 3px above and below to stay 24px. */
+.ui-menu-item.ui-colour-option {
+  padding-block: 0.1875rem;
+}
+
+/* A nested line box must not make the row taller than the row's own type. */
+.ui-menu-item :where(span, div, a, button, label) {
+  line-height: inherit;
+}
+
+@media (pointer: coarse) {
+  .ui-menu-item,
+  .app-nav-menu .app-nav-item,
+  .app-nav-menu .app-nav-parent-link,
+  .app-nav-menu .app-nav-container,
+  #app-pinned .app-pinned-link {
+    min-height: var(--spacing-control);
+  }
+}
+
+.app-nav-menu .app-nav-toggle {
+  width: 1rem;
+  height: 1rem;
+}
+
+@media (pointer: coarse) {
+  .app-nav-menu .app-nav-toggle {
+    width: var(--spacing-control);
+    height: var(--spacing-control);
+  }
+}
+
+/* The pin and tile buttons sit in every sidebar row. Their 24px box set the
+ * row to 24px even while the link stayed 14px, which is the loose menu the
+ * owner saw; keep the box one line tall, and the full tap target on a coarse
+ * pointer. */
+.nav-icon-button {
+  height: 1rem;
+}
+
+.app-nav-tile + .app-nav-pin {
+  margin-inline-start: 0.375rem;
+}
+
+.app-nav-pin[data-pinned="true"] {
+  opacity: 100%;
+  color: var(--color-brand-ink);
+}
+
+.app-nav-menu .app-nav-parent {
+  padding-inline-end: 0;
+}
+
+@media (pointer: coarse) {
+  .nav-icon-button {
+    width: var(--spacing-control);
+    height: var(--spacing-control);
+  }
+}
+
+.app-nav-menu .app-nav-icon {
+  display: none;
+}
+
+.app-nav-menu .app-nav-caret-open {
+  display: none;
+}
+
+.app-nav-menu .app-nav-caret-closed {
+  display: inline;
+}
+
+.app-nav-menu [data-nav-expanded="true"] > .app-nav-parent .app-nav-caret-open {
+  display: inline;
+}
+
+.app-nav-menu [data-nav-expanded="true"] > .app-nav-parent .app-nav-caret-closed {
+  display: none;
+}
+
+#app-pinned .app-pinned-row[draggable="true"] {
+  cursor: grab;
+}
+
+#app-pinned .app-pinned-row[draggable="true"]:active {
+  cursor: grabbing;
+}
+
+#app-pinned .app-pinned-row[data-pinned-dragging="true"] {
+  opacity: 0.4;
+}
+
+#app-pinned .app-pinned-row[data-pinned-drop-target="true"] {
+  box-shadow: inset 0 2px 0 var(--color-brand-strong);
+}
+
+@media (min-width: 1024px) {
+  #app-pinned .app-pinned-row[data-pinned-drop-target="true"] {
+    box-shadow: inset 2px 0 0 var(--color-brand-strong);
+  }
+
+  #app-pinned-items .app-pinned-row[data-pinned-overflow="true"] {
+    display: none;
+  }
+}
+
+/* On touch screens, hovering #app-version cannot open its tooltip
+ * (tapping the Software link navigates away), so Send feedback sits beside
+ * the version link as its own footer button. */
+.app-feedback-touch {
+  display: none;
+}
+
+@media (pointer: coarse) {
+  .app-feedback-touch {
+    display: inline-flex;
+  }
+
+  #app-version-tooltip [data-version-feedback] {
+    display: none;
+  }
+}
+
+/* Authenticated shell chrome. Geometry matches Belimbing: full-width top
+ * bar, persistent menu on wide screens, off-canvas drawer below `lg`.
+ * The AppShell hook writes data attributes; the global reduced-motion
+ * rule above collapses the drawer transition. On `lg+` the toggle hides
+ * the whole menu and its resize handle; below `lg` it opens the drawer.
+ * The toggle shows one of two glyphs, keyed on its `aria-expanded`. */
+@media (max-width: 639px) {
+  #app-topbar-identity:not(:has(#app-company, #app-tenant-choice, [data-instance])) {
+    display: contents;
+  }
+}
+
+@media (min-width: 1024px) {
+  #app-shell[data-sidebar-hidden="true"] #app-sidebar,
+  #app-shell[data-sidebar-hidden="true"] #app-sidebar-drag {
+    display: none;
+  }
+}
+
+#app-sidebar-toggle[aria-expanded="true"] .app-toggle-show,
+#app-sidebar-toggle[aria-expanded="false"] .app-toggle-hide {
+  display: none;
+}
+
+@media (max-width: 1023px) {
+  #app-sidebar {
+    transform: translateX(-100%);
+  }
+
+  #app-shell[data-sidebar-open="false"] #app-sidebar {
+    transform: translateX(-100%);
+    pointer-events: none;
+  }
+
+  #app-shell[data-sidebar-open="true"] #app-sidebar {
+    transform: translateX(0);
+  }
+
+  #app-shell[data-sidebar-open="false"] #app-sidebar-backdrop {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  #app-shell[data-sidebar-open="true"] #app-sidebar-backdrop {
+    opacity: 1;
+  }
+
+  #app-sidebar,
+  #app-sidebar-backdrop {
+    transition-property: transform, opacity;
+    transition-duration: 200ms;
+    transition-timing-function: ease-out;
+  }
+}

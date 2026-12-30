@@ -29,7 +29,7 @@ open shows the refusal instead of a frame.
   an existing frame's `src`.
 - **One scrollbar.** Inside a tile a page scrolls in the framed `#app-content`
   only, and a list page's table takes the tile's height under a sticky heading
-  ("List fill" in `apps/base/ui/assets/css/app.css`). The workspace page itself
+  ("List fill" in `apps/base/ui/assets/css/workspace.css`). The workspace page itself
   never scrolls.
 - **Back leaves the workspace.** A framed page never adds a history entry:
   `apps/base/ui/assets/live.js` replaces its live address changes and turns a

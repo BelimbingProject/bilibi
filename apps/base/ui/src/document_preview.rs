@@ -1,7 +1,7 @@
 //! Shared WYSIWYG document print preview (`templates/document_preview.html`).
 //! Used for quotations, sales orders, delivery orders, invoices, bills, and
 //! purchase orders. The browser print button (`[data-print-button]`) triggers
-//! `window.print()` via `assets/ui.js`, and `@media print` in `app.css` prints
+//! `window.print()` via `assets/ui.js`, and `@media print` in `history_and_print.css` prints
 //! only `[data-print-sheet]`.
 use askama::Template;
 

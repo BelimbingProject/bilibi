@@ -10,7 +10,7 @@ pub const PRODUCT: &str = "Bilibi";
 /// The accent an installation draws its orientation marks in: the top edge of
 /// a card, the current menu item, a selection, the primary button. A fixed
 /// set, because the host's Content Security Policy allows no inline style and
-/// each one is checked in both themes (`assets/css/app.css`, Adopter accent).
+/// each one is checked in both themes (`assets/css/theme.css`, Adopter accent).
 /// None is a status colour (`DESIGN.md`, Tokens).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Accent {
