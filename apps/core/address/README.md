@@ -132,7 +132,7 @@ proof; the shell does so on the first operator page that finds these facts
   commit in place, the four location facts commit together through Apply
   with the version the edit began from. Linked Entities sorts in the URL
   (`linked_sort_by`/`linked_sort_dir`); `?company=` or `?person=` naming a
-  linked owner adds the way back. History is the shared audit embed.
+  linked owner adds the way back. History is on the title row for whoever may edit addresses.
 - `company.addresses` / `person.addresses` embeds: Company and Person detail
   discover them by record kind and pass `company_id`/`person_id`. Attach,
   Create & Attach (both owners: a Person has no employer whose addresses it

@@ -332,6 +332,33 @@ A role gives a capability with a reach: **mine** (`own`), **my team's** (`team`)
 - **Where it shows.** The role page lists each grant's reach beside its key. `base.authz_agent.role_capability.set` and, for an allow, `base.authz_agent.principal_capability.set` take `reach` (`own`, `team`, `all`).
 - Proof: `BILIBI_RECORD_REACH=disposable cargo run -p bilibi-web --example record-reach` (`scripts/run-walkthroughs.sh record-reach`).
 
+## History of a page
+
+**Every page that edits saved records says once whose changes its History shows and who may edit them. A person who may edit sees the changes; the build fails for an editable page that says nothing.**
+
+```rust
+bilibi_authz::page_history!("core/person", SERVICE, ["detail"], Shows::Record {
+    kinds: &["person"], id: "id", editors: Editors::AnyOf { keys: &[UPDATE], table: "persons" },
+});
+```
+
+| `Shows` | For | Who sees it |
+| --- | --- | --- |
+| `Record { kinds, id, editors }` | A page of one record. `id` names the route parameter | `Editors::AnyOf`: a holder of one of the permissions the page's writes need, for a row `table` still holds. `Editors::Owner`: whoever the owner says may edit this record now |
+| `Sets(&[HistorySet…])` | A page that edits a list in place | Each set to whoever holds one of its permissions |
+| `Owner { owner, query }` | Anything the two above cannot say: a company's departments, settings by level | What the owner's `HistoryOwner::trail` returns for this reader |
+| `None("reason")` | A page with nothing to show: each row opens its own page, or it holds only the person's own choices | Nobody |
+
+- Use `AnyOf` only when the permission covers every such record in the tenant. A permission held for one company or with a reach needs `Editors::Owner` or `Shows::Owner`, and the check refuses it in `AnyOf`.
+- An owner treats the address as request input: it checks the tenant, the company and the record, as the write would, and answers `false` or `None` for one the reader may not edit.
+- Decide what the write decides, not only its permission: an address needs every company that uses it, an account administrator may not touch an owner's account. `Trail::hiding(fields)` leaves out what the page itself never shows, such as a recovery address.
+- `TrailSet::of(id)` limits a set to one record and `holding(field, value)` to changes whose values hold the pair. Name each record with the fields its audit values carry.
+- Mark a set whose rows replace a default with `overriding()`, as labels do, so the first one counts as a change. Settings always do.
+- `Reader::Auditor` skips only the edit permission. The audit permission keeps opening everything the page's History covers.
+- `bilibi-web page-writes`, which CI runs on every change to code, checks Platform pages: an editable page without a declaration, a declaration of a page that does not exist, and a permission none of the page's writes needs are refused. A Domain or Extension page is checked once it declares one.
+
+The panel, its AI read and what a reader sees of other modules' rows are in [Audit views](../audit_views/README.md#history-of-a-page).
+
 ## Restrictions on a caller's read connection
 
 `fields::restricted_read(client, scope)` reads the same live field restrictions as `fields::restricted`, using `&dyn bilibi_tenancy::ReadClient`. Use it when a reviewed preview or another owner's transaction supplies that connection. Any restricting role wins, including alongside a grant-all role; named principals receive every restriction in their tenant. The function acquires no pooled connection.
