@@ -11,9 +11,8 @@ pub(super) fn notice(paths: Option<&Paths>, can_manage: bool) -> Result<Html> {
     if !can_manage || paths.is_none_or(Paths::takes_server_tools) {
         return Ok(Html::EMPTY);
     }
-    let mut body = Html::text(
-        "Updates do not change this server's service file and backup job yet. Update the server tools once in a terminal, and every later update includes them. ",
-    );
+    let mut body =
+        Html::text("Updates do not change the service file and backup job of this server yet. ");
     body.push(&render(ActionLink {
         id: "software-server-tools-guide",
         href: GUIDE,

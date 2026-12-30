@@ -474,7 +474,7 @@ impl ReleaseFiles {
             .uploads
             .input(SERVER_FILES, "release-files-server")
             .label("Server files")
-            .hint("Optional. Choose bilibi-server-tools.tar.gz and the bilibi-installer file of the same release, with their .proof.json files if you use an operator key. They update the service file, the server commands and the backup job.");
+            .hint("Optional: choose bilibi-server-tools.tar.gz and the bilibi-installer file of this release, with their .proof.json files when Release trust says Operator key.");
         let mut inputs = render(archive)?;
         inputs.push(&render(proof)?);
         inputs.push(&render(server_files)?);
