@@ -557,7 +557,7 @@ impl UserService {
         let tenant_name: String = row.get(3);
         let owner: bool = row.get(5);
         if owner {
-            let message = crate::tenant_owner::owner_message(
+            let (message, link) = crate::tenant_owner::owner_message(
                 &name,
                 &email,
                 &tenant_name,
@@ -566,7 +566,7 @@ impl UserService {
                 days,
             )
             .map_err(|_| InvitationError::Access(Error::Invalid))?;
-            self.send_invitation_mail(tx, tenant, invitation, message, None);
+            self.send_invitation_mail(tx, tenant, invitation, message, Some(link));
         } else {
             let (message, link) =
                 self.invitation_mail((&name, &email), &tenant_name, None, &raw_token)?;
@@ -1036,9 +1036,42 @@ impl UserService {
         raw_token: &str,
         password: &str,
     ) -> std::result::Result<(i64, String), InvitationError> {
+        self.accept_new_member_invitation_named_with_return(db, raw_token, password, None)
+            .await
+    }
+
+    /// Same acceptance as [`Self::accept_new_member_invitation_with_return`],
+    /// optionally updating the member's display name when they supply one.
+    pub async fn accept_new_member_invitation_named_with_return(
+        &self,
+        db: &mut Db,
+        raw_token: &str,
+        password: &str,
+        chosen_name: Option<&str>,
+    ) -> std::result::Result<(i64, String), InvitationError> {
         if !token_shaped(raw_token) {
             return Err(InvitationError::Link);
         }
+        let chosen_name = match chosen_name.map(str::trim).filter(|name| !name.is_empty()) {
+            Some(name) => Some(
+                bilibi_person::validate_person(&bilibi_person::PersonInput {
+                    name: name.to_owned(),
+                    kind: bilibi_person::PersonKind::Human,
+                    email: None,
+                    phone: None,
+                })
+                .map_err(|errors| {
+                    InvitationError::Validation(
+                        errors
+                            .into_iter()
+                            .map(|error| field_error("name", error.message))
+                            .collect(),
+                    )
+                })?
+                .name,
+            ),
+            None => None,
+        };
         if let Err(error) = check_policy(password) {
             return Err(InvitationError::Validation(vec![field_error(
                 "password",
@@ -1091,10 +1124,28 @@ impl UserService {
         }
         let invitation = match match existing {
             Some(identity) => {
-                finish_orphan_acceptance(&mut tx, raw_token, tenant, user, identity, hash).await
+                finish_orphan_acceptance(
+                    &mut tx,
+                    raw_token,
+                    tenant,
+                    user,
+                    identity,
+                    hash,
+                    chosen_name,
+                )
+                .await
             }
             None => {
-                finish_new_acceptance(&mut tx, raw_token, tenant, user, email.clone(), hash).await
+                finish_new_acceptance(
+                    &mut tx,
+                    raw_token,
+                    tenant,
+                    user,
+                    email.clone(),
+                    hash,
+                    chosen_name,
+                )
+                .await
             }
         } {
             Ok(invitation) => invitation,
@@ -1212,6 +1263,7 @@ async fn finish_new_acceptance(
     user: i64,
     email: String,
     hash: String,
+    chosen_name: Option<String>,
 ) -> Result<i64> {
     let token_hash = digest(raw_token);
     tx.mutate(move |sql| {
@@ -1237,12 +1289,16 @@ async fn finish_new_acceptance(
                 .get(0);
             let changed = sql
                 .execute(
-                    "UPDATE users SET identity_id=$3,status='active',version=version+1,updated_at=now() WHERE tenant_id=$1 AND id=$2 AND status='invited' AND identity_id IS NULL AND deleted_at IS NULL",
-                    &[&tenant, &user, &identity],
+                    "UPDATE users SET identity_id=$3,name=COALESCE($4,name),status='active',version=version+1,updated_at=now() WHERE tenant_id=$1 AND id=$2 AND status='invited' AND identity_id IS NULL AND deleted_at IS NULL",
+                    &[&tenant, &user, &identity, &chosen_name],
                 )
                 .await?;
             if changed != 1 {
                 return Err(Error::NotFound);
+            }
+            let mut user_new = json!({"status": "active", "identity_id": identity});
+            if let Some(name) = chosen_name {
+                user_new["name"] = json!(name);
             }
             Ok((
                 invitation,
@@ -1261,7 +1317,7 @@ async fn finish_new_acceptance(
                         kind: "user".into(),
                         id: user,
                         old: json!({"status": "invited"}),
-                        new: json!({"status": "active", "identity_id": identity}),
+                        new: user_new,
                     },
                     Change {
                         kind: "user.invitation".into(),
@@ -1345,6 +1401,7 @@ async fn finish_orphan_acceptance(
     user: i64,
     identity: i64,
     hash: String,
+    chosen_name: Option<String>,
 ) -> Result<i64> {
     let token_hash = digest(raw_token);
     tx.mutate(move |sql| {
@@ -1370,9 +1427,9 @@ async fn finish_orphan_acceptance(
                 .get(0);
             let changed = sql
                 .execute(
-                    "UPDATE users SET identity_id=$3,status='active',version=version+1,updated_at=now()
+                    "UPDATE users SET identity_id=$3,name=COALESCE($4,name),status='active',version=version+1,updated_at=now()
                      WHERE tenant_id=$1 AND id=$2 AND status='invited' AND identity_id IS NULL AND deleted_at IS NULL",
-                    &[&tenant, &user, &identity],
+                    &[&tenant, &user, &identity, &chosen_name],
                 )
                 .await?;
             if changed != 1 {

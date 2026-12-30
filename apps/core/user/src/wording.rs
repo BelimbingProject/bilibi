@@ -37,10 +37,12 @@ impl UserService {
         } else {
             "reissue_closing"
         };
-        let days = days.map(|days| days.to_string());
+        let days_text = days.map(|days| days.to_string());
+        let days_unit = days.map(|days| if days == 1 { "day" } else { "days" });
         let mut values = vec![("workspace_name", Value::Text(tenant_name))];
-        if let Some(days) = &days {
+        if let (Some(days), Some(unit)) = (&days_text, days_unit) {
             values.push(("days", Value::Text(days)));
+            values.push(("days_unit", Value::Text(unit)));
         }
         let wording = self.templates.platform_wording(INVITATION, &values)?;
         let link = format!("{}/accept/{token}", self.origin);
@@ -143,15 +145,16 @@ template!(
         variables: &[
             Variable::text("workspace_name", "Workspace name", "Example Trading", &["subject", "intro"]),
             Variable::optional_text("days", "Days the link works", "7", &["closing"]),
+            Variable::optional_text("days_unit", "Unit for days", "days", &["closing"]),
         ],
         base_language: "en",
         defaults: &[DefaultText {
             language: "en",
-            version: "1",
+            version: "2",
             slots: &[
                 ("subject", "You're invited to {{workspace_name}}"),
                 ("intro", "You are invited to join {{workspace_name}}.\n\nOpen this link to accept:"),
-                ("closing", "The link works once and expires in {{days}} day(s). If you did not expect this, you can ignore this email."),
+                ("closing", "The link works once and expires in {{days}} {{days_unit}}. If you did not expect this, you can ignore this email."),
                 ("reissue_closing", "The link works once. If you did not expect this, you can ignore this email."),
             ],
         }],

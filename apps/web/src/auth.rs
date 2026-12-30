@@ -1533,6 +1533,8 @@ pub async fn invitation_page(
 
 #[derive(Deserialize)]
 pub struct InvitationSubmission {
+    #[serde(rename = "invitation[name]", default)]
+    name: String,
     #[serde(rename = "invitation[password]", default)]
     password: String,
     #[serde(rename = "invitation[password_confirmation]", default)]
@@ -1580,6 +1582,7 @@ pub async fn accept_invitation(
     let mut form = InvitationForm {
         tenant_name: invitation.tenant_name.clone(),
         new_sign_in: !invitation.existing_sign_in,
+        name: submission.name.clone(),
         ..InvitationForm::default()
     };
     if form.new_sign_in {
@@ -1596,7 +1599,12 @@ pub async fn accept_invitation(
     }
     let accepted = if form.new_sign_in {
         app.user
-            .accept_new_member_invitation_with_return(db, &raw_token, &submission.password)
+            .accept_new_member_invitation_named_with_return(
+                db,
+                &raw_token,
+                &submission.password,
+                Some(&submission.name),
+            )
             .await
             .map(|(_, email)| Some(email))
     } else {
@@ -1666,11 +1674,15 @@ pub async fn accept_invitation(
             .await
         }
         Err(InvitationError::Validation(errors)) => {
-            form.password_errors = errors
-                .into_iter()
-                .filter(|error| error.field == "password")
-                .map(|error| error.message)
-                .collect();
+            for error in errors {
+                match error.field {
+                    "name" => form
+                        .name_errors
+                        .push(bilibi_ui::error_sentence("Your name", &error.message)),
+                    "password" => form.password_errors.push(error.message),
+                    _ => {}
+                }
+            }
             invitation_card(db, &app, &form, StatusCode::UNPROCESSABLE_ENTITY).await
         }
         Err(InvitationError::Link) => invitation_unavailable(db, &app, &raw_token).await,

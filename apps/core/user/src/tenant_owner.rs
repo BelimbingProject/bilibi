@@ -73,7 +73,8 @@ pub(crate) enum OwnerGrant<'a> {
 }
 
 /// The owner invitation email, the same from the server command, the Tenants
-/// page and an agent.
+/// page and an agent. Returns the message and its one-time URL so mail
+/// renderers add a matching HTML action.
 pub(crate) fn owner_message(
     name: &str,
     email: &str,
@@ -81,14 +82,21 @@ pub(crate) fn owner_message(
     origin: &str,
     raw_token: &str,
     days: i32,
-) -> std::result::Result<Message, bilibi_mail::Error> {
-    Ok(Message::text(
+) -> std::result::Result<(Message, String), bilibi_mail::Error> {
+    let link = format!("{origin}/accept/{raw_token}");
+    let lifetime = if days == 1 {
+        "1 day".to_owned()
+    } else {
+        format!("{days} days")
+    };
+    let message = Message::text(
         Address::new(Some(name), email)?,
-        "You're invited to become a tenant owner",
+        format!("You're invited to set up {tenant_name}"),
         format!(
-            "You are invited to become the owner of {tenant_name}.\n\nOpen this link to set up your sign-in:\n\n{origin}/accept/{raw_token}\n\nThe link works once and expires in {days} days. If you did not expect this, you can ignore this email.\n"
+            "You are invited to set up {tenant_name} as its owner.\n\nOpen this link to set up your sign-in:\n\n{link}\n\nThe link works once and expires in {lifetime}. If you did not expect this, you can ignore this email.\n"
         ),
-    ))
+    );
+    Ok((message, link))
 }
 
 impl UserService {
@@ -211,10 +219,17 @@ impl UserService {
             } else {
                 pending.as_ref().ok_or(Error::Internal)?.get(4)
             };
-            let message = owner_message(&name, &email, tenant_name, origin, &raw_token, days)?;
+            let (message, link) =
+                owner_message(&name, &email, tenant_name, origin, &raw_token, days)?;
             let rendered = match self
                 .mailer
-                .render_with_brand_on(sql.client(), &message, &loaded_brand, attempt == 0)
+                .render_linked_with_brand_on(
+                    sql.client(),
+                    &message,
+                    &loaded_brand,
+                    attempt == 0,
+                    Some(&link),
+                )
                 .await?
             {
                 BrandedRender::Ready(rendered) => rendered,
