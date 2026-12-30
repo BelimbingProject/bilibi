@@ -89,9 +89,15 @@ pub(crate) fn owner_message(
     } else {
         format!("{days} days")
     };
+    let full_subject = format!("You're invited to set up {tenant_name}");
+    let subject = if full_subject.len() <= 200 {
+        full_subject
+    } else {
+        "You're invited to set up your workspace".to_owned()
+    };
     let message = Message::text(
         Address::new(Some(name), email)?,
-        format!("You're invited to set up {tenant_name}"),
+        subject,
         format!(
             "You are invited to set up {tenant_name} as its owner.\n\nOpen this link to set up your sign-in:\n\n{link}\n\nThe link works once and expires in {lifetime}. If you did not expect this, you can ignore this email.\n"
         ),
