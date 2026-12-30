@@ -13,6 +13,7 @@
 //! change.
 mod agent_operations;
 mod contributions;
+mod history;
 mod model;
 mod publish;
 mod resolve;

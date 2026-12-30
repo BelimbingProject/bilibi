@@ -35,7 +35,7 @@ pub(crate) fn bind(users: Arc<UserService>) -> bilibi_module_registry::Result<()
     })
 }
 
-fn users() -> bilibi_agent_api::Result<&'static Arc<UserService>> {
+pub(crate) fn users() -> bilibi_agent_api::Result<&'static Arc<UserService>> {
     USERS.get().ok_or_else(|| Error::Internal.into())
 }
 

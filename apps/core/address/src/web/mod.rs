@@ -23,9 +23,6 @@ use serde_json::Value;
 use std::{collections::HashMap, sync::Arc};
 
 pub const SERVICE: &str = "core/address.pages";
-/// The record-history embed, shown when the reader may list audit logs.
-const HISTORY_EMBED: &str = "audit.record-history";
-const AUDIT_LIST: &str = "admin.audit.log.list";
 
 #[derive(Clone)]
 pub struct Pages {

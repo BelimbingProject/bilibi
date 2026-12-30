@@ -382,3 +382,20 @@ inventory::submit! { bilibi_module_registry::Ready {
         })
         .map_err(|_| RegistryError::Service("duplicate schedule agent binding".into())),
 } }
+
+bilibi_authz::page_history!(
+    "base/schedule_agent",
+    PAGES,
+    ["board"],
+    bilibi_authz::history::Shows::Sets(&[
+        job("base/schedule.timing", "Time"),
+        job("base/schedule.suppression", "Pause"),
+        job("base/schedule.review", "Job"),
+        job("base/settings", "Days to keep runs")
+            .holding(&[("scope", "global"), ("key", bilibi_schedule::KEEP_DAYS)]),
+    ])
+);
+/// One kind of change to the scheduled jobs, headed by the job's key.
+const fn job(kind: &'static str, title: &'static str) -> bilibi_authz::history::HistorySet {
+    bilibi_authz::history::HistorySet::new(kind, title, &["key"], &[MANAGE])
+}

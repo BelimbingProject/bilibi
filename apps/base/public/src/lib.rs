@@ -355,3 +355,16 @@ bilibi_menu::contribute!(
         .requires(bilibi_menu::Requirement::Capability(VIEW))
         .order(56)
 );
+
+use bilibi_authz::history::{HistorySet, Shows};
+bilibi_authz::page_history!(
+    "base/public",
+    PAGES,
+    ["site"],
+    Shows::Sets(&[HistorySet::new(
+        "public.site",
+        "Public site",
+        &[],
+        &[MANAGE]
+    )])
+);

@@ -13,6 +13,7 @@ mod duplicates;
 mod eligibility;
 mod facts;
 mod field_contributions;
+mod history;
 mod identity_directory;
 mod list_fields;
 pub use list_fields::FieldFilter;

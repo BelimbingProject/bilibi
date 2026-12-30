@@ -69,3 +69,21 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
     contracts: &[("publish_layout", agent::PUBLISH), ("confirm_delete_layout", agent::WITHDRAW)],
     pending: bilibi_module_registry::contributions::Pending::None,
 }) }
+
+bilibi_authz::page_history!(
+    "base/tiling",
+    "base/tiling.pages",
+    ["index"],
+    bilibi_authz::history::Shows::None(
+        "A person's own workspace, which nobody else sees or changes."
+    )
+);
+bilibi_authz::page_history!(
+    "base/tiling",
+    "base/tiling.pages",
+    ["shared_layouts"],
+    bilibi_authz::history::Shows::Owner {
+        owner: &layouts::SharedHistory,
+        query: &[],
+    }
+);

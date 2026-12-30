@@ -4,6 +4,7 @@
 //! suppressions page its list pattern (Core Person).
 mod agent_operations;
 mod contributions;
+mod history;
 mod model;
 mod portal;
 mod privacy;

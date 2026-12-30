@@ -1,5 +1,5 @@
 //! Tab selection, slot routing, tab bar, and dialogs for `/contacts/{id}`.
-use super::{render, Pages, HISTORY_ANCHOR};
+use super::{render, Pages};
 use crate::PersonId;
 use bilibi_database::{Db, Result};
 use bilibi_tenancy::Scope;
@@ -120,7 +120,6 @@ pub(super) async fn plan_panels(
     id: PersonId,
     requested: DetailTab,
 ) -> Result<PanelPlan> {
-    let mut history_panel = None;
     let mut tab_panels: Vec<(DetailTab, u8, PanelSpec)> = Vec::new();
     let id_text = id.get().to_string();
     for panel in &pages.person_panels {
@@ -132,18 +131,7 @@ pub(super) async fn plan_panels(
             ("id".into(), id_text.clone()),
             ("kinds".into(), "person".into()),
         ]);
-        // The record-history panel accepts exactly panel/kinds/id
-        // (`bilibi_audit_views::history`); the Person panels also
-        // read the person under their own name.
-        if panel.anchor == HISTORY_ANCHOR {
-            history_panel = Some(PanelSpec {
-                id: panel.anchor.clone(),
-                embed: panel.embed.clone(),
-                path,
-                query: HashMap::new(),
-            });
-            continue;
-        }
+        // The Person panels also read the person under their own name.
         path.insert("person_id".into(), id_text.clone());
         let (tab, rank) = tab_and_rank(panel.slot);
         tab_panels.push((
@@ -175,9 +163,6 @@ pub(super) async fn plan_panels(
     };
 
     let mut mounted_panels = Vec::new();
-    if let Some(history) = history_panel {
-        mounted_panels.push(history);
-    }
     let mut tab_panel_ids = Vec::new();
     for (tab, _, spec) in tab_panels {
         if tab == active_tab {

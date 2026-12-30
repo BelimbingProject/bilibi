@@ -620,3 +620,42 @@ inventory::submit! {
         registry::check_marks(privacy.stores)
     } }
 }
+
+bilibi_authz::page_history!(
+    "base/privacy",
+    web::SERVICE,
+    ["request"],
+    bilibi_authz::history::Shows::Record {
+        kinds: &[requests::REQUEST_KIND],
+        id: "id",
+        editors: bilibi_authz::history::Editors::AnyOf {
+            keys: &[REQUEST_RECEIVE, REQUEST_APPROVE],
+            table: "base_privacy_requests",
+        },
+    }
+);
+bilibi_authz::page_history!(
+    "base/privacy",
+    web::SERVICE,
+    ["holds"],
+    bilibi_authz::history::Shows::Sets(&[bilibi_authz::history::HistorySet::new(
+        holds::RECORD_KIND,
+        "Hold",
+        &["reason"],
+        &[HOLD_MANAGE]
+    )])
+);
+bilibi_authz::page_history!(
+    "base/privacy",
+    web::SERVICE,
+    ["requests"],
+    bilibi_authz::history::Shows::None("Each row opens a page with its own History.")
+);
+bilibi_authz::page_history!(
+    "base/privacy",
+    web::SERVICE,
+    ["retention"],
+    bilibi_authz::history::Shows::None(
+        "Shows how long records are kept; the settings page changes it."
+    )
+);

@@ -1,5 +1,6 @@
 //! Shared product identity and dated selling prices. Contract: README.md; ADR 22.
 mod facade;
+mod history;
 mod operations;
 mod panels;
 mod records;

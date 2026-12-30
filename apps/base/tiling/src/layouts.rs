@@ -404,3 +404,34 @@ bilibi_menu::contribute!(
     .requires(bilibi_menu::Requirement::Capability(PUBLISH))
     .order(50)
 );
+
+/// The History of the shared workspaces: those of the company the reader works
+/// in, which is the company the page lists and whose permission it asks.
+pub(crate) struct SharedHistory;
+impl bilibi_authz::history::HistoryOwner for SharedHistory {
+    fn trail<'a>(
+        &'a self,
+        db: &'a bilibi_database::Db,
+        scope: &'a Scope,
+        _address: &'a std::collections::BTreeMap<String, String>,
+        reader: bilibi_authz::history::Reader,
+    ) -> bilibi_tenancy::ProofFuture<'a, Option<bilibi_authz::history::Trail>> {
+        use bilibi_authz::history::{holds_any, Reader, Trail, TrailSet};
+        Box::pin(async move {
+            let Some(company) = scope.current_company() else {
+                return Ok(None);
+            };
+            if reader == Reader::Editor && !holds_any(db, scope, &[PUBLISH]).await? {
+                return Ok(None);
+            }
+            Ok(Trail::sets(vec![TrailSet::new(
+                "base/settings",
+                "Shared workspaces",
+                &[],
+            )
+            .holding("scope", "company")
+            .holding("scope_id", company.get())
+            .holding("key", SHARED)]))
+        })
+    }
+}

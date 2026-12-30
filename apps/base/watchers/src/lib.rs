@@ -304,3 +304,24 @@ bilibi_menu::contribute!(
         .requires(bilibi_menu::Requirement::Capability(VIEW))
         .order(63)
 );
+
+bilibi_authz::page_history!(
+    "base/watchers",
+    PAGES,
+    ["show"],
+    bilibi_authz::history::Shows::Record {
+        // A version's own entries are under its ID; the page lists the versions.
+        kinds: &["base/watchers.watcher", "base/watchers.activation"],
+        id: "id",
+        editors: bilibi_authz::history::Editors::AnyOf {
+            keys: &[MANAGE, APPROVE],
+            table: "base_watchers",
+        },
+    }
+);
+bilibi_authz::page_history!(
+    "base/watchers",
+    PAGES,
+    ["index"],
+    bilibi_authz::history::Shows::None("Each row opens a page with its own History.")
+);

@@ -160,3 +160,10 @@ webhook_setting!(
     "Webhook read timeout",
     "Longest wait, in milliseconds, to receive a webhook's content."
 );
+
+bilibi_authz::page_history!(
+    "base/integration",
+    "base/integration.pages",
+    ["exchanges", "exchange"],
+    bilibi_authz::history::Shows::None("A log of calls to other systems, which nobody edits.")
+);

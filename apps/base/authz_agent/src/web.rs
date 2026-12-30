@@ -22,12 +22,12 @@ use bilibi_ui::{
     list_state::FILTERS_FORM,
     page::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
-        PageFuture, PageRequest, PanelSpec,
+        PageFuture, PageRequest,
     },
     params, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Choice, ColumnsOutcome,
     ConfirmDialog, Filter, FilterToolbar, FlashMap, FlexRow, FlexTable, Header, Html, ListColumns,
-    ListSpec, ListState, LivePanelAnchor, SectionHeading, SortDir, StatusKind, Tab, TableEmpty,
-    Tabs, ToolbarControl, NO_FLASH,
+    ListSpec, ListState, SectionHeading, SortDir, StatusKind, Tab, TableEmpty, Tabs,
+    ToolbarControl, NO_FLASH,
 };
 use rows::{EventRow, ScheduleRow};
 use serde_json::{json, Value};
@@ -38,11 +38,6 @@ use std::{
 
 pub const PAGES: &str = "base/authz_agent.automation-pages";
 pub const PATH: &str = "/authz/automation";
-/// The standard History control the page mounts in its header.
-const HISTORY_PANEL: &str = "automation-history";
-const HISTORY_EMBED: &str = "audit.record-history";
-/// Both consent and system-principal changes are written under this kind.
-const HISTORY_KIND: &str = "authz.system_principal";
 /// The page's views; the first is the default and leaves `tab` out of the address.
 const TABS: [(&str, &str); 3] = [
     ("schedules", "Cron jobs"),
@@ -603,7 +598,6 @@ impl State {
         let facts = self.pages.facts(db, scope).await?;
         let header = render(Header {
             title: Html::text("Automation access"),
-            actions: render(LivePanelAnchor { id: HISTORY_PANEL })?,
             ..Header::default()
         })?;
         let tabs = self.tabs()?;
@@ -705,31 +699,6 @@ impl LiveState<Scope, Error> for State {
                 ..LiveBody::default()
             })
         })
-    }
-
-    /// The History control in the header reads this page's own audit trail:
-    /// every allow, deny, clear or withdraw written under the one kind.
-    fn panels(&self) -> Vec<PanelSpec> {
-        vec![PanelSpec {
-            id: HISTORY_PANEL.into(),
-            embed: HISTORY_EMBED.into(),
-            path: HashMap::from([
-                ("panel".into(), HISTORY_PANEL.into()),
-                ("kinds".into(), HISTORY_KIND.into()),
-            ]),
-            query: HashMap::from([
-                ("title".into(), "Automation access changes".into()),
-                (
-                    "records".into(),
-                    json!([{
-                        "kind": HISTORY_KIND,
-                        "title": "Automation access",
-                        "name": ["principal", "capability"],
-                    }])
-                    .to_string(),
-                ),
-            ]),
-        }]
     }
 }
 

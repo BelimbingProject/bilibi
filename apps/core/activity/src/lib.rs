@@ -10,6 +10,7 @@ mod feed;
 mod follow_up;
 mod guest_person;
 mod guest_reminders;
+mod history;
 mod ics;
 mod imminent;
 mod invitations;

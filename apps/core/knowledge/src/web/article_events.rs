@@ -2,16 +2,15 @@
 use super::{
     article::{
         can_edit_revision, field_label, format_questions, parse_questions, ArticlePage,
-        LocalizeModal, HISTORY_ANCHOR, INLINE_FIELDS,
+        LocalizeModal, INLINE_FIELDS,
     },
     article_path, event, event_revision, parse_revision_key, Refusal, INDEX, UPLOAD_FILES,
 };
-use crate::{Revision, ARTICLE_RECORD};
+use crate::Revision;
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{page::*, params, CommitStatus, StatusKind, Uploads};
 use serde_json::{json, Value};
-use std::collections::HashMap;
 
 fn revision_action(value: &Value) -> Result<(&str, (i64, i64))> {
     let (action, key) = value["key"]
@@ -652,19 +651,6 @@ impl LiveState<Scope, Error> for ArticlePage {
             }
             self.view(request.db, request.scope).await
         })
-    }
-
-    fn panels(&self) -> Vec<PanelSpec> {
-        vec![PanelSpec {
-            id: HISTORY_ANCHOR.into(),
-            embed: "audit.record-history".into(),
-            path: HashMap::from([
-                ("panel".into(), HISTORY_ANCHOR.into()),
-                ("kinds".into(), ARTICLE_RECORD.into()),
-                ("id".into(), self.article_id.to_string()),
-            ]),
-            query: HashMap::new(),
-        }]
     }
 
     fn uploads(&mut self) -> Option<&mut Uploads> {

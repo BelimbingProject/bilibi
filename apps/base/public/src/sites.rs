@@ -695,6 +695,16 @@ impl Public {
             )
             .await?;
         let before = site_row(tx.sql(), tenant).await?;
+        // Every start of a development site binds the same name again.
+        if let Some(site) = before.as_ref().filter(|site| {
+            (site.enabled || !on)
+                && site
+                    .hostnames
+                    .iter()
+                    .any(|host| host.primary && host.name == name)
+        }) {
+            return Ok(Ok(site.clone()));
+        }
         let title: String = tx
             .sql()
             .query_opt(

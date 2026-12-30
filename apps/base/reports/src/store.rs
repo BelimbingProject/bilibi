@@ -282,3 +282,31 @@ pub async fn roles(sql: &impl GenericClient, tenant: i64) -> Result<Vec<(i64, St
         .map(|row| (row.get(0), row.get(1)))
         .collect())
 }
+
+/// Only a report's author changes it, so only the author has its History.
+pub(crate) struct Author;
+impl bilibi_authz::history::RecordEditors for Author {
+    fn may_edit<'a>(
+        &'a self,
+        db: &'a bilibi_database::Db,
+        scope: &'a bilibi_tenancy::Scope,
+        id: &'a str,
+    ) -> bilibi_tenancy::ProofFuture<'a, bool> {
+        Box::pin(async move {
+            let Ok(id) = id.parse::<i64>() else {
+                return Ok(false);
+            };
+            if !bilibi_authz::history::holds_any(db, scope, &[crate::AUTHOR]).await? {
+                return Ok(false);
+            }
+            let client = db.get().await?;
+            Ok(client
+                .query_opt(
+                    "SELECT 1 FROM base_reports WHERE tenant_id=$1 AND id=$2 AND owner_id=$3",
+                    &[&scope.tenant(), &id, &scope.user()],
+                )
+                .await?
+                .is_some())
+        })
+    }
+}

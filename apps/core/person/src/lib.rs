@@ -5,6 +5,7 @@ mod contributions;
 mod custom;
 mod directory;
 mod files;
+mod history;
 mod identity;
 mod identity_directory;
 mod model;

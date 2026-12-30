@@ -285,6 +285,27 @@ async fn set_row(client: &(impl GenericClient + Sync), tenant: i64, code: &str) 
         installation: row.get(6),
     })
 }
+/// The ID of the calendar `code` names for `tenant`.
+pub(crate) async fn own_calendar(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    code: &str,
+) -> Result<i64> {
+    Ok(calendar_row(client, tenant, code).await?.id)
+}
+/// The ID of the holiday set `code` names, when `tenant` keeps it, and whether
+/// every tenant reads it.
+pub(crate) async fn own_set(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    code: &str,
+) -> Result<(i64, bool)> {
+    let set = set_row(client, tenant, code).await?;
+    if set.tenant != tenant {
+        return Err(Error::NotFound);
+    }
+    Ok((set.id, set.installation))
+}
 /// The stored row a record page is about, for the columns a person adds to
 /// its lists. The set may be an installation-wide one.
 pub(crate) async fn calendar_id(

@@ -236,6 +236,7 @@ inventory::submit! { bilibi_module_registry::Module {
             display:services.get("base/datetime.display")?,locales:services.get("base/locale.locales")?,
         }))))
     }},bilibi_module_registry::Service{id:"base/workflow.approval-pages",factory:|services|{
+        approval_web::bind_history(services.get("base/workflow.engine")?, services.get("base/tenancy.parties")?)?;
         Ok(Arc::new(bilibi_ui::page::PageService::<Scope,bilibi_database::Error>(Arc::new(approval_web::Pages{ views: services.get(bilibi_grid::PAGE_VIEWS)?,
             engine:services.get("base/workflow.engine")?,contracts:services.get("base/agent_api.pages")?,
             parties:services.get("base/tenancy.parties")?,directory:services.get("base/principal_directory.directory")?,display:services.get("base/datetime.display")?,locales:services.get("base/locale.locales")?,

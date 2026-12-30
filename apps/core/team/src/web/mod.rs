@@ -208,7 +208,6 @@ pub(crate) struct Record {
     companies: Vec<Choice>,
     /// The team and its sub-teams, never offered as its parent.
     not_parents: BTreeSet<i64>,
-    history: bool,
     /// When each member on the page joined, as the reader reads dates.
     added: BTreeMap<i64, bilibi_ui::flex_table::Instant>,
 }
@@ -281,13 +280,6 @@ fn text<'a>(v: &'a Value, key: &str) -> &'a str {
 }
 fn form_values(v: &Value, ns: &str) -> Result<HashMap<String, String>> {
     params::form_values_checked(v, ns, params::FIELD_LIMIT).map_err(Error::refused)
-}
-fn permitted<T>(result: Result<T>) -> Result<bool> {
-    match result {
-        Ok(_) => Ok(true),
-        Err(Error::Forbidden | Error::NotFound) => Ok(false),
-        Err(e) => Err(e),
-    }
 }
 pub(crate) fn summary(prefix: &str, errors: &BTreeMap<String, Vec<String>>) -> Result<Html> {
     summary_named(prefix, errors, label_of)
@@ -671,22 +663,6 @@ impl State {
     }
 }
 impl LiveState<Scope, Error> for State {
-    fn panels(&self) -> Vec<PanelSpec> {
-        match &self.record {
-            Some(record) if record.history => vec![PanelSpec {
-                id: "team-record-history".into(),
-                embed: "audit.record-history".into(),
-                path: [
-                    ("panel".into(), "team-record-history".into()),
-                    ("kinds".into(), "team,team_member,team_role".into()),
-                    ("id".into(), record.team.id.to_string()),
-                ]
-                .into(),
-                query: HashMap::new(),
-            }],
-            _ => Vec::new(),
-        }
-    }
     fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             // Refresh permissions before processing a stale page's events.

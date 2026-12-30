@@ -10,7 +10,7 @@ use bilibi_agent_api::{
 };
 use bilibi_database::Error;
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
-use bilibi_tenancy::Scope;
+use bilibi_tenancy::{OrganisationSearch, PartyProofs, Scope};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -18,11 +18,13 @@ use std::{
 };
 
 pub(crate) const KEY: &str = "base.labels.customisations.discover";
+const MAX_COMPANIES: usize = 500;
 const DEFAULT_PAGE_SIZE: u64 = 25;
 
 struct Bound {
     registry: Arc<Registry>,
     sections: Vec<(&'static str, &'static CustomisationSection)>,
+    parties: Arc<PartyProofs>,
 }
 static BOUND: OnceLock<Bound> = OnceLock::new();
 
@@ -32,6 +34,7 @@ static BOUND: OnceLock<Bound> = OnceLock::new();
 pub(crate) fn bind(
     registry: Arc<Registry>,
     sections: Vec<(&'static str, &'static CustomisationSection)>,
+    parties: Arc<PartyProofs>,
 ) -> bilibi_module_registry::Result<()> {
     let kind = |key: &str| registry.operations.get(key).map(|op| op.definition.kind());
     let safe_write = |key: &str| {
@@ -68,8 +71,55 @@ pub(crate) fn bind(
         }
     }
     BOUND
-        .set(Bound { registry, sections })
+        .set(Bound {
+            registry,
+            sections,
+            parties,
+        })
         .map_err(|_| RegistryError::Service("duplicate customisation discovery binding".into()))
+}
+
+/// Every contributed section, once bound.
+pub(crate) fn sections() -> Vec<&'static CustomisationSection> {
+    BOUND.get().map_or_else(Vec::new, |bound| {
+        bound.sections.iter().map(|(_, section)| *section).collect()
+    })
+}
+/// The companies for which the reader may change what `capability` covers, as
+/// an owner's write proves it: the one they work in, or every one with the
+/// tenant-wide company right.
+pub(crate) async fn reached(
+    db: &bilibi_database::Db,
+    scope: &Scope,
+    capability: &str,
+) -> bilibi_database::Result<Vec<i64>> {
+    let Some(bound) = BOUND.get() else {
+        return Ok(Vec::new());
+    };
+    let client = db.get().await?;
+    let companies = bound
+        .parties
+        .selectable_organisations(
+            &**client,
+            scope,
+            capability,
+            OrganisationSearch {
+                text: "",
+                limit: MAX_COMPANIES,
+                among: None,
+            },
+        )
+        .await?;
+    Ok(companies.iter().map(|company| company.id.get()).collect())
+}
+/// The capability an operation needs.
+pub(crate) fn capability(operation: &str) -> Option<&'static str> {
+    BOUND
+        .get()?
+        .registry
+        .operations
+        .get(operation)
+        .map(|operation| operation.definition.capability)
 }
 
 impl Bound {

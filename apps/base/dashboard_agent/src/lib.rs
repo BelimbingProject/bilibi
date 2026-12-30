@@ -40,7 +40,7 @@ fn owner() -> bilibi_agent_api::Result<&'static Arrangements> {
 }
 inventory::submit! { Module {
     id: ID, layer: Layer::Base,
-    dependencies: &["base/agent_api","base/dashboard","base/database","base/labels","base/module_registry","base/tenancy","base/ui"],
+    dependencies: &["base/agent_api","base/authz","base/dashboard","base/database","base/labels","base/module_registry","base/tenancy","base/ui"],
     migrations: &[], services: &[bilibi_module_registry::Service { id: PAGE, factory: |services| {
         Ok(Arc::new(PageService::<Scope, Error>(Arc::new(DashboardPage::new(
             services.get(ARRANGEMENTS)?,
@@ -294,3 +294,12 @@ inventory::submit! { Contribution::new(bilibi_labels::SECTIONS, "base/dashboard_
 inventory::submit! { Contribution::new(bilibi_agent_api::page::PAGE_BINDINGS, "base.dashboard_agent.customisations_restore", provenance!(), &bilibi_agent_api::page::PageBinding {
     service:"base/labels.customisations", event:UNDO, contract:RESTORE,
 }) }
+
+bilibi_authz::page_history!(
+    "base/dashboard_agent",
+    PAGE,
+    ["index"],
+    bilibi_authz::history::Shows::None(
+        "A person's own dashboard, which nobody else sees or changes."
+    )
+);

@@ -206,7 +206,6 @@ impl Pages {
             duplicate_likely: false,
             pending: None,
             pending_activity: None,
-            history: false,
             record_panels: self.record_panels.clone(),
             mounted_panels: Vec::new(),
             notice: None,
@@ -493,7 +492,6 @@ struct CompanyPage {
     duplicate_likely: bool,
     pending: Option<Pending>,
     pending_activity: Option<(String, i64)>,
-    history: bool,
     record_panels: Vec<RecordPanel>,
     mounted_panels: Vec<PanelSpec>,
     notice: Option<(StatusKind, String)>,
@@ -1069,8 +1067,6 @@ impl CompanyPage {
                 .await?
             }
             "detail" => {
-                self.history =
-                    bilibi_authz::holds(&**client, scope, "admin.audit.log.list").await?;
                 let id = self.id.ok_or(Error::Invalid)?;
                 let locale = self.locales.resolve(&**client, scope, None).await?;
                 let display = self
@@ -1098,7 +1094,6 @@ impl CompanyPage {
                     detail::DetailState {
                         service: &self.company,
                         tab: &self.tab,
-                        history: self.history,
                         allowed_panels: &allowed_panels,
                         facts: &facts,
                         statuses: &self.statuses,

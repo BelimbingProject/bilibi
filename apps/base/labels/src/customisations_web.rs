@@ -13,11 +13,11 @@ use bilibi_ui::{
     list_state::FILTERS_FORM,
     page::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
-        PageFuture, PageRequest, PanelSpec,
+        PageFuture, PageRequest,
     },
     params, ActionLink, Alert, BuiltinColumn, Card, Cell, FlashMap, FlexRow, FlexTable, Header,
-    Html, IconButton, Instant, ListColumns, ListSpec, ListState, LivePanelAnchor, Pagination,
-    StatusKind, TableEmpty, NO_FLASH,
+    Html, IconButton, Instant, ListColumns, ListSpec, ListState, Pagination, StatusKind,
+    TableEmpty, NO_FLASH,
 };
 use serde_json::Value;
 use std::{
@@ -122,8 +122,6 @@ struct Index {
     mode: Mode,
     list: ListState,
     columns: ListColumns,
-    /// The reader may list audit logs, so the page offers its History control.
-    history: bool,
     items: Vec<Item>,
     confirm: Option<(Item, String)>,
     flash: Option<(StatusKind, String)>,
@@ -161,7 +159,6 @@ impl Index {
             mode,
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
             columns,
-            history: false,
             items: vec![],
             confirm: None,
             flash: None,
@@ -370,11 +367,22 @@ impl Index {
             .map(|item| (item.row.audit_kind, item.row.audit_id, item.row.revision))
             .collect();
         let changes = bilibi_audit::latest_changes(&**client, scope, &refs).await?;
-        let can_see_actor = self.mode == Mode::Company
-            && bilibi_authz::effective_capabilities(&**client, scope)
-                .await?
-                .contains("admin.audit.log.list");
-        self.history = can_see_actor;
+        // The reader sees who made a change where the page's History names them:
+        // with the audit permission, or in a section they may change.
+        let mut named: HashMap<&str, bool> = HashMap::new();
+        if self.mode == Mode::Company {
+            let auditor =
+                bilibi_authz::history::holds_any(db, scope, &["admin.audit.log.list"]).await?;
+            for item in page.entries.iter() {
+                if !named.contains_key(item.section.title) {
+                    let seen = auditor
+                        || crate::history::changes(db, scope, item.section)
+                            .await?
+                            .is_some();
+                    named.insert(item.section.title, seen);
+                }
+            }
+        }
         let principal = |change: &bilibi_audit::LatestChange| {
             let kind = match change.actor_type.as_str() {
                 "user" => PrincipalKind::User,
@@ -383,7 +391,7 @@ impl Index {
             };
             PrincipalRef::new(kind, change.actor_id).ok()
         };
-        let names = if can_see_actor {
+        let names = if named.values().any(|seen| *seen) {
             let candidates: Vec<_> = changes.iter().filter_map(principal).collect();
             Some(
                 self.pages
@@ -402,7 +410,8 @@ impl Index {
                     && change.id == item.row.audit_id
                     && change.revision == item.row.revision
             });
-            let actor = match (names.as_ref(), change) {
+            let names = names.as_ref().filter(|_| named[item.section.title]);
+            let actor = match (names, change) {
                 (_, None) if item.row.revision == 0 => "—".into(),
                 (Some(names), Some(change)) => {
                     let mut label =
@@ -593,26 +602,18 @@ impl Index {
             })?
         };
         match self.mode {
-            Mode::Company => {
-                View {
-                    flash,
-                    restricted,
-                    header: render(Header {
-                        title: Html::text("Company customisations"),
-                        subtitle: DESCRIPTION,
-                        // The standard History control, scoped to customisation changes (see `panels`).
-                        actions: if self.history {
-                            render(LivePanelAnchor { id: HISTORY_PANEL })?
-                        } else {
-                            Html::EMPTY
-                        },
-                        ..Header::default()
-                    })?,
-                    body,
-                    dialog,
-                }
-                .render()
+            Mode::Company => View {
+                flash,
+                restricted,
+                header: render(Header {
+                    title: Html::text("Company customisations"),
+                    subtitle: DESCRIPTION,
+                    ..Header::default()
+                })?,
+                body,
+                dialog,
             }
+            .render(),
             Mode::Personal => {
                 let show_ownership = {
                     let client = db.get().await?;
@@ -635,57 +636,7 @@ impl Index {
         .map_err(|_| Error::Internal)
     }
 }
-/// The element the standard History control mounts into.
-const HISTORY_PANEL: &str = "customisations-history";
 impl LiveState<Scope, Error> for Index {
-    fn panels(&self) -> Vec<PanelSpec> {
-        if !self.history {
-            return Vec::new();
-        }
-        // The record-history embed with no record: the latest changes to every
-        // kind of customisation the company page lists, each headed by its
-        // section's title and the record it names.
-        let company = || {
-            self.pages
-                .sections
-                .iter()
-                .filter(|section| !section.personal)
-        };
-        let mut kinds: Vec<&str> = company()
-            .flat_map(|section| section.audit_kinds)
-            .map(|audit| audit.kind)
-            .collect();
-        kinds.sort_unstable();
-        kinds.dedup();
-        let records: Vec<Value> = company()
-            .flat_map(|section| {
-                section.audit_kinds.iter().map(move |audit| {
-                    let mut set = serde_json::json!({"kind": audit.kind, "title": section.title, "name": audit.name});
-                    if !audit.filter.is_empty() {
-                        set["filter"] = audit
-                            .filter
-                            .iter()
-                            .map(|(field, value)| ((*field).to_owned(), Value::from(*value)))
-                            .collect::<serde_json::Map<_, _>>()
-                            .into();
-                    }
-                    set
-                })
-            })
-            .collect();
-        vec![PanelSpec {
-            id: HISTORY_PANEL.into(),
-            embed: "audit.record-history".into(),
-            path: HashMap::from([
-                ("panel".into(), HISTORY_PANEL.into()),
-                ("kinds".into(), kinds.join(",")),
-            ]),
-            query: HashMap::from([
-                ("title".into(), "Customisation changes".into()),
-                ("records".into(), Value::from(records).to_string()),
-            ]),
-        }]
-    }
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             match request.input {

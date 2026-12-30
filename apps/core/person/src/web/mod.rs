@@ -28,7 +28,6 @@ inventory::submit! { bilibi_module_registry::Contribution::new(PAGE_WRITES, SERV
         ("reveal", "base.privacy.field.reveal"), ("export", "base.bulk_data.export.start"), ("export_selected", "base.bulk_data.export.start"), ("bulk_update", "base.bulk_data.update.start")],
     pending: Pending::None,
 }) }
-pub(super) const HISTORY_ANCHOR: &str = "person-record-history";
 
 #[derive(Clone)]
 pub struct RecordPanel {
@@ -231,15 +230,9 @@ pub fn person_panels() -> bilibi_module_registry::Result<Vec<RecordPanel>> {
                 kind: "core/person"
             }
         );
-        let history = matches!(embed.context, EmbedContext::Record { kind: "*" })
-            && embed.slot == "record.history";
-        if (person && entry.id != "person.contacts") || history {
+        if person && entry.id != "person.contacts" {
             panels.push(RecordPanel {
-                anchor: if history {
-                    HISTORY_ANCHOR.into()
-                } else {
-                    format!("person-panel-{}", entry.id.replace(['.', '/'], "-"))
-                },
+                anchor: format!("person-panel-{}", entry.id.replace(['.', '/'], "-")),
                 slot: embed.slot,
                 embed: entry.id.into(),
                 access: embed.access,

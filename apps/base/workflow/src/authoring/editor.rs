@@ -12,7 +12,7 @@ use super::{
     step_form::{Place, Records, StepDraft, FORM},
     store::{Definition, DefinitionVersion},
     web::{render, when, Pages, Refusal, INDEX},
-    AUDIT, MANAGE, PUBLISH,
+    MANAGE, PUBLISH,
 };
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
@@ -21,11 +21,11 @@ use bilibi_grid::KeptColumns;
 use bilibi_step_up::InlinePrompt;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PanelSpec},
+    page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, Alert, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card,
     ColumnsOutcome, ConfirmDialog, DestructiveConfirm, ErrorSummary, Fact, Facts, FlexRow,
-    FlexTable, Form, Header, Html, IconButton, ListColumns, ListSpec, ListState, LivePanelAnchor,
-    Modal, ModalWidth, Pagination, StatusKind, StepCard, StepList, StepUpCode, Tab, Tabs,
+    FlexTable, Form, Header, Html, IconButton, ListColumns, ListSpec, ListState, Modal, ModalWidth,
+    Pagination, StatusKind, StepCard, StepList, StepUpCode, Tab, Tabs,
 };
 use serde_json::{json, Value};
 use std::{
@@ -45,9 +45,6 @@ bilibi_table_columns::table_columns! { "base/workflow",
         ]);
 }
 
-const HISTORY_EMBED: &str = "audit.record-history";
-const HISTORY_PANEL: &str = "workflow-record-history";
-const AUDIT_LIST: &str = "admin.audit.log.list";
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
 
 static VERSIONS: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
@@ -700,22 +697,6 @@ impl LiveState<Scope, Error> for Editor {
                 ..LiveBody::default()
             })
         })
-    }
-
-    fn panels(&self) -> Vec<PanelSpec> {
-        if self.definition.is_none() || !self.held.contains(AUDIT_LIST) {
-            return Vec::new();
-        }
-        vec![PanelSpec {
-            id: HISTORY_PANEL.into(),
-            embed: HISTORY_EMBED.into(),
-            path: HashMap::from([
-                ("panel".into(), HISTORY_PANEL.into()),
-                ("kinds".into(), AUDIT.into()),
-                ("id".into(), self.id.to_string()),
-            ]),
-            query: HashMap::new(),
-        }]
     }
 }
 

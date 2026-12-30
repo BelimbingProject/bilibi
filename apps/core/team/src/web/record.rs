@@ -1,7 +1,7 @@
 //! A team's record page: its facts read first and edit in place, with the
 //! roles it gives its members, then its members (add, remove several at
 //! once, lead on or off) and sub-teams.
-use super::{list, permitted, render, Pages, Record, State, SUB_LIMIT};
+use super::{list, render, Pages, Record, State, SUB_LIMIT};
 use crate::MANAGE;
 use askama::Template;
 use bilibi_database::Result;
@@ -11,7 +11,6 @@ use bilibi_ui::*;
 use std::collections::{BTreeMap, BTreeSet};
 use tokio_postgres::GenericClient;
 
-const AUDIT_LIST: &str = "admin.audit.log.list";
 /// Authz's role-update capability: giving a team a role is a grant change.
 const ROLE_UPDATE: &str = "admin.authz.role.update";
 
@@ -112,8 +111,6 @@ pub(super) async fn read(
         Vec::new()
     };
     let not_parents = crate::tree::self_and_below(client, scope, id).await?;
-    let history = held.contains(AUDIT_LIST)
-        || permitted(bilibi_authz::authorize_key(client, scope, AUDIT_LIST).await)?;
     Ok(Record {
         added,
         team,
@@ -132,7 +129,6 @@ pub(super) async fn read(
         archived,
         companies,
         not_parents,
-        history,
     })
 }
 fn choice_fact<'a>(
@@ -439,13 +435,6 @@ fn sub_teams(state: &State, record: &Record) -> Result<Html> {
         ..Card::default()
     })
 }
-#[derive(Template)]
-#[template(
-    source = "<div id=\"team-record-history-slot\" data-live-ignore><div id=\"team-record-history\"></div></div>",
-    ext = "html"
-)]
-struct HistoryAnchor;
-
 pub(super) fn view(
     state: &State,
     record: &Record,
@@ -512,11 +501,6 @@ pub(super) fn view(
     sections.push(sub_teams(state, record)?);
     let header = render(Header {
         title: Html::text(&team.name),
-        title_actions: if record.history {
-            render(HistoryAnchor)?
-        } else {
-            Html::EMPTY
-        },
         ..Header::default()
     })?;
     Ok((header, sections, PageVariant::Detail))
