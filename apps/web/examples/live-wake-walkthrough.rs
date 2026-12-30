@@ -16,9 +16,10 @@
 //! - 4,000 more leave every other socket untouched. The send waits while the
 //!   queue is within one batch of full, so a subscriber that only drops
 //!   messages is never evicted. Waiting would also hide a session guard on
-//!   every message, so the burst may read the sessions table only a handful
-//!   of times: a guard per message reads it once per merged wake and cannot
-//!   stay under that bound;
+//!   every message, so the burst may read the sessions table only about once
+//!   for each refresh of that person's page: a guard per message reads it
+//!   once per merged wake on every socket and cannot stay under twice that.
+//!   The count is read later in the run, once PostgreSQL has reported it;
 //! - a change still passes the session guard: after the person's session has
 //!   expired, their next change sends the page back through sign-in.
 //!
@@ -73,6 +74,11 @@ const BURST: u64 = 4_000;
 /// Messages offered before checking the queue again. Smaller than [`BUFFER`],
 /// so one batch cannot evict a subscriber that was caught up.
 const BATCH: u64 = 50;
+/// How long after a statement its table statistics are certain to be
+/// readable. A PostgreSQL backend reports them when a transaction ends, at
+/// most once a second, and what is still unreported when it goes idle is
+/// reported 10 seconds later.
+const STATS_FLUSH: Duration = Duration::from_secs(11);
 
 /// The fixture's one channel and what its pages were asked to do.
 struct Wakes {
@@ -83,7 +89,9 @@ struct Wakes {
     still: Mutex<HashMap<(i64, i64), u64>>,
 }
 /// Scans of `sessions` since statistics were reset. One wake reads that table
-/// before it can refresh; a change this socket does not hear must not.
+/// before it can refresh; a change this socket does not hear must not. The
+/// count is of the scans reported so far: one made less than [`STATS_FLUSH`]
+/// ago may be missing.
 async fn session_scans(db: &mut Db) -> Result<i64> {
     Ok(db
         .get()
@@ -476,13 +484,7 @@ async fn main() -> Result<()> {
     }
     let sending = burst.elapsed();
     settle(&[&ada]).await;
-    // Back-pressure keeps a drop-only subscriber from being evicted, so its
-    // refresh count stays zero even if every message still builds a wake and
-    // checks the session. That check is a scan of `sessions`. Measured on this
-    // burst: 14 and 26 scans with the drop, and 163 and 164 when the drop was
-    // removed (Lee and Other still refreshed nobody). 80 is several times the
-    // handful and under that regression.
-    let sessions = session_scans(db).await? - sessions_before;
+    let burst_ended = Instant::now();
     let saw = (ada.fresh(), lee.fresh(), other.fresh());
     run.expect(
         "the other sockets did nothing: no refresh, so no missed-event catch-up either",
@@ -494,11 +496,7 @@ async fn main() -> Result<()> {
             sending.as_millis()
         ),
     );
-    run.expect(
-        "no other socket spent a session guard on the burst",
-        (1i64..80).contains(&sessions),
-        format!("sessions scanned {sessions} times for {BURST} messages"),
-    );
+    let burst_refreshes = saw.0 as i64;
     run.expect(
         "Ada's page kept up with a fraction of the refreshes",
         saw.0 >= 1 && saw.0 < BURST / 10,
@@ -592,6 +590,26 @@ async fn main() -> Result<()> {
         format!(
             "answer {:?}, renders in 17 s {rendered}",
             answer.as_ref().map(|frame| frame["type"].clone())
+        ),
+    );
+    println!("== what the burst cost in session guards");
+    // Each of Ada's refreshes passed one guard, and a guard is one scan of
+    // `sessions`. The rest of the run up to here adds about 20 more. A guard
+    // on every message would add Lee's and Other's merged wakes, as many
+    // again each. Measured: 74 to 84 scans for 63 refreshes with the drop, 240
+    // to 246 with the drop removed (Lee and Other still refreshed nobody).
+    // Read at once instead, the same runs counted anything from 48 to 68,
+    // and one run counted none: the scans had not been reported yet.
+    // So the bound is twice Ada's refreshes and 30 for the rest of the run:
+    // it holds however many refreshes the burst took.
+    tokio::time::sleep(STATS_FLUSH.saturating_sub(burst_ended.elapsed())).await;
+    let sessions = session_scans(db).await? - sessions_before;
+    db.release();
+    run.expect(
+        "no other socket spent a session guard on the burst",
+        (burst_refreshes..2 * burst_refreshes + 30).contains(&sessions),
+        format!(
+            "sessions scanned {sessions} times for {BURST} messages and Ada's {burst_refreshes} refreshes"
         ),
     );
     quiet
