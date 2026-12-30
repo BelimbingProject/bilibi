@@ -186,6 +186,8 @@ rust_decimal = { version = "1.43.0", features = ["db-tokio-postgres"] }
 
 [profile.dev]
 debug = "line-tables-only"
+# Limit the number of object files rustc writes and the linker reads per incremental crate.
+codegen-units = 16
 
 # Askama expands every page template again each time its crate compiles. Optimising
 # the template compiler cuts that step by about 40% in the crates with many
