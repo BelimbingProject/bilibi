@@ -137,11 +137,20 @@ inventory::submit! {
 }
 
 // A record page's History disclosure (see `history`). The kind is every
-// record's: the host names the record's own audit kinds in the panel path.
+// record's: the host names the record's own audit kinds in the panel path, so
+// only the audit permission opens it.
 inventory::submit! {
     Contribution::new(EMBEDS, "audit.record-history", provenance!(), &Embed {
         slot: "record.history", context: EmbedContext::Record { kind: "*" },
         service: "base/audit_views.history", operation: "record", access: Access::Capability(LIST),
+    })
+}
+// The History of a page whose owner declared it (`bilibi_authz::history`). The
+// panel decides from the declaration on every read, for editors too.
+inventory::submit! {
+    Contribution::new(EMBEDS, "audit.page-history", provenance!(), &Embed {
+        slot: "page.history", context: EmbedContext::Record { kind: "*" },
+        service: "base/audit_views.history", operation: "page", access: Access::SignedIn,
     })
 }
 
@@ -209,14 +218,18 @@ inventory::submit! {
                 }))))
             } },
             Service { id: "base/audit_views.history", factory: |services| {
-                Ok(Arc::new(PageService::<Scope, Error>(Arc::new(history::Panels {
+                let catalog = bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?;
+                let panels = history::Panels {
                     display: services.get("base/datetime.display")?,
                     locales: services.get("base/locale.locales")?,
                     directory: services.get("base/principal_directory.directory")?,
                     records: services.get(bilibi_records::SERVICE)?,
                     settings: services.get("base/settings.store")?,
-                    extensions: Arc::new(extensions::by_record()?),
-                }))))
+                    extensions: Arc::new(extensions::by_record(&catalog)?),
+                    declared: Arc::new(bilibi_authz::history::pages(&catalog)?),
+                };
+                history::bind(&catalog, panels.clone(), services.get("base/tenancy.parties")?)?;
+                Ok(Arc::new(PageService::<Scope, Error>(Arc::new(panels))))
             } },
             Service { id: "base/audit_views.activity", factory: |services| {
                 Ok(Arc::new(PageService::<Scope, Error>(Arc::new(activity::Panels {
@@ -235,3 +248,18 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "base/audit_views.integrity", provenance!(), &bilibi_module_registry::contributions::PageWrites {
     service: "base/audit_views.integrity", contracts: &[("verify", operations::VERIFY)], pending: bilibi_module_registry::contributions::Pending::None,
 }) }
+
+bilibi_authz::page_history!(
+    "base/audit_views",
+    "base/audit_views.pages",
+    ["actions"],
+    bilibi_authz::history::Shows::None(
+        "The audit log itself; what a person does here is recorded in it."
+    )
+);
+bilibi_authz::page_history!(
+    "base/audit_views",
+    "base/audit_views.integrity",
+    ["integrity"],
+    bilibi_authz::history::Shows::None("Checks the audit log and changes no record.")
+);

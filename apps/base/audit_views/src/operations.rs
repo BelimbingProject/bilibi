@@ -200,5 +200,6 @@ inventory::submit! { Contribution::new(DEFINITIONS, SERVICE, Provenance { module
     operations: &[
         Operation { key: RETAIN, title:"Change audit action retention", summary:"Retain or release an action in this workspace.", keywords:&["audit","retention"], capability:crate::MANAGE, input:retention_input, output, handler:Handler::SafeWrite(&Retain), channels:Channels::Every, step_up:&[] },
         Operation { key: VERIFY, title:"Verify audit history", summary:"Start a background verification across all workspaces.", keywords:&["audit","integrity","verify"], capability:crate::LIST, input:empty, output, handler:Handler::SafeWrite(&Verify), channels:Channels::Every, step_up:&[] },
+        crate::history::RECORD_HISTORY,
     ], guides:&[],
 }) }

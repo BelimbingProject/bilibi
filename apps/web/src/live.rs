@@ -6,6 +6,7 @@
 //! differs (the session, routes, access and chrome).
 mod event;
 mod metadata;
+pub(crate) mod page_history;
 mod receipts;
 mod record_panels;
 use event::{decode, Event, Resume};
@@ -854,19 +855,22 @@ async fn dispatch<S: Side>(
     input: LiveInput<'_>,
 ) -> Result<LiveBody> {
     let event = page_event(app, state.service, &input)?;
-    permitted(
-        event,
-        crate::render_fields(db, Some(S::scope(scope)), async |db| {
-            state
-                .state
-                .update(LiveRequest {
-                    db,
-                    scope,
-                    credential: token,
-                    input,
-                })
-                .await
-        }),
+    bilibi_ui::with_page_history(
+        state.history,
+        permitted(
+            event,
+            crate::render_fields(db, Some(S::scope(scope)), async |db| {
+                state
+                    .state
+                    .update(LiveRequest {
+                        db,
+                        scope,
+                        credential: token,
+                        input,
+                    })
+                    .await
+            }),
+        ),
     )
     .await
 }
@@ -877,6 +881,8 @@ struct Mounted<C: 'static> {
     /// The page or panel service, whose page writes declaration permits
     /// this state's event writes.
     service: &'static str,
+    /// Whether this is a page whose header holds the History target.
+    history: bool,
     jobs: JoinSet<()>,
     generation: u64,
 }
@@ -922,6 +928,7 @@ impl<C: 'static> Mounted<C> {
             state,
             access,
             service,
+            history: false,
             jobs,
             generation,
         }
@@ -932,6 +939,7 @@ struct SavedMounted<C: 'static> {
     state: State<C>,
     access: Access,
     service: &'static str,
+    history: bool,
     generation: u64,
 }
 impl<C: 'static> Mounted<C> {
@@ -942,6 +950,7 @@ impl<C: 'static> Mounted<C> {
             state: self.state,
             access: self.access,
             service: self.service,
+            history: self.history,
             generation: self.generation,
         }
     }
@@ -952,15 +961,18 @@ impl<C: 'static> Mounted<C> {
         sender: &mpsc::Sender<Wake>,
         audience: Audience,
     ) -> Self {
-        Mounted::new(
-            saved.state,
-            saved.access,
-            saved.service,
-            saved.generation,
-            target,
-            sender,
-            audience,
-        )
+        Self {
+            history: saved.history,
+            ..Mounted::new(
+                saved.state,
+                saved.access,
+                saved.service,
+                saved.generation,
+                target,
+                sender,
+                audience,
+            )
+        }
     }
 }
 /// The page a dropped socket left behind, keyed to the browser instance and
@@ -1465,15 +1477,18 @@ impl<S: Side> Session<S> {
             // Old state/subscribers cannot survive a route change or receive queued wakes.
             self.panels.clear();
             self.generation += 1;
-            self.page = Some(Mounted::new(
-                state,
-                bound.route.access,
-                bound.route.service,
-                self.generation,
-                "page",
-                &self.sender,
-                Audience::of(S::scope(&scope)),
-            ));
+            self.page = Some(Mounted {
+                history: S::records_opens() && page_history::shown(app, bound.route)?,
+                ..Mounted::new(
+                    state,
+                    bound.route.access,
+                    bound.route.service,
+                    self.generation,
+                    "page",
+                    &self.sender,
+                    Audience::of(S::scope(&scope)),
+                )
+            });
             self.step_up = step_up;
             self.path = path;
             self.query = query.clone();
@@ -1683,6 +1698,7 @@ impl<S: Side> Session<S> {
             }
             let mut specs = self.page.as_ref().ok_or(Error::Invalid)?.state.panels();
             if S::records_opens() && body.redirect.is_none() {
+                page_history::complete(app, &self.path, &body, &mut specs)?;
                 record_panels::complete(app, &self.path, &mut body, &mut specs)?;
             }
             // A person's event that wrote nothing cannot have changed the

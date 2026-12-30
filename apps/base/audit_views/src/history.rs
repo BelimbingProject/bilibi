@@ -1,30 +1,37 @@
 //! The record-history embed (`record.history`): a demoted labelled "History" disclosure a
 //! record page places in its header row, opening the record's recent mutations with their field diffs.
 //!
-//! A host page mounts it as a panel: `PanelSpec { id: "company-record-history",
-//! embed: "audit.record-history", path: {"panel": "company-record-history",
-//! "kinds": "company", "id": "<record id>"}, query: {} }`, with `kinds` the
-//! comma-separated audit record kinds the record is written under (its current
-//! one and a legacy one), `panel` the spec's own element id, which a panel is
-//! not told otherwise, and an optional `title` query. Leave `id` out for a
-//! page that lists a whole set of records (Company customisations): the trail
-//! is then the latest changes to every record under `kinds`. Such a page says
-//! what its kinds hold with a `records` query, a JSON list of
+//! **A page** gets it from its owner's `bilibi_authz::history::PageHistory`:
+//! the host mounts `audit.page-history` with the page's service, operation and
+//! address, and every read asks the declaration what this reader may see. A
+//! person who may edit the record sees its history, as does one with the audit
+//! permission. Nobody else does, whatever the request says.
+//!
+//! **A host that names the kinds itself** mounts `audit.record-history`:
+//! `PanelSpec { id: "company-record-history", embed: "audit.record-history",
+//! path: {"panel": "company-record-history", "kinds": "company",
+//! "id": "<record id>"}, query: {} }`, with `kinds` comma-separated and an
+//! optional `title` query. Leave `id` out for a whole set of records, and say
+//! what the kinds hold with a `records` query, a JSON list of
 //! `{"kind","title","name","filter"}` (`RecordSet`): each entry of the trail is
 //! headed by the title and the entry's values for the `name` fields, and a
 //! kind whose every set has a `filter` lists only the changes whose values
-//! before or after hold one of them
-//! (`[{"kind":"base/settings","title":"Company settings","name":["key"],"filter":{"scope":"tenant"}}]`). The
-//! embed's access is `admin.audit.log.list`, so a reader without it gets an
-//! empty anchor and no control.
+//! before or after hold one of them. It opens to the audit permission alone,
+//! because no owner said who may edit those records.
 //!
 //! The shared History panel keeps the disclosure open across live replies.
 //! Every read reapplies the record owner's field policy before presentation.
 mod entry;
+mod read;
+mod source;
+
+pub(crate) use read::{bind, RECORD_HISTORY};
+use source::{Extensions, Listed, Source};
 
 use crate::{diff, names::Names, withhold::Masks};
 use askama::Template;
 use bilibi_audit::MutationEntry;
+use bilibi_authz::history::PageHistory;
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy};
 use bilibi_locale::Locales;
@@ -44,9 +51,10 @@ use std::{
 };
 
 const TRAIL: i64 = 50;
-const MAX_KINDS: usize = 16;
-const MAX_RECORDS: usize = 8192;
+/// The kind every setting is written under.
+const SETTINGS: &str = "base/settings";
 
+#[derive(Clone)]
 pub(crate) struct Panels {
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
@@ -55,18 +63,15 @@ pub(crate) struct Panels {
     pub records: Arc<bilibi_records::Records>,
     pub settings: Arc<bilibi_settings::Settings>,
     /// Other modules' kinds that extend a record kind (`HISTORY_KINDS`).
-    pub extensions: Arc<std::collections::BTreeMap<&'static str, Vec<&'static str>>>,
+    pub extensions: Arc<Extensions>,
+    /// The pages whose owners declared a History.
+    pub declared: Arc<BTreeMap<(&'static str, &'static str), &'static PageHistory>>,
 }
 
 struct Panel {
     pages: Panels,
     id: String,
-    kinds: Vec<String>,
-    own_kind_count: usize,
-    /// `None` reads every record under `kinds`.
-    record: Option<String>,
-    /// What the page's kinds hold; empty for one record.
-    records: Vec<RecordSet>,
+    source: Source,
     title: String,
     field: String,
     person: String,
@@ -75,16 +80,34 @@ struct Panel {
 /// One set of records among a page's kinds: the changes of `kind` that hold
 /// `filter` (all of them without one), headed by `title` and the values of
 /// the `name` fields.
+#[derive(Clone)]
 struct RecordSet {
     kind: String,
     title: String,
     name: Vec<String>,
+    /// The one record of the kind, for a kind whose values do not name it.
+    id: Option<String>,
     filter: Option<serde_json::Map<String, Value>>,
+    /// Each row replaces a default, so the first one is a change.
+    overrides: bool,
 }
 
 impl RecordSet {
+    /// Whether the entry's heading or the setting's own bookkeeping already
+    /// says `field`, so the first value of an override leaves it out.
+    fn says(&self, field: &str) -> bool {
+        self.name.iter().any(|name| name == field)
+            || self
+                .filter
+                .as_ref()
+                .is_some_and(|filter| filter.contains_key(field))
+            || (self.kind == SETTINGS
+                && matches!(field, "key" | "scope" | "scope_id" | "is_encrypted"))
+    }
+
     fn holds(&self, entry: &MutationEntry) -> bool {
         self.kind == entry.auditable_type
+            && self.id.as_ref().is_none_or(|id| *id == entry.auditable_id)
             && self.filter.as_ref().is_none_or(|filter| {
                 [&entry.old_values, &entry.new_values].iter().any(|values| {
                     filter
@@ -113,45 +136,17 @@ impl RecordSet {
     }
 }
 
-/// The `records` query: each set names one of the panel's kinds, a title, the
-/// fields that name a record and an optional filter of text values.
-fn records(text: &str, kinds: &[String]) -> Result<Vec<RecordSet>> {
-    if text.len() > MAX_RECORDS {
-        return Err(Error::Invalid);
+impl From<bilibi_authz::history::TrailSet> for RecordSet {
+    fn from(set: bilibi_authz::history::TrailSet) -> Self {
+        Self {
+            overrides: set.overrides || set.kind == SETTINGS,
+            kind: set.kind,
+            title: set.title,
+            name: set.name,
+            id: set.id,
+            filter: (!set.filter.is_empty()).then_some(set.filter),
+        }
     }
-    let Ok(Value::Array(sets)) = serde_json::from_str(text) else {
-        return Err(Error::Invalid);
-    };
-    sets.iter()
-        .map(|set| {
-            let kind = set["kind"]
-                .as_str()
-                .filter(|kind| kinds.iter().any(|k| k == kind));
-            let title = set["title"].as_str().filter(|title| !title.is_empty());
-            let name = set["name"].as_array().and_then(|fields| {
-                fields
-                    .iter()
-                    .map(|field| field.as_str().map(str::to_owned))
-                    .collect::<Option<Vec<_>>>()
-            });
-            let filter = match &set["filter"] {
-                Value::Null => Some(None),
-                Value::Object(fields)
-                    if !fields.is_empty() && fields.values().all(Value::is_string) =>
-                {
-                    Some(Some(fields.clone()))
-                }
-                _ => None,
-            };
-            Some(RecordSet {
-                kind: kind?.to_owned(),
-                title: title?.to_owned(),
-                name: name?,
-                filter: filter?,
-            })
-        })
-        .collect::<Option<Vec<_>>>()
-        .ok_or(Error::Invalid)
 }
 
 #[derive(Template)]
@@ -169,6 +164,7 @@ struct HistoryPanel<'a> {
 }
 
 struct Trail {
+    listed: Listed,
     display: DisplayContext,
     entries: Vec<MutationEntry>,
     names: Names,
@@ -179,6 +175,21 @@ struct Trail {
 }
 
 impl Trail {
+    /// Which record of the page's sets the change is to; empty for one record.
+    fn heading(&self, entry: &MutationEntry) -> String {
+        self.set(entry)
+            .map(|set| set.heading(entry))
+            .unwrap_or_default()
+    }
+    fn set(&self, entry: &MutationEntry) -> Option<&RecordSet> {
+        self.listed.sets.iter().find(|set| set.holds(entry))
+    }
+    /// The set whose default the change replaces for the first time.
+    fn overridden(&self, entry: &MutationEntry) -> Option<&RecordSet> {
+        self.set(entry)
+            .filter(|set| set.overrides && entry.event == "created")
+    }
+
     fn field_label(
         &self,
         records: &bilibi_records::Records,
@@ -211,39 +222,6 @@ impl Page<Scope, Error> for Panels {
     }
     fn mount<'a>(&'a self, request: PageRequest<'a, Scope>) -> MountFuture<'a, Scope, Error> {
         Box::pin(async move {
-            if request.operation != "record" {
-                return Err(Error::NotFound);
-            }
-            let mut kinds: Vec<String> = request
-                .path
-                .get("kinds")
-                .map(|kinds| kinds.split(',').map(str::trim).map(str::to_owned).collect())
-                .unwrap_or_default();
-            let own_kind_count = kinds.len();
-            // The kinds other modules write beside these records, under the
-            // same id, join the trail.
-            let extra: Vec<String> = kinds
-                .iter()
-                .filter_map(|kind| self.extensions.get(kind.as_str()))
-                .flatten()
-                .map(|kind| (*kind).to_owned())
-                .collect();
-            for kind in extra {
-                if !kinds.contains(&kind) {
-                    kinds.push(kind);
-                }
-            }
-            if kinds.is_empty()
-                || kinds.len() > MAX_KINDS
-                || kinds.iter().any(|kind| kind.is_empty() || kind.len() > 255)
-            {
-                return Err(Error::Invalid);
-            }
-            let record = match request.path.get("id") {
-                Some(id) if !id.is_empty() && id.len() <= 128 => Some(id.clone()),
-                Some(_) => return Err(Error::Invalid),
-                None => None,
-            };
             let id = request
                 .path
                 .get("panel")
@@ -256,32 +234,16 @@ impl Page<Scope, Error> for Panels {
                 .filter(|title| !title.is_empty() && title.len() <= 80)
                 .cloned()
                 .unwrap_or_else(|| "Record history".into());
-            let records = match request.query.get("records") {
-                Some(text) if record.is_none() => records(text, &kinds)?,
-                Some(_) => return Err(Error::Invalid),
-                None => Vec::new(),
-            };
-            if request.path.len() != 2 + usize::from(record.is_some())
-                || request.query.len()
-                    > usize::from(title != "Record history")
-                        + usize::from(request.query.contains_key("records"))
-            {
-                return Err(Error::Invalid);
-            }
+            let source = Source::mounted(
+                &self.declared,
+                request.operation,
+                request.path,
+                request.query,
+            )?;
             let state: Box<dyn LiveState<Scope, Error>> = Box::new(Panel {
-                pages: Panels {
-                    display: self.display.clone(),
-                    locales: self.locales.clone(),
-                    directory: self.directory.clone(),
-                    records: self.records.clone(),
-                    settings: self.settings.clone(),
-                    extensions: self.extensions.clone(),
-                },
+                pages: self.clone(),
                 id,
-                kinds,
-                own_kind_count,
-                record,
-                records,
+                source,
                 title,
                 field: String::new(),
                 person: String::new(),
@@ -289,6 +251,21 @@ impl Page<Scope, Error> for Panels {
             Ok(Some(state))
         })
     }
+}
+
+/// Takes `fields` out of the change; false when nothing else changed.
+fn hide(entry: &mut MutationEntry, fields: &[String]) -> bool {
+    let mut left = false;
+    let mut hidden = false;
+    for values in [&mut entry.old_values, &mut entry.new_values] {
+        if let Value::Object(values) = values {
+            for field in fields {
+                hidden |= values.remove(field).is_some();
+            }
+            left |= !values.is_empty();
+        }
+    }
+    left || !hidden
 }
 
 fn filter_style(active: bool) -> ButtonVariant {
@@ -318,14 +295,16 @@ fn filter_field(
 
 impl Panel {
     async fn read(&self, db: &mut Db, scope: &Scope) -> Result<String> {
-        let trail = self.trail(db, scope).await?;
-        let own_kinds = &self.kinds[..self.own_kind_count];
+        let trail = self.pages.trail(db, scope, &self.source).await?;
+        let listed = &trail.listed;
+        let own_kinds = &listed.kinds[..listed.own];
         let changes = trail
             .entries
             .iter()
             .filter(|entry| {
                 entry.event != "created"
-                    || (self.record.is_some() && !own_kinds.contains(&entry.auditable_type))
+                    || trail.overridden(entry).is_some()
+                    || (listed.record.is_some() && !own_kinds.contains(&entry.auditable_type))
             })
             .count();
         let count = if trail.more && changes > 0 {
@@ -429,40 +408,41 @@ impl Panel {
         .render()
         .map_err(|_| Error::Internal)
     }
+}
 
+impl Panels {
     /// The reader's clock, the trail with the reader's withheld fields taken
     /// out, and the actors' names, on one connection given back at the end.
-    async fn trail(&self, db: &Db, scope: &Scope) -> Result<Trail> {
-        let client = db.get().await?;
-        let locale = self
-            .pages
-            .locales
-            .resolve(&**client, scope, None)
-            .await?
-            .locale;
-        let display = self
-            .pages
-            .display
-            .display(&**client, scope, None, locale)
+    async fn trail(&self, db: &Db, scope: &Scope, source: &Source) -> Result<Trail> {
+        let listed = source
+            .listed(db, scope, &self.settings, &self.extensions)
             .await?;
-        let mut trail = match &self.record {
+        let client = db.get().await?;
+        let locale = self.locales.resolve(&**client, scope, None).await?.locale;
+        let display = self.display.display(&**client, scope, None, locale).await?;
+        let mut trail = match &listed.record {
             Some(record) => {
-                bilibi_audit::subject_history(&**client, scope, &self.kinds, record, TRAIL + 1)
+                bilibi_audit::subject_history(&**client, scope, &listed.kinds, record, TRAIL + 1)
                     .await?
             }
             None => {
-                let filters: Vec<(String, Value)> = self
-                    .records
+                let filters: Vec<bilibi_audit::KindFilter> = listed
+                    .sets
                     .iter()
                     .filter(|set| {
-                        self.records
+                        listed
+                            .sets
                             .iter()
                             .filter(|other| other.kind == set.kind)
-                            .all(|other| other.filter.is_some())
+                            .all(|other| other.filter.is_some() || other.id.is_some())
                     })
-                    .filter_map(|set| Some((set.kind.clone(), Value::Object(set.filter.clone()?))))
+                    .map(|set| bilibi_audit::KindFilter {
+                        kind: set.kind.clone(),
+                        id: set.id.clone(),
+                        holding: Value::Object(set.filter.clone().unwrap_or_default()),
+                    })
                     .collect();
-                bilibi_audit::kinds_history(&**client, scope, &self.kinds, &filters, TRAIL + 1)
+                bilibi_audit::kinds_history(&**client, scope, &listed.kinds, &filters, TRAIL + 1)
                     .await?
             }
         };
@@ -476,6 +456,12 @@ impl Panel {
             if let Some(last) = whole {
                 trail.truncate(last + 1);
             }
+        }
+        if !listed.hidden.is_empty() {
+            let own = &listed.kinds[..listed.own];
+            trail.retain_mut(|entry| {
+                !own.contains(&entry.auditable_type) || hide(entry, &listed.hidden)
+            });
         }
         let masks = crate::withhold::withhold(&**client, scope, &mut trail).await?;
         let trail = entry::by_save(trail);
@@ -506,7 +492,7 @@ impl Panel {
         .await?;
         let extra_users = crate::subjects::referenced_user_ids(&trail);
         let names = crate::names::Names::read_with_users(
-            &self.pages.directory,
+            &self.directory,
             &**client,
             scope,
             trail.iter().map(|entry| {
@@ -521,6 +507,7 @@ impl Panel {
         )
         .await;
         Ok(Trail {
+            listed,
             display,
             entries: trail,
             names,

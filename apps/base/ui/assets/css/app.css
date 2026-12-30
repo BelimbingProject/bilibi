@@ -1139,7 +1139,8 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
   margin-top: 0;
 }
 
-[data-live-panel-slot].ui-panel-empty {
+[data-live-panel-slot].ui-panel-empty,
+[data-page-header-actions]:not(:has(> :not(.ui-panel-empty))) {
   display: none;
 }
 

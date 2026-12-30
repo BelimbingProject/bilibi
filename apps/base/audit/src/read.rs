@@ -694,34 +694,44 @@ pub async fn list_mutations(
     })
 }
 
+/// Which mutations of `kind` [`kinds_history`] counts: those whose values
+/// before or after contain the object `holding`, of record `id` when named.
+#[derive(Clone, Debug)]
+pub struct KindFilter {
+    pub kind: String,
+    pub id: Option<String>,
+    pub holding: Value,
+}
+
 /// The latest mutations of any record written under one of `kinds`, newest
 /// first: the trail of a whole set of records, such as the company's
 /// customisations, where `subject_history` reads one record's. A kind named in
-/// `filters` counts only the mutations whose values before or after contain
-/// one of its filters; a kind without one counts them all.
+/// `filters` counts only the mutations one of its filters admits; a kind
+/// without one counts them all.
 pub async fn kinds_history(
     client: &impl GenericClient,
     scope: &Scope,
     kinds: &[String],
-    filters: &[(String, Value)],
+    filters: &[KindFilter],
     limit: i64,
 ) -> Result<Vec<MutationEntry>> {
     if kinds.is_empty() || kinds.iter().any(String::is_empty) || !(1..=200).contains(&limit) {
         return Err(Error::Invalid);
     }
-    let filtered: Vec<&str> = filters.iter().map(|(kind, _)| kind.as_str()).collect();
-    let contained: Vec<&Value> = filters.iter().map(|(_, filter)| filter).collect();
+    let filtered: Vec<&str> = filters.iter().map(|filter| filter.kind.as_str()).collect();
+    let records: Vec<Option<&str>> = filters.iter().map(|filter| filter.id.as_deref()).collect();
+    let contained: Vec<&Value> = filters.iter().map(|filter| &filter.holding).collect();
     Ok(client
         .query(
             &format!(
                 "SELECT {MUTATION_COLUMNS} FROM base_audit_mutations m \
                  WHERE m.tenant_id=$1 AND m.auditable_type=ANY($2) \
                  AND (m.auditable_type<>ALL($3::text[]) OR EXISTS (\
-                   SELECT 1 FROM unnest($3::text[], $4::jsonb[]) AS f(kind, filter) \
-                   WHERE f.kind=m.auditable_type AND (m.old_values @> f.filter OR m.new_values @> f.filter))) \
+                   SELECT 1 FROM unnest($3::text[], $4::jsonb[], $6::text[]) AS f(kind, filter, record) \
+                   WHERE f.kind=m.auditable_type AND (f.record IS NULL OR m.auditable_id=f.record) AND (m.old_values @> f.filter OR m.new_values @> f.filter))) \
                  ORDER BY m.occurred_at DESC, m.id DESC LIMIT $5"
             ),
-            &[&scope.tenant(), &kinds, &filtered, &contained, &limit],
+            &[&scope.tenant(), &kinds, &filtered, &contained, &limit, &records],
         )
         .await?
         .iter()

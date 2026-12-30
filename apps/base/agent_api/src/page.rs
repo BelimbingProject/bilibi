@@ -287,6 +287,17 @@ pub fn inventory(catalog: &Catalog) -> bilibi_module_registry::Result<Vec<String
     let definitions =
         RegisteredDefinitions::from_entries(catalog.entries::<Definitions>(DEFINITIONS)?)?;
     let bindings = Bindings::from_catalog(catalog, &definitions.operations)?;
+    let families: Vec<&str> = bindings
+        .extensions
+        .keys()
+        .map(|(service, _)| *service)
+        .collect();
+    bilibi_authz::history::check_pages(catalog, &families, |key| {
+        definitions
+            .operations
+            .get(key)
+            .map(|operation| operation.definition.capability)
+    })?;
     let mut rows = Vec::new();
     let host_writes = catalog.entries::<PageWrites>(HOST_WRITES)?;
     let host_writes = host_writes
@@ -373,6 +384,15 @@ impl PageContracts {
             plans,
             sessions,
         })
+    }
+
+    /// The capability a contract needs, for an owner that shows or hides what
+    /// it opens.
+    pub fn capability(&self, contract: &str) -> Option<&'static str> {
+        self.registry
+            .operations
+            .get(contract)
+            .map(|operation| operation.definition.capability)
     }
 
     /// What the host lets a page event write. An undeclared service or

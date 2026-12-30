@@ -866,11 +866,11 @@ async fn dispatch(
     // the page's own owner enforces workplace access for company-scoped records.
     let signed_in = scope.is_some();
     let (rendered, early) = if bound.route.method == Method::Get {
+        let history = signed_in && crate::live::page_history::shown(&app, bound.route)?;
         crate::render_fields(db, scope.as_ref(), async |db| {
-            let page = match bound
-                .page
-                .0
-                .render(PageRequest {
+            let page = match bilibi_ui::with_page_history(
+                history,
+                bound.page.0.render(PageRequest {
                     db,
                     operation: bound.route.operation,
                     scope: scope.as_ref(),
@@ -878,8 +878,9 @@ async fn dispatch(
                     query: &query,
                     body: &body,
                     framed,
-                })
-                .await
+                }),
+            )
+            .await
             {
                 // The page's own facade asked for step-up while rendering.
                 Err(Error::StepUpRequired { reason, .. }) if reason != "impersonating" => {

@@ -7,7 +7,13 @@ mod effective;
 pub mod field_catalog;
 pub mod fields;
 pub mod grants;
+#[doc(hidden)]
+pub use bilibi_module_registry::{Contribution, Provenance};
+#[doc(hidden)]
+pub use inventory;
+pub mod history;
 mod judge;
+mod page_histories;
 mod page_writer;
 mod reach;
 pub use page_writer::{PageWrite, PageWriteError, PageWriter, PageWriterBinding};
@@ -702,6 +708,14 @@ pub async fn authorize_operator(
     }
     authorize_key(client, scope, key).await?;
     bilibi_tenancy::prove_operator(client, scope).await
+}
+/// Whether an account may hold `key` for one company only, so holding it says
+/// nothing about records elsewhere.
+pub fn held_per_company(key: &str) -> Result<bool> {
+    Ok(vocabulary()?
+        .capabilities
+        .get(key)
+        .is_some_and(|known| known.definition.company_scoped))
 }
 /// Whether `key` is granted by name, directly or through a role listing it,
 /// with no direct denial. A `grant_all` role does not count: some capabilities
