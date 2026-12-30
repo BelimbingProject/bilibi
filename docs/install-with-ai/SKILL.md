@@ -81,7 +81,7 @@ The owner needs the mail relay from their email provider or a transactional mail
 
 For `setup-v0.1.3`, use a server without another Bilibi installation. Its installer service is shared by all instances.
 
-**Have one:** it must run Ubuntu 24.04 or newer, Debian 12 or newer, Rocky Linux 10 or RHEL 10 on x86-64, with systemd, at least 2 CPUs, 4 GB memory and 30 GB disk (the installer does not check these), ports 80 and 443 reachable from the internet and free, and root through `sudo`. Other services may run; the installer adds its own users, database cluster and Caddy sites without removing anything.
+**Have one:** it must run Ubuntu 24.04 or newer, Debian 12 or newer, Rocky Linux 10, RHEL 10 or Omarchy (Arch Linux) on x86-64, with systemd, at least 2 CPUs, 4 GB memory and 30 GB disk (the installer does not check these), ports 80 and 443 reachable from the internet and free, and root through `sudo`. Other services may run; the installer adds its own users, database cluster and Caddy sites without removing anything.
 
 **Have nothing:** help the owner rent one in their own account at a cloud provider, with Ubuntu 24.04 LTS and their SSH public key. Examples:
 
@@ -211,7 +211,7 @@ Never run `trust` twice.
 | `OK` | The step finished | Next step |
 | `USAGE`, `INVALID_INPUT`, `INVALID_COMMAND` | A flag or value is wrong, or your shell quoting changed the command | Recheck the selected tools and the matching command in step 5 |
 | `NOT_ROOT` | Not running as root | Rerun with `sudo` |
-| `OS_UNSUPPORTED` | Not a supported system | Use Ubuntu, Debian, Rocky Linux 10 or RHEL 10 |
+| `OS_UNSUPPORTED` | Not a supported system | Use Ubuntu, Debian, Rocky Linux 10, RHEL 10 or Omarchy |
 | `PYTHON_MISSING` | No Python 3 | Install `python3`, rerun |
 | `DNS_NOT_FOUND` | The address does not resolve | Step 4, wait, rerun |
 | `PACKAGE_INSTALL_FAILED`, `NETWORK_UNREACHABLE` | A package or key download failed | Check internet access and `/var/log/bilibi-install-server.log`, rerun |
