@@ -749,6 +749,31 @@ impl ComponentsSpecimen {
             )
             .required(),
         )?);
+        related.push(&Html::render(
+            &crate::RecordPicker::new(
+                "specimen-picker-chosen-long",
+                "specimen",
+                "chosen_long",
+                "Related company",
+                "",
+                &[],
+                Some((
+                    "company:2",
+                    crate::RelatedRecord::new(
+                        "specimen-picker-chosen-long-pill",
+                        "core/company",
+                        "2",
+                        crate::RecordState::Named {
+                            label: "Nusantara Precision Engineering, Automation, Robotics and Industrial Distribution Sdn Bhd (Shah Alam North Hub)".into(),
+                            href: Some("/companies/2".into()),
+                        },
+                    ),
+                )),
+                ("pick_record", "clear_record"),
+                Vec::new(),
+            )
+            .required(),
+        )?);
         related.push(&crate::time_zone::specimen()?);
         let markdown_source = "# Reading notes\n\nA **strong** point with *emphasis* and `literal <code>`.\n\n## Steps\n\n1. Open the record\n2. Read the [linked page](/assets/ui-components.html#specimen-markdown)\n\n- First item\n  - Nested item\n- Second item\n\n> Keep the original source.\n\n```text\n<script>alert(1)</script> & literal code\n```\n";
         let live_panels = Html::render(&crate::LivePanelStack {

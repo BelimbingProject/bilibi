@@ -17,16 +17,18 @@ pub enum RecordState {
 
 /// One reference as a pill. With a page, the name is a `RecordLink`: a link
 /// that opens the record, or inside a workspace tile a control that selects
-/// it in the following tile. A long name stays on one
-/// line, at most 16rem (60% of a phone's width), and ends in "…", with the
-/// whole name as the pill's title, so a table cell never grows to fit it.
+/// it in the following tile. Standalone (such as in a table cell), a long name
+/// stays on one line, at most 16rem (60% of a phone's width), and ends in "…",
+/// with the whole name as the pill's title, so a table cell never grows to fit
+/// it. Inside [`RecordPicker`], the pill wraps within its container so the
+/// whole chosen name stays readable without overflowing narrow dialogs.
 #[derive(Template, Clone, Debug)]
 #[template(
     source = r#"{%- import "components.html" as ui -%}{%- import "lists.html" as lists -%}
 {%- match state -%}
 {%- when RecordState::Named with { label, href } -%}
 {%- let record_kind = kind -%}{%- let record_href = href -%}
-<span id="{{ id }}" data-related-record title="{{ label }}" class="inline-flex min-w-0 max-w-[min(16rem,60vw)] align-middle">{% call ui::badge(kind=crate::BadgeKind::Neutral, dot=false, class="min-w-0 max-w-full normal-case", capitalise=false) %}{% match record_href %}{% when Some with (target) %}{% call lists::record_link(workspace=workspace, kind=record_kind, record_id=record_id, href=target, class="min-w-0 truncate hover:underline") %}{{ label }}{% endcall %}{% when None %}<span class="min-w-0 truncate">{{ label }}</span>{% endmatch %}{% endcall %}</span>
+<span id="{{ id }}" data-related-record title="{{ label }}" class="inline-flex min-w-0 {% if wrap %}max-w-full{% else %}max-w-[min(16rem,60vw)]{% endif %} align-middle">{% call ui::badge(kind=crate::BadgeKind::Neutral, dot=false, class="min-w-0 max-w-full normal-case", capitalise=false, wrap=wrap) %}{% match record_href %}{% when Some with (target) %}{% call lists::record_link(workspace=workspace, kind=record_kind, record_id=record_id, href=target, class=self.link_class()) %}{% if wrap %}{{ label }}{% else %}<span class="block min-w-0 max-w-full truncate">{{ label }}</span>{% endif %}{% endcall %}{% when None %}<span class="{{ self.text_class() }}">{{ label }}</span>{% endmatch %}{% endcall %}</span>
 {%- when RecordState::Unavailable -%}
 <span id="{{ id }}" data-related-record>{{ unavailable }}</span>
 {%- endmatch -%}"#,
@@ -41,6 +43,7 @@ pub struct RelatedRecord {
     pub kind: String,
     pub record_id: String,
     pub state: RecordState,
+    wrap: bool,
     unavailable: Html,
 }
 impl RelatedRecord {
@@ -62,12 +65,27 @@ impl RelatedRecord {
             kind: kind.into(),
             record_id: record_id.into(),
             state,
+            wrap: false,
         }
     }
     /// The page is framed in a workspace tile.
     pub fn workspace(mut self, framed: bool) -> Self {
         self.workspace = framed;
         self
+    }
+    fn link_class(&self) -> &'static str {
+        if self.wrap {
+            "min-w-0 max-w-full whitespace-normal [overflow-wrap:anywhere] hover:underline"
+        } else {
+            "block min-w-0 max-w-full truncate hover:underline"
+        }
+    }
+    fn text_class(&self) -> &'static str {
+        if self.wrap {
+            "min-w-0 max-w-full whitespace-normal [overflow-wrap:anywhere]"
+        } else {
+            "block min-w-0 max-w-full truncate"
+        }
     }
 }
 
@@ -114,9 +132,9 @@ impl NamedKind<'_> {
 /// still checks it on save; a chosen value is never proof.
 #[derive(Template, Clone, Debug)]
 #[template(
-    source = r#"{%- import "forms.html" as forms -%}<div id="{{ id }}" data-record-picker{% if form_choice %} data-record-picker-form{% endif %} class="space-y-1{% if !search.hint.is_empty() && !in_fact %} mb-3{% endif %}">
+    source = r#"{%- import "forms.html" as forms -%}<div id="{{ id }}" data-record-picker{% if form_choice %} data-record-picker-form{% endif %} class="min-w-0 max-w-full space-y-1{% if !search.hint.is_empty() && !in_fact %} mb-3{% endif %}">
 {%- if let Some(pill) = selected -%}
-<div class="flex flex-wrap items-center gap-2"><span class="{% if in_fact %}sr-only{% else %}text-xs text-ink-muted{% endif %}">{{ label }}{% if search.attrs.required %}<span aria-hidden="true" class="ml-0.5">*</span>{% endif %}</span>{{ pill }}{{ self.clear() }}</div>{% if !form_choice %}{{ hidden }}{% endif %}{% call forms::errors(id=id, errors=errors) %}{% endcall %}
+<div class="flex min-w-0 max-w-full flex-wrap items-center gap-2"><span class="{% if in_fact %}sr-only{% else %}min-w-0 max-w-full [overflow-wrap:anywhere] text-xs text-ink-muted{% endif %}">{{ label }}{% if search.attrs.required %}<span aria-hidden="true" class="ml-0.5">*</span>{% endif %}</span>{{ pill }}{{ self.clear() }}</div>{% if !form_choice %}{{ hidden }}{% endif %}{% call forms::errors(id=id, errors=errors) %}{% endcall %}
 {%- else -%}
 {%- let combo = self.search_combobox() -%}
 {% call forms::combobox(combo=combo, server_search=true, query=query, pick_event=pick_event, key=key, open_on_focus=open_on_focus) %}{% endcall %}
@@ -209,16 +227,19 @@ impl RecordPicker {
             .errors(errors.clone());
         let hits = hits.to_vec();
         let (selected, hidden) = match selected {
-            Some((value, pill)) => (
-                Some(Html::render(&pill).unwrap_or(Html::EMPTY)),
-                Html::render(
-                    &Field::in_form(form, key)
-                        .id(format!("{id}-value"))
-                        .kind(InputKind::Hidden)
-                        .value(value),
+            Some((value, mut pill)) => {
+                pill.wrap = true;
+                (
+                    Some(Html::render(&pill).unwrap_or(Html::EMPTY)),
+                    Html::render(
+                        &Field::in_form(form, key)
+                            .id(format!("{id}-value"))
+                            .kind(InputKind::Hidden)
+                            .value(value),
+                    )
+                    .unwrap_or(Html::EMPTY),
                 )
-                .unwrap_or(Html::EMPTY),
-            ),
+            }
             None => (None, Html::EMPTY),
         };
         Self {
@@ -272,6 +293,7 @@ impl RecordPicker {
                 ""
             },
             data_key: &self.key,
+            class: "shrink-0",
             body: Html::text(self.clear_label),
             ..Button::default()
         })
