@@ -707,6 +707,32 @@ async fn main() {
         "first delivery",
     );
 
+    // An unanswered delivery becomes visible to both the app and the person.
+    db.get().await.expect("db").execute(
+        "UPDATE core_agent_chat_messages SET delivered_at=now()-interval '2 minutes' WHERE id=$1",
+        &[&msg1.id],
+    ).await.expect("age delivery");
+    let (_, waiting) = mcp_call(
+        &origin,
+        &token1,
+        "read",
+        json!({"key": bilibi_agent::LIST_CONNECTIONS, "input": {}}),
+    )
+    .await;
+    ensure(
+        waiting["result"]["structuredContent"]["chat_waiting"] == 1,
+        "unanswered delivery nudges the app",
+    );
+    let apps = access
+        .addressable_chat_apps(&db, &scope_a)
+        .await
+        .expect("addressable apps");
+    ensure(
+        apps.iter()
+            .any(|app| app.connection_id == conn1 && app.overdue == 1),
+        "unanswered delivery appears to the person",
+    );
+
     // Redelivery without ack returns same stable message_id with delivery_count=2.
     let (st, redeliv) = post_json(
         &format!("{origin}/api/v1/chat/next"),
@@ -4108,6 +4134,51 @@ async fn main() {
                 "retries must carry identical Bilibi-Delivery message_id: {:?}",
                 retry_hits.iter().map(|h| &h.delivery).collect::<Vec<_>>()
             ),
+        );
+
+        // A rejected push remains available for the app to collect.
+        hook_state.hits.lock().unwrap().clear();
+        hook_state
+            .plan
+            .lock()
+            .unwrap()
+            .push_back(HookBehavior::Status(400));
+        let fallback_msg = access
+            .send_chat_message(
+                &mut db,
+                &scope_push,
+                &push_conv_id,
+                "@demo-push-bot collect after push failure",
+            )
+            .await
+            .expect("send fallback message");
+        let mut failed_push = false;
+        for _ in 0..80 {
+            let row = db.get().await.expect("db").query_one(
+                "SELECT m.status, c.chat_push_last_error FROM core_agent_chat_messages m JOIN core_agent_connections c ON c.id=m.connection_id WHERE m.id=$1",
+                &[&fallback_msg.id],
+            ).await.expect("push failure");
+            let status: String = row.get(0);
+            let error: Option<String> = row.get(1);
+            if error.is_some() {
+                ensure(status == "queued", "failed push keeps the message queued");
+                failed_push = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        ensure(failed_push, "push failure appears on the connection");
+        let (_, fallback) =
+            mcp_call(&origin, &push_token, "chat_next", json!({"wait_seconds":0})).await;
+        ensure(
+            fallback["result"]["structuredContent"]["messages"]
+                .as_array()
+                .is_some_and(|messages| {
+                    messages
+                        .iter()
+                        .any(|message| message["message_id"] == fallback_msg.id)
+                }),
+            "the app can collect a message after push fails",
         );
 
         // 12f. Shutoff blocks queued retries (switching off marks not_delivered and stops delivery).

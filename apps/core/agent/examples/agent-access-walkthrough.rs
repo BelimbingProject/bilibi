@@ -321,6 +321,50 @@ async fn check_deskless_contact_review(
     {
         return Err("a replacement retry must not reopen saved rows".into());
     }
+    // A direct save of every proposed entry finishes the pending review.
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_agent_connections SET permission_level='full' WHERE id=$1",
+            &[&deskless_id],
+        )
+        .await?;
+    let full_scope = grants
+        .seal(db, &claims, "deskless-contact-review", None)
+        .await?;
+    let full_session = || Session {
+        scope: &full_scope,
+        authority: &authority,
+        step_up: &step_up,
+        reviews: &reviews,
+        chat: None,
+    };
+    let direct_input = json!({"name":"Direct Review Contact","kind":"human"});
+    let Outcome::Reply(opened) = mcp::dispatch(db, registry, plans, Some(full_session()), &json!({
+        "jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"review_entries","arguments":{"key":key,"entries":[direct_input]}}
+    })).await else { return Err("direct review did not open".into()); };
+    let direct_id = opened["result"]["structuredContent"]["review_id"]
+        .as_str()
+        .ok_or("direct review missing ID")?;
+    let Outcome::Reply(committed) = mcp::dispatch(db, registry, plans, Some(full_session()), &json!({
+        "jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"commit","arguments":{"operations":[{"key":key,"input":direct_input}],"review_id":direct_id}}
+    })).await else { return Err("direct review did not commit".into()); };
+    if committed["result"]["isError"] == true {
+        return Err(format!("direct review save failed: {committed}").into());
+    }
+    let direct_status: String = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT status FROM base_agent_api_reviews WHERE id=$1 AND tenant_id=$2",
+            &[&direct_id, &scope.tenant()],
+        )
+        .await?
+        .get(0);
+    if !matches!(direct_status.as_str(), "saved" | "edited_and_saved") {
+        return Err(format!("direct review remained {direct_status}").into());
+    }
+
     grants.revoke(db, &actor, deskless_id).await?;
     let ended = db
         .get()
@@ -333,7 +377,7 @@ async fn check_deskless_contact_review(
             &[&scope.tenant(), &deskless_id, &review_id],
         )
         .await?;
-    if ended.get::<_, i64>(0) != 2 || ended.get::<_, i64>(1) != 1 {
+    if ended.get::<_, i64>(0) != 3 || ended.get::<_, i64>(1) != 1 {
         return Err("revocation must retain one receipt and leave no extra draft".into());
     }
     println!(

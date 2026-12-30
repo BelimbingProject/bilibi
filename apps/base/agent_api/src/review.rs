@@ -112,6 +112,7 @@ pub(crate) fn text_summary(value: &Value) -> String {
 /// and the agent waiting for its outcome. The browser session fingerprint is
 /// the SHA-256 of the stored session ID's text, as sealed by Tenancy on the
 /// agent facet. No session credential enters a URL or card payload.
+#[derive(Clone)]
 pub struct Reviews {
     pub(crate) changed: broadcast::Sender<String>,
     /// Wakes a live page that shows this person's open review cards.
@@ -159,7 +160,7 @@ impl Reviews {
         }
     }
 
-    fn wake_page(&self, tenant: i64, user: i64) {
+    pub(crate) fn wake_page(&self, tenant: i64, user: i64) {
         let _ = self.pages.send(bilibi_ui::page::Change {
             tenant,
             user: Some(user),

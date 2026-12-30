@@ -154,7 +154,7 @@ pub(crate) fn render_modal(pending: &PendingChatPush) -> Result<Html> {
         .label("Push address")
         .value(&pending.push_url)
         .placeholder("https://bot.example/bilibi/chat")
-        .hint("HTTPS URL for signed chat.message events, without secrets in the address.");
+        .hint("Do not put a secret in the address.");
     body.push(&Html::render(&push_field).map_err(|_| Error::Internal)?);
 
     let app_field = Field::named("app_url")
@@ -163,7 +163,7 @@ pub(crate) fn render_modal(pending: &PendingChatPush) -> Result<Html> {
         .label("App link (optional)")
         .value(&pending.app_url)
         .placeholder("https://claude.ai or claude://…")
-        .hint("Used for the Open button in AI Chat when push delivery is off.");
+        .hint("Open this app from AI Chat.");
     body.push(&Html::render(&app_field).map_err(|_| Error::Internal)?);
 
     if pending.configured {
@@ -200,7 +200,7 @@ pub(crate) fn render_modal(pending: &PendingChatPush) -> Result<Html> {
         id: "connections-chat-push-dialog",
         form_id: "connections-chat-push-form",
         title: format!("AI Chat delivery for {}", pending.app),
-        description: "Push staff chat messages with page context directly to your bot, or leave blank so it collects messages when it checks in.".into(),
+        description: "Leave Push address empty to let the app check for messages.".into(),
         error,
         body,
         actions,

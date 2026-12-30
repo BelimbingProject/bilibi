@@ -155,6 +155,30 @@ fn review_error(err: bilibi_agent_api::Error) -> Error {
     }
 }
 
+/// The same visible record labels as the pending reviews list, for AI Chat.
+pub(crate) async fn chat_pending(db: &mut Db, scope: &Scope) -> Result<Vec<(String, String)>> {
+    let svc = SERVICES.get().ok_or(Error::Internal)?;
+    let rows = {
+        let client = db.get().await?;
+        svc.reviews
+            .list_pending(&**client, scope, 5, 0, None)
+            .await
+            .map_err(review_error)?
+    };
+    db.release();
+    Ok(enrich_pending(db, scope, svc, rows)
+        .await?
+        .into_iter()
+        .map(|item| {
+            let label = match item.record_label {
+                Some(record) => format!("{} · {record}", item.heading),
+                None => item.heading,
+            };
+            (item.id, label)
+        })
+        .collect())
+}
+
 async fn enrich_pending(
     db: &mut Db,
     scope: &Scope,

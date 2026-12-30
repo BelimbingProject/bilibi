@@ -713,8 +713,8 @@ impl ChatPushHandler {
                         .query_opt(
                             "UPDATE core_agent_chat_messages \
                              SET failure_reason=$3, \
-                                 status=CASE WHEN scheduled AND NOT $4 THEN 'queued' ELSE 'not_delivered' END, \
-                                 ended_at=CASE WHEN scheduled AND NOT $4 THEN NULL ELSE now() END, \
+                                 status=CASE WHEN NOT $4 THEN 'queued' ELSE 'not_delivered' END, \
+                                 ended_at=CASE WHEN NOT $4 THEN NULL ELSE now() END, \
                                  push_dispatched_at=CASE WHEN scheduled AND NOT $4 THEN NULL ELSE push_dispatched_at END \
                              WHERE seq=$1 AND tenant_id=$2 AND status='queued' \
                              RETURNING status",
@@ -742,17 +742,15 @@ impl ChatPushHandler {
                         &[&conn_id, &status_code, &last_err_owned],
                     )
                     .await?;
-                    if changes.is_empty() {
-                        changes.push(Change {
-                            kind: "agent_connection".into(),
-                            id: conn_id,
-                            old: Value::Null,
-                            new: json!({
-                                "chat_push_last_status": status_code,
-                                "chat_push_last_error": last_err_owned,
-                            }),
-                        });
-                    }
+                    changes.push(Change {
+                        kind: "agent_connection".into(),
+                        id: conn_id,
+                        old: Value::Null,
+                        new: json!({
+                            "chat_push_last_status": status_code,
+                            "chat_push_last_error": last_err_owned,
+                        }),
+                    });
                 }
                 Ok(((), changes))
             })
@@ -940,9 +938,9 @@ impl QueueHandler for ChatPushHandler {
                             target.conn_id,
                             target.user_id,
                             &target.message_id,
-                            "Push address was refused by server policy.",
+                            "Push address could not be used.",
                             None,
-                            Some("Push destination refused by server policy."),
+                            Some("Push address could not be used."),
                         )
                         .await;
                     return Outcome::Cancel("push_destination_refused");
@@ -1131,7 +1129,12 @@ impl QueueHandler for ChatPushHandler {
                 }
                 Err(Failure::Transport { class, status, .. }) => {
                     let code = status.and_then(|s| i16::try_from(s).ok());
-                    let msg = format!("Push delivery failed ({class}).");
+                    let msg = match class {
+                        "timeout" => "Push address did not respond.",
+                        "connect" => "Could not reach push address.",
+                        "redirect" => "Push address redirected.",
+                        _ => "Could not deliver to push address.",
+                    };
                     if class == "redirect" {
                         let _ = self
                             .record_push_failure(
@@ -1143,12 +1146,12 @@ impl QueueHandler for ChatPushHandler {
                                 &target.message_id,
                                 "Push address redirected (redirects are not followed).",
                                 code,
-                                Some(&msg),
+                                Some(msg),
                             )
                             .await;
                         Outcome::Cancel("push_redirect_refused")
                     } else {
-                        self.note_transient_error(db, target.conn_id, code, &msg)
+                        self.note_transient_error(db, target.conn_id, code, msg)
                             .await;
                         Outcome::Retry("push_delivery_transient")
                     }
@@ -1217,8 +1220,7 @@ impl Ending for ChatPushEnding {
                         .query_opt(
                             "UPDATE core_agent_chat_messages \
                              SET failure_reason=$3, \
-                                 status=CASE WHEN scheduled THEN 'queued' ELSE 'not_delivered' END, \
-                                 ended_at=CASE WHEN scheduled THEN NULL ELSE now() END, \
+                                 status='queued', ended_at=NULL, \
                                  push_dispatched_at=CASE WHEN scheduled THEN NULL ELSE push_dispatched_at END \
                              WHERE seq=$1 AND tenant_id=$2 AND status='queued' RETURNING status",
                             &[&seq, &tenant, &reason],
