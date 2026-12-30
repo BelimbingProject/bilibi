@@ -208,3 +208,21 @@ inventory::submit! {
         ],
     }
 }
+
+bilibi_authz::page_history!(
+    "base/telemetry",
+    PAGES,
+    ["index"],
+    bilibi_authz::history::Shows::Sets(&[bilibi_authz::history::HistorySet::new(
+        "base/telemetry.broker",
+        "Broker",
+        &["name"],
+        &[MANAGE]
+    )])
+);
+bilibi_authz::page_history!(
+    "base/telemetry",
+    PAGES,
+    ["machine", "metric"],
+    bilibi_authz::history::Shows::None("Shows measured values, which nobody edits.")
+);

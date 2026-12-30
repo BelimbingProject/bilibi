@@ -250,3 +250,21 @@ bilibi_menu::contribute!(
         .requires(bilibi_menu::Requirement::Capability(MANAGE))
         .order(61)
 );
+
+use bilibi_authz::history::{HistorySet, Shows};
+bilibi_authz::page_history!(
+    "base/branding",
+    web::PAGES,
+    ["index"],
+    Shows::Sets(&[
+        brand("Name", &[("scope", "global"), ("key", NAME_KEY)]),
+        brand("Logo", &[("scope", "global"), ("key", LOGO_KEY)]),
+        brand("Accent colour", &[("scope", "global"), ("key", ACCENT_KEY)]),
+    ])
+);
+const fn brand(
+    title: &'static str,
+    setting: &'static [(&'static str, &'static str)],
+) -> HistorySet {
+    HistorySet::new("base/settings", title, &[], &[MANAGE]).holding(setting)
+}

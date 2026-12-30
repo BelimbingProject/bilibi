@@ -543,6 +543,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(attributed.contains("Alex Admin") && attributed.contains("<time"));
     {
         db.get().await?.execute("INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,4,'admin.audit.log.list',false)", &[]).await?;
+        // Whoever may change a section sees who changed it, as its History says.
+        let editing = pages.0.render(index(db, &one, &path, &query)).await?.html;
+        assert!(row_for(&editing, "Tenant one word").contains("Alex Admin"));
+        db.get().await?.execute("INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,4,'base.labels.manage',false)", &[]).await?;
         let denied = pages.0.render(index(db, &one, &path, &query)).await?.html;
         let restricted = row_for(&denied, "Tenant one word");
         assert!(
@@ -550,9 +554,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 && !restricted.contains("Alex Admin")
                 && restricted.contains("<time")
         );
-        db.get().await?.execute("DELETE FROM principal_capabilities WHERE tenant_id=1 AND user_id=4 AND capability='admin.audit.log.list'", &[]).await?;
+        db.get().await?.execute("DELETE FROM principal_capabilities WHERE tenant_id=1 AND user_id=4 AND capability IN ('admin.audit.log.list','base.labels.manage')", &[]).await?;
     }
-    assert!(b.contains("<time") && b.contains("Restricted"));
+    // Tenant two's owner may rename labels but holds no audit permission.
+    let owned = row_for(&b, "Tenant two word");
+    assert!(owned.contains("<time") && !owned.contains("Restricted"));
     assert!(
         b.contains("Tenant two word")
             && !b.contains("Tenant one word")

@@ -15,6 +15,7 @@ mod events;
 mod expiry;
 mod files;
 mod filing;
+mod history;
 mod library;
 mod model;
 mod privacy;

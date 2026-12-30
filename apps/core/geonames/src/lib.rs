@@ -4,6 +4,7 @@
 mod contributions;
 mod corrections;
 mod download;
+mod history;
 mod importer;
 mod lookup;
 mod model;

@@ -97,7 +97,7 @@ Do not build a step list, step form or path renumbering of your own. The editor 
 
 - Page: `/workflow/definitions` under Administration.
 - Agent operations: `base.workflow.definitions.{list,versions,get,validate,diff,draft.save,draft.discard,publish,restore,copy}`.
-- History: the audit record history of `base/workflow.definition`.
+- History: the changes to `base/workflow.definition`, on the editor's title row for whoever may edit it. **Approval rules** shows the changes to the policies a person may manage; a change saved before a policy's audit values named its company shows to the audit permission only.
 
 Capabilities `workflow.definition.view`, `.manage` and `.publish` are held by Tenant Owner and Tenant Admin. Adding or changing a step also needs that kind's capability.
 

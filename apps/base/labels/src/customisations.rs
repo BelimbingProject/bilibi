@@ -59,6 +59,10 @@ pub struct AuditKind {
     pub kind: &'static str,
     pub filter: &'static [(&'static str, &'static str)],
     pub name: &'static [&'static str],
+    /// The field that says which company a change is for, null for the whole
+    /// workspace, where the section's permission alone does not reach every
+    /// company ([`AuditKind::by_company`]).
+    pub company: Option<&'static str>,
 }
 impl AuditKind {
     /// Every change recorded under `kind`.
@@ -67,6 +71,15 @@ impl AuditKind {
             kind,
             filter: &[],
             name,
+            company: None,
+        }
+    }
+    /// A person who may change the section sees the workspace's changes and
+    /// those of the companies they reach, by the company id in `field`.
+    pub const fn by_company(self, field: &'static str) -> Self {
+        Self {
+            company: Some(field),
+            ..self
         }
     }
 }

@@ -5,6 +5,7 @@
 //! Contract: `README.md`; decision: ADR 08.
 mod display;
 mod facade;
+mod history;
 mod operations;
 mod places;
 mod web;

@@ -1911,3 +1911,12 @@ inventory::submit! { bilibi_module_registry::Module {
         }},
     ],
 } }
+
+bilibi_authz::page_history!(
+    "base/bulk_data",
+    web::PAGES,
+    ["index", "exports", "updates", "new", "detail", "export", "update"],
+    bilibi_authz::history::Shows::None(
+        "Each run lists its own steps, and the records it changes keep their own History."
+    )
+);

@@ -458,3 +458,10 @@ inventory::submit! {
         ],
     }
 }
+
+bilibi_authz::page_history!(
+    "base/events",
+    PAGES,
+    ["index"],
+    bilibi_authz::history::Shows::None("Lists deliveries; sending one again edits no record.")
+);

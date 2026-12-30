@@ -11,6 +11,7 @@ mod citations;
 mod contributions;
 mod files;
 mod gaps;
+mod history;
 mod links;
 mod localizations;
 mod operations;

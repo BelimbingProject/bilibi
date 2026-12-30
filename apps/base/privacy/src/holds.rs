@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use tokio_postgres::{error::SqlState, Client, GenericClient, Row};
 
 const MAX_REASON: usize = 255;
-const RECORD_KIND: &str = "base/privacy.hold";
+pub(crate) const RECORD_KIND: &str = "base/privacy.hold";
 /// The tenant's hold guard: shared by erasures and sweeps, exclusive to placement.
 const GUARD: i32 = 841_330;
 

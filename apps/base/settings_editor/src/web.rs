@@ -97,8 +97,8 @@ pub struct Core {
 }
 pub struct Pages(Arc<Core>);
 impl Pages {
-    pub fn new(core: Core) -> Self {
-        Self(Arc::new(core))
+    pub fn new(core: Arc<Core>) -> Self {
+        Self(core)
     }
 }
 

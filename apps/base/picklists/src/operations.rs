@@ -36,6 +36,12 @@ pub(crate) fn bind(lists: Arc<PickLists>) -> bilibi_module_registry::Result<()> 
 fn bound() -> bilibi_agent_api::Result<&'static Bound> {
     BOUND.get().ok_or(Error::Internal.into())
 }
+pub(crate) fn lists() -> bilibi_database::Result<&'static PickLists> {
+    BOUND
+        .get()
+        .map(|bound| &*bound.lists)
+        .ok_or(Error::Internal)
+}
 fn invalid(errors: Vec<FieldError>) -> bilibi_agent_api::Error {
     let mut fields: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for error in errors {

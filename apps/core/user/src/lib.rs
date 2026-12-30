@@ -31,6 +31,7 @@ mod factor_choice;
 mod first_owner;
 mod missing_desks;
 pub use first_owner::{FirstOwnerError, OwnerChoice, OwnerReview, PreparedOwner};
+mod history;
 mod identity;
 mod identity_lifecycle;
 pub mod impersonation;

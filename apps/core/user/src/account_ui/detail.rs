@@ -263,7 +263,6 @@ pub(crate) struct Detail {
     pending: Option<Pending>,
     access: AccessUi,
     assignment_columns: KeptColumns,
-    history: bool,
     show_desks: bool,
     /// The Person picker is open: the typed search, and the account version
     /// it opened on, so a pick saves against what the reader saw.
@@ -299,7 +298,6 @@ impl Detail {
             pending: None,
             access: AccessUi::default(),
             assignment_columns,
-            history: false,
             show_desks: false,
             person_search: None,
         })
@@ -1019,8 +1017,6 @@ impl Detail {
     async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
         self.assignment_columns.ready(db, scope).await?;
         let loaded = self.load(db, scope).await?;
-        self.history =
-            bilibi_authz::holds(&**db.get().await?, scope, "admin.audit.log.list").await?;
         let account = &loaded.account;
         let subtitle = scope.tenant_name.clone();
         let header = render(&Header {
@@ -1863,18 +1859,6 @@ impl LiveState<Scope, Error> for Detail {
                 embed: "user.user-desks".into(),
                 path: HashMap::from([
                     ("panel".into(), "user-desks".into()),
-                    ("id".into(), self.id.to_string()),
-                ]),
-                query: HashMap::new(),
-            });
-        }
-        if self.history {
-            panels.push(PanelSpec {
-                id: "user-record-history".into(),
-                embed: "audit.record-history".into(),
-                path: HashMap::from([
-                    ("panel".into(), "user-record-history".into()),
-                    ("kinds".into(), "user".into()),
                     ("id".into(), self.id.to_string()),
                 ]),
                 query: HashMap::new(),

@@ -7,6 +7,7 @@ mod choices;
 mod company_agent;
 mod controls;
 mod form;
+mod history;
 mod image_panel;
 mod operator_agent;
 mod operator_schemas;
@@ -229,7 +230,7 @@ inventory::submit! {
             let image_entries = catalog.entries::<ImageSetting>(IMAGE_SETTINGS)?;
             validate_image_delegation(&catalog)?;
             choices::validate(&catalog)?;
-            Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, Error>(Arc::new(web::Pages::new(web::Core { views: services.get(bilibi_grid::PAGE_VIEWS)?,
+            let core = Arc::new(web::Core { views: services.get(bilibi_grid::PAGE_VIEWS)?,
                 settings,
                 boundary: services.get("base/database.mutations")?,
                 parties: services.get("base/tenancy.parties")?,
@@ -239,7 +240,9 @@ inventory::submit! {
                 images: image_entries.iter().map(|entry| Ok((entry.id, entry.get::<ImageSetting>()?))).collect::<bilibi_module_registry::Result<_>>()?,
                 choices: catalog.entries::<ChoiceSetting>(CHOICE_SETTINGS)?.iter().map(|entry| Ok((entry.id, entry.get::<ChoiceSetting>()?))).collect::<bilibi_module_registry::Result<_>>()?,
                 panels: catalog.entries::<ImagePanel>(IMAGE_PANELS)?.iter().map(|entry| Ok((entry.id, entry.get::<ImagePanel>()?))).collect::<bilibi_module_registry::Result<_>>()?,
-            })))))
+            });
+            history::bind(core.clone())?;
+            Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, Error>(Arc::new(web::Pages::new(core)))))
         } }],
     }
 }

@@ -234,3 +234,10 @@ inventory::submit! { bilibi_module_registry::Ready {
         })
         .map_err(|_| RegistryError::Service("duplicate session agent binding".into())),
 } }
+
+bilibi_authz::page_history!(
+    "base/session_agent",
+    PAGES,
+    ["index", "own"],
+    bilibi_authz::history::Shows::None("Sessions are ended, never edited.")
+);

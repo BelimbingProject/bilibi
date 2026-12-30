@@ -25,6 +25,13 @@ struct Bound {
     sources: Vec<&'static crate::ReceiptSource>,
 }
 static BOUND: OnceLock<Bound> = OnceLock::new();
+/// The labels service, once bound.
+pub(crate) fn labels() -> bilibi_database::Result<&'static Labels> {
+    BOUND
+        .get()
+        .map(|bound| &*bound.labels)
+        .ok_or(bilibi_database::Error::Internal)
+}
 pub(crate) fn bind(
     labels: Arc<Labels>,
     directory: Arc<bilibi_principal_directory::PrincipalDirectory>,

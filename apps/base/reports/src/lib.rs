@@ -1856,3 +1856,28 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
     method: bilibi_module_registry::contributions::Method::Get, path: web::BUILTIN, service: web::SERVICE, operation: "builtin",
     access: bilibi_module_registry::contributions::Access::Capability(VIEW), framed: true,
 }) }
+
+bilibi_authz::page_history!(
+    "base/reports",
+    web::SERVICE,
+    ["show"],
+    bilibi_authz::history::Shows::Record {
+        kinds: &[KIND],
+        id: "id",
+        editors: bilibi_authz::history::Editors::Owner(&store::Author),
+    }
+);
+bilibi_authz::page_history!(
+    "base/reports",
+    web::SERVICE,
+    ["index"],
+    bilibi_authz::history::Shows::None("Each row opens a page with its own History.")
+);
+bilibi_authz::page_history!(
+    "base/reports",
+    web::SERVICE,
+    ["builtin"],
+    bilibi_authz::history::Shows::None(
+        "A built-in report is part of the software; a copy has its own History."
+    )
+);

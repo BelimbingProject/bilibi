@@ -1,6 +1,6 @@
 # Audit screens
 
-**Use it for:** showing a record's change history (the `record.history` embed) and the operator audit screens.
+**Use it for:** showing a record's change history (the History of a page) and the operator audit screens.
 
 **Not for:** recording evidence (use `base/audit`) or a history panel of your own.
 
@@ -96,26 +96,41 @@ A field the reader sees **masked** (ADR 05, `bilibi_authz::fields::masked_by_rec
 
 A field its owner declares in [`SENSITIVE_FIELDS`](../audit/README.md#sensitive-fields) (a tax number) shows `••••` in place of each value, on Data Mutations and in record History, whoever reads it; an erased value still reads `[erased]`. The values never reach this module: `base/audit` masks them as it reads. A bank account number, a national ID and a passport number are not declared there, so both screens show them in full. `examples/sensitive-fields.rs` checks that an account number and an identity number stay visible through creation, edit, clearing and deletion, and that a company tax ID stays masked, including its erasure, on both screens.
 
-## Record History (`record.history` embed)
+## History of a page
 
-**History** appears when the trail contains a change and counts the saves that qualify. A record's own creation is excluded, while adding a contributed record counts as a change to its parent. On a collection, creating a record is excluded from the count. The count stays visible when a filter finds no matches.
+**A person who may edit what a page edits sees its History, and so does a holder of `admin.audit.log.list`.** The page's owner says once who may edit it ([`bilibi_authz::page_history!`](../authz/README.md#history-of-a-page)); the host puts the **History** control on the title row. A page never places it.
 
-The quiet **History** action opens the [shared History panel](../ui/README.md#history) beside the record. On a phone the panel fills the screen. It lists up to 50 recent mutations, newest first, with one entry for each save and record it changed, and times in the top-bar zone. An edit recorded as one row per field still shows as one entry. Record ID, tenant ID and version are left out, as are empty fields of a creation or deletion. Field and Person narrow that trail. Mine picks changes attributed to the signed-in account, including its AI changes. All clears the filters.
+| Reader | Sees |
+| --- | --- |
+| May edit the record | The record's own changes, and those of `HISTORY_KINDS` whose table they may list in full |
+| Edits some of a page's sets | Those sets only. A set of settings is narrowed to the settings they may edit |
+| Holds `admin.audit.log.list` | Everything the page's History covers |
+| Anyone else | No control, and a refusal for a request made by hand |
+
+The panel (`audit.page-history`) receives the page's service, operation and address from the server and asks the declaration again on every read, so nothing the browser sends chooses a record, a kind or a permission, and a grant that goes closes an open panel. AI connections read the same trail with `base.audit_views.record.history`, which takes the page's path and first checks that the page itself opens for the person.
+
+**History** appears when the trail contains a change and counts the saves that qualify. A record's own creation is excluded, while adding a contributed record counts as a change to its parent. On a collection, creating a record is excluded from the count, except where the row replaces a default (a setting, a renamed label): setting it for the first time is a change, shown as **Set**. The count stays visible when a filter finds no matches.
+
+The quiet **History** action opens the [shared History panel](../ui/README.md#history) beside the record. On a phone the panel fills the screen. It lists up to 50 recent mutations, newest first, with one entry for each save and record it changed, and times in the top-bar zone. An edit recorded as one row per field still shows as one entry. Record ID, tenant ID, version and the created and updated times are left out, as are empty fields of a creation or deletion. Field and Person narrow that trail. Mine picks changes attributed to the signed-in account, including its AI changes. All clears the filters.
 
 Each entry shows the status, actor and any record-set title. An edit shows only the changed fields. A creation shows a summary and **Show all**. A deletion shows the removed values. Details holds the entry ID, exact time and audit attribution. AI changes show `AI@handle` when the directory knows the handle and **AI** otherwise. Imports identified by a recorded job outcome carry the **Import** tag and show who started the import in Details.
 
 The same withholding and masking rules apply to the panel, including an expanded creation. The panel offers no reveal action.
 
-A host page returns the panel from `LiveState::panels`:
+### A panel that names its own kinds (`audit.record-history`)
+
+**Use this only for a trail that belongs to no page of its own. It opens to `admin.audit.log.list` alone, because no owner said who may edit those records.**
 
 ```rust
 PanelSpec { id: "company-record-history".into(), embed: "audit.record-history".into(),
     path: [("panel", "company-record-history"), ("kinds", "company"), ("id", id)]…, query: {} }
 ```
 
-`kinds` is the comma-separated list of audit kinds the record uses (its current one and a legacy one). `panel` is the spec's own element ID. The optional `title` query renames the heading. Leave `id` out for a page that lists a whole set of records, such as Company customisations: the panel then shows the latest changes to every record under `kinds` (up to 16 kinds). Such a page adds a `records` query that says what its kinds hold: a JSON list of sets such as `[{"kind":"base/settings","title":"Company settings","name":["key"],"filter":{"scope":"tenant"}}]`. Each entry is headed by the title of the first set that holds it and the entry's values for the `name` fields, so a reader sees which record changed. `filter` is optional text values: a kind whose every set has one lists only the changes whose values before or after hold one of them. `records` with an `id` is refused, and a single record's panel has no heading.
+`kinds` is the comma-separated list of audit kinds the record uses (its current one and a legacy one). `panel` is the spec's own element ID. The optional `title` query renames the heading. Leave `id` out for a whole set of records: the panel then shows the latest changes to every record under `kinds` (up to 16 kinds). Such a host adds a `records` query that says what its kinds hold: a JSON list of sets such as `[{"kind":"base/settings","title":"Company settings","name":["key"],"filter":{"scope":"tenant"}}]`. Each entry is headed by the title of the first set that holds it and the entry's values for the `name` fields. `filter` is optional text values: a kind whose every set has one lists only the changes whose values before or after hold one of them. `records` with an `id` is refused.
 
-The Company detail page hosts the disclosure. Place it with the [standalone live panel anchor](../../../docs/live-pages.md#server-declared-panels-and-background-updates) using the spec's ID. A reader without `admin.audit.log.list` keeps the empty anchor.
+Place it with the [standalone live panel anchor](../../../docs/live-pages.md#server-declared-panels-and-background-updates) using the spec's ID.
+
+### How the panel behaves
 
 The shared `DisclosureDismiss` hook preserves the open state across live patches. Close, Escape or a click outside dismisses the panel. The server reads the trail again on opening, filtering and host updates, so an open panel follows an in-page edit.
 
@@ -129,10 +144,11 @@ inventory::submit! { Contribution::new(bilibi_audit_views::HISTORY_KINDS, "cx.pr
 }) }
 ```
 
-- `record` is a kind a host page passes in `kinds` (`company`, `person`); `kind` is the contributor's own, written under that record's id. When the embed mounts it adds every kind contributed for the kinds it was given, so a page never lists another module's kinds.
+- `record` is the audit kind of a record page (`company`, `person`); `kind` is the contributor's own, written under that record's id. The panel adds every kind contributed for the record's kinds, so a page never lists another module's kinds. A page of whole sets has no such id and lists its own sets only.
+- A reader without the audit permission sees a contributed kind when the Grid table that claims it (`record_types`) says which permissions read it and they hold all of them for every record. A kind no table claims stays with the audit permission.
 - Checked at boot: both are audit kinds of at most 255 characters without `,`, they differ, a pair is declared once, and one record takes at most `HISTORY_KINDS_PER_RECORD` (6) added kinds, so with its own and a legacy one it stays within the embed's limit of 8.
 - The reader's withheld fields apply per kind, as for the record's own (the contributor's Grid table names its record type).
-- `examples/history-kinds.rs` declares one, writes two changes through the mutation boundary and serves the app: company 1's History lists them.
+- `examples/history-kinds.rs` declares one, writes two changes through the mutation boundary and serves the app: company 1's History lists them. `examples/page-history.rs` checks who sees what: an editor, a viewer, an auditor, another company, another workspace, a request made by hand and an AI connection.
 
 ## Recent activity (dashboard)
 

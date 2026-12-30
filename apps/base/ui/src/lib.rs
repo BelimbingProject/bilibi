@@ -59,6 +59,7 @@ pub use file_preview::FilePreview;
 pub use live_transport::{body_digest, LIVE_EVENT_LIMIT, LIVE_EVENT_TOO_LARGE, SECRET_SHOWN};
 pub use mail_frame::MailFrame;
 mod field_labels;
+mod page_history;
 mod page_search;
 pub mod params;
 pub use field_labels::FieldLabels;
@@ -156,6 +157,7 @@ pub use lists::{
     Column, EmptyState, FilterToolbar, Pagination, RecordLink, Row, SortView, Table, TableEmpty,
     ToolbarControl,
 };
+pub use page_history::{page_history_anchor, with_page_history, PAGE_HISTORY};
 pub use page_search::{page_search, RecordGroup, RecordHit, SearchPage, SearchRecords};
 pub use settings::{SettingsTab, SETTINGS_LOCATION};
 pub use specimen::ComponentsSpecimen;

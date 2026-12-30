@@ -281,3 +281,28 @@ pub(crate) fn input_schema() -> Value {
 pub(crate) fn output_schema() -> Value {
     json!({"type":"object","description":"Installed principal/capability pairs with stored rule (allow, deny or clear), effective access (every declared pair is held unless the rule is deny), company_ids (companies an allow names for filing; empty names none) and this administrator's allowed actions. Use the stored rule as expected_rule when planning a change."})
 }
+
+/// The History of the Automation access page: what each automatic job may do,
+/// for whoever may allow or withdraw it.
+pub(crate) struct AutomationHistory;
+impl bilibi_authz::history::HistoryOwner for AutomationHistory {
+    fn trail<'a>(
+        &'a self,
+        db: &'a bilibi_database::Db,
+        scope: &'a Scope,
+        _address: &'a std::collections::BTreeMap<String, String>,
+        reader: bilibi_authz::history::Reader,
+    ) -> bilibi_tenancy::ProofFuture<'a, Option<bilibi_authz::history::Trail>> {
+        use bilibi_authz::history::{holds_any, Reader, Trail, TrailSet};
+        Box::pin(async move {
+            if reader == Reader::Editor && !holds_any(db, scope, &[GRANT, REVOKE]).await? {
+                return Ok(None);
+            }
+            Ok(Trail::sets(vec![TrailSet::new(
+                "authz.system_principal",
+                "Automation access",
+                &["principal", "capability"],
+            )]))
+        })
+    }
+}

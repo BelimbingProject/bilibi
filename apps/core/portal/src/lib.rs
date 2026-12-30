@@ -373,3 +373,15 @@ bilibi_menu::contribute!(
         .requires(Requirement::Capability(PORTAL_ACCOUNT))
         .order(1000)
 );
+
+bilibi_authz::page_history!(
+    "core/portal",
+    PAGES,
+    ["portal"],
+    bilibi_authz::history::Shows::Sets(&[bilibi_authz::history::HistorySet::new(
+        "portal.options",
+        "Portal settings",
+        &[],
+        &[MANAGE]
+    )])
+);

@@ -248,10 +248,6 @@ impl Editor {
                 )?);
             }
         }
-        // Last, so its panel opens from the page's right edge.
-        if self.held.contains(AUDIT_LIST) {
-            actions.push(&render(LivePanelAnchor { id: HISTORY_PANEL })?);
-        }
         let title = self.title().unwrap_or_default();
         render(Header {
             title: Html::text(&title),

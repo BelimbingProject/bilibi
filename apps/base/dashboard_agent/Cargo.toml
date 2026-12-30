@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 bilibi-agent-api.workspace = true
+bilibi-authz.workspace = true
 bilibi-dashboard.workspace = true
 bilibi-database.workspace = true
 bilibi-labels.workspace = true

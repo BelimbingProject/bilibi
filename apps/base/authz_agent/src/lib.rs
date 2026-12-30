@@ -897,3 +897,13 @@ inventory::submit! {
 fn empty_schema() -> Value {
     json!({"type":"object","properties":{}})
 }
+
+bilibi_authz::page_history!(
+    "base/authz_agent",
+    web::PAGES,
+    ["index"],
+    bilibi_authz::history::Shows::Owner {
+        owner: &principals::AutomationHistory,
+        query: &[],
+    }
+);

@@ -2,7 +2,7 @@
 //! with inline facts (`InlineEdit`, `InlineChoice`), rendered CommonMark
 //! (`bilibi_ui::Markdown`) + in-place section editing (`InlineSection`),
 //! usefulness votes, private attachments, related records, translations,
-//! revisions, and `audit.record-history`.
+//! revisions.
 use super::{
     audience_badge_for, audience_label, render, revision_path, status_badge_for, tags::TagsEdit,
     uploads, Clock, DetailShell, Pages, INDEX,
@@ -15,11 +15,9 @@ use bilibi_ui::{
     page::*, status_badge, ActionLink, Alert, BackLink, BadgeKind, Button, ButtonVariant, Card,
     Choice, Cluster, Combobox, CommitStates, ConfirmDialog, Fact, Facts, Field, Form, Header, Html,
     IconButton, IconContext, InlineChoice, InlineEdit, InlineField, InlineSection, InputKind,
-    LivePanelAnchor, LivePanelStack, Markdown, PageVariant, SectionHeading, StatusKind, Uploads,
+    LivePanelStack, Markdown, PageVariant, SectionHeading, StatusKind, Uploads,
 };
 use std::collections::HashMap;
-
-pub(crate) const HISTORY_ANCHOR: &str = "knowledge-article-history";
 
 #[derive(Clone, Default)]
 pub(crate) struct LocalizeModal {
@@ -275,8 +273,6 @@ impl ArticlePage {
                 "Another revision is live",
             ));
         }
-        title_actions.push(&Html::text(" "));
-        title_actions.push(&render(LivePanelAnchor { id: HISTORY_ANCHOR })?);
 
         let mut header_actions = render(BackLink {
             id: "knowledge-article-back",

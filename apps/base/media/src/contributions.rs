@@ -110,3 +110,12 @@ inventory::submit! { Contribution::new(DEFINITIONS, STAGING_HOURS, provenance!()
     value_type: ValueType::Integer, scopes: GLOBAL, default: || json!(24), nullable: false, encrypted: false, minimum: Some(1.0), maximum: Some(720.0), validator: None,
     editor: Some(Editor { group: "Media", label: "Unfinished upload lifetime (hours)", help: "Hours before hourly cleanup removes an unfinished upload.", capability: Some(MANAGE), reveal_duration_ms: 5_000 }),
 })) }
+
+bilibi_authz::page_history!(
+    "base/media",
+    crate::web::PAGES,
+    ["index"],
+    bilibi_authz::history::Shows::None(
+        "Quarantined uploads are scanned again or removed, never edited."
+    )
+);

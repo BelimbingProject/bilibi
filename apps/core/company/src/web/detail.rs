@@ -74,20 +74,6 @@ fn relationships_spec(id: i64) -> PanelSpec {
     }
 }
 
-fn history_spec(id: i64) -> PanelSpec {
-    PanelSpec {
-        id: "company-record-history".into(),
-        embed: "audit.record-history".into(),
-        path: [
-            ("panel".into(), "company-record-history".into()),
-            ("kinds".into(), "company".into()),
-            ("id".into(), id.to_string()),
-        ]
-        .into(),
-        query: HashMap::new(),
-    }
-}
-
 const KNOWN_SLOTS: [&str; 6] = [
     "company.addresses",
     "company.desks",
@@ -136,7 +122,6 @@ async fn can_open_settings(
 pub(super) struct DetailState<'a> {
     pub service: &'a crate::CompanyService,
     pub tab: &'a str,
-    pub history: bool,
     pub allowed_panels: &'a [AllowedPanel],
     pub facts: &'a [bilibi_ports::RecordFactValue],
     pub statuses: &'a CommitStates,
@@ -168,7 +153,6 @@ pub(super) async fn detail(
     let DetailState {
         service,
         tab: requested_tab,
-        history,
         allowed_panels,
         facts: key_facts,
         statuses,
@@ -285,12 +269,6 @@ pub(super) async fn detail(
     let subtitle = legal_type_name.unwrap_or_default();
     let mut header_actions = Html::EMPTY;
     let mut mounted_panels = Vec::new();
-    if history {
-        header_actions.push(&render(&LivePanelAnchor {
-            id: "company-record-history",
-        })?);
-        mounted_panels.push(history_spec(id));
-    }
     header_actions.push(&back("company-back")?);
     let header = render(&Header {
         title_actions,

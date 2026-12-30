@@ -515,3 +515,23 @@ impl Page<Scope, Error> for Pages {
         })
     }
 }
+
+bilibi_authz::page_history!(
+    "base/workflow",
+    PAGES,
+    ["editor"],
+    bilibi_authz::history::Shows::Record {
+        kinds: &[super::AUDIT],
+        id: "id",
+        editors: bilibi_authz::history::Editors::AnyOf {
+            keys: &[super::MANAGE],
+            table: "base_workflow_definitions",
+        },
+    }
+);
+bilibi_authz::page_history!(
+    "base/workflow",
+    PAGES,
+    ["index"],
+    bilibi_authz::history::Shows::None("Each row opens a page with its own History.")
+);

@@ -2730,3 +2730,17 @@ inventory::submit! {
         })))) }],
     }
 }
+
+use bilibi_authz::history::Shows;
+bilibi_authz::page_history!(
+    "core/agent",
+    "core/agent.pages",
+    ["connections", "chat_list", "chat_detail"],
+    Shows::None("A person's own AI connections and chats, which nobody else changes here.")
+);
+bilibi_authz::page_history!(
+    "core/agent",
+    "core/agent.pages",
+    ["authorize", "device", "confirm", "review", "reviews"],
+    Shows::None("Asks for one decision; the records it changes keep their own History.")
+);

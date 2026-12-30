@@ -800,3 +800,10 @@ inventory::submit! {
         } }],
     }
 }
+
+bilibi_authz::page_history!(
+    "base/software",
+    web::PAGES,
+    ["index", "legacy_releases"],
+    bilibi_authz::history::Shows::None("Installs and undoes releases; it edits no saved record.")
+);

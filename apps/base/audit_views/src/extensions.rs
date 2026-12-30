@@ -61,8 +61,7 @@ fn validate(entries: &[Entry]) -> Result<()> {
 inventory::submit! { Consumer::new::<HistoryKind>(HISTORY_KINDS, "base/audit_views", validate) }
 
 /// The linked modules' kinds by the record kind they extend.
-pub(crate) fn by_record() -> Result<BTreeMap<&'static str, Vec<&'static str>>> {
-    let catalog = Catalog::discover(&bilibi_module_registry::discover()?)?;
+pub(crate) fn by_record(catalog: &Catalog) -> Result<BTreeMap<&'static str, Vec<&'static str>>> {
     let mut kinds: BTreeMap<&'static str, Vec<&'static str>> = BTreeMap::new();
     for entry in catalog.entries::<HistoryKind>(HISTORY_KINDS)? {
         let declared = entry.get::<HistoryKind>()?;

@@ -33,7 +33,7 @@ pub(super) fn by_save(rows: Vec<MutationEntry>) -> Vec<MutationEntry> {
         let blank = save.event != "updated";
         for values in [&mut save.old_values, &mut save.new_values] {
             if let Value::Object(fields) = values {
-                for bookkeeping in ["id", "tenant_id", "version"] {
+                for bookkeeping in ["id", "tenant_id", "version", "created_at", "updated_at"] {
                     fields.remove(bookkeeping);
                 }
                 if blank {
@@ -158,7 +158,9 @@ impl Panel {
         actor: Actor,
     ) -> Result<RecordEvent<'static>> {
         let id = format!("{}-entry-{}", self.id, entry.id);
+        let overridden = trail.overridden(entry);
         let (circle, status) = match entry.event.as_str() {
+            "created" if overridden.is_some() => (Circle::Edit, "Set".into()),
             "created" => (Circle::Created, "Created".into()),
             "updated" => (Circle::Edit, "Edited".into()),
             "deleted" => (Circle::Neutral, "Deleted".into()),
@@ -166,7 +168,7 @@ impl Panel {
         };
         let when = jiff::Timestamp::try_from(entry.occurred_at).map_err(|_| Error::Internal)?;
         let records = &self.pages.records;
-        let lines = mutations::diff_lines(
+        let mut lines = mutations::diff_lines(
             &trail.display,
             &id,
             entry,
@@ -174,6 +176,9 @@ impl Panel {
             "text-danger-ink",
             "text-success-ink",
         )?;
+        if let Some(set) = overridden {
+            lines.retain(|line| !set.says(&line.field));
+        }
         let masked = trail.masks.get(&entry.auditable_type);
         let sensitive = lines.iter().any(|line| {
             line.sensitive
@@ -182,7 +187,7 @@ impl Panel {
                 || line.capture_redacted
                 || masked.is_some_and(|fields| fields.contains_key(&line.field))
         });
-        let created = entry.event == "created";
+        let created = entry.event == "created" && overridden.is_none();
         let count = match lines.len() {
             1 => "1 field".into(),
             n => format!("{n} fields"),
@@ -225,12 +230,7 @@ impl Panel {
             .collect();
         Ok(RecordEvent {
             event,
-            title: self
-                .records
-                .iter()
-                .find(|set| set.holds(entry))
-                .map(|set| set.heading(entry))
-                .unwrap_or_default(),
+            title: trail.heading(entry),
             changes,
             collapsed: created,
         })

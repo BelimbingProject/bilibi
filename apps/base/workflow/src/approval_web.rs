@@ -1,6 +1,8 @@
 //! Shared approval pages extend the Workflow reference page using Base UI.
 //! Every business event calls a statically declared owner operation contract.
 mod body;
+mod history;
+pub(crate) use history::bind as bind_history;
 
 use crate::approval_dialog::{refusal, Dialog};
 use crate::approval_reads::{decode_cursor, encode_cursor};

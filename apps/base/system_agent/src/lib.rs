@@ -381,3 +381,24 @@ inventory::submit! { bilibi_module_registry::Ready {
             .map_err(|_| RegistryError::Service("duplicate system agent binding".into()))
     },
 } }
+
+bilibi_authz::page_history!(
+    "base/system_agent",
+    PAGES,
+    ["info", "inspector", "tables", "table"],
+    bilibi_authz::history::Shows::None("Shows the installation's state and edits no record.")
+);
+bilibi_authz::page_history!(
+    "base/system_agent",
+    DIAGNOSTICS_PAGES,
+    ["index"],
+    bilibi_authz::history::Shows::None("Diagnostics are measured and cleared, never edited.")
+);
+bilibi_authz::page_history!(
+    "base/system_agent",
+    PAGES,
+    ["feedback"],
+    bilibi_authz::history::Shows::None(
+        "Feedback is triaged, never edited; each item shows its status."
+    )
+);

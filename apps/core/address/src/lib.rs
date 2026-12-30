@@ -3,6 +3,7 @@
 mod agent_operations;
 mod bootstrap;
 mod contributions;
+mod history;
 mod location;
 mod model;
 mod privacy;

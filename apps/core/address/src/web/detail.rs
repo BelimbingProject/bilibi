@@ -100,12 +100,6 @@ struct View<'a> {
     linked: Html,
 }
 #[derive(Template)]
-#[template(path = "address_actions.html")]
-struct Actions {
-    history: bool,
-    back: Html,
-}
-#[derive(Template)]
 #[template(path = "address_location_form.html")]
 struct LocationForm {
     fields: Html,
@@ -138,7 +132,6 @@ pub(super) struct Detail {
     editing: Option<Editing>,
     countries: Vec<Choice>,
     flash: Flash,
-    history: bool,
 }
 impl Detail {
     pub fn new(pages: Pages, id: AddressId, query: &HashMap<String, String>) -> Result<Self> {
@@ -161,7 +154,6 @@ impl Detail {
             editing: None,
             countries: Vec::new(),
             flash: Flash::default(),
-            history: false,
         };
         detail.params(query);
         Ok(detail)
@@ -862,7 +854,6 @@ impl Detail {
         if !editable {
             self.editing = None;
         }
-        self.history = self.pages.allowed(db, scope, AUDIT_LIST).await?;
         let mut back = Html::EMPTY;
         match self.context(&record) {
             Some(Context::Company(id)) => back.push(&render(BackLink {
@@ -894,10 +885,7 @@ impl Detail {
         let header = render(Header {
             title: Html::text("Address details"),
             subtitle: &title,
-            actions: render(Actions {
-                history: self.history,
-                back,
-            })?,
+            actions: back,
             ..Header::default()
         })?;
         let linked = self.linked(db, scope, &record).await?;
@@ -934,21 +922,6 @@ impl LiveState<Scope, Error> for Detail {
             }
             self.view(request.db, request.scope).await
         })
-    }
-    fn panels(&self) -> Vec<PanelSpec> {
-        if !self.history {
-            return Vec::new();
-        }
-        vec![PanelSpec {
-            id: "address-record-history".into(),
-            embed: HISTORY_EMBED.into(),
-            path: HashMap::from([
-                ("panel".into(), "address-record-history".into()),
-                ("kinds".into(), "address".into()),
-                ("id".into(), self.id.to_string()),
-            ]),
-            query: HashMap::new(),
-        }]
     }
 }
 

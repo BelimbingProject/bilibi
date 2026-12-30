@@ -390,3 +390,16 @@ fn receipt_correction(
     };
     Some(bilibi_labels::ReceiptCorrection { contract, input })
 }
+
+use bilibi_authz::history::{HistorySet, Shows};
+bilibi_authz::page_history!(
+    "base/custom_fields",
+    PAGES,
+    ["index"],
+    Shows::Sets(&[HistorySet::new(
+        "custom_field",
+        "Custom field",
+        &["label"],
+        &[MANAGE]
+    )])
+);

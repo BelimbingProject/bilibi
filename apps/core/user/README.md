@@ -308,8 +308,8 @@ Shared password, sign-in email and 2FA writes are not customer-administrator ope
 - Proof: `identity-walkthrough` (`BILIBI_IDENTITY_DEMO=disposable`, on a freshly migrated database) runs the membership and impersonation refusals. `account-administration-parity` (`BILIBI_USER_DEMO=disposable`) proves the shared browser and AI Connect contracts.
 
 
-The header carries the record-history panel (`audit.record-history`, kind
-`user`) and the pin control. Every command re-proves the actor, authorizes
+The title row carries [History](../../base/audit_views/README.md#history-of-a-page) (kind
+`user`) for whoever may edit accounts, and the pin control. Every command re-proves the actor, authorizes
 inside its `MutationTransaction`, and is audited as kind `user`.
 
 ## Users index (`src/administration/`)
