@@ -180,3 +180,101 @@ fn scaled(value: Decimal, scale: u32) -> Option<i128> {
         mantissa.checked_mul(10i128.checked_pow(scale - value.scale())?)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const YEN: Places = Places::new(0);
+    const CENTS: Places = Places::new(2);
+    const FILS: Places = Places::new(3);
+
+    fn amount(text: &str) -> Decimal {
+        text.parse().unwrap()
+    }
+    fn amounts(texts: &[&str]) -> Vec<Decimal> {
+        texts.iter().map(|text| amount(text)).collect()
+    }
+
+    #[test]
+    fn a_line_and_its_tax_round_to_the_currency() {
+        assert_eq!(
+            CENTS.line(amount("1.5"), amount("0.33")),
+            Some(amount("0.50"))
+        );
+        assert_eq!(YEN.line(amount("1.5"), amount("333")), Some(amount("500")));
+        assert_eq!(
+            FILS.line(amount("1.5"), amount("0.333")),
+            Some(amount("0.500"))
+        );
+        assert_eq!(CENTS.tax(amount("0.50"), amount("5")), Some(amount("0.03")));
+        assert_eq!(
+            CENTS.tax(amount("-0.50"), amount("5")),
+            Some(amount("-0.03"))
+        );
+    }
+
+    #[test]
+    fn net_and_tax_add_up_to_the_shelf_price() {
+        // 24.50 at 8% has no 2-decimal net that a tax on top would reach (ADR 48).
+        assert_eq!(
+            CENTS.tax_inclusive(amount("24.50"), amount("8")),
+            Some((amount("22.69"), amount("1.81")))
+        );
+        for cents in 0..500 {
+            let gross = Decimal::new(cents, 2);
+            let (net, tax) = CENTS.tax_inclusive(gross, amount("6")).unwrap();
+            assert_eq!(net + tax, gross);
+        }
+        assert_eq!(CENTS.tax_inclusive(amount("1.005"), amount("6")), None);
+        assert_eq!(CENTS.tax_inclusive(amount("1.00"), amount("-6")), None);
+    }
+
+    #[test]
+    fn a_split_adds_up_and_the_largest_remainders_take_what_is_left() {
+        let thirds = amounts(&["1", "1", "1"]);
+        assert_eq!(
+            CENTS.split(amount("100.00"), &thirds),
+            Some(amounts(&["33.34", "33.33", "33.33"]))
+        );
+        assert_eq!(
+            CENTS.split(amount("-0.05"), &thirds),
+            Some(amounts(&["-0.02", "-0.02", "-0.01"]))
+        );
+        // The later part has the larger remainder, so it takes the unit.
+        assert_eq!(
+            YEN.split(amount("10"), &amounts(&["1", "2"])),
+            Some(amounts(&["3", "7"]))
+        );
+        assert_eq!(CENTS.split(amount("1.00"), &amounts(&["0", "0"])), None);
+        assert_eq!(CENTS.split(amount("1.00"), &amounts(&["1", "-1"])), None);
+        assert_eq!(CENTS.split(amount("1.005"), &thirds), None);
+    }
+
+    #[test]
+    fn parts_taken_over_time_add_up_to_the_whole() {
+        let whole = amount("10.00");
+        let mut taken = Decimal::ZERO;
+        for (done, part) in [("1", "3.33"), ("2", "3.34"), ("3", "3.33")] {
+            let share = Share {
+                done: amount(done),
+                of: amount("3"),
+            };
+            let next = CENTS.rest(whole, taken, share).unwrap();
+            assert_eq!(next, amount(part));
+            taken += next;
+        }
+        assert_eq!(taken, whole);
+    }
+
+    #[test]
+    fn a_typed_amount_with_too_many_decimals_is_refused() {
+        assert_eq!(CENTS.check(amount("1.50")), Ok(amount("1.50")));
+        assert_eq!(CENTS.check(amount("1.500")), Ok(amount("1.50")));
+        assert_eq!(
+            CENTS.check(amount("1.505")),
+            Err(TooManyDecimals { places: 2 })
+        );
+        assert_eq!(YEN.check(amount("1.5")), Err(TooManyDecimals { places: 0 }));
+    }
+}
