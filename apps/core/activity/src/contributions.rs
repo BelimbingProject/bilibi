@@ -315,7 +315,6 @@ bilibi_dashboard::contribute!(
         .size(bilibi_dashboard::Size::Medium)
         .order(5)
         .on_default_home()
-        .requires(VIEW)
         .refresh(60_000)
 );
 

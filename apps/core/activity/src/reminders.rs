@@ -552,9 +552,11 @@ pub(crate) struct Todos {
     pub authentication: Arc<Authentication>,
     pub records: Arc<Records>,
 }
+pub(crate) const TODO_KEY: &str = "core.activity";
+
 impl TodoSource for Todos {
     fn key(&self) -> &'static str {
-        "core.activity"
+        TODO_KEY
     }
     fn role(&self) -> TodoRole {
         TodoRole::Do
