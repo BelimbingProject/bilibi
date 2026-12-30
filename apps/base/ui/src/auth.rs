@@ -216,6 +216,8 @@ pub struct ResetPasswordPage {
 /// the join; a new sign-in chooses its password here.
 #[derive(Clone, Debug, Default)]
 pub struct InvitationForm {
+    pub email: String,
+    pub inviter_name: Option<String>,
     pub tenant_name: String,
     pub new_sign_in: bool,
     pub name: String,
@@ -227,6 +229,7 @@ pub struct InvitationForm {
 #[derive(Template)]
 #[template(path = "accept_invitation.html")]
 pub struct InvitationPage {
+    pub intro: String,
     pub tenant_name: String,
     pub new_sign_in: bool,
     pub name: Html,
@@ -260,6 +263,12 @@ pub struct VerifyEmailPage<'a> {
 impl InvitationPage {
     pub fn new(form: &InvitationForm) -> askama::Result<Self> {
         Ok(Self {
+            intro: if form.new_sign_in {
+                let inviter = form.inviter_name.as_deref().unwrap_or(&form.tenant_name);
+                format!("{inviter} invited you to join using {}.", form.email)
+            } else {
+                String::new()
+            },
             tenant_name: form.tenant_name.clone(),
             new_sign_in: form.new_sign_in,
             name: Html::render(
