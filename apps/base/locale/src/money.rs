@@ -157,4 +157,19 @@ mod tests {
         // An issued figure is shown in full, never rounded again.
         assert_eq!(money_in_full(amount("1.23456"), 2), "1.23456");
     }
+
+    #[test]
+    fn only_thousands_commas_come_out_of_a_typed_figure() {
+        for (typed, plain) in [
+            ("1,250.00", Some("1250.00")),
+            (" -12,345,678 ", Some("-12345678")),
+            ("1,25", None),
+            ("12,3456", None),
+            ("1.250,00", None),
+            (",500", None),
+            ("1,,000", None),
+        ] {
+            assert_eq!(ungrouped(typed).as_deref(), plain, "{typed}");
+        }
+    }
 }
