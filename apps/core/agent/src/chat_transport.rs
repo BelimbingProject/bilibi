@@ -686,7 +686,7 @@ impl ChatTransport for AgentAccess {
                 .query_opt(
                     "SELECT seq, conversation_id, tenant_id, user_id, direction, status, \
                             delivered_at IS NOT NULL, push_dispatched_at IS NOT NULL, \
-                            about_kind, about_id \
+                            about_kind, about_id, erased_at IS NOT NULL \
                      FROM core_agent_chat_messages WHERE id=$1 AND connection_id=$2 FOR UPDATE",
                     &[&input.message_id, &conn_id],
                 )
@@ -739,7 +739,9 @@ impl ChatTransport for AgentAccess {
             let push_dispatched: bool = row.get(7);
             let about_kind: Option<String> = row.get(8);
             let about_id: Option<String> = row.get(9);
+            let erased: bool = row.get(10);
             if direction != "staff"
+                || erased
                 || status == "not_delivered"
                 || (status == "queued" && !push_dispatched)
             {
