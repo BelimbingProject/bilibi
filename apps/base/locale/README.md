@@ -42,6 +42,8 @@ those rows directly, and do not keep a second locale list in a template or host.
 - `money(amount, places)` shows an amount with exactly `places` decimals, rounded half away from zero, with comma thousands groups (`-1,234.57`). It is the one money display for pages, documents and exports for people; it is not locale-aware yet.
 - `unit_price(price, places)` shows a unit price or unit cost with at least `places` decimals and up to 4 (`47.60`, `0.0125`).
 - `money_in_full(amount, places)` shows every digit an already settled figure holds, with at least `places` decimals. Printed documents use it, so a reprint never rounds an issued figure.
+- `quantity(amount)` shows a quantity with every digit it holds and no trailing zeros (`1,250.5`). `grouped_decimal(text)` groups a figure held as text, digit for digit, for one longer than a `Decimal` holds.
+- `ungrouped(text)` takes the thousands commas out of a typed figure (`1,250.00`) and answers `None` for any other comma (`1,25`), so a decimal comma is refused, never read as a larger number. Never `replace(',', "")`.
 - The definition declares editor metadata for **System Settings** (`/system/settings`, key `ui.locale`, guarded by `admin.system.localization.manage`), with choices from `SUPPORTED`.
 
 `apps/web/examples/p4-locale-datetime.rs` demonstrates this against a disposable

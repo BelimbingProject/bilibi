@@ -170,6 +170,33 @@ fn arithmetic() {
         assert_eq!(net + tax, money(gross), "{what} sum");
         println!("{what} = {net} + {tax}");
     }
+    // How the same figures are shown and typed figures are read.
+    for (shown, expected) in [
+        (bilibi_locale::money(money("-1234.565"), 2), "-1,234.57"),
+        (bilibi_locale::money(money("-0.001"), 2), "0.00"),
+        (bilibi_locale::quantity(money("1250.5000")), "1,250.5"),
+        (bilibi_locale::quantity(money("-0.0000")), "0"),
+        (
+            bilibi_locale::grouped_decimal("-123456789012345678901234567890.5000"),
+            "-123,456,789,012,345,678,901,234,567,890.5000",
+        ),
+        (bilibi_locale::grouped_decimal("—"), "—"),
+    ] {
+        assert_eq!(shown, expected);
+    }
+    for (typed, expected) in [
+        ("1,250.00", Some("1250.00")),
+        (" -12,345 ", Some("-12345")),
+        ("1,25", None),
+        ("12,3456", None),
+        ("1.5,000", None),
+    ] {
+        assert_eq!(
+            bilibi_locale::ungrouped(typed).as_deref(),
+            expected,
+            "{typed}"
+        );
+    }
     assert_eq!(ringgit.tax_inclusive(money("12.005"), money("6")), None);
     assert_eq!(ringgit.tax_inclusive(money("12.00"), money("-6")), None);
     for (total, weights, expected) in [
@@ -574,6 +601,36 @@ async fn main() -> Result<(), Error> {
         "CHF is used after the check committed",
         currencies.get(sql, &admin, "CHF").await?.map(|c| c.used),
     );
+
+    println!("== codes a preview or a saved record holds");
+    assert!(currencies.is_installed(sql).await?);
+    assert_eq!(currencies.minor_units(sql, "jpy").await?, Some(0));
+    assert_eq!(currencies.minor_units(sql, "HRK").await?, Some(2));
+    assert_eq!(currencies.minor_units(sql, "XYZ").await?, None);
+    let previewed = currencies.preview_check(sql, &admin, "nok").await?;
+    assert_eq!(
+        previewed.map(|c| (c.code, c.used)),
+        Ok(("NOK".into(), false))
+    );
+    for code in ["HRK", "XYZ"] {
+        assert!(currencies.preview_check(sql, &admin, code).await?.is_err());
+    }
+    let marked = currencies.get(sql, &admin, "NOK").await?.map(|c| c.used);
+    assert_eq!(marked, Some(false), "a preview marks nothing");
+    let offered = currencies.choices(sql, &admin).await?.len();
+    let saved = ["MYR", "HRK", "XYZ", "HRK"].map(String::from);
+    let kept = currencies
+        .choices_with_saved(sql, &admin, &saved)
+        .await?
+        .split_off(offered)
+        .into_iter()
+        .map(|choice| (choice.value, choice.label))
+        .collect::<Vec<_>>();
+    show("kept beside the current currencies", &kept);
+    assert_eq!(kept.len(), 2);
+    assert_eq!(kept[0].0, "HRK");
+    assert!(kept[0].1.ends_with("(Withdrawn)"));
+    assert_eq!(kept[1], ("XYZ".into(), "XYZ".into()));
     convert(
         &currencies,
         sql,
