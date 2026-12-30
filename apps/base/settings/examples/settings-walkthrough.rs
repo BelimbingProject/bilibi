@@ -1,6 +1,6 @@
 //! Manual service walkthrough against an explicitly supplied disposable DB.
 //! No test harness or assertions; prints storage outcomes for inspection.
-use bilibi_database::{MutationBoundary, Result};
+use bilibi_database::{page_load, Db, Error, MutationBoundary, Result};
 use bilibi_module_registry::{Catalog, Contribution, Provenance, Services};
 use bilibi_party_ids::OrganisationId;
 use bilibi_settings::{
@@ -23,6 +23,40 @@ inventory::submit! { Contribution::new(DEFINITIONS,"walkthrough.secret",Provenan
     value_type:ValueType::String,scopes:SCOPES,default:||Value::Null,nullable:true,encrypted:true,minimum:None,maximum:None,validator:None,editor:None,
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS,"walkthrough.state.*",Provenance { module:"base/settings",source:file!(),line:line!() }, &Setting::RuntimeClaim) }
+
+/// What each target answers for each specimen key, outside and inside a page
+/// load. The answers are compared, never printed: one of them is a secret.
+async fn answers(
+    settings: &Settings,
+    db: &Db,
+    actor: &Scope,
+    targets: &[Target],
+) -> Result<Vec<String>> {
+    let client = db.get().await?;
+    let mut found = Vec::new();
+    for target in targets {
+        for key in [
+            "walkthrough.preference",
+            "walkthrough.secret",
+            "walkthrough.state.cursor",
+        ] {
+            let answer = settings.get(&**client, actor, *target, key).await?;
+            found.push(format!(
+                "{} {:?} {} {}",
+                answer.value, answer.source, answer.overridden, answer.encrypted
+            ));
+        }
+    }
+    let global = settings.get_global(&**client, "walkthrough.preference");
+    found.push(global.await?.to_string());
+    let tenant = settings.get_tenant(&**client, actor.tenant(), "walkthrough.preference");
+    found.push(tenant.await?.to_string());
+    Ok(found)
+}
+fn prove(label: &str, holds: bool) -> Result<()> {
+    println!("{} {label}", if holds { "ok  " } else { "FAIL" });
+    holds.then_some(()).ok_or(Error::Internal)
+}
 
 async fn show(
     settings: &Settings,
@@ -227,6 +261,84 @@ async fn main() -> Result<()> {
         row.get::<_, bool>(0),
         row.get::<_, bool>(1)
     );
+    // A page load reads each scope's values once and answers from them.
+    let targets = [user, company, Target::Tenant, Target::Global];
+    for (target, value) in [
+        (Target::Global, "global".to_owned()),
+        // Longer than a page load keeps.
+        (Target::Tenant, "long ".repeat(4000)),
+        (company, "company".to_owned()),
+    ] {
+        let mut tx = boundary
+            .begin(client, actor.mutation_context("settings.walkthrough.load"))
+            .await?;
+        settings
+            .put(
+                &mut tx,
+                &actor,
+                target,
+                "walkthrough.preference",
+                json!(value),
+            )
+            .await?;
+        tx.commit().await?;
+    }
+    let asked = answers(&settings, db, &actor, &targets).await?;
+    let (first, again) = page_load::during(true, async {
+        Ok::<_, Error>((
+            answers(&settings, db, &actor, &targets).await?,
+            answers(&settings, db, &actor, &targets).await?,
+        ))
+    })
+    .await?;
+    prove(
+        "a page load gives every target the answers it has outside one, secrets and long values included",
+        first == asked && again == asked,
+    )?;
+    page_load::during(true, async {
+        let before = answers(&settings, db, &actor, &targets).await?;
+        let mut tx = boundary
+            .begin(
+                db.get_mut().await?,
+                actor.mutation_context("settings.walkthrough.load"),
+            )
+            .await?;
+        settings
+            .put(
+                &mut tx,
+                &actor,
+                company,
+                "walkthrough.preference",
+                json!("changed"),
+            )
+            .await?;
+        tx.commit().await?;
+        let after = answers(&settings, db, &actor, &targets).await?;
+        prove(
+            "after a write the same load reads the new value",
+            before == asked && after != asked && after.concat().contains("changed"),
+        )
+    })
+    .await?;
+    page_load::during(true, async {
+        answers(&settings, db, &actor, &targets).await?;
+        let tx = db.get_mut().await?.transaction().await?;
+        tx.execute(
+            "UPDATE base_settings SET value='\"in the transaction\"' WHERE key='walkthrough.preference' AND scope_type='company'",
+            &[],
+        )
+        .await?;
+        let own = settings
+            .get(&*tx, &actor, company, "walkthrough.preference")
+            .await?;
+        tx.rollback().await?;
+        prove(
+            "a transaction in a load reads its own write",
+            own.value == json!("in the transaction"),
+        )
+    })
+    .await?;
+    let client = db.get_mut().await?;
     let catalog = Catalog::discover(&modules)?;
     for (label, key) in [
         ("missing key", None),

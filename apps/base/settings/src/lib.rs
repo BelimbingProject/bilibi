@@ -1,11 +1,13 @@
 //! Owner API for contributed settings and runtime state. Browser adapters must
 //! reauthorize route/field capabilities and password-protected reveals on every
 //! action. This API supplies storage/type/target proofs, never UI permission.
-//! Reads intentionally bypass a value cache: transactions and other processes
-//! see committed state immediately. Notifications publish only after commit.
+//! Reads keep no value beyond one page load (`stored`): transactions and other
+//! processes see committed state immediately. Notifications publish only after
+//! commit.
 mod definition;
 mod encryption;
 mod global;
+mod stored;
 pub use definition::{
     Constraint, Definition, Definitions, Editor, OwnedSetting, ScopeKind, Setting, TenantAdmin,
     Validator, ValueType, CONSTRAINTS, DEFINITIONS, NEVER_REVEALED, TENANT_ADMIN,
@@ -20,7 +22,6 @@ use bilibi_tenancy::{Authorization, PartyProofs, ProofClient, ReadClient, Scope}
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tokio::sync::broadcast;
-use tokio_postgres::Row;
 
 /// IDs here are requests, never proofs. Each operation reproves company targets
 /// through the injected provider on the same connection/transaction as storage.
@@ -31,13 +32,25 @@ pub enum Target {
     Company(OrganisationId),
     User { company: Option<OrganisationId> },
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct StorageScope {
     pub kind: ScopeKind,
     pub tenant: i64,
     pub id: i64,
 }
 impl StorageScope {
+    const GLOBAL: Self = Self {
+        kind: ScopeKind::Global,
+        tenant: 0,
+        id: 0,
+    };
+    fn tenant(id: i64) -> Self {
+        Self {
+            kind: ScopeKind::Tenant,
+            tenant: id,
+            id,
+        }
+    }
     fn identity(self, key: &str) -> Vec<u8> {
         // JSON tuple provides unambiguous, versioned associated data.
         json!([
@@ -118,16 +131,8 @@ impl Settings {
         target: Target,
         write: bool,
     ) -> Result<Vec<StorageScope>> {
-        let global = StorageScope {
-            kind: ScopeKind::Global,
-            tenant: 0,
-            id: 0,
-        };
-        let tenant = StorageScope {
-            kind: ScopeKind::Tenant,
-            tenant: actor.tenant(),
-            id: actor.tenant(),
-        };
+        let global = StorageScope::GLOBAL;
+        let tenant = StorageScope::tenant(actor.tenant());
         match target {
             Target::Global => Ok(vec![global]),
             Target::Tenant => Ok(vec![tenant, global]),
@@ -176,10 +181,7 @@ impl Settings {
         if write {
             self.parties.organisation(client, actor, id).await?;
         } else {
-            self.parties
-                .organisation_name(client, actor, id)
-                .await?
-                .ok_or(Error::NotFound)?;
+            self.prove_named(client, actor, id).await?;
         }
         Ok(())
     }
@@ -192,21 +194,27 @@ impl Settings {
             setting.principal_read_capability(),
         ))
     }
-    fn decode(&self, key: &str, scope: StorageScope, row: &Row, encrypted: bool) -> Result<Value> {
-        let stored_encrypted: bool = row.get("is_encrypted");
+    fn decode(
+        &self,
+        key: &str,
+        scope: StorageScope,
+        value: &Value,
+        stored_encrypted: bool,
+        encrypted: bool,
+    ) -> Result<Value> {
         // A changed contribution cannot silently downgrade old secret storage.
         if stored_encrypted != encrypted {
             return Err(Error::Invalid);
         }
-        let value: Value = row.get("value");
         if encrypted {
-            self.encryption.decrypt(&value, &scope.identity(key))
+            self.encryption.decrypt(value, &scope.identity(key))
         } else {
-            Ok(value)
+            Ok(value.clone())
         }
     }
-    /// One uncached SQL snapshot for all requested keys and the inheritance
-    /// chain. Callers must mask encrypted fields before putting them in HTML.
+    /// One SQL snapshot for all requested keys and the inheritance chain; a
+    /// page load reads each scope once. Callers must mask encrypted fields
+    /// before putting them in HTML.
     /// A named system principal (`Scope::principal`, SP1) receives a stored
     /// encrypted value only when it is granted the definition's explicit
     /// principal read capability, or its editor capability when no principal
@@ -279,8 +287,7 @@ impl Settings {
             self.plan(key)?;
         }
         let chain = self.chain(client, actor, target, false).await?;
-        let identities = Value::Array(chain.iter().map(|scope| json!({"tenant_id":scope.tenant,"scope_type":scope.kind.as_str(),"scope_id":scope.id})).collect());
-        let rows = client.query("SELECT s.key,s.tenant_id,s.scope_type,s.scope_id,s.value,s.is_encrypted FROM base_settings s JOIN jsonb_to_recordset($2::jsonb) AS requested(tenant_id bigint,scope_type text,scope_id bigint) USING(tenant_id,scope_type,scope_id) WHERE s.key=ANY($1)", &[&keys,&identities]).await?;
+        let rows = stored::read(client, &chain, keys, decrypt).await?;
         let mut result = std::collections::BTreeMap::new();
         for key in keys {
             let (definition, encrypted, principal_read) = self.plan(key)?;
@@ -291,26 +298,19 @@ impl Settings {
                 .collect();
             let found = allowed.iter().find_map(|scope| {
                 rows.iter()
-                    .find(|row| {
-                        row.get::<_, String>("key") == *key
-                            && row.get::<_, i64>("tenant_id") == scope.tenant
-                            && row.get::<_, String>("scope_type") == scope.kind.as_str()
-                            && row.get::<_, i64>("scope_id") == scope.id
-                    })
+                    .find(|row| row.key == *key && row.scope == *scope)
                     .map(|row| (*scope, row))
             });
+            if found.is_some_and(|(_, row)| row.encrypted != encrypted) {
+                return Err(Error::Invalid);
+            }
             let resolved = match found {
-                Some((scope, row)) if encrypted && !decrypt => {
-                    if !row.get::<_, bool>("is_encrypted") {
-                        return Err(Error::Invalid);
-                    }
-                    Resolved {
-                        value: Value::Null,
-                        source: Some(scope),
-                        overridden: chain.first() == Some(&scope),
-                        encrypted,
-                    }
-                }
+                Some((scope, _)) if encrypted && !decrypt => Resolved {
+                    value: Value::Null,
+                    source: Some(scope),
+                    overridden: chain.first() == Some(&scope),
+                    encrypted,
+                },
                 Some((scope, row)) => {
                     if encrypted && actor.principal().is_some() {
                         let capability = principal_read.ok_or(Error::Forbidden)?;
@@ -318,7 +318,7 @@ impl Settings {
                             .authorize_scope(client, actor, capability)
                             .await?;
                     }
-                    let value = self.decode(key, scope, row, encrypted)?;
+                    let value = self.decode(key, scope, row.value()?, row.encrypted, encrypted)?;
                     if let Some(d) = definition {
                         d.validate(&value).map_err(|_| Error::Invalid)?;
                     }
@@ -372,15 +372,21 @@ impl Settings {
             .filter(|d| !d.encrypted && d.scopes.contains(&ScopeKind::Tenant))
             .ok_or(Error::Invalid)?;
         let global = definition.scopes.contains(&ScopeKind::Global);
-        let row = client.query_opt("SELECT value,is_encrypted FROM base_settings WHERE key=$1 AND ((tenant_id=$2 AND scope_type='tenant' AND scope_id=$2) OR ($3 AND tenant_id=0 AND scope_type='global' AND scope_id=0)) ORDER BY tenant_id DESC LIMIT 1", &[&key, &tenant, &global]).await?;
-        let Some(row) = row else {
+        let mut scopes = vec![StorageScope::tenant(tenant)];
+        if global {
+            scopes.push(StorageScope::GLOBAL);
+        }
+        let rows = stored::read(client, &scopes, &[key], false).await?;
+        let own = scopes
+            .iter()
+            .find_map(|scope| rows.iter().find(|row| row.scope == *scope));
+        let Some(row) = own else {
             return Ok((definition.default)());
         };
-        let value: Value = row.get("value");
-        if row.get::<_, bool>("is_encrypted") || definition.validate(&value).is_err() {
+        if row.encrypted || definition.validate(row.value()?).is_err() {
             return Err(Error::Invalid);
         }
-        Ok(value)
+        Ok(row.value()?.clone())
     }
     /// Every company's own stored value of one non-secret, company-scope key
     /// in the actor's tenant, by company ID: for rules that must honour each
@@ -647,8 +653,9 @@ impl Settings {
         // deliberately remains available without the key.
         if stored.is_some() {
             if let Some(row) = &previous {
-                if encrypted || row.get::<_, bool>("is_encrypted") {
-                    self.decode(&key, scope, row, encrypted)?;
+                let stored_encrypted = row.get("is_encrypted");
+                if encrypted || stored_encrypted {
+                    self.decode(&key, scope, &row.get("value"), stored_encrypted, encrypted)?;
                 }
             }
         }
@@ -718,7 +725,7 @@ fn audit_value(key: &str, scope: StorageScope, value: &Value, encrypted: bool) -
 inventory::submit! {
     Module { id:"base/settings",layer:bilibi_module_registry::Layer::Base,
         dependencies:&["base/database","base/tenancy","base/party_ids"],
-        migrations:&[("base-settings-001",include_str!("../migrations/001-settings.sql"))],
+        migrations:&[("base-settings-001",include_str!("../migrations/001-settings.sql")),("base-settings-002-scope-reads",include_str!("../migrations/002-scope-reads.sql"))],
         services:&[Service { id:"base/settings.store", factory:|services| {
             // Services.catalog is published after factories; build the immutable
             // contribution view directly during this consumer's installation.

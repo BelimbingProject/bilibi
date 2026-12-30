@@ -1,5 +1,8 @@
 //! Ambient global-scope reads for consumers that have no session.
-use super::{Resolved, ScopeKind, Settings, StorageScope};
+use super::{
+    stored::{self, Stored},
+    Resolved, ScopeKind, Settings, StorageScope,
+};
 use crate::Definition;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::ReadClient;
@@ -17,6 +20,14 @@ fn global_value(definition: &Definition, value: Option<Value>, encrypted: bool) 
         Some(_) => Err(Error::Invalid),
         None => Ok((definition.default)()),
     }
+}
+fn saved_value(definition: &Definition, saved: Option<&Stored>) -> Result<Value> {
+    let value = saved.filter(|row| !row.encrypted).map(Stored::value);
+    global_value(
+        definition,
+        value.transpose()?.cloned(),
+        saved.is_some_and(|row| row.encrypted),
+    )
 }
 
 impl Settings {
@@ -37,33 +48,21 @@ impl Settings {
         key: &str,
     ) -> Result<Resolved> {
         let definition = self.global_definition(key)?;
-        let row = client
-            .query_opt(
-                &format!(
-                    "SELECT value,is_encrypted FROM base_settings WHERE key=$1 AND {GLOBAL_SCOPE}"
-                ),
-                &[&key],
-            )
-            .await?;
-        let scope = StorageScope {
-            kind: ScopeKind::Global,
-            tenant: 0,
-            id: 0,
-        };
-        match row {
-            Some(row) => Ok(Resolved {
-                value: global_value(definition, row.get("value"), row.get("is_encrypted"))?,
-                source: Some(scope),
+        let rows = stored::read(client, &[StorageScope::GLOBAL], &[key], false).await?;
+        Ok(match rows.first() {
+            Some(row) => Resolved {
+                value: saved_value(definition, Some(row))?,
+                source: Some(StorageScope::GLOBAL),
                 overridden: true,
                 encrypted: false,
-            }),
-            None => Ok(Resolved {
-                value: global_value(definition, None, false)?,
+            },
+            None => Resolved {
+                value: saved_value(definition, None)?,
                 source: None,
                 overridden: false,
                 encrypted: false,
-            }),
-        }
+            },
+        })
     }
 
     /// Read a single-row SELECT and a non-secret global setting in one snapshot.
@@ -143,24 +142,12 @@ impl Settings {
             let definition = self.global_definition(key)?;
             defs.push((*key, definition));
         }
-        let rows = if keys.is_empty() {
-            Vec::new()
-        } else {
-            client
-                .query(
-                    &format!("SELECT key,value,is_encrypted,xmin::text::bigint AS version FROM base_settings WHERE key=ANY($1) AND {GLOBAL_SCOPE}"),
-                    &[&keys],
-                )
-                .await?
-        };
+        let rows = stored::read(client, &[StorageScope::GLOBAL], keys, false).await?;
         let mut out = std::collections::BTreeMap::new();
         for (key, definition) in defs {
-            let found = rows.iter().find(|row| row.get::<_, &str>("key") == key);
-            let value = match found {
-                Some(row) => global_value(definition, row.get("value"), row.get("is_encrypted")),
-                None => global_value(definition, None, false),
-            }?;
-            let version = found.map(|row| row.get("version"));
+            let found = rows.iter().find(|row| row.key == key);
+            let value = saved_value(definition, found)?;
+            let version = found.map(|row| row.version);
             out.insert(key.to_owned(), (value, version));
         }
         Ok(out)
