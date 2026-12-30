@@ -1,9 +1,12 @@
 //! What Authz keeps for one page load (README, "One page load asks once").
 //! Each question names everything beside the scope that its answer depends on.
-use crate::{Decision, Effective, Judged};
+use crate::{account::Account, Decision, Effective, Judged};
 use bilibi_database::Result;
 use bilibi_tenancy::{AccessQuestion, ProofClient, Scope};
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::Arc,
+};
 
 /// One capability in one company, for the scope's account.
 #[derive(Eq, Hash, PartialEq)]
@@ -13,6 +16,15 @@ pub(crate) struct Judgement {
 }
 impl AccessQuestion for Judgement {
     type Answer = Judged;
+}
+/// The grants of one account of the tenant, with its roles in one company.
+#[derive(Eq, Hash, PartialEq)]
+pub(crate) struct Grants {
+    pub(crate) user: i64,
+    pub(crate) company: Option<i64>,
+}
+impl AccessQuestion for Grants {
+    type Answer = Arc<Account>;
 }
 /// Everything one account of the tenant holds in one company.
 #[derive(Eq, Hash, PartialEq)]
@@ -33,12 +45,6 @@ pub(crate) struct HeldIn {
 }
 impl AccessQuestion for HeldIn {
     type Answer = Vec<(i64, String)>;
-}
-/// Whether the scope's tenant is the platform operator's.
-#[derive(Eq, Hash, PartialEq)]
-pub(crate) struct OperatorTenant;
-impl AccessQuestion for OperatorTenant {
-    type Answer = bool;
 }
 /// The fields withheld from the account, by table.
 #[derive(Eq, Hash, PartialEq)]

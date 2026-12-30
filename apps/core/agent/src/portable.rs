@@ -12,7 +12,7 @@ use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
 use bilibi_session::{
     AuthenticationAuthority, CredentialRevoker, RevocationAccount, RevocationFuture,
 };
-use bilibi_tenancy::Scope;
+use bilibi_tenancy::{AccessQuestion, Scope};
 use bilibi_user::{RotatedTenantSession, TenantSessionSwitch, TenantSwitchFuture};
 use serde_json::json;
 use std::time::SystemTime;
@@ -32,6 +32,17 @@ pub(crate) enum ConnectionOwner {
         tenant: i64,
         user: i64,
     },
+}
+
+/// The portable identity behind the person's browser session, if it signed in
+/// with one. The scope does not tell two sessions of one person apart by their
+/// CSRF value, which is how the session is found.
+#[derive(Eq, Hash, PartialEq)]
+struct BrowserOwner {
+    csrf: String,
+}
+impl AccessQuestion for BrowserOwner {
+    type Answer = Option<i64>;
 }
 
 impl ConnectionOwner {
@@ -199,24 +210,27 @@ impl AgentAccess {
                 user: scope.user(),
             });
         }
-        if let Some((_, authority)) = self.sessions.scope_authority(client, scope).await? {
-            if authority.is_portable() {
-                if let Some(identity) = self
-                    .users
-                    .portable_identity_of(client, scope.tenant(), scope.user())
-                    .await?
-                {
-                    return Ok(ConnectionOwner::Portable {
-                        tenant: scope.tenant(),
-                        user: scope.user(),
-                        identity,
-                    });
-                }
+        // The menu, the page and its panels each ask, so a page load asks once.
+        let question = BrowserOwner {
+            csrf: scope.csrf.clone(),
+        };
+        let portable = async {
+            let authority = self.sessions.scope_authority(client, scope).await?;
+            if !authority.is_some_and(|(_, authority)| authority.is_portable()) {
+                return Ok(None);
             }
-        }
-        Ok(ConnectionOwner::TenantBound {
-            tenant: scope.tenant(),
-            user: scope.user(),
+            self.users
+                .portable_identity_of(client, scope.tenant(), scope.user())
+                .await
+        };
+        let (tenant, user) = (scope.tenant(), scope.user());
+        Ok(match scope.remembered(question, portable).await? {
+            Some(identity) => ConnectionOwner::Portable {
+                tenant,
+                user,
+                identity,
+            },
+            None => ConnectionOwner::TenantBound { tenant, user },
         })
     }
 

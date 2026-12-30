@@ -13,6 +13,16 @@ pub trait AccessQuestion: Eq + Hash + Send + 'static {
     type Answer: Clone + Send + 'static;
 }
 
+/// Who a session or a connection signs in, and the desk it asks for. A page
+/// proves this when the request arrives and again before it shows anything.
+#[derive(Eq, Hash, PartialEq)]
+pub(crate) struct Identity {
+    pub(crate) tenant: i64,
+    pub(crate) user: i64,
+    pub(crate) impersonator: Option<i64>,
+    pub(crate) company: Option<i64>,
+    pub(crate) sign_in: Option<SignIn>,
+}
 /// The account's standing, in `company` or at the scope's own desk.
 #[derive(Eq, Hash, PartialEq)]
 pub(crate) struct Reproof {
@@ -22,13 +32,14 @@ impl AccessQuestion for Reproof {
     type Answer = Scope;
 }
 /// Whether the way the person signed in satisfies the company's sign-in
-/// policy; the evidence is part of the scope's [`Standing`].
+/// policy. It names all it depends on, so the check that seals a scope and the
+/// page's own share one answer.
 #[derive(Eq, Hash, PartialEq)]
 pub(crate) struct SignInPolicy {
+    pub(crate) tenant: i64,
+    pub(crate) user: i64,
     pub(crate) company: i64,
-}
-impl AccessQuestion for SignInPolicy {
-    type Answer = bool;
+    pub(crate) sign_in: SignIn,
 }
 /// Whether the account may work in the company.
 #[derive(Eq, Hash, PartialEq)]
@@ -145,6 +156,12 @@ impl AgentStanding {
             saved: saved_permission.map(AgentPermission::code),
         }
     }
+}
+
+/// Whether an answer given now is kept for the rest of a page load, so that a
+/// question may read at once what the page will ask next.
+pub fn remembering() -> bool {
+    answers::remembering()
 }
 
 impl Scope {

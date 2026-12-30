@@ -13,9 +13,9 @@ pub use admin::{
     TenantIdentity, TenantPage, TenantStatus, Tenants, CREATE, LIST, NAME_MAX, PRINCIPAL_PAGE_MAX,
     REACTIVATE, REASON_MAX, RENAME, SETUP, SUSPEND, VIEW,
 };
-pub use answers::AccessQuestion;
-use answers::{OperatorTenant, OwnerReceipt, Reproof, SignInPolicy, Workplace};
-use bilibi_database::{Context, Error, Result};
+pub use answers::{remembering, AccessQuestion};
+use answers::{Identity, OperatorTenant, OwnerReceipt, Reproof, SignInPolicy, Workplace};
+use bilibi_database::{page_load::answers::remember, Context, Error, Result};
 use bilibi_party_ids::{AffiliationId, OrganisationId, PersonId};
 pub use held_row::{held_row, resume_row_locks, suspend_row_locks, without_row_locks};
 pub use oversight::{
@@ -223,7 +223,8 @@ pub trait ActorVerifier: Send + Sync {
         Box::pin(async { Ok(false) })
     }
     /// Whether `evidence` satisfies `company`'s sign-in policy
-    /// (`enforce_sso`). A desk is not required. A verifier with no policy
+    /// (`enforce_sso`), from the scope's tenant and account, the company and the
+    /// evidence alone. A desk is not required. A verifier with no policy
     /// keeps this default, which admits.
     fn satisfies_sign_in<'a>(
         &'a self,
@@ -1264,6 +1265,32 @@ impl Authentication {
         evidence: (String, Option<SignIn>),
     ) -> Result<Scope> {
         let (csrf, sign_in) = evidence;
+        let identity = |company| Identity {
+            tenant,
+            user,
+            impersonator,
+            company,
+            sign_in: sign_in.clone(),
+        };
+        let work = self.identify(client, identity(company));
+        let mut scope = remember(identity(company), Box::pin(work)).await?;
+        // The desk this chose is the one the page's own checks name.
+        let desk = scope.chosen_company().map(OrganisationId::get);
+        if desk.is_some() && desk != company {
+            scope = remember(identity(desk), async { Ok(scope) }).await?;
+        }
+        scope.csrf = csrf;
+        Ok(scope)
+    }
+    /// The live scope of one account, without the request's CSRF value.
+    async fn identify(&self, client: &dyn ProofClient, asked: Identity) -> Result<Scope> {
+        let Identity {
+            tenant,
+            user,
+            impersonator,
+            company,
+            sign_in,
+        } = asked;
         if tenant <= 0 || user <= 0 || impersonator.is_some_and(|id| id <= 0 || id == user) {
             return Err(Error::Unauthorized);
         }
@@ -1323,7 +1350,7 @@ impl Authentication {
             tenant_name: row.get(0),
             user_name: identity.name,
             email: identity.email,
-            csrf,
+            csrf: String::new(),
             setup: None,
         };
         // The chosen company is a request until its owner confirms the reach
@@ -1595,14 +1622,20 @@ pub async fn satisfies_sign_in(
         .verifier
         .get()
         .ok_or(Error::Unauthorized)?;
-    scope
-        .remembered(
-            SignInPolicy {
-                company: company.get(),
-            },
-            verifier.satisfies_sign_in(client, scope, company, evidence),
-        )
-        .await
+    let question = SignInPolicy {
+        tenant: scope.tenant,
+        user: scope.actor.user,
+        company: company.get(),
+        sign_in: match &evidence {
+            SignInEvidence::Session(hash) => SignIn::Session(hash.to_vec()),
+            SignInEvidence::Connection(link) => SignIn::Connection(*link),
+        },
+    };
+    remember(
+        question,
+        verifier.satisfies_sign_in(client, scope, company, evidence),
+    )
+    .await
 }
 
 /// Whether the account works in `company` now, by desk, and signed in the way
@@ -1737,15 +1770,19 @@ impl Authorization {
             .await
     }
 }
-async fn require_operator_marker(client: &dyn ProofClient, scope: &Scope) -> Result<()> {
+/// Whether the scope's tenant is the live, marked platform operator's, asked
+/// once in a page load.
+pub async fn in_operator_tenant(client: &dyn ProofClient, scope: &Scope) -> Result<bool> {
     let marked = async {
         Ok(client
             .query_opt("SELECT t.id FROM tenants t JOIN platform_operator o ON o.tenant_id=t.id WHERE o.singleton=true AND t.id=$1 AND t.status='active' AND t.deleted_at IS NULL", &[&scope.tenant()])
             .await?
             .is_some())
     };
-    scope
-        .remembered(OperatorTenant, marked)
+    scope.remembered(OperatorTenant, marked).await
+}
+async fn require_operator_marker(client: &dyn ProofClient, scope: &Scope) -> Result<()> {
+    in_operator_tenant(client, scope)
         .await?
         .then_some(())
         .ok_or(Error::Forbidden)
