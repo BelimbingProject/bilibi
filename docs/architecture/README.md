@@ -222,7 +222,7 @@ See also: `apps/base/database/README.md` and `apps/base/audit/README.md`.
 
 ## How we check quality
 
-**Bilibi has no unit tests.** The gates are the compiler, Clippy, module discovery and running the app.
+**Behaviour is checked by running the app.** The gates are the compiler, Clippy, module discovery, the walkthroughs, and small tests of pure money and permission rules. There are no other unit tests.
 
 The commands are in `AGENTS.md`. Evidence from the running app goes in `docs/runtime-parity.md`.
 

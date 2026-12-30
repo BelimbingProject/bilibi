@@ -734,3 +734,26 @@ inventory::submit! { Contribution::new(VOCABULARY,"authz.builtin",Provenance {mo
 }) }
 
 inventory::submit! { Consumer::new::<EngagementRole>(ENGAGEMENT_ROLES,"base/authz",|entries| entries.iter().try_for_each(|entry| entry.get::<EngagementRole>().map(|_| ()))) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bilibi_tenancy::AccountKind;
+
+    #[test]
+    fn customers_hold_only_portal_capabilities_and_staff_never_do() {
+        let portal = CapabilityDefinition::portal("sales.order.view");
+        assert!(portal.admits(AccountKind::Customer));
+        assert!(!portal.admits(AccountKind::Staff));
+        for staff in [
+            CapabilityDefinition::tenant("sales.order.view"),
+            CapabilityDefinition::company("sales.order.view"),
+            CapabilityDefinition::platform("sales.order.view"),
+            CapabilityDefinition::owner("sales.order.view"),
+            CapabilityDefinition::platform_or_owner("sales.order.view"),
+        ] {
+            assert!(staff.admits(AccountKind::Staff));
+            assert!(!staff.admits(AccountKind::Customer));
+        }
+    }
+}
