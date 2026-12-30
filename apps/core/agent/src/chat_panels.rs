@@ -1,8 +1,7 @@
 //! The chat page's bot status card, connect prompt, open review cards, Show
 //! links, and the one-click **Turn on** for a paused bot (`switch_on`).
 //!
-//! Review cards use the same App frame as `/ai/reviews/{id}`. That route is
-//! not a tile, so the card stays on the chat page instead of navigating it.
+//! Open reviews link to their own page, keeping the composer in view.
 use crate::{
     bot_state::BotStates,
     chat_web::LocalFlash,
@@ -16,7 +15,7 @@ use bilibi_system_instance::Instance;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, Subscription},
-    ActionLink, AppFrame, Button, ButtonVariant, Fold, Html, StatusKind,
+    ActionLink, Button, ButtonVariant, Cluster, Fold, Html, StatusKind,
 };
 use serde_json::Value;
 use std::{
@@ -51,6 +50,7 @@ impl PresenceExpiry {
             .filter(|app| app.listening)
             .filter_map(|app| app.heard_at)
             .filter_map(|at| at.checked_add(crate::chat::CHAT_LISTENING))
+            .chain(apps.iter().filter_map(|app| app.overdue_at))
             .filter_map(|at| at.duration_since(UNIX_EPOCH).ok())
             .map(|since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
             .min()
@@ -108,7 +108,7 @@ pub(crate) async fn aside(
     uncertain_frame: Option<&str>,
 ) -> Result<Html> {
     let mut html = presence;
-    html.push(&reviews(pages, db, scope).await?);
+    html.push(&reviews(db, scope).await?);
     html.push(&Box::pin(pages.review_receipt(db, scope, None, uncertain_frame)).await?);
     html.push(&offers(scope));
     if let Some(states) = bot_states {
@@ -341,29 +341,28 @@ fn bot_status_card(states: &BotStates) -> Result<Html> {
     .map_err(|_| Error::Internal)
 }
 
-async fn reviews(pages: &Pages, db: &mut Db, scope: &Scope) -> Result<Html> {
-    let open = pages
-        .reviews
-        .open_for(db, scope)
-        .await
-        .map_err(|error| match error {
-            bilibi_agent_api::Error::Backend(error) => error,
-            _ => Error::Internal,
-        })?;
-    let mut html = Html::EMPTY;
-    for (id, _title) in open {
-        let frame = format!("review-card-{id}");
-        let src = bilibi_ui::Assets::url("/assets/review-entries-v1.html");
-        html.push(
-            &Html::render(&AppFrame {
-                id: &frame,
-                src,
-                title: "Review entries",
+async fn reviews(db: &mut Db, scope: &Scope) -> Result<Html> {
+    let open = crate::reviews_ui::chat_pending(db, scope).await?;
+    let mut links = Vec::new();
+    for (id, title) in open {
+        let label = format!("Review: {title}");
+        links.push(
+            Html::render(&ActionLink {
+                id: &format!("review-link-{id}"),
+                icon: "arrow-right",
+                title: &label,
+                href: &format!("/ai/reviews/{id}"),
+                method: "",
+                body: Html::text(&label),
             })
             .map_err(|_| Error::Internal)?,
         );
     }
-    Ok(html)
+    if links.is_empty() {
+        Ok(Html::EMPTY)
+    } else {
+        Html::render(&Cluster { parts: links }).map_err(|_| Error::Internal)
+    }
 }
 
 fn offers(scope: &Scope) -> Html {

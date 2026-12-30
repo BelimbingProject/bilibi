@@ -1292,8 +1292,8 @@ pub struct ConnectionRow {
 }
 #[derive(Template)]
 #[template(path = "auto_save_cell.html")]
-struct AutoSaveCell {
-    label: &'static str,
+struct AutoSaveCell<'a> {
+    label: &'a str,
     control: Html,
 }
 #[derive(Template)]
@@ -1617,7 +1617,9 @@ impl ConnectionsPage {
                         })
                         .map_err(|_| Error::Internal)?;
                         Html::render(&AutoSaveCell {
-                            label: if row.chat_push_configured {
+                            label: if let Some(error) = row.chat_push_last_error.as_deref() {
+                                error
+                            } else if row.chat_push_configured {
                                 "Push ready"
                             } else {
                                 "Checks in"

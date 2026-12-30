@@ -287,6 +287,10 @@ pub struct AddressableApp {
     pub listening: bool,
     /// Staff messages queued for this app that it has not collected yet.
     pub waiting: i64,
+    /// Delivered messages awaiting a reply for at least a minute.
+    pub overdue: i64,
+    /// Next unanswered message to become overdue.
+    pub overdue_at: Option<SystemTime>,
     /// Whether this connection has a push webhook URL and secret configured.
     pub has_push: bool,
     /// Optional deep link configured for opening this AI app directly.
@@ -644,8 +648,10 @@ impl AgentAccess {
                             AND m.status = 'queued' AND m.erased_at IS NULL), \
                         COALESCE(c.acting_tenant_id, c.tenant_id) = $1 \
                           AND COALESCE(c.acting_user_id, c.user_id) = $2, \
-                        c.chat_push_url IS NOT NULL AND c.chat_push_secret IS NOT NULL, \
-                        c.chat_app_url \
+                        c.chat_push_url IS NOT NULL AND c.chat_push_secret IS NOT NULL AND c.chat_push_last_error IS NULL, \
+                        c.chat_app_url, \
+                        (SELECT count(*) FROM core_agent_chat_messages m WHERE m.connection_id=c.id AND m.tenant_id=$1 AND m.user_id=$2 AND m.direction='staff' AND m.status='delivered' AND m.erased_at IS NULL AND m.delivered_at <= now() - interval '1 minute'), \
+                        (SELECT min(m.delivered_at + interval '1 minute') FROM core_agent_chat_messages m WHERE m.connection_id=c.id AND m.tenant_id=$1 AND m.user_id=$2 AND m.direction='staff' AND m.status='delivered' AND m.erased_at IS NULL AND m.delivered_at > now() - interval '1 minute') \
                  FROM core_agent_connections c \
                  WHERE c.revoked_at IS NULL \
                    AND c.handle IS NOT NULL \
@@ -693,6 +699,8 @@ impl AgentAccess {
                 listening: chat_app_listening(heard_at, now),
                 heard_at,
                 waiting,
+                overdue: row.get(13),
+                overdue_at: row.get(14),
                 has_push,
                 app_url,
                 wake: crate::chat_wake::Wake::of(&agent_id),

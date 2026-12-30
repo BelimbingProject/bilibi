@@ -1680,7 +1680,7 @@ impl Plans {
                 operations.len() > 1,
             )?;
             if let (Some(claim), Some(claimed)) = (review_commit, claimed.as_ref()) {
-                crate::review_batches::record_batch(
+                let review_closed = crate::review_batches::record_batch(
                     tx.sql(),
                     &self.registry,
                     &work_scope,
@@ -1692,8 +1692,14 @@ impl Plans {
                 .await?;
                 let review_id = claim.selection.id.to_owned();
                 let changed = claim.reviews.changed.clone();
+                let reviews = claim.reviews.clone();
+                let tenant = work_scope.tenant();
+                let user = work_scope.user();
                 tx.after_commit(move || {
                     let _ = changed.send(review_id);
+                    if review_closed {
+                        reviews.wake_page(tenant, user);
+                    }
                 });
             }
             let steps: Vec<crate::result_page::CommittedStep<'_>> = operations

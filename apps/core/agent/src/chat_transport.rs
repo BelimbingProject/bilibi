@@ -369,7 +369,7 @@ impl AgentAccess {
 
 impl AgentAccess {
     /// How many staff chat messages wait for the calling connection in
-    /// `scope.tenant()`: queued, not yet collected by `chat_next`. The edge
+    /// `scope.tenant()`: queued or delivered without a reply for a minute. The edge
     /// adds this count (never message text) to the answer of every other
     /// `/mcp` and `/api/v1` call, so a busy bot collects the message without
     /// polling. Best effort: a failed count is zero, so it can never fail the
@@ -385,7 +385,7 @@ impl AgentAccess {
             .query_one(
                 "SELECT count(*) FROM core_agent_chat_messages \
                  WHERE connection_id=$1 AND tenant_id=$2 AND user_id=$3 \
-                   AND direction='staff' AND status='queued' AND erased_at IS NULL",
+                   AND direction='staff' AND (status='queued' OR (status='delivered' AND delivered_at <= now() - interval '1 minute')) AND erased_at IS NULL",
                 &[&agent.connection(), &scope.tenant(), &scope.user()],
             )
             .await

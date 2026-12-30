@@ -67,18 +67,19 @@ impl Wake {
 
 #[derive(Template)]
 #[template(
-    source = r#"{% import "datetime.html" as time %}<span>{{ label }} · Reads messages when it next checks in{% if let Some(heard) = heard %} · {% call time::datetime(instant=heard) %}{% endcall %}{% endif %}</span>"#,
+    source = r#"{% import "datetime.html" as time %}<span>{{ label }} · {% if overdue %}Waiting for a reply{% else %}Reads messages when it next checks in{% endif %}{% if let Some(heard) = heard %} · Last checked {% call time::datetime(instant=heard) %}{% endcall %}{% endif %}</span>"#,
     ext = "html"
 )]
 struct WakeStatus<'a> {
     label: &'a str,
     heard: Option<Instant>,
+    overdue: bool,
 }
 
 /// Whether `app` gets a waiting notice above the composer instead of a second
 /// check-in line in the presence list.
 pub(crate) fn needs_notice(app: &AddressableApp) -> bool {
-    app.waiting > 0 && !app.has_push && !app.listening
+    app.overdue > 0 || (app.waiting > 0 && !app.has_push && !app.listening)
 }
 
 /// One calm line for each non-push app that has chat waiting and is not
@@ -100,6 +101,7 @@ fn line(display: &DisplayContext, app: &AddressableApp) -> Result<Html> {
     let mut parts = vec![Html::render(&WakeStatus {
         label: &app.label,
         heard,
+        overdue: app.overdue > 0,
     })
     .map_err(|_| Error::Internal)?];
     if let Some(href) = app.app_url.clone().or_else(|| app.wake.href()) {
@@ -114,6 +116,7 @@ fn line(display: &DisplayContext, app: &AddressableApp) -> Result<Html> {
             .map_err(|_| Error::Internal)?,
         );
     }
+    parts.push(Html::text("Copy what to ask"));
     parts.push(
         Html::render(&CopyButton {
             id: &format!("{id}-copy"),
