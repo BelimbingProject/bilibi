@@ -144,3 +144,36 @@ pub async fn reach_admits(
         .await?
         .is_some_and(|row| row.get::<_, bool>(0)))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Effective;
+
+    #[test]
+    fn nobody_gives_a_permission_further_than_they_hold_it() {
+        let held = Effective {
+            allowed: ["sales.order.view", "sales.order.edit"].into(),
+            reach: [("sales.order.view", Reach::Team)].into(),
+            ..Effective::default()
+        };
+        assert!(held.reaches("sales.order.view", Reach::Own));
+        assert!(held.reaches("sales.order.view", Reach::Team));
+        assert!(!held.reaches("sales.order.view", Reach::All));
+        // Held without a stated reach: every record.
+        assert!(held.reaches("sales.order.edit", Reach::All));
+        assert_eq!(held.reach_of("sales.order.delete"), None);
+        assert!(!held.reaches("sales.order.delete", Reach::Own));
+    }
+
+    #[test]
+    fn a_stored_reach_reads_back_and_an_unknown_one_is_refused() {
+        for (rank, reach) in (0..).zip(Reach::EVERY) {
+            assert_eq!(Reach::parse(reach.code()), Some(reach));
+            assert_eq!(Reach::from_rank(rank), reach);
+        }
+        assert_eq!(Reach::parse("everything"), None);
+        // An unexpected low rank narrows.
+        assert_eq!(Reach::from_rank(-1), Reach::Own);
+    }
+}

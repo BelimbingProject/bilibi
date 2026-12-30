@@ -7,6 +7,7 @@ mod effective;
 pub mod field_catalog;
 pub mod fields;
 pub mod grants;
+mod judge;
 mod page_writer;
 mod reach;
 pub use page_writer::{PageWrite, PageWriteError, PageWriter, PageWriterBinding};
@@ -32,6 +33,7 @@ pub use effective::{
     holds_any_in_companies, holds_everything_of, holds_owner_authority, keys_held_in_companies,
     keys_reaching, reaches_any_in_companies, role_page, system_default, Effective, RoleChoice,
 };
+use judge::{intersection, judge, Judged, GROUP_ROLE};
 pub use reach::{reach_admits, reach_proof, Reach, TEAM_SOURCE};
 pub use setup::{BUSINESS_DATA, OPERATOR_SETUP};
 pub use staff_roles::{filter_staff_role_ids, staff_roles};
@@ -228,15 +230,6 @@ async fn user_decision_proof(
 ) -> Result<(Decision, Option<String>)> {
     let judged = user_judgement(client, scope, key, company, include_bound_roles).await?;
     Ok((judged.decision, judged.via))
-}
-/// One live user decision and the reach it carries.
-#[derive(Clone)]
-pub(crate) struct Judged {
-    pub(crate) decision: Decision,
-    /// The group a role came from, for the decision log.
-    pub(crate) via: Option<String>,
-    /// How far an allow reaches (`All` for a key without reach, or a deny).
-    pub(crate) reach: Reach,
 }
 /// One live user decision on either database connection shape. An
 /// impersonated scope is the intersection of the viewed account and the
@@ -468,57 +461,6 @@ pub async fn system_grant_companies(
 }
 const LOG_SQL: &str = "INSERT INTO authz_decision_log(tenant_id,user_id,capability,allowed,reason,principal_type,system_principal,via) VALUES($1,$2,$3,$4,$5,$6,$7,$8)";
 const LOG_RETURNING_SQL: &str = "INSERT INTO authz_decision_log(tenant_id,user_id,capability,allowed,reason,principal_type,system_principal,via) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id";
-/// The reason of an allow that only a group's role (a Core team's) carried.
-const GROUP_ROLE: &str = "group_role_capability";
-/// Deny wins over every allow; an allow names the grant that carried it.
-/// Grant-all is a staff role: it never satisfies a portal capability, which
-/// needs a direct allow or a role that lists it (ADR 16). When the key
-/// supports reach, a direct allow reaches as far as it says, capping every
-/// role and team role; otherwise grant-all reaches all and a role grant as
-/// far as the widest role that gives the key.
-fn judge(facts: &account::Facts, portal: bool, ranged: bool) -> Judged {
-    let ranked = |rank: Option<i32>| {
-        if ranged {
-            Reach::from_rank(rank.unwrap_or(2))
-        } else {
-            Reach::All
-        }
-    };
-    let (decision, reach) = if facts.denied {
-        (Decision::deny("denied_explicitly"), Reach::All)
-    } else if facts.direct.is_some() {
-        (Decision::allow("direct_capability"), ranked(facts.direct))
-    } else if facts.grant_all && !portal {
-        (Decision::allow("grant_all"), Reach::All)
-    } else if facts.role {
-        (Decision::allow("role_capability"), ranked(facts.rank))
-    } else if facts.via.is_some() {
-        (Decision::allow(GROUP_ROLE), ranked(facts.rank))
-    } else {
-        (Decision::deny("denied_missing_capability"), Reach::All)
-    };
-    let via = (decision.reason == GROUP_ROLE)
-        .then(|| facts.via.clone())
-        .flatten();
-    Judged {
-        decision,
-        via,
-        reach,
-    }
-}
-/// Both identities must allow the capability. Preserve an explicit denial as
-/// the reason even when the other identity also lacks the capability.
-fn intersection(viewed: Decision, impersonator: Decision) -> Decision {
-    if viewed.reason == "denied_explicitly" || impersonator.reason == "denied_explicitly" {
-        Decision::deny("denied_explicitly")
-    } else if !viewed.allowed {
-        viewed
-    } else if !impersonator.allowed {
-        impersonator
-    } else {
-        viewed
-    }
-}
 /// Whether `tenant` is the live, marked platform-operator tenant. Platform
 /// capabilities are decided only there (`denied_platform_scope`); Queue uses it
 /// to pick the one capability an attempt is decided on (`CapabilityPolicy`).

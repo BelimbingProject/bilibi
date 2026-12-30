@@ -206,6 +206,14 @@ jobs:
           path: ${{ runner.temp }}/build
           compression-level: 0
           retention-days: 1
+
+      # Here because the app is already built, so this takes seconds; ci.yml only
+      # lints and would compile most of the app first. After the upload, so the
+      # walkthrough jobs do not download the test programs. A hand run on another
+      # branch may predate the step.
+      - name: Small tests of money and permission rules
+        if: inputs.ref == ''
+        run: python3 scripts/check.py test
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: ./.github/actions/rust-cache-save
         with:
@@ -488,7 +496,7 @@ jobs:
             echo 'Every selected walkthrough passed.' | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          message='A walkthrough failed or did not build, a known failure now passes and must leave the known list, or an example is not listed. Read the failing Build the walkthroughs or Walkthroughs job; scripts/run-walkthroughs.sh runs the same thing locally.'
+          message='A small test or a walkthrough failed or did not build, a known failure now passes and must leave the known list, or an example is not listed. Read the failing Build the walkthroughs or Walkthroughs job; scripts/run-walkthroughs.sh runs the same thing locally.'
           echo "::error::$message"
           echo "$message" >> "$GITHUB_STEP_SUMMARY"
           exit 1

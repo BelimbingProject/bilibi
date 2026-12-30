@@ -3,7 +3,10 @@
 
 A rule of `scripts/check.py`: `./bilibi check rules` fails on what a change adds. It refuses:
 
-- `#[test]`, `#[cfg(test)]` and `#[tokio::test]` in Rust: Bilibi has no unit tests.
+- a test that is not a small `#[test]` of a pure money or permission rule: one that
+  waits (`#[tokio::test]`, `async`), reaches a database, the network, files or the UI,
+  or sits outside `#[cfg(test)] mod tests` in the rule's own file, where the check
+  does not run it.
 - `window.confirm` in Rust, templates and scripts: use `ConfirmDialog`.
 - `TODO(copy)` in Rust, templates and scripts, outside a comment: a marker left for
   missing wording must not be rendered.
@@ -17,12 +20,6 @@ import re
 
 RULES = [
     (
-        re.compile(r"#\[\s*(?:test|cfg\(\s*test\s*\)|tokio::test)\s*\]"),
-        (".rs",),
-        "Bilibi has no unit tests. Prove the behaviour with a walkthrough under `examples/` and list it in "
-        "`scripts/run-walkthroughs.sh`: a unit test checks a copy of the logic, a walkthrough checks the running system.",
-    ),
-    (
         re.compile(r"\bwindow\.confirm\b"),
         (".rs", ".html", ".js", ".mjs", ".ts"),
         "Render `ConfirmDialog` while the request is pending; `window.confirm` cannot be styled, translated or "
@@ -34,6 +31,21 @@ RULES = [
         "Replace TODO(copy) with the sentence the page shows. A marker in a string or template is rendered.",
     ),
 ]
+TEST = re.compile(r"#\[\s*((?:\w+::)*)test\b[^\]]*\]")
+TESTS = re.compile(r"^#\[cfg\(test\)\]\s*mod tests \{", re.M)
+# What a pure rule never needs.
+OUTSIDE = re.compile(
+    r"\basync\b|\.await\b|\bblock_on\b|\btokio\w*::|\bstd::(?:fs|net|process|env)\b|\bbilibi_(?:database_pool|ui|web)\b"
+    r"|\bHtml\b|\.render\("
+)
+OUTSIDE_MESSAGE = (
+    "A small test checks a pure money or permission rule: no database, network, files or UI. Prove this with a "
+    "walkthrough under `examples/` listed in `scripts/run-walkthroughs.sh`, which checks the running system."
+)
+PLACE_MESSAGE = (
+    "Put this test in `#[cfg(test)] mod tests { … }` at the end of the library file that holds the rule: "
+    "`./bilibi check` runs only those."
+)
 # Read over the whole file, because the call usually wraps over several lines.
 READER = r"(?:form|string)_values_checked"
 ARGUMENTS = r"\((?:[^()]|\([^()]*\))*\)"
@@ -50,6 +62,24 @@ DESK = re.compile(
     r'|select a company[.!]|EmptyState::missing\(\s*"(?:Select|Choose) a company")', re.I
 )
 COMMENT = ("//", "/*", "*")
+
+
+def misplaced_tests(path, text):
+    """(line, message) for each test that is not a small test of a pure rule, and what such a test may not reach."""
+    module = TESTS.search(text)
+    folders, name = path.split("/")[:-1], path.rsplit("/", 1)[-1]
+    if "src" not in folders or "bin" in folders or "examples" in folders or name == "main.rs":
+        module = None
+    first = text.count("\n", 0, module.start()) + 1 if module else None
+    for number, line in enumerate(text.splitlines(), 1):
+        if line.strip().startswith(COMMENT):
+            continue
+        inside = first is not None and number >= first
+        test = TEST.search(line)
+        if (test and test[1]) or (inside and OUTSIDE.search(line)):
+            yield number, OUTSIDE_MESSAGE
+        elif test and not inside:
+            yield number, PLACE_MESSAGE
 
 
 def problems(path, text):
@@ -70,5 +100,6 @@ def problems(path, text):
                 found.append((number, "Show accessible records without a desk. Offer a company picker on creation."))
         found += [(number, message) for pattern, _, message in wanted if pattern.search(line)]
     if path.endswith(".rs"):
+        found += misplaced_tests(path, text)
         found += [(text.count("\n", 0, match.start()) + 1, SKIPPED_READ_MESSAGE) for match in SKIPPED_READ.finditer(text)]
     return found
