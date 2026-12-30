@@ -675,17 +675,17 @@ impl SetupPage {
             )?);
         }
         let mut actions = render(Button {
-            id: "tenant-setup-invitation-cancel",
-            event: "cancel_invite",
-            body: Html::text("Cancel"),
-            ..Button::default()
-        })?;
-        actions.push(&render(Button {
             id: "tenant-setup-invitation-send",
             button_type: "submit",
             variant: ButtonVariant::Primary,
             working: "Sending…",
             body: Html::text("Send invitation"),
+            ..Button::default()
+        })?;
+        actions.push(&render(Button {
+            id: "tenant-setup-invitation-cancel",
+            event: "cancel_invite",
+            body: Html::text("Cancel"),
             ..Button::default()
         })?);
         let form = Form {

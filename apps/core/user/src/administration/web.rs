@@ -32,9 +32,10 @@ use bilibi_ui::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest,
     },
-    params, Badge, BadgeKind, BuiltinColumn, Card, ColumnType, ConfirmDialog, CreateButton,
-    FilterToolbar, FlashGroup, FlexRow, Header, Html, IconButton, Instant, ListSpec, ListState,
-    MultiSelect, PageCounts, Pagination, RecordLink, RowMode, SortDir, TableEmpty, ToolbarControl,
+    params, Badge, BadgeKind, BuiltinColumn, Card, Cluster, ColumnType, ConfirmDialog,
+    CreateButton, FilterToolbar, FlashGroup, FlexRow, Header, Html, IconButton, Instant, ListSpec,
+    ListState, MultiSelect, PageCounts, Pagination, RecordLink, RowMode, SortDir, TableEmpty,
+    ToolbarControl,
 };
 use jiff::Timestamp;
 use serde_json::{json, Value};
@@ -438,8 +439,10 @@ impl Index {
             render(&IconButton {
                 id: &format!("user-{}-change-roles", user.id),
                 href: &format!("/users/invite?user={}", user.id),
+                aria_label: &label,
                 title: "Change roles",
-                ..IconButton::edit(&label)
+                class: "ui-named-action",
+                ..IconButton::edit("Change roles")
             })?
         } else {
             Html::EMPTY
@@ -631,8 +634,8 @@ impl Index {
                     name,
                 })?,
             );
-            let mut email_cell = render(&Muted { text: &user.email })?;
-            if let Some((text, kind)) = match user.invitation_delivery {
+            let email = render(&Muted { text: &user.email })?;
+            let email_cell = match match user.invitation_delivery {
                 Some(crate::InvitationDelivery::Pending) => {
                     Some(("Email pending", BadgeKind::Warning))
                 }
@@ -642,14 +645,19 @@ impl Index {
                 Some(crate::InvitationDelivery::Sent) => Some(("Email sent", BadgeKind::Neutral)),
                 None => None,
             } {
-                email_cell.push(&Html::text(" "));
-                email_cell.push(&render(&Badge {
-                    kind,
-                    dot: false,
-                    class: "",
-                    body: Html::text(text),
-                })?);
-            }
+                Some((text, kind)) => {
+                    let badge = render(&Badge {
+                        kind,
+                        dot: false,
+                        class: "",
+                        body: Html::text(text),
+                    })?;
+                    render(&Cluster {
+                        parts: vec![email, badge],
+                    })?
+                }
+                None => email,
+            };
             row.slots.insert("email".into(), email_cell);
             row.slots.insert(
                 "desks".into(),
