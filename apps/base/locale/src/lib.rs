@@ -14,7 +14,10 @@ mod money;
 mod numbers;
 
 pub use catalog::{Entry, LocaleField, SUPPORTED};
-pub use money::{money, money_in_full, round_money, unit_price, UNIT_PRICE_PLACES};
+pub use money::{
+    grouped_decimal, money, money_in_full, quantity, round_money, ungrouped, unit_price,
+    UNIT_PRICE_PLACES,
+};
 pub use numbers::{grouped, Numbers};
 
 use bilibi_database::{page_load::answers::remember, Error, MutationTransaction, Result};

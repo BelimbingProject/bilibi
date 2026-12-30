@@ -457,6 +457,40 @@ impl Currencies {
             .map(|currency| currency.choice())
             .collect())
     }
+    /// [`choices`](Self::choices) and each code of `saved` it does not offer,
+    /// so a control keeps showing what a record or a draft already holds: a
+    /// withdrawn currency by name, and a code the list never had by itself.
+    pub async fn choices_with_saved(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        saved: &[String],
+    ) -> Result<Vec<Choice>> {
+        let mut options = self.choices(client, scope).await?;
+        for code in saved {
+            if options.iter().any(|option| option.value == *code) {
+                continue;
+            }
+            let label = match self.get(client, scope, code).await? {
+                Some(currency) if currency.withdrawn => {
+                    format!("{} (Withdrawn)", currency.label())
+                }
+                Some(currency) => currency.label(),
+                None => code.clone(),
+            };
+            options.push(Choice::new(label, code.clone()));
+        }
+        Ok(options)
+    }
+    /// Whether the ISO 4217 list has been imported. A module that must work
+    /// without it asks this before it refuses a code the list does not hold.
+    /// It reads no tenant data.
+    pub async fn is_installed(&self, client: &(impl GenericClient + Sync)) -> Result<bool> {
+        Ok(client
+            .query_opt("SELECT 1 FROM currencies LIMIT 1", &[])
+            .await?
+            .is_some())
+    }
     /// The one currency control every form reuses: a searchable `Combobox` of
     /// every current currency, the used ones first. Put it in a form with
     /// `forms::combobox`.
@@ -544,6 +578,20 @@ impl Currencies {
         }
         Ok(bases)
     }
+    /// What [`check`](Self::check) would answer, without marking the currency
+    /// used: for a preview or a form's validation.
+    pub async fn preview_check(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        code: &str,
+    ) -> Result<std::result::Result<Currency, Unusable>> {
+        Ok(match self.get(client, scope, code).await? {
+            None => Err(Unusable::Unknown),
+            Some(currency) if currency.withdrawn => Err(Unusable::Withdrawn),
+            Some(currency) => Ok(currency),
+        })
+    }
     /// Whether a new assignment may use `code`, on the owner's transaction:
     /// any current currency may. One the tenant has not used yet becomes used
     /// in the same transaction, so currency controls list it first from then
@@ -554,13 +602,9 @@ impl Currencies {
         scope: &Scope,
         code: &str,
     ) -> Result<std::result::Result<Currency, Unusable>> {
-        let Some(code) = normalize(code) else {
-            return Ok(Err(Unusable::Unknown));
-        };
-        Ok(match self.get(tx.sql(), scope, &code).await? {
-            None => Err(Unusable::Unknown),
-            Some(currency) if currency.withdrawn => Err(Unusable::Withdrawn),
-            Some(currency) => Ok(Self::mark_used(tx, scope, currency).await?),
+        Ok(match self.preview_check(tx.sql(), scope, code).await? {
+            Ok(currency) => Ok(Self::mark_used(tx, scope, currency).await?),
+            Err(unusable) => Err(unusable),
         })
     }
 
