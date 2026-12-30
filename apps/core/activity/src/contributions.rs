@@ -303,8 +303,8 @@ inventory::submit! { Contribution::new(EMBEDS, "core/activity.record", provenanc
     access: Access::Capability(VIEW),
 }) }
 
-// Home: the person's own open tasks and planned calls and meetings. The
-// capability offers the panel; the read still checks `core.activity.view`.
+// Home: shared module to-do previews and the person's own dated activities.
+// Offered to every signed-in account; the Activities section still checks `core.activity.view`.
 inventory::submit! { Contribution::new(EMBEDS, "core/activity.dashboard-my-work", provenance!(), &Embed {
     slot: "dashboard.my-work", context: EmbedContext::Dashboard,
     service: crate::web::SERVICE, operation: "my_work", access: Access::SignedIn,
@@ -315,7 +315,6 @@ bilibi_dashboard::contribute!(
         .size(bilibi_dashboard::Size::Medium)
         .order(5)
         .on_default_home()
-        .requires(VIEW)
         .refresh(60_000)
 );
 

@@ -1,16 +1,18 @@
-//! The home panel "My work": the signed-in person's open tasks and planned
-//! calls and meetings, overdue first, then today, then the next seven days.
+//! My work combines the bell's module previews with the Calendar's dated activities.
 //! Mark done uses the same contract as the Activities panel, with one-click Reopen.
 use super::{close_activity, event, render, reopen_activity, BrowserZone, Clock, Pages, Region};
 use crate::contributions::CALENDAR_ADDRESS;
 use crate::Reference;
+use askama::Template;
 use bilibi_dashboard::{PanelArgs, PanelCache};
 use bilibi_database::{Db, Error, Result};
 use bilibi_grid::KeptColumns;
+use bilibi_notifications::TodoList;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    lists::RecordLink, page::*, params, ActionLink, BuiltinColumn, FlexRow, FlexTable, Html,
-    IconButton, ListColumns, NoticeKind, SectionHeading, TableEmpty,
+    lists::RecordLink, page::*, params, ActionLink, Alert, BuiltinColumn, FlexColumn, FlexRow,
+    FlexTable, Html, IconButton, ListColumns, LivePanelStack, NoticeKind, SectionHeading,
+    StatusKind, TableEmpty,
 };
 use jiff::{tz::TimeZone, Timestamp, ToSpan};
 use serde_json::Value;
@@ -72,7 +74,7 @@ impl MyWork {
     ) -> Result<()> {
         match event(value)? {
             "browser_timezone" => self.zone.accept(value),
-            "grid" => {
+            "grid" if bilibi_authz::holds(&**db.get().await?, scope, crate::VIEW).await? => {
                 let values = params::string_values_checked(value, params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
                 self.columns.handle(db, scope, &values).await;
@@ -100,12 +102,63 @@ impl MyWork {
     }
 
     async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<Html> {
-        self.columns.ready(db, scope).await?;
         let clock = Clock::new(db, &self.pages, scope, self.zone.zone.as_deref()).await?;
+        let mut body = render(SectionHeading {
+            id: "my-work-heading",
+            title: "My work",
+            ..SectionHeading::default()
+        })?;
+        let mut parts = Vec::new();
+        let todos = self
+            .pages
+            .activities
+            .notifications
+            .todos(db, scope, Default::default())
+            .await;
+        let incomplete = match todos {
+            Ok(read) => {
+                // Calendar already shows activities with their own date window and actions.
+                for list in read
+                    .lists
+                    .into_iter()
+                    .filter(|list| list.key != crate::reminders::TODO_KEY)
+                {
+                    if let Some(group) = self.preview(list, &clock)? {
+                        parts.push(group);
+                    }
+                }
+                !read.skipped.is_empty()
+            }
+            Err(_) => true,
+        };
+        if incomplete {
+            parts.push(render(Alert {
+                id: "my-work-incomplete",
+                kind: StatusKind::Warning,
+                body: Html::text("Some lists are unavailable. Refresh to try again."),
+                ..Alert::default()
+            })?);
+        }
+        if bilibi_authz::holds(&**db.get().await?, scope, crate::VIEW).await? {
+            parts.push(self.calendar(db, scope, &clock).await?);
+        } else if parts.is_empty() {
+            parts.push(render(
+                bilibi_ui::EmptyState::missing("No work waiting.", "").id("my-work-empty"),
+            )?);
+        }
+        body.push(&render(LivePanelStack {
+            parts: &parts,
+            panel_ids: &[],
+        })?);
+        self.frame(body)
+    }
+
+    async fn calendar(&mut self, db: &mut Db, scope: &Scope, clock: &Clock) -> Result<Html> {
+        self.columns.ready(db, scope).await?;
         let until = window_end(Timestamp::now(), &clock.zone);
         let work = match self.pages.activities.my_work(db, scope, until).await {
             Ok(work) => work,
-            Err(Error::Forbidden) => return self.frame(forbidden()),
+            Err(Error::Forbidden) => return Ok(forbidden()),
             Err(error) => return Err(error),
         };
         let references: Vec<Reference> = work
@@ -130,12 +183,12 @@ impl MyWork {
         };
         let mut rows = Vec::with_capacity(work.entries.len());
         for activity in &work.entries {
-            rows.push(self.row(editable.contains(&activity.id), &clock, activity, &named)?);
+            rows.push(self.row(editable.contains(&activity.id), clock, activity, &named)?);
         }
         let mut body = render(SectionHeading {
-            id: "my-work-heading",
-            title: "My work",
-            description: "Overdue first, then today and the next 7 days.",
+            id: "my-work-activities",
+            title: "Activities",
+            description: "Overdue, today and the next 7 days.",
             ..SectionHeading::default()
         })?;
         body.push(&super::activity_notice("my-work", &self.notice)?);
@@ -149,7 +202,7 @@ impl MyWork {
         let mut table = FlexTable::new("my-work", self.columns.flex_columns(), rows)
             .phone_columns(&["activity", "when", "about"]);
         self.columns.apply_to(&mut table);
-        table.caption = "My work";
+        table.caption = "Activities";
         table.framed = false;
         table.actions = true;
         table.empty = Some(TableEmpty::Content(render(self.empty())?));
@@ -157,24 +210,92 @@ impl MyWork {
         if work.total > work.entries.len() as i64 && !self.args.editing {
             body.push(&render(ActionLink {
                 id: "my-work-all",
+                title: "View all on Calendar",
                 href: "/activities?display=list&mine=todo",
                 body: Html::text("View all on Calendar"),
                 ..ActionLink::default()
             })?);
         }
-        self.frame(body)
+        Ok(body)
+    }
+
+    fn preview(&self, list: TodoList, clock: &Clock) -> Result<Option<Html>> {
+        let id = format!("my-work-{}", list.key.replace('.', "-"));
+        let more = list.more || list.count > list.items.len();
+        let see_all = list.see_all.filter(|_| more);
+        if list.items.is_empty() && see_all.is_none() {
+            return Ok(None);
+        }
+        let mut actions = Html::EMPTY;
+        if let Some(url) = see_all.filter(|_| !self.args.editing) {
+            let label = format!("See all {}", list.label);
+            actions = render(ActionLink {
+                id: &format!("{id}-all"),
+                title: &label,
+                href: &url,
+                body: Html::text(&label),
+                ..ActionLink::default()
+            })?;
+        }
+        let title = if list.more && list.count > 0 {
+            format!("{} {}+", list.label, list.count)
+        } else {
+            list.label.to_owned()
+        };
+        let mut group = render(SectionHeading {
+            id: &format!("{id}-heading"),
+            title: &title,
+            count: (!list.more).then_some(list.count),
+            actions,
+            ..SectionHeading::default()
+        })?;
+        if !list.items.is_empty() {
+            let mut columns = vec![FlexColumn::new("item", "item", "To do")
+                .unsortable()
+                .fixed()];
+            if list.items.iter().any(|item| item.due_at.is_some()) {
+                columns.push(FlexColumn::new("due", "due", "Due").unsortable().fixed());
+            }
+            let mut rows = Vec::new();
+            for (index, item) in list.items.into_iter().enumerate() {
+                let mut title = item.title;
+                if let Some(amount) = item.amount {
+                    let value = bilibi_locale::money_in_full(amount.value, amount.value.scale());
+                    title.push_str(&format!(" · {value} {}", amount.currency));
+                }
+                let link = if self.args.editing {
+                    Html::text(&title)
+                } else {
+                    render(TodoLink {
+                        href: &item.url,
+                        text: &title,
+                        top: self.framed,
+                    })?
+                };
+                let mut row = FlexRow::new(index.to_string()).slot("item", link);
+                if let Some(due) = item.due_at {
+                    row.cells
+                        .insert("due".into(), bilibi_ui::Cell::instant(clock.instant(due)));
+                }
+                rows.push(row);
+            }
+            let mut table = FlexTable::new(&id, columns, rows).phone_columns(&["item", "due"]);
+            table.event = "";
+            table.framed = false;
+            table.caption = list.label;
+            group.push(&render(table)?);
+        }
+        Ok(Some(group))
     }
 
     fn empty(&self) -> bilibi_ui::EmptyState {
-        let mut empty = bilibi_ui::EmptyState::missing(
-            "Nothing is due.",
-            "Add a task, call or meeting on Calendar. It shows here when it is overdue, due today or due within 7 days.",
-        )
-        .id("my-work-empty");
+        let mut empty =
+            bilibi_ui::EmptyState::missing("No activities due.", "").id("my-work-empty");
         if !self.args.editing {
             empty = empty.action(
                 render(ActionLink {
                     id: "my-work-calendar",
+                    title: "Open calendar",
                     href: CALENDAR_ADDRESS,
                     body: Html::text("Open calendar"),
                     ..ActionLink::default()
@@ -249,6 +370,17 @@ impl MyWork {
             body,
         })
     }
+}
+
+#[derive(Template)]
+#[template(
+    source = r#"<a href="{{ href }}"{% if top %} target="_top"{% endif %} class="font-medium text-ink-strong hover:underline">{{ text }}</a>"#,
+    ext = "html"
+)]
+struct TodoLink<'a> {
+    href: &'a str,
+    text: &'a str,
+    top: bool,
 }
 
 fn forbidden() -> Html {

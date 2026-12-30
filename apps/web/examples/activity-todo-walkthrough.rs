@@ -688,6 +688,77 @@ async fn main() -> Result<(), Failure> {
         "the closed bell keeps the other work",
         badge.skipped == ["Unavailable list"] && badge.count > 0,
     )?;
+    // A review belongs to one account. The panel must use the same scoped
+    // preview even while another source is unavailable.
+    db.get().await?.execute(
+        "INSERT INTO base_agent_api_reviews(id,tenant_id,user_id,connection_id,browser_session_hash,card,original_operations)
+         SELECT lpad(n::text,32,'0'),$1,CASE WHEN n=7 THEN $2::bigint+1 ELSE $2 END,1,sha256(gen_random_uuid()::text::bytea),
+                jsonb_build_object('operation', jsonb_build_object('title','Review order ' || n)), '[]'
+         FROM generate_series(1,7) n",
+        &[&manager.tenant(), &manager.user()],
+    ).await?;
+    let task = proof
+        .task(db, &manager, "Confirm delivery", Timestamp::now())
+        .await?;
+    let panel = proof
+        .pages
+        .0
+        .render(PageRequest {
+            db,
+            operation: "my_work",
+            scope: Some(&manager),
+            path: &HashMap::from([("entry".into(), "my-work".into())]),
+            query: &HashMap::from([
+                ("editing".into(), "false".into()),
+                ("refresh".into(), "60000".into()),
+            ]),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .html;
+    prove(
+        "My work keeps one activity, the reader's five review links and named See all when a source fails",
+        panel.contains("my-work-incomplete")
+            && panel.matches(&format!("href=\"/activities/{}\"", task.id)).count() == 1
+            && panel.matches("href=\"/ai/reviews/").count() == 5
+            && !panel.contains("target=\"_top\"")
+            && !panel.contains("data-record-select")
+            && panel.contains("href=\"/ai/reviews\"")
+            && panel.contains("title=\"See all AI reviews\"")
+            && panel.contains(">See all AI reviews</a>")
+            && panel.contains("Review order 6")
+            && !panel.contains("Review order 7"),
+    )?;
+    let framed_panel = proof
+        .pages
+        .0
+        .render(PageRequest {
+            db,
+            operation: "my_work",
+            scope: Some(&manager),
+            path: &HashMap::from([("entry".into(), "my-work".into())]),
+            query: &HashMap::from([
+                ("editing".into(), "false".into()),
+                ("refresh".into(), "60000".into()),
+            ]),
+            body: &[],
+            framed: true,
+        })
+        .await?
+        .html;
+    prove(
+        "framed My work opens module to-dos in _top while keeping core activity record links",
+        framed_panel.matches("href=\"/ai/reviews/").count() == 5
+            && framed_panel.matches("target=\"_top\"").count() == 5
+            && !framed_panel.contains("data-path=\"/ai/reviews/")
+            && framed_panel.contains(&format!(
+                "data-path=\"/activities/{}\" data-record-select",
+                task.id
+            ))
+            && framed_panel.contains("title=\"See all AI reviews\"")
+            && framed_panel.contains(">See all AI reviews</a>"),
+    )?;
     println!("activity to-do walkthrough passed");
     Ok(())
 }
