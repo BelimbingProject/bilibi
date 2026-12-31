@@ -270,7 +270,7 @@ Each render creates a random `0700` directory under `/tmp` for Chromium's profil
 
 Tool output is discarded and callers see only fixed errors (`PdfEngineUnavailable`, `PdfFailed`, `PdfTimeout`, `RenderOrigin`, `RenderTokensFull`).
 
-A module that prints for a person maps the render's error with `.map_err(bilibi_artifacts::Error::into_print_error)`. A missing engine (`PdfEngineUnavailable`) or a timed-out one (`PdfTimeout`) then becomes a refusal whose sentence names the PDF engine and the settings an administrator changes, the same on every page. A database error passes through and anything else stays an internal error. `Error::print_refusal` gives the sentence alone, for a reason shown later, such as beside a background job. The server installer installs the engine ([server install](../../../docs/server-install.md#supported-systems)).
+A module that prints for a person maps the render's error with `.map_err(bilibi_artifacts::Error::into_print_error)`. A missing engine (`PdfEngineUnavailable`) or a timed-out one (`PdfTimeout`) then becomes a refusal whose sentence names the PDF engine and the settings an administrator changes, the same on every page. A database error passes through and anything else stays an internal error. The server installer installs the engine ([server install](../../../docs/server-install.md#supported-systems)).
 
 Operator Settings (same capability as the artifact settings): `pdf.chromium.binary`
 (bare name searched on `PATH`, or absolute; default `chromium`), `pdf.render_origin`
@@ -321,8 +321,8 @@ Encryption runs `qpdf` (10.6 or newer; the walkthrough used 12.3.2) with a
 PDF, the job file and the encrypted output live in a random `0700` directory
 (`bilibi-pdf-*`, files `0600`) that is removed on success, failure, timeout and
 cancellation; qpdf leads its own process group, which is killed on every exit; its
-output is discarded and callers see only `PdfProtectionUnavailable`,
-`PdfProtectionFailed` or `PdfTimeout`. Output is checked as a PDF and against
+output is discarded and callers see only `PdfProtectionUnavailable` or
+`PdfProtectionFailed` (which includes a timeout). Output is checked as a PDF and against
 `artifacts.max_bytes`. Operator Settings (same
 capability): `pdf.qpdf.binary` (bare name on `PATH` or absolute; default `qpdf`) and
 `pdf.qpdf.timeout_seconds` (60, 1-600). `Artifacts::protection_available` says whether

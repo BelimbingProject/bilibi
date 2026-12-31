@@ -909,13 +909,11 @@ enum Dialog {
 }
 /// What a request's `finish_error` means for the operator, and what to do.
 fn finish_reason(code: &str) -> String {
-    use bilibi_artifacts::Error::{PdfEngineUnavailable, PdfTimeout};
-    let engine = match code {
-        crate::documents::PDF_ENGINE_UNAVAILABLE => PdfEngineUnavailable.print_refusal(),
-        crate::documents::PDF_RENDER_TIMED_OUT => PdfTimeout.print_refusal(),
-        _ => None,
-    };
-    engine.map_or_else(|| format!("{}.", code.replace('_', " ")), str::to_owned)
+    match code {
+        crate::documents::PDF_ENGINE_UNAVAILABLE => "no Chromium was found to print the certificate; set PDF Chromium executable in Settings".into(),
+        crate::documents::PDF_RENDER_TIMED_OUT => "printing the certificate timed out; check PDF Chromium executable, or raise PDF browser start timeout or PDF render timeout in Settings".into(),
+        code => code.replace('_', " "),
+    }
 }
 /// Why a request's background work stopped, in plain words, from its code
 /// (`cancelled_actor_refused`, `discarded_store_failed`, …).
@@ -1483,7 +1481,7 @@ impl RequestPage {
                     Some(code)
                         if !code.starts_with("cancelled_") && !code.starts_with("discarded_") =>
                     {
-                        format!("Retrying: {}", finish_reason(code))
+                        format!("Retrying ({})", finish_reason(code))
                     }
                     _ => "Retrying".into(),
                 },
@@ -1629,7 +1627,7 @@ impl RequestPage {
             ))
         } else if let (None, Some(code)) = (&request.completed_at, &request.finish_error) {
             Some(format!(
-                "Finishing failed {} time(s): {} It is retried.",
+                "Finishing failed {} time(s): {}. It is retried.",
                 request.finish_attempts,
                 finish_reason(code)
             ))
