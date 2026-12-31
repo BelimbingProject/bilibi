@@ -99,6 +99,10 @@ pub struct RequestView {
     pub id: i64,
     pub kind: RequestKind,
     pub person: PersonId,
+    /// The contact records saved when it was sent for approval or approved,
+    /// the survivor first; empty before that.
+    #[serde(skip)]
+    pub(crate) people: Vec<i64>,
     pub identifiers: Vec<Identifier>,
     pub company: OrganisationId,
     pub status: String,
@@ -147,7 +151,7 @@ pub struct ConfirmedRecord {
 pub(crate) const TIME: &str = "'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'";
 fn columns() -> String {
     format!(
-        "id,kind,person_id,identifiers,company_id,status,version,received_by,\
+        "id,kind,person_id,people,identifiers,company_id,status,version,received_by,\
          to_char(received_at AT TIME ZONE 'UTC',{TIME}) AS received_at,\
          to_char(due_at AT TIME ZONE 'UTC',{TIME}) AS due_at,verification,verified_by,\
          received_impersonator,verified_impersonator,approval_request,approval_awaiting,approved_by,\
@@ -165,6 +169,7 @@ fn view(row: &Row) -> Result<RequestView> {
         id: row.get("id"),
         kind: RequestKind::parse(row.get("kind"))?,
         person: PersonId::new(row.get("person_id")).map_err(|_| Error::Internal)?,
+        people: row.get::<_, Option<Vec<i64>>>("people").unwrap_or_default(),
         identifiers: serde_json::from_value(row.get("identifiers")).map_err(|_| Error::Internal)?,
         company: OrganisationId::new(row.get("company_id")).map_err(|_| Error::Internal)?,
         status: row.get("status"),
@@ -198,6 +203,7 @@ fn view(row: &Row) -> Result<RequestView> {
 pub(crate) fn evidence(request: &RequestView) -> Value {
     json!({
         "kind": request.kind.as_str(), "person_id": request.person.get(),
+        "people": request.people,
         "identifiers": request.identifiers.len(), "company_id": request.company.get(),
         "status": request.status, "version": request.version,
         "verified_by": request.verified_by, "approved_by": request.approved_by,
@@ -205,6 +211,40 @@ pub(crate) fn evidence(request: &RequestView) -> Value {
         "failure": request.failure,
         "export_artifact": request.export_artifact, "certificate_artifact": request.certificate_artifact,
     })
+}
+
+/// Fixes the contact records the request reaches, once: what is approved, run,
+/// run again and cleaned up later, whatever is merged meanwhile.
+async fn save_people(
+    tx: &mut MutationTransaction<'_>,
+    tenant: i64,
+    request: &RequestView,
+) -> Result<()> {
+    if !request.people.is_empty() {
+        return Ok(());
+    }
+    let people = crate::people::people(tx.sql(), tenant, request)
+        .await?
+        .ids();
+    let (id, before) = (request.id, evidence(request));
+    tx.mutate(move |sql| {
+        Box::pin(async move {
+            sql.execute(
+                "UPDATE base_privacy_requests SET people=$3 WHERE tenant_id=$1 AND id=$2",
+                &[&tenant, &id, &people],
+            )
+            .await?;
+            let after = load(sql, tenant, id, false).await?;
+            let change = Change {
+                kind: REQUEST_KIND.into(),
+                id,
+                old: before,
+                new: evidence(&after),
+            };
+            Ok(((), vec![change]))
+        })
+    })
+    .await
 }
 
 /// Reads one request of the scope's tenant, optionally locked.
@@ -892,7 +932,7 @@ impl Privacy {
         scope: &Scope,
         request: &RequestView,
     ) -> Result<Vec<(String, String, Located)>> {
-        let people = crate::people::people(tx, scope.tenant(), request.person).await?;
+        let people = crate::people::people(tx, scope.tenant(), request).await?;
         let mut found = Vec::new();
         for (key, _, data) in self.stores.iter() {
             let mut located = data
@@ -1045,7 +1085,7 @@ impl Privacy {
         let subject = load(tx.sql(), scope.tenant(), id, true).await?;
         // Waits for an access export of the person being published, and
         // makes any later one start again.
-        let people = crate::people::people(tx.sql(), scope.tenant(), subject.person).await?;
+        let people = crate::people::people(tx.sql(), scope.tenant(), &subject).await?;
         person_guard(tx.sql(), scope.tenant(), &people, true).await?;
         self.run_in(tx, scope, id, subject.version).await
     }
@@ -1058,6 +1098,8 @@ impl Privacy {
         id: i64,
         expected_version: i64,
     ) -> Result<RequestView> {
+        let subject = load(tx.sql(), scope.tenant(), id, true).await?;
+        save_people(tx, scope.tenant(), &subject).await?;
         let approve = Move {
             expected_version: Some(expected_version),
             ..Move::default()
@@ -1150,13 +1192,8 @@ impl Privacy {
         if subject.kind == RequestKind::Erasure {
             // As at its first run: an access export of the person being
             // published finishes first, and any later one starts again.
-            let people = crate::people::people(tx.sql(), tenant, subject.person).await?;
+            let people = crate::people::people(tx.sql(), tenant, &subject).await?;
             person_guard(tx.sql(), tenant, &people, true).await?;
-            if crate::people::merged_since_approval(tx.sql(), tenant, id, &people).await? {
-                return Err(Error::Refused(
-                    "Contacts were merged after this erasure was approved. Record a new erasure request.".into(),
-                ));
-            }
         }
         // A store mounted since the request first ran is asked too: its row
         // goes in first, because `running` needs one per mounted store. A
@@ -1336,14 +1373,14 @@ impl Privacy {
         let before = load(tx.sql(), tenant, id, true).await?;
         if before.kind != RequestKind::Erasure
             || before.status != "verified"
+            || before.approval_awaiting
             || before.version != expected_version
         {
             return Err(Error::Conflict);
         }
-        // One round per revision: an open round is replaced only once a merge
-        // has made it stale.
-        let people = crate::people::people(tx.sql(), tenant, before.person).await?;
-        let revision = crate::people::revision(before.version, &people);
+        // One round per version: a retry returns the same round.
+        // Saved first, so the round shows and decides exactly this set.
+        save_people(tx, tenant, &before).await?;
         let round = self
             .engine
             .submit_approval_in(
@@ -1351,10 +1388,11 @@ impl Privacy {
                 scope,
                 crate::approval::ERASURE_CASE,
                 id,
-                &format!("privacy.erasure:{id}:{revision}"),
+                &format!("privacy.erasure:{id}:v{}", before.version),
                 before.approval_request,
             )
             .await?;
+        let before = load(tx.sql(), tenant, id, false).await?;
         tx.mutate(move |sql| {
             Box::pin(async move {
                 sql.execute(

@@ -8,7 +8,7 @@
 //! its transaction until after it commits, so a hold placed meanwhile waits.
 use crate::{
     documents,
-    people::{merged_since_approval, people},
+    people::people,
     requests::{self, RequestKind, RequestView, EXPORT_KIND, STORE_KIND, SUBJECT},
     Privacy, AUDIT_MINIMUM,
 };
@@ -292,7 +292,7 @@ async fn answer(
         db.release();
         return unmounted(db, privacy, execution, scope, id, store).await;
     };
-    let people = people(&**client, scope.tenant(), request.person).await?;
+    let people = people(&**client, scope.tenant(), &request).await?;
     let subject = requests::subject_for(&request, &people, key);
     let state = client
         .query_opt(
@@ -866,7 +866,7 @@ async fn finish_access_released(
                 let mut tx = execution.begin(client, "privacy.request.complete").await?;
                 // Publication takes turns with erasure approval: check once more under the
                 // guard, and never publish what an erasure has overtaken.
-                let people = people(tx.sql(), scope.tenant(), fresh.person).await?;
+                let people = people(tx.sql(), scope.tenant(), &fresh).await?;
                 requests::person_guard(tx.sql(), scope.tenant(), &people, false).await?;
                 if !current_export(tx.sql(), scope, &fresh).await? {
                     tx.rollback().await?;
@@ -982,7 +982,7 @@ async fn finish(
     requests::eligible(privacy, &*client, scope, request.company).await?;
     // Once for the whole finish: the certificate, the holds and what the
     // person's requests forget all speak of the same records.
-    let people = people(&*client, scope.tenant(), request.person).await?;
+    let people = people(&*client, scope.tenant(), &request).await?;
     let mut prepared_certificate = None;
     let mut expected_hold = None;
     if request.kind == RequestKind::Erasure
@@ -1131,7 +1131,7 @@ async fn current_export(
     scope: &Scope,
     request: &RequestView,
 ) -> Result<bool> {
-    let people = people(sql, scope.tenant(), request.person).await?;
+    let people = people(sql, scope.tenant(), request).await?;
     let (generation, erasing) = requests::erasure_generation(sql, scope.tenant(), &people).await?;
     let row = sql
         .query_one(
@@ -1366,11 +1366,10 @@ impl Privacy {
         for (resumption, request) in open {
             let outcome = Box::pin(self.resume(db, scope, request, minimum)).await;
             let (result, owed) = match &outcome {
-                Ok(Some(answer)) => (
+                Ok(answer) => (
                     serde_json::to_value(answer).map_err(|_| Error::Internal)?,
                     owes(answer),
                 ),
-                Ok(None) => (json!({"merged_since_approval": true}), true),
                 Err(error) => {
                     failed = true;
                     (json!({"error": code(error)}), true)
@@ -1413,16 +1412,14 @@ impl Privacy {
 
     /// One owed cleanup: every store that kept or deferred at the request, as
     /// then, keeping what is still held. The others answered in full and are
-    /// not asked again. Returns what it did and kept, or `None`, erasing
-    /// nothing, once a merge has taken the person past what was approved: a
-    /// new request covers them.
+    /// not asked again. Returns what it did and kept.
     async fn resume(
         &self,
         db: &mut Db,
         scope: &Scope,
         id: i64,
         minimum: &Minimum,
-    ) -> Result<Option<Answer>> {
+    ) -> Result<Answer> {
         let tenant = scope.tenant();
         let (request, people, owing) = {
             let client = db.get().await?;
@@ -1431,10 +1428,7 @@ impl Privacy {
                 return Err(Error::Conflict);
             }
             request.confirmed = requests::confirmed(&**client, tenant, id).await?;
-            let people = people(&**client, tenant, request.person).await?;
-            if merged_since_approval(&**client, tenant, id, &people).await? {
-                return Ok(None);
-            }
+            let people = people(&**client, tenant, &request).await?;
             let owing: Vec<String> = client
                 .query(
                     &format!(
@@ -1536,7 +1530,7 @@ impl Privacy {
                 .kept
                 .push(Kept::held(requests::REQUEST_KIND, id, hold));
         }
-        Ok(Some(answer))
+        Ok(answer)
     }
 }
 

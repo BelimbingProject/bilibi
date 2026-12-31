@@ -47,9 +47,9 @@ Stores, record kinds, grants and the hold guard are contracts in [`base/personal
 
 ## Requests
 
-**Merged contacts are one person.** Each step reads the surviving contact and all contacts merged into it once (`src/people.rs`, from Base Records) and hands that set to every store, grant and hold ([`People`](../personal_data/README.md#merged-contacts-are-one-person)). Locate, export, erase and holds therefore cover the same records, whichever contact the request was filed under. An account linked to any of them is exported and erased with the person; the request page, the approval and the agent's preview name the linked accounts and the merged contacts. A person hold and a record hold on any contact both hold the whole person.
+**Merged contacts are one person.** A request reaches the surviving contact and all contacts merged into it (`src/people.rs`, from Base Records), and hands that one set to every store, grant and hold ([`People`](../personal_data/README.md#merged-contacts-are-one-person)). Locate, export, erase and holds therefore cover the same records, whichever contact the request was filed under. An account linked to any of them is exported and erased with the person; the request page, the approval and the agent's preview name the linked accounts and the merged contacts. A person hold, or a record hold on any contact, holds the whole person.
 
-A merge never widens an erasure past its approval. An approval round sent before a merge cannot be decided: send the request for approval again, which replaces the round. A merge after approval stops that request's Run again and owed cleanup, which erase nothing further: record a new erasure request.
+**The set is saved on the request** when an erasure is sent for approval, or an access request is approved. The approval, the run, Run again and owed cleanup use exactly that set, so a later merge widens none of them; a rejection or recall forgets it, and sending again takes the set as it is then. Requests sent or approved before this was saved reach only the contact they name.
 
 **One Workflow flow: `received → verified → approved → running → completed`, or `refused`; a running request whose job gives up becomes `failed` and runs again from there.**
 

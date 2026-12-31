@@ -9,7 +9,9 @@
 //! account, which cannot decide it. While the hold on the merged contact
 //! lasts, the erasure must keep the whole person; once it is released, the
 //! owed cleanup must erase the three contacts, their files and the account.
-//! Paul, his file, and tenant 2, where the same IDs are merged the
+//! Paul is merged into Nora after the erasure is sent, and an erasure sent
+//! before the upgrade names one of two merged contacts: neither may reach
+//! further. Paul, his file, and tenant 2, where the same IDs are merged the
 //! other way, must never change. Exits non-zero when a check fails.
 //!
 //! `seed` first, same variables as `requests-walkthrough`. `waiting` stops
@@ -400,6 +402,25 @@ async fn main() -> Result<()> {
             .map(|(label, value)| (label.to_owned(), value.to_owned())),
         &format!("the approver sees the account and the merged contacts: {summary:?}"),
     )?;
+    println!("== a merge after sending does not widen the erasure");
+    client
+        .execute(
+            "INSERT INTO base_records_redirects(tenant_id,kind,from_id,to_id) \
+             VALUES(1,'person',$2::bigint::text,$1::bigint::text)",
+            &[&nora, &paul],
+        )
+        .await?;
+    let listed: Vec<String> = engine
+        .approval_detail(db, &second, round)
+        .await?
+        .summary
+        .into_iter()
+        .map(|line| line.value)
+        .collect();
+    ensure(
+        !listed.iter().any(|value| value.contains("Paul")),
+        &format!("the approval still lists what was sent: {listed:?}"),
+    )?;
     if step.as_deref() == Some("waiting") {
         stop.send(true)?;
         let _ = workers.await;
@@ -442,6 +463,28 @@ async fn main() -> Result<()> {
             },
         )?;
     }
+
+    let mut older_contacts = Vec::new();
+    for (code, name) in [("mei_wong", "Mei Wong"), ("m_wong", "M. Wong")] {
+        older_contacts.push(
+            client
+                .query_one(
+                    "INSERT INTO persons(tenant_id,code,name,kind) VALUES(1,$1,$2,'human') RETURNING id",
+                    &[&code, &name],
+                )
+                .await?
+                .get::<_, i64>(0),
+        );
+    }
+    let [named, merged_into_named] =
+        <[i64; 2]>::try_from(older_contacts).map_err(|_| "two contacts")?;
+    client
+        .execute(
+            "INSERT INTO base_records_redirects(tenant_id,kind,from_id,to_id) \
+             VALUES(1,'person',$2::bigint::text,$1::bigint::text)",
+            &[&named, &merged_into_named],
+        )
+        .await?;
 
     println!("== the hold placed before the merge keeps the whole person");
     let before = state(&client, contacts, account).await?;
@@ -524,6 +567,53 @@ async fn main() -> Result<()> {
         found == expected,
         &format!("all three contacts, the account, the file and the document: {found:?}"),
     )?;
+    println!("== an approval from before the upgrade reaches only the named contact");
+    let older = privacy
+        .receive(
+            &mut client,
+            &admin,
+            NewRequest {
+                kind: RequestKind::Erasure,
+                person: PersonId::new(named)?,
+                identifiers: vec![],
+                company,
+            },
+        )
+        .await?;
+    let older = verified(&privacy, &mut client, &admin, &older).await?;
+    let older = privacy
+        .submit_erasure(&mut client, &admin, older.id, older.version)
+        .await?;
+    client
+        .batch_execute("ALTER TABLE base_privacy_requests DROP COLUMN people")
+        .await?;
+    client
+        .batch_execute(include_str!("../migrations/011-merged-contacts.sql"))
+        .await?;
+    erasure_approval::vote(
+        db,
+        &app,
+        &second.clone().presenting_step_up(&code(&second_key, 1)),
+        &older,
+        true,
+    )
+    .await?;
+    let older = settle(&privacy, &client, &admin, older.id).await?;
+    ensure(older.status == "completed", "the older erasure completed")?;
+    let erased: Vec<i64> = client
+        .query(
+            "SELECT id::bigint FROM persons WHERE tenant_id=1 AND id=ANY($1) AND erased_at IS NOT NULL",
+            &[&vec![named, merged_into_named]],
+        )
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    ensure(
+        erased == [named],
+        &format!("only the named contact is erased: {erased:?}"),
+    )?;
+
     for needle in [
         "nora.tan@",
         "nora.penang@",

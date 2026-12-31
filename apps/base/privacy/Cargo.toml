@@ -31,7 +31,6 @@ bilibi-step-up.workspace = true
 bilibi-tenancy.workspace = true
 bilibi-ui.workspace = true
 bilibi-workflow.workspace = true
-sha2.workspace = true
 inventory.workspace = true
 jiff.workspace = true
 serde.workspace = true

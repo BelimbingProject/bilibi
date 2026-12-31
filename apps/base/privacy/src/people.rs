@@ -1,10 +1,11 @@
 //! The one place that works out who a request's person is: merged contacts are
-//! one person, so every step takes the surviving record and all the records
-//! merged into it from here, and hands that set to the stores, the grants and
-//! the holds.
+//! one person, so a request reaches the surviving record and all the records
+//! merged into it. The set is saved on the request when it is sent for approval
+//! or approved, and every later step hands the stores, the grants and the holds
+//! exactly that set.
 use crate::{
     names::{Names, Who},
-    RequestKind,
+    RequestKind, RequestView,
 };
 use bilibi_database::{Error, Result};
 use bilibi_party_ids::PersonId;
@@ -12,16 +13,21 @@ use bilibi_personal_data::{People, ERASED};
 use bilibi_principal_directory::{DirectoryClient, PrincipalDirectory};
 use bilibi_records::Records;
 use bilibi_tenancy::Scope;
-use sha2::{Digest, Sha256};
 use tokio_postgres::GenericClient;
 
-/// Every contact record of the person `person` belongs to now, in `tenant`:
-/// `person` may be the survivor, or have been merged since it was recorded.
+/// The contact records `request` reaches: the set saved on it, else every
+/// record of the person its contact belongs to now, in `tenant`.
 pub(crate) async fn people(
     sql: &(impl GenericClient + Sync),
     tenant: i64,
-    person: PersonId,
+    request: &RequestView,
 ) -> Result<People> {
+    if let Some((survivor, merged)) = request.people.split_first() {
+        let id = |id: &i64| PersonId::new(*id).map_err(|_| Error::Internal);
+        let merged = merged.iter().map(id).collect::<Result<Vec<_>>>()?;
+        return Ok(People::new(id(survivor)?, merged));
+    }
+    let person = request.person;
     let survivors = Records::survivors_sql();
     let rows = sql
         .query(
@@ -45,39 +51,6 @@ pub(crate) async fn people(
         }
     }
     Ok(People::new(survivor, merged))
-}
-
-/// What an approval round decides on: the request's version and, once contacts
-/// are merged, which ones. A merge makes an earlier round stale.
-pub(crate) fn revision(version: i64, people: &People) -> String {
-    if people.merged().is_empty() {
-        return format!("v{version}");
-    }
-    let digest: String = Sha256::digest(people.keys().join(",").as_bytes())
-        .iter()
-        .take(8)
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    format!("v{version}-{digest}")
-}
-
-/// Whether a contact of `request`'s person was merged after its erasure was
-/// approved, so the person now reaches further than the approval did.
-pub(crate) async fn merged_since_approval(
-    sql: &(impl GenericClient + Sync),
-    tenant: i64,
-    request: i64,
-    people: &People,
-) -> Result<bool> {
-    Ok(sql
-        .query_one(
-            "SELECT EXISTS(SELECT 1 FROM base_privacy_requests q JOIN base_records_redirects r \
-               ON r.tenant_id=q.tenant_id AND r.kind='person' AND r.from_id=ANY($3) AND r.updated_at>q.approved_at \
-             WHERE q.tenant_id=$1 AND q.id=$2)",
-            &[&tenant, &request, &people.keys()],
-        )
-        .await?
-        .get(0))
 }
 
 /// The names that fit in one line of an approval summary, then how many more.

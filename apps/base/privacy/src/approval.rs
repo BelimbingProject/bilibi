@@ -9,7 +9,7 @@
 //! operator who impersonated them). Privacy keeps the execution: on the final
 //! approval it starts every store's job in the same transaction.
 use crate::{
-    people::{people, revision, Reach},
+    people::{people, Reach},
     requests::{self, RequestKind, RequestView, SUBJECT},
     Privacy, APPROVAL_MANAGE, REQUEST_APPROVE, REQUEST_RECEIVE, REQUEST_VIEW, STEP_UP_ERASURE,
 };
@@ -176,7 +176,7 @@ fn routed(request: &RequestView, people: &People, reach: Option<Reach>) -> Appro
         .collect();
     ApprovalSubject {
         company: request.company.get(),
-        revision: revision(request.version, people),
+        revision: format!("v{}", request.version),
         facts: BTreeMap::new(),
         preparers,
         beneficiaries,
@@ -185,18 +185,12 @@ fn routed(request: &RequestView, people: &People, reach: Option<Reach>) -> Appro
         summary,
     }
 }
-/// An erasure that can be sent for approval: verified. Workflow refuses a
-/// second round while the open one still has the current revision.
-fn verified(request: &RequestView) -> Result<()> {
-    if request.kind != RequestKind::Erasure || request.status != "verified" {
-        return Err(Error::Conflict);
-    }
-    Ok(())
-}
 /// An erasure that can still be decided: verified, with its round open.
-fn open(request: &RequestView) -> Result<()> {
-    verified(request)?;
-    if !request.approval_awaiting {
+fn open(request: &RequestView, awaiting: bool) -> Result<()> {
+    if request.kind != RequestKind::Erasure
+        || request.status != "verified"
+        || request.approval_awaiting != awaiting
+    {
         return Err(Error::Conflict);
     }
     Ok(())
@@ -254,11 +248,11 @@ impl ApprovalAdapter for Erasures {
             self.authorize_company(sql, scope, request.company.get(), access)
                 .await?;
             match access {
-                ApprovalAccess::Submit => verified(&request)?,
-                ApprovalAccess::Decide | ApprovalAccess::Recall => open(&request)?,
+                ApprovalAccess::Submit => open(&request, false)?,
+                ApprovalAccess::Decide | ApprovalAccess::Recall => open(&request, true)?,
                 _ => {}
             }
-            let people = people(sql, scope.tenant(), request.person).await?;
+            let people = people(sql, scope.tenant(), &request).await?;
             let reach = Reach::read(&self.privacy.directory, sql, scope, &people).await?;
             Ok(routed(&request, &people, Some(reach)))
         })
@@ -295,7 +289,7 @@ impl ApprovalAdapter for Erasures {
             if request.kind != RequestKind::Erasure {
                 return Err(Error::NotFound);
             }
-            let people = people(sql, scope.tenant(), request.person).await?;
+            let people = people(sql, scope.tenant(), &request).await?;
             Ok(routed(&request, &people, None))
         })
     }
@@ -308,7 +302,7 @@ impl ApprovalAdapter for Erasures {
     ) -> OwnerFuture<'a, ()> {
         Box::pin(async move {
             let request = requests::load(sql, scope.tenant(), subject.id, true).await?;
-            open(&request)
+            open(&request, true)
         })
     }
     fn apply_in<'a>(
@@ -323,7 +317,7 @@ impl ApprovalAdapter for Erasures {
         Box::pin(async move {
             let (tenant, id) = (scope.tenant(), subject.id);
             let before = requests::load(tx.sql(), tenant, id, true).await?;
-            open(&before)?;
+            open(&before, true)?;
             // The round is over whatever its outcome. A rejected or recalled
             // erasure goes back to whoever received it with a new version, so
             // a fresh round can follow; refusing the data subject stays their
@@ -332,7 +326,8 @@ impl ApprovalAdapter for Erasures {
             tx.mutate(move |sql| {
                 Box::pin(async move {
                     sql.execute(
-                        "UPDATE base_privacy_requests SET approval_awaiting=false,version=version+$3 WHERE tenant_id=$1 AND id=$2",
+                        "UPDATE base_privacy_requests SET approval_awaiting=false,version=version+$3,\
+                         people=CASE WHEN $3=0 THEN people END WHERE tenant_id=$1 AND id=$2",
                         &[&tenant, &id, &next],
                     )
                     .await?;

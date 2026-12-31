@@ -323,7 +323,7 @@ impl Write {
                     request.status
                 );
                 if matches!(self, Self::Approve | Self::Submit | Self::RunAgain) {
-                    let people = people(client, scope.tenant(), request.person).await?;
+                    let people = people(client, scope.tenant(), &request).await?;
                     let reach = Reach::read(&privacy.directory, client, scope, &people).await?;
                     for (_, label, value) in reach.lines(request.kind) {
                         summary.push_str(&format!(". {label}: {value}"));

@@ -292,7 +292,7 @@ pub(crate) async fn export(
     scope: &Scope,
     request: &RequestView,
 ) -> Result<String> {
-    let people = people(&**db.get().await?, scope.tenant(), request.person).await?;
+    let people = people(&**db.get().await?, scope.tenant(), request).await?;
     let grant = privacy
         .issuer
         .disclosure(scope.tenant(), request.id, people);

@@ -30,7 +30,7 @@ inventory::submit! { Contribution::new(PERSONAL_DATA, "core/person.people", prov
 
 ## Merged contacts are one person
 
-**`base/privacy` works out the person once per step and hands every store the same `People`: the surviving contact and every contact merged into it.** A store never reads merges itself.
+**`base/privacy` works out the person and hands every store the same `People`: the surviving contact and every contact merged into it, saved on a request once it is sent for approval or approved.** A store never reads merges itself.
 
 | Call | Use |
 | --- | --- |

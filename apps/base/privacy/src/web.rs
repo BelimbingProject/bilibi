@@ -12,7 +12,7 @@ mod holds;
 
 use crate::{
     names::{Names, Who},
-    people::{merged_since_approval, people, revision, Reach},
+    people::{people, Reach},
     person_choice::PersonChoice,
     record_choice::RecordChoice,
     ClassView, ConfirmedRecord, Hold, HoldTarget, Privacy, RequestKind, RequestView,
@@ -1347,7 +1347,7 @@ impl RequestPage {
                 .chain(request.approved_by.map(|id| (Who::User, id))),
         )
         .await;
-        let people = people(&**client, scope.tenant(), request.person).await?;
+        let people = people(&**client, scope.tenant(), &request).await?;
         let reach = Reach::read(&pages.directory, &**client, scope, &people).await?;
         let restrictions = bilibi_authz::fields::restricted(&**client, scope).await?;
         let restricted = !restrictions.values().all(|fields| fields.is_empty());
@@ -1356,33 +1356,6 @@ impl RequestPage {
         // all when withheld), never in full past a mask.
         let contact_masks = bilibi_authz::fields::masks_for(&**client, scope, "persons").await?;
         let contact_restricted = restrictions.get("persons").cloned().unwrap_or_default();
-        // An erasure a merge has overtaken: its cleanup or failed run stays
-        // where it is, and a new request covers the person.
-        let overtaken = request.kind == RequestKind::Erasure
-            && match request.status.as_str() {
-                "failed" => true,
-                "completed" => client
-                    .query_one(
-                        "SELECT EXISTS(SELECT 1 FROM base_privacy_resumptions WHERE tenant_id=$1 AND request_id=$2 AND done_at IS NULL)",
-                        &[&scope.tenant(), &request.id],
-                    )
-                    .await?
-                    .get(0),
-                _ => false,
-            }
-            && merged_since_approval(&**client, scope.tenant(), request.id, &people).await?;
-        // A merge since the open round was sent: it can no longer be decided.
-        let stale = match request.approval_request {
-            Some(round) if request.approval_awaiting && can_receive => {
-                let history = pages
-                    .privacy
-                    .engine
-                    .approval_history(db, scope, round, 0, 1)
-                    .await?;
-                history.request.revision != revision(request.version, &people)
-            }
-            _ => false,
-        };
         db.release();
         let shown = |field: &str, value: &str| match contact_masks.get(field) {
             Some(kind) => bilibi_authz::fields::partial(kind, value),
@@ -1504,7 +1477,7 @@ impl RequestPage {
                 ..Button::default()
             })?);
         }
-        if can_approve && request.status == "failed" && !overtaken {
+        if can_approve && request.status == "failed" {
             actions.push(&render(Button {
                 variant: ButtonVariant::Primary,
                 event: "request_run_again",
@@ -1513,23 +1486,19 @@ impl RequestPage {
                 ..Button::default()
             })?);
         }
-        if can_receive && erasure && (open || stale) && request.status == "verified" {
+        if can_receive && erasure && open && request.status == "verified" {
             actions.push(&render(Button {
                 variant: ButtonVariant::Primary,
                 event: "submit",
                 working: "Sending…",
                 id: "privacy-submit",
-                body: Html::text(if stale {
-                    "Send for approval again"
-                } else {
-                    "Send for approval"
-                }),
+                body: Html::text("Send for approval"),
                 ..Button::default()
             })?);
         }
         let approval = request
             .approval_request
-            .filter(|_| request.approval_awaiting && !stale)
+            .filter(|_| request.approval_awaiting)
             .map(|round| format!("/workflow/approvals/{round}"));
         if let Some(href) = &approval {
             actions.push(&render(Button {
@@ -1669,9 +1638,7 @@ impl RequestPage {
                     v.push(&Html::text(&format!(" by {}", names.user(by))));
                     v
                 } else {
-                    Html::text(if stale {
-                        "Contacts were merged after it was sent. Send it for approval again."
-                    } else if request.approval_awaiting {
+                    Html::text(if request.approval_awaiting {
                         "Waiting for approval"
                     } else {
                         "Not yet approved"
@@ -1686,9 +1653,6 @@ impl RequestPage {
                     &request.completed_at,
                     &request.finish_error,
                 ) {
-                    _ if overtaken => Html::text(
-                        "Stopped: contacts were merged after approval. Record a new erasure request.",
-                    ),
                     (Some(reason), _, _) => Html::text(&format!("Refused: {reason}")),
                     _ if request.failure.is_some() => Html::text(&format!(
                         "Failed: {}. Fix the cause, then run it again.",
