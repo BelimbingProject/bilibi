@@ -569,6 +569,8 @@ pub struct FlexSpecimens {
     pub phone_aged_receivables: Html,
     pub toolbar_numeric_empty: Html,
     pub toolbar_numeric_populated: Html,
+    pub toolbar_date_empty: Html,
+    pub toolbar_date_populated: Html,
 }
 
 /// Specimen 3-column trial balance in phone-table mode.
@@ -645,6 +647,12 @@ impl FlexSpecimens {
             numeric_toolbar_sample("specimen-toolbar-numeric-empty", "", "")?;
         let toolbar_numeric_populated =
             numeric_toolbar_sample("specimen-toolbar-numeric-populated", "0", "0")?;
+        let toolbar_date_empty = date_toolbar_sample("specimen-toolbar-date-empty", "", "")?;
+        let toolbar_date_populated = date_toolbar_sample(
+            "specimen-toolbar-date-populated",
+            "2026-12-23",
+            "2026-11-06",
+        )?;
         Ok(Self {
             selected: Html::render(&selected)?,
             excepted: Html::render(&excepted)?,
@@ -666,36 +674,56 @@ impl FlexSpecimens {
             phone_aged_receivables,
             toolbar_numeric_empty,
             toolbar_numeric_populated,
+            toolbar_date_empty,
+            toolbar_date_populated,
         })
     }
 }
 
 fn numeric_toolbar_sample(id: &str, min: &str, max: &str) -> askama::Result<Html> {
+    let score = |key: &str, label: &str, value: &str| {
+        let control = format!("{id}-{}", key.replace('_', "-"));
+        crate::ToolbarControl::text(&control, key, label, value).numeric()
+    };
+    search_toolbar(
+        id,
+        [
+            score("min_score", "Minimum score", min),
+            score("max_score", "Maximum score", max),
+        ],
+    )
+}
+
+/// Two single-day filters with their labels inline, so each filled box still
+/// says which date it holds.
+fn date_toolbar_sample(id: &str, due: &str, contacted: &str) -> askama::Result<Html> {
+    let day = |key: &str, label: &str, value: &str| {
+        crate::ToolbarControl::date(&format!("{id}-{key}"), key, label, value).inline_label()
+    };
+    search_toolbar(
+        id,
+        [
+            day("due", "Due by", due),
+            day("contacted", "Last contact", contacted),
+        ],
+    )
+}
+
+/// A specimen toolbar: a search box, then `filters`.
+fn search_toolbar(
+    id: &str,
+    filters: impl IntoIterator<Item = crate::ToolbarControl>,
+) -> askama::Result<Html> {
+    let search = crate::ToolbarControl::search(
+        &format!("{id}-search"),
+        "search",
+        "Search records",
+        "",
+        "Search records…",
+    );
     Html::render(&crate::FilterToolbar::new(
         id,
-        vec![
-            crate::ToolbarControl::search(
-                &format!("{id}-search"),
-                "search",
-                "Search records",
-                "",
-                "Search records…",
-            ),
-            crate::ToolbarControl::text(
-                &format!("{id}-min-score"),
-                "min_score",
-                "Minimum score",
-                min,
-            )
-            .numeric(),
-            crate::ToolbarControl::text(
-                &format!("{id}-max-score"),
-                "max_score",
-                "Maximum score",
-                max,
-            )
-            .numeric(),
-        ],
+        std::iter::once(search).chain(filters).collect(),
     ))
 }
 

@@ -17,29 +17,30 @@
   line-height: 1rem;
 }
 
-/* Numeric filter controls keep their label visible inline beside the input
- * inside the same compact box so adjacent numeric bounds stay distinct after
- * entry, with one outer focus border and no inner ring. */
-.ui-toolbar-numeric:focus-within {
+/* Numeric filter controls, and date filters that opt in, keep their label
+ * visible inline beside the input inside the same compact box so adjacent
+ * bounds stay distinct after entry, with one outer focus border and no inner
+ * ring (`toolbar_labelled` in templates/lists.html). */
+.ui-toolbar-labelled:focus-within {
   border-color: var(--color-focus);
   box-shadow: none;
 }
-.ui-toolbar-numeric:has([aria-invalid="true"]) {
+.ui-toolbar-labelled:has([aria-invalid="true"]) {
   border-color: var(--color-danger);
 }
-.ui-toolbar-numeric:has(input:disabled) {
+.ui-toolbar-labelled:has(input:disabled) {
   cursor: not-allowed;
   background-color: var(--color-surface-sunken);
   color: var(--color-ink-subtle);
 }
-.ui-toolbar-numeric-input {
+.ui-toolbar-labelled-input {
   flex: 1 1 4.5rem;
   min-width: 4.5rem;
   border: 0;
   font-size: inherit;
   line-height: inherit;
 }
-.ui-toolbar-numeric-input:focus-visible {
+.ui-toolbar-labelled-input:focus-visible {
   outline: none;
   border-color: transparent;
   box-shadow: none;
