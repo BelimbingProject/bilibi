@@ -200,9 +200,9 @@ fn pdf(bytes: Vec<u8>) -> FileBody {
 }
 
 fn render_error(error: bilibi_artifacts::Error) -> Error {
-    match error {
-        bilibi_artifacts::Error::Database(error) => error,
-        _ => Error::refused("The PDF preview could not be rendered."),
+    match error.into_print_error() {
+        Error::Internal => Error::refused("The PDF preview could not be rendered."),
+        error => error,
     }
 }
 

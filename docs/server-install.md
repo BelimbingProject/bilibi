@@ -30,7 +30,7 @@ sudo scripts/install-server.sh installer production /path/to/bilibi-installer-x8
   --tag app-v1.0.0 --proof /path/to/bilibi-installer-x86_64-unknown-linux-gnu.proof.json
 ```
 
-The first command installs PostgreSQL 18 and Caddy, creates the users and folders, writes the service and two proxy site blocks, and prints what to do next. The second pins the repository, immutable repository number, workflow and oldest acceptable tag.
+The first command installs PostgreSQL 18, Caddy and the PDF engine, creates the users and folders, writes the service and two proxy site blocks, and prints what to do next. The second pins the repository, immutable repository number, workflow and oldest acceptable tag.
 
 **One channel per instance.** A release tag is either a stable `app-vX.Y.Z` (or legacy `setup-vX.Y.Z`) or a `nightly-YYYY-MM-DD`, which may carry its build time as `nightly-YYYY-MM-DD-HHMM` so one day can have several nightlies. The minimum tag names the one channel the instance accepts: an `app-v` / `setup-v` minimum keeps refusing nightlies, and a `nightly-` minimum accepts only nightlies, ordered by date and then time (an untimed nightly comes before the timed ones of its day). There is no mixing and no fallback between them, because a nightly and a stable application version have no common order. The trial site uses the nightly channel:
 
@@ -122,9 +122,23 @@ On Ubuntu 24.04, the updates were also done by hand on the Software page: an upl
 
 These tests used a certificate Caddy makes itself (`--tls internal`), because the machines had no public address, and x86-64 processors only.
 
-`create` installs Poppler and Bubblewrap for the PDF reader. Where AppArmor 4 is on (Ubuntu, Debian 13), it also loads the profile `/etc/apparmor.d/bilibi`, which lets the Bilibi service build [the reader's sandbox](../apps/base/media/README.md#text-from-an-unsaved-pdf). The server's rule stays on for every other program.
+`create` installs Poppler and Bubblewrap for the PDF reader. Where AppArmor 4 is on (Ubuntu, Debian 13), it also loads the profile `/etc/apparmor.d/bilibi`, which lets the Bilibi service build [the reader's sandbox](../apps/base/media/README.md#text-from-an-unsaved-pdf). The server's rule stays on for every other program. For the reader on a server set up before this, run the [`installer` command](#the-installer-service) of a current release once for each instance.
 
-On a server set up before this, run the [`installer` command](#the-installer-service) of a current release once for each instance.
+`create` also installs the PDF engine, Chromium, which makes every PDF that Bilibi prints from a page: sales and warehouse documents, travellers, print previews and privacy certificates. The Bilibi service finds it as `chromium` on its own path, the default of the setting **PDF Chromium executable**.
+
+| System | Package | Where the service finds it |
+| --- | --- | --- |
+| Debian 12 and 13 | `chromium`, from Debian | `/usr/bin/chromium` |
+| Ubuntu 24.04 and 26.04 | `google-chrome-stable`, from Google's APT repository (x86-64 only) | `/usr/local/bin/chromium`, a link to it |
+| Rocky Linux 10, RHEL 10 | `chromium`, from EPEL | `/usr/local/bin/chromium`, a link to `/usr/bin/chromium-browser` |
+| Omarchy, Arch Linux | `chromium`, from the system's own packages | `/usr/bin/chromium` |
+
+- **Why not Ubuntu's own package:** on Ubuntu, `chromium` and `chromium-browser` only fetch the snap, and a snap cannot start under the service's `NoNewPrivileges`. Google Chrome is the same browser as a plain package. It is Google's build under Google's terms; to use another, install it and set **PDF Chromium executable** to its absolute path.
+- **A server that cannot get it still installs.** The script prints a warning and goes on. Until an engine is there, a person who prints reads that the PDF engine is not set up; everything else works.
+- **A server set up before this** gets the engine with its next update from the Software page, or when `create` or the `installer` command runs again.
+- **The engine keeps its own sandbox** under the service's limits. It writes small settings folders (`.config`, `.cache`) in the instance's `data` folder, its home.
+
+Each system above was tested in a container, not a virtual machine: the package step of this script, then one page printed to a PDF by the instance's kind of service account with no new privileges, with the flags Bilibi uses. On Debian 13 and Ubuntu 24.04 the same print also ran in a systemd unit with the sandbox lines of `bilibi@.service`. A container shares its host's kernel, so Ubuntu's AppArmor rule, SELinux on Rocky Linux, RHEL 10 itself and a reboot were not tested.
 
 ## What the script creates
 

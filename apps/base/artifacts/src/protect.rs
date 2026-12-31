@@ -245,7 +245,7 @@ pub(crate) async fn encrypt(
     run.pid = child.id();
     let status = timeout(tool.timeout, child.wait())
         .await
-        .map_err(|_| Error::PdfTimeout)?
+        .map_err(|_| Error::PdfProtectionFailed)?
         .map_err(|_| Error::PdfProtectionFailed)?;
     // Reaped: the group id may now be reused, so the guard must not signal it.
     run.pid = None;
