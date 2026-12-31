@@ -24,8 +24,14 @@
 //! tenant's is never touched; a held message keeps J until the hold is
 //! released, as does a hold on a conversation named by a message about J,
 //! whose name the owed cleanup then replaces
-//! (#1129). Exits non-zero
-//! when a check fails.
+//! (#1129).
+//!
+//! Six more are filed under contacts merged later: M (only the contact), Q (the
+//! same, its upload held) and R (the contact and person 1) are counted,
+//! exported and deleted as person 1's, with the chat about M; N (the contact
+//! and company 1) only loses the contact's link; O stays while a hold placed on
+//! its contact before the merge lasts; and P, whose contact was merged into
+//! person 2, is never touched. Exits non-zero when a check fails.
 use bilibi_authz::grants::Grants;
 use bilibi_database::Db;
 use bilibi_database::MutationBoundary;
@@ -412,8 +418,27 @@ async fn main() -> Result<()> {
     println!(
         "== twelve documents: A-G plus H (person-only evidence pin), I (shared evidence pin), J (held chat), K (another person's) and L (held upload under a hold)"
     );
+    println!(
+        "== six more filed under contacts merged later: M-O and Q, R into person 1, P into person 2"
+    );
     let person = Reference::new("person", "1");
     let company = Reference::new("company", "1");
+    let contact = |code: &'static str, name: &'static str| {
+        let client = &client;
+        async move {
+            Ok::<i64, Box<dyn std::error::Error>>(client
+                .query_one(
+                    "INSERT INTO persons(tenant_id,code,name,kind) VALUES(1,$1,$2,'human') RETURNING id",
+                    &[&code, &name],
+                )
+                .await?
+                .get(0))
+        }
+    };
+    let old = contact("ada_old", "Ada, old contact").await?;
+    let held_old = contact("ada_held", "Ada, held contact").await?;
+    let kim_old = contact("kim_old", "Kim, old contact").await?;
+    let under = |id: i64| Reference::new("person", id.to_string());
     let mut filed = Vec::new();
     for (name, file, related) in [
         (
@@ -460,6 +485,20 @@ async fn main() -> Result<()> {
             vec![Reference::new("person", "2")],
         ),
         ("Ada medical scan", "ada-scan.txt", vec![person.clone()]),
+        ("Ada old licence", "ada-licence.txt", vec![under(old)]),
+        (
+            "Ada old supplier form",
+            "ada-form.txt",
+            vec![under(old), company.clone()],
+        ),
+        ("Ada old letter", "ada-letter.txt", vec![under(held_old)]),
+        ("Kim old licence", "kim-licence.txt", vec![under(kim_old)]),
+        ("Ada medical card", "ada-card.txt", vec![under(old)]),
+        (
+            "Ada club form",
+            "ada-club.txt",
+            vec![person.clone(), under(old)],
+        ),
     ] {
         let stored = documents
             .store_file(
@@ -489,8 +528,26 @@ async fn main() -> Result<()> {
         tx.commit().await?;
         filed.push((document.id, stored.artifact_id));
     }
-    let [(a, a_file), (b, _), (c, c_file), (d, _), (e, e_file), (f, _), (g, _), (h, h_file), (i, i_file), (j, j_file), (k, _), (l, l_file)] =
-        <[_; 12]>::try_from(filed).map_err(|_| "twelve documents")?;
+    let [(a, a_file), (b, _), (c, c_file), (d, _), (e, e_file), (f, _), (g, _), (h, h_file), (i, i_file), (j, j_file), (k, _), (l, l_file), (m, m_file), (n, _), (o, _), (p, _), (q, _), (r, _)] =
+        <[_; 18]>::try_from(filed).map_err(|_| "eighteen documents")?;
+    // Held while still a contact of its own, then merged like the others. The
+    // same IDs merged in tenant 2 say nothing about tenant 1.
+    let contact_hold = privacy
+        .place_hold(
+            &mut client,
+            &admin,
+            HoldTarget::Person {
+                person: PersonId::new(held_old)?,
+            },
+            "Contact held before the merge",
+        )
+        .await?;
+    client
+        .execute(
+            "INSERT INTO base_records_redirects(tenant_id,kind,from_id,to_id) VALUES(1,'person',$1::bigint::text,'1'),(1,'person',$2::bigint::text,'1'),(1,'person',$3::bigint::text,'2'),(2,'person','2','1')",
+            &[&old, &held_old, &kim_old],
+        )
+        .await?;
     println!("== concurrent pin and erasure lock ordering");
     prove_pin_commits_while_erasure_waits(
         db,
@@ -601,6 +658,10 @@ async fn main() -> Result<()> {
         (DOCUMENT, k, "chat: Kim's passport"),
         (DOCUMENT, l, "chat: held upload"),
         ("company", 1, "chat: company"),
+        (DOCUMENT, m, "chat: old licence"),
+        (DOCUMENT, n, "chat: old supplier form"),
+        (DOCUMENT, o, "chat: old letter"),
+        (DOCUMENT, p, "chat: Kim's old licence"),
     ] {
         held_chat = match chat(&client, 1, second.user(), &thread, (kind, id), body).await? {
             seq if body.ends_with(", held") => seq,
@@ -684,10 +745,10 @@ async fn main() -> Result<()> {
     ensure(
         located
             == Some(vec![
-                (DOCUMENT.to_owned(), 10),
-                ("core/agent.chat_message".to_owned(), 7),
+                (DOCUMENT.to_owned(), 15),
+                ("core/agent.chat_message".to_owned(), 9),
             ]),
-        "locate counts the ten documents related to person 1, F too, and the seven messages about the ones only person 1 has",
+        "locate counts the fifteen documents related to person 1 or a contact merged into them, F too, and the nine messages about the ones only person 1 has",
     )?;
     let access = privacy
         .verify(
@@ -729,8 +790,8 @@ async fn main() -> Result<()> {
         .collect();
     println!("  exported documents: {exported:?}");
     ensure(
-        exported == vec![a, b, c, e, g, h, i, j, l],
-        "A, B, C, E, G, H, I, J and L are exported; D, F (deleting) and K are not",
+        exported == vec![a, b, c, e, g, h, i, j, l, m, n, o, q, r],
+        "A, B, C, E, G, H, I, J, L and the merged contacts' M, N, O, Q and R are exported; D, F (deleting), K and P are not",
     )?;
     let chats: Vec<&str> = records["ai_chat_messages"]
         .as_array()
@@ -747,6 +808,8 @@ async fn main() -> Result<()> {
                 "chat: referral",
                 "chat: referral, held",
                 "chat: held upload",
+                "chat: old licence",
+                "chat: old letter",
                 "chat: referral title",
             ],
         &format!("chat about the documents only person 1 has is exported, no other: {chats:?}"),
@@ -767,7 +830,7 @@ async fn main() -> Result<()> {
     }
     println!("  exported files: {files:?}");
     ensure(
-        files.len() == 7
+        files.len() == 11
             && [
                 "Ada passport scan",
                 "Ada supplier contract",
@@ -775,10 +838,14 @@ async fn main() -> Result<()> {
                 "Ada bank letter",
                 "Ada signed agreement",
                 "Ada shared signed agreement",
+                "Ada old licence",
+                "Ada old supplier form",
+                "Ada old letter",
+                "Ada club form",
             ]
             .iter()
             .all(|name| files.iter().any(|f| f.contains(name))),
-        "the seven clean files (two of A) are in the export, read through the owner",
+        "the eleven clean files (two of A) are in the export, read through the owner",
     )?;
 
     let g_revision: i64 = client
@@ -878,26 +945,29 @@ async fn main() -> Result<()> {
         .filter(|a| a["kind"] == "core.document.document" && a["action"] == "deleted")
         .filter_map(|a| a["count"].as_i64())
         .sum();
-    ensure(deleted == 3, "the certificate counts A, E and F deleted")?;
+    ensure(
+        deleted == 6,
+        "the certificate counts A, E, F, M, Q and R deleted",
+    )?;
     let left: i64 = client
         .query_one(
             "SELECT count(*) FROM core_documents WHERE tenant_id=1 AND id = ANY($1)",
-            &[&vec![a, e, f]],
+            &[&vec![a, e, f, m, q, r]],
         )
         .await?
         .get(0);
     ensure(
         left == 0,
-        "A, E and F are removed when the erasure finishes",
+        "A, E, F, M, Q and R are removed when the erasure finishes",
     )?;
     let deleted: bool = client
         .query_one(
-            "SELECT deleted_at IS NOT NULL FROM base_artifacts WHERE public_id=$1",
-            &[&a_file],
+            "SELECT bool_and(deleted_at IS NOT NULL) FROM base_artifacts WHERE public_id=ANY($1)",
+            &[&vec![a_file, m_file]],
         )
         .await?
         .get(0);
-    ensure(deleted, "A's file is deleted")?;
+    ensure(deleted, "A's and M's files are deleted")?;
     let held_file = client
         .query_opt(
             "SELECT state, bytes_removed_at IS NOT NULL FROM base_media_attachments WHERE tenant_id=1 AND subject_type='core.document.upload' AND subject_id=$1",
@@ -928,7 +998,13 @@ async fn main() -> Result<()> {
         .await?
         .get(0);
     ensure(media_names == 0, "no Media audit value holds E's file name")?;
-    for needle in ["Ada passport scan", "Ada medical note"] {
+    for needle in [
+        "Ada passport scan",
+        "Ada medical note",
+        "Ada old licence",
+        "Ada medical card",
+        "Ada club form",
+    ] {
         ensure(
             !on_disk(std::path::Path::new(&root), needle.as_bytes())?,
             &format!("no stored file holds {needle:?}"),
@@ -942,6 +1018,11 @@ async fn main() -> Result<()> {
         "Ada old payslip",
         "ada-payslip.txt",
         "Ada renewed passport",
+        "Ada old licence",
+        "ada-licence.txt",
+        "Ada medical card",
+        "ada-card.txt",
+        "Ada club form",
     ] {
         ensure(
             holding(&client, needle).await? == 0,
@@ -966,6 +1047,20 @@ async fn main() -> Result<()> {
     ensure(
         documents.get(db, &admin, b).await?.name == "Ada supplier contract",
         "B is kept as shared",
+    )?;
+    ensure(
+        links(n).await? == vec!["company".to_owned()]
+            && documents.get(db, &admin, n).await?.name == "Ada old supplier form",
+        "N is kept as shared and loses the merged contact's link",
+    )?;
+    ensure(
+        documents.get(db, &admin, o).await?.name == "Ada old letter"
+            && links(o).await? == vec!["person".to_owned()],
+        "O is kept under the hold its contact had before the merge",
+    )?;
+    ensure(
+        documents.get(db, &admin, p).await?.name == "Kim old licence",
+        "P, filed under a contact merged into person 2, is untouched",
     )?;
     ensure(
         documents
@@ -1037,6 +1132,10 @@ async fn main() -> Result<()> {
         "chat: held upload",
         "chat: company",
         "[erased]",
+        "chat: old supplier form",
+        "chat: old letter",
+        "chat: Kim's old licence",
+        "[erased]",
         "chat: tenant 2",
     ];
     let bodies = chat_bodies(&client).await?;
@@ -1066,6 +1165,9 @@ async fn main() -> Result<()> {
     privacy
         .release_hold(&mut client, &admin, title_hold.id, "Dispute closed")
         .await?;
+    privacy
+        .release_hold(&mut client, &admin, contact_hold.id, "Dispute closed")
+        .await?;
     let swept = app
         .services
         .get::<bilibi_base::schedule::Schedule>("base/schedule.store")?
@@ -1078,20 +1180,23 @@ async fn main() -> Result<()> {
         .await?;
     ensure(swept.is_ok(), "the owed cleanup is queued")?;
     for _ in 0..60 {
-        if documents.get(db, &admin, j).await.is_err() {
+        if documents.get(db, &admin, j).await.is_err()
+            && documents.get(db, &admin, o).await.is_err()
+        {
             break;
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
     ensure(
-        documents.get(db, &admin, j).await.is_err(),
-        "the owed cleanup erases J once the hold is released",
+        documents.get(db, &admin, j).await.is_err() && documents.get(db, &admin, o).await.is_err(),
+        "the owed cleanup erases J and O once their holds are released",
     )?;
     expected[5] = "[erased]";
+    expected[11] = "[erased]";
     let bodies = chat_bodies(&client).await?;
     ensure(
         bodies == expected,
-        &format!("and the message the hold kept, nothing else: {bodies:?}"),
+        &format!("and the messages the holds kept, nothing else: {bodies:?}"),
     )?;
     let name = chat_title(&client, conversation).await?;
     ensure(

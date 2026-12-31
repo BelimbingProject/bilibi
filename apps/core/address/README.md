@@ -144,6 +144,7 @@ proof; the shell does so on the first operator page that finds these facts
 
 **Erasure clears lines, phone, label, postcode, locality and raw input of an address only this person uses, and keeps its country.** Store `core/address.addresses` under [`base/personal_data`](../../base/personal_data/README.md), kind `address`, [ADR 05](../../../docs/architecture/decisions/05-personal-data-registry.md).
 
+- An address filed under a contact later merged into the person is the person's: it is counted, exported and erased the same way. A hold placed on that contact before the merge still keeps it.
 - An address another party also uses (a company office) is kept and reported.
 - Attachments stay as links to the anonymised address.
 - Colleagues' AI chat about an address only this person uses, and no other person has used, is counted, exported (`ai_chat_messages`) and erased with it. Chat about an address another party also uses, or another person has lineage on, is left alone, and a legal hold on a message keeps it.
