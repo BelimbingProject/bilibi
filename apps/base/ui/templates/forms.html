@@ -29,7 +29,7 @@
 
 {#- One error line; numbered=true gives it the id described-by points at. -#}
 {% macro error(id, index, numbered) %}
-<p{% if numbered %} id="{{ id }}-error-{{ index }}"{% endif %} class="mt-1.5 flex items-center gap-1.5 text-sm text-danger-ink">{% call ui::icon(name="error", class="size-4 shrink-0 text-danger") %}{% endcall %}{{ caller() }}</p>
+<p{% if numbered %} id="{{ id }}-error-{{ index }}"{% endif %} class="mt-1.5 flex items-center gap-1.5 text-sm text-danger-ink">{% call ui::icon(name="error", class="size-4 shrink-0 text-danger") %}{% endcall %}<span class="min-w-0 wrap-anywhere">{{ caller() }}</span></p>
 {% endmacro %}
 
 {#- The error lines of a control, each addressable from aria-describedby. -#}
