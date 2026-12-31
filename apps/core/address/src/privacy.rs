@@ -288,7 +288,7 @@ impl Handler for Addresses {
 
 inventory::submit! { Contribution::new(PERSONAL_DATA, "core/address.addresses",
 Provenance { module: "core/address", source: file!(), line: line!() },
-&PersonalData { label: "Addresses", kinds: &[KIND, CHAT_MESSAGE_KIND, CHAT_CONVERSATION_KIND], person_subjects: &[], handler: &ADDRESSES }) }
+&PersonalData { label: "Addresses and AI chat about them", kinds: &[KIND, CHAT_MESSAGE_KIND, CHAT_CONVERSATION_KIND], person_subjects: &[], handler: &ADDRESSES }) }
 inventory::submit! { Contribution::new(RECORD_KINDS, "core/address.address",
 Provenance { module: "core/address", source: file!(), line: line!() },
 &RecordKind { kind: KIND, fields: &FIELDS, subject_identifier: false, person: false }) }

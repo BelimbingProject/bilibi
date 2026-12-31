@@ -671,7 +671,7 @@ async fn erase_selected(
 }
 
 inventory::submit! { Contribution::new(PERSONAL_DATA, "core/agent.chat", provenance!(), &PersonalData {
-    label: "AI chat",
+    label: "AI chat about the person",
     kinds: &[KIND, CONVERSATION_KIND, REQUEST_KIND],
     person_subjects: &[],
     handler: &CHAT_STORE,

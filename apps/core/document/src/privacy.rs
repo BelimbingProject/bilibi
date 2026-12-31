@@ -804,7 +804,7 @@ macro_rules! provenance {
     };
 }
 inventory::submit! { Contribution::new(PERSONAL_DATA, "core/document.documents", provenance!(),
-&PersonalData { label: "Documents related to the person", kinds: &[RECORD, REVISION_RECORD, FILE_RECORD, ATTACHMENT_KIND, ASSET_KIND, CHAT_MESSAGE_KIND, CHAT_CONVERSATION_KIND], person_subjects: &[], handler: &DOCUMENTS }) }
+&PersonalData { label: "Documents and AI chat about them", kinds: &[RECORD, REVISION_RECORD, FILE_RECORD, ATTACHMENT_KIND, ASSET_KIND, CHAT_MESSAGE_KIND, CHAT_CONVERSATION_KIND], person_subjects: &[], handler: &DOCUMENTS }) }
 inventory::submit! { Contribution::new(RECORD_KINDS, "core/document.document", provenance!(),
 &RecordKind { kind: RECORD, fields: &DOCUMENT_FIELDS, subject_identifier: false, person: false }) }
 inventory::submit! { Contribution::new(RECORD_KINDS, "core/document.revision", provenance!(),
