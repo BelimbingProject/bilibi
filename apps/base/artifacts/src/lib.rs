@@ -5,7 +5,6 @@ mod engine;
 mod install;
 mod lifecycle;
 pub mod pdf;
-mod print_error;
 mod protect;
 mod queued;
 mod render;
