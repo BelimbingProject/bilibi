@@ -7,9 +7,12 @@
 //! name one across the module boundary (Affiliation depends on Company), so
 //! the affiliation owner binds a [`HeadDirectory`] at boot and `update_head`
 //! accepts only an affiliation that directory offers for the company.
-//! Reads clear the fields a role is restricted from on the `departments` Grid
-//! table (`type_code`, `status`) and name them in `Department::restricted`;
-//! writes refuse a status the actor may not see.
+//! Administration reads clear the fields a role is restricted from on the
+//! `departments` Grid table (`type_code`, `status`) and name them in
+//! `Department::restricted`; writes refuse a status the actor may not see.
+//! [`department_choices`] separately lists active department IDs and names
+//! for a workplace without `admin.company.view`, even where `status` is
+//! restricted.
 use crate::{
     contributions::{UPDATE, VIEW},
     organisation::{authorize_record_target, require_live, require_writable},
