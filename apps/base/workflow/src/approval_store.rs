@@ -581,6 +581,8 @@ pub struct ApprovalHistory {
     pub owner_url: String,
     pub label: String,
     pub summary: Vec<crate::ApprovalSummary>,
+    #[serde(skip)]
+    pub(crate) page_facts: Vec<crate::ApprovalSummary>,
     pub request: ApprovalRequest,
     pub events: Vec<Value>,
     pub next_cursor: Option<i64>,

@@ -1469,7 +1469,11 @@ impl RequestPage {
                     result: String::new(),
                     attempts: 0,
                 });
-            row.state = match progress.state.as_str() {
+            let state = match progress.state.as_str() {
+                "answered" | "deferred" if !progress.finished => "pending",
+                state => state,
+            };
+            row.state = match state {
                 "pending" if request.status == "failed" => match progress.last_error.as_deref() {
                     Some(code)
                         if code.starts_with("cancelled_") || code.starts_with("discarded_") =>

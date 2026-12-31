@@ -684,6 +684,7 @@ Leave out what the case does not use. These defaults refuse:
 
 - **`candidate_scope`** gives the other account's own live scope for `candidate` and `cover_candidate`, or `None` when it cannot sign in now.
 - **`approval_warning`** says, beside Approve on the approval page, what approving does that cannot be taken back. By default nothing is said.
+- **`approval_page_facts`** adds facts after the summary on the approval page only. Agent reads, decision previews and stored reviews do not carry them, so put free personal text here rather than in the summary. By default there are none.
 - **The approval page** is headed by the subject's `label` and, while the request waits, says next to the decision buttons how many approvals it needs.
 - **`ApprovalPolicy::one_seat`** builds a `default_policy` with one step and one approver, who is never the person that prepared the record.
 

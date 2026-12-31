@@ -233,6 +233,7 @@ impl State {
                         let items = history
                             .summary
                             .iter()
+                            .chain(&history.page_facts)
                             .enumerate()
                             .map(|(index, item)| {
                                 let value = if let Ok(at) = item.value.parse::<jiff::Timestamp>() {

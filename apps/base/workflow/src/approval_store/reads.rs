@@ -284,11 +284,13 @@ impl Engine {
         if facts.company != saved.company {
             return Err(Error::Forbidden);
         }
-        let summary = if facts.revision == saved.revision || (show_current && saved.decided()) {
-            facts.summary
+        let current = facts.revision == saved.revision || (show_current && saved.decided());
+        let page_facts = if show_current && current {
+            adapter.approval_page_facts(sql, &scope, &subject).await?
         } else {
             Vec::new()
         };
+        let summary = if current { facts.summary } else { Vec::new() };
         let rows=sql.query("SELECT id,event,actor,impersonator,detail,to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') FROM base_workflow_approval_events WHERE tenant_id=$1 AND request_id=$2 AND id>$3 ORDER BY id LIMIT $4",&[&scope.tenant(),&id,&after,&(limit+1)]).await?;
         let events=rows.iter().take(limit as usize).map(|r|json!({"id":r.get::<_,i64>(0),"event":r.get::<_,String>(1),"actor":r.get::<_,i64>(2),"impersonator":r.get::<_,Option<i64>>(3),"detail":r.get::<_,Value>(4),"at":r.get::<_,String>(5)})).collect::<Vec<_>>();
         let next_cursor = if rows.len() > limit as usize {
@@ -323,6 +325,7 @@ impl Engine {
             owner_url: facts.url,
             label: facts.label,
             summary,
+            page_facts,
             request: saved,
             events,
             next_cursor,
