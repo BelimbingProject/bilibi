@@ -36,9 +36,10 @@ pub struct Invitation {
     pub email: String,
 }
 
-/// Details for the holder of a valid invitation link.
+/// Details for the holder of a valid invitation link. The host counts password attempts by ID.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct InvitationAcceptance {
+    pub id: i64,
     pub email: String,
     pub inviter_name: Option<String>,
     pub tenant_name: String,
@@ -344,7 +345,7 @@ impl UserService {
                 "SELECT t.name,b.invitation_id IS NOT NULL,EXISTS(SELECT 1 FROM user_identities d
                      WHERE lower(d.email)=v.email AND d.kind='staff' AND d.deleted_at IS NULL
                        AND (b.invitation_id IS NOT NULL OR (d.status='active' AND d.orphaned_at IS NULL))),
-                     v.email,inviter.name
+                     v.email,inviter.name,v.id
                  FROM user_invitations v
                  LEFT JOIN users inviter ON inviter.tenant_id=v.tenant_id AND inviter.id=v.invited_by
                      AND inviter.deleted_at IS NULL
@@ -364,6 +365,7 @@ impl UserService {
             return Err(InvitationError::DedicatedSignIn);
         }
         Ok(InvitationAcceptance {
+            id: row.get(5),
             email: row.get(3),
             inviter_name: row.get(4),
             tenant_name: row.get(0),
@@ -1045,6 +1047,30 @@ impl UserService {
             .await
     }
 
+    /// Validates an optional member name supplied on the invitation form before
+    /// the host spends a join-attempt slot.
+    pub fn validate_invitation_name(
+        &self,
+        chosen_name: Option<&str>,
+    ) -> std::result::Result<Option<String>, Vec<String>> {
+        match chosen_name.map(str::trim).filter(|name| !name.is_empty()) {
+            Some(name) => bilibi_person::validate_person(&bilibi_person::PersonInput {
+                name: name.to_owned(),
+                kind: bilibi_person::PersonKind::Human,
+                email: None,
+                phone: None,
+            })
+            .map(|person| Some(person.name))
+            .map_err(|errors| {
+                errors
+                    .into_iter()
+                    .map(|error| error.message.to_owned())
+                    .collect()
+            }),
+            None => Ok(None),
+        }
+    }
+
     /// Same acceptance as [`Self::accept_new_member_invitation_with_return`],
     /// optionally updating the member's display name when they supply one.
     pub async fn accept_new_member_invitation_named_with_return(
@@ -1057,26 +1083,16 @@ impl UserService {
         if !token_shaped(raw_token) {
             return Err(InvitationError::Link);
         }
-        let chosen_name = match chosen_name.map(str::trim).filter(|name| !name.is_empty()) {
-            Some(name) => Some(
-                bilibi_person::validate_person(&bilibi_person::PersonInput {
-                    name: name.to_owned(),
-                    kind: bilibi_person::PersonKind::Human,
-                    email: None,
-                    phone: None,
-                })
-                .map_err(|errors| {
-                    InvitationError::Validation(
-                        errors
-                            .into_iter()
-                            .map(|error| field_error("name", error.message))
-                            .collect(),
-                    )
-                })?
-                .name,
-            ),
-            None => None,
-        };
+        let chosen_name = self
+            .validate_invitation_name(chosen_name)
+            .map_err(|errors| {
+                InvitationError::Validation(
+                    errors
+                        .into_iter()
+                        .map(|message| field_error("name", message))
+                        .collect(),
+                )
+            })?;
         if let Err(error) = check_policy(password) {
             return Err(InvitationError::Validation(vec![field_error(
                 "password",

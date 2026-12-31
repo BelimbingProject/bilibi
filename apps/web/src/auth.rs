@@ -1582,22 +1582,41 @@ pub async fn accept_invitation(
     }
     let mut form = InvitationForm {
         tenant_name: invitation.tenant_name.clone(),
-        email: invitation.email,
-        inviter_name: invitation.inviter_name,
+        email: invitation.email.clone(),
+        inviter_name: invitation.inviter_name.clone(),
         new_sign_in: !invitation.existing_sign_in,
         name: submission.name.clone(),
         ..InvitationForm::default()
     };
     if form.new_sign_in {
+        if let Err(errors) = app.user.validate_invitation_name(Some(&submission.name)) {
+            form.name_errors = errors
+                .into_iter()
+                .map(|message| bilibi_ui::error_sentence("Your name", &message))
+                .collect();
+        }
         form.password_errors = validate_new_password(&submission.password);
         form.confirmation_errors =
             validate_confirmation(&submission.password_confirmation, &submission.password);
-        if !(form.password_errors.is_empty() && form.confirmation_errors.is_empty()) {
+        if !(form.name_errors.is_empty()
+            && form.password_errors.is_empty()
+            && form.confirmation_errors.is_empty())
+        {
             return invitation_card(db, &app, &form, StatusCode::UNPROCESSABLE_ENTITY).await;
         }
-        if !recovery_allowed(db, &app, &headers, peer.as_ref()).await? {
-            form.password_errors = vec![RECOVERY_THROTTLED.into()];
-            return invitation_card(db, &app, &form, StatusCode::TOO_MANY_REQUESTS).await;
+        let address = api::client_address(
+            peer.as_ref().map(|Extension(ConnectInfo(peer))| *peer),
+            &headers,
+        );
+        let limit = app.user.joins_per_sender(db).await?;
+        if !app.api.admit_join(&invitation, address, limit) {
+            form.form_error = "Your invitation is still valid. Try again in a minute.".into();
+            let mut response =
+                invitation_card(db, &app, &form, StatusCode::TOO_MANY_REQUESTS).await?;
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+            return Ok(response);
         }
     }
     let accepted = if form.new_sign_in {

@@ -220,6 +220,7 @@ pub struct InvitationForm {
     pub inviter_name: Option<String>,
     pub tenant_name: String,
     pub new_sign_in: bool,
+    pub form_error: String,
     pub name: String,
     pub name_errors: Vec<String>,
     pub password_errors: Vec<String>,
@@ -232,6 +233,7 @@ pub struct InvitationPage {
     pub intro: String,
     pub tenant_name: String,
     pub new_sign_in: bool,
+    pub form_error: String,
     pub name: Html,
     pub password: Html,
     pub password_confirmation: Html,
@@ -271,6 +273,7 @@ impl InvitationPage {
             },
             tenant_name: form.tenant_name.clone(),
             new_sign_in: form.new_sign_in,
+            form_error: form.form_error.clone(),
             name: Html::render(
                 &Field::in_form("invitation", "name")
                     .id("invitation-name")

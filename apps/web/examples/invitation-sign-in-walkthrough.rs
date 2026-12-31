@@ -16,7 +16,10 @@ use bilibi_database::{Error, Result};
 use bilibi_mail::Mailbox;
 use bilibi_user::{InvitationInput, UserService};
 use futures_util::{SinkExt, StreamExt};
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::PathBuf,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 use tokio::{io::AsyncReadExt, io::AsyncWriteExt, net::TcpStream};
 use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
 
@@ -74,81 +77,39 @@ async fn main() -> Result<()> {
         .map_err(|_| Error::Unauthorized)?;
     let inviter = app.security.guard(db, &manager.token).await?;
     let mailbox = Mailbox::new(mailbox_dir(), 100);
-    let before = mailbox.entries().map(|entries| entries.len()).unwrap_or(0);
-    users
-        .invite_member(
-            db,
-            &inviter,
-            &InvitationInput {
-                name: "Fresh Member".into(),
-                email: MEMBER.into(),
-                roles: Vec::new(),
-                companies: Vec::new(),
-            },
-        )
-        .await
-        .map_err(|error| Error::Refused(format!("invite failed: {error}")))?;
-    let token = invitation_token(&mailbox, before).await?;
-    let held_before = mailbox.entries().map(|entries| entries.len()).unwrap_or(0);
-    users
-        .invite_member(
-            db,
-            &inviter,
-            &InvitationInput {
-                name: "Held Member".into(),
-                email: HELD_MEMBER.into(),
-                roles: Vec::new(),
-                companies: Vec::new(),
-            },
-        )
-        .await
-        .map_err(|error| Error::Refused(format!("invite failed: {error}")))?;
-    let held_token = invitation_token(&mailbox, held_before).await?;
-    let locked_before = mailbox.entries().map(|entries| entries.len()).unwrap_or(0);
-    users
-        .invite_member(
-            db,
-            &inviter,
-            &InvitationInput {
-                name: "Locked Member".into(),
-                email: LOCKED_MEMBER.into(),
-                roles: Vec::new(),
-                companies: Vec::new(),
-            },
-        )
-        .await
-        .map_err(|error| Error::Refused(format!("invite failed: {error}")))?;
-    let locked_token = invitation_token(&mailbox, locked_before).await?;
-    let joining_before = mailbox.entries().map(|entries| entries.len()).unwrap_or(0);
-    users
-        .invite_member(
-            db,
-            &inviter,
-            &InvitationInput {
-                name: "Joining Viewer".into(),
-                email: "viewer@example.test".into(),
-                roles: Vec::new(),
-                companies: Vec::new(),
-            },
-        )
-        .await
-        .map_err(|error| Error::Refused(format!("invite failed: {error}")))?;
-    let joining_token = invitation_token(&mailbox, joining_before).await?;
-    let late_before = mailbox.entries().map(|entries| entries.len()).unwrap_or(0);
-    users
-        .invite_member(
-            db,
-            &inviter,
-            &InvitationInput {
-                name: "Late Member".into(),
-                email: "late@example.test".into(),
-                roles: Vec::new(),
-                companies: Vec::new(),
-            },
-        )
-        .await
-        .map_err(|error| Error::Refused(format!("invite failed: {error}")))?;
-    let late_token = invitation_token(&mailbox, late_before).await?;
+    let mut tokens = Vec::new();
+    for (name, email) in [
+        ("Fresh Member", MEMBER),
+        ("Held Member", HELD_MEMBER),
+        ("Locked Member", LOCKED_MEMBER),
+        ("Joining Viewer", "viewer@example.test"),
+        ("Late Member", "late@example.test"),
+        ("Office One", "office-one@example.test"),
+        ("Office Two", "office-two@example.test"),
+        ("Office Three", "office-three@example.test"),
+        ("Office Four", "office-four@example.test"),
+    ] {
+        let before = mailbox.entries().map(|entries| entries.len()).unwrap_or(0);
+        users
+            .invite_member(
+                db,
+                &inviter,
+                &InvitationInput {
+                    name: name.into(),
+                    email: email.into(),
+                    roles: Vec::new(),
+                    companies: Vec::new(),
+                },
+            )
+            .await
+            .map_err(|error| Error::Refused(format!("invite failed: {error}")))?;
+        tokens.push(invitation_token(&mailbox, before).await?);
+    }
+    let [token, held_token, locked_token, joining_token, late_token, office @ .., waiting] =
+        tokens.as_slice()
+    else {
+        return Err(Error::Internal);
+    };
     db.get()
         .await?
         .execute(
@@ -175,7 +136,8 @@ async fn main() -> Result<()> {
                  ON CONFLICT(tenant_id,user_id,capability) DO UPDATE SET is_allowed=true;
                  -- More sign-ins than one address may make in a minute by default.
                  INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted)
-                 VALUES('user.sign_in.per_sender_per_minute',0,'global',0,'100',false)"
+                 VALUES('user.sign_in.per_sender_per_minute',0,'global',0,'100',false),
+                       ('user.invitation.per_sender_per_minute',0,'global',0,'6',false)"
             ))
             .await?;
     }
@@ -211,14 +173,53 @@ async fn main() -> Result<()> {
             && invitation.body.contains("Other Manager"),
         invitation.status,
     );
+    // Keep the six first passwords and the next request in one fixed minute.
+    let second = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(internal)?
+        .as_secs()
+        % 60;
+    if second > 40 {
+        tokio::time::sleep(Duration::from_secs(61 - second)).await;
+    }
+    let password_form = format!(
+        "invitation%5Bpassword%5D={MEMBER_PASSWORD}&invitation%5Bpassword_confirmation%5D={MEMBER_PASSWORD}"
+    );
+    let expired = post(
+        &addr,
+        &origin,
+        &format!("/accept/{late_token}"),
+        "",
+        &password_form,
+    )
+    .await;
+    run.expect(
+        "an expired link cannot take a place in the group",
+        expired.status == 200 && expired.body.contains("This invitation link has expired."),
+        expired.status,
+    );
+    let mismatch = post(
+        &addr,
+        &origin,
+        &format!("/accept/{token}"),
+        "",
+        &format!("{password_form}x"),
+    )
+    .await;
+    run.expect(
+        "a mismatched confirmation can be corrected without spending the invitation",
+        mismatch.status == 422
+            && mismatch.body.contains(MEMBER)
+            && mismatch.body.contains("Other Manager")
+            && mismatch.body.contains("Type the same password again."),
+        mismatch.status,
+    );
     let joined = post(
         &addr,
         &origin,
         &format!("/accept/{token}"),
         "",
-        &format!(
-            "invitation%5Bpassword%5D={MEMBER_PASSWORD}&invitation%5Bpassword_confirmation%5D={MEMBER_PASSWORD}"
-        ),
+        &password_form,
     )
     .await;
     let session = cookie(&joined, "__Host-bilibi_session");
@@ -262,9 +263,7 @@ async fn main() -> Result<()> {
             "{}; bilibi_tenant_entry=1",
             session_cookie(&manager_session)
         ),
-        &format!(
-            "invitation%5Bpassword%5D={MEMBER_PASSWORD}&invitation%5Bpassword_confirmation%5D={MEMBER_PASSWORD}"
-        ),
+        &password_form,
     )
     .await;
     let held_session = cookie(&held, "__Host-bilibi_session");
@@ -285,9 +284,7 @@ async fn main() -> Result<()> {
             "{}; bilibi_tenant_entry=1",
             session_cookie(&manager_session)
         ),
-        &format!(
-            "invitation%5Bpassword%5D={MEMBER_PASSWORD}&invitation%5Bpassword_confirmation%5D={MEMBER_PASSWORD}"
-        ),
+        &password_form,
     )
     .await;
     run.expect(
@@ -298,6 +295,64 @@ async fn main() -> Result<()> {
             && refused.body.contains(LOCKED_MEMBER)
             && clears(&refused, "bilibi_tenant_entry"),
         refused.status,
+    );
+    for link in office {
+        let colleague = post(
+            &addr,
+            &origin,
+            &format!("/accept/{link}"),
+            "",
+            &password_form,
+        )
+        .await;
+        run.expect(
+            "colleagues sharing an address can join beyond the password recovery limit",
+            colleague.status == 303
+                && location(&colleague) == "/dashboard"
+                && !cookie(&colleague, "__Host-bilibi_session").is_empty(),
+            colleague.status,
+        );
+    }
+    let wait = post(
+        &addr,
+        &origin,
+        &format!("/accept/{waiting}"),
+        "",
+        &password_form,
+    )
+    .await;
+    run.expect(
+        "the seventh join gets a form notice and keeps its invitation",
+        wait.status == 429
+            && wait
+                .headers
+                .iter()
+                .any(|h| h.eq_ignore_ascii_case("retry-after: 60"))
+            && wait
+                .body
+                .split_once("id=\"invitation-form\"")
+                .is_some_and(|(before, fields)| {
+                    before.contains("office-four@example.test")
+                        && before.contains("Other Manager")
+                        && before.contains("Your invitation is still valid. Try again in a minute.")
+                        && !fields.contains("aria-invalid=\"true\"")
+                        && !fields.contains(MEMBER_PASSWORD)
+                })
+            && users.member_invitation(db, waiting).await.is_ok(),
+        wait.status,
+    );
+    let recovery = post(
+        &addr,
+        &origin,
+        "/forgot-password",
+        "",
+        "forgot%5Bemail%5D=unknown%40example.test",
+    )
+    .await;
+    run.expect(
+        "the group has not used up password recovery",
+        recovery.status == 200,
+        recovery.status,
     );
     db.get()
         .await?
@@ -550,7 +605,7 @@ async fn main() -> Result<()> {
     run.expect(
         "an invitation link opened after sign-out is still followed",
         joining.status == 303 && location(&joining) == format!("/accept/{joining_token}"),
-        location(&joining),
+        joining.status,
     );
     let next = post(
         &addr,
