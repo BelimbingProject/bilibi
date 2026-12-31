@@ -339,7 +339,8 @@ pub(crate) async fn eligible_with(
 }
 /// Why `scope` cannot `start` a request of `company`, or `None`. Its stores
 /// and its finish run as whoever starts it, and filing the export or the
-/// certificate needs their desk in the request's company (ADR 19).
+/// certificate needs their desk in the request's company (ADR 19). An archived
+/// company takes no new desk, so it asks for none.
 pub(crate) async fn needs_desk(
     parties: &bilibi_tenancy::PartyProofs,
     client: &(impl GenericClient + Sync),
@@ -352,6 +353,9 @@ pub(crate) async fn needs_desk(
         return Ok(None);
     }
     let named = parties.organisation_name(client, scope, company).await?;
+    if named.as_ref().is_some_and(|company| company.archived) {
+        return Ok(None);
+    }
     let href = desk_page(client, scope).await?;
     Ok(Some(ApprovalBlock {
         reason: format!(
@@ -367,15 +371,9 @@ pub(crate) async fn needs_desk(
 }
 /// Where this person can add their own desk, if they may.
 async fn desk_page(client: &(impl GenericClient + Sync), scope: &Scope) -> Result<Option<String>> {
-    if !holds_proof(client, scope, "admin.user.desk.manage").await? {
-        return Ok(None);
-    }
-    if holds_proof(client, scope, "admin.user.view").await? {
-        return Ok(Some(format!("/users/{}", scope.user())));
-    }
-    Ok(holds_proof(client, scope, "admin.user.list")
-        .await?
-        .then(|| "/users".into()))
+    Ok((holds_proof(client, scope, "admin.user.desk.manage").await?
+        && holds_proof(client, scope, "admin.user.view").await?)
+        .then(|| format!("/users/{}", scope.user())))
 }
 /// The start of a request that is an approval, in [`needs_desk`]'s words.
 pub(crate) const APPROVE: &str = "approve this request";

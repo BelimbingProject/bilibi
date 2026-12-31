@@ -10,7 +10,9 @@
 //! approves or runs a request again needs a desk in its company: without one
 //! they are told so, nothing starts, and a rejection still works; a request
 //! whose approver loses the desk later finishes once they have it back, or
-//! once someone with a desk runs it again. Exits non-zero when a check fails. `BILIBI_FINISH_REASONS_KEEP_FAILING=yes` stops after
+//! once someone with a desk runs it again. In an archived company no desk is
+//! asked for: the approval goes through, the request page says it waits for
+//! the company, and it finishes once the company is active again. Exits non-zero when a check fails. `BILIBI_FINISH_REASONS_KEEP_FAILING=yes` stops after
 //! the timeout, leaving the request failing for a look at its page.
 use bilibi_authz::grants::Grants;
 use bilibi_database::Db;
@@ -22,6 +24,8 @@ use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use tokio_postgres::Client;
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
@@ -43,6 +47,22 @@ fn ensure(ok: bool, message: &str) -> Result<()> {
     } else {
         Err(format!("contract violated: {message}").into())
     }
+}
+
+/// The body of `path` as the browser holding `token` is served it.
+async fn page(addr: std::net::SocketAddr, token: &str, path: &str) -> Result<String> {
+    let mut stream = TcpStream::connect(addr).await?;
+    stream
+        .write_all(
+            format!(
+                "GET {path} HTTP/1.1\r\nHost: localhost:35579\r\nConnection: close\r\nCookie: __Host-bilibi_session={token}\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await?;
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await?;
+    Ok(String::from_utf8_lossy(&raw).into_owned())
 }
 
 fn now_step() -> u64 {
@@ -361,12 +381,12 @@ async fn main() -> Result<()> {
         }
         code(&second_key, now_step())
     };
-    let verified = async |client: &mut Client, kind: RequestKind, person: i64| {
+    let verified = async |client: &mut Client, kind: RequestKind, person: i64, company: i64| {
         let new = NewRequest {
             kind,
             person: PersonId::new(person)?,
             identifiers: Vec::new(),
-            company: OrganisationId::new(1)?,
+            company: OrganisationId::new(company)?,
         };
         let received = privacy.receive(client, &admin, new).await?;
         let verified = privacy
@@ -382,7 +402,7 @@ async fn main() -> Result<()> {
         Ok::<RequestView, Box<dyn std::error::Error>>(verified)
     };
 
-    let request = verified(&mut client, RequestKind::Erasure, 2).await?;
+    let request = verified(&mut client, RequestKind::Erasure, 2, 1).await?;
     let sent = privacy
         .submit_erasure(&mut client, &admin, request.id, request.version)
         .await?;
@@ -441,7 +461,7 @@ async fn main() -> Result<()> {
         "with the desk given back the next try finishes it",
     )?;
 
-    let request = verified(&mut client, RequestKind::Access, 3).await?;
+    let request = verified(&mut client, RequestKind::Access, 3, 1).await?;
     let (id, version) = (request.id, request.version);
     desk(db, 4, false).await?;
     let refused = privacy.approve(&mut client, &admin, id, version).await;
@@ -472,6 +492,59 @@ async fn main() -> Result<()> {
     ensure(
         done.status == "completed",
         "someone with a desk runs it again and it finishes",
+    )?;
+
+    println!("== an archived company asks for no desk");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let router = bilibi_web::staff_router(app.clone())
+        .into_make_service_with_connect_info::<std::net::SocketAddr>();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let browser = app
+        .user
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await?;
+    db.release();
+    let request = verified(&mut client, RequestKind::Access, 3, 2).await?;
+    let (id, version) = (request.id, request.version);
+    let status = async |db: &mut Db, status: &str| {
+        db.get()
+            .await?
+            .execute(
+                "UPDATE companies SET status=$1 WHERE tenant_id=1 AND id=2",
+                &[&status],
+            )
+            .await?;
+        db.release();
+        Ok::<(), Box<dyn std::error::Error>>(())
+    };
+    status(db, "archived").await?;
+    privacy.approve(&mut client, &admin, id, version).await?;
+    ensure(true, "without a desk there the approval is accepted")?;
+    let waiting = wait(&privacy, &client, &admin, id, |r| {
+        r.finish_error.is_some() || r.status != "running"
+    })
+    .await?;
+    ensure(
+        waiting.status == "running" && waiting.finish_error.as_deref() == Some("forbidden"),
+        "finishing waits while the company is archived",
+    )?;
+    let shown = page(addr, &browser.token, &format!("/privacy/requests/{id}")).await?;
+    ensure(
+        shown.contains("is archived. Once it is active again"),
+        "the request page names the archived company as what it waits for",
+    )?;
+    status(db, "active").await?;
+    let done = wait(&privacy, &client, &admin, id, |r| r.status != "running").await?;
+    ensure(
+        done.status == "completed" && done.finish_error.is_none(),
+        "with the company active again the next try finishes it",
     )?;
 
     stop.send(true)?;

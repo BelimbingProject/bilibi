@@ -1809,6 +1809,7 @@ name = "bilibi-privacy"
 version = "0.3.0"
 dependencies = [
  "askama",
+ "axum",
  "bilibi-agent-api",
  "bilibi-artifacts",
  "bilibi-audit",
