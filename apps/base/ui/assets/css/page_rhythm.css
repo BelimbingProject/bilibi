@@ -120,7 +120,8 @@
   margin-bottom: 0 !important;
 }
 
-[data-page] > :not([data-page-header], [data-card], form, dialog, .ui-stack, .ui-wide-stack, .ui-form, .ui-surface, .ui-dashboard) > [data-card] + [data-card] {
+/* A grid owns its row gap even when it collapses to one column. */
+[data-page] > :not([data-page-header], [data-card], form, dialog, .ui-stack, .ui-wide-stack, .ui-form, .ui-surface, .ui-dashboard, .grid, .inline-grid) > [data-card] + [data-card] {
   margin-top: --spacing(4) !important;
 }
 

@@ -483,7 +483,7 @@ Run this on every page you changed, in the browser at `APP_ORIGIN`, once with a 
 12. Is every coded choice a searchable combobox with code and name, finding common names too?
 13. Do results update live, with no Convert or Calculate button?
 14. Does `AddToMenu` ("More actions", or a direct icon link when there is only one) hold only actions that take the record to another module, with local ones (edit, delete, archive, on/off) as plain icon buttons on the row?
-15. Do sections, cards, toolbars and tables keep the standard gaps, with nothing touching, and do icon and close buttons stay inside their box on a touch screen?
+15. Do sections, cards, toolbars and tables keep the standard gaps, with nothing touching, and do icon and close buttons stay inside their box on a touch screen? Do cards in a row line up? Can you read every summary value in full?
 16. Does every refusal, gate, check and confirmation stop a real risk, and does the page pass the rest of the [friction test](AGENTS.md#productivity-and-joy-are-held-as-strictly-as-security)?
 17. Does the page pass the [design rule](AGENTS.md#productivity-and-joy-are-held-as-strictly-as-security), with desktop and phone screenshots in the pull request?
 
