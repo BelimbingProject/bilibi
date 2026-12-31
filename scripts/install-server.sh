@@ -39,7 +39,10 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
-    export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+    case ${1:-} in
+        update|refresh|refresh-step|refresh-packages|refresh-install)
+            export PATH=/usr/sbin:/usr/bin:/sbin:/bin ;;
+    esac
 fi
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
@@ -1548,7 +1551,7 @@ public_hostname() {
     instance_exists "$instance" || fail "no instance named $instance" "create it first: $0 create $instance --role production --site <host> --public-site <host>" NO_INSTANCE
     local dir; dir=$(instance_dir "$instance")
     [[ -x $dir/current/bilibi-web ]] || fail "$instance has no release in service" "put one in service first: $0 release $instance <application archive> --repo <owner/name> [--repo-id <n>] --tag <app-vX.Y.Z>" NO_RELEASE
-    with_env "$instance" "$dir/current/bilibi-web" public-hostname "$@"
+    with_env "$instance" bilibi "$dir/current/bilibi-web" public-hostname "$@"
 }
 # ========================================================= identity lifecycle
 identity_lifecycle() {

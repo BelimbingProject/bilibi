@@ -357,11 +357,11 @@ The script verifies the installer against the named instance’s pin, installs a
 The settings in `env`, your own systemd drop-ins and the Caddy site files stay as they are.
 
 - **A server set up before this needs the `installer` command once,** with the script and installer of a current release, for each instance. Software › Releases says so until it is done.
-- **If the update goes back during the switch or health check, the server files go back too.** Once the new release answers, the installer asks root to discard the rollback copy. When only the server files cannot be updated, the release still goes in, the old files stay, and the job result says why.
+- **If the update goes back during the switch or health check, the server files go back too.** Once the install result is committed, the installer asks root to discard the rollback copy. Cleanup applies once both the server tools and installer support it. When only the server files cannot be updated, the release still goes in, the old files stay, and the job result says why.
 - **Several instances share these files.** The newest set stays; an instance on an older release never brings older files back.
 - **An uploaded release** brings them when you also choose `bilibi-server-tools.tar.gz` and the `bilibi-installer` file under **Server files**.
 
-These files run as root, so root checks each one against the publisher, key and channel accepted when a person last ran `installer`. If you change the publisher, key or channel in Bilibi, run `installer` to confirm it for server updates. Raising the minimum tag within the accepted channel needs no new confirmation.
+These files run as root, so root checks each one against the publisher and key accepted when a person last ran `installer`. Once the server tools support channel approval, root also checks the accepted channel. If you change the publisher, key or channel in Bilibi, run `installer` to confirm it for server updates. Raising the minimum tag within the accepted channel needs no new confirmation.
 
 An older approval can take its channel from the original command-line trust record. If you replaced that record in Software before this change, run `installer` once to confirm the current channel. Application releases can still be installed while server files await confirmation.
 
