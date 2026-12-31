@@ -17,6 +17,9 @@
 //!   custom fields, its revisions' names, file names, change logs and labels,
 //!   and its ledger rows' file names), the Media files of its held uploads
 //!   become tombstones, and it is marked as erasing.
+//! - **AI chat** about a document related only to the person is counted and
+//!   exported with it, and erased with it. A hold on one of those messages
+//!   keeps the document too, so the cleanup owed after its release finds both.
 //! - **After the erasure**, `after_erase` removes those Media files' bytes,
 //!   then deletes each erasing document's Artifacts under the erasure grant
 //!   and its rows, and counts it deleted. A hold or retention placed since
@@ -26,6 +29,7 @@
 //!   so Media and Artifacts can still ask whose files they are.
 use crate::files::{FILES, MEDIA_SUBJECT};
 use crate::{FILE_RECORD, LINK_RECORD, RECORD, REVISION_RECORD};
+use bilibi_agent::{AgentAccess, CHAT_CONVERSATION_KIND, CHAT_MESSAGE_KIND};
 use bilibi_artifacts::Artifacts;
 use bilibi_database::{Change, Error, MutationBoundary, MutationTransaction, Result};
 use bilibi_media::{AttachmentSubject, Media, ASSET_KIND, ATTACHMENT_KIND};
@@ -55,6 +59,7 @@ struct Bound {
     artifacts: Arc<Artifacts>,
     media: Arc<Media>,
     boundary: Arc<MutationBoundary>,
+    agent: Arc<AgentAccess>,
 }
 static BOUND: OnceLock<Bound> = OnceLock::new();
 /// Bound once by the Documents service factory.
@@ -62,12 +67,14 @@ pub(crate) fn bind(
     artifacts: Arc<Artifacts>,
     media: Arc<Media>,
     boundary: Arc<MutationBoundary>,
+    agent: Arc<AgentAccess>,
 ) -> bilibi_module_registry::Result<()> {
     BOUND
         .set(Bound {
             artifacts,
             media,
             boundary,
+            agent,
         })
         .map_err(|_| RegistryError::Service("duplicate document privacy binding".into()))
 }
@@ -224,6 +231,26 @@ async fn shared_documents(
         .map(|row| row.get(0))
         .collect())
 }
+/// The person's documents related to nothing else: AI chat about them is the
+/// person's too.
+async fn only_theirs(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    person: i64,
+) -> Result<Vec<String>> {
+    let ids: Vec<i64> = client
+        .query(LINKED, &[&tenant, &person])
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    let shared = shared_documents(client, tenant, person, &ids).await?;
+    Ok(ids
+        .iter()
+        .filter(|id| !shared.contains(id))
+        .map(i64::to_string)
+        .collect())
+}
 /// The privacy hold that keeps each of `files`' documents: on the person,
 /// the document, or one of its revisions or file ledger rows (document →
 /// hold).
@@ -302,12 +329,20 @@ impl Handler for DocumentData {
                 )
                 .await?
                 .get(0);
+            let own = only_theirs(client, scope.tenant(), subject.person.get()).await?;
+            let chat = bound()?
+                .agent
+                .count_chat_about(client, scope, RECORD, &own)
+                .await?;
             Ok(Located {
-                kinds: vec![KindCount {
-                    kind: RECORD.into(),
-                    by_person: count,
-                    by_identifier: 0,
-                }],
+                kinds: vec![
+                    KindCount {
+                        kind: RECORD.into(),
+                        by_person: count,
+                        by_identifier: 0,
+                    },
+                    chat,
+                ],
                 ..Located::default()
             })
         })
@@ -366,8 +401,13 @@ impl Handler for DocumentData {
                         .unwrap_or_else(|| "application/octet-stream".into()),
                 })
                 .collect();
+            let own = only_theirs(client, tenant, person).await?;
+            let chat = bound()?
+                .agent
+                .export_chat_about(client, scope, grant, RECORD, &own)
+                .await?;
             Ok(Exported {
-                records: json!({ "documents": records }),
+                records: json!({ "documents": records, "ai_chat_messages": chat }),
                 files,
             })
         })
@@ -523,6 +563,18 @@ impl Handler for DocumentData {
                     }
                 }
                 if let Some(hold) = media_hold {
+                    erased.kept.push(Kept::held(RECORD, id, hold));
+                    continue;
+                }
+                // Last, so nothing else keeps the document: chat about a kept
+                // document stays.
+                let chat = bound()?
+                    .agent
+                    .erase_chat_about(tx, scope, grant, holds, RECORD, &id.to_string())
+                    .await?;
+                let chat_hold = chat.kept.iter().find_map(|kept| kept.hold);
+                erased.merge(chat);
+                if let Some(hold) = chat_hold {
                     erased.kept.push(Kept::held(RECORD, id, hold));
                     continue;
                 }
@@ -751,7 +803,7 @@ macro_rules! provenance {
     };
 }
 inventory::submit! { Contribution::new(PERSONAL_DATA, "core/document.documents", provenance!(),
-&PersonalData { label: "Documents related to the person", kinds: &[RECORD, REVISION_RECORD, FILE_RECORD, ATTACHMENT_KIND, ASSET_KIND], person_subjects: &[], handler: &DOCUMENTS }) }
+&PersonalData { label: "Documents related to the person", kinds: &[RECORD, REVISION_RECORD, FILE_RECORD, ATTACHMENT_KIND, ASSET_KIND, CHAT_MESSAGE_KIND, CHAT_CONVERSATION_KIND], person_subjects: &[], handler: &DOCUMENTS }) }
 inventory::submit! { Contribution::new(RECORD_KINDS, "core/document.document", provenance!(),
 &RecordKind { kind: RECORD, fields: &DOCUMENT_FIELDS, subject_identifier: false, person: false }) }
 inventory::submit! { Contribution::new(RECORD_KINDS, "core/document.revision", provenance!(),

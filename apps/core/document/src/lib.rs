@@ -1785,6 +1785,7 @@ inventory::submit! { Module {
             s.get("base/artifacts.store")?,
             s.get(bilibi_media::SERVICE)?,
             s.get("base/database.mutations")?,
+            s.get("core/agent.grants")?,
         )?;
         let documents = Arc::new(Documents {
             authentication: s.get("base/tenancy.authentication")?,

@@ -59,6 +59,47 @@ fn linked() -> String {
     format!("tenant_id=$1 AND erased_at IS NULL AND {}", about_person(2))
 }
 
+/// Messages about the records `$3` of kind `$2`, or about one merged into them,
+/// and the replies to them.
+fn about_records() -> String {
+    let survivors = Records::survivors_sql();
+    format!(
+        "tenant_id=$1 AND erased_at IS NULL AND about_kind=$2 AND (about_id=ANY($3) OR about_id IN \
+         (SELECT r.from_id FROM ({survivors}) r WHERE r.tenant_id=$1 AND r.kind=$2 AND r.to_id=ANY($3)))"
+    )
+}
+
+/// The export entries of the messages `ids`, oldest first.
+async fn exported_messages(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    ids: &[i64],
+) -> Result<Vec<Value>> {
+    Ok(client
+        .query(
+            "SELECT seq, id, conversation_id, direction, status, body, created_at::text, page_context \
+             FROM core_agent_chat_messages \
+             WHERE tenant_id=$1 AND seq=ANY($2) AND erased_at IS NULL \
+             ORDER BY seq",
+            &[&tenant, &ids],
+        )
+        .await?
+        .iter()
+        .map(|row| {
+            json!({
+                "seq": row.get::<_, i64>(0),
+                "message_id": row.get::<_, String>(1),
+                "conversation_id": row.get::<_, String>(2),
+                "direction": row.get::<_, String>(3),
+                "status": row.get::<_, String>(4),
+                "body": row.get::<_, String>(5),
+                "created_at": row.get::<_, String>(6),
+                "page_context": row.get::<_, Option<Value>>(7),
+            })
+        })
+        .collect())
+}
+
 /// The messages a request acts on: those about its person, and those the
 /// operator confirmed.
 async fn message_ids(
@@ -255,30 +296,7 @@ impl Handler for ChatStore {
             if ids.is_empty() && conv_ids.is_empty() && request_ids.is_empty() {
                 return Ok(Exported::default());
             }
-            let rows = client
-                .query(
-                    "SELECT seq, id, conversation_id, direction, status, body, created_at::text, page_context \
-                     FROM core_agent_chat_messages \
-                     WHERE tenant_id=$1 AND seq=ANY($2) AND erased_at IS NULL \
-                     ORDER BY seq",
-                    &[&scope.tenant(), &ids],
-                )
-                .await?;
-            let messages: Vec<Value> = rows
-                .iter()
-                .map(|row| {
-                    json!({
-                        "seq": row.get::<_, i64>(0),
-                        "message_id": row.get::<_, String>(1),
-                        "conversation_id": row.get::<_, String>(2),
-                        "direction": row.get::<_, String>(3),
-                        "status": row.get::<_, String>(4),
-                        "body": row.get::<_, String>(5),
-                        "created_at": row.get::<_, String>(6),
-                        "page_context": row.get::<_, Option<Value>>(7),
-                    })
-                })
-                .collect();
+            let messages = exported_messages(client, scope.tenant(), &ids).await?;
             let conv_rows = if conv_ids.is_empty() {
                 Vec::new()
             } else {
@@ -344,9 +362,66 @@ impl Handler for ChatStore {
     }
 }
 
-/// Erases chat about a record the owning module is erasing in this transaction.
-/// Merge the result into the owner's erasure answer for audit and hold reporting.
+/// Chat about records that are wholly the request's person's, for the module
+/// that owns them: it calls these from its own personal-data store, and never
+/// for a record that is also someone else's.
 impl AgentAccess {
+    /// How many messages [`AgentAccess::export_chat_about`] would list, for the
+    /// owner's `locate`.
+    pub async fn count_chat_about(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        kind: &str,
+        ids: &[String],
+    ) -> Result<KindCount> {
+        let count = client
+            .query_one(
+                &format!(
+                    "SELECT count(*) FROM core_agent_chat_messages WHERE {}",
+                    about_records()
+                ),
+                &[&scope.tenant(), &kind, &ids],
+            )
+            .await?
+            .get(0);
+        Ok(KindCount {
+            kind: KIND.into(),
+            by_person: count,
+            by_identifier: 0,
+        })
+    }
+
+    /// Every message about the records, for the owner's `export`.
+    pub async fn export_chat_about(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        grant: &Disclosure,
+        kind: &str,
+        ids: &[String],
+    ) -> Result<Vec<Value>> {
+        grant.check(scope)?;
+        let seqs: Vec<i64> = client
+            .query(
+                &format!(
+                    "SELECT seq FROM core_agent_chat_messages WHERE {}",
+                    about_records()
+                ),
+                &[&scope.tenant(), &kind, &ids],
+            )
+            .await?
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        exported_messages(client, scope.tenant(), &seqs).await
+    }
+
+    /// Erases chat about a record the owning module is erasing in this transaction.
+    /// Merge the result into the owner's erasure answer for audit and hold reporting.
+    /// A held message is listed as kept: an owner whose record does not survive its
+    /// erasure keeps the record too, or the cleanup owed after the hold is released
+    /// has no record to call this for.
     pub async fn erase_chat_about(
         &self,
         tx: &mut MutationTransaction<'_>,
@@ -359,13 +434,17 @@ impl AgentAccess {
         grant.check(scope)?;
         // Lock existing parents before selecting again: a reply already in flight
         // can commit while the first query waits for its parent lock.
-        let query = "SELECT seq FROM core_agent_chat_messages WHERE tenant_id=$1 AND about_kind=$2 AND about_id=$3 AND erased_at IS NULL ORDER BY seq FOR UPDATE";
+        let query = format!(
+            "SELECT seq FROM core_agent_chat_messages WHERE {} ORDER BY seq FOR UPDATE",
+            about_records()
+        );
+        let about = [id];
         tx.sql()
-            .query(query, &[&scope.tenant(), &kind, &id])
+            .query(&query, &[&scope.tenant(), &kind, &about.as_slice()])
             .await?;
         let ids = tx
             .sql()
-            .query(query, &[&scope.tenant(), &kind, &id])
+            .query(&query, &[&scope.tenant(), &kind, &about.as_slice()])
             .await?
             .iter()
             .map(|row| row.get(0))

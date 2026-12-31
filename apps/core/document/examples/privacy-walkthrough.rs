@@ -1,21 +1,29 @@
 //! Documents related to a person reach privacy requests (ADR 05, #583), on a
 //! disposable database, through `base/privacy` as an operator runs them.
 //!
-//! Files nine documents: A related only to person 1, B related to person 1
+//! Files twelve documents: A related only to person 1, B related to person 1
 //! and company 1, C related only to person 1 with its file under legal hold,
 //! D related only to company 1, E related to person 1 whose upload failed
 //! its malware check (held: its bytes stay a Media file, never an Artifact),
 //! F related to person 1 and already being deleted, and G related to person
 //! 1 with a privacy hold on its revision, H related only to person 1 with an
 //! evidence-pinned revision, and I related to person 1 and company 1 with an
-//! evidence-pinned revision. An access request for person 1 must export A,
-//! B, C, E, G, H and I with their revisions and their clean files,
-//! never D or F. An approved erasure must then delete A, E and F (their names
-//! and file names gone from the tables and the audit trail, A's Artifact and
-//! E's Media bytes gone from disk) and count them deleted, keep B as shared
-//! with only its person link removed, keep C under its file's hold and G
-//! under their holds and H/I as evidence with all links, bytes and exact pins
-//! intact, and leave D alone (#583, #659). Exits non-zero
+//! evidence-pinned revision, J related only to person 1 whose upload failed
+//! its check too, with a legal hold on one AI chat message about it, K related
+//! only to person 2, and L like E with a hold on its Media file. An access
+//! request for person 1 must export A, B, C, E, G, H, I, J and L with their
+//! revisions and their clean files, never D, F or K. An approved erasure must
+//! then delete A, E and F (their names and file names gone from the tables and
+//! the audit trail, A's Artifact and E's Media bytes gone from disk) and count
+//! them deleted, keep B as shared with only its person link removed, keep C
+//! under its file's hold and G under its revision's and H/I as evidence with
+//! all links, bytes and exact pins intact, and leave D and K alone (#583,
+//! #659). A colleague's AI chat about a document only person 1 has is counted
+//! before the erasure, exported, then erased with the document; chat about a
+//! kept or shared document, a company, another person's document or another
+//! tenant's is never touched; a held message keeps J until the hold is
+//! released, and the owed cleanup then erases both
+//! (#1129). Exits non-zero
 //! when a check fails.
 use bilibi_authz::grants::Grants;
 use bilibi_database::Db;
@@ -238,6 +246,54 @@ async fn holding(client: &Client, needle: &str) -> Result<i64> {
         &[&format!("%{needle}%")],
     ).await?.get(0))
 }
+/// A connection and conversation of `user`, for [`chat`].
+async fn chatting(client: &Client, tenant: i64, user: i64) -> Result<(i64, String)> {
+    let conversation = format!("{:032x}", 0xc0_0000 + tenant);
+    let connection = client
+        .query_one(
+            "INSERT INTO core_agent_connections(tenant_id,user_id,agent_id,expires_at) VALUES($1,$2,'walkthrough-app',now()+interval '1 day') RETURNING id",
+            &[&tenant, &user],
+        )
+        .await?
+        .get(0);
+    client
+        .execute(
+            "INSERT INTO core_agent_chat_conversations(id,tenant_id,user_id,title) VALUES($1,$2,$3,'Walkthrough chat')",
+            &[&conversation, &tenant, &user],
+        )
+        .await?;
+    Ok((connection, conversation))
+}
+/// Files one chat message about `about` and answers its number.
+async fn chat(
+    client: &Client,
+    tenant: i64,
+    user: i64,
+    thread: &(i64, String),
+    about: (&str, i64),
+    body: &str,
+) -> Result<i64> {
+    Ok(client
+        .query_one(
+            "INSERT INTO core_agent_chat_messages(id,conversation_id,tenant_id,user_id,direction,connection_id,body,status,about_kind,about_id) \
+             VALUES(md5($5),$1,$2,$3,'staff',$4,$5,'read',$6,$7::bigint::text) RETURNING seq",
+            &[&thread.1, &tenant, &user, &thread.0, &body, &about.0, &about.1],
+        )
+        .await?
+        .get(0))
+}
+/// The bodies of every chat message, in order.
+async fn chat_bodies(client: &Client) -> Result<Vec<String>> {
+    Ok(client
+        .query(
+            "SELECT body FROM core_agent_chat_messages ORDER BY seq",
+            &[],
+        )
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect())
+}
 /// Whether a file under `dir` holds `needle`.
 fn on_disk(dir: &std::path::Path, needle: &[u8]) -> Result<bool> {
     for entry in std::fs::read_dir(dir)? {
@@ -343,7 +399,7 @@ async fn main() -> Result<()> {
     let workers = tokio::spawn(executor.run(stopped));
 
     println!(
-        "== nine documents: A-G plus H (person-only evidence pin) and I (shared evidence pin)"
+        "== twelve documents: A-G plus H (person-only evidence pin), I (shared evidence pin), J (held chat), K (another person's) and L (held upload under a hold)"
     );
     let person = Reference::new("person", "1");
     let company = Reference::new("company", "1");
@@ -382,6 +438,17 @@ async fn main() -> Result<()> {
             "ada-shared-signed.txt",
             vec![person.clone(), company.clone()],
         ),
+        (
+            "Ada medical referral",
+            "ada-referral.txt",
+            vec![person.clone()],
+        ),
+        (
+            "Kim passport scan",
+            "kim-passport.txt",
+            vec![Reference::new("person", "2")],
+        ),
+        ("Ada medical scan", "ada-scan.txt", vec![person.clone()]),
     ] {
         let stored = documents
             .store_file(
@@ -411,8 +478,8 @@ async fn main() -> Result<()> {
         tx.commit().await?;
         filed.push((document.id, stored.artifact_id));
     }
-    let [(a, a_file), (b, _), (c, c_file), (d, _), (e, e_file), (f, _), (g, _), (h, h_file), (i, i_file)] =
-        <[_; 9]>::try_from(filed).map_err(|_| "nine documents")?;
+    let [(a, a_file), (b, _), (c, c_file), (d, _), (e, e_file), (f, _), (g, _), (h, h_file), (i, i_file), (j, _), (k, _), (l, l_file)] =
+        <[_; 12]>::try_from(filed).map_err(|_| "twelve documents")?;
     println!("== concurrent pin and erasure lock ordering");
     prove_pin_commits_while_erasure_waits(
         db,
@@ -501,6 +568,48 @@ async fn main() -> Result<()> {
         &[&c_file],
     ).await?;
 
+    println!("== a colleague's AI chat about those records");
+    // A document merged into A reads as A, so chat about it is about A.
+    let merged = a + 7_000_000;
+    client
+        .execute(
+            "INSERT INTO base_records_redirects(tenant_id,kind,from_id,to_id) VALUES(1,'core.document.document',$1::bigint::text,$2::bigint::text)",
+            &[&merged, &a],
+        )
+        .await?;
+    const DOCUMENT: &str = "core.document.document";
+    let thread = chatting(&client, 1, second.user()).await?;
+    let mut held_chat = 0;
+    for (kind, id, body) in [
+        (DOCUMENT, a, "chat: passport"),
+        (DOCUMENT, merged, "chat: merged into passport"),
+        (DOCUMENT, b, "chat: shared contract"),
+        (DOCUMENT, c, "chat: held invoice"),
+        (DOCUMENT, j, "chat: referral"),
+        (DOCUMENT, j, "chat: referral, held"),
+        (DOCUMENT, k, "chat: Kim's passport"),
+        (DOCUMENT, l, "chat: held upload"),
+        ("company", 1, "chat: company"),
+    ] {
+        held_chat = match chat(&client, 1, second.user(), &thread, (kind, id), body).await? {
+            seq if body.ends_with(", held") => seq,
+            _ => held_chat,
+        };
+    }
+    let elsewhere = chatting(&client, 2, 5).await?;
+    chat(&client, 2, 5, &elsewhere, (DOCUMENT, a), "chat: tenant 2").await?;
+    let message_hold = privacy
+        .place_hold(
+            &mut client,
+            &admin,
+            HoldTarget::Record {
+                kind: "core/agent.chat_message".into(),
+                id: held_chat,
+            },
+            "Chat evidence for a dispute",
+        )
+        .await?;
+
     println!("== access request: person 1");
     let access = privacy
         .receive(
@@ -517,12 +626,22 @@ async fn main() -> Result<()> {
     let mut located = None;
     for (store, _, found) in privacy.locate(db, &admin, access.id).await? {
         if store == STORE {
-            located = Some(found.kinds.iter().map(|k| k.by_person).sum::<i64>());
+            located = Some(
+                found
+                    .kinds
+                    .iter()
+                    .map(|k| (k.kind.clone(), k.by_person))
+                    .collect::<Vec<_>>(),
+            );
         }
     }
     ensure(
-        located == Some(8),
-        "locate counts the eight documents related to person 1, F too",
+        located
+            == Some(vec![
+                (DOCUMENT.to_owned(), 10),
+                ("core/agent.chat_message".to_owned(), 6),
+            ]),
+        "locate counts the ten documents related to person 1, F too, and the six messages about the ones only person 1 has",
     )?;
     let access = privacy
         .verify(
@@ -564,8 +683,26 @@ async fn main() -> Result<()> {
         .collect();
     println!("  exported documents: {exported:?}");
     ensure(
-        exported == vec![a, b, c, e, g, h, i],
-        "A, B, C, E, G, H and I are exported, D and F (deleting) are not",
+        exported == vec![a, b, c, e, g, h, i, j, l],
+        "A, B, C, E, G, H, I, J and L are exported; D, F (deleting) and K are not",
+    )?;
+    let chats: Vec<&str> = records["ai_chat_messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|message| message["body"].as_str())
+        .collect();
+    ensure(
+        chats
+            == [
+                "chat: passport",
+                "chat: merged into passport",
+                "chat: held invoice",
+                "chat: referral",
+                "chat: referral, held",
+                "chat: held upload",
+            ],
+        &format!("chat about the documents only person 1 has is exported, no other: {chats:?}"),
     )?;
     ensure(
         records["documents"][0]["revisions"][0]["file_name"] == "ada-passport.txt",
@@ -613,6 +750,29 @@ async fn main() -> Result<()> {
                 id: g_revision,
             },
             "Bank dispute pending",
+        )
+        .await?;
+
+    ensure(
+        !chat_bodies(&client).await?.iter().any(|b| b == "[erased]"),
+        "nothing is erased by an export",
+    )?;
+    let l_attachment: i64 = client
+        .query_one(
+            "SELECT id FROM base_media_attachments WHERE tenant_id=1 AND subject_type='core.document.upload' AND subject_id=$1",
+            &[&l_file.strip_prefix("upload:").ok_or("L's upload is held, not an Artifact")?],
+        )
+        .await?
+        .get(0);
+    privacy
+        .place_hold(
+            &mut client,
+            &admin,
+            HoldTarget::Record {
+                kind: "base/media/attachment".into(),
+                id: l_attachment,
+            },
+            "Scan needed for a claim",
         )
         .await?;
 
@@ -806,6 +966,67 @@ async fn main() -> Result<()> {
             .get(0);
         ensure(retained, "protected document file bytes remain available")?;
     }
+
+    println!("== AI chat after the erasure");
+    let mut expected = vec![
+        "[erased]",
+        "[erased]",
+        "chat: shared contract",
+        "chat: held invoice",
+        "[erased]",
+        "chat: referral, held",
+        "chat: Kim's passport",
+        "chat: held upload",
+        "chat: company",
+        "chat: tenant 2",
+    ];
+    let bodies = chat_bodies(&client).await?;
+    ensure(
+        bodies == expected,
+        &format!("only unheld chat about erased documents is erased: {bodies:?}"),
+    )?;
+    ensure(
+        documents.get(db, &admin, j).await?.name == "Ada medical referral",
+        "J is kept with its held message",
+    )?;
+    ensure(
+        documents.get(db, &admin, l).await?.name == "Ada medical scan",
+        "L is kept under its upload's hold, and so is the chat about it",
+    )?;
+    ensure(
+        documents.get(db, &admin, k).await?.name == "Kim passport scan",
+        "K is untouched",
+    )?;
+    privacy
+        .release_hold(&mut client, &admin, message_hold.id, "Dispute closed")
+        .await?;
+    let swept = app
+        .services
+        .get::<bilibi_base::schedule::Schedule>("base/schedule.store")?
+        .run_now(
+            &mut client,
+            &admin,
+            bilibi_privacy::SWEEP_SCHEDULE,
+            jiff::Timestamp::now(),
+        )
+        .await?;
+    ensure(swept.is_ok(), "the owed cleanup is queued")?;
+    for _ in 0..60 {
+        if documents.get(db, &admin, j).await.is_err() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    ensure(
+        documents.get(db, &admin, j).await.is_err(),
+        "the owed cleanup erases J once the hold is released",
+    )?;
+    expected[5] = "[erased]";
+    let bodies = chat_bodies(&client).await?;
+    ensure(
+        bodies == expected,
+        &format!("and the message the hold kept, nothing else: {bodies:?}"),
+    )?;
 
     stop.send(true)?;
     let _ = workers.await;

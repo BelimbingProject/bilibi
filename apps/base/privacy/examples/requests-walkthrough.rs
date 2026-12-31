@@ -342,6 +342,23 @@ async fn main() -> Result<()> {
         address_hold.id
     );
 
+    println!("== a colleague's AI chat about those addresses");
+    client
+        .batch_execute(&format!(
+            "WITH app AS (INSERT INTO core_agent_connections(tenant_id,user_id,agent_id,expires_at) \
+               VALUES(1,{user},'walkthrough-app',now()+interval '1 day') RETURNING id), \
+             thread AS (INSERT INTO core_agent_chat_conversations(id,tenant_id,user_id,title) \
+               VALUES(md5('address chat'),1,{user},'Address chat') RETURNING id) \
+             INSERT INTO core_agent_chat_messages(id,conversation_id,tenant_id,user_id,direction,connection_id,body,status,about_kind,about_id) \
+             SELECT md5(m.body),thread.id,1,{user},'staff',app.id,m.body,'read','address',m.about::text FROM app,thread, \
+               (VALUES('address chat: private',{}),('address chat: shared',{}),('address chat: held',{})) AS m(body,about)",
+            address_ids[0],
+            address_ids[1],
+            address_ids[2],
+            user = second.user(),
+        ))
+        .await?;
+
     println!("== stage 9 regression: real reset action stores no actor identity copy");
     let staff = login(db, &app, "staff@example.test").await?;
     let _ = enroll(db, &app, &staff).await?;
@@ -820,6 +837,13 @@ async fn main() -> Result<()> {
                 }
                 if store["store"] == "core/address.addresses" {
                     println!("detached address disclosure: {}", store["records"]);
+                    let chat = store["records"]["ai_chat_messages"].to_string();
+                    if !chat.contains("address chat: private")
+                        || !chat.contains("address chat: held")
+                        || chat.contains("address chat: shared")
+                    {
+                        return Err(format!("address chat disclosure: {chat}").into());
+                    }
                 }
                 if store["store"] == "wt_cases/cases.files" {
                     println!(
@@ -1571,6 +1595,19 @@ async fn main() -> Result<()> {
             "detached address after erasure: {}",
             row.get::<_, String>(0)
         );
+    }
+    let chat: Vec<String> = client
+        .query(
+            "SELECT body FROM core_agent_chat_messages WHERE conversation_id=md5('address chat') ORDER BY about_id::bigint NULLS FIRST",
+            &[],
+        )
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    println!("address chat after erasure: {chat:?}");
+    if chat != ["[erased]", "address chat: shared", "address chat: held"] {
+        return Err("erasure must reach only the chat about the private address".into());
     }
     rows(&client, "reset target evidence after actor erasure", "SELECT new_values::text FROM base_audit_mutations WHERE tenant_id=1 AND auditable_type='user_two_factor_reset' AND auditable_id='3' ORDER BY id").await?;
     rows(
