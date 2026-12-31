@@ -68,8 +68,9 @@ impl Operation {
             ..self
         }
     }
-    /// Asked for a code every time, everywhere, including a development
-    /// deployment where step-up is otherwise off. No policy can relax it.
+    /// Asked for a fresh check on every action, everywhere, including a
+    /// development deployment where step-up is otherwise off. No policy can
+    /// relax it.
     pub const fn always(self) -> Self {
         Self {
             floor: true,

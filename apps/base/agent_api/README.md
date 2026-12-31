@@ -509,6 +509,7 @@ For reviews after AI switches workspace, see [browser review access](#editable-w
 | Create, update or delete a role | `base.authz_agent.role.create`, `.update` and `.delete` are the shared browser and AI Connect operations. Both use the same Authz grants and step-up checks. |
 | Approve OAuth access or submit an AI review | The person supplies consent through their browser or review card. |
 | Enter a sign-in or step-up code | The account holder supplies proof directly. |
+| Approve a permanent deletion | [The person types the phrase naming it](../workflow/README.md#approving-a-permanent-deletion). |
 | Enter or leave impersonation | ADR 01 reserves impersonation for the browser. |
 | Sign out | The browser ends its own session. Session administration remains an ADR 01 gap. |
 | Save preferences, toggle or reorder pins | These change the signed-in person's view state. |
