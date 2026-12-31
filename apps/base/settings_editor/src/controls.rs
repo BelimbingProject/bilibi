@@ -40,7 +40,10 @@ pub(super) fn displayed(field: &Field, image: bool) -> String {
             FieldChoices::Select(options) => {
                 label_of(options, field.value.as_str().unwrap_or_default())
             }
-            FieldChoices::MultiSelect { options, selected } => selected
+            FieldChoices::MultiSelect { options, selected }
+            | FieldChoices::TextList {
+                options, selected, ..
+            } => selected
                 .iter()
                 .map(|value| label_of(options, value))
                 .collect::<Vec<_>>()
@@ -169,15 +172,17 @@ fn choice_control(
         }
         FieldChoices::MultiSelect { options, selected } => {
             let values = draft.map(listed).unwrap_or_else(|| selected.clone());
-            render(
-                MultiSelect::new(id, name)
-                    .label(field.editor.label)
-                    .options(ui_options(options))
-                    .values(values)
-                    .placeholder("None selected")
-                    .hint("Tick values to keep, or untick all to inherit.")
-                    .wrapper_class("mb-0"),
-            )
+            multi_select(field, id, name, options, values)
+        }
+        FieldChoices::TextList {
+            options,
+            selected,
+            separators,
+        } => {
+            let values = draft
+                .map(|text| crate::choices::text_entries(text, separators))
+                .unwrap_or_else(|| selected.clone());
+            multi_select(field, id, name, options, values)
         }
         FieldChoices::Keyed(rows) => {
             let drafted = draft.map(|text| {
@@ -223,6 +228,26 @@ fn choice_control(
             render(KeyedRows { rows: body })
         }
     }
+}
+
+fn multi_select(
+    field: &Field,
+    id: &str,
+    name: &str,
+    options: &[ChoiceOption],
+    values: Vec<String>,
+) -> Result<Html> {
+    render(
+        MultiSelect::new(id, name)
+            .label(field.editor.label)
+            .options(ui_options(options))
+            .values(values)
+            .placeholder("None selected")
+            .hint("Tick values to keep, or untick all to inherit.")
+            .wrapper_class("mb-0")
+            // What will be saved is read in full before Save.
+            .wrap_chips(),
+    )
 }
 
 fn label_of(options: &[ChoiceOption], value: &str) -> String {

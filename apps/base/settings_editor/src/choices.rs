@@ -31,6 +31,13 @@ pub enum ChoiceControl {
     Select(ChoiceSource),
     /// Any number of choices for a list value.
     MultiSelect(ChoiceSource),
+    /// Any number of choices for a string value that holds them as text: the
+    /// text is split at any of `separators` and joined with the first one. A
+    /// company with no choices to offer keeps the text field.
+    TextList {
+        choices: ChoiceSource,
+        separators: &'static [char],
+    },
     /// One choice per row for a map value: the row keys, then each row's
     /// value choices.
     Keyed {
@@ -77,6 +84,11 @@ pub enum FieldChoices {
     MultiSelect {
         options: Vec<ChoiceOption>,
         selected: Vec<String>,
+    },
+    TextList {
+        options: Vec<ChoiceOption>,
+        selected: Vec<String>,
+        separators: &'static [char],
     },
     Keyed(Vec<KeyedChoice>),
 }
@@ -162,6 +174,22 @@ fn control_problem(control: &ChoiceControl, definition: &Definition) -> Option<&
                 None
             }
         }
+        ChoiceControl::TextList {
+            choices,
+            separators,
+        } => {
+            if definition.value_type != ValueType::String {
+                Some("TextList needs a string setting")
+            } else if separators.is_empty() {
+                Some("TextList needs a separator")
+            } else if !choices.valid() || !choices.fixed_without(separators) {
+                Some("has an invalid fixed choice list")
+            } else if !(default.is_null() || default.is_string()) {
+                Some("TextList needs a string or null default")
+            } else {
+                None
+            }
+        }
         ChoiceControl::Keyed { keys, values } => {
             if definition.value_type != ValueType::Array {
                 Some("Keyed needs a map setting")
@@ -176,7 +204,25 @@ fn control_problem(control: &ChoiceControl, definition: &Definition) -> Option<&
     }
 }
 
+/// The entries of a text list, in order, each once.
+pub(crate) fn text_entries(text: &str, separators: &[char]) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    text.split(separators)
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty() && seen.insert(*entry))
+        .map(str::to_owned)
+        .collect()
+}
+
 impl ChoiceSource {
+    /// A fixed choice that holds a separator would be read back as two.
+    fn fixed_without(&self, separators: &[char]) -> bool {
+        match self {
+            Self::Owner(_) => true,
+            Self::Fixed(pairs) => pairs.iter().all(|(_, value)| !value.contains(separators)),
+        }
+    }
+
     fn valid(&self) -> bool {
         match self {
             Self::Owner(_) => true,
@@ -231,6 +277,30 @@ pub(crate) async fn resolve(
                 keep_current(&mut options, value);
             }
             Some(FieldChoices::MultiSelect { options, selected })
+        }
+        ChoiceControl::TextList {
+            choices,
+            separators,
+        } => {
+            let text = match value {
+                Value::Null => "",
+                Value::String(text) => text,
+                _ => return Ok(None),
+            };
+            let mut options = read(client, scope, target, choices).await?;
+            options.retain(|option| !option.value.contains(*separators));
+            if options.is_empty() {
+                return Ok(None);
+            }
+            let selected = text_entries(text, separators);
+            for value in &selected {
+                keep_current(&mut options, value);
+            }
+            Some(FieldChoices::TextList {
+                options,
+                selected,
+                separators,
+            })
         }
         ChoiceControl::Keyed { keys, values } => {
             let stored: BTreeMap<String, String> = match value {

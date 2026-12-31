@@ -233,23 +233,21 @@ pub fn submitted(payload: &Value, field: &Field) -> Option<String> {
     let name = format!("settings[{}]", field.key);
     match field.resolved.as_ref() {
         Some(crate::choices::FieldChoices::MultiSelect { selected, .. }) => {
-            if let Some(items) = payload.get(format!("{name}[]")).and_then(Value::as_array) {
-                let posted: Vec<&str> = items
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .filter(|value| !value.is_empty())
-                    .collect();
-                let mut ordered: Vec<&str> = selected
-                    .iter()
-                    .map(String::as_str)
-                    .filter(|value| posted.contains(value))
-                    .collect();
-                ordered.extend(
-                    posted
-                        .iter()
-                        .filter(|value| !selected.iter().any(|kept| kept == *value)),
-                );
+            if let Some(ordered) = ticked(payload, &name, selected) {
                 return assembled(field, ordered.into());
+            }
+            payload
+                .get(&name)
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        }
+        Some(crate::choices::FieldChoices::TextList {
+            selected,
+            separators,
+            ..
+        }) => {
+            if let Some(ordered) = ticked(payload, &name, selected) {
+                return Some(joined(field, selected, &ordered, separators));
             }
             payload
                 .get(&name)
@@ -266,6 +264,37 @@ pub fn submitted(payload: &Value, field: &Field) -> Option<String> {
             .get(&name)
             .and_then(Value::as_str)
             .map(str::to_owned),
+    }
+}
+
+/// The values a multi-select posted: the stored ones first, in their order,
+/// then the new ones. `None` when the form carried no list.
+fn ticked<'a>(payload: &'a Value, name: &str, selected: &'a [String]) -> Option<Vec<&'a str>> {
+    let items = payload.get(format!("{name}[]")).and_then(Value::as_array)?;
+    let posted: Vec<&str> = items
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .collect();
+    let mut ordered: Vec<&str> = selected
+        .iter()
+        .map(String::as_str)
+        .filter(|value| posted.contains(value))
+        .collect();
+    ordered.extend(
+        posted
+            .iter()
+            .filter(|value| !selected.iter().any(|kept| kept == *value)),
+    );
+    Some(ordered)
+}
+
+/// The text a text list sends its owner. The same choices send the stored
+/// text as it is, so a save that changes nothing does not respell it.
+fn joined(field: &Field, selected: &[String], ordered: &[&str], separators: &[char]) -> String {
+    match &field.value {
+        Value::String(stored) if selected == ordered => stored.clone(),
+        _ => ordered.join(&separators.first().map_or_else(String::new, char::to_string)),
     }
 }
 
