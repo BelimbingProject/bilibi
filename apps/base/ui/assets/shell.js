@@ -398,6 +398,7 @@
     }
     fieldDirty(el) {
       if (el?.bilibiUnsaved) return true;
+      if (el?.matches('[data-grid-cell]') && el.closest('[data-hook="Worksheet"]')?.querySelector('[data-grid-form-rows]')) return false;
       if (!el || el.disabled || el.type === 'hidden' || el.type === 'submit' || el.type === 'button') return false;
       const key = el.id || el.name;
       const remembered = key && this.baselines.has(key) ? this.baselines.get(key) : null;

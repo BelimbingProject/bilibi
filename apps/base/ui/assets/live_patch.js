@@ -247,6 +247,7 @@
   // patches, so only hidden companions need help.
   function dirty(control) {
     if (control.bilibiUnsaved) return true;
+    if (control.matches('[data-grid-cell]') && control.closest('[data-hook="Worksheet"]')?.querySelector('[data-grid-form-rows]')) return false;
     switch (control.tagName) {
       case 'SELECT':
         return [...control.options].some((option) => option.selected !== option.defaultSelected);

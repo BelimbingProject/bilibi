@@ -446,7 +446,9 @@ if (new URLSearchParams(location.search).get('drive') === '1') {{
 
 def leave_page():
     """A sheet in a form inside the shell, whose leave guard asks before the AI chat opens."""
-    sheet = small_sheet("order", "RM", 2, [("18.90", "12")], in_form=True)
+    sheet = small_sheet("order", "RM", 2, [("18.90", "12"), ("2.50", "1000")], in_form=True).replace(
+        "<span data-grid-status></span>",
+        '<span data-grid-status></span><button type="button" data-grid-action="toggle-grouping">,</button>')
     return f"""<!doctype html>
 <meta charset="utf-8">
 <title>Worksheet leave guard</title>
@@ -477,6 +479,12 @@ setTimeout(() => {{
       price().dispatchEvent(new Event('input', {{bubbles: true}}));
     }};
     asks('untouched', false);
+    const qty = document.querySelectorAll('#order [data-grid-cell="qty"]');
+    qty[0].dispatchEvent(new FocusEvent('focusin', {{bubbles: true}}));
+    const grouped = qty[1].value;
+    document.querySelector('#order [data-grid-action="toggle-grouping"]').click();
+    if (grouped !== '1,000.00' || qty[1].value !== '1000.00') fails.push('separator=' + grouped + ' ' + qty[1].value);
+    asks('separator toggled', false);
     type('19.90');
     asks('typed', true);
     type('18.90');
