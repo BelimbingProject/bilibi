@@ -313,6 +313,18 @@ function measurePage() {
       add('echo', `Active tab${tab.id ? ' ' + tab.id : ''} repeats the next heading`);
     }
   }
+  // A summary must be readable in place, even when an ellipsis is intentional elsewhere.
+  for (const value of visible('[data-stat-value]')) {
+    if (value.scrollWidth > value.clientWidth + 1) {
+      add('cut-off', `${value.closest('[data-card]')?.id || 'Stat strip'} has a value wider than its tile`);
+    }
+  }
+  // A table notch needs its own clearance. Other cards start at the grid line.
+  for (const card of visible('[data-page] > * > [data-card]:not([data-opens-table])')) {
+    if (!getComputedStyle(card.parentElement).display.endsWith('grid')) continue;
+    const margin = parseFloat(getComputedStyle(card).marginTop);
+    if (margin > 0) add('card-gap', `${card.id || 'Card'} adds a ${margin}px top margin in a grid`);
+  }
   const cards = visible('[data-card]');
   for (const empty of visible('[data-empty-state]')) {
     const card = empty.closest('[data-card]');

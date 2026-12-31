@@ -821,7 +821,7 @@ impl ComponentsSpecimen {
             stats_three: vec![
                 StatItem::number("Total", 62),
                 StatItem::number("Active", 58),
-                StatItem::text("Current", "MY"),
+                StatItem::text("Current", "Orchard Hill Trading Company"),
             ],
             stats_amounts: vec![
                 StatItem::number("Debit", "236,304.50"),

@@ -13,7 +13,7 @@ pub enum StatKind {
 impl StatKind {
     pub fn class(&self) -> &'static str {
         match self {
-            Self::Text => "truncate text-sm",
+            Self::Text => "wrap-anywhere text-sm",
             Self::Number => "text-sm @2xs:text-base @sm:text-xl tabular-nums",
         }
     }
