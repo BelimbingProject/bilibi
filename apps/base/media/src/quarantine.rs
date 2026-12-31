@@ -32,6 +32,12 @@ pub(crate) const HANDLER: &str = "base/media.purge";
 /// Queue's backoff (2, 4, … 2,048 seconds) retries a removal for about an
 /// hour; after that the file stays purging until a manager purges it again.
 pub(crate) const MAX_ATTEMPTS: i32 = 12;
+
+pub(crate) fn display_filename(name: Option<&str>) -> &str {
+    name.map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("Unnamed file")
+}
 /// Most rows one read returns, newest first.
 pub const MAX_LISTED: i64 = 1_000;
 /// The most matching files one read counts or skips. A larger result says so
@@ -383,6 +389,18 @@ impl Media {
     ) -> Result<Value> {
         authorize_key(tx.sql(), scope, MANAGE).await?;
         let row = self.lock_stored(tx, scope.tenant(), id).await?;
+        if !row.purged
+            && !row.purge_requested
+            && !matches!(
+                row.asset.scan_state,
+                ScanState::Infected | ScanState::Failed
+            )
+        {
+            return Err(Error::NotPurgeable);
+        }
+        scope
+            .confirm_deletion(display_filename(row.asset.original_filename.as_deref()))
+            .map_err(bilibi_database::Error::from)?;
         let tenant = scope.tenant();
         let removal = json!({"asset_id": id});
         if row.purged {
@@ -391,12 +409,6 @@ impl Media {
         if row.purge_requested {
             self.enqueue_as(tx, tenant, PURGER, WORKER, removal).await?;
             return Ok(verdict(&row));
-        }
-        if !matches!(
-            row.asset.scan_state,
-            ScanState::Infected | ScanState::Failed
-        ) {
-            return Err(Error::NotPurgeable);
         }
         let old = verdict(&row);
         let updated = tx

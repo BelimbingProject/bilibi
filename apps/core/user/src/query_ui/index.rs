@@ -50,6 +50,7 @@ pub(super) struct Index {
     list: ListState,
     columns: KeptColumns,
     pending: Option<DeleteTarget>,
+    phrase_error: String,
     success: String,
     /// What the page a redirect lands on shows.
     landing: Option<(StatusKind, String)>,
@@ -88,6 +89,7 @@ impl Index {
             list: parse(query, SPEC.clone())?,
             columns,
             pending: None,
+            phrase_error: String::new(),
             success: String::new(),
             landing: None,
             error: String::new(),
@@ -132,6 +134,7 @@ impl Index {
             "request_delete" | "duplicate" => {
                 let (id, version) = rendered_target(get("query"))?;
                 if kind == "request_delete" {
+                    self.phrase_error.clear();
                     match self
                         .pages
                         .review_delete(db, scope, credential, id, version)
@@ -161,17 +164,23 @@ impl Index {
                     }
                 }
             }
-            "cancel_delete" => self.pending = None,
+            "cancel_delete" => {
+                self.pending = None;
+                self.phrase_error.clear();
+            }
             "delete" => {
                 if let Some(query) = self
                     .pending
                     .take_if(|query| query.matches_confirmation(get("key")))
                 {
+                    let call_scope = scope
+                        .clone()
+                        .presenting_deletion_phrase(ConfirmPhrase::posted(value));
                     match self
                         .pages
                         .write(
                             db,
-                            scope,
+                            &call_scope,
                             credential,
                             kind,
                             operations::DELETE,
@@ -180,7 +189,12 @@ impl Index {
                         .await
                     {
                         Ok(_) => {
+                            self.phrase_error.clear();
                             self.success = format!("Query “{}” was deleted.", query.name);
+                        }
+                        Err(AgentError::Backend(Error::Refused(line))) => {
+                            self.phrase_error = line;
+                            self.pending = Some(query);
                         }
                         Err(error) => self.error = write_message(error, "delete")?,
                     }
@@ -261,6 +275,7 @@ impl LiveState<Scope, Error> for Index {
                 found,
                 editor,
                 self.pending.as_ref(),
+                &self.phrase_error,
                 &self.success,
                 &self.error,
             )

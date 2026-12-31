@@ -505,6 +505,7 @@ impl Telemetry {
         if before.version != version {
             return Err(Error::Conflict);
         }
+        scope.confirm_deletion(&before.name)?;
         let old = before.facts();
         tx.mutate(move |sql| {
             Box::pin(async move {

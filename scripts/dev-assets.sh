@@ -10,7 +10,7 @@ mkdir -p "$out"
 # Copy each script under the name the app reads. The app still concatenates the
 # hook bundle and writes the live limits, exactly as for the embedded copies.
 for file in hooks.js code_input.js colour_input.js combobox.js secrets.js \
-    disclosure.js widgets.js step_up_code.js clipboard.js date_input.js \
+    disclosure.js widgets.js step_up_code.js confirm_phrase.js clipboard.js date_input.js \
     filter_sheet.js switch_input.js chat.js chart_fit.js inline.js upload.js \
     tiling.js drops.js flex_table.js worksheet.js datetime.js calendar.js \
     board.js app_frame.js shell.js ui.js live.js live_replies.js live_patch.js \

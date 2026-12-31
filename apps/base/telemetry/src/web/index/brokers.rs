@@ -8,9 +8,9 @@ use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::DisplayContext;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    params, ActionLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Field,
-    FlexRow, FlexTable, Fold, Form, Html, IconButton, InputKind, Modal, Pagination, SecretInput,
-    StatusKind, Toggle, SECRET_MASK,
+    params, ActionLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card,
+    ConfirmPhrase, Field, FlexRow, FlexTable, Fold, Form, Html, IconButton, InputKind, Modal,
+    Pagination, SecretInput, StatusKind, Toggle, SECRET_MASK,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -27,6 +27,7 @@ pub(super) struct Draft {
 /// Why a contract did not do what was asked.
 enum Refused {
     Fields(BTreeMap<String, Vec<String>>),
+    Phrase(String),
     Message(String),
 }
 
@@ -40,6 +41,7 @@ fn outcome(
             error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
         )) => return Err(error),
         Err(ContractError::InvalidInput(fields)) => Err(Refused::Fields(fields)),
+        Err(ContractError::Backend(Error::Refused(message))) => Err(Refused::Phrase(message)),
         Err(error) => Err(Refused::Message(match error {
             ContractError::Forbidden | ContractError::Backend(Error::Forbidden) => {
                 bilibi_ui::forbidden("change brokers")
@@ -182,7 +184,9 @@ impl Index {
     fn report(&mut self, result: std::result::Result<(), Refused>, done: String) {
         self.flash = Some(match result {
             Ok(()) => (StatusKind::Success, done),
-            Err(Refused::Message(message)) => (StatusKind::Error, message),
+            Err(Refused::Message(message) | Refused::Phrase(message)) => {
+                (StatusKind::Error, message)
+            }
             Err(Refused::Fields(fields)) => (
                 StatusKind::Error,
                 fields.into_values().flatten().collect::<Vec<_>>().join(" "),
@@ -280,7 +284,7 @@ impl Index {
                 draft.errors = errors;
                 self.draft = Some(draft);
             }
-            Err(Refused::Message(message)) => {
+            Err(Refused::Message(message) | Refused::Phrase(message)) => {
                 self.flash = Some((StatusKind::Error, message));
                 self.draft = Some(draft);
             }
@@ -359,22 +363,35 @@ impl Index {
             }
             "request_remove" => {
                 self.flash = None;
+                self.phrase_error.clear();
                 self.delete = self.find(db, scope, get("key").unwrap_or_default()).await?;
             }
-            "cancel_remove" => self.delete = None,
+            "cancel_remove" => {
+                self.delete = None;
+                self.phrase_error.clear();
+            }
             "remove" => {
                 if let Some(broker) = self.delete.take() {
+                    let call_scope = scope
+                        .clone()
+                        .presenting_deletion_phrase(ConfirmPhrase::posted(value));
                     let result = self
                         .submit(
                             db,
-                            scope,
+                            &call_scope,
                             credential,
                             "remove",
                             "base.telemetry.broker.delete",
                             json!({"id": broker.id, "version": broker.version}),
                         )
                         .await?;
-                    self.report(result, format!("{} was deleted.", broker.name));
+                    match result {
+                        Err(Refused::Phrase(message)) => {
+                            self.phrase_error = message;
+                            self.delete = Some(broker);
+                        }
+                        other => self.report(other, format!("{} was deleted.", broker.name)),
+                    }
                 }
             }
             _ => return Err(Error::Invalid),

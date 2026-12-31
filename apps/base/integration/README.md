@@ -168,7 +168,7 @@ status, user and agent ids, exact status, actor, UTC `since` and exclusive
 `until`) and page sizes 25/50/100/300. Deletion is an audited mutation
 (`base/integration.exchange`) carrying metadata only.
 
-AI Connect shares the same paths through `base.integration.exchange.list` (page sizes 25, 50, or 100; AI Connect caps `page_size` at 100), `base.integration.exchange.get`, `base.integration.exchange.payload`, and `base.integration.exchange.delete` (`Pending::None` on `base/integration.pages` for `/system/api-exchanges/{id}` deletion).
+AI Connect shares the read paths through `base.integration.exchange.list` (page sizes 25, 50, or 100; AI Connect caps `page_size` at 100), `base.integration.exchange.get` and `base.integration.exchange.payload`. `base.integration.exchange.delete` (`Pending::None` on `base/integration.pages` for `/system/api-exchanges/{id}` deletion) cannot be undone and requires a person presenting the typed confirmation phrase; AI Connect calls are refused.
 
 `list` never counts or skips the whole log. It counts a filter's rows up to `LIST_CAP` (10,000); past that `Page::more` is set and the pager reads "of 10000+ results" (`PageCounts::or_more`). Pages stop at the cap, so the skip is bounded too: older rows are reached by narrowing the period or the search. A tenant's read is an equality on `tenant_id`, which the timeline index serves; only the operator's every-tenant read names no tenant.
 

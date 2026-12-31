@@ -237,6 +237,22 @@ impl WriteHandler for Write {
     fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
         Some(bilibi_agent_api::ResultPage::fixed(crate::web::INDEX))
     }
+    fn check_review_draft<'a>(
+        &'a self,
+        _client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        _input: &'a Value,
+        _review_schema: &'a mut Value,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = bilibi_agent_api::Result<()>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            if matches!(self, Self::Delete) && !scope.person_acting() {
+                return Err(Error::from(bilibi_tenancy::DeletionRefusal::NotAPerson).into());
+            }
+            Ok(())
+        })
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -280,6 +296,9 @@ impl WriteHandler for Write {
                         .map_err(found)?;
                     if current.version != number(input, "version")? {
                         return Err(Error::Conflict.into());
+                    }
+                    if !scope.person_acting() {
+                        return Err(Error::from(bilibi_tenancy::DeletionRefusal::NotAPerson).into());
                     }
                     json!({
                         "summary": format!("Delete the broker “{}”", current.name),

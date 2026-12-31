@@ -19,7 +19,7 @@ use bilibi_module_registry::{
 use bilibi_security::Scope;
 use bilibi_ui::{
     page::{LiveState, MountFuture, Page, PageBody, PageFuture, PageRequest},
-    Html, ListSpec, ListState, StatusKind,
+    ConfirmDialog, ConfirmPhrase, Html, ListSpec, ListState, StatusKind,
 };
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc};

@@ -31,9 +31,9 @@ use bilibi_ui::{
         PageFuture, PageRequest,
     },
     params, Alert, Badge, BadgeKind, BuiltinColumn, Card, ColumnType, ColumnsOutcome,
-    FilterToolbar, FlashMap, FlexRow, FlexTable, Header, Html, IconButton, IconKind, Instant,
-    ListColumns, ListSpec, ListState, PageCounts, Pagination, RowMode, StatusKind, Tab, TableEmpty,
-    Tabs, ToolbarControl, NO_FLASH,
+    ConfirmDialog, ConfirmPhrase, FilterToolbar, FlashMap, FlexRow, FlexTable, Header, Html,
+    IconButton, IconKind, Instant, ListColumns, ListSpec, ListState, PageCounts, Pagination,
+    RowMode, StatusKind, Tab, TableEmpty, Tabs, ToolbarControl, NO_FLASH,
 };
 use jiff::Timestamp;
 use serde_json::{json, Value};
@@ -150,16 +150,6 @@ struct When<'a> {
     i: Instant,
 }
 
-/// The purge confirmation, opening with the installation it purges on.
-#[derive(Template)]
-#[template(
-    source = r#"{% import "dialog.html" as dialog %}{% call dialog::confirm_dialog(id="media-quarantine-purge-confirm", consequence=consequence, detail="This cannot be undone.", confirm="Delete file", working="Deleting…", confirm_event="purge", cancel_event="cancel_purge") %}{% endcall %}"#,
-    ext = "html"
-)]
-struct PurgeConfirm<'a> {
-    consequence: &'a str,
-}
-
 #[derive(Template)]
 #[template(path = "media_quarantine.html")]
 struct IndexView<'a> {
@@ -183,6 +173,7 @@ struct Index {
     /// The files last shown: a request names one of these.
     rows: Vec<crate::QuarantinedFile>,
     request: Option<Request>,
+    phrase_error: String,
     flash: Option<(StatusKind, String)>,
 }
 
@@ -212,6 +203,7 @@ impl Index {
             rows_changed: true,
             rows: Vec::new(),
             request: None,
+            phrase_error: String::new(),
             flash: None,
         })
     }
@@ -343,8 +335,15 @@ impl Index {
                 format!("{name} is being scanned again. It stays unavailable until the scanner calls it clean."),
             ),
             Ok(_) => self.flash(StatusKind::Success, format!("Deleting {name}.")),
-            Err(ContractError::Backend(error @ (Error::StepUpRequired { .. } | Error::Unauthorized))) => {
-                return Err(error)
+            Err(ContractError::Backend(
+                error @ (Error::StepUpRequired { .. } | Error::Unauthorized),
+            )) => return Err(error),
+            Err(ContractError::Backend(Error::Refused(message))) if event == "purge" => {
+                self.phrase_error = message;
+                self.request = Some(Request {
+                    id,
+                    name: name.to_owned(),
+                });
             }
             Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
                 self.flash(StatusKind::Error, bilibi_ui::forbidden("manage quarantined files"))
@@ -414,14 +413,28 @@ impl Index {
                     name: display_name(row).to_owned(),
                 }) {
                     self.flash = None;
+                    self.phrase_error.clear();
                     self.request = Some(request);
                 }
             }
-            "cancel_purge" => self.request = None,
+            "cancel_purge" => {
+                self.request = None;
+                self.phrase_error.clear();
+            }
             "purge" => {
                 if let Some(request) = self.request.take() {
-                    self.act(db, scope, credential, "purge", request.id, &request.name)
-                        .await?;
+                    let call_scope = scope
+                        .clone()
+                        .presenting_deletion_phrase(ConfirmPhrase::posted(value));
+                    self.act(
+                        db,
+                        &call_scope,
+                        credential,
+                        "purge",
+                        request.id,
+                        &request.name,
+                    )
+                    .await?;
                 }
             }
             _ => return Err(Error::Invalid),
@@ -617,10 +630,24 @@ impl Index {
         })?;
         let dialog = match &self.request {
             Some(request) => {
-                let consequence = format!("Delete {}?", request.name);
-                render(PurgeConfirm {
+                let consequence = format!("Delete “{}”?", request.name);
+                ConfirmDialog {
+                    id: "media-quarantine-purge-confirm",
                     consequence: &consequence,
-                })?
+                    detail: "The file is removed for good, while its scan record stays.",
+                    confirm: "Delete file",
+                    working: "Deleting…",
+                    confirm_event: "purge",
+                    cancel_event: "cancel_purge",
+                }
+                .typed(
+                    &ConfirmPhrase::new(
+                        "media-quarantine-purge-phrase",
+                        bilibi_tenancy::deletion_phrase(&request.name),
+                    )
+                    .error(&self.phrase_error),
+                )
+                .map_err(|_| Error::Internal)?
             }
             None => Html::EMPTY,
         };
@@ -645,7 +672,7 @@ impl Index {
 }
 
 fn display_name(file: &crate::QuarantinedFile) -> &str {
-    file.original_filename.as_deref().unwrap_or("Unnamed file")
+    crate::quarantine::display_filename(file.original_filename.as_deref())
 }
 
 fn instant(display: &DisplayContext, at: i64) -> Instant {

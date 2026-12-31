@@ -121,10 +121,18 @@ impl Write {
             Self::Duplicate => {
                 json!({"source": receipt(&old), "new": old.copy_input().canonical()})
             }
-            Self::Delete => json!({
-                "query": receipt(&old),
-                "consequence": format!("Delete the saved query “{}”.", old.name),
-            }),
+            Self::Delete => {
+                if !scope.person_acting() {
+                    return Err(bilibi_database::Error::from(
+                        bilibi_tenancy::DeletionRefusal::NotAPerson,
+                    )
+                    .into());
+                }
+                json!({
+                    "query": receipt(&old),
+                    "consequence": format!("Delete the saved query “{}”.", old.name),
+                })
+            }
         };
         Ok(preview.into())
     }
@@ -170,6 +178,25 @@ impl WriteHandler for Write {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         bilibi_agent_api::preview_on(self, client, scope, input)
+    }
+    fn check_review_draft<'a>(
+        &'a self,
+        _client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        _input: &'a Value,
+        _review_schema: &'a mut Value,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = bilibi_agent_api::Result<()>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            if matches!(self, Self::Delete) && !scope.person_acting() {
+                return Err(bilibi_database::Error::from(
+                    bilibi_tenancy::DeletionRefusal::NotAPerson,
+                )
+                .into());
+            }
+            Ok(())
+        })
     }
     fn commit<'a>(
         &'a self,

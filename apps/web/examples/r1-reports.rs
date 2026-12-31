@@ -2026,8 +2026,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         matches!(refused, Err(ReportError::Forbidden | ReportError::NotOwner)),
         format!("{refused:?}"),
     );
-    write(&boundary, &manager, "reports.delete", async |tx| {
-        reports.delete(tx, &manager, id, 3).await
+    let current = reports.get(db, &manager, id).await?;
+    let manager_delete = manager
+        .clone()
+        .presenting_deletion_phrase(&bilibi_tenancy::deletion_phrase(&current.name));
+    write(&boundary, &manager_delete, "reports.delete", async |tx| {
+        reports.delete(tx, &manager_delete, id, 3).await
     })
     .await?;
     let shares: i64 = client

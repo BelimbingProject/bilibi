@@ -18,8 +18,8 @@ use bilibi_ui::{
     choices,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, ActionLink, Alert, BackLink, Badge, BadgeKind, Button, ButtonVariant, Card,
-    ColumnsOutcome, ConfirmDialog, Fact, Facts, Field, FlashMap, Header, Html, IconButton,
-    IconKind, InputKind, ListColumns, MultiSelect, StatusKind, Tab, Tabs,
+    ColumnsOutcome, ConfirmDialog, ConfirmPhrase, Fact, Facts, Field, FlashMap, Header, Html,
+    IconButton, IconKind, InputKind, ListColumns, MultiSelect, StatusKind, Tab, Tabs,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -175,6 +175,7 @@ pub(crate) struct Show {
     /// the same bounds, are not offered; Prepare is.
     too_heavy: bool,
     confirm: Option<Confirm>,
+    phrase_error: String,
     flash: Option<(StatusKind, String)>,
     schedule: schedule::Draft,
 }
@@ -310,6 +311,7 @@ impl Show {
             as_rows: false,
             too_heavy: false,
             confirm: None,
+            phrase_error: String::new(),
             flash: None,
             schedule: schedule::Draft::default(),
         };
@@ -656,9 +658,13 @@ impl Show {
             }
             "request_copy" => self.confirm = Some(Confirm::Copy),
             "request_delete" if report.owned => {
+                self.phrase_error.clear();
                 self.confirm = Some(Confirm::Delete(shown.unwrap_or(report.version)))
             }
-            "cancel_confirm" => self.confirm = None,
+            "cancel_confirm" => {
+                self.phrase_error.clear();
+                self.confirm = None;
+            }
             "copy" if self.confirm == Some(Confirm::Copy) => {
                 self.confirm = None;
                 match self
@@ -690,11 +696,14 @@ impl Show {
                 let Some(Confirm::Delete(version)) = self.confirm.take() else {
                     return Ok(None);
                 };
+                let call_scope = scope
+                    .clone()
+                    .presenting_deletion_phrase(ConfirmPhrase::posted(value));
                 match self
                     .pages
                     .submit(
                         db,
-                        scope,
+                        &call_scope,
                         credential,
                         "delete",
                         "base.reports.delete",
@@ -707,6 +716,10 @@ impl Show {
                             super::INDEX.into(),
                             Some(format!("{} was deleted.", report.name)),
                         )));
+                    }
+                    Err(bilibi_agent_api::Error::Backend(Error::Refused(line))) => {
+                        self.phrase_error = line;
+                        self.confirm = Some(Confirm::Delete(version));
                     }
                     Err(error) => self.refused(refusal(error, "change this report")?),
                 }
@@ -961,15 +974,29 @@ impl Show {
                 cancel_event: "cancel_confirm",
             }.destructive())?,
             Some(Confirm::Delete(_)) => {
-                let consequence = format!("Delete {}?", report.name);
-                render(ConfirmDialog{ id: "report-delete-confirm",
+                let consequence = format!("Delete “{}”?", report.name);
+                let detail = if !report.shared_with_everyone && report.role_ids.is_empty() {
+                    "This cannot be undone."
+                } else {
+                    "It is removed for everyone it is shared with and cannot be restored."
+                };
+                ConfirmDialog {
+                    id: "report-delete-confirm",
                     consequence: &consequence,
-                    detail: "It disappears for everyone it is shared with. This cannot be undone.",
+                    detail,
                     confirm: "Delete",
                     working: "Deleting…",
                     confirm_event: "delete",
                     cancel_event: "cancel_confirm",
-                }.destructive())?
+                }
+                .typed(
+                    &ConfirmPhrase::new(
+                        "report-delete-phrase",
+                        bilibi_tenancy::deletion_phrase(&report.name),
+                    )
+                    .error(&self.phrase_error),
+                )
+                .map_err(|_| Error::Internal)?
             }
             None => Html::EMPTY,
         };

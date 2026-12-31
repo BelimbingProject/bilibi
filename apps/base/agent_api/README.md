@@ -510,6 +510,7 @@ For reviews after AI switches workspace, see [browser review access](#editable-w
 | Approve OAuth access or submit an AI review | The person supplies consent through their browser or review card. |
 | Enter a sign-in or step-up code | The account holder supplies proof directly. |
 | Approve a permanent deletion | [The person types the phrase naming it](../workflow/README.md#approving-a-permanent-deletion). |
+| Permanently delete a record | Deleting a telemetry broker, API exchange record, quarantined file, shared workspace, shared report, saved query or company department cannot be undone, so the person types the confirmation phrase on the page; AI Connect plans, commits and review cards are refused. |
 | Enter or leave impersonation | ADR 01 reserves impersonation for the browser. |
 | Sign out | The browser ends its own session. Session administration remains an ADR 01 gap. |
 | Save preferences, toggle or reorder pins | These change the signed-in person's view state. |

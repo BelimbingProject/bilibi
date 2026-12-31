@@ -226,6 +226,25 @@ impl WriteHandler for Write {
     fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
         Some(bilibi_agent_api::ResultPage::fixed("/system/api-exchanges"))
     }
+    fn check_review_draft<'a>(
+        &'a self,
+        _client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        _input: &'a Value,
+        _review_schema: &'a mut Value,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = bilibi_agent_api::Result<()>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            if !scope.person_acting() {
+                return Err(bilibi_database::Error::from(
+                    bilibi_tenancy::DeletionRefusal::NotAPerson,
+                )
+                .into());
+            }
+            Ok(())
+        })
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -246,6 +265,12 @@ impl WriteHandler for Write {
                 .get(sql, scope, &id)
                 .await
                 .map_err(map_db_error)?;
+            if !scope.person_acting() {
+                return Err(bilibi_database::Error::from(
+                    bilibi_tenancy::DeletionRefusal::NotAPerson,
+                )
+                .into());
+            }
             let mut value = summary_json(&summary)?;
             let status_text = summary
                 .response_status

@@ -13,9 +13,9 @@ use bilibi_ui::{
     list_state::FILTERS_FORM,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, Subscription},
     params, BuiltinColumn, Button, ButtonVariant, Card, ColumnsOutcome, ConfirmDialog,
-    CreateButton, EmptyState, FilterToolbar, FlexRow, FlexTable, Header, Html, ListColumns,
-    ListSpec, ListState, PageCounts, Pagination, RecordLink, SortDir, Tab, TableEmpty, Tabs,
-    ToolbarControl,
+    ConfirmPhrase, CreateButton, EmptyState, FilterToolbar, FlexRow, FlexTable, Header, Html,
+    ListColumns, ListSpec, ListState, PageCounts, Pagination, RecordLink, SortDir, Tab, TableEmpty,
+    Tabs, ToolbarControl,
 };
 use brokers::{broker_columns, Draft};
 use serde_json::Value;
@@ -89,6 +89,7 @@ pub(super) struct Index {
     rows: usize,
     draft: Option<Draft>,
     delete: Option<Broker>,
+    phrase_error: String,
     flash: Flash,
 }
 
@@ -133,6 +134,7 @@ impl Index {
             rows: 0,
             draft: None,
             delete: None,
+            phrase_error: String::new(),
             flash: None,
         })
     }
@@ -279,18 +281,25 @@ impl Index {
             }
         }
         if let Some(broker) = &self.delete {
-            parts.push(render(
+            parts.push(
                 ConfirmDialog {
                     id: "telemetry-broker-delete",
                     consequence: &format!("Delete “{}”?", broker.name),
-                    detail: "Machines and history from this broker are deleted for good.",
+                    detail: "Machines and history from this broker cannot be recovered.",
                     confirm: "Delete",
                     working: "Deleting…",
                     confirm_event: "remove",
                     cancel_event: "cancel_remove",
                 }
-                .destructive(),
-            )?);
+                .typed(
+                    &ConfirmPhrase::new(
+                        "telemetry-broker-delete-phrase",
+                        bilibi_tenancy::deletion_phrase(&broker.name),
+                    )
+                    .error(&self.phrase_error),
+                )
+                .map_err(|_| Error::Internal)?,
+            );
         } else if let Some(draft) = &self.draft {
             parts.push(self.dialog(draft)?);
         }

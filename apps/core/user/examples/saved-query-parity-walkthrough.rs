@@ -82,6 +82,13 @@ impl Doors<'_> {
             let reviewed = &preview["results"][0]["preview"]["result"]["query"];
             assert_eq!(reviewed["id"], input["query_id"]);
             assert_eq!(reviewed["version"], input["version"]);
+            let name = reviewed["name"].as_str().unwrap_or_default();
+            let call_scope = self
+                .browser
+                .clone()
+                .presenting_deletion_phrase(&bilibi_tenancy::deletion_phrase(name));
+            let mut call = self.page_call(event, contract);
+            call.scope = &call_scope;
             let result = self.pages.commit(db, &call, input).await?;
             Ok(result["results"][0]["result"]["result"].clone())
         } else {
@@ -376,11 +383,20 @@ async fn check_overlapping_delete_reviews(
         .ok_or("missing live query list")?;
     let first_key = format!("{}:{}", first["id"], first["version"]);
     let second_key = format!("{}:{}", second["id"], second["version"]);
+    let first_name = first["name"].as_str().ok_or("missing first query name")?;
+    let phrase = bilibi_tenancy::deletion_phrase(first_name);
     for (event, dialog_open) in [
         (json!({"type":"request_delete","query":first_key}), true),
         (json!({"type":"request_delete","query":second_key}), true),
-        (json!({"type":"delete","key":second_key}), true),
-        (json!({"type":"delete","key":first_key}), false),
+        (
+            json!({"type":"delete","key":second_key,"deletion_phrase":phrase}),
+            true,
+        ),
+        (json!({"type":"delete","key":first_key}), true),
+        (
+            json!({"type":"delete","key":first_key,"deletion_phrase":phrase}),
+            false,
+        ),
     ] {
         let reply = list
             .update(LiveRequest {
@@ -393,13 +409,13 @@ async fn check_overlapping_delete_reviews(
         assert_eq!(
             reply
                 .html
-                .contains(&format!("data-value-key=\"{first_key}\"")),
+                .contains(&format!("name=\"key\" value=\"{first_key}\"")),
             dialog_open,
-            "the shared confirm button must keep the first reviewed target",
+            "the shared confirm form must keep the first reviewed target",
         );
         assert!(!reply
             .html
-            .contains(&format!("data-value-key=\"{second_key}\"")));
+            .contains(&format!("name=\"key\" value=\"{second_key}\"")));
     }
     let client = db.get().await?;
     let ids = [
@@ -615,8 +631,24 @@ async fn main() -> Result<()> {
             .await?["deleted"],
         true
     );
+    let refused_delete = plans
+        .preview(
+            db,
+            doors.connection,
+            &[PlannedOperation {
+                key: DELETE.into(),
+                input: target(&updated_agent),
+            }],
+        )
+        .await?;
+    assert_eq!(refused_delete["valid"], false, "{refused_delete}");
+    assert!(refused_delete["results"][0]["error"]["reason"]
+        .as_str()
+        .is_some_and(|reason| reason.starts_with(bilibi_tenancy::ONLY_A_PERSON)));
     assert_eq!(
-        doors.agent(db, DELETE, target(&updated_agent)).await?["deleted"],
+        doors
+            .browser(db, "delete", DELETE, target(&updated_agent))
+            .await?["deleted"],
         true
     );
     let browser_history = history(db, &browser, &browser_query).await?;
@@ -788,15 +820,24 @@ async fn main() -> Result<()> {
         ("duplicate", DUPLICATE, target(&renamed)),
         ("delete", DELETE, target(&renamed)),
     ];
-    for (_, key, input) in &actions {
+    for (event, key, input) in &actions {
+        let page_preview = pages
+            .preview(db, &doors.page_call(event, key), input.clone())
+            .await?;
+        assert_eq!(page_preview["valid"], true);
         let operation = PlannedOperation {
             key: (*key).into(),
             input: input.clone(),
         };
-        assert_eq!(
-            plans.preview(db, &connection, &[operation]).await?["valid"],
-            true
-        );
+        let ai_preview = plans.preview(db, &connection, &[operation]).await?;
+        if *key == DELETE {
+            assert_eq!(ai_preview["valid"], false);
+            assert!(ai_preview["results"][0]["error"]["reason"]
+                .as_str()
+                .is_some_and(|reason| reason.starts_with(bilibi_tenancy::ONLY_A_PERSON)));
+        } else {
+            assert_eq!(ai_preview["valid"], true);
+        }
     }
     let empty = HashMap::new();
     let new_path = HashMap::from([("slug".into(), "_new".into())]);

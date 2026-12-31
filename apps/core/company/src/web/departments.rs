@@ -21,8 +21,8 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, Alert, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Choice,
-    ConfirmDialog, FlashMap, FlexRow, FlexTable, Html, IconButton, ListColumns, Modal, Restricted,
-    SectionHeading, StatusKind, TableEmpty,
+    ConfirmDialog, ConfirmPhrase, FlashMap, FlexRow, FlexTable, Html, IconButton, ListColumns,
+    Modal, Restricted, SectionHeading, StatusKind, TableEmpty,
 };
 use serde_json::Value;
 use std::{collections::HashMap, sync::Arc};
@@ -126,6 +126,7 @@ pub(super) struct Departments {
     shown: Option<Shown>,
     dialog: Option<Dialog>,
     pending_delete: Option<Department>,
+    phrase_error: String,
 }
 
 pub(super) fn builtins() -> Vec<BuiltinColumn> {
@@ -165,6 +166,7 @@ impl Departments {
             shown: None,
             dialog: None,
             pending_delete: None,
+            phrase_error: String::new(),
         })
     }
 
@@ -452,17 +454,27 @@ impl Departments {
         match self.department(id) {
             Some(department) => {
                 self.flash.clear();
+                self.phrase_error.clear();
                 self.pending_delete = Some(department);
             }
             None => self.flash.put(StatusKind::Error, NOT_FOUND),
         }
     }
-    async fn delete(&mut self, db: &mut Db, scope: &Scope, credential: &str) -> Result<()> {
+    async fn delete(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         let Some(department) = self.pending_delete.take() else {
             return Ok(());
         };
+        let call_scope = scope
+            .clone()
+            .presenting_deletion_phrase(ConfirmPhrase::posted(value));
         let call = Call {
-            scope,
+            scope: &call_scope,
             credential,
             service: "core/company.pages",
             event: "delete",
@@ -477,7 +489,14 @@ impl Departments {
             )
             .await
         {
-            Ok(_) => self.flash.put(StatusKind::Success, "Department removed."),
+            Ok(_) => {
+                self.phrase_error.clear();
+                self.flash.put(StatusKind::Success, "Department removed.");
+            }
+            Err(ContractError::Backend(Error::Refused(line))) => {
+                self.phrase_error = line;
+                self.pending_delete = Some(department);
+            }
             Err(ContractError::NotFound | ContractError::Backend(Error::NotFound)) => {
                 self.flash.put(
                     StatusKind::Error,
@@ -847,17 +866,23 @@ impl Departments {
             None => Html::EMPTY,
         };
         let confirm = match &self.pending_delete {
-            Some(department) => render(&(ConfirmDialog{ id: "delete-dept-confirm",
-                consequence: &format!(
-                    "The {} department will be removed from this company.",
-                    department.type_name
-                ),
-                detail: "People assigned to it keep their records but lose this department. This cannot be undone.",
-                confirm: "Remove",
-                working: "Removing…",
+            Some(department) => ConfirmDialog {
+                id: "delete-dept-confirm",
+                consequence: &format!("Delete “{}” department?", department.type_name),
+                detail: "People keep their records, and the department cannot be restored.",
+                confirm: "Delete",
+                working: "Deleting…",
                 confirm_event: "delete",
                 cancel_event: "cancel_delete",
-            }.destructive()))?,
+            }
+            .typed(
+                &ConfirmPhrase::new(
+                    "delete-dept-phrase",
+                    bilibi_tenancy::deletion_phrase(&department.type_name),
+                )
+                .error(&self.phrase_error),
+            )
+            .map_err(|_| Error::Internal)?,
             None => Html::EMPTY,
         };
         View {
@@ -953,10 +978,11 @@ impl LiveState<Scope, Error> for Departments {
                         }
                         "cancel_delete" => {
                             self.pending_delete = None;
+                            self.phrase_error.clear();
                             requery = false;
                         }
                         "delete" => {
-                            self.delete(request.db, request.scope, request.credential)
+                            self.delete(request.db, request.scope, request.credential, event)
                                 .await?
                         }
                         "edit_head" => {

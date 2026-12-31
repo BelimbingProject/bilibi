@@ -246,13 +246,30 @@ async fn purge(
     scope: &Scope,
     id: i64,
 ) -> bilibi_media::Result<Value> {
+    let name = client
+        .query_opt(
+            "SELECT original_filename FROM base_media_assets WHERE id=$1",
+            &[&id],
+        )
+        .await
+        .ok()
+        .flatten()
+        .and_then(|row| row.get::<_, Option<String>>(0));
+    let scope = scope
+        .clone()
+        .presenting_deletion_phrase(&bilibi_tenancy::deletion_phrase(
+            name.as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Unnamed file"),
+        ));
     let mut tx = boundary
         .begin(
             client,
             scope.mutation_context("base.media.quarantine.purge"),
         )
         .await?;
-    match media.purge(&mut tx, scope, id).await {
+    match media.purge(&mut tx, &scope, id).await {
         Ok(facts) => {
             tx.commit().await?;
             Ok(facts)
