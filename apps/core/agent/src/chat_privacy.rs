@@ -54,9 +54,60 @@ fn about_person(n: usize) -> String {
     )
 }
 
-/// The messages about the person `$2` and the replies to them.
-fn linked() -> String {
-    format!("tenant_id=$1 AND erased_at IS NULL AND {}", about_person(2))
+const LIVE: &str = "erased_at IS NULL";
+
+/// Messages `m` an erasure still acts on: live ones, and erased ones whose text
+/// a held title still copies.
+fn erasable() -> String {
+    format!(
+        "({LIVE} OR EXISTS (SELECT 1 FROM core_agent_chat_conversations c WHERE c.title_derived AND {TITLE_SOURCE}))"
+    )
+}
+
+/// The messages about the person `$2` and the replies to them, among `state`.
+fn linked(state: &str) -> String {
+    format!("tenant_id=$1 AND {state} AND {}", about_person(2))
+}
+
+/// Messages about the records `$3` of kind `$2`, or about one merged into them,
+/// and the replies to them, among `state`.
+fn about_records(state: &str) -> String {
+    let survivors = Records::survivors_sql();
+    format!(
+        "tenant_id=$1 AND {state} AND about_kind=$2 AND (about_id=ANY($3) OR about_id IN \
+         (SELECT r.from_id FROM ({survivors}) r WHERE r.tenant_id=$1 AND r.kind=$2 AND r.to_id=ANY($3)))"
+    )
+}
+
+/// The export entries of the messages `ids`, oldest first.
+async fn exported_messages(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    ids: &[i64],
+) -> Result<Vec<Value>> {
+    Ok(client
+        .query(
+            "SELECT seq, id, conversation_id, direction, status, body, created_at::text, page_context \
+             FROM core_agent_chat_messages \
+             WHERE tenant_id=$1 AND seq=ANY($2) AND erased_at IS NULL \
+             ORDER BY seq",
+            &[&tenant, &ids],
+        )
+        .await?
+        .iter()
+        .map(|row| {
+            json!({
+                "seq": row.get::<_, i64>(0),
+                "message_id": row.get::<_, String>(1),
+                "conversation_id": row.get::<_, String>(2),
+                "direction": row.get::<_, String>(3),
+                "status": row.get::<_, String>(4),
+                "body": row.get::<_, String>(5),
+                "created_at": row.get::<_, String>(6),
+                "page_context": row.get::<_, Option<Value>>(7),
+            })
+        })
+        .collect())
 }
 
 /// The messages a request acts on: those about its person, and those the
@@ -65,14 +116,15 @@ async fn message_ids(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
     subject: &Subject,
+    state: &str,
 ) -> Result<Vec<i64>> {
     let mut ids = subject.confirmed_ids(KIND);
     ids.extend(
         client
             .query(
                 &format!(
-                    "SELECT seq FROM core_agent_chat_messages WHERE {}",
-                    linked()
+                    "SELECT seq FROM core_agent_chat_messages m WHERE {}",
+                    linked(state)
                 ),
                 &[&scope.tenant(), &subject.person.get()],
             )
@@ -121,7 +173,7 @@ impl Handler for ChatStore {
                 .query_one(
                     &format!(
                         "SELECT count(*) FROM core_agent_chat_messages WHERE {}",
-                        linked()
+                        linked(LIVE)
                     ),
                     &[&scope.tenant(), &person],
                 )
@@ -249,36 +301,13 @@ impl Handler for ChatStore {
     ) -> HandlerFuture<'a, Exported> {
         Box::pin(async move {
             grant.check_subject(scope, subject)?;
-            let ids = message_ids(client, scope, subject).await?;
+            let ids = message_ids(client, scope, subject, LIVE).await?;
             let conv_ids = subject.confirmed_ids(CONVERSATION_KIND);
             let request_ids = subject.confirmed_ids(REQUEST_KIND);
             if ids.is_empty() && conv_ids.is_empty() && request_ids.is_empty() {
                 return Ok(Exported::default());
             }
-            let rows = client
-                .query(
-                    "SELECT seq, id, conversation_id, direction, status, body, created_at::text, page_context \
-                     FROM core_agent_chat_messages \
-                     WHERE tenant_id=$1 AND seq=ANY($2) AND erased_at IS NULL \
-                     ORDER BY seq",
-                    &[&scope.tenant(), &ids],
-                )
-                .await?;
-            let messages: Vec<Value> = rows
-                .iter()
-                .map(|row| {
-                    json!({
-                        "seq": row.get::<_, i64>(0),
-                        "message_id": row.get::<_, String>(1),
-                        "conversation_id": row.get::<_, String>(2),
-                        "direction": row.get::<_, String>(3),
-                        "status": row.get::<_, String>(4),
-                        "body": row.get::<_, String>(5),
-                        "created_at": row.get::<_, String>(6),
-                        "page_context": row.get::<_, Option<Value>>(7),
-                    })
-                })
-                .collect();
+            let messages = exported_messages(client, scope.tenant(), &ids).await?;
             let conv_rows = if conv_ids.is_empty() {
                 Vec::new()
             } else {
@@ -336,7 +365,7 @@ impl Handler for ChatStore {
     ) -> HandlerFuture<'a, Erased> {
         Box::pin(async move {
             grant.check_subject(scope, subject)?;
-            let ids = message_ids(tx.sql(), scope, subject).await?;
+            let ids = message_ids(tx.sql(), scope, subject, &erasable()).await?;
             let conv_ids = subject.confirmed_ids(CONVERSATION_KIND);
             let request_ids = subject.confirmed_ids(REQUEST_KIND);
             erase_selected(tx, scope, grant, holds, ids, conv_ids, request_ids).await
@@ -344,9 +373,66 @@ impl Handler for ChatStore {
     }
 }
 
-/// Erases chat about a record the owning module is erasing in this transaction.
-/// Merge the result into the owner's erasure answer for audit and hold reporting.
+/// Chat about records that are wholly the request's person's, for the module
+/// that owns them: it calls these from its own personal-data store, and never
+/// for a record that is also someone else's.
 impl AgentAccess {
+    /// How many messages [`AgentAccess::export_chat_about`] would list, for the
+    /// owner's `locate`.
+    pub async fn count_chat_about(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        kind: &str,
+        ids: &[String],
+    ) -> Result<KindCount> {
+        let count = client
+            .query_one(
+                &format!(
+                    "SELECT count(*) FROM core_agent_chat_messages WHERE {}",
+                    about_records(LIVE)
+                ),
+                &[&scope.tenant(), &kind, &ids],
+            )
+            .await?
+            .get(0);
+        Ok(KindCount {
+            kind: KIND.into(),
+            by_person: count,
+            by_identifier: 0,
+        })
+    }
+
+    /// Every message about the records, for the owner's `export`.
+    pub async fn export_chat_about(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        grant: &Disclosure,
+        kind: &str,
+        ids: &[String],
+    ) -> Result<Vec<Value>> {
+        grant.check(scope)?;
+        let seqs: Vec<i64> = client
+            .query(
+                &format!(
+                    "SELECT seq FROM core_agent_chat_messages WHERE {}",
+                    about_records(LIVE)
+                ),
+                &[&scope.tenant(), &kind, &ids],
+            )
+            .await?
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        exported_messages(client, scope.tenant(), &seqs).await
+    }
+
+    /// Erases chat about a record the owning module is erasing in this transaction.
+    /// Merge the result into the owner's erasure answer for audit and hold reporting.
+    /// A held message is listed as kept: an owner whose record does not survive its
+    /// erasure keeps the record too, or the cleanup owed after the hold is released
+    /// has no record to call this for.
     pub async fn erase_chat_about(
         &self,
         tx: &mut MutationTransaction<'_>,
@@ -359,19 +445,52 @@ impl AgentAccess {
         grant.check(scope)?;
         // Lock existing parents before selecting again: a reply already in flight
         // can commit while the first query waits for its parent lock.
-        let query = "SELECT seq FROM core_agent_chat_messages WHERE tenant_id=$1 AND about_kind=$2 AND about_id=$3 AND erased_at IS NULL ORDER BY seq FOR UPDATE";
+        let query = format!(
+            "SELECT seq FROM core_agent_chat_messages m WHERE {} ORDER BY seq FOR UPDATE",
+            about_records(&erasable())
+        );
+        let about = [id];
         tx.sql()
-            .query(query, &[&scope.tenant(), &kind, &id])
+            .query(&query, &[&scope.tenant(), &kind, &about.as_slice()])
             .await?;
         let ids = tx
             .sql()
-            .query(query, &[&scope.tenant(), &kind, &id])
+            .query(&query, &[&scope.tenant(), &kind, &about.as_slice()])
             .await?
             .iter()
             .map(|row| row.get(0))
             .collect();
         erase_selected(tx, scope, grant, holds, ids, Vec::new(), Vec::new()).await
     }
+}
+
+/// Clears the record link an erased message kept for the title of one of
+/// `conversations`, now that the title is replaced.
+async fn unlink_title_sources(
+    sql: &tokio_postgres::Transaction<'_>,
+    tenant: i64,
+    conversations: &[i64],
+) -> Result<Vec<Change>> {
+    Ok(sql
+        .query(
+            &format!(
+                "UPDATE core_agent_chat_messages m SET about_kind=NULL, about_id=NULL \
+                 FROM core_agent_chat_conversations c \
+                 WHERE c.tenant_id=$1 AND c.seq=ANY($2) AND {TITLE_SOURCE} \
+                   AND m.erased_at IS NOT NULL AND m.about_kind IS NOT NULL \
+                 RETURNING m.seq"
+            ),
+            &[&tenant, &conversations],
+        )
+        .await?
+        .iter()
+        .map(|row| Change {
+            kind: "agent_chat_message".into(),
+            id: row.get(0),
+            old: json!({"record_link": "kept"}),
+            new: json!({"record_link_erased": true}),
+        })
+        .collect())
 }
 
 async fn erase_selected(
@@ -470,6 +589,7 @@ async fn erase_selected(
         let held_titles = holds
             .records(tx.sql(), grant, CONVERSATION_KIND, &titled)
             .await?;
+        let held_seqs: Vec<i64> = held_titles.keys().copied().collect();
         let mut retitle = Vec::new();
         for seq in titled {
             match held_titles.get(&seq) {
@@ -482,19 +602,22 @@ async fn erase_selected(
         if !erase.is_empty() || !retitle.is_empty() {
             tx.mutate(move |sql| {
                 Box::pin(async move {
+                    let held_source = format!(
+                        "EXISTS (SELECT 1 FROM core_agent_chat_conversations c WHERE c.seq=ANY($4) AND {TITLE_SOURCE})"
+                    );
                     let rows = sql
                         .query(
-                            "UPDATE core_agent_chat_messages \
+                            &format!("UPDATE core_agent_chat_messages m \
                              SET body=$3, \
                                  page_context=NULL, \
-                                 about_kind=NULL, \
-                                 about_id=NULL, \
+                                 about_kind=CASE WHEN {held_source} THEN about_kind END, \
+                                 about_id=CASE WHEN {held_source} THEN about_id END, \
                                  status=CASE WHEN status='queued' THEN 'not_delivered' ELSE status END, \
                                  failure_reason=CASE WHEN status='queued' THEN 'Erased by privacy request.' ELSE failure_reason END, \
                                  ended_at=CASE WHEN status='queued' THEN clock_timestamp() ELSE ended_at END, \
                                  erased_at=clock_timestamp() \
-                             WHERE tenant_id=$1 AND seq=ANY($2) RETURNING seq",
-                            &[&tenant, &erase, &ERASED],
+                             WHERE tenant_id=$1 AND seq=ANY($2) RETURNING seq"),
+                            &[&tenant, &erase, &ERASED, &held_seqs],
                         )
                         .await?;
                     let mut changes: Vec<Change> = rows
@@ -528,6 +651,7 @@ async fn erase_selected(
                         old: json!({"title": "kept"}),
                         new: json!({"title_erased": true}),
                     }));
+                    changes.extend(unlink_title_sources(sql, tenant, &retitle).await?);
                     Ok(((), changes))
                 })
             })
@@ -572,7 +696,7 @@ async fn erase_selected(
                             &[&tenant, &erase, &ERASED],
                         )
                         .await?;
-                    let changes = rows
+                    let mut changes: Vec<Change> = rows
                         .iter()
                         .map(|row| Change {
                             kind: "agent_chat_conversation".into(),
@@ -581,6 +705,7 @@ async fn erase_selected(
                             new: json!({"erased": true}),
                         })
                         .collect();
+                    changes.extend(unlink_title_sources(sql, tenant, &erase).await?);
                     Ok(((), changes))
                 })
             })
@@ -592,7 +717,7 @@ async fn erase_selected(
 }
 
 inventory::submit! { Contribution::new(PERSONAL_DATA, "core/agent.chat", provenance!(), &PersonalData {
-    label: "AI chat",
+    label: "AI chat about the person",
     kinds: &[KIND, CONVERSATION_KIND, REQUEST_KIND],
     person_subjects: &[],
     handler: &CHAT_STORE,

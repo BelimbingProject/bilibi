@@ -3,7 +3,10 @@
 //! and raw input of an address only this person uses, keeping its country so
 //! the record still says where in the world it was; an address another party
 //! also uses (a company's office) is kept and reported. The person's
-//! attachments stay as links to the anonymised address.
+//! attachments stay as links to the anonymised address. AI chat about an
+//! address only this person uses, and no other person has used, is counted,
+//! exported and erased with it.
+use bilibi_agent::{AgentAccess, CHAT_CONVERSATION_KIND, CHAT_MESSAGE_KIND};
 use bilibi_database::{Change, Db, Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_personal_data::{
@@ -14,15 +17,51 @@ use bilibi_personal_data::{
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use std::sync::{Arc, OnceLock};
-use tokio_postgres::Client;
+use tokio_postgres::{Client, GenericClient};
 
 const KIND: &str = "address";
-static BULK: OnceLock<Arc<bilibi_bulk_data::BulkData>> = OnceLock::new();
+struct Bound {
+    bulk: Arc<bilibi_bulk_data::BulkData>,
+    agent: Arc<AgentAccess>,
+}
+static BOUND: OnceLock<Bound> = OnceLock::new();
 
-pub(crate) fn bind(bulk: Arc<bilibi_bulk_data::BulkData>) -> bilibi_module_registry::Result<()> {
-    BULK.set(bulk).map_err(|_| {
-        bilibi_module_registry::RegistryError::Service("duplicate Address Bulk Data binding".into())
+pub(crate) fn bind(
+    bulk: Arc<bilibi_bulk_data::BulkData>,
+    agent: Arc<AgentAccess>,
+) -> bilibi_module_registry::Result<()> {
+    BOUND.set(Bound { bulk, agent }).map_err(|_| {
+        bilibi_module_registry::RegistryError::Service("duplicate Address privacy binding".into())
     })
+}
+fn bound() -> bilibi_database::Result<&'static Bound> {
+    BOUND.get().ok_or(Error::Internal)
+}
+/// Whether another party (a company or another person) also uses address `a`;
+/// `$2` is the person.
+const SHARED: &str = "EXISTS (SELECT 1 FROM address_attachments o WHERE o.tenant_id=a.tenant_id AND o.address_id=a.id \
+     AND (o.organisation_id IS NOT NULL OR o.person_id<>$2))";
+/// The person's addresses no other party uses and no other person has used: AI
+/// chat about them is the person's too.
+async fn only_theirs(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    person: i64,
+) -> bilibi_database::Result<Vec<String>> {
+    Ok(client
+        .query(
+            &format!(
+                "SELECT a.id::text FROM addresses a JOIN address_person_subjects s ON s.tenant_id=a.tenant_id AND s.address_id=a.id \
+                 WHERE s.tenant_id=$1 AND s.person_id=$2 AND NOT {SHARED} AND NOT EXISTS \
+                 (SELECT 1 FROM address_person_subjects x WHERE x.tenant_id=s.tenant_id AND x.address_id=s.address_id AND x.person_id<>$2) \
+                 ORDER BY a.id"
+            ),
+            &[&tenant, &person],
+        )
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect())
 }
 const FIELDS: [&str; 9] = [
     "label",
@@ -54,12 +93,20 @@ impl Handler for Addresses {
                 )
                 .await?
                 .get(0);
+            let own = only_theirs(client, scope.tenant(), subject.person.get()).await?;
+            let chat = bound()?
+                .agent
+                .count_chat_about(client, scope, KIND, &own)
+                .await?;
             Ok(Located {
-                kinds: vec![KindCount {
-                    kind: KIND.into(),
-                    by_person: count,
-                    by_identifier: 0,
-                }],
+                kinds: vec![
+                    KindCount {
+                        kind: KIND.into(),
+                        by_person: count,
+                        by_identifier: 0,
+                    },
+                    chat,
+                ],
                 ..Located::default()
             })
         })
@@ -96,8 +143,13 @@ impl Handler for Addresses {
                     })
                 })
                 .collect();
+            let own = only_theirs(client, scope.tenant(), subject.person.get()).await?;
+            let chat = bound()?
+                .agent
+                .export_chat_about(client, scope, grant, KIND, &own)
+                .await?;
             Ok(Exported {
-                records: json!({"addresses": records}),
+                records: json!({"addresses": records, "ai_chat_messages": chat}),
                 files: Vec::new(),
             })
         })
@@ -121,18 +173,17 @@ impl Handler for Addresses {
                  (SELECT address_id FROM address_person_subjects WHERE tenant_id=$1 AND person_id=$2) ORDER BY id FOR UPDATE",
                 &[&tenant, &subject.person.get()],
             ).await?;
-            // Shared: another party (a company or another person) also uses it.
             let rows = tx
                 .sql()
                 .query(
-                    "SELECT a.id,a.label,a.phone,a.line1,a.line2,a.line3,a.locality,a.postcode,a.raw_input,a.source_ref,\
-                     EXISTS (SELECT 1 FROM address_attachments o WHERE o.tenant_id=a.tenant_id AND o.address_id=a.id \
-                       AND (o.organisation_id IS NOT NULL OR o.person_id<>$2)) AS shared \
+                    &format!("SELECT a.id,a.label,a.phone,a.line1,a.line2,a.line3,a.locality,a.postcode,a.raw_input,a.source_ref,\
+                     {SHARED} AS shared \
                      FROM addresses a WHERE a.tenant_id=$1 AND a.id IN \
-                       (SELECT address_id FROM address_person_subjects WHERE tenant_id=$1 AND person_id=$2) ORDER BY a.id FOR UPDATE OF a",
+                       (SELECT address_id FROM address_person_subjects WHERE tenant_id=$1 AND person_id=$2) ORDER BY a.id FOR UPDATE OF a"),
                     &[&tenant, &subject.person.get()],
                 )
                 .await?;
+            let own = only_theirs(tx.sql(), tenant, subject.person.get()).await?;
             let mut erased = Erased::default();
             let mut count = 0;
             let ids: Vec<i64> = rows.iter().map(|row| row.get(0)).collect();
@@ -140,7 +191,7 @@ impl Handler for Addresses {
             if rows.iter().any(|row| {
                 !held.contains_key(&row.get::<_, i64>(0)) && !row.get::<_, bool>("shared")
             }) {
-                let bulk = BULK.get().ok_or(Error::Internal)?;
+                let bulk = &bound()?.bulk;
                 for record_type in bulk.import_keys_for_table("addresses") {
                     bulk.erase_exports_in(tx, scope, grant, record_type).await?;
                 }
@@ -160,6 +211,16 @@ impl Handler for Addresses {
                         hold: None,
                     });
                     continue;
+                }
+                // The address row stays, so the cleanup owed for a held message
+                // calls this again.
+                if own.contains(&id.to_string()) {
+                    erased.merge(
+                        bound()?
+                            .agent
+                            .erase_chat_about(tx, scope, grant, holds, KIND, &id.to_string())
+                            .await?,
+                    );
                 }
                 let mut before = serde_json::Map::new();
                 for (index, field) in FIELDS.iter().enumerate() {
@@ -215,7 +276,7 @@ impl Handler for Addresses {
     ) -> HandlerFuture<'a, ()> {
         Box::pin(async move {
             grant.check_subject(scope, subject)?;
-            let bulk = BULK.get().ok_or(Error::Internal)?;
+            let bulk = &bound()?.bulk;
             for record_type in bulk.import_keys_for_table("addresses") {
                 bulk.remove_erased_exports(db, scope, grant, record_type, progress)
                     .await?;
@@ -227,7 +288,7 @@ impl Handler for Addresses {
 
 inventory::submit! { Contribution::new(PERSONAL_DATA, "core/address.addresses",
 Provenance { module: "core/address", source: file!(), line: line!() },
-&PersonalData { label: "Addresses", kinds: &[KIND], person_subjects: &[], handler: &ADDRESSES }) }
+&PersonalData { label: "Addresses and AI chat about them", kinds: &[KIND, CHAT_MESSAGE_KIND, CHAT_CONVERSATION_KIND], person_subjects: &[], handler: &ADDRESSES }) }
 inventory::submit! { Contribution::new(RECORD_KINDS, "core/address.address",
 Provenance { module: "core/address", source: file!(), line: line!() },
 &RecordKind { kind: KIND, fields: &FIELDS, subject_identifier: false, person: false }) }

@@ -368,7 +368,7 @@ impl AddressService {
 inventory::submit! {
     bilibi_module_registry::Module {
         id: "core/address", layer: bilibi_module_registry::Layer::Core,
-        dependencies: &["base/table_columns", "base/audit", "base/agent_api", "base/bulk_data", "base/database", "base/datetime", "base/tenancy", "base/authz", "base/grid", "base/locale", "base/ui", "base/menu", "base/records", "base/search", "base/personal_data", "core/party", "core/company", "core/person", "core/geonames"],
+        dependencies: &["base/table_columns", "base/audit", "base/agent_api", "base/bulk_data", "base/database", "base/datetime", "base/tenancy", "base/authz", "base/grid", "base/locale", "base/ui", "base/menu", "base/records", "base/search", "base/personal_data", "core/agent", "core/party", "core/company", "core/person", "core/geonames"],
         migrations: &[MIGRATION, PERSONAL_DATA_MIGRATION, SUBJECT_LINEAGE_MIGRATION, SEARCH_MIGRATION],
         services: &[bilibi_module_registry::Service { id: SERVICE, factory: |services| {
             CHANGES.set(broadcast::channel(128).0).map_err(|_| bilibi_module_registry::RegistryError::Service("duplicate address change sender".into()))?;
@@ -378,7 +378,7 @@ inventory::submit! {
                 geonames: services.get(bilibi_geonames::SERVICE)?,
             });
             agent_operations::bind(addresses.clone())?;
-            privacy::bind(services.get(bilibi_bulk_data::SERVICE)?)?;
+            privacy::bind(services.get(bilibi_bulk_data::SERVICE)?, services.get("core/agent.grants")?)?;
             // Address owns the operator's address facts, so it supplies Locale's
             // installation bootstrap (K15) without Base naming Core.
             services.get::<bilibi_locale::Locales>("base/locale.locales")?

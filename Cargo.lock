@@ -336,6 +336,7 @@ name = "bilibi-address"
 version = "0.3.0"
 dependencies = [
  "askama",
+ "bilibi-agent",
  "bilibi-agent-api",
  "bilibi-audit",
  "bilibi-authz",
