@@ -34,6 +34,12 @@ pub fn undo(layout: &Layout) -> String {
     run(layout, "undo")
         .unwrap_or_else(|why| format!("The earlier server tools were not put back: {why}"))
 }
+/// After the install result is committed, retire the rollback copy.
+pub fn finalize(layout: &Layout) {
+    if let Err(why) = run(layout, "finalize") {
+        eprintln!("Could not clear the server tools rollback files: {why}");
+    }
+}
 
 fn unchanged(why: &str) -> String {
     format!("The service file and server tools were not updated: {why}")

@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Set up a Bilibi server: one or more instances (dev, staging, production) under
 # /opt/bilibi, each with its own database, system service, address and release
 # folders. Run as root on Ubuntu, Debian, Rocky Linux 10, RHEL 10 or Omarchy
@@ -37,6 +37,13 @@
 # (apps/installer/README.md).
 set -euo pipefail
 shopt -s inherit_errexit
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    case ${1:-} in
+        update|refresh|refresh-step|refresh-packages|refresh-install)
+            export PATH=/usr/sbin:/usr/bin:/sbin:/bin ;;
+    esac
+fi
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=scripts/lib/versions.sh
@@ -424,7 +431,7 @@ install_sudoers() {
     for name in $({ instances; [[ -z ${creating_instance:-} ]] || echo "$creating_instance"; } | sort -u); do
         valid_name "$name" || continue
         app=$(instance_account a "$name"); worker=$(instance_account w "$name")
-        printf '%s ALL=(root) NOPASSWD: /usr/bin/systemctl start bilibi@%s, /usr/bin/systemctl stop bilibi@%s, /usr/bin/python3 -I /opt/bilibi/release-proof.py write-instance %s, /opt/bilibi/install-server.sh refresh %s prepare, /opt/bilibi/install-server.sh refresh %s apply, /opt/bilibi/install-server.sh refresh %s undo\n' "$worker" "$name" "$name" "$name" "$name" "$name" "$name" >>"$rendered"
+        printf '%s ALL=(root) NOPASSWD: /usr/bin/systemctl start bilibi@%s, /usr/bin/systemctl stop bilibi@%s, /usr/bin/python3 -I /opt/bilibi/release-proof.py write-instance %s, /opt/bilibi/install-server.sh refresh %s prepare, /opt/bilibi/install-server.sh refresh %s apply, /opt/bilibi/install-server.sh refresh %s undo, /opt/bilibi/install-server.sh refresh %s finalize\n' "$worker" "$name" "$name" "$name" "$name" "$name" "$name" "$name" >>"$rendered"
         printf '%s ALL=(%s) NOPASSWD: SETENV: /usr/bin/timeout\n' "$worker" "$app" >>"$rendered"
     done
     chmod 0440 "$rendered"

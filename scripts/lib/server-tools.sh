@@ -4,38 +4,51 @@
 # from the Software page also brings the service files, the server commands, the
 # backup job and the installer program of its release.
 #
-# The instance's installer runs it through sudo, in three steps:
+# The instance's installer runs these steps through sudo:
 #   prepare  before the pause: check the release's own files and unpack them
 #   apply    in the pause: keep the files in place now, then install the new ones
 #   undo     when the update switches back: put the kept files back
+#   finalize after the install result is committed: discard the prepared and kept files
 # Everything here runs as root on files an unprivileged account handed over, so
 # nothing is used before its release proof is checked on a private copy.
 server_tools_record=$root/server-tools.json
 server_tools_dir() { printf '%s/server-tools' "$(instance_dir "$1")"; }
 
-# policy_digest <release trust file>: which publisher and key it trusts, without
-# the lowest tag and who changed it when.
+# policy_digest <release trust file> <channel> [<approved digest>]: the publisher, key
+# and channel, independent of the lowest tag on that channel.
 policy_digest() {
-    python3 -I - "$1" <<'PY'
+    python3 -I - "$@" <<'PY'
 import hashlib, json, sys
+
+def digest(trust):
+    return hashlib.sha256(json.dumps(trust, sort_keys=True).encode()).hexdigest()
+
 trust = json.load(open(sys.argv[1], encoding="utf-8"))
-for name in ("minimum_tag", "changed_at", "changed_by"):
-    trust.pop(name, None)
-print(hashlib.sha256(json.dumps(trust, sort_keys=True).encode()).hexdigest())
+trust.pop("minimum_tag")
+origin = trust.pop("changed_by")
+trust.pop("changed_at")
+approved = digest({**trust, "channel": sys.argv[2]})
+if len(sys.argv) == 4 and sys.argv[3] != approved:
+    # An original CLI trust record already records root's choice of channel.
+    # An older approval paired with a Software trust record needs root to confirm it.
+    if not origin.startswith("terminal-uid:") or sys.argv[3] != digest(trust):
+        sys.exit(1)
+print(approved)
 PY
 }
 # approve_server_tools <instance>: only `installer` calls this, and only a person
 # with root runs that. The Software page can replace the release trust, so
 # without this a taken-over Bilibi could name its own publisher and become root.
 approve_server_tools() {
-    local work
+    local work channel
     work=$(server_tools_dir "$1")
     [[ ! -L $work ]] || fail 'the server tools folder cannot be a symbolic link'
     install -d -m 0700 -o root -g root "$work"
     # The copy this run checked its installer against, so the trust a person
     # accepts is the one that was checked, even if the file changed meanwhile.
     [[ -n $pinned_policy ]] || fail 'the release trust of this run was not kept'
-    policy_digest "$pinned_policy" >"$work/approved"
+    channel=$(python3 -I "$release_proof" trust-channel --trust "$pinned_policy")
+    policy_digest "$pinned_policy" "$channel" >"$work/approved"
     # Tools a person installs count as unknown, so the next update applies its own.
     # What an earlier update prepared or kept is from before them: it is not used.
     rm -rf -- "$server_tools_record" "$work/next" "$work/previous.tar"
@@ -43,13 +56,16 @@ approve_server_tools() {
 # tools_built <record>: when the tools it names were made; 0 when there is none.
 tools_built() { python3 -I -c 'import json,sys; print(int(json.load(open(sys.argv[1]))["built"]))' "$1" 2>/dev/null || echo 0; }
 
-# refresh <instance> prepare|apply|undo: the installer service is sandboxed, and
+# refresh <instance> prepare|apply|undo|finalize: the installer service is sandboxed, and
 # AppArmor profiles cannot be loaded from inside it, so systemd runs the step.
 refresh() {
     local instance=${1:-} step=${2:-} limit=120
     need_root refresh
     instance_exists "$instance" || fail "no instance named $instance" '' NO_INSTANCE
-    [[ $step == prepare || $step == apply || $step == undo ]] || usage
+    case $step in
+        prepare|apply|undo|finalize) ;;
+        *) usage ;;
+    esac
     [[ $step != prepare ]] || limit=900
     if run_refresh_step "$instance" "$step" "$limit"; then
         cat "$(refresh_said "$instance")"
@@ -91,12 +107,13 @@ refresh_step() {
             "$work/next/scripts/install-server.sh" refresh-install "$instance"
             ;;
         undo) undo_server_tools "$work" ;;
+        finalize) rm -rf -- "$work/next" "$work/previous.tar" ;;
         *) usage ;;
     esac
 }
 
 prepare_server_tools() {
-    local instance=$1 work=$2 target tag built file
+    local instance=$1 work=$2 target tag built file channel accepted approved
     local files=()
     [[ -d $work && ! -L $work && -f $work/approved ]] ||
         fail 'no person has allowed updates to change the server tools yet' "run the installer command once on the server: $server_tools_guide" TOOLS_NOT_APPROVED
@@ -108,13 +125,20 @@ prepare_server_tools() {
     # change in between.
     pinned_policy=$staging/release.json
     install -m 0600 -o root -g root "$(release_policy "$instance")" "$pinned_policy"
-    [[ $(policy_digest "$pinned_policy") == "$(cat "$work/approved")" ]] ||
-        fail 'the release trust has changed since the installer command last ran on this server' "a person must confirm it for the server tools. Run the installer command once: $server_tools_guide" TOOLS_NOT_APPROVED
+    accepted=$(cat "$work/approved")
+    if ! channel=$(python3 -I "$release_proof" trust-channel --trust "$pinned_policy") ||
+        ! approved=$(policy_digest "$pinned_policy" "$channel" "$accepted"); then
+        fail 'the release publisher and channel need confirmation for server updates' "run the installer command once on the server: $server_tools_guide" TOOLS_NOT_APPROVED
+    fi
+    if [[ $approved != "$accepted" ]]; then
+        printf '%s\n' "$approved" >"$staging/approved"
+        mv -T "$staging/approved" "$work/approved"
+    fi
     # The tag root itself recorded for this update, never one from the request.
-    tag=$(python3 -I - "$pinned_policy" "$(release_state "$instance")" <<'PY'
+    tag=$(python3 -I - "$channel" "$(release_state "$instance")" <<'PY'
 import json, sys
-policy, state = (json.load(open(path, encoding="utf-8")) for path in sys.argv[1:])
-print(state["highest"]["nightly" if policy["minimum_tag"].startswith("nightly-") else "setup"]["tag"])
+with open(sys.argv[2], encoding="utf-8") as state:
+    print(json.load(state)["highest"][sys.argv[1]]["tag"])
 PY
     ) || fail 'the release in this update was not recorded'
     target=$(uname -m)-unknown-linux-gnu

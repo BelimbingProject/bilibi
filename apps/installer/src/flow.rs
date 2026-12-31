@@ -641,6 +641,9 @@ impl<'a> Run<'a> {
         }
         self.finish_with_plugins("done", result, after.as_deref())
             .await?;
+        if fetched["server_tools"]["ready"] == true {
+            server_tools::finalize(self.layout);
+        }
         self.prune(&[release, previous]);
         Ok(())
     }

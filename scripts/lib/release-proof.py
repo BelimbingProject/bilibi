@@ -421,6 +421,10 @@ def trust_values(args: argparse.Namespace) -> None:
         print(trust[key])
 
 
+def trust_channel(args: argparse.Namespace) -> None:
+    print(channel(str(load_trust(args.trust)["minimum_tag"])))
+
+
 def check_tag(args: argparse.Namespace) -> None:
     trust = load_trust(args.trust)
     check_policy_tag(trust, args.tag)
@@ -647,6 +651,10 @@ def parser() -> argparse.ArgumentParser:
     shown = commands.add_parser("trust-values")
     shown.add_argument("--trust", type=Path, required=True)
     shown.set_defaults(run=trust_values)
+
+    classified = commands.add_parser("trust-channel")
+    classified.add_argument("--trust", type=Path, required=True)
+    classified.set_defaults(run=trust_channel)
 
     checked_tag = commands.add_parser("check-tag")
     checked_tag.add_argument("--trust", type=Path, required=True)
