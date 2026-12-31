@@ -4,9 +4,12 @@
 //! their own open and recent requests and submit an access, portability, or
 //! erasure request for themselves. The subject person is derived solely from
 //! `PortalScope::person()` and filed under the tenant's primary company.
+//! Merged contacts are one person: the list and the check for an open request
+//! of the same kind cover all of that person's contacts (`crate::people`).
 //! Requests enter the normal `received -> verified -> approved -> running ->
 //! completed` Workflow flow with full staff verification and independent 2FA
 //! erasure approval intact.
+use crate::people::contacts_of;
 use crate::requests::{evidence, load, DUE_DEFAULT, REQUEST_KIND, TIME};
 use crate::{Privacy, RequestKind, DUE_DAYS};
 use bilibi_database::{Change, Error, MutationTransaction, Result};
@@ -90,8 +93,9 @@ fn check_customer_context(tx: &MutationTransaction<'_>, scope: &Scope) -> Result
 
 impl Privacy {
     /// Lists the signed-in customer's own open and recent personal-data
-    /// requests. Open requests come first, then requests closed in the last
-    /// 90 days. Each group is newest first. `limit` must be 1–100.
+    /// requests, whichever of their merged contacts each was filed on. Open
+    /// requests come first, then requests closed in the last 90 days. Each
+    /// group is newest first. `limit` must be 1–100.
     pub async fn portal_requests(
         &self,
         client: &(impl GenericClient + Sync),
@@ -108,19 +112,20 @@ impl Privacy {
             self.sessions.check_current(client, portal.scope()),
         )
         .await?;
-        let (tenant, person) = (portal.scope().tenant(), portal.person().get());
+        let tenant = portal.scope().tenant();
+        let contacts = contacts_of(client, tenant, portal.person()).await?.ids();
         let sql = format!(
             "SELECT id,kind,status,\
              to_char(received_at AT TIME ZONE 'UTC',{TIME}) AS received_at,\
              to_char(due_at AT TIME ZONE 'UTC',{TIME}) AS due_at,\
              to_char(completed_at AT TIME ZONE 'UTC',{TIME}) AS completed_at \
              FROM base_privacy_requests \
-             WHERE tenant_id=$1 AND person_id=$2 \
+             WHERE tenant_id=$1 AND person_id=ANY($2) \
              AND (status NOT IN ('completed','refused') \
                OR coalesce(completed_at,refused_at) >= clock_timestamp() - interval '90 days') \
              ORDER BY (status NOT IN ('completed','refused')) DESC, received_at DESC, id DESC LIMIT $3"
         );
-        let rows = client.query(&sql, &[&tenant, &person, &limit]).await?;
+        let rows = client.query(&sql, &[&tenant, &contacts, &limit]).await?;
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
             out.push(PortalRequestSummary {
@@ -160,9 +165,10 @@ impl Privacy {
     ///
     /// Re-seals the customer proof, requires [`PORTAL_REQUEST`], derives the
     /// subject person solely from `PortalScope::person()`, files under the
-    /// tenant's primary company, enforces one open request per kind and the
-    /// rolling 24-hour rate limit (`privacy.portal.max_requests_per_day`), and
-    /// audits the write as `actor_role = customer`.
+    /// tenant's primary company, enforces one open request per kind across all
+    /// of the person's merged contacts and the rolling 24-hour rate limit
+    /// (`privacy.portal.max_requests_per_day`), and audits the write as
+    /// `actor_role = customer`.
     pub async fn portal_submit_in(
         &self,
         tx: &mut MutationTransaction<'_>,
@@ -171,10 +177,13 @@ impl Privacy {
     ) -> Result<PortalRequestSummary> {
         check_customer_context(tx, portal.scope())?;
         let (tenant, person) = (portal.scope().tenant(), portal.person().get());
+        // Accounts linked to different contacts of one person take one lock.
+        let people = contacts_of(tx.sql(), tenant, portal.person()).await?;
+        let (survivor, contacts) = (people.survivor().get(), people.ids());
         tx.sql()
             .execute(
                 "SELECT pg_advisory_xact_lock(hashtextextended('privacy-portal-submit-' || $1::bigint::text || '-' || $2::bigint::text, 0))",
-                &[&tenant, &person],
+                &[&tenant, &survivor],
             )
             .await?;
         self.authentication.hold_customer(tx.sql(), portal).await?;
@@ -209,9 +218,9 @@ impl Privacy {
             .sql()
             .query_opt(
                 "SELECT 1 FROM base_privacy_requests \
-                 WHERE tenant_id=$1 AND person_id=$2 AND kind=$3 \
+                 WHERE tenant_id=$1 AND person_id=ANY($2) AND kind=$3 \
                  AND status NOT IN ('completed','refused') LIMIT 1",
-                &[&tenant, &person, &kind_str],
+                &[&tenant, &contacts, &kind_str],
             )
             .await?
             .is_some();
