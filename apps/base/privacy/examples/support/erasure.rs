@@ -1,7 +1,8 @@
 //! Erasure approval for the walkthroughs, the way an operator and an approver
 //! reach it: publish the case's default rules once per company, send a
 //! verified erasure for approval, then decide it through the case's action
-//! (`Engine::execute_action`), as Waiting for me does.
+//! (`Engine::execute_action`), as Waiting for me does. To approve, the
+//! approver types the phrase naming the person, as the page asks.
 use bilibi_database::Db;
 use bilibi_database::MutationBoundary;
 use bilibi_privacy::{Privacy, RequestView, ERASURE_CASE, ERASURE_DECIDE};
@@ -78,13 +79,26 @@ pub async fn decide(
         .await
 }
 
-/// One vote on `request`'s open round, as `approver`.
+/// One vote on `request`'s open round, as `approver`, with the phrase the page
+/// shows for it.
 pub async fn vote(
     db: &mut Db,
     app: &bilibi_web::App,
     approver: &Scope,
     request: &RequestView,
     approve: bool,
+) -> std::result::Result<(), bilibi_database::Error> {
+    vote_typing(db, app, approver, request, approve, None).await
+}
+
+/// [`vote`] with `typed` in the box instead of the right phrase.
+pub async fn vote_typing(
+    db: &mut Db,
+    app: &bilibi_web::App,
+    approver: &Scope,
+    request: &RequestView,
+    approve: bool,
+    typed: Option<&str>,
 ) -> std::result::Result<(), bilibi_database::Error> {
     let engine = app
         .services
@@ -115,6 +129,15 @@ pub async fn vote(
         "reason": if approve { "Identity and scope checked" } else { "Scope unclear; check with the requester" },
         "input": {},
     });
+    let phrase = item
+        .summary
+        .iter()
+        .find(|line| line.label == "Person")
+        .map(|line| bilibi_tenancy::deletion_phrase(&line.value))
+        .ok_or(bilibi_database::Error::Invalid)?;
+    let approver = &approver
+        .clone()
+        .presenting_deletion_phrase(typed.unwrap_or(&phrase));
     engine
         .execute_action(db, approver, bilibi_privacy::SUBJECT, request.id, action)
         .await

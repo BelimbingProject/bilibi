@@ -138,6 +138,9 @@ impl Engine {
                 .waiting_label(&facts)
                 .filter(|label| !label.trim().is_empty()),
             warning: adapter.approval_warning(&facts),
+            deletes: adapter
+                .permanent_deletion(case.key)
+                .map(|name| name(&facts)),
             request: saved,
             label: facts.label,
             summary: facts.summary,

@@ -15,4 +15,5 @@
               {{ self.create_dialog()? }}
             {% endcall %}
             {% call ui::card(id=crate::sections::COMPONENT_CONFIRM_DIALOG.anchor, title=crate::sections::COMPONENT_CONFIRM_DIALOG.title, inner_class="space-y-2", in_section=true) %}{{ self.card_component_confirm_dialog()? }}{% endcall %}
+            {% call ui::card(id=crate::sections::COMPONENT_TYPED_CONFIRM.anchor, title=crate::sections::COMPONENT_TYPED_CONFIRM.title, inner_class="space-y-2", in_section=true) %}{{ self.card_component_typed_confirm()? }}{% endcall %}
           </section>

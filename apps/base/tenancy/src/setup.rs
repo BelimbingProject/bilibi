@@ -59,6 +59,7 @@ impl Authentication {
             authentication: self.clone(),
             job: fresh.job,
             step_up: fresh.step_up.clone(),
+            deletion_phrase: fresh.deletion_phrase.clone(),
             sign_in: None,
             company: None,
             pinned_company: None,

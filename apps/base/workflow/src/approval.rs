@@ -109,6 +109,8 @@ impl ApprovalOutcome {
         }
     }
 }
+/// Names what an approval deletes for good, as its approval page shows it.
+pub type DeletionName = fn(&ApprovalSubject) -> String;
 /// Bind one adapter during the owner's service installation. Every call uses
 /// the handed connection. `apply_in` calls the owner's existing `_in` methods,
 /// opens no transaction, performs no external I/O and captures each change once.
@@ -133,6 +135,15 @@ pub trait ApprovalAdapter: Send + Sync {
     /// What approving does that cannot be taken back, in one short sentence,
     /// said beside Approve.
     fn approval_warning(&self, _subject: &ApprovalSubject) -> Option<String> {
+        None
+    }
+
+    /// For a case whose approval deletes something nothing can bring back: how
+    /// to name what goes. Every approving decision then needs a person to type
+    /// "permanently delete <name>" on the approval page, and an AI connection
+    /// cannot approve. Rejecting and recalling ask for nothing more. Leave it
+    /// out when the deletion can be undone.
+    fn permanent_deletion(&self, _case: &str) -> Option<DeletionName> {
         None
     }
 

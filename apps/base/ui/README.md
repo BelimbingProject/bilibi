@@ -323,6 +323,27 @@ Render it from `StepUp::inline_prompt`, which says whether to hide it or show th
 
 `ProofInput` inside `StepUp` remains for a factor-method specimen. New protected forms use `StepUpCode`. Neither component starts a challenge. The owner still calls `require`.
 
+## Typed confirmation
+
+**Only for a deletion nothing can undo: a person types "permanently delete <name>" before the button works.** Anything that can be restored, archived or reinstalled with its data intact keeps `ConfirmDialog::destructive`.
+
+```rust
+let phrase = bilibi_tenancy::deletion_phrase(name);
+ConfirmDialog { /* consequence, detail, confirm, events */ }
+    .typed(&ConfirmPhrase::new("item-phrase", phrase).error(&self.phrase_error))?;
+// on confirm_event, which is the dialog form's submit
+let scope = request.scope.clone().presenting_deletion_phrase(ConfirmPhrase::posted(event));
+// in the owner, where it deletes, before any 2FA check
+scope.confirm_deletion(name)?;
+```
+
+- **The owner's `confirm_deletion` is the check.** It refuses a phrase that does not match, and refuses anyone but a person in the browser: an AI connection, its review cards, a job and a system principal can never confirm. The `ConfirmPhrase` hook only keeps the submit button off until the text matches.
+- Letter case, spacing and curly quotes make no difference.
+- Never fill the box from the server, and never put the phrase in an operation's input, an address or a log.
+- A form of its own (the approval dialog) renders `ConfirmPhrase` in its body. A deletion decided by approval declares [`permanent_deletion`](../workflow/README.md#approving-a-permanent-deletion) and gets all of this.
+
+Try it on the Design Library's **Typed confirmation** card (Administration › System › Design Library › Components).
+
 ## 2FA proof input
 
 `ProofInput` is the method specimen: one `CodeInput` per enrolled method, or a selector when several are enrolled. The [Step-up provider contract](../step_up/README.md#provider) owns registration, challenge starts and verification. The specimen at `/assets/ui-components.html#specimen-factor-proof` shows six-digit and eight-character methods.

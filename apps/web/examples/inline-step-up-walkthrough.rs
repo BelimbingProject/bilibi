@@ -156,7 +156,7 @@ async fn main() -> Result<()> {
     });
     let mut run = Run { failures: 0 };
     {
-        let mut socket = connect(&addr, &host, &login.token).await?;
+        let mut socket = connect(&addr, &host, &login.token, "/live?framed=true").await?;
         let mounted = ask(
             &mut socket,
             json!({"type":"mount","path":PATH,"params":{},"request_id":1}),
@@ -205,7 +205,7 @@ async fn main() -> Result<()> {
         &[&session],
     ).await?;
     db.release();
-    let mut socket = connect(&addr, &host, &token).await?;
+    let mut socket = connect(&addr, &host, &token, "/live?framed=true").await?;
     let mut request_id = 1i64;
     let mounted = ask(
         &mut socket,

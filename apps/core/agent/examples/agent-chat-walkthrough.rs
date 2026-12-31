@@ -2471,7 +2471,8 @@ async fn main() {
         .expect("confirm_two_factor");
     let approver_step_up = scope_a2
         .clone()
-        .presenting_step_up(&totp_code(&enrollment.key, now_step + 1));
+        .presenting_step_up(&totp_code(&enrollment.key, now_step + 1))
+        .presenting_deletion_phrase(&bilibi_tenancy::deletion_phrase(&detail.summary[0].value));
     workflow
         .execute_action(
             &mut db,

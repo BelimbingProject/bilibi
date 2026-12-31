@@ -2,6 +2,7 @@
 //! Core Tenant composes its pages.
 mod admin;
 mod answers;
+mod deletion_phrase;
 mod held_row;
 mod oversight;
 mod parties;
@@ -17,6 +18,7 @@ pub use answers::{remembering, AccessQuestion};
 use answers::{Identity, OperatorTenant, OwnerReceipt, Reproof, SignInPolicy, Workplace};
 use bilibi_database::{page_load::answers::remember, Context, Error, Result};
 use bilibi_party_ids::{AffiliationId, OrganisationId, PersonId};
+pub use deletion_phrase::{deletion_phrase, DeletionRefusal, ONLY_A_PERSON};
 pub use held_row::{held_row, resume_row_locks, suspend_row_locks, without_row_locks};
 pub use oversight::{
     ChildGrant, Oversight, OversightScope, MAX_OVERSIGHT_CHILDREN, OVERSIGHT, OVERSIGHT_GRANT,
@@ -591,6 +593,8 @@ pub struct Scope {
     job: bool,
     /// A step-up code presented with this request, if any.
     step_up: Option<Box<PresentedCode>>,
+    /// What the person typed to confirm a permanent deletion, if anything.
+    deletion_phrase: Option<Box<deletion_phrase::TypedPhrase>>,
     /// The durable browser session (one-way) or AI connection behind this
     /// request, for company sign-in.
     sign_in: Option<SignIn>,
@@ -731,6 +735,7 @@ impl Scope {
                 saved_permission: None,
             }),
             csrf: uuid::Uuid::new_v4().simple().to_string(),
+            deletion_phrase: None,
             ..self
         }
     }
@@ -1343,6 +1348,7 @@ impl Authentication {
             authentication: self.clone(),
             job: false,
             step_up: None,
+            deletion_phrase: None,
             sign_in,
             company: None,
             pinned_company: None,
@@ -1410,6 +1416,7 @@ impl Authentication {
             authentication: self.clone(),
             job: false,
             step_up: None,
+            deletion_phrase: None,
             sign_in: None,
             company: None,
             pinned_company: None,
@@ -1443,7 +1450,7 @@ impl Authentication {
     }
 
     /// Re-proves a scope an edge already sealed, keeping its impersonator,
-    /// agent facet and presented step-up code: owners refresh eligibility with this rather than
+    /// agent facet, presented step-up code and typed deletion phrase: owners refresh eligibility with this rather than
     /// `authenticate`, which would drop the operator from the audit pair.
     pub async fn reprove(&self, client: &dyn ProofClient, scope: &Scope) -> Result<Scope> {
         self.reprove_inner(client, scope, None).await
@@ -1472,6 +1479,7 @@ impl Authentication {
             .await?;
         proved.csrf.clone_from(&scope.csrf);
         proved.step_up.clone_from(&scope.step_up);
+        proved.deletion_phrase.clone_from(&scope.deletion_phrase);
         Ok(proved)
     }
     async fn reprove_now(
@@ -1526,6 +1534,7 @@ impl Authentication {
             return Err(Error::Unauthorized);
         }
         fresh.step_up.clone_from(&scope.step_up);
+        fresh.deletion_phrase.clone_from(&scope.deletion_phrase);
         fresh.job = scope.job;
         fresh.pinned_company = scope.pinned_company;
         if let Some(bound) = fresh.pinned_company {

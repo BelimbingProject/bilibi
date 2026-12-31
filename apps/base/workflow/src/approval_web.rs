@@ -232,6 +232,8 @@ pub(super) struct State {
     reason: String,
     /// The line under the dialog's 2FA code after a refused submit.
     step_up_error: String,
+    /// The line under the dialog's phrase when it does not match.
+    phrase_error: String,
     /// The dialog's next step is 2FA setup, which leaves the page.
     leaves_page: bool,
     flash: Option<(StatusKind, String)>,
@@ -338,6 +340,7 @@ impl State {
             dialog: None,
             reason: String::new(),
             step_up_error: String::new(),
+            phrase_error: String::new(),
             leaves_page: false,
             flash: None,
             error: String::new(),
@@ -796,6 +799,7 @@ impl State {
         self.reason.clear();
         self.error.clear();
         self.step_up_error.clear();
+        self.phrase_error.clear();
         self.dialog = Some(dialog);
     }
     /// Opens the decision the address names, after its 2FA setup left the page.
@@ -837,6 +841,7 @@ impl State {
             }
             self.error.clear();
             self.step_up_error.clear();
+            self.phrase_error.clear();
             let required = dialog.reason_required(self.detail.as_ref());
             let reason = self.reason.trim();
             if required && reason.is_empty() {
@@ -858,7 +863,18 @@ impl State {
             let presented = match dialog.step_up {
                 Some(_) => bilibi_step_up::present_inline(request.scope, post.code, post.method),
                 None => request.scope.clone(),
-            };
+            }
+            .presenting_deletion_phrase(ConfirmPhrase::posted(event));
+            // The engine decides this again; asked here first, the line sits
+            // under the phrase and the rest of the form stays as typed.
+            if let Some(name) = &dialog.deletes {
+                if let Err(refusal) = presented.confirm_deletion(name) {
+                    if let Error::Refused(line) = refusal.into() {
+                        self.phrase_error = line;
+                    }
+                    return Ok(());
+                }
+            }
             let call = Call {
                 scope: &presented,
                 credential: request.credential,
@@ -908,7 +924,21 @@ impl State {
                     self.step_up_error =
                         bilibi_step_up::inline_refusal(reason, post.field_posted).into();
                 }
-                Err(error) => self.error = refusal(error, dialog.action()),
+                Err(error) => {
+                    self.error = refusal(error, dialog.action());
+                    // The name may have changed under the open dialog.
+                    if dialog.deletes.is_some() {
+                        let id = self.id.unwrap_or_default();
+                        let read = self
+                            .pages
+                            .engine
+                            .approval_detail(request.db, request.scope, id)
+                            .await;
+                        if let (Ok(item), Some(open)) = (read, self.dialog.as_mut()) {
+                            open.deletes = item.deletes;
+                        }
+                    }
+                }
             }
             return Ok(());
         }
@@ -984,6 +1014,7 @@ impl State {
                 self.dialog = None;
                 self.error.clear();
                 self.step_up_error.clear();
+                self.phrase_error.clear();
             }
             "choose_case" => {
                 if let Some(company) = input.get("company") {
@@ -1119,6 +1150,7 @@ impl State {
                         destructive: true,
                         reason_label: "Reason",
                         step_up: None,
+                        deletes: None,
                     });
                     return Ok(());
                 }
@@ -1137,6 +1169,7 @@ impl State {
                             destructive: false,
                             reason_label: "Reason",
                             step_up: None,
+                            deletes: None,
                         });
                     }
                     Err(_) => {
@@ -1178,6 +1211,7 @@ impl State {
                     destructive: true,
                     reason_label: "Reason",
                     step_up: None,
+                    deletes: None,
                 });
             }
             "cover_end" => {
@@ -1202,6 +1236,7 @@ impl State {
                     destructive: true,
                     reason_label: "Reason",
                     step_up: None,
+                    deletes: None,
                 });
             }
             "cover_review" => {
@@ -1275,6 +1310,7 @@ impl State {
                     destructive: false,
                     reason_label: "Reason",
                     step_up: None,
+                    deletes: None,
                 });
             }
             "exception_review" => {
@@ -1302,6 +1338,7 @@ impl State {
                     destructive: false,
                     reason_label: "Review note",
                     step_up: None,
+                    deletes: None,
                 });
             }
             _ => return Err(Error::Invalid),

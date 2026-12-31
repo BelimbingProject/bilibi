@@ -114,8 +114,10 @@ pub fn totp(key: &str, offset: i64) -> String {
     format!("{:06}", n % 1_000_000)
 }
 
-pub async fn connect(addr: &str, host: &str, token: &str) -> Result<Socket> {
-    let mut request = format!("ws://{addr}/live?framed=true")
+/// Opens the live socket at `live`: `/live` for a page in a tab of its own,
+/// `/live?framed=true` for one in a workspace tile.
+pub async fn connect(addr: &str, host: &str, token: &str, live: &str) -> Result<Socket> {
+    let mut request = format!("ws://{addr}{live}")
         .into_client_request()
         .map_err(internal)?;
     let headers = request.headers_mut();

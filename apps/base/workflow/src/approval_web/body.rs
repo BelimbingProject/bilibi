@@ -659,7 +659,13 @@ impl State {
                 )
                 .await?;
             self.leaves_page = code.leaves_page;
-            dialog.render(&self.reason, &self.error, code, self.detail.as_ref())?
+            dialog.render(
+                &self.reason,
+                &self.error,
+                &self.phrase_error,
+                code,
+                self.detail.as_ref(),
+            )?
         } else {
             Html::EMPTY
         };

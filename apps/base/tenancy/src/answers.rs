@@ -102,6 +102,7 @@ impl Standing {
             authentication: _,
             job,
             step_up: _,
+            deletion_phrase: _,
             sign_in,
             company,
             pinned_company,

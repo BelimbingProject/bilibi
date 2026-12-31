@@ -684,6 +684,7 @@ Leave out what the case does not use. These defaults refuse:
 
 - **`candidate_scope`** gives the other account's own live scope for `candidate` and `cover_candidate`, or `None` when it cannot sign in now.
 - **`approval_warning`** says, beside Approve on the approval page, what approving does that cannot be taken back. By default nothing is said.
+- **`permanent_deletion`** is for a case whose approval deletes something nothing can bring back. It returns how to name what goes, and every approving decision then [needs a person to type that name](#approving-a-permanent-deletion). Leave it out when the deletion can be undone. By default no phrase is asked.
 - **`approval_page_facts`** adds facts after the summary on the approval page only. Agent reads, decision previews and stored reviews do not carry them, so put free personal text here rather than in the summary. By default there are none.
 - **The approval page** is headed by the subject's `label` and, while the request waits, says next to the decision buttons how many approvals it needs.
 - **`ApprovalPolicy::one_seat`** builds a `default_policy` with one step and one approver, who is never the person that prepared the record.
@@ -769,9 +770,20 @@ One entry decides. The dialog on `/workflow/approvals/{id}` takes the reason, th
 - **Ask every time:** the code covers that one decision, so the next request asks again.
 - **No 2FA yet:** **Set up 2FA** leaves the page and returns to the same dialog, with the reason still filled. The address carries only `decide`, `seat` and `version`, never the reason. It opens the dialog and decides nothing. A request that changed meanwhile opens no dialog and says so.
 - **An authenticator and company sign-in:** the dialog takes the authenticator code and does not offer company sign-in, whose proof does not fit the six boxes.
-- **Company sign-in only:** its proof does not fit the six boxes, so the dialog shows none and the submit goes to the 2FA prompt. The return opens the same dialog. The approval dialog opts in to keeping the reason in the browser tab (`sessionStorage`) for the same person at the same address, used once. Signing out or switching tenant deletes it.
+- **Company sign-in only:** its proof does not fit the six boxes, so the dialog shows none and the submit goes to the 2FA prompt. The return opens the same dialog. The approval dialog opts in to keeping the reason and the typed phrase in the browser tab (`sessionStorage`) for the same person at the same address, used once. Signing out or switching tenant deletes it.
 
 `cargo run -p bilibi-web --example approval-step-up-walkthrough` (run `seed` first) proves the server side of these on a disposable database: what each submit decides, when the dialog asks for a code or goes to the 2FA prompt, and what the address reopens. It runs no browser code.
+
+### Approving a permanent deletion
+
+**A person types "permanently delete <name>" in the approval dialog.** Privacy's erasure is the running case.
+
+- **Where it is checked:** in the decision's own transaction, before the 2FA check, on every approving vote of every step. The page's own check is only a help. Rejecting and recalling ask for no phrase.
+- **What matches:** letter case and spacing make no difference. A missing or different phrase is refused, spends no code, and keeps the reason and what was typed. A mistyped 2FA code keeps them too.
+- **An AI connection cannot type it or approve,** at any permission level and through any door. Its plan, commit and review card are refused with the link to the approval page, and its To do list offers no step for it. It may still reject or recall.
+- **The phrase is not kept.** It travels on the request's scope (`Scope::presenting_deletion_phrase`), never in the vote, so no record, receipt or log holds it.
+
+`cargo run -p bilibi-web --example erasure-needs-person-walkthrough` (run `seed` first) proves it over `/mcp`, `/api/v1` and a review card on a disposable database.
 
 ### Waiting list and exceptions
 

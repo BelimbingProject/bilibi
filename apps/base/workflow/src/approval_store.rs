@@ -262,7 +262,7 @@ impl Engine {
             .map(|(_, c)| *c)
             .ok_or(Error::NotFound)
     }
-    fn adapter(&self, key: &str) -> Result<Arc<dyn ApprovalAdapter>> {
+    pub(crate) fn adapter(&self, key: &str) -> Result<Arc<dyn ApprovalAdapter>> {
         self.approval
             .bindings
             .lock()
@@ -352,6 +352,29 @@ impl Engine {
             Ok(request_id)
         })).await
     }
+    /// The owner's check that a person typed the phrase naming what this
+    /// approval deletes. Anyone else is told where the person does it.
+    pub(crate) fn confirm_deletion(&self, scope: &Scope, request: i64, name: &str) -> Result<()> {
+        scope
+            .confirm_deletion(name)
+            .map_err(|refusal| match refusal {
+                bilibi_tenancy::DeletionRefusal::NotAPerson => self.needs_person(Some(request)),
+                refusal => refusal.into(),
+            })
+    }
+    /// Refuses an approval only a person can give, with the page to give it on.
+    pub(crate) fn needs_person(&self, request: Option<i64>) -> Error {
+        let origin = self
+            .approval
+            .email
+            .as_ref()
+            .map_or("", |email| email.origin.trim_end_matches('/'));
+        let page = request.map_or(String::new(), |id| format!("/{id}"));
+        Error::Refused(format!(
+            "{} approve a permanent deletion. Ask them to open {origin}/workflow/approvals{page}, choose Approve and type the phrase shown there.",
+            bilibi_tenancy::ONLY_A_PERSON
+        ))
+    }
     pub(crate) async fn execute_approval_in(
         &self,
         tx: &mut MutationTransaction<'_>,
@@ -405,6 +428,10 @@ impl Engine {
             excluded.extend(&facts.beneficiaries);
             let escalated:bool=tx.sql().query_one("SELECT EXISTS(SELECT 1 FROM base_workflow_approval_notices WHERE tenant_id=$1 AND request_id=$2 AND stage_key=$3 AND seat_key=$4 AND notice_key='escalated')",&[&scope.tenant(),&saved.id,&stage.key,&seat.key]).await?.get(0);
             let eligible=engine.eligible(tx.sql(),&scope,Eligibility{case:&case,subject:&subject,facts:&facts,excluded:&excluded,escalated,allow_preparer:policy.allow_preparer && case.allow_preparer},seat,&identities).await?.ok_or(Error::Forbidden)?;
+            // Before the 2FA check, so a phrase typed wrong spends no code.
+            if vote.approve {
+                if let Some(name)=adapter.permanent_deletion(case.key) {engine.confirm_deletion(&scope,saved.id,&name(&facts))?;}
+            }
             if let Some(operation)=case.step_up {engine.approval.step_up.as_ref().ok_or(Error::Internal)?.require(&scope,operation,&format!("approval:{}",saved.id)).await?;}
             let mut decision_ids=identities.clone();
             if let Some((_,_,grantor))=eligible {decision_ids.extend(&engine.account_ids(tx.sql(),&scope,grantor).await?);}
@@ -550,6 +577,9 @@ pub struct ApprovalItem {
     pub(crate) waiting_label: Option<String>,
     #[serde(skip)]
     pub(crate) warning: Option<String>,
+    /// What approving deletes for good; a person types its name to approve.
+    #[serde(skip)]
+    pub(crate) deletes: Option<String>,
     pub submitted_at: String,
     #[serde(skip)]
     pub(crate) stage_started_at: String,

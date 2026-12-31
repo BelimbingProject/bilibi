@@ -165,6 +165,10 @@ impl WriteHandler for ApprovalContract {
                         reason,
                         input["approve"] != true || item.approval_reason_required,
                     )?;
+                    if input["approve"] == true && item.deletes.is_some() && !scope.person_acting()
+                    {
+                        return Err(engine.needs_person(Some(item.request.id)).into());
+                    }
                     json!({"label":item.label,"summary":item.summary,"owner_url":item.owner_url,"company":item.request.company,"request":item.request.id,"revision":item.request.revision,"version":item.request.version,"subject_version":item.subject_version,"decision":input["approve"],"reason":input["reason"],"stage":input["stage"],"seat":input["seat"],"routing_version":item.request.routing_version,"owner_input":input["input"]})
                 }
                 ApprovalContractKind::Policy => {
@@ -202,6 +206,32 @@ impl WriteHandler for ApprovalContract {
                 _ => input.clone(),
             };
             Ok(review.into())
+        })
+    }
+    /// No card opens to approve a permanent deletion: it could collect a yes,
+    /// never the phrase the person has to type.
+    fn check_review_draft<'a>(
+        &'a self,
+        _client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+        _review_schema: &'a mut Value,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = bilibi_agent_api::Result<()>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            let engine = self.engine()?;
+            if matches!(self.kind, ApprovalContractKind::Decision { .. })
+                && input["approve"] == true
+                && !scope.person_acting()
+                && engine
+                    .adapter(self.case)?
+                    .permanent_deletion(self.case)
+                    .is_some()
+            {
+                return Err(engine.needs_person(input["request"].as_i64()).into());
+            }
+            Ok(())
         })
     }
     fn commit<'a>(

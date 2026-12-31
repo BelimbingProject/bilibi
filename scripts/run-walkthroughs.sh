@@ -351,6 +351,7 @@ WALKTHROUGHS=(
   'web|shell-browser|apps/web|shell-browser-walkthrough|none|BILIBI_DISPOSABLE_SHELL_BROWSER=yes WALKTHROUGH_CHROMIUM=@chromium|-'
   'web|inline-step-up|apps/web|inline-step-up-walkthrough|none|BILIBI_DISPOSABLE_INLINE_STEP_UP=yes|-'
   'web|approval-step-up|apps/web|approval-step-up-walkthrough|none|BILIBI_DISPOSABLE_APPROVAL_STEP_UP=yes|seed;-'
+  'web|erasure-needs-person|apps/web|erasure-needs-person-walkthrough|none|BILIBI_DISPOSABLE_ERASURE_PERSON=yes|seed;-'
   'web|reports|apps/web|r1-reports|migrate|BILIBI_GRID_DEMO=disposable|-'
   'web|report-create|apps/web|report-create-walkthrough|migrate||-'
   'web|seams|apps/web|p1-seams|migrate||-'

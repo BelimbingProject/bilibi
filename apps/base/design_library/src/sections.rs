@@ -227,6 +227,13 @@ card!(
     "confirmation popup"
 );
 card!(
+    COMPONENT_TYPED_CONFIRM,
+    "component-typed-confirm",
+    "Typed confirmation",
+    "permanently delete",
+    "confirm phrase"
+);
+card!(
     COMPONENT_DISPLAY_CONTROLS,
     "component-display-controls",
     "Display controls"

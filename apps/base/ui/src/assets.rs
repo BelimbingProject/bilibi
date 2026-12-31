@@ -398,6 +398,10 @@ fn hooks_js() -> Cow<'static, str> {
         source!("disclosure.js", include_str!("../assets/disclosure.js")),
         source!("widgets.js", include_str!("../assets/widgets.js")),
         source!("step_up_code.js", include_str!("../assets/step_up_code.js")),
+        source!(
+            "confirm_phrase.js",
+            include_str!("../assets/confirm_phrase.js")
+        ),
         source!("clipboard.js", include_str!("../assets/clipboard.js")),
         source!("date_input.js", include_str!("../assets/date_input.js")),
         source!("filter_sheet.js", include_str!("../assets/filter_sheet.js")),

@@ -77,6 +77,7 @@ card_component_modal: "design_library/card_component_modal.html",
 part_43: "design_library/part_43.html",
 part_44: "design_library/part_44.html",
 card_component_confirm_dialog: "design_library/card_component_confirm_dialog.html",
+card_component_typed_confirm: "design_library/card_component_typed_confirm.html",
 component_data_display: "design_library/component_data_display.html",
 card_component_table: "design_library/card_component_table.html",
 card_sample_flex_plain_card: "design_library/card_sample_flex_plain_card.html",
@@ -561,6 +562,28 @@ impl View<'_> {
                 cancel_event: "confirm-cancel",
             }
             .destructive(),
+        )
+    }
+    fn typed_confirm(&self) -> askama::Result<Html> {
+        if !self.state.typing {
+            return Ok(Html::EMPTY);
+        }
+        let name = crate::state::TYPED_SAMPLE;
+        bilibi_ui::ConfirmDialog {
+            id: "design-library-typed",
+            consequence: &format!("{name} will be permanently deleted."),
+            detail: "Their contact details, files and sign-in are erased. This cannot be undone.",
+            confirm: "Delete permanently",
+            working: "Deleting…",
+            confirm_event: "typed-run",
+            cancel_event: "typed-cancel",
+        }
+        .typed(
+            &bilibi_ui::ConfirmPhrase::new(
+                "design-library-typed-phrase",
+                bilibi_tenancy::deletion_phrase(name),
+            )
+            .error(&self.state.phrase_error),
         )
     }
     fn navigation(&self) -> askama::Result<Html> {

@@ -3585,7 +3585,10 @@ async fn main() -> Result<(), BoxError> {
             db,
             &second
                 .clone()
-                .presenting_step_up(&totp_code(&second_totp, 0)),
+                .presenting_step_up(&totp_code(&second_totp, 0))
+                .presenting_deletion_phrase(&bilibi_tenancy::deletion_phrase(
+                    &er_detail.summary[0].value,
+                )),
             bilibi_privacy::SUBJECT,
             sent_erasure.id,
             er_vote,
