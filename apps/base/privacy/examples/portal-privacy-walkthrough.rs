@@ -7,6 +7,9 @@
 //!    company, bound to `PortalScope::person()`, `source = 'portal'`, audited
 //!    with `actor_role = 'customer'`, and visible via `portal_requests`.
 //! 4. Enforces duplicate open-request refusal per kind and cross-person isolation.
+//!    A person kept as three merged contacts, two with their own sign-in, has
+//!    one list and one open request per kind; another customer, and tenant 2
+//!    where the same IDs are merged differently, stay apart.
 //! 5. Enforces the configurable rolling 24-hour rate limit (`privacy.portal.max_requests_per_day`).
 //! 6. Routes a customer-submitted Erasure request into the normal staff
 //!    `received -> verified -> approval` workflow with customer exclusion intact.
@@ -21,9 +24,9 @@
 use bilibi_authz::grants::Grants;
 use bilibi_core::user::NewCustomer;
 use bilibi_database::{Db, Error, MutationBoundary};
-use bilibi_party_ids::PersonId;
+use bilibi_party_ids::{OrganisationId, PersonId};
 use bilibi_privacy::{
-    Privacy, RequestKind, PORTAL_DAILY_LIMIT, PORTAL_REQUEST, SERVICE, STEP_UP_ERASURE,
+    NewRequest, Privacy, RequestKind, PORTAL_DAILY_LIMIT, PORTAL_REQUEST, SERVICE, STEP_UP_ERASURE,
 };
 use bilibi_settings::{Settings, Target};
 use bilibi_tenancy::{PortalScope, Scope};
@@ -328,6 +331,9 @@ async fn main() -> AnyResult<()> {
     }
     println!("ok   duplicate open kind refused, distinct kind allowed, cross-person isolated");
 
+    let own = [erasure_req.id, access_req.id];
+    check_merged_contacts(db, &app, &boundary, &admin, &privacy, (&c1, &own), &c2).await?;
+
     // 5. Rolling 24-hour rate limit refuses once tenant limit is reached.
     {
         let client = db.get_mut().await?;
@@ -536,6 +542,151 @@ async fn main() -> AnyResult<()> {
     println!(
         "ok   customers and verifiers cannot approve erasure, independent approval requires 2FA"
     );
+    Ok(())
+}
+
+/// The IDs a customer's own list shows.
+async fn listed(privacy: &Privacy, db: &mut Db, portal: &PortalScope) -> AnyResult<Vec<i64>> {
+    let client = db.get().await?;
+    Ok(privacy
+        .portal_requests(&**client, portal, 20)
+        .await?
+        .iter()
+        .map(|request| request.id)
+        .collect())
+}
+
+/// Mei is three contacts: 923 survives, 924 has its own sign-in and 925 has
+/// none. `other` (921, with the requests it must keep seeing) and `quiet` (922,
+/// with none) are other people.
+async fn check_merged_contacts(
+    db: &mut Db,
+    app: &bilibi_web::App,
+    boundary: &MutationBoundary,
+    admin: &Scope,
+    privacy: &Privacy,
+    (other, own): (&PortalScope, &[i64]),
+    quiet: &PortalScope,
+) -> AnyResult<()> {
+    let grants = app.services.get::<Grants>("base/authz.grants")?;
+    let mut portals = Vec::new();
+    for (person, name, email) in [
+        (923, "mei_wong", "mei.wong@example.test"),
+        (924, "mei_wong_2", "mei.old@example.test"),
+    ] {
+        create_customer(app, boundary, db, admin, person, name, email).await?;
+        let (_, portal) = sign_in(app, db, admin.tenant(), email).await?;
+        let mut tx = boundary
+            .begin(
+                db.get_mut().await?,
+                admin.mutation_context("walkthrough.assign_portal_role"),
+            )
+            .await?;
+        grants
+            .assign_portal_role_in(&mut tx, &portal, "portal_customer")
+            .await?;
+        tx.commit().await?;
+        portals.push(portal);
+    }
+    let [mei, mei_old] = <[PortalScope; 2]>::try_from(portals).map_err(|_| "two sign-ins")?;
+
+    // Before the merge: staff record one request on 925, and 924 submits one.
+    let client = db.get_mut().await?;
+    client
+        .execute(
+            "INSERT INTO persons(id,tenant_id,code,name,kind) VALUES(925,1,'m_wong','M. Wong','human')",
+            &[],
+        )
+        .await?;
+    let recorded = privacy
+        .receive(
+            client,
+            admin,
+            NewRequest {
+                kind: RequestKind::Access,
+                person: PersonId::new(925)?,
+                identifiers: vec![],
+                company: OrganisationId::new(1)?,
+            },
+        )
+        .await?;
+    let submitted = privacy
+        .portal_submit(client, &mei_old, RequestKind::Erasure)
+        .await?;
+    // Tenant 2 has open requests on the same IDs, and merges 921 and 922 into
+    // 923 there.
+    client
+        .batch_execute(
+            "INSERT INTO base_privacy_requests(tenant_id,kind,person_id,company_id,received_by,due_at,source) \
+             SELECT 2,'portability',person,1,1,clock_timestamp()+interval '9 days','portal' \
+             FROM unnest(ARRAY[921,922,923,924,925]) AS person; \
+             INSERT INTO base_records_redirects(tenant_id,kind,from_id,to_id) \
+             VALUES(2,'person','921','923'),(2,'person','922','923')",
+        )
+        .await?;
+    assert!(listed(privacy, db, &mei).await?.is_empty());
+    assert_eq!(listed(privacy, db, &mei_old).await?, [submitted.id]);
+
+    db.get_mut()
+        .await?
+        .batch_execute(
+            "INSERT INTO base_records_redirects(tenant_id,kind,from_id,to_id) \
+             VALUES(1,'person','924','923'),(1,'person','925','923')",
+        )
+        .await?;
+    for portal in [&mei, &mei_old] {
+        assert_eq!(
+            listed(privacy, db, portal).await?,
+            [submitted.id, recorded.id]
+        );
+        for kind in [RequestKind::Access, RequestKind::Erasure] {
+            let refused = privacy
+                .portal_submit(db.get_mut().await?, portal, kind)
+                .await;
+            assert!(matches!(refused, Err(Error::Refused(_))), "{refused:?}");
+        }
+    }
+    println!("ok   merged contacts share one list and one open request per kind");
+
+    // A kind nobody has open here is allowed, once, whoever of the two asks:
+    // tenant 2's open portability requests do not count. The second sign-in
+    // waits for the first one's transaction, then finds its request.
+    let portability = {
+        let mut waiting = bilibi_walkthrough_fixture::checking().await?;
+        let mut tx = boundary
+            .begin(
+                db.get_mut().await?,
+                mei.mutation_context("privacy.request.portal_submit"),
+            )
+            .await?;
+        let first = privacy
+            .portal_submit_in(&mut tx, &mei, RequestKind::Portability)
+            .await?;
+        let mut second =
+            Box::pin(privacy.portal_submit(&mut waiting, &mei_old, RequestKind::Portability));
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), &mut second)
+                .await
+                .is_err(),
+            "two sign-ins of one person must take one lock"
+        );
+        tx.commit().await?;
+        let refused = second.await;
+        assert!(matches!(refused, Err(Error::Refused(_))), "{refused:?}");
+        first
+    };
+    for portal in [&mei, &mei_old] {
+        assert_eq!(
+            listed(privacy, db, portal).await?,
+            [portability.id, submitted.id, recorded.id]
+        );
+    }
+    println!("ok   two sign-ins of one person submitting at once leave one open request");
+
+    // The other customers still see only their own requests.
+    assert_eq!(listed(privacy, db, other).await?, own);
+    assert!(listed(privacy, db, quiet).await?.is_empty());
+    println!("ok   another person and another tenant stay apart from merged contacts");
     Ok(())
 }
 

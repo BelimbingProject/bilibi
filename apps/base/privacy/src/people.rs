@@ -27,7 +27,16 @@ pub(crate) async fn people(
         let merged = merged.iter().map(id).collect::<Result<Vec<_>>>()?;
         return Ok(People::new(id(survivor)?, merged));
     }
-    let person = request.person;
+    contacts_of(sql, tenant, request.person).await
+}
+
+/// Every contact record of the person `person` belongs to now, in `tenant`,
+/// whichever of them it is.
+pub(crate) async fn contacts_of(
+    sql: &(impl GenericClient + Sync),
+    tenant: i64,
+    person: PersonId,
+) -> Result<People> {
     let survivors = Records::survivors_sql();
     let rows = sql
         .query(
