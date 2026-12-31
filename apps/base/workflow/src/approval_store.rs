@@ -548,6 +548,8 @@ pub struct ApprovalItem {
     pub(crate) amount: Option<bilibi_notifications::TodoAmount>,
     #[serde(skip)]
     pub(crate) waiting_label: Option<String>,
+    #[serde(skip)]
+    pub(crate) warning: Option<String>,
     pub submitted_at: String,
     #[serde(skip)]
     pub(crate) stage_started_at: String,

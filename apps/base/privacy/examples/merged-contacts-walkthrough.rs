@@ -389,14 +389,15 @@ async fn main() -> Result<()> {
         .await?
         .summary
         .into_iter()
-        .take(3)
+        .take(4)
         .map(|line| (line.label, line.value))
         .collect();
     ensure(
         summary
             == [
                 ("Person", "Nora Tan"),
-                ("Also erases the linked account", "Nora Tan"),
+                ("Identity check", "Identity card checked at the counter"),
+                ("Also erases the linked account", "Nora Tan (account #3)"),
                 ("Also erases merged contacts", "N. Tan, Nora Tan (Penang)"),
             ]
             .map(|(label, value)| (label.to_owned(), value.to_owned())),

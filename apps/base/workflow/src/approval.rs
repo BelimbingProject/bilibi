@@ -130,6 +130,12 @@ pub trait ApprovalAdapter: Send + Sync {
         None
     }
 
+    /// What approving does that cannot be taken back, in one short sentence,
+    /// said beside Approve.
+    fn approval_warning(&self, _subject: &ApprovalSubject) -> Option<String> {
+        None
+    }
+
     /// True only if apply_in already sends this requester their decision.
     fn already_notifies_requester(&self, _subject: &ApprovalSubject, _requester: i64) -> bool {
         false

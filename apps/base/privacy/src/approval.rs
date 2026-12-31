@@ -140,7 +140,8 @@ fn capability(access: ApprovalAccess) -> &'static str {
 /// What Workflow routes on: the request's company and version, whoever
 /// received or verified it (and impersonated them), and the data subject,
 /// whose every contact record and linked account is excluded. The summary
-/// names the person and everything else the erasure reaches.
+/// names the person, how their identity was checked and everything else the
+/// erasure reaches.
 fn routed(request: &RequestView, people: &People, reach: Option<Reach>) -> ApprovalSubject {
     let mut preparers = ApprovalIdentities::default();
     preparers.accounts.extend(
@@ -158,6 +159,9 @@ fn routed(request: &RequestView, people: &People, reach: Option<Reach>) -> Appro
     let summary = reach
         .map(|reach| {
             let mut lines = vec![("Person", reach.person.clone())];
+            if let Some(check) = &request.verification {
+                lines.push(("Identity check", check.clone()));
+            }
             lines.extend(
                 reach
                     .lines(request.kind)
@@ -221,6 +225,9 @@ impl Erasures {
 // The defaults refuse reporting relationships, which the case declares none of,
 // and any override of an erasure's controls.
 impl ApprovalAdapter for Erasures {
+    fn approval_warning(&self, _subject: &ApprovalSubject) -> Option<String> {
+        Some("Erasure cannot be undone.".into())
+    }
     fn authorize_company<'a>(
         &'a self,
         sql: &'a Transaction<'_>,

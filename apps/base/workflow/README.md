@@ -683,6 +683,8 @@ Leave out what the case does not use. These defaults refuse:
 | `authorize_control` | no control may be overridden | lets a person record a control exception |
 
 - **`candidate_scope`** gives the other account's own live scope for `candidate` and `cover_candidate`, or `None` when it cannot sign in now.
+- **`approval_warning`** says, beside Approve on the approval page, what approving does that cannot be taken back. By default nothing is said.
+- **The approval page** is headed by the subject's `label`, shows the approval's own number under it, and states the current rules next to the decision buttons.
 - **`ApprovalPolicy::one_seat`** builds a `default_policy` with one step and one approver, who is never the person that prepared the record.
 
 `apply_in` receives the current `MutationTransaction`. Call the owner's existing `_in` methods there. Capture every owner change once, open no inner transaction and perform no external I/O. Approval, rejection and recall all call this adapter before the request becomes terminal, so reservations and final effects cannot be lost.

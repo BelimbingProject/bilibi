@@ -1336,11 +1336,8 @@ fn detail_rule_summary(stages: &[ApprovalStage]) -> String {
     if let [stage] = stages {
         if let [seat] = stage.seats.as_slice() {
             if seat.label.eq_ignore_ascii_case("approver") {
-                return if stage.mode == ApprovalMode::All {
-                    "Every approver must approve. One rejection ends the request.".into()
-                } else {
-                    "Any approver can approve. One rejection ends the request.".into()
-                };
+                // One seat takes one approval, however many may fill it.
+                return "One approver must approve. One rejection ends the request.".into();
             }
             return format!(
                 "{} must approve. One rejection ends the request.",
@@ -1353,10 +1350,11 @@ fn detail_rule_summary(stages: &[ApprovalStage]) -> String {
             .map(|s| s.label.as_str())
             .collect::<Vec<_>>()
             .join(", ");
+        let count = stage.seats.len();
         return if stage.mode == ApprovalMode::All {
-            format!("All of {seats} must approve. One rejection ends the request.")
+            format!("All {count} must approve: {seats}. One rejection ends the request.")
         } else {
-            format!("Any one of {seats} can approve. One rejection ends the request.")
+            format!("Any one of {count} can approve: {seats}. One rejection ends the request.")
         };
     }
     let steps = stages

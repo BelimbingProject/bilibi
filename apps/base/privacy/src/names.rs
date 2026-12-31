@@ -70,9 +70,9 @@ impl Names {
         self.label(PrincipalKind::Person, id)
     }
 
-    /// The person's name, or nothing when the directory has none.
-    pub(crate) fn known_person(&self, id: i64) -> Option<String> {
-        self.names.get(&(PrincipalKind::Person, id)).cloned()
+    /// The name, or nothing when the directory has none.
+    pub(crate) fn known(&self, who: Who, id: i64) -> Option<String> {
+        self.names.get(&(who.kind(), id)).cloned()
     }
 
     fn label(&self, kind: PrincipalKind, id: i64) -> String {

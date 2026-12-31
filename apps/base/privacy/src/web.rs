@@ -851,7 +851,7 @@ fn store_columns() -> Vec<BuiltinColumn> {
         BuiltinColumn::new("store", "Store"),
         BuiltinColumn::new("found", "Linked to the person"),
         BuiltinColumn::new("matched", "Matched by email or phone"),
-        BuiltinColumn::new("state", "Answer"),
+        BuiltinColumn::new("state", "Progress"),
         BuiltinColumn::new("result", "Result"),
     ]
 }
@@ -865,6 +865,22 @@ struct StoreRow {
     state: String,
     result: String,
     attempts: i32,
+}
+/// What a store cell shows when there is nothing to say.
+const BLANK: &str = "—";
+impl StoreRow {
+    fn count(count: Option<i64>) -> String {
+        count.map_or_else(|| BLANK.to_owned(), |n| n.to_string())
+    }
+    fn blank(&self, column: &str) -> bool {
+        match column {
+            "found" => self.found.is_none(),
+            "matched" => self.matched.is_none(),
+            "state" => self.state == BLANK,
+            "result" => self.result == BLANK,
+            _ => false,
+        }
+    }
 }
 /// Matches shown at a time in the verification form.
 const MATCH_BATCH: usize = 60;
@@ -923,55 +939,77 @@ struct RequestPage {
     /// page, or Find again, locates again.
     located: Option<Vec<(String, String, Located)>>,
 }
-fn summary(result: &Option<Value>) -> String {
+/// "1 record", "3 records".
+fn counted(n: i64, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+fn positive(result: Option<&Value>, key: &str) -> Option<i64> {
+    result?.get(key).and_then(Value::as_i64).filter(|n| *n > 0)
+}
+fn matches_left(n: i64) -> String {
+    counted(
+        n,
+        "unconfirmed email or phone match left alone",
+        "unconfirmed email or phone matches left alone",
+    )
+}
+/// What an erasure store did, in words: its record kinds are internal names,
+/// so the counts are added up by what happened to the records.
+fn summary(display: &DisplayContext, result: &Option<Value>) -> String {
     let Some(result) = result else {
-        return "Nothing held".into();
+        return "No records".into();
     };
-    let mut parts = Vec::new();
-    if let Some(actions) = result.get("actions").and_then(Value::as_array) {
-        for action in actions {
-            parts.push(format!(
-                "{} {} {}",
-                action.get("count").and_then(Value::as_i64).unwrap_or(0),
-                action.get("kind").and_then(Value::as_str).unwrap_or(""),
-                action.get("action").and_then(Value::as_str).unwrap_or("")
-            ));
+    let (mut anonymised, mut deleted) = (0, 0);
+    for action in result
+        .get("actions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let count = action.get("count").and_then(Value::as_i64).unwrap_or(0);
+        match action.get("action").and_then(Value::as_str) {
+            Some("deleted") => deleted += count,
+            _ => anonymised += count,
         }
     }
-    if let Some(kept) = result
+    let mut parts = Vec::new();
+    if anonymised > 0 {
+        parts.push(counted(
+            anonymised,
+            "record anonymised",
+            "records anonymised",
+        ));
+    }
+    if deleted > 0 {
+        parts.push(counted(deleted, "record deleted", "records deleted"));
+    }
+    let kept = result
         .get("kept")
         .and_then(Value::as_array)
-        .filter(|k| !k.is_empty())
-    {
-        parts.push(format!("{} kept", kept.len()));
+        .map_or(0, Vec::len);
+    if kept > 0 {
+        parts.push(counted(kept as i64, "record kept", "records kept"));
     }
-    if let Some(files) = result
-        .get("files")
-        .and_then(Value::as_i64)
-        .filter(|f| *f > 0)
-    {
-        parts.push(format!("{files} files listed"));
+    if let Some(files) = positive(Some(result), "files") {
+        parts.push(counted(files, "file", "files"));
     }
-    if let Some(left) = result
-        .get("unconfirmed")
-        .and_then(Value::as_i64)
-        .filter(|n| *n > 0)
-    {
-        parts.push(format!(
-            "{left} found only by email or phone left unconfirmed"
-        ));
+    if let Some(left) = positive(Some(result), "unconfirmed") {
+        parts.push(matches_left(left));
     }
-    if let Some(deferral) = result.get("deferral").filter(|d| !d.is_null()) {
-        parts.push(format!(
-            "deferred until {}",
-            deferral
-                .get("complete_by")
-                .and_then(Value::as_str)
-                .unwrap_or("?")
-        ));
+    let deferral = result.get("deferral").filter(|d| !d.is_null());
+    if let Some(deferral) = deferral {
+        let by = deferral
+            .get("complete_by")
+            .and_then(Value::as_str)
+            .and_then(|at| at.parse::<jiff::Timestamp>().ok())
+            .map(|at| display.render(at, Format::Date, Precision::Minute).text);
+        parts.push(match by {
+            Some(by) => format!("to finish by {by}"),
+            None => "to finish later".into(),
+        });
     }
     if parts.is_empty() {
-        "Nothing held".into()
+        "No records".into()
     } else {
         parts.join(" · ")
     }
@@ -980,20 +1018,11 @@ fn summary(result: &Option<Value>) -> String {
 /// the files it listed and the email or phone matches it left unconfirmed.
 fn access_summary(result: &Option<Value>) -> String {
     let mut parts = vec!["Exported".to_owned()];
-    let count = |key: &str| {
-        result
-            .as_ref()
-            .and_then(|result| result.get(key))
-            .and_then(Value::as_i64)
-            .filter(|n| *n > 0)
-    };
-    if let Some(files) = count("files") {
-        parts.push(format!("{files} files listed"));
+    if let Some(files) = positive(result.as_ref(), "files") {
+        parts.push(counted(files, "file", "files"));
     }
-    if let Some(left) = count("unconfirmed") {
-        parts.push(format!(
-            "{left} found only by email or phone left unconfirmed"
-        ));
+    if let Some(left) = positive(result.as_ref(), "unconfirmed") {
+        parts.push(matches_left(left));
     }
     parts.join(" · ")
 }
@@ -1400,8 +1429,8 @@ impl RequestPage {
                     label: label.into(),
                     found: None,
                     matched: None,
-                    state: "—".into(),
-                    result: "—".into(),
+                    state: BLANK.into(),
+                    result: BLANK.into(),
                     attempts: 0,
                 },
             );
@@ -1438,19 +1467,19 @@ impl RequestPage {
                     progress.last_error.as_deref().unwrap_or("failed")
                 ),
                 "pending" => "Working".into(),
-                "answered" => "Answered".into(),
-                "deferred" => "Deferred".into(),
+                "answered" => "Done".into(),
+                "deferred" => "Finishes later".into(),
                 "unmounted" => "Not asked: no longer installed".into(),
                 other => other.into(),
             };
             row.result = if progress.state == "unmounted" {
-                "—".into()
+                BLANK.into()
             } else if matches!(request.kind, RequestKind::Access | RequestKind::Portability)
                 && progress.state == "answered"
             {
                 access_summary(&progress.result)
             } else {
-                summary(&progress.result)
+                summary(&display, &progress.result)
             };
             row.attempts = progress.attempts;
         }
@@ -1551,11 +1580,47 @@ impl RequestPage {
             actions,
             ..Header::default()
         })?;
+        // Where the request stands reads in one place: the badge, then who
+        // or what it turns on.
+        let mut status = status_badge(&request)?;
+        if let Some(at) = request.completed_at.as_deref() {
+            status.push(&Html::text(" "));
+            status.push(&when(&display, "privacy-request-completed-at", Some(at))?);
+        }
+        let note = if let Some(reason) = &request.refused_reason {
+            Some(reason.clone())
+        } else if let Some(code) = request.failure.as_deref() {
+            Some(format!(
+                "Stopped because {}. Fix the cause, then run it again.",
+                stopped_because(code)
+            ))
+        } else if let (None, Some(code)) = (&request.completed_at, &request.finish_error) {
+            Some(format!(
+                "Finishing failed {} time(s): {}. It is retried.",
+                request.finish_attempts,
+                finish_reason(code)
+            ))
+        } else if request.approval_awaiting {
+            Some("Waiting for approval".to_owned())
+        } else {
+            None
+        };
+        if let Some(note) = note {
+            status.push(&Html::text(&format!(" {note}")));
+        }
+        if let Some(by) = request.approved_by {
+            status.push(&Html::text(&format!(" · Approved by {}, ", names.user(by))));
+            status.push(&when(
+                &display,
+                "privacy-request-approved-at",
+                request.approved_at.as_deref(),
+            )?);
+        }
         let mut items = vec![
             Fact {
                 title: "Status",
                 id: "privacy-request-status",
-                value: status_badge(&request)?,
+                value: status,
             },
             Fact {
                 title: "Person",
@@ -1611,67 +1676,20 @@ impl RequestPage {
                 ),
             },
         ]);
-        items.extend([
-            Fact {
-                title: "Confirmed matches",
-                id: "privacy-request-confirmed",
-                value: Html::text(&if request.confirmed.is_empty() {
-                    "None".to_owned()
-                } else {
-                    request
-                        .confirmed
-                        .iter()
-                        .map(|c| format!("{} {}", c.kind, c.id))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                }),
-            },
-            Fact {
-                title: "Approved",
-                id: "privacy-request-approved",
-                value: if let Some(by) = request.approved_by {
-                    let mut v = when(
-                        &display,
-                        "privacy-request-approved-at",
-                        request.approved_at.as_deref(),
-                    )?;
-                    v.push(&Html::text(&format!(" by {}", names.user(by))));
-                    v
-                } else {
-                    Html::text(if request.approval_awaiting {
-                        "Waiting for approval"
-                    } else {
-                        "Not yet approved"
-                    })
-                },
-            },
-            Fact {
-                title: "Outcome",
-                id: "privacy-request-outcome",
-                value: match (
-                    &request.refused_reason,
-                    &request.completed_at,
-                    &request.finish_error,
-                ) {
-                    (Some(reason), _, _) => Html::text(&format!("Refused: {reason}")),
-                    _ if request.failure.is_some() => Html::text(&format!(
-                        "Failed: {}. Fix the cause, then run it again.",
-                        stopped_because(request.failure.as_deref().unwrap_or_default())
-                    )),
-                    (None, Some(at), _) => {
-                        let mut v = Html::text("Completed ");
-                        v.push(&when(&display, "privacy-request-completed-at", Some(at))?);
-                        v
-                    }
-                    (None, None, Some(code)) => Html::text(&format!(
-                        "Finishing failed {} time(s): {}. It is retried.",
-                        request.finish_attempts,
-                        finish_reason(code)
-                    )),
-                    _ => Html::text("Open"),
-                },
-            },
-        ]);
+        items.push(Fact {
+            title: "Confirmed matches",
+            id: "privacy-request-confirmed",
+            value: Html::text(&if request.confirmed.is_empty() {
+                "None".to_owned()
+            } else {
+                request
+                    .confirmed
+                    .iter()
+                    .map(|c| format!("{} {}", c.kind, c.id))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }),
+        });
         let facts = render(Facts {
             id: "privacy-request-facts",
             items,
@@ -1699,11 +1717,10 @@ impl RequestPage {
         })?);
         let mut table_rows = Vec::with_capacity(self.rows.len());
         for row in &self.rows {
-            let count = |n: Option<i64>| n.map_or_else(|| "—".to_owned(), |n| n.to_string());
             let mut flex = FlexRow::new(row.store.clone())
                 .slot("store", Html::text(&row.label))
-                .slot("found", Html::text(&count(row.found)))
-                .slot("matched", Html::text(&count(row.matched)))
+                .slot("found", Html::text(&StoreRow::count(row.found)))
+                .slot("matched", Html::text(&StoreRow::count(row.matched)))
                 .slot("state", Html::text(&row.state))
                 .slot("result", Html::text(&row.result));
             flex.dom_id = Some(format!(
@@ -1720,11 +1737,12 @@ impl RequestPage {
         STORES
             .load_keyed(db, scope, &mut self.columns, keys)
             .await?;
-        let mut table = FlexTable::new(
-            "privacy-request-stores",
-            self.columns.flex_columns(),
-            table_rows,
-        );
+        // A column with nothing to say in any row is not drawn.
+        let mut columns = self.columns.flex_columns();
+        columns.retain(|column| {
+            self.rows.is_empty() || !self.rows.iter().all(|row| row.blank(&column.id))
+        });
+        let mut table = FlexTable::new("privacy-request-stores", columns, table_rows);
         self.columns.apply_to(&mut table);
         table.caption = "Stores";
         table.framed = false;

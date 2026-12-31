@@ -137,6 +137,7 @@ impl Engine {
             waiting_label: adapter
                 .waiting_label(&facts)
                 .filter(|label| !label.trim().is_empty()),
+            warning: adapter.approval_warning(&facts),
             request: saved,
             label: facts.label,
             summary: facts.summary,

@@ -912,7 +912,7 @@ impl Handler for ReviewsStore {
 
 inventory::submit! { Contribution::new(PERSONAL_DATA, "base/agent_api.reviews",
 Provenance { module: "base/agent_api", source: file!(), line: line!() },
-&PersonalData { label: "AI review drafts and receipts", kinds: &[KIND], person_subjects: &[], handler: &REVIEWS_STORE }) }
+&PersonalData { label: "AI review drafts and saved reviews", kinds: &[KIND], person_subjects: &[], handler: &REVIEWS_STORE }) }
 inventory::submit! { Contribution::new(RECORD_KINDS, "base/agent_api.review",
 Provenance { module: "base/agent_api", source: file!(), line: line!() },
 &RecordKind { kind: KIND, fields: &[], subject_identifier: false, person: false }) }
