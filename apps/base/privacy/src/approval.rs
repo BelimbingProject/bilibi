@@ -226,16 +226,11 @@ impl Erasures {
 // The defaults refuse reporting relationships, which the case declares none of,
 // and any override of an erasure's controls.
 impl ApprovalAdapter for Erasures {
-    fn approval_warning(&self, subject: &ApprovalSubject) -> Option<String> {
-        let accounts = subject
-            .summary
-            .iter()
-            .find_map(|line| line.label.strip_prefix("Also erases the "))
-            .map(|accounts| format!(" and {accounts}"))
-            .unwrap_or_default();
-        Some(format!(
-            "Approving erases this person’s data{accounts} and cannot be undone."
-        ))
+    fn approval_warning(&self, _subject: &ApprovalSubject) -> Option<String> {
+        Some(
+            "Approving erases this person’s data and any linked account, and cannot be undone."
+                .into(),
+        )
     }
     fn permanent_deletion(&self, _case: &str) -> Option<DeletionName> {
         Some(|subject| {
