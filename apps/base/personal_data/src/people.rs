@@ -3,9 +3,10 @@ use serde::{Deserialize, Serialize};
 
 /// Every contact record of one person: the surviving record and the records
 /// merged into it. Merged contacts are one person, so a request, a hold and
-/// every store work on the whole set. `base/privacy` works it out once per
-/// step and puts it in the [`Subject`](crate::Subject) and the grant; a store
-/// never looks merges up itself.
+/// every store work on the whole set. `base/privacy` works it out, saves it on
+/// a request once it is sent for approval or approved, and puts it in the
+/// [`Subject`](crate::Subject) and the grant; a store never looks merges up
+/// itself.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct People {
     survivor: PersonId,
