@@ -820,7 +820,8 @@ async fn erase_reference(
     let workers = tokio::spawn(executor.run(stopped));
     let result = async {
         let mut complete = false;
-        for _ in 0..120 {
+        // Longer than one cold certificate print that times out and retries (#707).
+        for _ in 0..240 {
             let request = privacy.request(&**db.get_mut().await?, receiver, sent.id).await?;
             if request.status == "completed" {
                 complete = true;
@@ -830,7 +831,7 @@ async fn erase_reference(
         }
         if !complete {
             let pending = privacy.request(&**db.get_mut().await?, receiver, sent.id).await?;
-            return Err(format!("Approved erasure did not complete within 60 seconds (status={}, finish_error={:?})", pending.status, pending.finish_error).into());
+            return Err(format!("Approved erasure did not complete within 120 seconds (status={}, finish_error={:?})", pending.status, pending.finish_error).into());
         }
         assert!(people.read(db, receiver, person.id).await?.erased_at.is_some());
         for criterion in [email("erase.lookup@example.test"), phone("+60123456794")] {
