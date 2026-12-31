@@ -168,6 +168,8 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         db.release();
         return Ok(bilibi_web::seed::production(&pool).await?);
     }
+    // Whoever approves runs the erasure, so they need a desk in its company.
+    db.get().await?.batch_execute("INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,6,1) ON CONFLICT DO NOTHING").await?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?.to_string();
     let host = format!("http://{addr}");

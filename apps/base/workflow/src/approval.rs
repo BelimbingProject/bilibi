@@ -109,6 +109,23 @@ impl ApprovalOutcome {
         }
     }
 }
+/// What stands between a person and an approval they may decide, from
+/// [`ApprovalAdapter::approval_blocked`].
+#[derive(Clone, Debug)]
+pub struct ApprovalBlock {
+    /// One sentence saying what is missing.
+    pub reason: String,
+    /// What to do about it, as the words of a link, without a full stop.
+    pub next: String,
+    /// The page to do it on, when this person can open and use it.
+    pub href: Option<String>,
+}
+impl ApprovalBlock {
+    /// The refusal of an approving decision.
+    pub fn refusal(&self) -> Error {
+        Error::Refused(format!("{} {}.", self.reason, self.next))
+    }
+}
 /// Names what an approval deletes for good, as its approval page shows it.
 pub type DeletionName = fn(&ApprovalSubject) -> String;
 /// What has happened to a permanent deletion since it was approved, each with
@@ -153,6 +170,22 @@ pub trait ApprovalAdapter: Send + Sync {
     /// out when the deletion can be undone.
     fn permanent_deletion(&self, _case: &str) -> Option<DeletionName> {
         None
+    }
+
+    /// Why this person cannot give the approval although they may decide it,
+    /// for example because the work it starts could not finish as them. Asked
+    /// only for the final vote, the one that approves the request; an earlier
+    /// step is never blocked. The approval page then shows it instead of
+    /// Approve, and that decision is refused with it before a phrase or 2FA
+    /// code is checked. They can still reject. By default nothing stands in
+    /// the way.
+    fn approval_blocked<'a>(
+        &'a self,
+        _sql: &'a Transaction<'_>,
+        _scope: &'a Scope,
+        _subject: &'a ApprovalSubject,
+    ) -> OwnerFuture<'a, Option<ApprovalBlock>> {
+        Box::pin(async { Ok(None) })
     }
 
     /// Where an approved `permanent_deletion` stands now, read from the owner's

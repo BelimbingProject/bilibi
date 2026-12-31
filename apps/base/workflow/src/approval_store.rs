@@ -89,6 +89,18 @@ impl ApprovalRequest {
         matches!(self.state.as_str(), "approved" | "rejected")
     }
 
+    /// Whether one more approval ends the current stage after `completed` of them.
+    fn ends_stage(&self, completed: usize) -> bool {
+        self.stages.get(self.stage_index).is_some_and(|stage| {
+            stage.mode == ApprovalMode::Any || completed + 1 == stage.seats.len()
+        })
+    }
+
+    /// Whether one more approval approves the request.
+    pub(crate) fn final_approval(&self, completed: usize) -> bool {
+        self.ends_stage(completed) && self.stage_index + 1 == self.stages.len()
+    }
+
     fn enforce(&self, mut case: ApprovalCase) -> Result<ApprovalCase> {
         // A pre-snapshot round must be recalled and resubmitted, never guessed.
         let saved = self.controls.as_ref().ok_or(Error::Conflict)?;
@@ -428,8 +440,13 @@ impl Engine {
             excluded.extend(&facts.beneficiaries);
             let escalated:bool=tx.sql().query_one("SELECT EXISTS(SELECT 1 FROM base_workflow_approval_notices WHERE tenant_id=$1 AND request_id=$2 AND stage_key=$3 AND seat_key=$4 AND notice_key='escalated')",&[&scope.tenant(),&saved.id,&stage.key,&seat.key]).await?.get(0);
             let eligible=engine.eligible(tx.sql(),&scope,Eligibility{case:&case,subject:&subject,facts:&facts,excluded:&excluded,escalated,allow_preparer:policy.allow_preparer && case.allow_preparer},seat,&identities).await?.ok_or(Error::Forbidden)?;
-            // Before the 2FA check, so a phrase typed wrong spends no code.
+            let prior=tx.sql().query("SELECT identities,stage_key,seat_key,reason,impersonator FROM base_workflow_approval_decisions WHERE tenant_id=$1 AND request_id=$2",&[&scope.tenant(),&saved.id]).await?;
+            let completed=prior.iter().filter(|row|row.get::<_,String>(1)==stage.key).count();
+            // Before the 2FA check, so a refusal here spends no code.
             if vote.approve {
+                if saved.final_approval(completed) {
+                    if let Some(block)=adapter.approval_blocked(tx.sql(),&scope,&facts).await? {return Err(block.refusal());}
+                }
                 if let Some(name)=adapter.permanent_deletion(case.key) {engine.confirm_deletion(&scope,saved.id,&name(&facts))?;}
             }
             if let Some(operation)=case.step_up {engine.approval.step_up.as_ref().ok_or(Error::Internal)?.require(&scope,operation,&format!("approval:{}",saved.id)).await?;}
@@ -444,15 +461,13 @@ impl Engine {
             let control_reason = if exceptional {
                 tx.sql().query_one("SELECT reason FROM base_workflow_approval_policies WHERE tenant_id=$1 AND id=$2", &[&scope.tenant(), &control_id]).await?.get::<_,String>(0)
             } else { String::new() };
-            let prior=tx.sql().query("SELECT identities,stage_key,seat_key,reason,impersonator FROM base_workflow_approval_decisions WHERE tenant_id=$1 AND request_id=$2",&[&scope.tenant(),&saved.id]).await?;
-            let mut completed=0;
             for row in &prior {
                 let previous:ApprovalIdentities=serde_json::from_value(row.get(0)).map_err(|_|Error::Invalid)?;
                 let same_stage=row.get::<_,String>(1)==stage.key;
-                if same_stage {completed+=1; if row.get::<_,String>(2)==seat.key {return Err(Error::Conflict);}}
+                if same_stage && row.get::<_,String>(2)==seat.key {return Err(Error::Conflict);}
                 if (same_stage || policy.distinct_stages || case.distinct_stages) && previous.overlaps(&decision_ids) {return Err(Error::Forbidden);}
             }
-            let terminal=if !vote.approve {Some(ApprovalOutcome::Rejected)} else if (stage.mode==ApprovalMode::Any || completed+1==stage.seats.len()) && saved.stage_index+1==saved.stages.len() {Some(ApprovalOutcome::Approved)} else {None};
+            let terminal=if !vote.approve {Some(ApprovalOutcome::Rejected)} else if saved.final_approval(completed) {Some(ApprovalOutcome::Approved)} else {None};
             if terminal==Some(ApprovalOutcome::Approved) {
                 let mut excluded=engine.excluded(tx.sql(),&scope,&saved).await?; excluded.extend(&facts.beneficiaries);
                 for (i,row) in prior.iter().enumerate() {
@@ -478,7 +493,7 @@ impl Engine {
                 Ok((action_id,vec![change("workflow.human_action_request",action_id,json!({"action_key":action.key,"subject_id":id,"reserved":true}))]))
             })).await?;
             if let Some(outcome)=terminal { adapter.apply_in(tx,&scope,&subject,outcome,vote.reason.trim(),&vote.input).await?; }
-            let next_stage=if vote.approve && (stage.mode==ApprovalMode::Any || completed+1==stage.seats.len()) {saved.stage_index+1} else {saved.stage_index};
+            let next_stage=if vote.approve && saved.ends_stage(completed) {saved.stage_index+1} else {saved.stage_index};
             let outcome=terminal.map_or("awaiting",ApprovalOutcome::as_str).to_owned();
             let output=json!({"request":saved.id,"state":outcome,"version":saved.version+1});
             let result=ActionResult{request_id:action_id,action_key:action.key.into(),outcome:outcome.clone(),output:output.clone(),result_ref:Some(format!("approval:{}",saved.id)),process_run_id:None,work_item_id:None,replayed:false};
@@ -580,6 +595,9 @@ pub struct ApprovalItem {
     /// What approving deletes for good; a person types its name to approve.
     #[serde(skip)]
     pub(crate) deletes: Option<String>,
+    /// Why this person cannot approve; they can still reject.
+    #[serde(skip)]
+    pub(crate) blocked: Option<crate::ApprovalBlock>,
     pub submitted_at: String,
     #[serde(skip)]
     pub(crate) stage_started_at: String,

@@ -283,6 +283,25 @@ impl State {
                     }
                     let mut actions = Vec::new();
                     if let Some(item) = &self.detail {
+                        if let Some(block) = &item.blocked {
+                            let mut body = Html::text(&format!("{} ", block.reason));
+                            if let Some(href) = &block.href {
+                                body.push(&render(ActionLink {
+                                    id: "approval-blocked-next",
+                                    href,
+                                    body: Html::text(&block.next),
+                                    ..ActionLink::default()
+                                })?);
+                            } else {
+                                body.push(&Html::text(&format!("{}.", block.next)));
+                            }
+                            parts.push(render(Alert {
+                                kind: StatusKind::Warning,
+                                id: "approval-blocked",
+                                body,
+                                ..Alert::default()
+                            })?);
+                        }
                         let multiple_seats = item.seats.len() > 1;
                         for seat in &item.seats {
                             let (approve_label, reject_label) = if multiple_seats {
@@ -298,13 +317,15 @@ impl State {
                             } else {
                                 ("Approve".to_owned(), "Reject".to_owned())
                             };
-                            actions.push(button_variant(
-                                ButtonVariant::Primary,
-                                &approve_label,
-                                "decision",
-                                "seat",
-                                seat,
-                            )?);
+                            if item.blocked.is_none() {
+                                actions.push(button_variant(
+                                    ButtonVariant::Primary,
+                                    &approve_label,
+                                    "decision",
+                                    "seat",
+                                    seat,
+                                )?);
+                            }
                             actions.push(button(&reject_label, "rejection", "seat", seat)?);
                         }
                     }
@@ -314,6 +335,7 @@ impl State {
                     if let Some(warning) = self
                         .detail
                         .as_ref()
+                        .filter(|item| item.blocked.is_none())
                         .and_then(|item| item.warning.as_deref())
                     {
                         actions.push(Html::text(warning));

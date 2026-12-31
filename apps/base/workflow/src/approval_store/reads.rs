@@ -132,6 +132,15 @@ impl Engine {
         if waiting.is_some_and(|work| work.counts_only) {
             return Ok(None);
         }
+        let completed = prior
+            .iter()
+            .filter(|vote| vote.stage_key == stage.key)
+            .count();
+        let blocked = if saved.final_approval(completed) {
+            adapter.approval_blocked(sql, scope, &facts).await?
+        } else {
+            None
+        };
         Ok(Some(ApprovalItem {
             amount: adapter.todo_amount(&facts),
             waiting_label: adapter
@@ -141,6 +150,7 @@ impl Engine {
             deletes: adapter
                 .permanent_deletion(case.key)
                 .map(|name| name(&facts)),
+            blocked,
             request: saved,
             label: facts.label,
             summary: facts.summary,

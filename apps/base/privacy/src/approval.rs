@@ -20,9 +20,9 @@ use bilibi_party_ids::OrganisationId;
 use bilibi_personal_data::People;
 use bilibi_tenancy::{AccountIdentity, Authentication, PartyProofs, Scope};
 use bilibi_workflow::{
-    ApprovalAccess, ApprovalAdapter, ApprovalCase, ApprovalDecisionAction, ApprovalIdentities,
-    ApprovalOutcome, ApprovalPolicy, ApprovalSubject, ApprovalSummary, DeletionName,
-    DeletionProgress, OwnerFuture, Subject,
+    ApprovalAccess, ApprovalAdapter, ApprovalBlock, ApprovalCase, ApprovalDecisionAction,
+    ApprovalIdentities, ApprovalOutcome, ApprovalPolicy, ApprovalSubject, ApprovalSummary,
+    DeletionName, DeletionProgress, OwnerFuture, Subject,
 };
 use std::{collections::BTreeMap, sync::Arc};
 use tokio_postgres::Transaction;
@@ -236,6 +236,17 @@ impl ApprovalAdapter for Erasures {
         Some(|subject| {
             let person = subject.summary.iter().find(|line| line.label == PERSON);
             person.map_or(&subject.label, |line| &line.value).clone()
+        })
+    }
+    fn approval_blocked<'a>(
+        &'a self,
+        sql: &'a Transaction<'_>,
+        scope: &'a Scope,
+        subject: &'a ApprovalSubject,
+    ) -> OwnerFuture<'a, Option<ApprovalBlock>> {
+        Box::pin(async move {
+            let company = OrganisationId::new(subject.company).map_err(|_| Error::Invalid)?;
+            requests::needs_desk(&self.parties, sql, scope, company, requests::APPROVE).await
         })
     }
     fn deletion_progress<'a>(
