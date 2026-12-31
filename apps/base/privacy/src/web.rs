@@ -1473,7 +1473,9 @@ impl RequestPage {
                 "unmounted" => "Not asked: no longer installed".into(),
                 other => other.into(),
             };
-            row.result = if progress.state == "unmounted" {
+            row.result = if progress.state == "unmounted"
+                || (progress.state == "pending" && progress.result.is_none())
+            {
                 BLANK.into()
             } else if matches!(request.kind, RequestKind::Access | RequestKind::Portability)
                 && progress.state == "answered"
