@@ -269,6 +269,39 @@ Set `Worksheet::revision` to the version of the displayed rows. The save event c
 
 Return `("worksheet-save", json!({"id": sheet_id, "saved": saved}))` in that request’s `LiveBody.events`. Set `saved` to true only after commit or verification of the stored values. Return false with the reason on refusal. An absent result leaves the edits available to retry. The hook waits for this reply before sending newer edits or opening another page in place.
 
+## Worksheet in a form
+
+Use `Worksheet::in_form(id, field, columns, rows)` for rows that belong to a form which is not saved yet. The form's own button saves them with its other values.
+
+Limits:
+
+- **New records only.** Use it in a form with no stored version. An edit form of a saved record keeps the worksheet that saves by itself, with its `revision`.
+- **No live updates.** An untouched sheet in a form does not follow the server's rows.
+- **Rows stay after a save.** A re-render does not clear or replace them. After a successful save, leave the page or render the sheet under a new `id`.
+- **No reload draft.** Rows are not kept over a reload.
+
+```rust
+use bilibi_ui::{params::string_values_checked, Worksheet, WorksheetRow};
+
+let sheet = Worksheet::in_form("order-lines", "lines", columns, rows).max_rows(200);
+// In the form's event. All the rows arrive as one field, far past `FIELD_LIMIT`.
+let values = string_values_checked(payload, 64 * 1024)?;
+let rows = values
+    .get("lines")
+    .and_then(|posted| WorksheetRow::parse_rows(posted))
+    .ok_or_else(refused)?;
+```
+
+- **What is sent.** Nothing of its own, and the sheet never reads "Saved". The rows wait in a hidden field named `field`, as the same JSON text an autosave carries in `rows`: one object per row, a string per editable column, plus `_meta` when the row has any.
+- **Everything else is the same.** Rows, Excel paste, undo, duplicate, delete, the keyboard and the totals work as in a worksheet that saves by itself.
+- **Row limit.** `max_rows` sets how many rows the sheet holds (default 100). A paste that would pass it is refused whole.
+- **Text limit.** Read the field with a limit that fits `max_rows` full rows; `FIELD_LIMIT` (1024 characters) holds only about 15.
+- **A refused save.** On a live page the cells keep what the person typed. When the owner renders the form again, such as after a reload, pass the posted rows from `WorksheetRow::parse_rows` back as `rows`.
+- **Check on the server.** Every value, the row count and `_meta` are untrusted browser input.
+- **A form that follows changes.** A paste, an undo or a deleted row raises `change` on the hidden field, so a `data-change` form hears them like any typed value.
+
+The running specimen is `/assets/ui-components.html#specimen-worksheet-form-card`. `examples/worksheet-locale-walkthrough.py` pastes 200 rows into a sheet in a form and checks that only the form field changes.
+
 ## Inline form cells
 
 Use `InlineForm` when a read-first table cell needs a complete form, including secret inputs or 2FA, rather than a text fact's automatic save.

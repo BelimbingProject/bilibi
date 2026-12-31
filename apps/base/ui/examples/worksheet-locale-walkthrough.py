@@ -14,7 +14,10 @@ none, that a column with no declared places never rounds, keeps a value's zeros
 and writes a tiny sum without an exponent, that a quantity total
 keeps its own places, and that a read-only sheet shows its stored figures even
 where working them out again would give others, calculating only the missing
-ones.
+ones. A sheet in a form sends nothing and never reads Saved: its rows, a
+200-row paste and an undo included, wait in the form's hidden field, and a
+paste past the row limit is refused whole. Unsaved rows make the shell ask
+before the AI chat takes the page.
 
 Run from a Platform checkout:
 
@@ -103,7 +106,7 @@ def attribute(value):
     return json.dumps(value, separators=(",", ":")).replace("&", "&amp;").replace('"', "&quot;")
 
 
-def small_sheet(name, currency, places, rows, stored=None, columns=COLUMNS, extra=()):
+def small_sheet(name, currency, places, rows, stored=None, columns=COLUMNS, extra=(), in_form=False):
     """An editable sheet of (price, quantity) rows, or a read-only one of stored figures."""
     value = "0" if stored is None else stored
     readonly = stored is not None
@@ -118,6 +121,14 @@ def small_sheet(name, currency, places, rows, stored=None, columns=COLUMNS, extr
             for key, value in (("price", price), ("qty", qty))
         )
         body += f'<tr data-grid-row>{cells}<td><span data-grid-computed="line">{"".join(line)}</span></td></tr>'
+    if in_form:
+        body = body.replace("<tr data-grid-row>", '<tr data-grid-row><td><textarea data-grid-cell="item" data-cell-kind="text">Bolt</textarea></td>')
+        return f"""<form id="{name}-form"><div id="{name}" data-hook="Worksheet" data-save-event="" data-columns="{attribute(columns)}" data-summary="{attribute(summary)}" data-currency="{currency}" data-places="{places}" data-readonly="false" data-max-rows="200">
+<input type="hidden" name="lines" value="[]" data-grid-form-rows>
+<span data-grid-status></span><button type="button" data-grid-action="undo">Undo</button>
+<table><tbody data-grid-body>{body}</tbody></table>
+<dl data-grid-summary>{totals}</dl>
+</div></form>"""
     return f"""<div id="{name}" data-hook="Worksheet" data-save-event="save-{name}" data-columns="{attribute(columns)}" data-summary="{attribute(summary)}" data-currency="{currency}" data-places="{places}" data-readonly="{"true" if readonly else "false"}">
 <span data-grid-status></span><button data-grid-action="retry" hidden>Retry</button>
 <table><tbody data-grid-body>{body}</tbody></table>
@@ -140,6 +151,7 @@ def page():
                       columns=undeclared, extra=[quantity])
         + small_sheet("entered", "RM", 2, [("1210.00", "47.60")], columns=undeclared)
         + small_sheet("entered-stored", "RM", 2, [("1210.00", "47.60")], "0", columns=undeclared)
+        + small_sheet("order", "RM", 2, [("18.90", "12")], in_form=True)
     )
     return f"""<!doctype html>
 <meta charset="utf-8">
@@ -183,7 +195,7 @@ if (new URLSearchParams(location.search).get('drive') === '1') {{
   const fails = [];
   const check = (label, ok, saw) => {{ if (!ok) fails.push(label + '=' + saw); }};
   const finish = () => {{
-    out.textContent = fails.length ? ('FAIL: ' + fails.join('; ')) : 'PASS: price 1234.50 unchanged; 12,50 kept; 0.0125 kept; KWD, JPY, stored, missing and quantity totals right; undeclared places never round';
+    out.textContent = fails.length ? ('FAIL: ' + fails.join('; ')) : 'PASS: price 1234.50 unchanged; 12,50 kept; 0.0125 kept; KWD, JPY, stored, missing and quantity totals right; undeclared places never round; a sheet in a form sends nothing';
   }};
   try {{
     const sample = new Intl.NumberFormat(undefined, {{minimumFractionDigits: 2, maximumFractionDigits: 2}}).format(1234.5);
@@ -260,6 +272,51 @@ if (new URLSearchParams(location.search).get('drive') === '1') {{
     reply(true);
     check('confirmed', status() === 'Saved' && retry.hidden, status());
     check('saved tiny sum', saved() === '0.0000005 | 5', saved());
+    // A sheet in a form: the rows wait in the form's field and nothing is sent.
+    const order = document.getElementById('order');
+    const orderForm = document.getElementById('order-form');
+    let orderSends = 0;
+    let orderChanges = 0;
+    order.addEventListener('bilibi:event', () => {{ orderSends += 1; }});
+    orderForm.addEventListener('change', (event) => {{ if (event.target.name === 'lines') orderChanges += 1; }});
+    const lines = () => JSON.parse(new FormData(orderForm).get('lines'));
+    const orderCell = () => order.querySelector('[data-grid-cell="price"]');
+    const orderPaste = (count) => {{
+      const data = new DataTransfer();
+      data.setData('text/plain', Array.from({{length: count}}, (_, i) => `${{i + 1}}.50\\t${{i + 1}}`).join('\\n'));
+      orderCell().dispatchEvent(new ClipboardEvent('paste', {{bubbles: true, cancelable: true, clipboardData: data}}));
+    }};
+    check('form rows on load', JSON.stringify(lines()) === '[{{"item":"Bolt","price":"18.90","qty":"12.00"}}]', JSON.stringify(lines()));
+    orderCell().dispatchEvent(new FocusEvent('focusin', {{bubbles: true}}));
+    orderCell().value = '19.90';
+    orderCell().dispatchEvent(new Event('input', {{bubbles: true}}));
+    check('form rows while typing', lines()[0].price === '19.90', lines()[0].price);
+    orderCell().dispatchEvent(new FocusEvent('focusout', {{bubbles: true}}));
+    orderCell().dispatchEvent(new FocusEvent('focusin', {{bubbles: true}}));
+    orderCell().value = '25';
+    orderCell().dispatchEvent(new Event('input', {{bubbles: true}}));
+    orderCell().dispatchEvent(new KeyboardEvent('keydown', {{key: 'Escape', bubbles: true, cancelable: true}}));
+    check('Escape reaches the form', lines()[0].price === '19.90' && orderChanges === 1, lines()[0].price + ' ' + orderChanges);
+    const itemCell = order.querySelector('[data-grid-cell="item"]');
+    itemCell.setSelectionRange(2, 2);
+    itemCell.dispatchEvent(new KeyboardEvent('keydown', {{key: 'Enter', altKey: true, bubbles: true, cancelable: true}}));
+    check('Alt+Enter reaches the form', lines()[0].item === 'Bo\\nlt' && orderChanges === 2, JSON.stringify(lines()[0].item) + ' ' + orderChanges);
+    orderChanges = 0;
+    orderPaste(201);
+    check('paste past the limit refused', lines().length === 1 && lines()[0].price === '19.90', lines().length);
+    orderPaste(200);
+    check('200 rows pasted', lines().length === 200 && lines()[199].price === '200.50' && lines()[199].qty === '200.00', lines().length);
+    check('200 rows total', read('order', 'total') === 'RM 2,696,750.00', read('order', 'total'));
+    check('paste announced', orderChanges === 1, orderChanges);
+    order.querySelector('[data-grid-action="undo"]').click();
+    check('undo reaches the form', lines().length === 1, lines().length);
+    orderPaste(3);
+    const shownPrices = () => [...order.querySelectorAll('tr[data-grid-row]:not([data-grid-ghost]) [data-grid-cell="price"]')].map((el) => el.value).join(' | ');
+    const before = shownPrices();
+    orderForm.reset();
+    check('a reset keeps the typed cells', shownPrices() === before, shownPrices() + ' was ' + before);
+    check('form sheet sends nothing', orderSends === 0, orderSends);
+    check('form sheet never reads Saved', order.querySelector('[data-grid-status]').textContent === '', order.querySelector('[data-grid-status]').textContent);
     check('shown qty', qty.value === '2.00', qty.value);
     check('line', (line.textContent || '').trim() === '2,469.00', (line.textContent || '').trim());
     check('total', (total.textContent || '').trim() === 'RM 2,469.00', (total.textContent || '').trim());
@@ -387,11 +444,76 @@ if (new URLSearchParams(location.search).get('drive') === '1') {{
 """
 
 
+def leave_page():
+    """A sheet in a form inside the shell, whose leave guard asks before the AI chat opens."""
+    sheet = small_sheet("order", "RM", 2, [("18.90", "12"), ("2.50", "1000")], in_form=True).replace(
+        "<span data-grid-status></span>",
+        '<span data-grid-status></span><button type="button" data-grid-action="toggle-grouping">,</button>')
+    return f"""<!doctype html>
+<meta charset="utf-8">
+<title>Worksheet leave guard</title>
+<div id="app-shell" data-hook="AppShell" data-served-routes="{attribute(["/workspace", "/ai/chat/1"])}">
+<div id="app-ai" data-ai-chat="/ai/chat/1"></div>
+<button type="button" id="app-ai-tag" data-statusbar-toggle aria-controls="app-ai">AI</button>
+<div id="app-content">{sheet}</div>
+<dialog id="app-ai-leave"><button type="button" id="app-ai-leave-cancel">Keep editing</button></dialog>
+</div>
+<output id="result">waiting</output>
+<script src="/assets/ui.js"></script>
+<script src="/assets/worksheet.js"></script>
+<script src="/assets/shell.js"></script>
+<script>
+setTimeout(() => {{
+  const fails = [];
+  navigation.addEventListener('navigate', (event) => event.preventDefault());
+  const asks = (label, want) => {{
+    const dialog = document.getElementById('app-ai-leave');
+    document.getElementById('app-ai-tag').click();
+    if (dialog.open !== want) fails.push(label + '=' + dialog.open);
+    if (dialog.open) document.getElementById('app-ai-leave-cancel').click();
+  }};
+  try {{
+    const price = () => document.querySelector('#order [data-grid-cell="price"]');
+    const type = (value) => {{
+      price().value = value;
+      price().dispatchEvent(new Event('input', {{bubbles: true}}));
+    }};
+    asks('untouched', false);
+    const qty = document.querySelectorAll('#order [data-grid-cell="qty"]');
+    qty[0].dispatchEvent(new FocusEvent('focusin', {{bubbles: true}}));
+    const grouped = qty[1].value;
+    document.querySelector('#order [data-grid-action="toggle-grouping"]').click();
+    if (grouped !== '1,000.00' || qty[1].value !== '1000.00') fails.push('separator=' + grouped + ' ' + qty[1].value);
+    asks('separator toggled', false);
+    type('19.90');
+    asks('typed', true);
+    type('18.90');
+    asks('typed back', false);
+    const data = new DataTransfer();
+    data.setData('text/plain', '1.50\\t1\\n2.50\\t2');
+    price().dispatchEvent(new ClipboardEvent('paste', {{bubbles: true, cancelable: true, clipboardData: data}}));
+    asks('pasted', true);
+    document.getElementById('order-form').reset();
+    asks('pasted then reset', true);
+  }} catch (error) {{
+    fails.push('drive=' + error.message);
+  }}
+  document.getElementById('result').textContent = fails.length
+    ? 'FAIL: ' + fails.join('; ') : 'PASS: unsaved rows in a form ask before the page is left';
+}}, 100);
+</script>
+"""
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?", 1)[0]
         if path in ("/", "/index.html"):
             body, kind = page().encode(), "text/html; charset=utf-8"
+        elif path == "/leave":
+            body, kind = leave_page().encode(), "text/html; charset=utf-8"
+        elif path == "/assets/shell.js":
+            body, kind = (ASSETS / "shell.js").read_bytes(), "text/javascript; charset=utf-8"
         elif path == "/assets/ui.js":
             body, kind = (ASSETS / "ui.js").read_bytes(), "text/javascript; charset=utf-8"
         elif path == "/assets/worksheet.js":
@@ -546,22 +668,23 @@ def main():
     try:
         browser, session = launch()
         browser.call("Page.enable", {}, session)
-        browser.call("Page.navigate", {"url": f"{origin}/?drive=1"}, session)
-        deadline = time.time() + 15
-        result = "waiting"
-        while time.time() < deadline:
-            time.sleep(0.2)
-            value = browser.call(
-                "Runtime.evaluate",
-                {"expression": "document.getElementById('result').textContent", "returnByValue": True},
-                session,
-            )
-            result = value.get("result", {}).get("value") or ""
-            if result.startswith("PASS") or result.startswith("FAIL"):
-                break
-        print(result)
-        if not result.startswith("PASS"):
-            raise SystemExit(1)
+        for path in ("/?drive=1", "/leave"):
+            browser.call("Page.navigate", {"url": origin + path}, session)
+            deadline = time.time() + 15
+            result = "waiting"
+            while time.time() < deadline:
+                time.sleep(0.2)
+                value = browser.call(
+                    "Runtime.evaluate",
+                    {"expression": "document.getElementById('result')?.textContent", "returnByValue": True},
+                    session,
+                )
+                result = value.get("result", {}).get("value") or ""
+                if result.startswith("PASS") or result.startswith("FAIL"):
+                    break
+            print(result)
+            if not result.startswith("PASS"):
+                raise SystemExit(1)
     finally:
         stop(browser)
         server.shutdown()

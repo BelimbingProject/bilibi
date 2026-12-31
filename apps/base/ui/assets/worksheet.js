@@ -5,7 +5,9 @@
 // snapshot stack (Ctrl+Z / Ctrl+Shift+Z), Duplicate/Delete toolbar
 // actions, Ctrl+D row duplication, multi-row TSV paste from Excel/Google
 // Sheets, inline arithmetic (`=12*45`), 0ms live computed columns &
-// summary totals, and serialized background auto-save.
+// summary totals, and serialized background auto-save. A worksheet in a
+// form (`[data-grid-form-rows]`) keeps its rows in that hidden field for the
+// form's own submit and sends nothing itself.
 (function () {
   // Half away from zero, like `bilibi_locale::money`. Rounding works on the
   // decimal digits, so 67 x 0.015 (1.0049999999999999 as a double) gives 1.01.
@@ -281,6 +283,7 @@
       this.lastSavedJson = initial;
       this.history = [initial];
       this.historyIdx = 0;
+      this.writeFormRows();
       this.updateToolbar();
     },
 
@@ -436,9 +439,14 @@
     autoGrowAll() {
       const b = this.body();
       if (!b) return;
-      for (const ta of b.querySelectorAll('textarea[data-grid-cell]')) {
-        this.autoGrow(ta);
-      }
+      // Every height is read before any is written: one layout for the whole
+      // sheet, where a layout per cell made a 200-row paste take seconds.
+      const cells = [...b.querySelectorAll('textarea[data-grid-cell]')];
+      for (const ta of cells) ta.style.height = 'auto';
+      const heights = cells.map((ta) => ta.scrollHeight);
+      cells.forEach((ta, i) => {
+        if (heights[i] > 0) ta.style.height = `${heights[i]}px`;
+      });
     },
 
     // ---- Undo / Redo snapshot stack ----------------------------------------
@@ -1159,6 +1167,7 @@
           field.value = field.dataset.prevValue;
           this.autoGrow(field);
           this.recalcAll();
+          this.writeFormRows(true);
         }
         this.clearSelection();
         return;
@@ -1203,6 +1212,7 @@
           }
           this.recalcAll();
           this.scheduleHistory(350);
+          this.writeFormRows(true);
           this.scheduleSave(450);
           return;
         }
@@ -1308,10 +1318,10 @@
           const col = this.editableCols[startCol + c];
           const target = tr.querySelector(`[data-grid-cell="${col.key}"]`);
           target.value = value.trim();
-          this.autoGrow(target);
         });
       });
 
+      this.autoGrowAll();
       this.formatAllNumericCells();
       this.recalcAll();
       this.pushHistory();
@@ -1352,7 +1362,31 @@
       });
     },
 
+    // A worksheet in a form: the hidden field always holds the rows shown, so
+    // the form's submit carries them. Nothing is sent and nothing reads Saved.
+    // A change that typing did not announce (paste, undo, a deleted row)
+    // raises `change`, which a form that follows changes hears.
+    writeFormRows(announce = false) {
+      const field = this.el.querySelector('[data-grid-form-rows]');
+      if (!field) return false;
+      const stale = [...this.body().querySelectorAll('[data-grid-cell]')]
+        .filter((cell) => cell.defaultValue !== cell.value);
+      if (stale.length) {
+        this.withLocalMutation(() => {
+          for (const cell of stale) cell.defaultValue = cell.value;
+        });
+      }
+      const rows = JSON.stringify(this.collectRows());
+      field.bilibiUnsaved = rows !== this.lastSavedJson;
+      if (field.value !== rows) {
+        field.value = rows;
+        if (announce) field.dispatchEvent(new Event('change', {bubbles: true}));
+      }
+      return true;
+    },
+
     scheduleSave(ms) {
+      if (this.writeFormRows()) return;
       if (this.saveTimer) clearTimeout(this.saveTimer);
       if (!this.inFlight && !this.uncertain && !this.saveTimer) this.revision = this.el.dataset.gridRevision;
       if (!this.inFlight && !this.uncertain) this.setStatus('');
@@ -1362,6 +1396,7 @@
     saveNow() {
       clearTimeout(this.saveTimer);
       this.saveTimer = null;
+      if (this.writeFormRows(true)) return;
       if (!this.saveEvent || !this.el.isConnected) return;
       // The reply checks the live cells, including edits still inside the
       // debounce window and an undo back to the previous saved value.

@@ -93,6 +93,8 @@ pub struct ComponentsSpecimen {
     /// A file preview in its frame (the sample is a served stylesheet).
     file_preview: Html,
     step_list: Html,
+    /// A worksheet whose rows are saved by its form's button.
+    worksheet_form: Html,
     /// The wordmark's brands: Bilibi's own, an installation's name, and an
     /// installation's logo with its name.
     brand: crate::Brand,
@@ -134,6 +136,7 @@ sections! {
         charts: "ui_components_specimen/charts.html",
         mail_frame: "ui_components_specimen/mail_frame.html",
         step_list: "ui_components_specimen/step_list.html",
+        worksheet: "ui_components_specimen/worksheet.html",
     }
 }
 
@@ -956,6 +959,7 @@ impl ComponentsSpecimen {
                 MAIL_SAMPLE,
             ))?,
             step_list: crate::step_list::specimen()?,
+            worksheet_form: crate::worksheet::specimen()?,
             file_preview: Html::render(&FilePreview {
                 id: "specimen-file-preview",
                 src: "/assets/mail-frame.css",

@@ -281,7 +281,8 @@ dialog .ui-form > [data-form-actions] {
   box-sizing: border-box;
 }
 
-.ui-form textarea {
+/* A worksheet cell grows with its text and has no grip of its own. */
+.ui-form textarea:not([data-grid-cell]) {
   resize: vertical;
 }
 
