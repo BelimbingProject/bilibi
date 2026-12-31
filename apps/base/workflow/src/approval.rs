@@ -173,10 +173,12 @@ pub trait ApprovalAdapter: Send + Sync {
     }
 
     /// Why this person cannot give the approval although they may decide it,
-    /// for example because the work it starts could not finish as them. The
-    /// approval page shows it instead of Approve, and an approving decision
-    /// is refused with it before a phrase or 2FA code is checked. They can still reject. By default nothing
-    /// stands in the way.
+    /// for example because the work it starts could not finish as them. Asked
+    /// only for the final vote, the one that approves the request; an earlier
+    /// step is never blocked. The approval page then shows it instead of
+    /// Approve, and that decision is refused with it before a phrase or 2FA
+    /// code is checked. They can still reject. By default nothing stands in
+    /// the way.
     fn approval_blocked<'a>(
         &'a self,
         _sql: &'a Transaction<'_>,

@@ -11,8 +11,10 @@
 //! they are told so, nothing starts, and a rejection still works; a request
 //! whose approver loses the desk later finishes once they have it back, or
 //! once someone with a desk runs it again. In an archived company no desk is
-//! asked for: the approval goes through, the request page says it waits for
-//! the company, and it finishes once the company is active again. Exits non-zero when a check fails. `BILIBI_FINISH_REASONS_KEEP_FAILING=yes` stops after
+//! asked for: the approval goes through and the request page says it waits for
+//! the company. Once the company is active again the person who started it may
+//! also need a desk there; with one it finishes. In a two-step approval only
+//! the final approver needs a desk. Exits non-zero when a check fails. `BILIBI_FINISH_REASONS_KEEP_FAILING=yes` stops after
 //! the timeout, leaving the request failing for a look at its page.
 use bilibi_authz::grants::Grants;
 use bilibi_database::Db;
@@ -190,16 +192,17 @@ async fn main() -> Result<()> {
         .get::<Grants>("base/authz.grants")?
         .reconcile(db)
         .await?;
-    async fn login(db: &mut Db, app: &bilibi_web::App, email: &str) -> Result<Scope> {
+    async fn login(db: &mut Db, app: &bilibi_web::App, email: &str) -> Result<(String, Scope)> {
         let login = app
             .user
             .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
             .await?;
-        Ok(app.security.guard(db, &login.token).await?)
+        let scope = app.security.guard(db, &login.token).await?;
+        Ok((login.token, scope))
     }
     let mut client = bilibi_walkthrough_fixture::checking().await?;
-    let admin = login(db, &app, "admin@example.test").await?;
-    let second = login(db, &app, "ai@agent.my").await?;
+    let (admin_token, admin) = login(db, &app, "admin@example.test").await?;
+    let (second_token, second) = login(db, &app, "ai@agent.my").await?;
     let privacy = app.services.get::<Privacy>(SERVICE)?;
     let boundary = app
         .services
@@ -374,12 +377,12 @@ async fn main() -> Result<()> {
         println!("  answer: {outcome:?}");
         matches!(outcome, Err(bilibi_database::Error::Refused(why)) if why.starts_with("You need a desk in "))
     };
-    let new_code = async || {
+    let new_code = async |key: &str| {
         let used = now_step();
         while now_step() <= used {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
-        code(&second_key, now_step())
+        code(key, now_step())
     };
     let verified = async |client: &mut Client, kind: RequestKind, person: i64, company: i64| {
         let new = NewRequest {
@@ -408,7 +411,9 @@ async fn main() -> Result<()> {
         .await?;
     let id = sent.id;
     desk(db, 6, false).await?;
-    let approver = second.clone().presenting_step_up(&new_code().await);
+    let approver = second
+        .clone()
+        .presenting_step_up(&new_code(&second_key).await);
     let refused = erasure_approval::vote(db, &app, &approver, &sent, true).await;
     ensure(
         told(refused),
@@ -443,7 +448,7 @@ async fn main() -> Result<()> {
         .get::<bilibi_tenancy::Authentication>("base/tenancy.authentication")?
         .choose_work_company(&**db.get().await?, &second, OrganisationId::new(2)?)
         .await?;
-    let approver = elsewhere.presenting_step_up(&new_code().await);
+    let approver = elsewhere.presenting_step_up(&new_code(&second_key).await);
     erasure_approval::vote(db, &app, &approver, &sent, true).await?;
     desk(db, 6, false).await?;
     let waiting = wait(&privacy, &client, &admin, id, |r| {
@@ -502,15 +507,6 @@ async fn main() -> Result<()> {
     tokio::spawn(async move {
         let _ = axum::serve(listener, router).await;
     });
-    let browser = app
-        .user
-        .login(
-            db,
-            "admin@example.test",
-            bilibi_walkthrough_fixture::PASSWORD,
-        )
-        .await?;
-    db.release();
     let request = verified(&mut client, RequestKind::Access, 3, 2).await?;
     let (id, version) = (request.id, request.version);
     let status = async |db: &mut Db, status: &str| {
@@ -535,16 +531,110 @@ async fn main() -> Result<()> {
         waiting.status == "running" && waiting.finish_error.as_deref() == Some("forbidden"),
         "finishing waits while the company is archived",
     )?;
-    let shown = page(addr, &browser.token, &format!("/privacy/requests/{id}")).await?;
+    let shown = page(addr, &admin_token, &format!("/privacy/requests/{id}")).await?;
     ensure(
-        shown.contains("is archived. Once it is active again"),
-        "the request page names the archived company as what it waits for",
+        shown.contains("is archived. Once it is active again")
+            && shown.contains("may also need a desk there"),
+        "the request page names the archived company and the desk it may also need",
     )?;
     status(db, "active").await?;
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,4,2)",
+            &[],
+        )
+        .await?;
+    db.release();
     let done = wait(&privacy, &client, &admin, id, |r| r.status != "running").await?;
     ensure(
         done.status == "completed" && done.finish_error.is_none(),
-        "with the company active again the next try finishes it",
+        "with the company active again and a desk there the next try finishes it",
+    )?;
+
+    println!("== in a two-step approval only the final approver needs a desk");
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO principal_roles(tenant_id,user_id,role_id) VALUES(1,3,4) ON CONFLICT DO NOTHING",
+            &[],
+        )
+        .await?;
+    db.release();
+    desk(db, 3, false).await?;
+    desk(db, 6, false).await?;
+    let (third_token, third) = login(db, &app, "staff@example.test").await?;
+    let third_key = enroll(db, &app, &third).await?;
+    let engine = app
+        .services
+        .get::<bilibi_workflow::Engine>(bilibi_workflow::SERVICE)?;
+    let mut rules = bilibi_privacy::erasure_rules();
+    let mut last = rules.stages[0].clone();
+    last.key = "final".into();
+    last.label = "Final approval".into();
+    last.seats[0].key = "final_approver".into();
+    rules.stages.push(last);
+    let (current, _) = engine
+        .approval_policy(db, &admin, bilibi_privacy::ERASURE_CASE, 1)
+        .await?;
+    let mut tx = boundary
+        .begin(
+            &mut **db.get_mut().await?,
+            admin.mutation_context("privacy.walkthrough.rules"),
+        )
+        .await?;
+    engine
+        .publish_approval_policy_in(
+            &mut tx,
+            &admin,
+            bilibi_workflow::ApprovalPolicyChange {
+                case: bilibi_privacy::ERASURE_CASE,
+                company: 1,
+                expected: Some(current),
+                policy: rules,
+                reason: "Two-step erasure approval for the walkthrough",
+            },
+        )
+        .await?;
+    tx.commit().await?;
+    db.release();
+    let request = verified(&mut client, RequestKind::Erasure, 3, 1).await?;
+    let sent = privacy
+        .submit_erasure(&mut client, &admin, request.id, request.version)
+        .await?;
+    let round = sent.approval_request.ok_or("no approval round")?;
+    let path = format!("/workflow/approvals/{round}");
+    let shown = page(addr, &second_token, &path).await?;
+    ensure(
+        shown.contains("data-event=\"decision\"") && !shown.contains("You need a desk in "),
+        "the first step offers Approve without a desk",
+    )?;
+    let first = second
+        .clone()
+        .presenting_step_up(&new_code(&second_key).await);
+    erasure_approval::vote(db, &app, &first, &sent, true).await?;
+    let shown = page(addr, &third_token, &path).await?;
+    ensure(
+        shown.contains("You need a desk in ") && !shown.contains("data-event=\"decision\""),
+        "the final step shows the reason in place of Approve",
+    )?;
+    let last = third
+        .clone()
+        .presenting_step_up(&new_code(&third_key).await);
+    let refused = erasure_approval::vote(db, &app, &last, &sent, true).await;
+    ensure(
+        told(refused),
+        "the final approval is refused without a desk",
+    )?;
+    desk(db, 3, true).await?;
+    erasure_approval::vote(db, &app, &last, &sent, true).await?;
+    let done = wait(&privacy, &client, &admin, sent.id, |r| {
+        r.status != "running"
+    })
+    .await?;
+    ensure(
+        done.status == "completed",
+        "with a desk the final approval goes through and the erasure finishes",
     )?;
 
     stop.send(true)?;

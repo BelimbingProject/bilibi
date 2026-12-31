@@ -931,8 +931,8 @@ fn filing_reason(company: Option<bilibi_tenancy::NamedOrganisation>, stopped: bo
     let archived = company.as_ref().is_some_and(|company| company.archived);
     let name = company.map_or_else(|| "its company".into(), |company| company.name);
     match (archived, stopped) {
-        (true, false) => format!("Waiting to finish: {name} is archived. Once it is active again, the next try finishes this request."),
-        (true, true) => format!("Stopped because {name} is archived. Make it active again, then run this request again."),
+        (true, false) => format!("Waiting to finish: {name} is archived. Once it is active again, the next try can finish this request. The person who started it may also need a desk there."),
+        (true, true) => format!("Stopped because {name} is archived. Make it active again, then run this request again. Whoever runs it may also need a desk there."),
         (false, false) => format!("Waiting to finish: the person who started it likely needs a desk in {name} to file its document. Check their desk; the next try can then finish this request."),
         (false, true) => format!("Stopped, likely because the person who started it had no desk in {name} to file its document. Someone with a desk there can run it again."),
     }
