@@ -16,7 +16,7 @@
   transition-duration: var(--tw-duration, var(--default-transition-duration));
 
   @media (pointer: coarse) {
-    opacity: 100%;
+    opacity: var(--nav-icon-opacity, 1);
   }
 
   &:hover {
@@ -28,12 +28,16 @@
 
   &:is(:where(.group):hover *) {
     @media (hover: hover) {
-      opacity: 100%;
+      opacity: var(--nav-icon-opacity, 1);
     }
   }
 
+  &:is(:where(.group):focus-within *) {
+    opacity: var(--nav-icon-opacity, 1);
+  }
+
   &:focus-visible {
-    opacity: 100%;
+    opacity: var(--nav-icon-opacity, 1);
     --tw-outline-style: none;
     outline-style: none;
     --tw-ring-color: color-mix(in oklab, var(--color-brand-strong) 40%, transparent);
@@ -44,7 +48,7 @@
   &:disabled {
     cursor: not-allowed;
     color: var(--color-ink-faint);
-    opacity: 50%;
+    --nav-icon-opacity: 0.5;
   }
 }
 
@@ -230,7 +234,7 @@
 }
 
 .app-nav-pin[data-pinned="true"] {
-  opacity: 100%;
+  opacity: var(--nav-icon-opacity, 1);
   color: var(--color-brand-ink);
 }
 
