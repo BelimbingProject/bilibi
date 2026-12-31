@@ -957,10 +957,8 @@ fn matches_left(n: i64) -> String {
 }
 /// What an erasure store did, in words: its record kinds are internal names,
 /// so the counts are added up by what happened to the records.
-fn summary(display: &DisplayContext, result: &Option<Value>) -> String {
-    let Some(result) = result else {
-        return "No records".into();
-    };
+fn summary(display: &DisplayContext, result: &Option<Value>) -> Option<String> {
+    let result = result.as_ref()?;
     let (mut anonymised, mut deleted) = (0, 0);
     for action in result
         .get("actions")
@@ -1024,11 +1022,7 @@ fn summary(display: &DisplayContext, result: &Option<Value>) -> String {
             None => "to finish later".into(),
         });
     }
-    if parts.is_empty() {
-        "No records".into()
-    } else {
-        parts.join(" · ")
-    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 /// What an access store's answer holds: its records are in the export, with
 /// the files it listed and the email or phone matches it left unconfirmed.
@@ -1492,16 +1486,20 @@ impl RequestPage {
                 "unmounted" => "Not asked: no longer installed".into(),
                 other => other.into(),
             };
-            row.result = if progress.state == "unmounted"
-                || (progress.state == "pending" && progress.result.is_none())
-            {
+            row.result = if progress.state == "unmounted" {
                 BLANK.into()
             } else if matches!(request.kind, RequestKind::Access | RequestKind::Portability)
                 && progress.state == "answered"
             {
                 access_summary(&progress.result)
             } else {
-                summary(&display, &progress.result)
+                summary(&display, &progress.result).unwrap_or_else(|| {
+                    if state == "pending" {
+                        BLANK.into()
+                    } else {
+                        "No records".into()
+                    }
+                })
             };
             row.attempts = progress.attempts;
         }
