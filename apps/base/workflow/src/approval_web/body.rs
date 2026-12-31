@@ -211,6 +211,19 @@ impl State {
                     }
                     record.push(link("Request details", &history.owner_url)?);
                     parts.push(render(Cluster { parts: record })?);
+                    if let Some(deletion) = &history.deletion {
+                        let (kind, line) = match deletion {
+                            DeletionProgress::Started(line) => (StatusKind::Info, line),
+                            DeletionProgress::Finished(line) => (StatusKind::Success, line),
+                            DeletionProgress::Stopped(line) => (StatusKind::Error, line),
+                        };
+                        parts.push(render(Alert {
+                            kind,
+                            id: "approval-deletion",
+                            body: Html::text(line),
+                            ..Alert::default()
+                        })?);
+                    }
                     if !history.summary.is_empty() {
                         if request.decided() {
                             parts.push(render(SectionHeading {
@@ -659,7 +672,13 @@ impl State {
                 )
                 .await?;
             self.leaves_page = code.leaves_page;
-            dialog.render(&self.reason, &self.error, code, self.detail.as_ref())?
+            dialog.render(
+                &self.reason,
+                &self.error,
+                &self.phrase_error,
+                code,
+                self.detail.as_ref(),
+            )?
         } else {
             Html::EMPTY
         };

@@ -334,6 +334,13 @@
 {% endif %}
 {% endmacro %}
 
+{#- The typed confirmation of a deletion nothing can undo; phrase is a
+    bilibi_ui::ConfirmPhrase. The label shows the words to type in full, so a
+    long name wraps instead of being cut inside the box. -#}
+{% macro confirm_phrase(phrase) %}
+<div id="{{ phrase.id }}" class="mb-3" data-hook="ConfirmPhrase" data-phrase="{{ phrase.phrase }}"><label for="{{ phrase.id }}-value" class="mb-1.5 block text-sm text-ink [overflow-wrap:anywhere]">Type <strong class="select-all font-semibold text-ink-strong">{{ phrase.phrase }}</strong> to confirm</label>{{ phrase.field()|safe }}</div>
+{% endmacro %}
+
 {#- Shared enrollment-first proof and submit actions. -#}
 {% macro step_up(step) %}
 {% if !step.body.is_empty() %}<fieldset{% if !step.enrolled %} disabled{% endif %}>{{ step.body|safe }}</fieldset>{% endif %}{% if step.enrolled %}{{ step.code|safe }}{% if !step.secondary_actions.is_empty() || !step.actions.is_empty() %}<div class="flex flex-wrap justify-end gap-2">{{ step.secondary_actions|safe }}{{ step.actions|safe }}</div>{% endif %}{% elif step.impersonating %}{% call fb::alert(kind=bilibi_ui::StatusKind::Warning, class="mb-3") %}2FA is unavailable while viewing as someone else.{% endcall %}{% if !step.secondary_actions.is_empty() %}<div class="flex flex-wrap justify-end gap-2">{{ step.secondary_actions|safe }}</div>{% endif %}{% else %}{% call fb::alert(kind=bilibi_ui::StatusKind::Info, class="mb-3") %}<p class="font-medium text-ink">2FA is required {{ step.reason }}</p><p class="mt-0.5 text-ink-muted">Set up an authenticator app to continue.</p>{% if step.secondary_actions.is_empty() %}<div class="mt-2">{% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, href=step.fallback_href(), step_up_setup=true) %}{% call ui::icon(name="shield-check", class="size-4") %}{% endcall %}Set up 2FA{% endcall %}</div>{% endif %}{% endcall %}{% if !step.secondary_actions.is_empty() %}<div class="flex flex-wrap justify-end gap-2">{{ step.secondary_actions|safe }}{% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, href=step.fallback_href(), step_up_setup=true) %}{% call ui::icon(name="shield-check", class="size-4") %}{% endcall %}Set up 2FA{% endcall %}</div>{% endif %}{% endif %}

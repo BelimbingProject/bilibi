@@ -2,9 +2,11 @@
 //! is approved through Workflow's shared approval case `privacy.erasure`, not
 //! by Privacy itself. Workflow routes the request, keeps the policy, waiting
 //! list and history, and decides who may approve: a person with
-//! `privacy.request.approve`, directly or through their AI agent, with a
-//! fresh Step-up `base.privacy.erasure.approve` on every decision
-//! (`.always()`); never a system principal or a queued job, and never anyone the case excludes (the data subject and every
+//! `privacy.request.approve`, on the approval page, who types "permanently
+//! delete" and the data subject's name and gives a fresh Step-up
+//! `base.privacy.erasure.approve` on every decision (`.always()`). Their AI
+//! agent prepares the request and may reject or recall it, never approve it.
+//! Never a system principal or a queued job, and never anyone the case excludes (the data subject and every
 //! account linked to them, whoever received or verified the request, and an
 //! operator who impersonated them). Privacy keeps the execution: on the final
 //! approval it starts every store's job in the same transaction.
@@ -19,7 +21,8 @@ use bilibi_personal_data::People;
 use bilibi_tenancy::{AccountIdentity, Authentication, PartyProofs, Scope};
 use bilibi_workflow::{
     ApprovalAccess, ApprovalAdapter, ApprovalCase, ApprovalDecisionAction, ApprovalIdentities,
-    ApprovalOutcome, ApprovalPolicy, ApprovalSubject, ApprovalSummary, OwnerFuture, Subject,
+    ApprovalOutcome, ApprovalPolicy, ApprovalSubject, ApprovalSummary, DeletionName,
+    DeletionProgress, OwnerFuture, Subject,
 };
 use std::{collections::BTreeMap, sync::Arc};
 use tokio_postgres::Transaction;
@@ -137,6 +140,8 @@ fn capability(access: ApprovalAccess) -> &'static str {
         ApprovalAccess::Policy | ApprovalAccess::Review => APPROVAL_MANAGE,
     }
 }
+/// The summary line naming the data subject, which the approver types.
+const PERSON: &str = "Person";
 /// What Workflow routes on: the request's company and version, whoever
 /// received or verified it (and impersonated them), and the data subject,
 /// whose every contact record and linked account is excluded. The summary
@@ -157,7 +162,7 @@ fn routed(request: &RequestView, people: &People, reach: Option<Reach>) -> Appro
     beneficiaries.people.extend(people.ids());
     let summary = reach
         .map(|reach| {
-            let mut lines = vec![("Person", reach.person.clone())];
+            let mut lines = vec![(PERSON, reach.person.clone())];
             lines.extend(
                 reach
                     .lines(request.kind)
@@ -222,7 +227,40 @@ impl Erasures {
 // and any override of an erasure's controls.
 impl ApprovalAdapter for Erasures {
     fn approval_warning(&self, _subject: &ApprovalSubject) -> Option<String> {
-        Some("Approving erases data and cannot be undone.".into())
+        Some(
+            "Approving erases this person’s data and any linked account, and cannot be undone."
+                .into(),
+        )
+    }
+    fn permanent_deletion(&self, _case: &str) -> Option<DeletionName> {
+        Some(|subject| {
+            let person = subject.summary.iter().find(|line| line.label == PERSON);
+            person.map_or(&subject.label, |line| &line.value).clone()
+        })
+    }
+    fn deletion_progress<'a>(
+        &'a self,
+        sql: &'a Transaction<'_>,
+        scope: &'a Scope,
+        subject: &'a Subject,
+    ) -> OwnerFuture<'a, Option<DeletionProgress>> {
+        Box::pin(async move {
+            let request = requests::load(sql, scope.tenant(), subject.id, false).await?;
+            Ok(match request.status.as_str() {
+                "approved" | "running" => Some(DeletionProgress::Started(
+                    "The erasure has started. Request details shows its progress, then the certificate."
+                        .into(),
+                )),
+                "completed" => Some(DeletionProgress::Finished(
+                    "The erasure is finished. Request details has the certificate.".into(),
+                )),
+                "failed" => Some(DeletionProgress::Stopped(
+                    "The erasure stopped before it finished, so some data may remain. Request details shows why and how to run it again."
+                        .into(),
+                )),
+                _ => None,
+            })
+        })
     }
     fn approval_page_facts<'a>(
         &'a self,

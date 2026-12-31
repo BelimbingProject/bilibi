@@ -334,14 +334,21 @@ impl bilibi_notifications::TodoSource for ApprovalTodos {
             for (item, requester) in page.entries.into_iter().zip(requesters) {
                 let case = self.engine.approval_case(&item.request.case)?;
                 let seat = item.seats.first().ok_or(Error::Invalid)?;
-                let next = item.decision_step(case, seat, true)?;
+                // An agent is offered no approval only a person can give.
+                let next = if item.deletes.is_some() {
+                    None
+                } else {
+                    Some(item.decision_step(case, seat, true)?)
+                };
                 batch.items.push(TodoItem {
                     title: format!("{} · {}", names.label(requester), item.waiting_label()),
                     url: format!("/workflow/approvals/{}", item.request.id),
                     record_kind: item.request.subject_type,
                     record_id: item.request.subject_id.to_string(),
                     company_id: Some(item.request.company),
-                    reason: if item.approval_reason_required {
+                    reason: if item.deletes.is_some() {
+                        "Open it and type the phrase to approve"
+                    } else if item.approval_reason_required {
                         "Give a reason for your decision"
                     } else {
                         "Waiting for your approval"
@@ -355,7 +362,7 @@ impl bilibi_notifications::TodoSource for ApprovalTodos {
                         .transpose()
                         .map_err(|_| Error::Invalid)?,
                     since: item.stage_started_at.parse().map_err(|_| Error::Invalid)?,
-                    next: Some(next),
+                    next,
                 });
             }
             Ok(batch)

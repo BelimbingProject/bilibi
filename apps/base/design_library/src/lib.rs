@@ -96,7 +96,7 @@ impl LiveState<Scope, Error> for Mounted {
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(params) => self.state.params(params)?,
-                LiveInput::Event(event) => self.state.event(event)?,
+                LiveInput::Event(event) => self.state.event(request.scope, event)?,
             }
             Ok(LiveBody {
                 html: view::View { state: &self.state }

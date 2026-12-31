@@ -2245,7 +2245,7 @@ async fn main() -> Result<()> {
     )
     .await?;
 
-    println!("== erasure approval by an AI agent (ADR 01)");
+    println!("== erasure approval needs a person, who types the phrase (ADR 05)");
     // Give the viewer an explicit identity and desk along with the admin role
     // and authenticator: independent of the receiving/verifying admin.
     client
@@ -2256,8 +2256,8 @@ async fn main() -> Result<()> {
         .await?;
     let viewer = login(db, &app, "viewer@example.test").await?;
     let viewer_key = enroll(db, &app, &viewer).await?;
-    // Clear the browser's fresh 2FA window from enrollment so the Full-access
-    // agent connection must present a 2FA code to approve erasure.
+    // Clear the browser's fresh 2FA window from enrollment, so every decision
+    // below stands on the code it presents.
     client
         .execute(
             "UPDATE sessions SET stepped_up_at=NULL,step_up_used_at=NULL,step_up_spent_at=NULL WHERE tenant_id=1 AND user_id=$1",
@@ -2299,23 +2299,53 @@ async fn main() -> Result<()> {
         "a queued job for the independent person decides",
         erasure_approval::vote(db, &app, &viewer.clone().in_job(), &by_agent, true).await,
     );
-    show(
-        "the independent person's agent decides without their code",
-        erasure_approval::vote(db, &app, &viewer_agent, &by_agent, true).await,
-    );
+    // The connection holds Full access and carries both the person's code and
+    // the right phrase; only the person themselves can approve.
+    let with_code = viewer_agent
+        .clone()
+        .presenting_step_up(&code(&viewer_key, 0));
+    for (label, asker) in [
+        ("without their code", &viewer_agent),
+        ("with their code", &with_code),
+    ] {
+        let answer = erasure_approval::vote(db, &app, asker, &by_agent, true).await;
+        ensure_refused(
+            &format!("the independent person's agent approves {label}"),
+            answer,
+            "Only a person can approve a permanent deletion",
+        )?;
+    }
+    for (label, typed) in [
+        ("without the phrase", ""),
+        ("with only the name", "Kim Data"),
+        ("with another name", "permanently delete Lee Viewer"),
+    ] {
+        let answer = erasure_approval::vote_typing(
+            db,
+            &app,
+            &viewer.clone().presenting_step_up(&code(&viewer_key, 0)),
+            &by_agent,
+            true,
+            Some(typed),
+        )
+        .await;
+        ensure_refused(
+            &format!("the independent person approves {label}"),
+            answer,
+            "does not match",
+        )?;
+    }
     erasure_approval::vote(
         db,
         &app,
-        &viewer_agent
-            .clone()
-            .presenting_step_up(&code(&viewer_key, 0)),
+        &viewer.clone().presenting_step_up(&code(&viewer_key, 0)),
         &by_agent,
         true,
     )
     .await?;
     let by_agent = privacy.request(&**client, &admin, by_agent.id).await?;
     println!(
-        "the independent person's agent decides with their code: {} (approved_by={:?})",
+        "the independent person approves with the phrase and that same code: {} (approved_by={:?})",
         by_agent.status, by_agent.approved_by
     );
     rows(
@@ -2788,6 +2818,21 @@ async fn certificate(privacy: &Privacy, db: &mut Db, scope: &Scope, id: i64) -> 
 }
 /// A genuine agent connection for `person`: the device grant they approve,
 /// redeemed and sealed as the API edge does.
+/// Fails the run unless `answer` is a refusal saying `why`.
+fn ensure_refused(
+    label: &str,
+    answer: std::result::Result<(), bilibi_database::Error>,
+    why: &str,
+) -> Result<()> {
+    match answer {
+        Err(bilibi_database::Error::Refused(line)) if line.contains(why) => {
+            println!("{label}: refused ({line})");
+            Ok(())
+        }
+        other => Err(format!("{label}: expected a refusal, got {other:?}").into()),
+    }
+}
+
 async fn agent(
     app: &bilibi_web::App,
     db: &mut bilibi_database::Db,

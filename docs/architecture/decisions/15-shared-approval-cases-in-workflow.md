@@ -30,7 +30,7 @@ Rejection requires a reason. Recall is permitted only while the owner allows it,
 
 Base names accounts through Principal Directory and uses owner adapters or documented Ports for optional reporting relationships. It does not read Core or Domain tables. All pages, counts and machine reads apply owner visibility and live eligibility. Cases and actions are contributed; the host gains no module or endpoint list. Every write remains reachable through the shared operation-contract model.
 
-Move generic Finance separation/exception mechanics to Workflow through an explicit, evidenced cutover, retaining immutable legacy evidence and migrating every old helper caller. Other owners move in coordinated slices without duplicate decision authorities or compatibility shims. New Privacy erasure work uses this facility from its first implementation. Align ADR 05 and issue 132 with ADR 01: an independent person's authorized agent may approve with the required floor 2FA; an automated system may not.
+Move generic Finance separation/exception mechanics to Workflow through an explicit, evidenced cutover, retaining immutable legacy evidence and migrating every old helper caller. Other owners move in coordinated slices without duplicate decision authorities or compatibility shims. New Privacy erasure work uses this facility from its first implementation. Align ADR 05 and issue 132 with ADR 01: an independent person's authorized agent may approve with the required floor 2FA; an automated system may not. The exception is a case whose approval deletes something nothing can bring back, as an erasure does: only the person approves it, who types the phrase naming it ([ADR 05](05-personal-data-registry.md)).
 
 ### Alternatives considered
 

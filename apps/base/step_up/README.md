@@ -24,7 +24,7 @@ Two lines in the owning module, nothing anywhere else.
 
    - Key: lower case, prefixed by the owning module id with `/` as `.`; unique.
    - Label: what administrators read on the policy page (1–120 characters).
-   - `.off_by_default()`: tenants turn it on. `.floor()`: on, and tenants cannot turn it off. `.always()`: a fresh code on every action, on every server, development included; no policy and no floor change can relax it. For an action that changes the server itself (Base Software's `base.software.change`), nothing else.
+   - `.off_by_default()`: tenants turn it on. `.floor()`: on, and tenants cannot turn it off. `.always()`: a fresh check on every action (a code typed for it, or one unused check from the last five minutes), on every server, development included; no policy and no floor change can relax it. For an action that changes the server itself (Base Software's `base.software.change`), nothing else.
    - `.confirm_target(field, label)` also sets `.always()`. For AI Connect, `field` names the plan input that holds the positive record ID and `label` identifies it on the Bilibi confirmation page. Pass the same ID as the decimal `target` at the owner's check.
 
 2. Call it in the facade, after authorizing and before writing:
@@ -40,7 +40,7 @@ Two lines in the owning module, nothing anywhere else.
 - An operation may also guard one setting (`.guards_setting("key")`): the settings editor then asks for it before changing, clearing or restoring that setting.
 - A module that is not mounted declares nothing, so its rows leave the policy page.
 - Never decide in code whether step-up applies. That is the tenant's policy.
-- A confirmation form that takes a code itself calls `require_code` for its `.always()` operation. A recent browser check, including enrollment, cannot replace a code on that submission. Missing codes are audited refusals; an account without 2FA receives the in-gate enrollment card.
+- A form that takes a code itself presents it with `present_inline` and calls `require`, as every other caller does, also for an `.always()` operation: one unused check from the last five minutes, enrollment included, covers one submission without a code. Missing codes are audited refusals; an account without 2FA receives the in-gate enrollment card. `require_code`, which refuses a submission without a code even then, has no caller today.
 - Call `require` as often as the action needs: a presented code is spent by the first call and covers the rest of the request.
 
 ## Policy

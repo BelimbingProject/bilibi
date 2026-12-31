@@ -802,7 +802,10 @@ async fn erase_reference(
             db,
             &approver
                 .clone()
-                .presenting_step_up(&authenticator_code(&enrollment.key, 0)),
+                .presenting_step_up(&authenticator_code(&enrollment.key, 0))
+                .presenting_deletion_phrase(&bilibi_tenancy::deletion_phrase(
+                    &detail.summary[0].value,
+                )),
             bilibi_base::privacy::SUBJECT,
             sent.id,
             action,

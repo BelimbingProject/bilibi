@@ -194,11 +194,11 @@ The launcher's Rust build ends with its elapsed time, the number of crates Cargo
 
 Use [Server Instance](apps/base/system/README.md) to set the stored role. To customise the staff interface for your installation, see [Change the installation brand](apps/base/branding/README.md#change-it).
 
-The stored server role also decides whether ordinary Base Step-up checks apply. A Core Administrator can change it on Server Instance with a fresh 2FA code; every change is audited.
+The stored server role also decides whether ordinary Base Step-up checks apply. A Core Administrator can change it on Server Instance with a fresh 2FA check; every change is audited.
 
 | Server role | Step-up operations (declared by each module, set per tenant) |
 |--------------|--------------------------------------------------------------|
-| Dev | Skip ordinary checks; role and software changes still need a fresh code |
+| Dev | Skip ordinary checks; role and software changes still need a fresh check (a code, or one unused check from the last five minutes) |
 | Staging, Production | Ask as each tenant's policy says: a check within a sliding 30-minute window, capped at 6 hours (tenant settings), or every time |
 
 - Choose Dev only for a development copy. A missing install value defaults to Production.

@@ -1,10 +1,14 @@
-//! A decision on Waiting for me takes the reason, the choice and the
-//! 2FA code in one submit, and never decides without a check of its own.
+//! A decision on Waiting for me takes the reason, the choice, the phrase that
+//! confirms a permanent deletion and the 2FA code in one submit, and never
+//! decides without a check of its own.
 //!
 //! Against a disposable database, on erasure requests (their approval asks
 //! for 2FA every time):
 //!
-//! - the dialog shows the reason and the code field together;
+//! - the dialog shows the reason, the phrase and the code field together, and a
+//!   rejection asks for no phrase;
+//! - no phrase or a wrong one approves nothing, keeps the reason and spends no
+//!   code; letter case and spacing make no difference;
 //! - a wrong or missing code decides nothing and keeps the reason and choice;
 //! - a valid code decides once, with the reason typed before it;
 //! - that code leaves nothing over: the next request asks again and refuses
@@ -66,6 +70,14 @@ async fn stored(db: &mut Db, request: i64) -> Result<(String, Vec<(String, Strin
         .collect();
     db.release();
     Ok((state, decisions))
+}
+
+/// The phrase the open dialog shows, read back from the page.
+fn phrase(page: &str) -> String {
+    page.split_once("data-phrase=\"")
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .map(|(phrase, _)| phrase.replace("&#39;", "'").replace("&#x27;", "'"))
+        .unwrap_or_default()
 }
 
 async fn session(db: &mut Db, user: i64) -> Result<(String, String)> {
@@ -301,32 +313,35 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     });
     let mut run = Run { failures: 0 };
     let mut page = Page {
-        socket: connect(&addr, &host, &token).await?,
+        socket: connect(&addr, &host, &token, "/live?framed=true").await?,
         request_id: 0,
     };
 
     let company = rounds[4];
     let mut manager = Page {
-        socket: connect(&addr, &host, &manager_token).await?,
+        socket: connect(&addr, &host, &manager_token, "/live?framed=true").await?,
         request_id: 0,
     };
     manager.open(company, json!({})).await?;
     let open = manager
         .event(json!({"type":"decision","seat":"approver"}))
         .await?;
+    let typed = phrase(&open);
     run.expect(
         "company sign-in alone draws no code boxes",
         dialog(&open) && !open.contains("name=\"step_up_code\""),
         "open",
     );
     let sent = manager
-        .event(json!({"type":DECIDE,"reason":"Checked at the desk"}))
+        .event(json!({"type":DECIDE,"reason":"Checked at the desk","deletion_phrase":typed}))
         .await?;
     run.expect(
         "the submit goes to the 2FA prompt, which returns to the same choice",
         sent.contains("data-step-up-return")
             && sent.contains("decide=approve")
             && !sent.contains("Checked at the desk")
+            && !sent.contains("permanently+delete")
+            && !sent.contains("permanently%20delete")
             && stored(db, company).await? == ("awaiting".into(), vec![]),
         "prompt",
     );
@@ -334,7 +349,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     stepped_up(db, &manager_session).await?;
     manager.open(company, back).await?;
     manager
-        .event(json!({"type":DECIDE,"reason":"Checked at the desk"}))
+        .event(json!({"type":DECIDE,"reason":"Checked at the desk","deletion_phrase":typed}))
         .await?;
     let saved = stored(db, company).await?;
     run.expect(
@@ -353,10 +368,40 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .event(json!({"type":"decision","seat":"approver"}))
         .await?;
     run.expect(
-        "the dialog takes the reason and the code together",
-        dialog(&open) && asks_code(&open) && open.contains("name=\"reason\""),
+        "the dialog takes the reason, the phrase and the code together",
+        dialog(&open)
+            && asks_code(&open)
+            && open.contains("name=\"reason\"")
+            && open.contains("name=\"deletion_phrase\""),
         "open",
     );
+    let typed = phrase(&open);
+    run.expect(
+        "the phrase names the person",
+        typed.starts_with("permanently delete ") && typed.len() > "permanently delete ".len(),
+        &typed,
+    );
+    let unused = totp(&enrollment.key, 0);
+    for (label, wrong) in [
+        ("no phrase", ""),
+        (
+            "the name alone",
+            typed.trim_start_matches("permanently delete "),
+        ),
+        ("another name", "permanently delete Someone Else"),
+    ] {
+        let refused = page
+            .event(json!({"type":DECIDE,"reason":"Scope checked with Ada","deletion_phrase":wrong,"step_up_code":unused}))
+            .await?;
+        run.expect(
+            &format!("{label} approves nothing and keeps the reason"),
+            dialog(&refused)
+                && refused.contains("Scope checked with Ada")
+                && refused.contains("does not match")
+                && stored(db, first).await? == ("awaiting".into(), vec![]),
+            "refused",
+        );
+    }
     for (label, code, line) in [
         ("a wrong code", "000000", "That code was not accepted."),
         (
@@ -366,26 +411,28 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         ),
     ] {
         let refused = page
-            .event(json!({"type":DECIDE,"reason":"Scope checked with Ada","step_up_code":code}))
+            .event(json!({"type":DECIDE,"reason":"Scope checked with Ada","deletion_phrase":typed,"step_up_code":code}))
             .await?;
         run.expect(
             &format!("{label} keeps the reason and the choice, and decides nothing"),
             dialog(&refused)
                 && refused.contains("Scope checked with Ada")
-                && refused.contains("Approval decision")
+                && refused.contains("Approve permanent deletion")
                 && refused.contains(line)
                 && asks_code(&refused)
                 && stored(db, first).await? == ("awaiting".into(), vec![]),
             line,
         );
     }
-    let used = totp(&enrollment.key, 0);
+    // The code sent with the wrong phrases was never spent.
+    let used = unused;
+    let loose = format!("  {} ", typed.to_uppercase().replace(' ', "  "));
     let decided = page
-        .event(json!({"type":DECIDE,"reason":"Scope checked with Ada","step_up_code":used}))
+        .event(json!({"type":DECIDE,"reason":"Scope checked with Ada","deletion_phrase":loose,"step_up_code":used}))
         .await?;
     let saved = stored(db, first).await?;
     run.expect(
-        "a valid code approves in the same submit, with the reason",
+        "the phrase in capitals with extra spaces, and that same code, approve with the reason",
         !dialog(&decided)
             && decided.contains("Your decision was saved.")
             && saved
@@ -402,8 +449,8 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .event(json!({"type":"rejection","seat":"approver"}))
         .await?;
     run.expect(
-        "the code covered one decision: the next request asks again",
-        dialog(&open) && asks_code(&open),
+        "the code covered one decision: the next request asks again, and a rejection asks for no phrase",
+        dialog(&open) && asks_code(&open) && !open.contains("name=\"deletion_phrase\""),
         "open",
     );
     for (label, code) in [("no code", None), ("the used code", Some(&used))] {
@@ -469,7 +516,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         "closed",
     );
     let mut other = Page {
-        socket: connect(&addr, &host, &other_token).await?,
+        socket: connect(&addr, &host, &other_token, "/live?framed=true").await?,
         request_id: 0,
     };
     let foreign = other.open(third, reject.clone()).await?;
@@ -517,7 +564,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .map_err(internal)?;
     let (beside_token, _) = session(db, MANAGER).await?;
     let mut beside = Page {
-        socket: connect(&addr, &host, &beside_token).await?,
+        socket: connect(&addr, &host, &beside_token, "/live?framed=true").await?,
         request_id: 0,
     };
     beside.open(fourth, json!({})).await?;
@@ -533,7 +580,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         "open",
     );
     beside
-        .event(json!({"type":DECIDE,"reason":"Scope agreed","step_up_method":"core.user.authenticator","step_up_code":totp(&enrolled.key, 0)}))
+        .event(json!({"type":DECIDE,"reason":"Scope agreed","deletion_phrase":phrase(&open),"step_up_method":"core.user.authenticator","step_up_code":totp(&enrolled.key, 0)}))
         .await?;
     let saved = stored(db, fourth).await?;
     run.expect(

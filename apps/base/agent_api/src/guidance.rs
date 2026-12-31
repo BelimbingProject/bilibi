@@ -269,6 +269,16 @@ impl Visible<'_> {
                 }
             }
             "rejected" if refusal["reason"] == "record_changed" => self.changed(key, refusal),
+            "rejected"
+                if refusal["reason"]
+                    .as_str()
+                    .is_some_and(|reason| reason.starts_with(bilibi_tenancy::ONLY_A_PERSON)) =>
+            {
+                Next {
+                    say: "Ask the person to do this in Bilibi.".into(),
+                    operation: None,
+                }
+            }
             "rejected" => match self.reader(key, &["get", "read", "list"]) {
                 Some(read)
                     if !crate::create_operation(key)

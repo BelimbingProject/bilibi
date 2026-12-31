@@ -86,6 +86,7 @@ Reuse the shared macros and typed models. Do not hand-write markup or copy class
 | Form layout (`form`, `section`, `fields`, `field_row`, `control_group`) | `templates/forms.html` | `apps/base/ui` |
 | Flash, alert, panel notice | `templates/feedback.html` and `src/feedback.rs` | `apps/base/ui` |
 | Modal, confirmation | `templates/dialog.html` | `apps/base/ui` |
+| Typed confirmation of a deletion nothing can undo | `ConfirmDialog::typed` and `ConfirmPhrase` in `src/confirm_phrase.rs` | `apps/base/ui` |
 | Tabs | `templates/tabs.html` | `apps/base/ui` |
 | Inline edit | `templates/inline.html` and `src/inline.rs` | `apps/base/ui` |
 | List and table | `templates/lists.html`, `flex_table.html` | `apps/base/ui` |
@@ -331,6 +332,7 @@ Use the shared `bilibi_ui::history::History` component for a chronological recor
 | --- | --- |
 | Modal | Native `<dialog>`. Focus enters, stays, and returns. Escape and Cancel are one action. A click on the backdrop does nothing. Every popup can always be closed (Close or Cancel, and Escape) in every state: loading, after an error, after a dismissed error |
 | Confirmation | `ConfirmDialog` for irreversible actions: consequence first, Cancel beside the destructive verb. Its shared macro accepts a body for a reason field. Never `window.confirm` |
+| Typed confirmation | Only for a deletion that cannot be undone. The person types "permanently delete" and the thing's name, and the danger button waits until it matches (`ConfirmDialog::typed`). Typing it needs a human: an AI connection cannot type it for the person and is sent to the page. Anything that can be restored, archived, reinstalled with its data intact or otherwise reversed keeps the ordinary confirmation |
 | Flash | Every flash outlet uses one fixed rail at the bottom right, above the status bar, so a message never shifts the page and never covers header actions. Inside a tiled workspace, framed tiles forward their flashes to the outer shell's single rail and deduplicate identical active notices (including connection banners, owned once by the outer shell). A redirect message joins that same rail. Info, warning and error stay until dismissed. Success clears after 8 s |
 | Shell preferences | Theme and time-display saves use the shared floating flash, with the same success timeout and persistent errors |
 | Success | Only for a completed write |

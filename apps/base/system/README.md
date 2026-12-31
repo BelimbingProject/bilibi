@@ -67,7 +67,7 @@ from the repository root for disposable database and browser procedures.
 
 The explicit production seed initializes `instance.role` from `BILIBI_ENV`: `development`, `staging` or `production` (unset means Production). It refuses other values. `install-server.sh` supplies this first value for servers; `./bilibi start` supplies Development for local copies. Seeding again preserves the saved role. Boot never seeds, and changing the environment after install cannot override the setting.
 
-In **System Settings** (`/system/settings`), the **Server role** row (`instance.role`) is shown only to a **Core Administrator in the platform-operator organisation** holding `admin.system.instance.manage` and no impersonation. Settings Editor and the `Instances::save` facade recheck these rules; writes recheck inside the audited mutation transaction. Every role change requires a fresh 2FA code through `base.system.instance.role.change`, declared `.always()`, including on Dev. Its `require_code` check refuses a missing submitted code even immediately after enrollment or another browser confirmation.
+In **System Settings** (`/system/settings`), the **Server role** row (`instance.role`) is shown only to a **Core Administrator in the platform-operator organisation** holding `admin.system.instance.manage` and no impersonation. Settings Editor and the `Instances::save` facade recheck these rules; writes recheck inside the audited mutation transaction. Every role change requires a fresh 2FA check through `base.system.instance.role.change`, declared `.always()`, including on Dev: a code typed for it, or one unused check from the last five minutes, enrollment included.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |

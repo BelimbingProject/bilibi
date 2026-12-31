@@ -54,7 +54,7 @@ Software actions require the live installation owner receipt. The receipt also g
 | `admin.system.software.view` | Status, catalogue, release listings, Software page and card |
 | `admin.system.software.manage` | Install, undo, go-ahead, cancel, release upload, GitHub read access and release-trust replacement |
 
-Install, undo, go-ahead, GitHub settings and release-trust replacement require the owner’s own fresh 2FA code on every commit, including Dev. The existing step-up key `base.software.change` remains `.always()` to preserve its policy and audit identity; it is **not a build operation**. Cancel requires no code. The facade rechecks authorization inside the mutation transaction. See [Authz](../authz/README.md) for owner capability decisions.
+Install, undo, go-ahead, GitHub settings and release-trust replacement require the owner’s own fresh 2FA check on every commit, including Dev: a code typed for it, or one unused check from the last five minutes. The existing step-up key `base.software.change` remains `.always()` to preserve its policy and audit identity; it is **not a build operation**. Cancel requires no code. The facade rechecks authorization inside the mutation transaction. See [Authz](../authz/README.md) for owner capability decisions.
 
 ## Agent contracts
 

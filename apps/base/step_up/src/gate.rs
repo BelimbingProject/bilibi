@@ -703,7 +703,7 @@ impl StepUp {
         let scope = acting(scope);
         let declared = self.declared(key).ok_or(Error::Internal)?;
         let mode = if declared.operation.always {
-            // Declared `always`: a fresh code on every action, even where
+            // Declared `always`: a fresh check on every action, even where
             // enforcement is off (development) and whatever the tenant chose.
             Mode::EveryTime
         } else {

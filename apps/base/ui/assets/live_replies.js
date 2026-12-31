@@ -48,7 +48,8 @@
   // ---- Step-up drafts ------------------------------------------------------
   // A check given on another site (company sign-in) reloads the page on the
   // way back, so the text typed before it in a form that opts in waits in this
-  // tab, for the same person at the same address, and is used once.
+  // tab, for the same person at the same address, and is used once. So does the
+  // phrase that confirms a deletion.
   const reloadDraftSelector = 'form[data-keep-draft-over-reload]';
   const draftKey = 'bilibi:step-up-draft';
   const draftOwner = () => {
@@ -59,7 +60,7 @@
     try { sessionStorage.removeItem(draftKey); } catch { /* storage blocked */ }
   }
   function storeStepUpDraft(form, returnTo) {
-    const texts = [...form.querySelectorAll('textarea[name]')].map((field) => [field.name, field.value]);
+    const texts = [...form.querySelectorAll('textarea[name], [data-hook="ConfirmPhrase"] input')].map((field) => [field.name, field.value]);
     try {
       sessionStorage.setItem(draftKey, JSON.stringify({owner: draftOwner(), returnTo, form: form.id, texts}));
     } catch { /* storage blocked */ }
@@ -75,7 +76,9 @@
         for (const text of saved.texts) {
           if (!Array.isArray(text)) continue;
           const field = form.elements.namedItem(text[0]);
-          if (field) field.value = text[1];
+          if (!field) continue;
+          field.value = text[1];
+          if (field.tagName === 'INPUT') field.dispatchEvent(new Event('input', {bubbles: true}));
         }
         if (form.hasAttribute('data-change')) sendChange(form);
       }

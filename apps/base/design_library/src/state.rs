@@ -1,5 +1,6 @@
 use bilibi_database::{Error, Result};
 use bilibi_datetime::{filter, DisplayContext, FinancialYears, Period, PeriodFilter};
+use bilibi_tenancy::Scope;
 use bilibi_ui::{
     flex_sample::FlexSample, BuiltinColumn, CommitStates, CommitStatus, ListColumns, ListSpec,
     ListState, LocationReport, SortDir, UploadSpec, Uploads,
@@ -10,6 +11,9 @@ use std::{
     collections::{BTreeMap, HashMap},
     sync::{Arc, LazyLock},
 };
+
+/// Who the typed confirmation sample deletes.
+pub const TYPED_SAMPLE: &str = "Jane Tan";
 
 static PATTERN_SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
@@ -64,6 +68,10 @@ pub struct State {
     pub create_note: String,
     pub confirm_request: Option<String>,
     pub confirm_rows: Vec<&'static str>,
+    /// The typed confirmation is open.
+    pub typing: bool,
+    pub phrase_error: String,
+    pub typed_note: String,
     pub outcome: String,
     pub outcome_kind: String,
     pub picker_query: String,
@@ -176,6 +184,9 @@ impl State {
             create_note: String::new(),
             confirm_request: None,
             confirm_rows: vec!["sole", "llc"],
+            typing: false,
+            phrase_error: String::new(),
+            typed_note: String::new(),
             outcome: String::new(),
             outcome_kind: String::new(),
             picker_query: String::new(),
@@ -243,7 +254,7 @@ impl State {
         }
         q
     }
-    pub fn event(&mut self, event: &Value) -> Result<()> {
+    pub fn event(&mut self, scope: &Scope, event: &Value) -> Result<()> {
         let get = |key: &str| {
             event.get(key).and_then(|v| match v {
                 Value::String(s) => Some(s.clone()),
@@ -326,6 +337,30 @@ impl State {
                 self.outcome.clear();
                 self.outcome_kind.clear();
                 self.confirm_request = None;
+            }
+            "typed-request" => {
+                self.typing = true;
+                self.phrase_error.clear();
+                self.typed_note.clear();
+            }
+            "typed-cancel" => self.typing = false,
+            "typed-run" => {
+                let typed = bilibi_ui::ConfirmPhrase::posted(event);
+                match scope
+                    .clone()
+                    .presenting_deletion_phrase(typed)
+                    .confirm_deletion(TYPED_SAMPLE)
+                {
+                    Ok(()) => {
+                        self.typing = false;
+                        self.typed_note = "The phrase matched. Nothing was deleted.".into();
+                    }
+                    Err(refusal) => {
+                        if let Error::Refused(line) = refusal.into() {
+                            self.phrase_error = line;
+                        }
+                    }
+                }
             }
             "sample-sort" => {
                 if let Some(key) = get("sort") {

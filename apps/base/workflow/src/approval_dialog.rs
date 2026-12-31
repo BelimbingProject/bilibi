@@ -1,6 +1,7 @@
-//! The one dialog behind every approval write: the reason, the 2FA code when a
-//! decision owes one, and the button that does it, in one form. The code goes
-//! with the submit it covers, so nothing the person entered is asked twice.
+//! The one dialog behind every approval write: the reason, the phrase that
+//! confirms a permanent deletion, the 2FA code when a decision owes one, and the
+//! button that does it, in one form. The code goes with the submit it covers, so
+//! nothing the person entered is asked twice.
 use crate::approval_web::{field, render};
 use crate::{ApprovalCase, ApprovalItem, Engine};
 use bilibi_database::{Error, Result};
@@ -22,6 +23,8 @@ pub(crate) struct Dialog {
     pub reason_label: &'static str,
     /// The operation this write asks 2FA for. Only a decision has one.
     pub step_up: Option<&'static str>,
+    /// What this approval deletes for good: the person types its name.
+    pub deletes: Option<String>,
 }
 
 /// The 2FA part of an open dialog.
@@ -88,24 +91,29 @@ impl Dialog {
         approve: bool,
     ) -> Result<Self> {
         let step = item.decision_step(case, seat, approve)?;
-        let (title, verb) = if approve {
-            ("Approval decision", "Approve")
-        } else {
-            ("Request rejection", "Reject")
+        let deletes = item.deletes.clone().filter(|_| approve);
+        let (title, verb) = match (&deletes, approve) {
+            (Some(name), _) => (format!("Approve permanent deletion of {name}"), "Approve"),
+            (None, true) => ("Approval decision".into(), "Approve"),
+            (None, false) => ("Request rejection".into(), "Reject"),
         };
         let mut detail = item.label.clone();
         if let Some(amount) = item.amount_text() {
             detail.push_str(&format!(" · {amount}"));
         }
+        if let (Some(_), Some(warning)) = (&deletes, &item.warning) {
+            detail.push_str(&format!(" · {warning}"));
+        }
         Ok(Self {
             contract: step.operation,
             input: step.input,
-            title: title.into(),
+            title,
             detail,
             verb: verb.into(),
-            destructive: !approve,
+            destructive: !approve || deletes.is_some(),
             reason_label: "Reason",
             step_up: case.step_up,
+            deletes,
             case,
         })
     }
@@ -218,6 +226,7 @@ impl Dialog {
         &self,
         reason: &str,
         error: &str,
+        phrase_error: &str,
         code: Code,
         item: Option<&ApprovalItem>,
     ) -> Result<Html> {
@@ -237,6 +246,12 @@ impl Dialog {
                 body: Html::text(error),
                 ..Alert::default()
             })?);
+        }
+        if let Some(name) = &self.deletes {
+            body.push(&render(
+                ConfirmPhrase::new("approval-phrase", bilibi_tenancy::deletion_phrase(name))
+                    .error(phrase_error),
+            )?);
         }
         body.push(&code.html);
         let mut actions = render(Button {

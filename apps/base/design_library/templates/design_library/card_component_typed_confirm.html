@@ -1,0 +1,11 @@
+{% import "components.html" as ui %}
+{% import "feedback.html" as fb %}
+
+              <p class="text-xs text-ink-muted">For a deletion nothing can undo, the danger button waits until a person types the phrase that names the thing.</p>
+              {% call ui::button(id="design-library-open-typed", button_type="button", variant=bilibi_ui::ButtonVariant::Danger, event="typed-request") %}
+                Delete Jane Tan
+              {% endcall %}
+              {% if !self.state.typed_note.is_empty() %}{% call fb::alert(id="design-library-typed-outcome", kind=bilibi_ui::StatusKind::Success) %}
+                {{ self.state.typed_note }}
+              {% endcall %}{% endif %}
+              {{ self.typed_confirm()? }}

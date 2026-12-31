@@ -76,7 +76,7 @@ pub const VIEW: &str = "admin.system.software.view";
 /// Changing the server's software (platform): a server owner's power, since
 /// one install changes every company on the server.
 pub const MANAGE: &str = "admin.system.software.manage";
-/// The step-up operation every change asks for: a fresh code every time, on
+/// The step-up operation every change asks for: a fresh check every time, on
 /// every instance, Dev included, because an install changes the server itself.
 pub const STEP_UP: &str = "base.software.change";
 /// Where the published catalogue is read from.
