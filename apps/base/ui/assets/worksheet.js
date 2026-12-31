@@ -285,9 +285,12 @@
       this.historyIdx = 0;
       const field = this.formField();
       if (field) {
-        this.formRows = {server: field.value, shown: initial, written: field.value};
-        // A reset puts the field back without patching the sheet.
-        this.onFormReset = () => setTimeout(() => this.followFormRows());
+        // The field's text while it holds the server's rows; null once edited.
+        this.unedited = field.defaultValue;
+        // A draft restored before this mount is already in the field.
+        this.followFormRows();
+        // A reset puts the field and cells back without patching the sheet.
+        this.onFormReset = () => setTimeout(() => this.updated());
         this.form = field.form;
         this.form?.addEventListener('reset', this.onFormReset);
       }
@@ -1225,6 +1228,7 @@
           }
           this.recalcAll();
           this.scheduleHistory(350);
+          this.writeFormRows(true);
           this.scheduleSave(450);
           return;
         }
@@ -1367,7 +1371,7 @@
     rowData(read, meta) {
       const obj = {};
       for (const col of this.editableCols) {
-        let val = String(read(col.key)).trim();
+        let val = String(read(col.key)).replace(/\r\n?/g, '\n').trim();
         if (col.kind === 'number') val = cellNumber(val, col, this.padding(col)) ?? val;
         obj[col.key] = val;
       }
@@ -1391,8 +1395,9 @@
       const field = this.formField();
       if (!field) return false;
       const rows = JSON.stringify(this.collectRows());
-      const value = rows === this.formRows.shown ? this.formRows.server : rows;
-      this.formRows.written = value;
+      const server = rows === this.rowsText(field.defaultValue);
+      const value = server ? field.defaultValue : rows;
+      this.unedited = server ? value : null;
       if (field.value !== value) {
         field.value = value;
         if (announce) field.dispatchEvent(new Event('change', {bubbles: true}));
@@ -1400,31 +1405,31 @@
       return true;
     },
 
-    // The server's render or the form's reset changed the field: show its rows.
+    rowsText(text) {
+      return JSON.stringify(JSON.parse(text).map((row) => this.rowData((key) => row[key] ?? '', row._meta)));
+    },
+
+    // The server's render, a reset or a restored draft can change the field or
+    // the cells: make the cells show the field's rows.
     followFormRows() {
       const field = this.formField();
       if (!field) return;
-      const {server, written} = this.formRows;
       // A field edited and then undone no longer takes a new default by itself.
-      if (field.value === written && written === server && field.value !== field.defaultValue) {
+      if (field.value === this.unedited && field.value !== field.defaultValue) {
         field.value = field.defaultValue;
       }
-      if (field.value === written) return;
-      const parsed = JSON.parse(field.value);
-      const next = JSON.stringify(parsed.map((row) => this.rowData((key) => row[key] ?? '', row._meta)));
+      if (field.value === field.defaultValue) this.unedited = field.value;
       // The server echoing the rows on screen leaves focus and undo alone.
-      if (next !== JSON.stringify(this.collectRows())) {
-        const focused = this.body().contains(document.activeElement) ? document.activeElement : null;
-        const row = this.rows().indexOf(focused?.closest('tr[data-grid-row]'));
-        const key = focused?.dataset.gridCell;
-        clearTimeout(this.historyTimer);
-        this.showRows(parsed);
-        if (key) this.rows()[row]?.querySelector(`[data-grid-cell="${key}"]`)?.focus();
-        this.history = [JSON.stringify(this.collectRows())];
-        this.historyIdx = 0;
-        this.updateToolbar();
-      }
-      this.formRows = {server: field.value, shown: JSON.stringify(this.collectRows()), written: field.value};
+      if (this.rowsText(field.value) === JSON.stringify(this.collectRows())) return;
+      const focused = this.body().contains(document.activeElement) ? document.activeElement : null;
+      const row = this.rows().indexOf(focused?.closest('tr[data-grid-row]'));
+      const key = focused?.dataset.gridCell;
+      clearTimeout(this.historyTimer);
+      this.showRows(JSON.parse(field.value));
+      if (key) this.rows()[row]?.querySelector(`[data-grid-cell="${key}"]`)?.focus();
+      this.history = [JSON.stringify(this.collectRows())];
+      this.historyIdx = 0;
+      this.updateToolbar();
     },
 
     scheduleSave(ms) {

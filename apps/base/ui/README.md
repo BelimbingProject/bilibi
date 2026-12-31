@@ -279,7 +279,10 @@ use bilibi_ui::{params::string_values_checked, Worksheet, WorksheetRow};
 let sheet = Worksheet::in_form("order-lines", "lines", columns, rows).max_rows(200);
 // In the form's event. All the rows arrive as one field, far past `FIELD_LIMIT`.
 let values = string_values_checked(payload, 64 * 1024)?;
-let rows = WorksheetRow::parse_rows(&values["lines"]).ok_or_else(refused)?;
+let rows = values
+    .get("lines")
+    .and_then(|posted| WorksheetRow::parse_rows(posted))
+    .ok_or_else(refused)?;
 ```
 
 - **What is sent.** Nothing of its own, and the sheet never reads "Saved". The rows wait in a hidden field named `field`, as the same JSON text an autosave carries in `rows`: one object per row, a string per editable column, plus `_meta` when the row has any.

@@ -59,7 +59,10 @@
     try { sessionStorage.removeItem(draftKey); } catch { /* storage blocked */ }
   }
   function storeStepUpDraft(form, returnTo) {
-    const texts = [...form.querySelectorAll('textarea[name]:not([data-grid-form-rows])')].map((field) => [field.name, field.value]);
+    // A worksheet's untouched rows are no draft: they follow the server.
+    const texts = [...form.querySelectorAll('textarea[name]')]
+      .filter((field) => !field.hasAttribute('data-grid-form-rows') || field.value !== field.defaultValue)
+      .map((field) => [field.name, field.value]);
     try {
       sessionStorage.setItem(draftKey, JSON.stringify({owner: draftOwner(), returnTo, form: form.id, texts}));
     } catch { /* storage blocked */ }
@@ -77,6 +80,7 @@
           const field = form.elements.namedItem(text[0]);
           if (field) field.value = text[1];
         }
+        window.BilibiUI?.patched(form.querySelectorAll('[data-hook]'));
         if (form.hasAttribute('data-change')) sendChange(form);
       }
     }

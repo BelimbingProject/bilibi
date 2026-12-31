@@ -440,19 +440,23 @@ def live_page():
     return """<!doctype html>
 <meta charset="utf-8">
 <title>Worksheet in a live form</title>
+<div id="app-shell"></div>
 <div id="app" data-live></div>
 <output id="result">waiting</output>
 <script>
-const columns = [{key: 'name', label: 'Name', kind: 'text'}];
+const columns = [{key: 'name', label: 'Name', kind: 'text', multiline: true}];
 const attr = (value) => JSON.stringify(value).replace(/&/g, '&amp;').replace(/"/g, '&quot;');
-const render = (version, names) => `<div id="app" data-live><form id="order" data-event="save">
+const render = (version, names) => `<div id="app" data-live><form id="order" data-event="save" data-keep-draft-over-reload>
 <input type="hidden" name="version" value="${version}">
 <div id="lines" data-hook="Worksheet" data-save-event="" data-columns="${attr(columns)}" data-summary="[]" data-readonly="false" data-max-rows="200">
 <textarea name="lines" data-grid-form-rows hidden>${attr(names.map((name) => ({name})))}</textarea>
 <button type="button" data-grid-action="undo">Undo</button><button type="button" data-grid-action="delete-row">Delete</button>
-<table><tbody data-grid-body data-live-ignore>${names.map((name) => `<tr data-grid-row><td data-grid-index></td><td data-grid-col-idx="0"><input type="text" data-grid-cell="name" data-cell-kind="text" value="${name}"></td></tr>`).join('')}</tbody></table>
+<table><tbody data-grid-body data-live-ignore>${names.map((name) => `<tr data-grid-row><td data-grid-index></td><td data-grid-col-idx="0"><textarea data-grid-cell="name" data-cell-kind="text">${name}</textarea></td></tr>`).join('')}</tbody></table>
 </div></form></div>`;
 document.getElementById('app').outerHTML = render(1, ['Bolt', 'Nut']);
+const restoring = location.search === '?restored';
+if (restoring) sessionStorage.setItem('bilibi:step-up-draft', JSON.stringify({owner: 'undefined:undefined',
+  returnTo: location.href, form: 'order', texts: [['lines', JSON.stringify([{name: 'Kept'}, {name: 'Draft'}])]]}));
 window.WebSocket = class {
   static OPEN = 1;
   constructor() { this.readyState = 1; window.standIn = this; }
@@ -481,6 +485,14 @@ setTimeout(async () => {
     window.standIn.onmessage({data: JSON.stringify({type: 'page', html: render(version, names)})});
     await tick();
   };
+  const done = (passed) => {
+    document.getElementById('result').textContent = fails.length ? 'FAIL: ' + fails.join('; ') : 'PASS: ' + passed;
+  };
+  if (restoring) {
+    check('a restored draft is shown', state(), '1 Kept,Draft Kept,Draft');
+    done('a draft kept over a reload is back in the sheet');
+    return;
+  }
   try {
     await push(2, ['Bolt', 'Washer', 'Pin']);
     check('untouched sheet follows', state(), '2 Bolt,Washer,Pin Bolt,Washer,Pin');
@@ -510,11 +522,19 @@ setTimeout(async () => {
     form().reset();
     await tick();
     check('a reset shows the server rows', state(), '7 Screw Screw');
+    await push(9, ['Gear', 'Cam']);
+    form().reset();
+    await tick();
+    check('a reset keeps followed rows', state(), '9 Gear,Cam Gear,Cam');
+    let announced = 0;
+    form().addEventListener('change', (event) => { if (event.target === field()) announced += 1; });
+    cells()[0].setSelectionRange(2, 2);
+    cells()[0].dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', altKey: true, bubbles: true, cancelable: true}));
+    check('Alt+Enter is announced', announced, 1);
   } catch (error) {
     fails.push('drive=' + error.message);
   }
-  document.getElementById('result').textContent = fails.length
-    ? 'FAIL: ' + fails.join('; ') : 'PASS: a sheet in a live form follows the draft rules';
+  done('a sheet in a live form follows the draft rules');
 }, 100);
 </script>
 """
@@ -689,7 +709,7 @@ def main():
     try:
         browser, session = launch()
         browser.call("Page.enable", {}, session)
-        for path in ("/?drive=1", "/live"):
+        for path in ("/?drive=1", "/live", "/live?restored"):
             browser.call("Page.navigate", {"url": origin + path}, session)
             deadline = time.time() + 15
             result = "waiting"
