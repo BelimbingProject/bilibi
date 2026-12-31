@@ -273,6 +273,12 @@ Return `("worksheet-save", json!({"id": sheet_id, "saved": saved}))` in that req
 
 Use `Worksheet::in_form(id, field, columns, rows)` for rows that belong to a form which is not saved yet. The form's own button saves them with its other values.
 
+Limits:
+
+- **New records only.** Use it in a form with no stored version. An edit form of a saved record keeps the worksheet that saves by itself, with its `revision`.
+- **No live updates.** An untouched sheet in a form does not follow the server's rows.
+- **No reload draft.** Rows are not kept over a reload.
+
 ```rust
 use bilibi_ui::{params::string_values_checked, Worksheet, WorksheetRow};
 
@@ -289,10 +295,9 @@ let rows = values
 - **Everything else is the same.** Rows, Excel paste, undo, duplicate, delete, the keyboard and the totals work as in a worksheet that saves by itself.
 - **Row limit.** `max_rows` sets how many rows the sheet holds (default 100). A paste that would pass it is refused whole.
 - **Text limit.** Read the field with a limit that fits `max_rows` full rows; `FIELD_LIMIT` (1024 characters) holds only about 15.
-- **Live re-renders.** The sheet follows the same draft rules as the form's other controls. An edited sheet, a deleted row included, counts the form as a draft, so a hidden record version does not advance under it. An untouched sheet shows the server's new rows.
-- **A refused save.** As with the form's other controls, pass what was posted, from `WorksheetRow::parse_rows`, back as `rows` when the form renders again.
+- **A refused save.** On a live page the cells keep what the person typed. When the owner renders the form again, such as after a reload, pass the posted rows from `WorksheetRow::parse_rows` back as `rows`.
 - **Check on the server.** Every value, the row count and `_meta` are untrusted browser input.
-- **A form that follows changes.** A paste, an undo or a deleted row raises `change` on the hidden field, so a `data-change` form hears them like any typed value. Render the posted rows back in each reply, as for its other controls.
+- **A form that follows changes.** A paste, an undo or a deleted row raises `change` on the hidden field, so a `data-change` form hears them like any typed value.
 
 The running specimen is `/assets/ui-components.html#specimen-worksheet-form-card`. `examples/worksheet-locale-walkthrough.py` pastes 200 rows into a sheet in a form and checks that only the form field changes.
 

@@ -313,7 +313,10 @@ impl Worksheet {
         }
     }
 
-    /// A worksheet inside a form that is saved by the form's own button. It
+    /// A worksheet inside a form that is saved by the form's own button, only
+    /// for a form with no stored version: a record that is not saved yet. An
+    /// edit form of a saved record uses [`Worksheet::new`] with its
+    /// [`revision`](Worksheet::revision). It
     /// sends nothing and reports nothing as saved: the rows wait in a hidden
     /// field named `field`, in the shape of the autosave `rows` value, and
     /// reach the owner with the form's other values. Read the field with a text
