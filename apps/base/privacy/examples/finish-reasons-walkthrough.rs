@@ -598,7 +598,19 @@ async fn main() -> Result<()> {
         .await?;
     tx.commit().await?;
     db.release();
-    let request = verified(&mut client, RequestKind::Erasure, 3, 1).await?;
+    // Someone who is nobody's account: neither approver is excluded as the
+    // data subject.
+    let subject: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "INSERT INTO persons(tenant_id,code,name,kind) VALUES(1,'two_step','Tan Two Step','human') RETURNING id",
+            &[],
+        )
+        .await?
+        .get(0);
+    db.release();
+    let request = verified(&mut client, RequestKind::Erasure, subject, 1).await?;
     let sent = privacy
         .submit_erasure(&mut client, &admin, request.id, request.version)
         .await?;
