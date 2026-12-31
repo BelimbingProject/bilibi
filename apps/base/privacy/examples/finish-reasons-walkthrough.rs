@@ -6,8 +6,11 @@
 //! then with the real browser. Each failed finish must be recorded as
 //! `pdf_engine_unavailable` and then `pdf_render_timed_out` on the request,
 //! its audit row and its finish job, never the generic `finish_failed`; the
-//! real browser must then complete it and clear the reason. Exits non-zero
-//! when a check fails. `BILIBI_FINISH_REASONS_KEEP_FAILING=yes` stops after
+//! real browser must then complete it and clear the reason. Then whoever
+//! approves or runs a request again needs a desk in its company: without one
+//! they are told so, nothing starts, and a rejection still works; a request
+//! whose approver loses the desk later finishes once they have it back, or
+//! once someone with a desk runs it again. Exits non-zero when a check fails. `BILIBI_FINISH_REASONS_KEEP_FAILING=yes` stops after
 //! the timeout, leaving the request failing for a look at its page.
 use bilibi_authz::grants::Grants;
 use bilibi_database::Db;
@@ -256,7 +259,9 @@ async fn main() -> Result<()> {
     while now_step() <= last_possible_enrollment_step {
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
-    let approver = second.presenting_step_up(&code(&second_key, now_step()));
+    let approver = second
+        .clone()
+        .presenting_step_up(&code(&second_key, now_step()));
     erasure_approval::vote(db, &app, &approver, &sent, true).await?;
     let id = sent.id;
     let missing = wait(&privacy, &client, &admin, id, |r| {
@@ -332,6 +337,141 @@ async fn main() -> Result<()> {
     ensure(
         done.status == "completed" && done.finish_error.is_none(),
         "with a working browser the erasure completes and the reason is cleared",
+    )?;
+
+    println!("== approving and running again need a desk in the request's company");
+    let desk = async |db: &mut Db, user: i64, give: bool| {
+        let sql = if give {
+            "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,$1,1) ON CONFLICT DO NOTHING"
+        } else {
+            "DELETE FROM user_desks WHERE tenant_id=1 AND user_id=$1 AND company_id=1"
+        };
+        db.get().await?.execute(sql, &[&user]).await?;
+        db.release();
+        Ok::<(), Box<dyn std::error::Error>>(())
+    };
+    let told = |outcome: bilibi_database::Result<()>| {
+        println!("  answer: {outcome:?}");
+        matches!(outcome, Err(bilibi_database::Error::Refused(why)) if why.starts_with("You need a desk in "))
+    };
+    let new_code = async || {
+        let used = now_step();
+        while now_step() <= used {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        code(&second_key, now_step())
+    };
+    let verified = async |client: &mut Client, kind: RequestKind, person: i64| {
+        let new = NewRequest {
+            kind,
+            person: PersonId::new(person)?,
+            identifiers: Vec::new(),
+            company: OrganisationId::new(1)?,
+        };
+        let received = privacy.receive(client, &admin, new).await?;
+        let verified = privacy
+            .verify(
+                client,
+                &admin,
+                received.id,
+                received.version,
+                "Signed request, ID checked",
+                &[],
+            )
+            .await?;
+        Ok::<RequestView, Box<dyn std::error::Error>>(verified)
+    };
+
+    let request = verified(&mut client, RequestKind::Erasure, 2).await?;
+    let sent = privacy
+        .submit_erasure(&mut client, &admin, request.id, request.version)
+        .await?;
+    let id = sent.id;
+    desk(db, 6, false).await?;
+    let approver = second.clone().presenting_step_up(&new_code().await);
+    let refused = erasure_approval::vote(db, &app, &approver, &sent, true).await;
+    ensure(
+        told(refused),
+        "without a desk the approval is refused and says why",
+    )?;
+    let after = privacy.request(&**client, &admin, id).await?;
+    ensure(
+        after.status == "verified" && after.stores.is_empty(),
+        "nothing was approved and no store was asked",
+    )?;
+    erasure_approval::vote(db, &app, &approver, &sent, false).await?;
+    ensure(
+        true,
+        "rejecting needs no desk, and the refusal had not spent the 2FA code",
+    )?;
+
+    let back = privacy.request(&**client, &admin, id).await?;
+    let sent = privacy
+        .submit_erasure(&mut client, &admin, id, back.version)
+        .await?;
+    // They work from company 2's desk, and also have one here.
+    desk(db, 6, true).await?;
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,6,2) ON CONFLICT DO NOTHING",
+            &[],
+        )
+        .await?;
+    let elsewhere = app
+        .services
+        .get::<bilibi_tenancy::Authentication>("base/tenancy.authentication")?
+        .choose_work_company(&**db.get().await?, &second, OrganisationId::new(2)?)
+        .await?;
+    let approver = elsewhere.presenting_step_up(&new_code().await);
+    erasure_approval::vote(db, &app, &approver, &sent, true).await?;
+    desk(db, 6, false).await?;
+    let waiting = wait(&privacy, &client, &admin, id, |r| {
+        r.finish_error.is_some() || r.status != "running"
+    })
+    .await?;
+    ensure(
+        waiting.status == "running" && waiting.finish_error.as_deref() == Some("forbidden"),
+        "with that desk taken away after approval, finishing waits and says forbidden",
+    )?;
+    desk(db, 6, true).await?;
+    let done = wait(&privacy, &client, &admin, id, |r| r.status != "running").await?;
+    ensure(
+        done.status == "completed" && done.finish_error.is_none(),
+        "with the desk given back the next try finishes it",
+    )?;
+
+    let request = verified(&mut client, RequestKind::Access, 3).await?;
+    let (id, version) = (request.id, request.version);
+    desk(db, 4, false).await?;
+    let refused = privacy.approve(&mut client, &admin, id, version).await;
+    ensure(
+        told(refused.map(|_| ())),
+        "an access request says the same, and stays verified",
+    )?;
+    desk(db, 4, true).await?;
+    privacy.approve(&mut client, &admin, id, version).await?;
+    desk(db, 4, false).await?;
+    let failed = wait(&privacy, &client, &admin, id, |r| r.status != "running").await?;
+    ensure(
+        failed.status == "failed",
+        "losing the desk they approved from stops the request as failed",
+    )?;
+    let refused = privacy
+        .run_again(&mut client, &admin, id, failed.version)
+        .await;
+    ensure(
+        told(refused.map(|_| ())),
+        "running it again needs a desk too",
+    )?;
+    desk(db, 4, true).await?;
+    privacy
+        .run_again(&mut client, &admin, id, failed.version)
+        .await?;
+    let done = wait(&privacy, &client, &admin, id, |r| r.status != "running").await?;
+    ensure(
+        done.status == "completed",
+        "someone with a desk runs it again and it finishes",
     )?;
 
     stop.send(true)?;

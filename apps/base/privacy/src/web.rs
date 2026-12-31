@@ -275,6 +275,7 @@ fn refusal(error: ContractError, denied: &str, failed: &str) -> Result<(StatusKi
         ContractError::Forbidden | ContractError::Backend(Error::Forbidden) => {
             Ok((StatusKind::Error, bilibi_ui::forbidden(denied)))
         }
+        ContractError::Backend(Error::Refused(reason)) => Ok((StatusKind::Error, reason)),
         ContractError::Backend(Error::Conflict | Error::Stale { .. }) => {
             Ok((StatusKind::Error, bilibi_ui::stale_record().into()))
         }
@@ -922,6 +923,18 @@ fn stopped_because(code: &str) -> &'static str {
         "cancelled_actor_refused" => "the person it runs as is no longer allowed to run it",
         code if code.starts_with("discarded_") => "a step kept failing until its retries ran out",
         _ => "its background work was stopped",
+    }
+}
+/// What a request waits for when its document could not be filed in its
+/// company (`finish_error` `forbidden`), while it is retried and after.
+fn filing_reason(company: Option<bilibi_tenancy::NamedOrganisation>, stopped: bool) -> String {
+    let archived = company.as_ref().is_some_and(|company| company.archived);
+    let name = company.map_or_else(|| "its company".into(), |company| company.name);
+    match (archived, stopped) {
+        (true, false) => format!("Waiting to finish: {name} is archived. Once it is active again, the next try finishes this request."),
+        (true, true) => format!("Stopped because {name} is archived. Make it active again, then run this request again."),
+        (false, false) => format!("Waiting to finish: the person who started it needs a desk in {name} to file its document. The next try after that finishes this request."),
+        (false, true) => format!("Stopped because the person who started it had no desk in {name} to file its document. Someone with a desk there can run it again."),
     }
 }
 struct RequestPage {
@@ -1620,6 +1633,19 @@ impl RequestPage {
         }
         let note = if let Some(reason) = &request.refused_reason {
             Some(reason.clone())
+        } else if request.completed_at.is_none()
+            && request.finish_error.as_deref() == Some("forbidden")
+            && matches!(
+                request.failure.as_deref(),
+                None | Some("discarded_forbidden")
+            )
+        {
+            let parties = &pages.privacy.parties;
+            let client = db.get().await?;
+            let company = parties
+                .organisation_name(&**client, scope, request.company)
+                .await?;
+            Some(filing_reason(company, request.failure.is_some()))
         } else if let Some(code) = request.failure.as_deref() {
             Some(format!(
                 "Stopped because {}. Fix the cause, then run it again.",

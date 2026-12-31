@@ -7,6 +7,7 @@
 //! a person who may approve runs it again. An erasure is approved only
 //! through Workflow's shared approval case (`crate::approval`).
 use crate::{Privacy, MONITOR, REQUEST_APPROVE, REQUEST_FAIL, REQUEST_RECEIVE, REQUEST_VIEW};
+use bilibi_authz::holds_proof;
 use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_module_registry::{Contribution, Provenance};
@@ -15,8 +16,8 @@ use bilibi_personal_data::{Confirmed, Identifier, Located, People, Subject, MAX_
 use bilibi_principal_directory::{PrincipalKind, PrincipalRef, Query, MAX_CEILING};
 use bilibi_tenancy::{Channel, Scope};
 use bilibi_workflow::{
-    Contribution as Flowing, Edge, Flow, Guard, Load, Operation, OwnerFuture, Request as Move,
-    Status, Subject as Proven, SubjectAdapter, Transition, CONTRIBUTIONS,
+    ApprovalBlock, Contribution as Flowing, Edge, Flow, Guard, Load, Operation, OwnerFuture,
+    Request as Move, Status, Subject as Proven, SubjectAdapter, Transition, CONTRIBUTIONS,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -336,6 +337,63 @@ pub(crate) async fn eligible_with(
         .await
         .map(|_| ())
 }
+/// Why `scope` cannot `start` a request of `company`, or `None`. Its stores
+/// and its finish run as whoever starts it, and filing the export or the
+/// certificate needs their desk in the request's company (ADR 19).
+pub(crate) async fn needs_desk(
+    parties: &bilibi_tenancy::PartyProofs,
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company: OrganisationId,
+    start: &str,
+) -> Result<Option<ApprovalBlock>> {
+    let desks = parties.reachable_organisations(client, scope).await?;
+    if desks.iter().any(|desk| desk.id == company) {
+        return Ok(None);
+    }
+    let named = parties.organisation_name(client, scope, company).await?;
+    let href = desk_page(client, scope).await?;
+    Ok(Some(ApprovalBlock {
+        reason: format!(
+            "You need a desk in {} to {start}.",
+            named.map_or_else(|| "its company".into(), |company| company.name)
+        ),
+        next: match href {
+            Some(_) => "Add one in Users".into(),
+            None => "Ask your administrator for one".into(),
+        },
+        href,
+    }))
+}
+/// Where this person can add their own desk, if they may.
+async fn desk_page(client: &(impl GenericClient + Sync), scope: &Scope) -> Result<Option<String>> {
+    if !holds_proof(client, scope, "admin.user.desk.manage").await? {
+        return Ok(None);
+    }
+    if holds_proof(client, scope, "admin.user.view").await? {
+        return Ok(Some(format!("/users/{}", scope.user())));
+    }
+    Ok(holds_proof(client, scope, "admin.user.list")
+        .await?
+        .then(|| "/users".into()))
+}
+/// The start of a request that is an approval, in [`needs_desk`]'s words.
+pub(crate) const APPROVE: &str = "approve this request";
+/// Whoever starts a request can also finish it: [`eligible_with`] to
+/// approve, and a desk where its document is filed.
+async fn startable(
+    client: &Transaction<'_>,
+    scope: &Scope,
+    company: OrganisationId,
+    start: &str,
+) -> Result<()> {
+    let parties = &BOUND.get().ok_or(Error::Internal)?.parties;
+    eligible_with(parties, client, scope, company, REQUEST_APPROVE).await?;
+    match needs_desk(parties, client, scope, company, start).await? {
+        Some(block) => Err(block.refusal()),
+        None => Ok(()),
+    }
+}
 
 fn text(value: &str) -> Result<String> {
     let value = value.trim();
@@ -508,9 +566,7 @@ impl SubjectAdapter for Requests {
                 "approved" => {
                     // The owner's rules, whoever drives the Workflow engine.
                     approvable(scope, &before)?;
-                    let bound = BOUND.get().ok_or(Error::Internal)?;
-                    eligible_with(&bound.parties, tx, scope, before.company, REQUEST_APPROVE)
-                        .await?;
+                    startable(tx, scope, before.company, APPROVE).await?;
                     tx.execute("UPDATE base_privacy_requests SET status='approved',version=version+1,approved_by=$3,approved_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2", &[&tenant, &id, &user]).await?;
                 }
                 "running" => {
@@ -521,9 +577,7 @@ impl SubjectAdapter for Requests {
                         if scope.principal().is_some() || scope.channel() == Channel::Job {
                             return Err(Error::Forbidden);
                         }
-                        let bound = BOUND.get().ok_or(Error::Internal)?;
-                        eligible_with(&bound.parties, tx, scope, before.company, REQUEST_APPROVE)
-                            .await?;
+                        startable(tx, scope, before.company, "run this request again").await?;
                     }
                     // Only once every mounted store has its row and job. A
                     // row of a store no longer mounted may stay: its job

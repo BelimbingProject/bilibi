@@ -428,8 +428,9 @@ impl Engine {
             excluded.extend(&facts.beneficiaries);
             let escalated:bool=tx.sql().query_one("SELECT EXISTS(SELECT 1 FROM base_workflow_approval_notices WHERE tenant_id=$1 AND request_id=$2 AND stage_key=$3 AND seat_key=$4 AND notice_key='escalated')",&[&scope.tenant(),&saved.id,&stage.key,&seat.key]).await?.get(0);
             let eligible=engine.eligible(tx.sql(),&scope,Eligibility{case:&case,subject:&subject,facts:&facts,excluded:&excluded,escalated,allow_preparer:policy.allow_preparer && case.allow_preparer},seat,&identities).await?.ok_or(Error::Forbidden)?;
-            // Before the 2FA check, so a phrase typed wrong spends no code.
+            // Before the 2FA check, so a refusal here spends no code.
             if vote.approve {
+                if let Some(block)=adapter.approval_blocked(tx.sql(),&scope,&facts).await? {return Err(block.refusal());}
                 if let Some(name)=adapter.permanent_deletion(case.key) {engine.confirm_deletion(&scope,saved.id,&name(&facts))?;}
             }
             if let Some(operation)=case.step_up {engine.approval.step_up.as_ref().ok_or(Error::Internal)?.require(&scope,operation,&format!("approval:{}",saved.id)).await?;}
@@ -580,6 +581,9 @@ pub struct ApprovalItem {
     /// What approving deletes for good; a person types its name to approve.
     #[serde(skip)]
     pub(crate) deletes: Option<String>,
+    /// Why this person cannot approve; they can still reject.
+    #[serde(skip)]
+    pub(crate) blocked: Option<crate::ApprovalBlock>,
     pub submitted_at: String,
     #[serde(skip)]
     pub(crate) stage_started_at: String,

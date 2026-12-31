@@ -12,6 +12,8 @@
 //! - a review card opened to reject cannot be turned into an approval;
 //! - the To do list offers the AI no approval step;
 //! - the AI may still reject, with its person's code;
+//! - without a desk in the request's company the person is told so there, and
+//!   may still reject;
 //! - the person approves on that page by typing the phrase, and the page then
 //!   says whether the erasure has started, finished or stopped.
 //!
@@ -206,6 +208,8 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         db.release();
         return Ok(bilibi_web::seed::production(&pool).await?);
     }
+    // Whoever approves runs the erasure, so they need a desk in its company.
+    db.get().await?.batch_execute("INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,6,1) ON CONFLICT DO NOTHING").await?;
     // The refusal links to APP_ORIGIN, so that is where this host listens.
     let host = std::env::var("APP_ORIGIN")?;
     let addr = host.trim_start_matches("http://").to_owned();
@@ -550,6 +554,36 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         stored(db, other).await? == ("rejected".into(), 1),
         format!("{:?}", stored(db, other).await?),
     );
+
+    println!("== a person without a desk in the request's company");
+    db.get()
+        .await?
+        .batch_execute("DELETE FROM user_desks WHERE tenant_id=1 AND user_id=6")
+        .await?;
+    db.release();
+    // A change of desk ends the open connection; the browser connects again.
+    let mut socket = connect(&addr, &host, &approver_login.token, "/live").await?;
+    let page = ask(
+        &mut socket,
+        json!({"type":"mount","request_id":20,"path":format!("/workflow/approvals/{round}"),"params":{}}),
+    )
+    .await?;
+    let page = html(&page).to_owned();
+    run.expect(
+        "the page says a desk is needed and where to add one, with Reject and no Approve",
+        page.contains("You need a desk in ")
+            && page.contains("href=\"/users/6\"")
+            && page.contains("Add one in Users")
+            && page.contains("data-event=\"rejection\"")
+            && !page.contains("data-event=\"decision\""),
+        "You need a desk in …",
+    );
+    db.get()
+        .await?
+        .batch_execute("INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,6,1)")
+        .await?;
+    db.release();
+    let mut socket = connect(&addr, &host, &approver_login.token, "/live").await?;
 
     println!("== the person approves on the page the AI was given");
     fresh_check(db, APPROVER).await?;

@@ -141,6 +141,7 @@ impl Engine {
             deletes: adapter
                 .permanent_deletion(case.key)
                 .map(|name| name(&facts)),
+            blocked: adapter.approval_blocked(sql, scope, &facts).await?,
             request: saved,
             label: facts.label,
             summary: facts.summary,
