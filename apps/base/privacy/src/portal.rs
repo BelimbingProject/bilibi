@@ -4,8 +4,9 @@
 //! their own open and recent requests and submit an access, portability, or
 //! erasure request for themselves. The subject person is derived solely from
 //! `PortalScope::person()` and filed under the tenant's primary company.
-//! Merged contacts are one person: the list and the check for an open request
-//! of the same kind cover all of that person's contacts (`crate::people`).
+//! Merged contacts are one person: the list, the check for an open request of
+//! the same kind and the rolling 24-hour limit cover all of that person's
+//! contacts (`crate::people`).
 //! Requests enter the normal `received -> verified -> approved -> running ->
 //! completed` Workflow flow with full staff verification and independent 2FA
 //! erasure approval intact.
@@ -22,8 +23,8 @@ use tokio_postgres::{Client, GenericClient};
 /// Portal capability allowing a signed-in customer to read the status of and
 /// submit their own personal-data requests. Never held by staff roles.
 pub const PORTAL_REQUEST: &str = "privacy.request.portal.manage";
-/// Tenant/global setting: maximum self-service requests one customer may submit
-/// in any rolling 24-hour window.
+/// Tenant/global setting: maximum self-service requests one person may submit
+/// in any rolling 24-hour window, all their merged contacts together.
 pub const PORTAL_DAILY_LIMIT: &str = "privacy.portal.max_requests_per_day";
 pub(crate) const PORTAL_DAILY_LIMIT_DEFAULT: i64 = 3;
 const PORTAL_DAILY_LIMIT_MAX: i64 = 50;
@@ -165,9 +166,9 @@ impl Privacy {
     ///
     /// Re-seals the customer proof, requires [`PORTAL_REQUEST`], derives the
     /// subject person solely from `PortalScope::person()`, files under the
-    /// tenant's primary company, enforces one open request per kind across all
-    /// of the person's merged contacts and the rolling 24-hour rate limit
-    /// (`privacy.portal.max_requests_per_day`), and audits the write as
+    /// tenant's primary company, enforces one open request per kind and the
+    /// rolling 24-hour rate limit (`privacy.portal.max_requests_per_day`), both
+    /// across all of the person's merged contacts, and audits the write as
     /// `actor_role = customer`.
     pub async fn portal_submit_in(
         &self,
@@ -233,9 +234,9 @@ impl Privacy {
             .sql()
             .query_one(
                 "SELECT count(*) FROM base_privacy_requests \
-                 WHERE tenant_id=$1 AND person_id=$2 AND source='portal' \
+                 WHERE tenant_id=$1 AND person_id=ANY($2) AND source='portal' \
                  AND received_at >= clock_timestamp() - interval '24 hours'",
-                &[&tenant, &person],
+                &[&tenant, &contacts],
             )
             .await?
             .get(0);
