@@ -628,11 +628,11 @@ Relationship administration also exposes End separately from Edit dates and Unli
 
 ## Department choices
 
-Use `bilibi_company::department_choices(client, scope, company_id, search)` to offer active departments on a form. Pass the returned `(id, name)` pairs and `bilibi_company::DEPARTMENT_PICKER` to `bilibi_ui::RecordPicker::named`. Use `DEPARTMENT_PICKER.picked(record)` to read a choice. Check the ID against the choices for the record’s company again on save.
+Use `bilibi_company::department_choices(client, scope, company_id, search)` to offer active departments on a form. Pass the returned `(id, name)` pairs and `bilibi_company::DEPARTMENT_PICKER` to `bilibi_ui::RecordPicker::named`. Use `DEPARTMENT_PICKER.picked(record)` to read a choice. When a signed-in person saves, check only a newly chosen department ID against the choices for the record’s company; keep an unchanged stored value without re-checking, and never call this read from a job or automation.
 
 Agents call `core.company.department.choices` with optional `company_id` and `search`. The current desk supplies the default company. Both calls match part of a name regardless of case. An empty search returns all active departments in name order. The ID identifies the department in that company, distinct from its type.
 
-The reader must have a signed-in staff session or AI connection and [desk access](#the-current-company) in that company. Company view permission is unnecessary. The [administration list](#reference-type-and-department-pages-k4) and the Grid table keep their own permissions. The [desk walkthrough](examples/operating-company-walkthrough.rs) checks both calls without company view permission.
+The reader must have a signed-in staff session or AI connection and [desk access](#the-current-company) in that company. Company view permission is unnecessary. The choices list shows which departments are active even where the status field is restricted. The [administration list](#reference-type-and-department-pages-k4) and the Grid table keep their own permissions. The [desk walkthrough](examples/operating-company-walkthrough.rs) checks both calls without company view permission.
 
 ## Reference-type and department pages (K4)
 
