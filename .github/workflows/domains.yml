@@ -59,6 +59,8 @@ jobs:
     outputs:
       matrix: ${{ steps.select.outputs.matrix || steps.decide.outputs.matrix }}
       has_containers: ${{ steps.select.outputs.has_containers || steps.decide.outputs.has_containers }}
+      matrix_shared: ${{ steps.select.outputs.matrix_shared || steps.decide.outputs.matrix_shared }}
+      has_shared: ${{ steps.select.outputs.has_shared || steps.decide.outputs.has_shared }}
       matrix_after: ${{ steps.select.outputs.matrix_after || steps.decide.outputs.matrix_after }}
       has_after: ${{ steps.select.outputs.has_after || steps.decide.outputs.has_after }}
       affected: ${{ steps.decide.outputs.affected }}
@@ -192,8 +194,9 @@ jobs:
         run: echo CARGO_PROFILE_DEV_DEBUG=0 >> "$GITHUB_ENV"
       # main saves a check build per mount and one release and lint build for
       # all mounts (matrix.cache, compatibility.py); a pull request restores
-      # its mount's build and compiles only what changed. On main a row that
-      # shares a saved build runs in `domain-after` and restores this commit's.
+      # its mount's build and compiles only what changed. On main the row that
+      # saves a shared build runs in `domain-shared`, and the rows that share
+      # it run in `domain-after` and restore this commit's.
       - id: cache
         uses: ./bilibi/.github/actions/rust-cache-restore
         with:
@@ -278,6 +281,24 @@ jobs:
           echo "::error::$message"
           echo "$message" >> "$GITHUB_STEP_SUMMARY"
 
+  # On a push to main, the row that saves the build other release rows share
+  # (matrix_shared, compatibility.py). It starts with the `domain` rows and is a
+  # job of its own so the rows that share its build wait for it alone. Every
+  # other run has no row here.
+  domain-shared:
+    name: *row_name
+    needs: catalogue
+    if: needs.catalogue.outputs.has_shared == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.catalogue.outputs.matrix_shared) }}
+    env: *row_env
+    services: *row_services
+    defaults: *row_defaults
+    steps: *row_steps
+
   # On a push to main, the release rows that share a saved build (matrix_after,
   # compatibility.py). They wait for the row that saves it, restore the build of
   # this commit and compile their own mount, not the Platform crates again. The
@@ -285,7 +306,7 @@ jobs:
   # from the build main saved before. Every other run has no row here.
   domain-after:
     name: *row_name
-    needs: [catalogue, domain]
+    needs: [catalogue, domain-shared]
     if: ${{ !cancelled() && needs.catalogue.outputs.has_after == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 75
@@ -297,11 +318,12 @@ jobs:
     defaults: *row_defaults
     steps: *row_steps
 
-  # Deletes the Domain builds older than the ones `domain` just saved. Apart
-  # from it, so no job that compiles code can write; it runs only this script.
+  # Deletes the Domain builds older than the ones `domain` and `domain-shared`
+  # just saved. Apart from them, so no job that compiles code can write; it runs
+  # only this script.
   drop-older-builds:
     name: Drop older Rust builds
-    needs: domain
+    needs: [domain, domain-shared]
     # Also after a failed row: the others have saved their builds.
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
@@ -322,7 +344,7 @@ jobs:
   # One stable check for branch protection, independent of catalogue entries.
   compatibility:
     name: Official compatibility
-    needs: [catalogue, domain, domain-after]
+    needs: [catalogue, domain, domain-shared, domain-after]
     # Not for a superseded main run, which would report a failure nobody has.
     if: always() && !(cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
@@ -363,6 +385,8 @@ jobs:
           SELECTION: ${{ needs.catalogue.result }}
           MOUNTED: ${{ needs.domain.result }}
           HAS_CONTAINERS: ${{ needs.catalogue.outputs.has_containers }}
+          MOUNTED_SHARED: ${{ needs.domain-shared.result }}
+          HAS_SHARED: ${{ needs.catalogue.outputs.has_shared }}
           MOUNTED_AFTER: ${{ needs.domain-after.result }}
           HAS_AFTER: ${{ needs.catalogue.outputs.has_after }}
           AFFECTED: ${{ needs.catalogue.outputs.affected }}
@@ -389,7 +413,7 @@ jobs:
           fi
           # A stage passes when its rows passed, or when it had no row to run.
           passed() { [ "$1" = success ] || { [ "$2" = false ] && [ "$1" = skipped ]; }; }
-          if [ "$SELECTION" = success ] && passed "$MOUNTED" "$HAS_CONTAINERS" && passed "$MOUNTED_AFTER" "$HAS_AFTER"; then
+          if [ "$SELECTION" = success ] && passed "$MOUNTED" "$HAS_CONTAINERS" && passed "$MOUNTED_SHARED" "$HAS_SHARED" && passed "$MOUNTED_AFTER" "$HAS_AFTER"; then
             mismatches=$(jq -r --arg lint "$FINANCE_LINT" --arg debug "$FINANCE_DEBUG" --arg release "$FINANCE_RELEASE" '
               [.include[] | select(.id == "finance" and .phase == "build")
                | if .build == "check" then {name: "debug", identity: $debug}

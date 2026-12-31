@@ -184,13 +184,16 @@ def stages(selected, event_name, ref):
 
     Only a push to main saves builds. There, a row that shares another row's
     cache waits for that row, restores the build it saved from this commit and
-    compiles its own mount, not the Platform crates again. Every other run
+    compiles its own mount, not the Platform crates again. The row it waits
+    for is a stage of its own, so it waits for no other row. Every other run
     starts all its rows at once.
     """
     saves = event_name == 'push' and ref == 'refs/heads/main'
-    first = [row for row in selected['include'] if not saves or row['cache_saver']]
     after = [row for row in selected['include'] if saves and not row['cache_saver']]
-    return {'include': first}, {'include': after}
+    awaited = {row['cache'] for row in after}
+    shared = [row for row in selected['include'] if row not in after and row['cache'] in awaited]
+    first = [row for row in selected['include'] if row not in after and row not in shared]
+    return {'include': first}, {'include': shared}, {'include': after}
 
 
 def compiled_in(path):
@@ -299,6 +302,8 @@ def affected_main(which):
     # the workflow even when the domain job's `if` is false.
     write_output('matrix', '{"include":[]}')
     write_output('has_containers', 'false')
+    write_output('matrix_shared', '{"include":[]}')
+    write_output('has_shared', 'false')
     write_output('matrix_after', '{"include":[]}')
     write_output('has_after', 'false')
 
@@ -313,7 +318,8 @@ def matrix_main():
             base = event['pull_request']['base']['ref']
             write_output('platform_base', branch_commit('origin', f'refs/heads/{base}'))
         for rows, name, has in zip(stages(selected, event_name, ref),
-                                   ('matrix', 'matrix_after'), ('has_containers', 'has_after')):
+                                   ('matrix', 'matrix_shared', 'matrix_after'),
+                                   ('has_containers', 'has_shared', 'has_after')):
             encoded = json.dumps(rows, separators=(',', ':'))
             print(f'{name}={encoded}')
             write_output(name, encoded)
