@@ -244,7 +244,9 @@ fn multi_select(
             .values(values)
             .placeholder("None selected")
             .hint("Tick values to keep, or untick all to inherit.")
-            .wrapper_class("mb-0"),
+            .wrapper_class("mb-0")
+            // What will be saved is read in full before Save.
+            .wrap_chips(),
     )
 }
 
