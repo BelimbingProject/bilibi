@@ -639,6 +639,9 @@ impl<'a> Run<'a> {
         if fetched.get("staging").is_some() {
             result["staging"] = fetched["staging"].clone();
         }
+        if fetched["server_tools"]["ready"] == true {
+            server_tools::finalize(self.layout);
+        }
         self.finish_with_plugins("done", result, after.as_deref())
             .await?;
         self.prune(&[release, previous]);
