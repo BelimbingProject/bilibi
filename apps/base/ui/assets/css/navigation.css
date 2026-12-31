@@ -185,6 +185,19 @@
   }
 }
 
+/* Below `lg` the pin sits in the row, and on a coarse pointer the pin and
+ * the tile do too. A long page name wraps beside those buttons instead of
+ * ending in an ellipsis, and the row grows. From `lg` on a fine pointer the
+ * buttons stay out of the flow until hover, and the row stays one line. */
+@media (max-width: 1023px), (pointer: coarse) {
+  .app-nav-menu .app-nav-label {
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+    overflow-wrap: break-word;
+  }
+}
+
 @media (hover: hover) and (pointer: fine) {
   .app-nav-item-row,
   .app-nav-parent {

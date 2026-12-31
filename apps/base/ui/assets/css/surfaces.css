@@ -46,6 +46,12 @@
 #app-content:focus-visible {
   outline: none;
 }
+/* A pointer opens the phone menu by focusing the sidebar itself. It is not a
+ * control. A ring here frames the wordmark like a selected button. */
+#app-sidebar:focus,
+#app-sidebar:focus-visible {
+  outline: none;
+}
 #app-content:has(#workspace) {
   padding: 0.125rem;
 }
