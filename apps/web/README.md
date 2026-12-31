@@ -373,3 +373,11 @@ Every sender limit, sign-in record and audit row uses one answer to "who sent th
 - A peer that is not this machine and not listed is never believed about `X-Forwarded-For`.
 
 The host reads the setting again when it changes in this process, and otherwise once a minute. Never read `X-Forwarded-For` or `ConnectInfo` in a handler for this; call `api::client_address` (or `api::sender_key` for a budget key). `apps/web/examples/visitor-walkthrough.rs` ("senders behind a proxy on another machine") is the running proof.
+
+# Host routes (`src/handler.rs`)
+
+**Register every handler on the host's own routers through `handler::boxed`: `get(boxed(page))`, `.fallback(boxed(unrouted))`.**
+
+- It hands the router a boxed future, so the compiler proves the handler `Send` once instead of once for each layer the router puts around it. A handler registered without it still works; it only makes this crate slower to compile.
+- `App` is one pointer to `Parts` for the same reason. Read the parts through it (`app.pool`, `app.user`).
+- A module's pages are not registered here: they are `ROUTES` contributions ([Discovered pages](#discovered-pages)).
