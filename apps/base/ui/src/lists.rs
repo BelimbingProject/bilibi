@@ -131,6 +131,8 @@ pub struct ToolbarControl {
     pub field: Field,
     /// The Grid field identity behind `label`; empty keeps the owner's word.
     identity: String,
+    /// Set by [`Self::inline_label`] on a date control.
+    inline_label: bool,
 }
 
 impl ToolbarControl {
@@ -197,6 +199,7 @@ impl ToolbarControl {
             hint: String::new(),
             field: Field::default(),
             identity: String::new(),
+            inline_label: false,
         }
     }
 
@@ -236,6 +239,15 @@ impl ToolbarControl {
         self
     }
 
+    /// A date control that keeps its label visible inline inside the box, as
+    /// a numeric control does, so a filled date still says which date it is.
+    /// The box keeps the toolbar's 28 px height and the label stays its one
+    /// accessible name. Other kinds keep their own label presentation.
+    pub fn inline_label(mut self) -> Self {
+        self.inline_label = self.is_date();
+        self
+    }
+
     /// A multi-select; its label is rendered by the control, screen-reader only.
     pub fn multi_select(control: MultiSelect) -> Self {
         let mut control = control;
@@ -249,6 +261,7 @@ impl ToolbarControl {
             hint: String::new(),
             field: Field::default(),
             identity: String::new(),
+            inline_label: false,
         }
     }
 
@@ -332,6 +345,7 @@ impl ToolbarControl {
             hint: String::new(),
             field,
             identity: String::new(),
+            inline_label: false,
         }
     }
 
@@ -355,6 +369,11 @@ impl ToolbarControl {
 
     pub fn is_date(&self) -> bool {
         matches!(self.kind, ControlKind::Date)
+    }
+
+    /// A date control that shows its label inline ([`Self::inline_label`]).
+    pub fn is_labelled_date(&self) -> bool {
+        self.inline_label
     }
 
     /// Whether this text filter takes a numeric value (set via [`Self::numeric`],
