@@ -200,6 +200,20 @@ impl Reports {
         Ok(rows.iter().map(subscription).collect())
     }
 
+    /// Number of delivery schedules linked to `report` in the caller's tenant.
+    pub(crate) async fn schedule_count(&self, db: &Db, scope: &Scope, report: i64) -> Outcome<i64> {
+        let client = db.get().await.map_err(Error::from)?;
+        let count: i64 = client
+            .query_one(
+                "SELECT count(*) FROM base_report_subscriptions WHERE tenant_id=$1 AND report_id=$2",
+                &[&scope.tenant(), &report],
+            )
+            .await
+            .map_err(Error::from)?
+            .get(0);
+        Ok(count)
+    }
+
     /// Subscribes the reader to a report they may run, in the caller's
     /// audited transaction. Roles need `reports.share` too; the time is read
     /// in the reader's display zone. Needs `reports.schedule`.

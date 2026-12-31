@@ -738,12 +738,21 @@ impl Show {
             }
         }
         let dialog = if self.confirming {
-            let consequence = format!("Delete exchange {}?", exchange.id);
+            let consequence = format!("Delete exchange “{}”?", exchange.id);
+            let call_summary = match exchange.method.as_deref().filter(|m| !m.is_empty()) {
+                Some(method) if !exchange.path.is_empty() => {
+                    format!("{method} {}", exchange.path)
+                }
+                _ if !exchange.operation.is_empty() => exchange.operation.clone(),
+                _ => "API call".to_owned(),
+            };
+            let detail = format!(
+                "Deletes this {call_summary} record and saved request details, and cannot be restored."
+            );
             ConfirmDialog {
                 id: "exchange-delete-confirm",
                 consequence: &consequence,
-                detail:
-                    "This exchange and its saved request and response details cannot be restored.",
+                detail: &detail,
                 confirm: "Delete",
                 working: "Deleting…",
                 confirm_event: "delete",

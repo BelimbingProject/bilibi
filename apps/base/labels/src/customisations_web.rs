@@ -67,6 +67,7 @@ struct PendingConfirm {
     summary: String,
     deletion_phrase: Option<String>,
     deletion_title: Option<String>,
+    deletion_detail: Option<String>,
     phrase_error: String,
 }
 
@@ -232,11 +233,17 @@ impl Index {
                                 .map(str::trim)
                                 .filter(|s| !s.is_empty())
                                 .map(str::to_owned);
+                            let deletion_detail = facts["deletion_detail"]
+                                .as_str()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned);
                             self.confirm = Some(PendingConfirm {
                                 item,
                                 summary: summary.trim().to_owned(),
                                 deletion_phrase,
                                 deletion_title,
+                                deletion_detail,
                                 phrase_error: String::new(),
                             });
                         }
@@ -624,10 +631,11 @@ impl Index {
             let key = pending.item.action_key();
             if let Some(phrase) = &pending.deletion_phrase {
                 let consequence = pending.deletion_title.as_deref().unwrap_or(&title);
+                let detail = pending.deletion_detail.as_deref().unwrap_or(&detail);
                 ConfirmDialog {
                     id: "customisations-confirm",
                     consequence,
-                    detail: &detail,
+                    detail,
                     confirm: "Delete",
                     working: "Deleting…",
                     confirm_event: action.event,

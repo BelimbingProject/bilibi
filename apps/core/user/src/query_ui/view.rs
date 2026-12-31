@@ -67,7 +67,7 @@ fn confirm(pending: Option<&DeleteTarget>, phrase_error: &str) -> Result<Html> {
     ConfirmDialog {
         id: "delete-query-confirm",
         consequence: &consequence,
-        detail: "Its saved SQL and parameters cannot be restored.",
+        detail: "This database query and its parameters cannot be restored.",
         confirm: "Delete",
         working: "Deleting…",
         confirm_event: "delete",

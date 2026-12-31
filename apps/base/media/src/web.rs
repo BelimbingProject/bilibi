@@ -635,7 +635,7 @@ impl Index {
                     id: "media-quarantine-purge-confirm",
                     consequence: &consequence,
                     detail: "The file is removed for good, while its scan record stays.",
-                    confirm: "Delete file",
+                    confirm: "Delete",
                     working: "Deleting…",
                     confirm_event: "purge",
                     cancel_event: "cancel_purge",

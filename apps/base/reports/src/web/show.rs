@@ -974,16 +974,46 @@ impl Show {
                 cancel_event: "cancel_confirm",
             }.destructive())?,
             Some(Confirm::Delete(_)) => {
-                let consequence = format!("Delete “{}”?", report.name);
-                let detail = if !report.shared_with_everyone && report.role_ids.is_empty() {
-                    "This cannot be undone."
+                let schedules = self
+                    .pages
+                    .reports
+                    .schedule_count(db, scope, report.id)
+                    .await
+                    .map_err(page_error)?;
+                let roles = report.role_ids.len();
+                let audience = if report.shared_with_everyone {
+                    Some("everyone who can run reports".to_owned())
+                } else if roles == 1 {
+                    Some("1 role".to_owned())
+                } else if roles > 1 {
+                    Some(format!("{roles} roles"))
                 } else {
-                    "It is removed for everyone it is shared with and cannot be restored."
+                    None
                 };
+                let sched = match schedules {
+                    0 => None,
+                    1 => Some("1 delivery schedule".to_owned()),
+                    n => Some(format!("{n} delivery schedules")),
+                };
+                let detail = match (audience, sched) {
+                    (None, None) => {
+                        "Removes this saved report definition and cannot be restored.".to_owned()
+                    }
+                    (Some(aud), None) => {
+                        format!("Removes access for {aud}, and the report cannot be restored.")
+                    }
+                    (None, Some(s)) => {
+                        format!("Stops {s} and removes this report, which cannot be restored.")
+                    }
+                    (Some(aud), Some(s)) => format!(
+                        "Stops {s}, removes access for {aud}, and cannot be restored."
+                    ),
+                };
+                let consequence = format!("Delete “{}”?", report.name);
                 ConfirmDialog {
                     id: "report-delete-confirm",
                     consequence: &consequence,
-                    detail,
+                    detail: &detail,
                     confirm: "Delete",
                     working: "Deleting…",
                     confirm_event: "delete",

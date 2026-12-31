@@ -437,23 +437,26 @@ impl SharedPage {
             && !self.companies.is_empty()
             && self.pending_delete.is_none();
         let delete_dialog = match &self.pending_delete {
-            Some((_, entry)) => ConfirmDialog {
-                id: "shared-workspace-delete-confirmation",
-                consequence: &format!("Delete “{}”?", entry.label),
-                detail: "It is removed for everyone in this company and cannot be restored.",
-                confirm: "Delete",
-                working: "Deleting…",
-                confirm_event: "confirm_delete_layout",
-                cancel_event: "cancel_delete_layout",
-            }
-            .typed(
-                &ConfirmPhrase::new(
-                    "shared-workspace-delete-phrase",
-                    bilibi_tenancy::deletion_phrase(&entry.label),
+            Some((_, entry)) => {
+                let detail = withdraw_detail(entry.roles.len());
+                ConfirmDialog {
+                    id: "shared-workspace-delete-confirmation",
+                    consequence: &format!("Delete “{}”?", entry.label),
+                    detail: &detail,
+                    confirm: "Delete",
+                    working: "Deleting…",
+                    confirm_event: "confirm_delete_layout",
+                    cancel_event: "cancel_delete_layout",
+                }
+                .typed(
+                    &ConfirmPhrase::new(
+                        "shared-workspace-delete-phrase",
+                        bilibi_tenancy::deletion_phrase(&entry.label),
+                    )
+                    .error(&self.phrase_error),
                 )
-                .error(&self.phrase_error),
-            )
-            .map_err(internal)?,
+                .map_err(internal)?
+            }
             None => Html::EMPTY,
         };
         SharedView {
@@ -470,6 +473,14 @@ impl SharedPage {
         }
         .render()
         .map_err(internal)
+    }
+}
+
+pub(crate) fn withdraw_detail(roles: usize) -> String {
+    match roles {
+        0 => "Removed for everyone in this company, and cannot be restored.".to_owned(),
+        1 => "Removed for 1 role in this company, and cannot be restored.".to_owned(),
+        n => format!("Removed for {n} roles in this company, and cannot be restored."),
     }
 }
 

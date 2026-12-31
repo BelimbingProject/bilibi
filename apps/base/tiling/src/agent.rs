@@ -273,12 +273,12 @@ impl WriteHandler for Write {
                 if !scope.person_acting() {
                     return Err(Error::from(bilibi_tenancy::DeletionRefusal::NotAPerson).into());
                 }
-                let label = review["before"]["label"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned();
+                let before = &review["before"];
+                let label = before["label"].as_str().unwrap_or_default().to_owned();
+                let roles = before["roles"].as_array().map_or(0, Vec::len);
                 review["deletion_phrase"] = json!(bilibi_tenancy::deletion_phrase(&label));
                 review["deletion_title"] = json!(format!("Delete “{label}”?"));
+                review["deletion_detail"] = json!(super::shared_web::withdraw_detail(roles));
             }
             Ok(review.into())
         })
@@ -427,7 +427,7 @@ inventory::submit! { Contribution::new(bilibi_labels::SECTIONS, "base/tiling.cus
     title:"Shared workspaces",
     personal: false,
     audit_kinds: &[bilibi_labels::AuditKind { kind: "base/settings", filter: &[("scope", "company"), ("key", SHARED)], name: &[], company: None }],
-    undo: Some(bilibi_labels::Undo { read: MANAGE, read_input: empty, action: Some(bilibi_labels::UndoAction { operation: WITHDRAW, event: UNDO, label: "Withdraw workspace", detail: "It is removed for everyone it was shared with and cannot be restored." }), rows }),
+    undo: Some(bilibi_labels::Undo { read: MANAGE, read_input: empty, action: Some(bilibi_labels::UndoAction { operation: WITHDRAW, event: UNDO, label: "Withdraw workspace", detail: "Removed for everyone in this company, and cannot be restored." }), rows }),
     changes:Some(bilibi_labels::Changes {
         purpose:"Publish and withdraw shared tile layouts for the current company.",
         limits:"Use existing page paths and role codes from the current company. Each tile keeps its own access checks.",
