@@ -22,7 +22,8 @@
 //! before the erasure, exported, then erased with the document; chat about a
 //! kept or shared document, a company, another person's document or another
 //! tenant's is never touched; a held message keeps J until the hold is
-//! released, and the owed cleanup then erases both
+//! released, as does a hold on a conversation named by a message about J,
+//! whose name the owed cleanup then replaces
 //! (#1129). Exits non-zero
 //! when a check fails.
 use bilibi_authz::grants::Grants;
@@ -278,6 +279,16 @@ async fn chat(
             "INSERT INTO core_agent_chat_messages(id,conversation_id,tenant_id,user_id,direction,connection_id,body,status,about_kind,about_id) \
              VALUES(md5($5),$1,$2,$3,'staff',$4,$5,'read',$6,$7::bigint::text) RETURNING seq",
             &[&thread.1, &tenant, &user, &thread.0, &body, &about.0, &about.1],
+        )
+        .await?
+        .get(0))
+}
+/// The name of conversation `seq`.
+async fn chat_title(client: &Client, seq: i64) -> Result<String> {
+    Ok(client
+        .query_one(
+            "SELECT title FROM core_agent_chat_conversations WHERE seq=$1",
+            &[&seq],
         )
         .await?
         .get(0))
@@ -596,6 +607,30 @@ async fn main() -> Result<()> {
             _ => held_chat,
         };
     }
+    // A conversation named by its first message, which is about J.
+    let titled = format!("{:032x}", 0xd0_0001);
+    client
+        .execute(
+            "INSERT INTO core_agent_chat_conversations(id,tenant_id,user_id,title) VALUES($1,1,$2,'chat: referral title')",
+            &[&titled, &second.user()],
+        )
+        .await?;
+    let source = chat(
+        &client,
+        1,
+        second.user(),
+        &(thread.0, titled.clone()),
+        (DOCUMENT, j),
+        "chat: referral title",
+    )
+    .await?;
+    let conversation: i64 = client
+        .query_one(
+            "UPDATE core_agent_chat_conversations c SET title_derived=true, created_at=m.created_at FROM core_agent_chat_messages m WHERE c.id=$1 AND m.seq=$2 RETURNING c.seq",
+            &[&titled, &source],
+        )
+        .await?
+        .get(0);
     let elsewhere = chatting(&client, 2, 5).await?;
     chat(&client, 2, 5, &elsewhere, (DOCUMENT, a), "chat: tenant 2").await?;
     let message_hold = privacy
@@ -607,6 +642,17 @@ async fn main() -> Result<()> {
                 id: held_chat,
             },
             "Chat evidence for a dispute",
+        )
+        .await?;
+    let title_hold = privacy
+        .place_hold(
+            &mut client,
+            &admin,
+            HoldTarget::Record {
+                kind: "core/agent.chat_conversation".into(),
+                id: conversation,
+            },
+            "Conversation name is evidence too",
         )
         .await?;
 
@@ -639,9 +685,9 @@ async fn main() -> Result<()> {
         located
             == Some(vec![
                 (DOCUMENT.to_owned(), 10),
-                ("core/agent.chat_message".to_owned(), 6),
+                ("core/agent.chat_message".to_owned(), 7),
             ]),
-        "locate counts the ten documents related to person 1, F too, and the six messages about the ones only person 1 has",
+        "locate counts the ten documents related to person 1, F too, and the seven messages about the ones only person 1 has",
     )?;
     let access = privacy
         .verify(
@@ -701,6 +747,7 @@ async fn main() -> Result<()> {
                 "chat: referral",
                 "chat: referral, held",
                 "chat: held upload",
+                "chat: referral title",
             ],
         &format!("chat about the documents only person 1 has is exported, no other: {chats:?}"),
     )?;
@@ -989,6 +1036,7 @@ async fn main() -> Result<()> {
         "chat: Kim's passport",
         "chat: held upload",
         "chat: company",
+        "[erased]",
         "chat: tenant 2",
     ];
     let bodies = chat_bodies(&client).await?;
@@ -1008,8 +1056,15 @@ async fn main() -> Result<()> {
         documents.get(db, &admin, k).await?.name == "Kim passport scan",
         "K is untouched",
     )?;
+    ensure(
+        chat_title(&client, conversation).await? == "chat: referral title",
+        "the held conversation name stays",
+    )?;
     privacy
         .release_hold(&mut client, &admin, message_hold.id, "Dispute closed")
+        .await?;
+    privacy
+        .release_hold(&mut client, &admin, title_hold.id, "Dispute closed")
         .await?;
     let swept = app
         .services
@@ -1037,6 +1092,11 @@ async fn main() -> Result<()> {
     ensure(
         bodies == expected,
         &format!("and the message the hold kept, nothing else: {bodies:?}"),
+    )?;
+    let name = chat_title(&client, conversation).await?;
+    ensure(
+        !name.contains("chat: referral title"),
+        &format!("the owed cleanup replaces the released conversation name: {name:?}"),
     )?;
 
     stop.send(true)?;

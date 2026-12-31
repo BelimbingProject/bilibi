@@ -54,17 +54,27 @@ fn about_person(n: usize) -> String {
     )
 }
 
-/// The messages about the person `$2` and the replies to them.
-fn linked() -> String {
-    format!("tenant_id=$1 AND erased_at IS NULL AND {}", about_person(2))
+const LIVE: &str = "erased_at IS NULL";
+
+/// Messages `m` an erasure still acts on: live ones, and erased ones whose text
+/// a held title still copies.
+fn erasable() -> String {
+    format!(
+        "({LIVE} OR EXISTS (SELECT 1 FROM core_agent_chat_conversations c WHERE c.title_derived AND {TITLE_SOURCE}))"
+    )
+}
+
+/// The messages about the person `$2` and the replies to them, among `state`.
+fn linked(state: &str) -> String {
+    format!("tenant_id=$1 AND {state} AND {}", about_person(2))
 }
 
 /// Messages about the records `$3` of kind `$2`, or about one merged into them,
-/// and the replies to them.
-fn about_records() -> String {
+/// and the replies to them, among `state`.
+fn about_records(state: &str) -> String {
     let survivors = Records::survivors_sql();
     format!(
-        "tenant_id=$1 AND erased_at IS NULL AND about_kind=$2 AND (about_id=ANY($3) OR about_id IN \
+        "tenant_id=$1 AND {state} AND about_kind=$2 AND (about_id=ANY($3) OR about_id IN \
          (SELECT r.from_id FROM ({survivors}) r WHERE r.tenant_id=$1 AND r.kind=$2 AND r.to_id=ANY($3)))"
     )
 }
@@ -106,14 +116,15 @@ async fn message_ids(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
     subject: &Subject,
+    state: &str,
 ) -> Result<Vec<i64>> {
     let mut ids = subject.confirmed_ids(KIND);
     ids.extend(
         client
             .query(
                 &format!(
-                    "SELECT seq FROM core_agent_chat_messages WHERE {}",
-                    linked()
+                    "SELECT seq FROM core_agent_chat_messages m WHERE {}",
+                    linked(state)
                 ),
                 &[&scope.tenant(), &subject.person.get()],
             )
@@ -162,7 +173,7 @@ impl Handler for ChatStore {
                 .query_one(
                     &format!(
                         "SELECT count(*) FROM core_agent_chat_messages WHERE {}",
-                        linked()
+                        linked(LIVE)
                     ),
                     &[&scope.tenant(), &person],
                 )
@@ -290,7 +301,7 @@ impl Handler for ChatStore {
     ) -> HandlerFuture<'a, Exported> {
         Box::pin(async move {
             grant.check_subject(scope, subject)?;
-            let ids = message_ids(client, scope, subject).await?;
+            let ids = message_ids(client, scope, subject, LIVE).await?;
             let conv_ids = subject.confirmed_ids(CONVERSATION_KIND);
             let request_ids = subject.confirmed_ids(REQUEST_KIND);
             if ids.is_empty() && conv_ids.is_empty() && request_ids.is_empty() {
@@ -354,7 +365,7 @@ impl Handler for ChatStore {
     ) -> HandlerFuture<'a, Erased> {
         Box::pin(async move {
             grant.check_subject(scope, subject)?;
-            let ids = message_ids(tx.sql(), scope, subject).await?;
+            let ids = message_ids(tx.sql(), scope, subject, &erasable()).await?;
             let conv_ids = subject.confirmed_ids(CONVERSATION_KIND);
             let request_ids = subject.confirmed_ids(REQUEST_KIND);
             erase_selected(tx, scope, grant, holds, ids, conv_ids, request_ids).await
@@ -379,7 +390,7 @@ impl AgentAccess {
             .query_one(
                 &format!(
                     "SELECT count(*) FROM core_agent_chat_messages WHERE {}",
-                    about_records()
+                    about_records(LIVE)
                 ),
                 &[&scope.tenant(), &kind, &ids],
             )
@@ -406,7 +417,7 @@ impl AgentAccess {
             .query(
                 &format!(
                     "SELECT seq FROM core_agent_chat_messages WHERE {}",
-                    about_records()
+                    about_records(LIVE)
                 ),
                 &[&scope.tenant(), &kind, &ids],
             )
@@ -435,8 +446,8 @@ impl AgentAccess {
         // Lock existing parents before selecting again: a reply already in flight
         // can commit while the first query waits for its parent lock.
         let query = format!(
-            "SELECT seq FROM core_agent_chat_messages WHERE {} ORDER BY seq FOR UPDATE",
-            about_records()
+            "SELECT seq FROM core_agent_chat_messages m WHERE {} ORDER BY seq FOR UPDATE",
+            about_records(&erasable())
         );
         let about = [id];
         tx.sql()
@@ -549,6 +560,7 @@ async fn erase_selected(
         let held_titles = holds
             .records(tx.sql(), grant, CONVERSATION_KIND, &titled)
             .await?;
+        let held_seqs: Vec<i64> = held_titles.keys().copied().collect();
         let mut retitle = Vec::new();
         for seq in titled {
             match held_titles.get(&seq) {
@@ -561,19 +573,22 @@ async fn erase_selected(
         if !erase.is_empty() || !retitle.is_empty() {
             tx.mutate(move |sql| {
                 Box::pin(async move {
+                    let held_source = format!(
+                        "EXISTS (SELECT 1 FROM core_agent_chat_conversations c WHERE c.seq=ANY($4) AND {TITLE_SOURCE})"
+                    );
                     let rows = sql
                         .query(
-                            "UPDATE core_agent_chat_messages \
+                            &format!("UPDATE core_agent_chat_messages m \
                              SET body=$3, \
                                  page_context=NULL, \
-                                 about_kind=NULL, \
-                                 about_id=NULL, \
+                                 about_kind=CASE WHEN {held_source} THEN about_kind END, \
+                                 about_id=CASE WHEN {held_source} THEN about_id END, \
                                  status=CASE WHEN status='queued' THEN 'not_delivered' ELSE status END, \
                                  failure_reason=CASE WHEN status='queued' THEN 'Erased by privacy request.' ELSE failure_reason END, \
                                  ended_at=CASE WHEN status='queued' THEN clock_timestamp() ELSE ended_at END, \
                                  erased_at=clock_timestamp() \
-                             WHERE tenant_id=$1 AND seq=ANY($2) RETURNING seq",
-                            &[&tenant, &erase, &ERASED],
+                             WHERE tenant_id=$1 AND seq=ANY($2) RETURNING seq"),
+                            &[&tenant, &erase, &ERASED, &held_seqs],
                         )
                         .await?;
                     let mut changes: Vec<Change> = rows
