@@ -1377,6 +1377,7 @@
         });
       }
       const rows = JSON.stringify(this.collectRows());
+      field.bilibiUnsaved = rows !== this.lastSavedJson;
       if (field.value !== rows) {
         field.value = rows;
         if (announce) field.dispatchEvent(new Event('change', {bubbles: true}));

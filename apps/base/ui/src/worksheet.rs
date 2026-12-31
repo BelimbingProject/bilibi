@@ -323,7 +323,9 @@ impl Worksheet {
     /// limit that fits `max_rows` full rows, far above
     /// [`FIELD_LIMIT`](crate::params::FIELD_LIMIT), parse it with
     /// [`WorksheetRow::parse_rows`], and render the rows again when the save is
-    /// refused.
+    /// refused. A re-render does not clear or replace the rows on screen, so
+    /// after a successful save leave the page or render the sheet under a new
+    /// `id`.
     pub fn in_form(
         id: impl Into<String>,
         field: impl Into<String>,

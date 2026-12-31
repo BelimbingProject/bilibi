@@ -246,6 +246,7 @@
   // rendered. The browser's own dirty flags keep that state across attribute
   // patches, so only hidden companions need help.
   function dirty(control) {
+    if (control.bilibiUnsaved) return true;
     switch (control.tagName) {
       case 'SELECT':
         return [...control.options].some((option) => option.selected !== option.defaultSelected);

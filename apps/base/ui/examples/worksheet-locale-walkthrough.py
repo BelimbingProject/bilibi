@@ -16,7 +16,8 @@ keeps its own places, and that a read-only sheet shows its stored figures even
 where working them out again would give others, calculating only the missing
 ones. A sheet in a form sends nothing and never reads Saved: its rows, a
 200-row paste and an undo included, wait in the form's hidden field, and a
-paste past the row limit is refused whole.
+paste past the row limit is refused whole. Unsaved rows make the shell ask
+before the AI chat takes the page.
 
 Run from a Platform checkout:
 
@@ -443,11 +444,68 @@ if (new URLSearchParams(location.search).get('drive') === '1') {{
 """
 
 
+def leave_page():
+    """A sheet in a form inside the shell, whose leave guard asks before the AI chat opens."""
+    sheet = small_sheet("order", "RM", 2, [("18.90", "12")], in_form=True)
+    return f"""<!doctype html>
+<meta charset="utf-8">
+<title>Worksheet leave guard</title>
+<div id="app-shell" data-hook="AppShell" data-served-routes="{attribute(["/workspace", "/ai/chat/1"])}">
+<div id="app-ai" data-ai-chat="/ai/chat/1"></div>
+<button type="button" id="app-ai-tag" data-statusbar-toggle aria-controls="app-ai">AI</button>
+<div id="app-content">{sheet}</div>
+<dialog id="app-ai-leave"><button type="button" id="app-ai-leave-cancel">Keep editing</button></dialog>
+</div>
+<output id="result">waiting</output>
+<script src="/assets/ui.js"></script>
+<script src="/assets/worksheet.js"></script>
+<script src="/assets/shell.js"></script>
+<script>
+setTimeout(() => {{
+  const fails = [];
+  navigation.addEventListener('navigate', (event) => event.preventDefault());
+  const asks = (label, want) => {{
+    const dialog = document.getElementById('app-ai-leave');
+    document.getElementById('app-ai-tag').click();
+    if (dialog.open !== want) fails.push(label + '=' + dialog.open);
+    if (dialog.open) document.getElementById('app-ai-leave-cancel').click();
+  }};
+  try {{
+    const price = () => document.querySelector('#order [data-grid-cell="price"]');
+    const type = (value) => {{
+      price().value = value;
+      price().dispatchEvent(new Event('input', {{bubbles: true}}));
+    }};
+    asks('untouched', false);
+    type('19.90');
+    asks('typed', true);
+    type('18.90');
+    asks('typed back', false);
+    const data = new DataTransfer();
+    data.setData('text/plain', '1.50\\t1\\n2.50\\t2');
+    price().dispatchEvent(new ClipboardEvent('paste', {{bubbles: true, cancelable: true, clipboardData: data}}));
+    asks('pasted', true);
+    document.getElementById('order-form').reset();
+    asks('pasted then reset', true);
+  }} catch (error) {{
+    fails.push('drive=' + error.message);
+  }}
+  document.getElementById('result').textContent = fails.length
+    ? 'FAIL: ' + fails.join('; ') : 'PASS: unsaved rows in a form ask before the page is left';
+}}, 100);
+</script>
+"""
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?", 1)[0]
         if path in ("/", "/index.html"):
             body, kind = page().encode(), "text/html; charset=utf-8"
+        elif path == "/leave":
+            body, kind = leave_page().encode(), "text/html; charset=utf-8"
+        elif path == "/assets/shell.js":
+            body, kind = (ASSETS / "shell.js").read_bytes(), "text/javascript; charset=utf-8"
         elif path == "/assets/ui.js":
             body, kind = (ASSETS / "ui.js").read_bytes(), "text/javascript; charset=utf-8"
         elif path == "/assets/worksheet.js":
@@ -602,22 +660,23 @@ def main():
     try:
         browser, session = launch()
         browser.call("Page.enable", {}, session)
-        browser.call("Page.navigate", {"url": f"{origin}/?drive=1"}, session)
-        deadline = time.time() + 15
-        result = "waiting"
-        while time.time() < deadline:
-            time.sleep(0.2)
-            value = browser.call(
-                "Runtime.evaluate",
-                {"expression": "document.getElementById('result').textContent", "returnByValue": True},
-                session,
-            )
-            result = value.get("result", {}).get("value") or ""
-            if result.startswith("PASS") or result.startswith("FAIL"):
-                break
-        print(result)
-        if not result.startswith("PASS"):
-            raise SystemExit(1)
+        for path in ("/?drive=1", "/leave"):
+            browser.call("Page.navigate", {"url": origin + path}, session)
+            deadline = time.time() + 15
+            result = "waiting"
+            while time.time() < deadline:
+                time.sleep(0.2)
+                value = browser.call(
+                    "Runtime.evaluate",
+                    {"expression": "document.getElementById('result')?.textContent", "returnByValue": True},
+                    session,
+                )
+                result = value.get("result", {}).get("value") or ""
+                if result.startswith("PASS") or result.startswith("FAIL"):
+                    break
+            print(result)
+            if not result.startswith("PASS"):
+                raise SystemExit(1)
     finally:
         stop(browser)
         server.shutdown()

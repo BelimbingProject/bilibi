@@ -277,6 +277,7 @@ Limits:
 
 - **New records only.** Use it in a form with no stored version. An edit form of a saved record keeps the worksheet that saves by itself, with its `revision`.
 - **No live updates.** An untouched sheet in a form does not follow the server's rows.
+- **Rows stay after a save.** A re-render does not clear or replace them. After a successful save, leave the page or render the sheet under a new `id`.
 - **No reload draft.** Rows are not kept over a reload.
 
 ```rust
