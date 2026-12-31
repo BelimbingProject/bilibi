@@ -100,7 +100,8 @@ async fn state(client: &Client, contacts: [i64; 3], account: i64) -> Result<Vec<
     Ok(found)
 }
 async fn settle(privacy: &Privacy, client: &Client, scope: &Scope, id: i64) -> Result<RequestView> {
-    for _ in 0..120 {
+    // Longer than one cold certificate print that times out and retries (#707).
+    for _ in 0..240 {
         let request = privacy.request(client, scope, id).await?;
         if !matches!(request.status.as_str(), "running" | "approved") {
             return Ok(request);
@@ -396,7 +397,7 @@ async fn main() -> Result<()> {
         summary
             == [
                 ("Person", "Nora Tan"),
-                ("Also erases the linked account", "Nora Tan"),
+                ("Also erases the linked account", "Nora Tan (account #3)"),
                 ("Also erases merged contacts", "N. Tan, Nora Tan (Penang)"),
             ]
             .map(|(label, value)| (label.to_owned(), value.to_owned())),

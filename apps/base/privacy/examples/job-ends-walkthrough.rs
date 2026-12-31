@@ -479,7 +479,7 @@ async fn main() -> Result<()> {
         )
         .await
     );
-    summary(&settle(&privacy, &client, &second.scope, access.id, 60).await?);
+    summary(&settle(&privacy, &client, &second.scope, access.id, 120).await?);
     history(&client, access.id).await?;
     grants
         .set_direct(

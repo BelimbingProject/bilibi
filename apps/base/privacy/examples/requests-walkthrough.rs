@@ -889,7 +889,7 @@ async fn main() -> Result<()> {
     let access = privacy
         .approve(&mut client, &admin, access.id, access.version)
         .await?;
-    let access = settle(&privacy, &client, &admin, access.id, 60).await?;
+    let access = settle(&privacy, &client, &admin, access.id, 120).await?;
     summary(&access);
     match privacy.request_document(db, &admin, access.id, None).await {
         Ok((content_type, bytes, name)) => {

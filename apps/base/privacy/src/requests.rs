@@ -88,6 +88,8 @@ pub struct StoreProgress {
     pub label: String,
     /// `pending`, `answered` or `deferred`.
     pub state: String,
+    /// Whether nothing is left for the store to do.
+    pub finished: bool,
     pub result: Option<Value>,
     pub attempts: i32,
     pub last_error: Option<String>,
@@ -1464,7 +1466,7 @@ impl Privacy {
         let mut request = load(client, scope.tenant(), id, false).await?;
         let rows = client
             .query(
-                &format!("SELECT store,state,result,attempts,last_error,to_char(answered_at AT TIME ZONE 'UTC',{TIME}) \
+                &format!("SELECT store,state,result,attempts,last_error,to_char(answered_at AT TIME ZONE 'UTC',{TIME}),finished \
                  FROM base_privacy_request_stores WHERE tenant_id=$1 AND request_id=$2 ORDER BY store"),
                 &[&scope.tenant(), &id],
             )
@@ -1485,6 +1487,7 @@ impl Privacy {
                     attempts: row.get(3),
                     last_error: row.get(4),
                     answered_at: row.get(5),
+                    finished: row.get(6),
                 }
             })
             .collect();

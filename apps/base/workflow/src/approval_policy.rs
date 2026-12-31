@@ -406,11 +406,7 @@ impl ApprovalPolicy {
             if let [stage] = self.stages.as_slice() {
                 if let [seat] = stage.seats.as_slice() {
                     if seat.label.eq_ignore_ascii_case("approver") {
-                        return if stage.mode == ApprovalMode::All {
-                            "Every approver must approve. One rejection ends the request.".into()
-                        } else {
-                            "Any approver can approve. One rejection ends the request.".into()
-                        };
+                        return "One approver must approve. One rejection ends the request.".into();
                     }
                     return format!(
                         "{} must approve. One rejection ends the request.",

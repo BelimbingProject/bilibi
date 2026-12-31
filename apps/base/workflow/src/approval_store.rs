@@ -548,6 +548,8 @@ pub struct ApprovalItem {
     pub(crate) amount: Option<bilibi_notifications::TodoAmount>,
     #[serde(skip)]
     pub(crate) waiting_label: Option<String>,
+    #[serde(skip)]
+    pub(crate) warning: Option<String>,
     pub submitted_at: String,
     #[serde(skip)]
     pub(crate) stage_started_at: String,
@@ -579,6 +581,8 @@ pub struct ApprovalHistory {
     pub owner_url: String,
     pub label: String,
     pub summary: Vec<crate::ApprovalSummary>,
+    #[serde(skip)]
+    pub(crate) page_facts: Vec<crate::ApprovalSummary>,
     pub request: ApprovalRequest,
     pub events: Vec<Value>,
     pub next_cursor: Option<i64>,

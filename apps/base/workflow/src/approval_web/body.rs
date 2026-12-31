@@ -199,8 +199,7 @@ impl State {
                 if let Some(history) = &self.history {
                     let request = &history.request;
                     let mut record = vec![Html::text(&format!(
-                        "Request #{} · {} · Revision {}",
-                        request.id,
+                        "{} · Revision {}",
                         approval_state(&request.state),
                         request.revision
                     ))];
@@ -234,6 +233,7 @@ impl State {
                         let items = history
                             .summary
                             .iter()
+                            .chain(&history.page_facts)
                             .enumerate()
                             .map(|(index, item)| {
                                 let value = if let Ok(at) = item.value.parse::<jiff::Timestamp>() {
@@ -298,12 +298,28 @@ impl State {
                     if history.can_recall {
                         actions.push(button("Recall", "recall", "", " ")?);
                     }
-                    if !actions.is_empty() {
-                        parts.push(render(Cluster { parts: actions })?);
+                    if let Some(warning) = self
+                        .detail
+                        .as_ref()
+                        .and_then(|item| item.warning.as_deref())
+                    {
+                        actions.push(Html::text(warning));
                     }
-                    parts.push(render(Cluster {
-                        parts: vec![Html::text(&detail_rule_summary(&history.request.stages))],
-                    })?);
+                    // The rule reads with the buttons it is about, in its own
+                    // element so the stack can space it from them. A request
+                    // that is no longer waiting has no rule left to meet.
+                    let mut decision = Vec::new();
+                    if history.request.state == "awaiting" {
+                        decision.push(render(Cluster {
+                            parts: vec![Html::text(&detail_rule_summary(&history.request.stages))],
+                        })?);
+                    }
+                    if !actions.is_empty() {
+                        decision.push(render(Cluster { parts: actions })?);
+                    }
+                    if !decision.is_empty() {
+                        parts.push(render(Stack { parts: decision })?);
+                    }
                     parts.push(
                         crate::approval_history_view::render_history(
                             &self.pages,
@@ -647,9 +663,15 @@ impl State {
         } else {
             Html::EMPTY
         };
+        // A request's page is named by its record, not by the approval's number.
+        let title = self
+            .history
+            .as_ref()
+            .filter(|_| self.mode == "detail")
+            .map_or(self.heading(), |history| history.label.as_str());
         View {
             variant: self.variant(),
-            title: self.heading(),
+            title,
             tabs,
             timezone_request: (self.mode == "cover" && !self.cases.is_empty())
                 .then_some(self.timezone_request.as_str()),

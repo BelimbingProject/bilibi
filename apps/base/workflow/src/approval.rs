@@ -130,6 +130,24 @@ pub trait ApprovalAdapter: Send + Sync {
         None
     }
 
+    /// What approving does that cannot be taken back, in one short sentence,
+    /// said beside Approve.
+    fn approval_warning(&self, _subject: &ApprovalSubject) -> Option<String> {
+        None
+    }
+
+    /// Facts shown after the summary on the approval page only: no agent read,
+    /// decision preview or stored review carries them. Called after `inspect`
+    /// has allowed the reader.
+    fn approval_page_facts<'a>(
+        &'a self,
+        _sql: &'a Transaction<'_>,
+        _scope: &'a Scope,
+        _subject: &'a Subject,
+    ) -> OwnerFuture<'a, Vec<ApprovalSummary>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
     /// True only if apply_in already sends this requester their decision.
     fn already_notifies_requester(&self, _subject: &ApprovalSubject, _requester: i64) -> bool {
         false

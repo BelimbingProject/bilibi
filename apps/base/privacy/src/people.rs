@@ -109,7 +109,7 @@ impl Reach {
         let mut merged: Vec<String> = people
             .merged()
             .iter()
-            .filter_map(|id| names.known_person(id.get()))
+            .filter_map(|id| names.known(Who::Person, id.get()))
             .filter(|name| name != ERASED)
             .collect();
         merged.sort();
@@ -117,7 +117,15 @@ impl Reach {
         Ok(Self {
             person: names.person(people.survivor().get()),
             merged: (people.merged().len(), merged),
-            accounts: accounts.iter().map(|id| names.user(*id)).collect(),
+            // An account often has the person's own name: its number tells
+            // the two apart.
+            accounts: accounts
+                .iter()
+                .map(|id| match names.known(Who::User, *id) {
+                    Some(name) => format!("{name} (account #{id})"),
+                    None => names.user(*id),
+                })
+                .collect(),
         })
     }
     /// What the request reaches beside the one contact, as element ID, label

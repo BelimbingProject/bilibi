@@ -221,6 +221,27 @@ impl Erasures {
 // The defaults refuse reporting relationships, which the case declares none of,
 // and any override of an erasure's controls.
 impl ApprovalAdapter for Erasures {
+    fn approval_warning(&self, _subject: &ApprovalSubject) -> Option<String> {
+        Some("Approving erases data and cannot be undone.".into())
+    }
+    fn approval_page_facts<'a>(
+        &'a self,
+        sql: &'a Transaction<'_>,
+        scope: &'a Scope,
+        subject: &'a Subject,
+    ) -> OwnerFuture<'a, Vec<ApprovalSummary>> {
+        Box::pin(async move {
+            let request = requests::load(sql, scope.tenant(), subject.id, false).await?;
+            Ok(request
+                .verification
+                .map(|value| ApprovalSummary {
+                    label: "Identity check".into(),
+                    value,
+                })
+                .into_iter()
+                .collect())
+        })
+    }
     fn authorize_company<'a>(
         &'a self,
         sql: &'a Transaction<'_>,
