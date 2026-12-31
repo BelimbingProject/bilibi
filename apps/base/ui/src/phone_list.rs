@@ -16,8 +16,8 @@
 
 use crate::flex_table::{ColumnType, FlexColumn, FlexRow, FlexTable};
 use crate::markup::{
-    find_tag_end, has_action_control, has_action_link, has_connection_status, has_switch_control,
-    opens_record as cell_opens_record, RowActions,
+    find_tag_end, has_action_control, has_action_link, has_connection_status, has_linked_pill,
+    has_switch_control, opens_own_record, opens_record as cell_opens_record, RowActions,
 };
 use crate::Html;
 
@@ -500,8 +500,10 @@ impl<'a> FlexTable<'a> {
     }
 
     /// What a row's phone card holds, as the words its grid is styled by:
-    /// `card`, then `select`, `status` and `inline` (icon actions on the name's
-    /// line). `None` for a table that stays a table on a phone.
+    /// `card`, then `select`, `status`, `inline` (icon actions on the name's
+    /// line) and `opens` (a shown cell links to the row's own record, so a
+    /// related-record pill beside it taps only as itself). `None` for a table
+    /// that stays a table on a phone.
     pub fn phone_row(&self, row: &FlexRow, columns: &[PhoneColumn]) -> Option<String> {
         if self.phone_table || columns.is_empty() {
             return None;
@@ -519,17 +521,33 @@ impl<'a> FlexTable<'a> {
         if self.actions && row.phone_actions() == RowActions::Inline {
             parts.push_str(" inline");
         }
+        let opens = self.columns.iter().zip(columns).any(|(column, at)| {
+            matches!(at.role, Some(role) if !role.is_actions())
+                && row
+                    .slots
+                    .get(&column.id)
+                    .is_some_and(|slot| opens_own_record(slot.as_str()))
+        });
+        if opens {
+            parts.push_str(" opens");
+        }
         Some(parts)
     }
 
     /// What a cell's own markup asks of the phone layout: `link` when a phone
-    /// table's cell opens its record, `parts` when a card's cell gives its
-    /// pieces places of their own.
+    /// table's cell opens its record; on a card, `parts` when the cell gives
+    /// its pieces places of their own and `pill` when it holds a
+    /// related-record pill that opens its record.
     pub fn phone_slot(&self, slot: &Html) -> Option<&'static str> {
+        let html = slot.as_str();
         if self.phone_table {
-            cell_opens_record(slot.as_str()).then_some("link")
-        } else {
-            has_connection_status(slot.as_str()).then_some("parts")
+            return cell_opens_record(html).then_some("link");
+        }
+        match (has_connection_status(html), has_linked_pill(html)) {
+            (true, true) => Some("parts pill"),
+            (true, false) => Some("parts"),
+            (false, true) => Some("pill"),
+            (false, false) => None,
         }
     }
 

@@ -123,7 +123,7 @@
   /* Keep connection status toggles aligned in the right header column while
    * secondary metadata (such as "Working in …") flows
    * calmly onto its own full-width subtitle row beneath the card header. */
-  .flex-table:not([data-phone-table]) [data-viewport] td[data-phone-role="status"][data-phone-slot="parts"],
+  .flex-table:not([data-phone-table]) [data-viewport] td[data-phone-role="status"][data-phone-slot~="parts"],
   .flex-table:not([data-phone-table]) [data-viewport] td[data-phone-role="status"] > .ui-connection-status {
     display: contents;
   }
@@ -267,8 +267,37 @@
     inset: 0;
   }
 
-  /* A record pill's link already taps as the whole card (the ::after above),
-   * so the 44 px touch minimum below would only stretch the pill. */
+  /* A card that links to its own record (`opens`) taps as that record, so a
+   * related-record pill keeps its link's ::after inside the pill and above the
+   * card's: only a tap on the pill opens the other record. A card whose one
+   * link is the pill still taps as the pill. */
+  .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr[data-phone-row~="opens"] > td [data-related-record] {
+    position: relative;
+    z-index: 1;
+  }
+
+  /* There a pill in a field or in the status place taps as its whole cell
+   * (`pill`, written by the server), at least 44 px tall (DESIGN.md): the chip
+   * keeps its size and its tap area never covers the card's name or other
+   * fields. Beside the name the cell takes the name's line, which a coarse
+   * pointer already makes 44 px tall. */
+  .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr[data-phone-row~="opens"] > td:is([data-phone-role="field"], [data-phone-role="status"])[data-phone-slot~="pill"] {
+    position: relative;
+    z-index: 1;
+    min-height: 2.75rem;
+    align-items: center;
+  }
+
+  .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr[data-phone-row~="opens"] > td[data-phone-role="status"][data-phone-slot~="pill"] {
+    align-self: stretch;
+  }
+
+  .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr[data-phone-row~="opens"] > td:is([data-phone-role="field"], [data-phone-role="status"])[data-phone-slot~="pill"] [data-related-record] {
+    position: static;
+  }
+
+  /* A pill keeps its size on a card: the 44 px touch minimum of a table link
+   * (`components.css`) would only stretch it. */
   .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr > td [data-related-record] a[data-record-link] {
     min-height: 0;
     min-width: 0;

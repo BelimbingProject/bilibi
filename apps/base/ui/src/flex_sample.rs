@@ -555,7 +555,7 @@ fn preview(id: u32, name: &str) -> Html {
 /// The specimen page's flexible tables, rendered: the framed and plain
 /// Design Library samples, the framed sample in compact rows with two
 /// rollups open, the plain sample with bulk selection and an exception,
-/// a phone-card sample, and compact phone-table figure samples.
+/// phone-card samples, and compact phone-table figure samples.
 pub struct FlexSpecimens {
     pub framed: Html,
     pub plain: Html,
@@ -564,6 +564,7 @@ pub struct FlexSpecimens {
     pub excepted: Html,
     pub phone_cards: Html,
     pub phone_column_actions: Html,
+    pub phone_related_pills: Html,
     pub phone_trial_balance: Html,
     pub phone_aged_receivables: Html,
     pub toolbar_numeric_empty: Html,
@@ -625,6 +626,11 @@ impl FlexSpecimens {
             "sample-flex-phone-column-actions",
             false,
         )?;
+        let phone_related_pills = crate::phone_table_sample::related_pills(
+            "sample-flex-phone-related-pills",
+            "sample-flex-phone-related-pills",
+            false,
+        )?;
         let phone_trial_balance = phone_trial_balance(
             "sample-flex-phone-trial-balance",
             "sample-flex-phone-tb",
@@ -655,6 +661,7 @@ impl FlexSpecimens {
             ))?,
             phone_cards,
             phone_column_actions,
+            phone_related_pills,
             phone_trial_balance,
             phone_aged_receivables,
             toolbar_numeric_empty,
