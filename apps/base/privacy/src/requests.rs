@@ -1628,10 +1628,11 @@ pub(crate) async fn erasure_generation(
 ) -> Result<(i64, bool)> {
     let row = sql
         .query_one(
-            "SELECT coalesce(sum(runs),0)::bigint + (SELECT coalesce(sum(erasures),0)::bigint FROM base_privacy_resumptions \
-             WHERE tenant_id=$1 AND person_id=ANY($2)), \
+            "SELECT coalesce(sum(runs),0)::bigint + (SELECT coalesce(sum(o.erasures),0)::bigint FROM base_privacy_resumptions o \
+             JOIN base_privacy_requests r ON r.tenant_id=o.tenant_id AND r.id=o.request_id \
+             WHERE o.tenant_id=$1 AND (r.person_id=ANY($2) OR r.people && $2)), \
              count(*) FILTER (WHERE status = 'running') > 0 \
-             FROM base_privacy_requests WHERE tenant_id=$1 AND person_id=ANY($2) AND kind='erasure'",
+             FROM base_privacy_requests WHERE tenant_id=$1 AND (person_id=ANY($2) OR people && $2) AND kind='erasure'",
             &[&tenant, &people.ids()],
         )
         .await?;
@@ -1653,7 +1654,7 @@ pub(crate) async fn forget_person(
     let rows = sql
         .query(
             "SELECT id,jsonb_array_length(identifiers),verification IS NOT NULL,refused_reason IS NOT NULL \
-             FROM base_privacy_requests WHERE tenant_id=$1 AND person_id=ANY($2) ORDER BY id FOR UPDATE",
+             FROM base_privacy_requests WHERE tenant_id=$1 AND (person_id=ANY($2) OR people && $2) ORDER BY id FOR UPDATE",
             &[&tenant, &people.ids()],
         )
         .await?;

@@ -1301,7 +1301,7 @@ async fn forget_exports(
 ) -> Result<Vec<Change>> {
     Ok(sql
         .query(
-            "UPDATE base_privacy_requests SET export_artifact=NULL WHERE tenant_id=$1 AND person_id=ANY($2) AND export_artifact IS NOT NULL RETURNING id",
+            "UPDATE base_privacy_requests SET export_artifact=NULL WHERE tenant_id=$1 AND (person_id=ANY($2) OR people && $2) AND export_artifact IS NOT NULL RETURNING id",
             &[&tenant, &people.ids()],
         )
         .await?

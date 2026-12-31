@@ -155,7 +155,7 @@ impl Owner for RequestDocuments {
             };
             Ok(client
                 .query_opt(
-                    "SELECT 1 FROM base_privacy_requests WHERE tenant_id=$1 AND id=$2 AND person_id=ANY($3)",
+                    "SELECT 1 FROM base_privacy_requests WHERE tenant_id=$1 AND id=$2 AND (person_id=ANY($3) OR people && $3)",
                     &[&grant.tenant(), &id, &people.ids()],
                 )
                 .await?
@@ -610,7 +610,7 @@ pub(crate) async fn delete_exports(
         .get()
         .await?
         .query(
-            "SELECT id FROM base_privacy_requests WHERE tenant_id=$1 AND person_id=ANY($2) AND kind<>'erasure' ORDER BY id",
+            "SELECT id FROM base_privacy_requests WHERE tenant_id=$1 AND (person_id=ANY($2) OR people && $2) AND kind<>'erasure' ORDER BY id",
             &[&scope.tenant(), &people.ids()],
         )
         .await?
