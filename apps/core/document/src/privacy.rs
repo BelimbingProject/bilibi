@@ -56,10 +56,9 @@ const FILE_FIELDS: [&str; 1] = ["file_name"];
 const ERASED_URL: &str = "https://erased.invalid/";
 /// Whether link `l` is to the person `$n`, or to a contact merged into them.
 fn to_person(n: usize) -> String {
-    let survivors = Records::survivors_sql();
     format!(
-        "l.record_kind='person' AND l.record_id=ANY(ARRAY(SELECT ${n}::bigint::text UNION ALL \
-         SELECT r.from_id FROM ({survivors}) r WHERE r.tenant_id=$1 AND r.kind='person' AND r.to_id=${n}::bigint::text))"
+        "l.record_kind='person' AND l.record_id=ANY(ARRAY(SELECT m.id::text FROM ({}) m(id)))",
+        Records::with_merged_sql("person", n)
     )
 }
 /// The person's documents, including one being deleted or erased.

@@ -283,7 +283,9 @@ async fn main() -> Result<()> {
     audit_actions::prepare(&mut client, &admin).await?;
 
     println!("== stage 7 regression: detached, shared and held addresses");
-    use bilibi_core::address::{AddressInput, AddressService, AttachmentInput, PartyId};
+    use bilibi_core::address::{
+        AddressInput, AddressKind, AddressService, AttachmentInput, PartyId,
+    };
     let addresses = app
         .services
         .get::<AddressService>(bilibi_core::address::SERVICE)?;
@@ -314,6 +316,7 @@ async fn main() -> Result<()> {
         ("Merged held street", contacts[1]),
         ("Merged elsewhere street", contacts[2]),
         ("Twice filed street", ada),
+        ("Both filed street", ada),
     ] {
         let attached = addresses
             .create_and_attach(
@@ -328,28 +331,40 @@ async fn main() -> Result<()> {
             )
             .await?;
         let other = match label {
-            "Twice filed street" => Some(contacts[0]),
+            "Twice filed street" | "Both filed street" => Some(contacts[0]),
             _ => label.starts_with("Shared").then_some(kim),
         };
+        let both_live = label == "Both filed street";
         if let Some(other) = other {
+            let input = if both_live {
+                AttachmentInput {
+                    kinds: vec![AddressKind::Billing],
+                    is_primary: true,
+                    ..Default::default()
+                }
+            } else {
+                AttachmentInput::default()
+            };
             addresses
                 .attach(
                     db,
                     &admin,
                     attached.address.id,
                     PartyId::Person(other),
-                    &AttachmentInput::default(),
+                    &input,
                 )
                 .await?;
         }
-        addresses
-            .detach(
-                db,
-                &admin,
-                attached.attachment.id,
-                attached.attachment.version,
-            )
-            .await?;
+        if !both_live {
+            addresses
+                .detach(
+                    db,
+                    &admin,
+                    attached.attachment.id,
+                    attached.attachment.version,
+                )
+                .await?;
+        }
         address_ids.push(attached.address.id.get());
     }
     let address_hold = privacy
@@ -852,9 +867,9 @@ async fn main() -> Result<()> {
         }
         if store == "core/address.addresses" {
             let counts: Vec<i64> = located.kinds.iter().map(|kind| kind.by_person).collect();
-            if counts != [7, 5] {
+            if counts != [8, 5] {
                 return Err(format!(
-                    "seven addresses are Ada's or her merged contacts', with five messages about the ones only she has: {counts:?}"
+                    "eight addresses are Ada's or her merged contacts', with five messages about the ones only she has: {counts:?}"
                 )
                 .into());
             }
@@ -931,9 +946,19 @@ async fn main() -> Result<()> {
                             "Shared merged street",
                             "Merged held street",
                             "Twice filed street",
+                            "Both filed street",
                         ]
                     {
                         return Err(format!("address disclosure: {lines:?}").into());
+                    }
+                    let both = &store["records"]["addresses"][7]["attachments"];
+                    if *both
+                        != json!([
+                            {"kinds": [], "primary": false},
+                            {"kinds": ["billing"], "primary": true},
+                        ])
+                    {
+                        return Err(format!("both live attachments: {both}").into());
                     }
                 }
                 if store["store"] == "wt_cases/cases.files" {

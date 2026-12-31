@@ -40,11 +40,7 @@ fn bound() -> bilibi_database::Result<&'static Bound> {
 }
 /// The IDs of the person `$2` and of the contacts merged into them.
 fn person_ids() -> String {
-    let survivors = Records::survivors_sql();
-    format!(
-        "ARRAY(SELECT $2::bigint UNION ALL SELECT r.from_id::bigint FROM ({survivors}) r \
-         WHERE r.tenant_id=$1 AND r.kind='person' AND r.to_id=$2::bigint::text)"
-    )
+    format!("ARRAY({})", Records::with_merged_sql("person", 2))
 }
 /// Whether another party (a company or another person) also uses address `a`.
 fn shared() -> String {
@@ -145,9 +141,11 @@ impl Handler for Addresses {
             grant.check_subject(scope, subject)?;
             let rows = client
                 .query(
-                    &format!("SELECT a.id,a.label,a.phone,a.line1,a.line2,a.line3,a.locality,a.postcode,a.country_iso,t.kinds,t.is_primary,a.admin1_code,a.raw_input,a.source_ref \
-                     FROM addresses a LEFT JOIN address_attachments t ON t.tenant_id=a.tenant_id AND t.address_id=a.id AND t.person_id=ANY({}) \
-                     WHERE a.tenant_id=$1 AND a.id IN ({}) ORDER BY a.id,t.id", person_ids(), linked()),
+                    &format!("SELECT a.id,a.label,a.phone,a.line1,a.line2,a.line3,a.locality,a.postcode,a.country_iso,\
+                     (SELECT coalesce(jsonb_agg(jsonb_build_object('kinds',t.kinds,'primary',t.is_primary) ORDER BY t.id),'[]') \
+                      FROM address_attachments t WHERE t.tenant_id=a.tenant_id AND t.address_id=a.id AND t.person_id=ANY({})),\
+                     a.admin1_code,a.raw_input,a.source_ref \
+                     FROM addresses a WHERE a.tenant_id=$1 AND a.id IN ({}) ORDER BY a.id", person_ids(), linked()),
                     &[&scope.tenant(), &subject.person.get()],
                 )
                 .await?;
@@ -158,10 +156,10 @@ impl Handler for Addresses {
                         "id": row.get::<_, i64>(0), "label": row.get::<_, Option<String>>(1), "phone": row.get::<_, Option<String>>(2),
                         "line1": row.get::<_, Option<String>>(3), "line2": row.get::<_, Option<String>>(4), "line3": row.get::<_, Option<String>>(5),
                         "locality": row.get::<_, Option<String>>(6), "postcode": row.get::<_, Option<String>>(7),
-                        "country": row.get::<_, Option<String>>(8), "kinds": row.get::<_, Option<Vec<String>>>(9), "primary": row.get::<_, Option<bool>>(10),
+                        "country": row.get::<_, Option<String>>(8), "attachments": row.get::<_, Value>(9),
                         // Every field erasure clears is also disclosed.
-                        "admin1": row.get::<_, Option<String>>(11), "raw_input": row.get::<_, Option<String>>(12),
-                        "source_ref": row.get::<_, Option<String>>(13),
+                        "admin1": row.get::<_, Option<String>>(10), "raw_input": row.get::<_, Option<String>>(11),
+                        "source_ref": row.get::<_, Option<String>>(12),
                     })
                 })
                 .collect();

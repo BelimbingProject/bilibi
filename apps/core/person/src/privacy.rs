@@ -49,10 +49,9 @@ pub async fn lock_erasure_subject(
     tx.sql()
         .query(
             &format!(
-                "SELECT id FROM persons WHERE tenant_id=$1 AND id=ANY(ARRAY(SELECT $2::bigint UNION ALL \
-                 SELECT r.from_id::bigint FROM ({}) r WHERE r.tenant_id=$1 AND r.kind='person' AND r.to_id=$2::bigint::text)) \
+                "SELECT id FROM persons WHERE tenant_id=$1 AND id=ANY(ARRAY({})) \
                  ORDER BY id FOR UPDATE NOWAIT",
-                Records::survivors_sql()
+                Records::with_merged_sql("person", 2)
             ),
             &[&scope.tenant(), &person.get()],
         )
