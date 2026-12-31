@@ -51,8 +51,8 @@ use tokio::io::{AsyncRead, ReadBuf};
 
 pub fn router() -> Router<App> {
     Router::new()
-        .route("/mcp", any(handle))
-        .route("/mcp/uploads", post(upload))
+        .route("/mcp", any(crate::handler::boxed(handle)))
+        .route("/mcp/uploads", post(crate::handler::boxed(upload)))
 }
 
 /// True when the header is absent or has exactly one acceptable value.

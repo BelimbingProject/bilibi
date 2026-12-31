@@ -4,6 +4,7 @@
 //! budget, before the owner gets the site's `PublicScope`. The owner never
 //! sees the sender, a cookie or a header. A link's reply carries the headers
 //! `Reply::headers` decides; every refusal of a link is one fixed answer.
+use crate::handler::boxed;
 use crate::{
     api, errors,
     routes::{method_filter, validate_host_free, validate_pair, Downloads, Pages},
@@ -188,7 +189,7 @@ pub fn install(mut router: Router<App>, routes: &PublicRoutes) -> Router<App> {
         let bound = bound.clone();
         router = router.route(
             bound.page.path,
-            get(
+            get(boxed(
                 move |State(app): State<App>,
                       headers: HeaderMap,
                       peer: Option<Extension<ConnectInfo<SocketAddr>>>,
@@ -196,7 +197,7 @@ pub fn install(mut router: Router<App>, routes: &PublicRoutes) -> Router<App> {
                       Query(query): Query<HashMap<String, String>>| {
                     page(app, bound, headers, peer, path, query)
                 },
-            ),
+            )),
         );
     }
     for bound in &routes.links {
@@ -205,11 +206,15 @@ pub fn install(mut router: Router<App>, routes: &PublicRoutes) -> Router<App> {
             bound.link.path,
             on(
                 method_filter(bound.link.method),
-                move |State(app): State<App>,
-                      headers: HeaderMap,
-                      peer: Option<Extension<ConnectInfo<SocketAddr>>>,
-                      Path(path): Path<HashMap<String, String>>,
-                      body: Bytes| { link(app, bound, headers, peer, path, body) },
+                boxed(
+                    move |State(app): State<App>,
+                          headers: HeaderMap,
+                          peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+                          Path(path): Path<HashMap<String, String>>,
+                          body: Bytes| {
+                        link(app, bound, headers, peer, path, body)
+                    },
+                ),
             ),
         );
     }
@@ -217,7 +222,7 @@ pub fn install(mut router: Router<App>, routes: &PublicRoutes) -> Router<App> {
         let bound = bound.clone();
         router = router.route(
             bound.action.path,
-            axum::routing::post(
+            axum::routing::post(boxed(
                 move |State(app): State<App>,
                       uri: axum::http::Uri,
                       headers: HeaderMap,
@@ -226,7 +231,7 @@ pub fn install(mut router: Router<App>, routes: &PublicRoutes) -> Router<App> {
                       body: Bytes| {
                     act(app, bound, uri, headers, peer, path, body)
                 },
-            ),
+            )),
         );
     }
     router

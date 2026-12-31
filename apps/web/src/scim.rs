@@ -1,5 +1,6 @@
 //! SCIM identity lifecycle adapter; extends sign-in with no SCIM peer.
 //! The company credential and every business decision belong to Core User.
+use crate::handler::boxed;
 use crate::{api, App};
 use axum::{
     body::to_bytes,
@@ -13,8 +14,8 @@ use std::{collections::HashMap, net::SocketAddr};
 
 pub fn router() -> Router<App> {
     Router::new()
-        .route("/scim/v2/{provider}/{resource}", any(handle))
-        .route("/scim/v2/{provider}/{resource}/{id}", any(handle))
+        .route("/scim/v2/{provider}/{resource}", any(boxed(handle)))
+        .route("/scim/v2/{provider}/{resource}/{id}", any(boxed(handle)))
 }
 async fn handle(
     State(app): State<App>,

@@ -12,7 +12,7 @@
 //! browser sends no preflight to an address nobody checked: the reply carries
 //! `Access-Control-Allow-Origin` only when the origin is on the site's
 //! allow-list, and every refusal is one fixed answer.
-use crate::{api, App};
+use crate::{api, handler::boxed, App};
 use axum::{
     body::Bytes,
     extract::{ws::Message, ws::WebSocket, ConnectInfo, State, WebSocketUpgrade},
@@ -287,12 +287,12 @@ impl Drop for Slot {
 pub fn router() -> Router<App> {
     use axum::routing::{get, post};
     Router::new()
-        .route(SESSIONS, post(open))
-        .route(RENEW, post(renew))
-        .route(END, post(end))
-        .route(DOWNLOAD, post(download))
-        .route(LIVE, get(upgrade))
-        .route(CLIENT, get(client))
+        .route(SESSIONS, post(boxed(open)))
+        .route(RENEW, post(boxed(renew)))
+        .route(END, post(boxed(end)))
+        .route(DOWNLOAD, post(boxed(download)))
+        .route(LIVE, get(boxed(upgrade)))
+        .route(CLIENT, get(boxed(client)))
 }
 
 /// The embeddable script, versioned by its path (`v1`). A page on another

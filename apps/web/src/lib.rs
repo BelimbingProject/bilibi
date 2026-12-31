@@ -9,6 +9,7 @@ mod composition;
 mod create_owner;
 mod errors;
 mod form_post;
+mod handler;
 mod health;
 mod identity_lifecycle;
 mod impersonation;
@@ -51,6 +52,7 @@ use axum::{
 use bilibi_database::{Db, Error, Result};
 use bilibi_database_pool::Pool;
 use bilibi_ui::Document;
+use handler::boxed;
 use serde::Deserialize;
 use std::{collections::HashMap, sync::Arc};
 
@@ -70,8 +72,35 @@ pub enum Site {
 }
 pub const STAFF_COOKIE: &str = "__Host-bilibi_session";
 
+/// The host's handle on everything a request needs. Cloning it copies one
+/// pointer.
+///
+/// It holds [`Parts`] behind a trait object on purpose. The router needs its
+/// state to be `Send + Sync` and asks again for every handler and every layer
+/// around one. With the parts held directly the compiler walked every service
+/// in them each time; behind the trait object it makes that proof once, in
+/// `impl Held for Parts`.
 #[derive(Clone)]
-pub struct App {
+pub struct App(Arc<dyn Held>);
+
+trait Held: Send + Sync + 'static {
+    fn parts(&self) -> &Parts;
+}
+impl Held for Parts {
+    fn parts(&self) -> &Parts {
+        self
+    }
+}
+impl std::ops::Deref for App {
+    type Target = Parts;
+    fn deref(&self) -> &Parts {
+        self.0.parts()
+    }
+}
+
+/// What [`App`] holds, read through it: `app.pool`, `app.user`.
+#[derive(Clone)]
+pub struct Parts {
     routes: Arc<routes::Pages>,
     downloads: Arc<routes::Downloads>,
     public_routes: Arc<public::PublicRoutes>,
@@ -231,7 +260,7 @@ impl App {
         let webhooks = Arc::new(webhooks::Boundary::bind(&services, pool)?);
         let visitor = Arc::new(visitor::Boundary::bind(&services)?);
         let proxies = Arc::new(proxies::Proxies::new(&settings));
-        Ok(Self {
+        let parts = Parts {
             routes,
             downloads,
             public_routes,
@@ -262,7 +291,8 @@ impl App {
             visitor,
             proxies,
             services: Arc::new(services),
-        })
+        };
+        Ok(Self(Arc::new(parts)))
     }
 
     /// The public site the request being served reached, found by its
@@ -282,10 +312,11 @@ impl App {
 
     /// The public listener's app: `origin` gives its scheme and port; each
     /// request's hostname names the tenant's site (`base/public`).
-    pub fn at_public_site(mut self, origin: &str) -> Self {
-        self.site = Site::Public;
-        self.origin = origin.into();
-        self
+    pub fn at_public_site(self, origin: &str) -> Self {
+        let mut parts = Parts::clone(&self);
+        parts.site = Site::Public;
+        parts.origin = origin.into();
+        Self(Arc::new(parts))
     }
 }
 
@@ -427,60 +458,66 @@ pub fn staff_router(app: App) -> Router {
     let router = routes::install_moved(pages, &app.moved.staff)
         .merge(api::router(app.clone()))
         .merge(scim::router())
-        .route("/", get(auth::home).post(auth::login))
-        .route("/login", get(auth::home).post(auth::login))
+        .route("/", get(boxed(auth::home)).post(boxed(auth::login)))
+        .route("/login", get(boxed(auth::home)).post(boxed(auth::login)))
         .route(
             "/login/challenge",
-            get(auth::challenge_page).post(auth::challenge),
+            get(boxed(auth::challenge_page)).post(boxed(auth::challenge)),
         )
         .route(
             "/forgot-password",
-            get(auth::forgot_page).post(auth::forgot),
+            get(boxed(auth::forgot_page)).post(boxed(auth::forgot)),
         )
         .route(
             "/reset-password/{token}",
-            get(auth::reset_page).post(auth::reset),
+            get(boxed(auth::reset_page)).post(boxed(auth::reset)),
         )
         .route(
             "/verify-email/{token}",
-            get(verify_email::page).post(verify_email::page),
+            get(boxed(verify_email::page)).post(boxed(verify_email::page)),
         )
         .route(
             "/accept/{token}",
-            get(auth::invitation_page).post(auth::accept_invitation),
+            get(boxed(auth::invitation_page)).post(boxed(auth::accept_invitation)),
         )
-        .route("/accept/{token}/resend", post(auth::resend_invitation))
-        .route("/login/sso/{provider}/start", get(auth::sso_start))
-        .route("/login/sso/callback", get(auth::sso_callback))
+        .route(
+            "/accept/{token}/resend",
+            post(boxed(auth::resend_invitation)),
+        )
+        .route("/login/sso/{provider}/start", get(boxed(auth::sso_start)))
+        .route("/login/sso/callback", get(boxed(auth::sso_callback)))
         .route(
             "/login/sso/backchannel/{provider}",
-            post(auth::sso_backchannel),
+            post(boxed(auth::sso_backchannel)),
         )
-        .route("/logout", post(logout))
+        .route("/logout", post(boxed(logout)))
         // The portal is served on the public site; its addresses here say so.
-        .route("/portal", any(page_outcome::portal_address))
-        .route("/portal/{*rest}", any(page_outcome::portal_address))
-        .route(impersonation::LEAVE, post(impersonation::leave))
-        .route(impersonation::ENTER, post(impersonation::enter))
-        .route("/preferences", post(shell::save))
-        .route(shell::COMPANY_PATH, post(shell::choose_company))
-        .route(shell::TENANT_PATH, post(shell::choose_tenant))
-        .route("/api/pins", get(shell::pins))
-        .route("/api/pins/toggle", post(shell::toggle_pin))
-        .route("/api/pins/reorder", post(shell::reorder_pins))
-        .route("/api/feedback", post(shell::submit_feedback))
-        .route("/live", get(upgrade))
-        .route(health::PATH, get(health::check))
-        .route(media::STREAM, get(media::stream))
-        .route(media::ATTACHMENT, get(media::attachment))
-        .route(pdf::RENDER, get(pdf::render))
-        .route("/fonts/{name}", get(embedded_asset))
-        .route("/assets/{name}", get(embedded_asset))
-        .route("/assets/ui-components.html", get(components_specimen))
-        .route("/assets/ui-feedback.html", get(feedback_specimen))
-        .route("/favicon.svg", get(embedded_asset))
-        .route("/favicon.ico", get(embedded_asset))
-        .fallback(page_outcome::unrouted);
+        .route("/portal", any(boxed(page_outcome::portal_address)))
+        .route("/portal/{*rest}", any(boxed(page_outcome::portal_address)))
+        .route(impersonation::LEAVE, post(boxed(impersonation::leave)))
+        .route(impersonation::ENTER, post(boxed(impersonation::enter)))
+        .route("/preferences", post(boxed(shell::save)))
+        .route(shell::COMPANY_PATH, post(boxed(shell::choose_company)))
+        .route(shell::TENANT_PATH, post(boxed(shell::choose_tenant)))
+        .route("/api/pins", get(boxed(shell::pins)))
+        .route("/api/pins/toggle", post(boxed(shell::toggle_pin)))
+        .route("/api/pins/reorder", post(boxed(shell::reorder_pins)))
+        .route("/api/feedback", post(boxed(shell::submit_feedback)))
+        .route("/live", get(boxed(upgrade)))
+        .route(health::PATH, get(boxed(health::check)))
+        .route(media::STREAM, get(boxed(media::stream)))
+        .route(media::ATTACHMENT, get(boxed(media::attachment)))
+        .route(pdf::RENDER, get(boxed(pdf::render)))
+        .route("/fonts/{name}", get(boxed(embedded_asset)))
+        .route("/assets/{name}", get(boxed(embedded_asset)))
+        .route(
+            "/assets/ui-components.html",
+            get(boxed(components_specimen)),
+        )
+        .route("/assets/ui-feedback.html", get(boxed(feedback_specimen)))
+        .route("/favicon.svg", get(boxed(embedded_asset)))
+        .route("/favicon.ico", get(boxed(embedded_asset)))
+        .fallback(boxed(page_outcome::unrouted));
     finish_router(router, app, perf)
 }
 
@@ -494,41 +531,41 @@ pub fn public_router(app: App) -> Router {
         .merge(visitor::router())
         .route(
             "/portal/sign-in",
-            get(portal_auth::sign_in_page).post(portal_auth::sign_in),
+            get(boxed(portal_auth::sign_in_page)).post(boxed(portal_auth::sign_in)),
         )
         .route(
             "/portal/sign-in/challenge",
-            get(portal_auth::challenge_page).post(portal_auth::challenge),
+            get(boxed(portal_auth::challenge_page)).post(boxed(portal_auth::challenge)),
         )
         .route(
             "/portal/forgot",
-            get(portal_auth::forgot_page).post(portal_auth::forgot),
+            get(boxed(portal_auth::forgot_page)).post(boxed(portal_auth::forgot)),
         )
         .route(
             "/portal/reset/{token}",
-            get(portal_auth::reset_page).post(portal_auth::reset),
+            get(boxed(portal_auth::reset_page)).post(boxed(portal_auth::reset)),
         )
         .route(
             "/portal/accept/{token}",
-            get(portal_auth::accept_page).post(portal_auth::accept),
+            get(boxed(portal_auth::accept_page)).post(boxed(portal_auth::accept)),
         )
         .route(
             "/portal/register",
-            get(portal_auth::register_page).post(portal_auth::register),
+            get(boxed(portal_auth::register_page)).post(boxed(portal_auth::register)),
         )
         .route(
             "/portal/verify/{token}",
-            get(portal_auth::verify_page).post(portal_auth::verify),
+            get(boxed(portal_auth::verify_page)).post(boxed(portal_auth::verify)),
         )
-        .route(media::STREAM, get(media::stream))
-        .route("/portal/sign-out", post(portal::sign_out))
-        .route("/portal/live", get(portal::upgrade))
-        .route(health::PATH, get(health::check))
-        .route("/fonts/{name}", get(embedded_asset))
-        .route("/assets/{name}", get(embedded_asset))
-        .route("/favicon.svg", get(embedded_asset))
-        .route("/favicon.ico", get(embedded_asset))
-        .fallback(portal_outcome::unrouted);
+        .route(media::STREAM, get(boxed(media::stream)))
+        .route("/portal/sign-out", post(boxed(portal::sign_out)))
+        .route("/portal/live", get(boxed(portal::upgrade)))
+        .route(health::PATH, get(boxed(health::check)))
+        .route("/fonts/{name}", get(boxed(embedded_asset)))
+        .route("/assets/{name}", get(boxed(embedded_asset)))
+        .route("/favicon.svg", get(boxed(embedded_asset)))
+        .route("/favicon.ico", get(boxed(embedded_asset)))
+        .fallback(boxed(portal_outcome::unrouted));
     finish_router(router, app, perf)
 }
 

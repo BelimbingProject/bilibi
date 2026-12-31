@@ -2,6 +2,7 @@
 use super::{
     invalid, parameter, validate_host_free, validate_pair, validate_pattern, Downloads, Pages,
 };
+use crate::handler::boxed;
 use crate::App;
 use axum::{http::Uri, routing::get, Router};
 use bilibi_database::Result;
@@ -78,9 +79,9 @@ pub fn install_moved(mut router: Router<App>, moved: &[&'static Moved]) -> Route
         let moved = *moved;
         router = router.route(
             moved.from,
-            get(move |uri: Uri| async move {
+            get(boxed(move |uri: Uri| async move {
                 axum::response::Redirect::permanent(&moved_destination(moved, &uri))
-            }),
+            })),
         );
     }
     router
