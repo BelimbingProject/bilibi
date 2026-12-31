@@ -464,6 +464,35 @@ impl AgentAccess {
     }
 }
 
+/// Clears the record link an erased message kept for the title of one of
+/// `conversations`, now that the title is replaced.
+async fn unlink_title_sources(
+    sql: &tokio_postgres::Transaction<'_>,
+    tenant: i64,
+    conversations: &[i64],
+) -> Result<Vec<Change>> {
+    Ok(sql
+        .query(
+            &format!(
+                "UPDATE core_agent_chat_messages m SET about_kind=NULL, about_id=NULL \
+                 FROM core_agent_chat_conversations c \
+                 WHERE c.tenant_id=$1 AND c.seq=ANY($2) AND {TITLE_SOURCE} \
+                   AND m.erased_at IS NOT NULL AND m.about_kind IS NOT NULL \
+                 RETURNING m.seq"
+            ),
+            &[&tenant, &conversations],
+        )
+        .await?
+        .iter()
+        .map(|row| Change {
+            kind: "agent_chat_message".into(),
+            id: row.get(0),
+            old: json!({"record_link": "kept"}),
+            new: json!({"record_link_erased": true}),
+        })
+        .collect())
+}
+
 async fn erase_selected(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
@@ -622,6 +651,7 @@ async fn erase_selected(
                         old: json!({"title": "kept"}),
                         new: json!({"title_erased": true}),
                     }));
+                    changes.extend(unlink_title_sources(sql, tenant, &retitle).await?);
                     Ok(((), changes))
                 })
             })
@@ -666,7 +696,7 @@ async fn erase_selected(
                             &[&tenant, &erase, &ERASED],
                         )
                         .await?;
-                    let changes = rows
+                    let mut changes: Vec<Change> = rows
                         .iter()
                         .map(|row| Change {
                             kind: "agent_chat_conversation".into(),
@@ -675,6 +705,7 @@ async fn erase_selected(
                             new: json!({"erased": true}),
                         })
                         .collect();
+                    changes.extend(unlink_title_sources(sql, tenant, &erase).await?);
                     Ok(((), changes))
                 })
             })

@@ -1098,6 +1098,17 @@ async fn main() -> Result<()> {
         !name.contains("chat: referral title"),
         &format!("the owed cleanup replaces the released conversation name: {name:?}"),
     )?;
+    let unlinked: bool = client
+        .query_one(
+            "SELECT about_kind IS NULL AND about_id IS NULL FROM core_agent_chat_messages WHERE seq=$1",
+            &[&source],
+        )
+        .await?
+        .get(0);
+    ensure(
+        unlinked,
+        "the erased message loses its record link with the conversation name",
+    )?;
 
     stop.send(true)?;
     let _ = workers.await;
