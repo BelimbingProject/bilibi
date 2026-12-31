@@ -183,11 +183,33 @@ pub fn opens_own_record(cell: &str) -> bool {
     any_outside(
         cell,
         |element| element.has("data-related-record"),
-        |element| {
-            (element.name == "a" && element.has("data-record-link"))
-                || element.has("data-record-select")
-        },
+        is_record_control,
     )
+}
+
+/// Whether a table cell holds a related-record pill that opens its record.
+pub fn has_linked_pill(cell: &str) -> bool {
+    let mut pill: Option<usize> = None;
+    for element in elements(cell) {
+        if let Some(depth) = pill {
+            if element.depth > depth {
+                if is_record_control(&element) {
+                    return true;
+                }
+                continue;
+            }
+            pill = None;
+        }
+        if element.has("data-related-record") {
+            pill = Some(element.depth);
+        }
+    }
+    false
+}
+
+/// A link or control that opens a record (`lists::record_link`).
+fn is_record_control(element: &Element<'_>) -> bool {
+    (element.name == "a" && element.has("data-record-link")) || element.has("data-record-select")
 }
 
 /// Whether a table cell holds a row action control (a button, a form, a

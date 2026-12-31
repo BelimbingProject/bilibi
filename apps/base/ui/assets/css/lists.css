@@ -123,7 +123,7 @@
   /* Keep connection status toggles aligned in the right header column while
    * secondary metadata (such as "Working in …") flows
    * calmly onto its own full-width subtitle row beneath the card header. */
-  .flex-table:not([data-phone-table]) [data-viewport] td[data-phone-role="status"][data-phone-slot="parts"],
+  .flex-table:not([data-phone-table]) [data-viewport] td[data-phone-role="status"][data-phone-slot~="parts"],
   .flex-table:not([data-phone-table]) [data-viewport] td[data-phone-role="status"] > .ui-connection-status {
     display: contents;
   }
@@ -276,17 +276,23 @@
     z-index: 1;
   }
 
-  /* In a field of its own, the pill taps as its whole field, at least 44 px
-   * tall (DESIGN.md), so the pill keeps its size and its tap area never covers
-   * the card's other fields. */
-  .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr[data-phone-row~="opens"] > td[data-phone-role="field"]:has([data-related-record] a[data-record-link]) {
+  /* There a pill in a field or in the status place taps as its whole cell
+   * (`pill`, written by the server), at least 44 px tall (DESIGN.md): the chip
+   * keeps its size and its tap area never covers the card's name or other
+   * fields. Beside the name the cell takes the name's line, which a coarse
+   * pointer already makes 44 px tall. */
+  .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr[data-phone-row~="opens"] > td:is([data-phone-role="field"], [data-phone-role="status"])[data-phone-slot~="pill"] {
     position: relative;
     z-index: 1;
     min-height: 2.75rem;
     align-items: center;
   }
 
-  .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr[data-phone-row~="opens"] > td[data-phone-role="field"] [data-related-record] {
+  .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr[data-phone-row~="opens"] > td[data-phone-role="status"][data-phone-slot~="pill"] {
+    align-self: stretch;
+  }
+
+  .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr[data-phone-row~="opens"] > td:is([data-phone-role="field"], [data-phone-role="status"])[data-phone-slot~="pill"] [data-related-record] {
     position: static;
   }
 

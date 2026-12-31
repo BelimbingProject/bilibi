@@ -16,8 +16,8 @@
 
 use crate::flex_table::{ColumnType, FlexColumn, FlexRow, FlexTable};
 use crate::markup::{
-    find_tag_end, has_action_control, has_action_link, has_connection_status, has_switch_control,
-    opens_own_record, opens_record as cell_opens_record, RowActions,
+    find_tag_end, has_action_control, has_action_link, has_connection_status, has_linked_pill,
+    has_switch_control, opens_own_record, opens_record as cell_opens_record, RowActions,
 };
 use crate::Html;
 
@@ -535,13 +535,19 @@ impl<'a> FlexTable<'a> {
     }
 
     /// What a cell's own markup asks of the phone layout: `link` when a phone
-    /// table's cell opens its record, `parts` when a card's cell gives its
-    /// pieces places of their own.
+    /// table's cell opens its record; on a card, `parts` when the cell gives
+    /// its pieces places of their own and `pill` when it holds a
+    /// related-record pill that opens its record.
     pub fn phone_slot(&self, slot: &Html) -> Option<&'static str> {
+        let html = slot.as_str();
         if self.phone_table {
-            cell_opens_record(slot.as_str()).then_some("link")
-        } else {
-            has_connection_status(slot.as_str()).then_some("parts")
+            return cell_opens_record(html).then_some("link");
+        }
+        match (has_connection_status(html), has_linked_pill(html)) {
+            (true, true) => Some("parts pill"),
+            (true, false) => Some("parts"),
+            (false, true) => Some("pill"),
+            (false, false) => None,
         }
     }
 
