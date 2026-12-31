@@ -614,11 +614,12 @@ impl Handler for DocumentData {
                 phase.commit().await?;
                 (rows, protected_ids, files)
             };
-            // First, while the person link still vouches for them. Only
-            // marked, unprotected documents can have their bytes removed.
+            // First, while the person link still vouches for them. A document
+            // kept for a hold on a file or chat message is not marked, yet may
+            // have erased uploads.
             for row in &rows {
-                let (id, _, marked): (i64, i64, bool) = (row.get(0), row.get(1), row.get(2));
-                if !marked || protected_ids.contains(&id) {
+                let id: i64 = row.get(0);
+                if protected_ids.contains(&id) {
                     continue;
                 }
                 let document = &files[&id];

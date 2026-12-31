@@ -478,7 +478,7 @@ async fn main() -> Result<()> {
         tx.commit().await?;
         filed.push((document.id, stored.artifact_id));
     }
-    let [(a, a_file), (b, _), (c, c_file), (d, _), (e, e_file), (f, _), (g, _), (h, h_file), (i, i_file), (j, _), (k, _), (l, l_file)] =
+    let [(a, a_file), (b, _), (c, c_file), (d, _), (e, e_file), (f, _), (g, _), (h, h_file), (i, i_file), (j, j_file), (k, _), (l, l_file)] =
         <[_; 12]>::try_from(filed).map_err(|_| "twelve documents")?;
     println!("== concurrent pin and erasure lock ordering");
     prove_pin_commits_while_erasure_waits(
@@ -861,6 +861,17 @@ async fn main() -> Result<()> {
     ensure(
         held_file == Some(("erased".into(), true)),
         "E's held upload is an erased Media file whose bytes are removed",
+    )?;
+    let j_bytes_removed: bool = client
+        .query_one(
+            "SELECT bytes_removed_at IS NOT NULL FROM base_media_attachments WHERE tenant_id=1 AND subject_type='core.document.upload' AND subject_id=$1",
+            &[&j_file.strip_prefix("upload:").ok_or("J's upload is held, not an Artifact")?],
+        )
+        .await?
+        .get(0);
+    ensure(
+        j_bytes_removed,
+        "J's erased upload loses its bytes while a held message keeps J",
     )?;
     let media_names: i64 = client
         .query_one(

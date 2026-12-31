@@ -4,7 +4,8 @@
 //! the record still says where in the world it was; an address another party
 //! also uses (a company's office) is kept and reported. The person's
 //! attachments stay as links to the anonymised address. AI chat about an
-//! address only this person uses is counted, exported and erased with it.
+//! address only this person uses, and no other person has used, is counted,
+//! exported and erased with it.
 use bilibi_agent::{AgentAccess, CHAT_CONVERSATION_KIND, CHAT_MESSAGE_KIND};
 use bilibi_database::{Change, Db, Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
@@ -16,7 +17,7 @@ use bilibi_personal_data::{
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use std::sync::{Arc, OnceLock};
-use tokio_postgres::Client;
+use tokio_postgres::{Client, GenericClient};
 
 const KIND: &str = "address";
 struct Bound {
@@ -40,10 +41,10 @@ fn bound() -> bilibi_database::Result<&'static Bound> {
 /// `$2` is the person.
 const SHARED: &str = "EXISTS (SELECT 1 FROM address_attachments o WHERE o.tenant_id=a.tenant_id AND o.address_id=a.id \
      AND (o.organisation_id IS NOT NULL OR o.person_id<>$2))";
-/// The person's addresses no other party uses: AI chat about them is the
-/// person's too.
+/// The person's addresses no other party uses and no other person has used: AI
+/// chat about them is the person's too.
 async fn only_theirs(
-    client: &Client,
+    client: &(impl GenericClient + Sync),
     tenant: i64,
     person: i64,
 ) -> bilibi_database::Result<Vec<String>> {
@@ -51,7 +52,9 @@ async fn only_theirs(
         .query(
             &format!(
                 "SELECT a.id::text FROM addresses a JOIN address_person_subjects s ON s.tenant_id=a.tenant_id AND s.address_id=a.id \
-                 WHERE s.tenant_id=$1 AND s.person_id=$2 AND NOT {SHARED} ORDER BY a.id"
+                 WHERE s.tenant_id=$1 AND s.person_id=$2 AND NOT {SHARED} AND NOT EXISTS \
+                 (SELECT 1 FROM address_person_subjects x WHERE x.tenant_id=s.tenant_id AND x.address_id=s.address_id AND x.person_id<>$2) \
+                 ORDER BY a.id"
             ),
             &[&tenant, &person],
         )
@@ -180,6 +183,7 @@ impl Handler for Addresses {
                     &[&tenant, &subject.person.get()],
                 )
                 .await?;
+            let own = only_theirs(tx.sql(), tenant, subject.person.get()).await?;
             let mut erased = Erased::default();
             let mut count = 0;
             let ids: Vec<i64> = rows.iter().map(|row| row.get(0)).collect();
@@ -210,12 +214,14 @@ impl Handler for Addresses {
                 }
                 // The address row stays, so the cleanup owed for a held message
                 // calls this again.
-                erased.merge(
-                    bound()?
-                        .agent
-                        .erase_chat_about(tx, scope, grant, holds, KIND, &id.to_string())
-                        .await?,
-                );
+                if own.contains(&id.to_string()) {
+                    erased.merge(
+                        bound()?
+                            .agent
+                            .erase_chat_about(tx, scope, grant, holds, KIND, &id.to_string())
+                            .await?,
+                    );
+                }
                 let mut before = serde_json::Map::new();
                 for (index, field) in FIELDS.iter().enumerate() {
                     before.insert(
