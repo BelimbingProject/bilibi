@@ -14,6 +14,7 @@
 //! token, a raw body, stored by Core Document's `store_file` so its page
 //! rules (type, scan, permission) apply, answering the `artifact_id` a
 //! document write takes.
+use crate::handler::boxed;
 use crate::{
     agent_targets,
     api::{self, Exchange, Grant, Reported},
@@ -51,8 +52,8 @@ use tokio::io::{AsyncRead, ReadBuf};
 
 pub fn router() -> Router<App> {
     Router::new()
-        .route("/mcp", any(handle))
-        .route("/mcp/uploads", post(upload))
+        .route("/mcp", any(boxed(handle)))
+        .route("/mcp/uploads", post(boxed(upload)))
 }
 
 /// True when the header is absent or has exactly one acceptable value.

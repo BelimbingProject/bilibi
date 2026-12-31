@@ -29,6 +29,7 @@
 //! the public site's tenant (`exchange`). No other attempt writes one.
 mod exchange;
 
+use crate::handler::boxed;
 use crate::{api, App};
 use axum::{
     body::Body,
@@ -75,7 +76,7 @@ const MAX_CHALLENGE_ANSWER_BYTES: usize = 512;
 
 pub fn router() -> Router<App> {
     Router::new()
-        .route(PATH, get(challenge).post(deliver))
+        .route(PATH, get(boxed(challenge)).post(boxed(deliver)))
         .layer(DefaultBodyLimit::disable())
 }
 

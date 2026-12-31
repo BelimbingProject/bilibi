@@ -10,6 +10,7 @@
 //! A bearer token is a claim, never a grant: each request reproves the grant,
 //! the account and its party facets (`AgentAccess::seal`), then seals a fresh
 //! scope carrying the agent facet. Nothing is cached across requests.
+use crate::handler::boxed;
 use crate::{agent_targets, App};
 mod auth;
 mod chat;
@@ -183,40 +184,43 @@ const SENDER_KEYS: usize = 65_536;
 
 pub fn router(app: App) -> Router<App> {
     let api = Router::new()
-        .route("/api/v1/hello", get(hello))
-        .route("/api/v1/search", get(search))
-        .route("/api/v1/operations", get(describe_each))
-        .route("/api/v1/operations/{key}", get(describe))
-        .route("/api/v1/guides", get(guide_each))
-        .route("/api/v1/guides/{key}", get(guide))
-        .route("/api/v1/reads", post(read_each))
-        .route("/api/v1/operations/{key}/call", post(call))
-        .route("/api/v1/plans", post(plan))
-        .route("/api/v1/plans/commit", post(commit))
-        .route("/api/v1/reviews", post(reviews::create))
-        .route("/api/v1/reviews/status", post(reviews::status))
-        .route("/api/v1/bulk-data/uploads", post(bulk_upload))
-        .route("/api/v1/chat/next", post(chat_next))
-        .route("/api/v1/chat/reply", post(chat_reply))
-        .route("/api/v1", any(not_found))
-        .route("/api/v1/{*rest}", any(not_found));
+        .route("/api/v1/hello", get(boxed(hello)))
+        .route("/api/v1/search", get(boxed(search)))
+        .route("/api/v1/operations", get(boxed(describe_each)))
+        .route("/api/v1/operations/{key}", get(boxed(describe)))
+        .route("/api/v1/guides", get(boxed(guide_each)))
+        .route("/api/v1/guides/{key}", get(boxed(guide)))
+        .route("/api/v1/reads", post(boxed(read_each)))
+        .route("/api/v1/operations/{key}/call", post(boxed(call)))
+        .route("/api/v1/plans", post(boxed(plan)))
+        .route("/api/v1/plans/commit", post(boxed(commit)))
+        .route("/api/v1/reviews", post(boxed(reviews::create)))
+        .route("/api/v1/reviews/status", post(boxed(reviews::status)))
+        .route("/api/v1/bulk-data/uploads", post(boxed(bulk_upload)))
+        .route("/api/v1/chat/next", post(boxed(chat_next)))
+        .route("/api/v1/chat/reply", post(boxed(chat_reply)))
+        .route("/api/v1", any(boxed(not_found)))
+        .route("/api/v1/{*rest}", any(boxed(not_found)));
     Router::new()
-        .route("/.well-known/oauth-authorization-server", get(metadata))
+        .route(
+            "/.well-known/oauth-authorization-server",
+            get(boxed(metadata)),
+        )
         .route(
             "/.well-known/oauth-protected-resource",
-            get(protected_resource),
+            get(boxed(protected_resource)),
         )
         .route(
             "/.well-known/oauth-protected-resource/mcp",
-            get(protected_resource),
+            get(boxed(protected_resource)),
         )
-        .route("/.well-known/bilibi", get(descriptor))
-        .route("/oauth/device_authorization", post(device))
-        .route("/oauth/token", post(token))
-        .route("/oauth/register", post(register))
+        .route("/.well-known/bilibi", get(boxed(descriptor)))
+        .route("/oauth/device_authorization", post(boxed(device)))
+        .route("/oauth/token", post(boxed(token)))
+        .route("/oauth/register", post(boxed(register)))
         .merge(api)
         .merge(crate::mcp::router())
-        .method_not_allowed_fallback(method_not_allowed)
+        .method_not_allowed_fallback(boxed(method_not_allowed))
         .layer(middleware::from_fn_with_state(app, record))
 }
 

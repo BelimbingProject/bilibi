@@ -4,6 +4,7 @@
 mod moved;
 pub use moved::{bind_moved, install_moved, MovedRoutes};
 
+use crate::handler::boxed;
 use crate::{origin, token, App, HttpError};
 use axum::{
     body::Bytes,
@@ -384,7 +385,7 @@ pub fn install_public(
         let bound = bound.clone();
         router = router.route(
             bound.download.path,
-            get(
+            get(boxed(
                 move |State(app): State<App>,
                       uri: Uri,
                       headers: HeaderMap,
@@ -392,7 +393,7 @@ pub fn install_public(
                       Query(query): Query<HashMap<String, String>>| {
                     crate::portal::download(app, bound, uri, headers, path, query)
                 },
-            ),
+            )),
         );
     }
     for bound in &routes.portal {
@@ -402,21 +403,23 @@ pub fn install_public(
             bound.route.path,
             on(
                 methods,
-                move |State(app): State<App>,
-                      method: axum::http::Method,
-                      uri: Uri,
-                      headers: HeaderMap,
-                      Path(path): Path<HashMap<String, String>>,
-                      Query(query): Query<HashMap<String, String>>,
-                      body: Bytes| {
-                    let posted = method == axum::http::Method::POST;
-                    page_load::during(
-                        opens_page(bound.route, posted),
-                        crate::portal::dispatch(
-                            app, bound, uri, headers, path, query, body, posted,
-                        ),
-                    )
-                },
+                boxed(
+                    move |State(app): State<App>,
+                          method: axum::http::Method,
+                          uri: Uri,
+                          headers: HeaderMap,
+                          Path(path): Path<HashMap<String, String>>,
+                          Query(query): Query<HashMap<String, String>>,
+                          body: Bytes| {
+                        let posted = method == axum::http::Method::POST;
+                        page_load::during(
+                            opens_page(bound.route, posted),
+                            crate::portal::dispatch(
+                                app, bound, uri, headers, path, query, body, posted,
+                            ),
+                        )
+                    },
+                ),
             ),
         );
     }
@@ -432,7 +435,7 @@ pub fn install_staff(
         let bound = bound.clone();
         router = router.route(
             bound.download.path,
-            get(
+            get(boxed(
                 move |State(app): State<App>,
                       uri: Uri,
                       headers: HeaderMap,
@@ -440,7 +443,7 @@ pub fn install_staff(
                       Query(query): Query<HashMap<String, String>>| {
                     download(app, bound, uri, headers, path, query)
                 },
-            ),
+            )),
         );
     }
     for bound in &routes.staff {
@@ -449,29 +452,31 @@ pub fn install_staff(
             bound.route.path,
             on(
                 browser_methods(bound.route.method),
-                move |State(app): State<App>,
-                      method: axum::http::Method,
-                      uri: Uri,
-                      headers: HeaderMap,
-                      Path(path): Path<HashMap<String, String>>,
-                      Query(query): Query<HashMap<String, String>>,
-                      body: Bytes| {
-                    let posted = method == axum::http::Method::POST;
-                    page_load::during(
-                        opens_page(bound.route, posted),
-                        dispatch(
-                            app,
-                            bound,
-                            uri,
-                            headers,
-                            path,
-                            query,
-                            body,
-                            method == axum::http::Method::HEAD,
-                            posted,
-                        ),
-                    )
-                },
+                boxed(
+                    move |State(app): State<App>,
+                          method: axum::http::Method,
+                          uri: Uri,
+                          headers: HeaderMap,
+                          Path(path): Path<HashMap<String, String>>,
+                          Query(query): Query<HashMap<String, String>>,
+                          body: Bytes| {
+                        let posted = method == axum::http::Method::POST;
+                        page_load::during(
+                            opens_page(bound.route, posted),
+                            dispatch(
+                                app,
+                                bound,
+                                uri,
+                                headers,
+                                path,
+                                query,
+                                body,
+                                method == axum::http::Method::HEAD,
+                                posted,
+                            ),
+                        )
+                    },
+                ),
             ),
         );
     }
