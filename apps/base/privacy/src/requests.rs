@@ -1152,6 +1152,11 @@ impl Privacy {
             // published finishes first, and any later one starts again.
             let people = crate::people::people(tx.sql(), tenant, subject.person).await?;
             person_guard(tx.sql(), tenant, &people, true).await?;
+            if crate::people::merged_since_approval(tx.sql(), tenant, id, &people).await? {
+                return Err(Error::Refused(
+                    "Contacts were merged after this erasure was approved. Record a new erasure request.".into(),
+                ));
+            }
         }
         // A store mounted since the request first ran is asked too: its row
         // goes in first, because `running` needs one per mounted store. A
@@ -1331,12 +1336,14 @@ impl Privacy {
         let before = load(tx.sql(), tenant, id, true).await?;
         if before.kind != RequestKind::Erasure
             || before.status != "verified"
-            || before.approval_awaiting
             || before.version != expected_version
         {
             return Err(Error::Conflict);
         }
-        // One round per version: a retry returns the same round.
+        // One round per revision: an open round is replaced only once a merge
+        // has made it stale.
+        let people = crate::people::people(tx.sql(), tenant, before.person).await?;
+        let revision = crate::people::revision(before.version, &people);
         let round = self
             .engine
             .submit_approval_in(
@@ -1344,7 +1351,7 @@ impl Privacy {
                 scope,
                 crate::approval::ERASURE_CASE,
                 id,
-                &format!("privacy.erasure:{id}:v{}", before.version),
+                &format!("privacy.erasure:{id}:{revision}"),
                 before.approval_request,
             )
             .await?;

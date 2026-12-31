@@ -8,7 +8,7 @@
 //! its transaction until after it commits, so a hold placed meanwhile waits.
 use crate::{
     documents,
-    people::people,
+    people::{merged_since_approval, people},
     requests::{self, RequestKind, RequestView, EXPORT_KIND, STORE_KIND, SUBJECT},
     Privacy, AUDIT_MINIMUM,
 };
@@ -1366,10 +1366,11 @@ impl Privacy {
         for (resumption, request) in open {
             let outcome = Box::pin(self.resume(db, scope, request, minimum)).await;
             let (result, owed) = match &outcome {
-                Ok(answer) => (
+                Ok(Some(answer)) => (
                     serde_json::to_value(answer).map_err(|_| Error::Internal)?,
                     owes(answer),
                 ),
+                Ok(None) => (json!({"merged_since_approval": true}), true),
                 Err(error) => {
                     failed = true;
                     (json!({"error": code(error)}), true)
@@ -1412,14 +1413,16 @@ impl Privacy {
 
     /// One owed cleanup: every store that kept or deferred at the request, as
     /// then, keeping what is still held. The others answered in full and are
-    /// not asked again. Returns what it did and kept.
+    /// not asked again. Returns what it did and kept, or `None`, erasing
+    /// nothing, once a merge has taken the person past what was approved: a
+    /// new request covers them.
     async fn resume(
         &self,
         db: &mut Db,
         scope: &Scope,
         id: i64,
         minimum: &Minimum,
-    ) -> Result<Answer> {
+    ) -> Result<Option<Answer>> {
         let tenant = scope.tenant();
         let (request, people, owing) = {
             let client = db.get().await?;
@@ -1429,6 +1432,9 @@ impl Privacy {
             }
             request.confirmed = requests::confirmed(&**client, tenant, id).await?;
             let people = people(&**client, tenant, request.person).await?;
+            if merged_since_approval(&**client, tenant, id, &people).await? {
+                return Ok(None);
+            }
             let owing: Vec<String> = client
                 .query(
                     &format!(
@@ -1530,7 +1536,7 @@ impl Privacy {
                 .kept
                 .push(Kept::held(requests::REQUEST_KIND, id, hold));
         }
-        Ok(answer)
+        Ok(Some(answer))
     }
 }
 

@@ -29,7 +29,7 @@ from Base and do not import Core.
   a path only for principals the reader may open, and only a provider's own access
   rule decides (`PrincipalProvider::pages`, none by default). Show a principal
   without a page as plain text; Base never builds the path.
-- `accounts_of(client, scope, &people)` returns the active accounts linked to any of
+- `accounts_of(client, scope, &people)` returns every account not yet anonymised, closed ones included, linked to any of
   the given contact IDs (`PrincipalProvider::of_people`, none by default).
 
 `PrincipalKind::Person` is the approved party model's Person; `PrincipalKind::AgentConnection` is a durable AI Connect connection (`core/agent`). `apps/web/examples/p1-seams.rs` demonstrates the behavior.

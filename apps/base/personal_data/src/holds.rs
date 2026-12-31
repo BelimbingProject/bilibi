@@ -23,7 +23,8 @@ pub trait HoldSource: Send + Sync {
 pub trait HoldSession: Send + Sync {
     fn lock<'a>(&'a self, client: &'a Client) -> HandlerFuture<'a, ()>;
     fn unlock<'a>(&'a self, client: &'a Client) -> HandlerFuture<'a, ()>;
-    /// Which of `persons` an active person hold keeps: person ID → hold ID.
+    /// Which of `persons` an active person hold, or a record hold on a
+    /// contact, keeps: person ID → hold ID.
     /// Merged contacts are one person, so a hold on any of their records
     /// answers for all of them, whether it was placed before the merge or
     /// after.

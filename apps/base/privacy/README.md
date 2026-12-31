@@ -32,7 +32,7 @@ Stores, record kinds, grants and the hold guard are contracts in [`base/personal
 
 | Call | Needs | Does |
 | --- | --- | --- |
-| `place_hold(client, scope, target, reason)` | `privacy.hold.manage` | `HoldTarget::Person` or `HoldTarget::Record { kind, id }`. A contact (`person`) record must exist and be visible to the actor, checked after the capability (`NotFound` otherwise; the agent operation names `record_id`); a merged contact is held as its survivor. A hold on a person keeps the whole person: every contact merged into them, before or after the hold, and what belongs to any of them. A record of any other kind is stored as given, since its Records read rule hides closed or soft-deleted records that the store keeps and retention sweeps. A second active hold on the same target is `Conflict`, also when two arrive at once |
+| `place_hold(client, scope, target, reason)` | `privacy.hold.manage` | `HoldTarget::Person` or `HoldTarget::Record { kind, id }`. A contact (`person`) record must exist and be visible to the actor, checked after the capability (`NotFound` otherwise; the agent operation names `record_id`); a merged contact is held as its survivor. A hold on a person, or on any of their contact records, keeps the whole person: every contact merged into them, before or after the hold, and what belongs to any of them. A record of any other kind is stored as given, since its Records read rule hides closed or soft-deleted records that the store keeps and retention sweeps. A second active hold on the same target is `Conflict`, also when two arrive at once |
 | `release_hold(client, scope, id, reason)` | `privacy.hold.manage` | Once. Another tenant's hold is `NotFound` |
 | `holds(client, scope, search, offset, limit)` | `privacy.hold.view` | One page, active first, and the total; `search` matches a hold, person or record ID, a record kind or part of the reason |
 | `hold_history(client, scope, id)` | `privacy.hold.view` | Placed and released events |
@@ -47,7 +47,9 @@ Stores, record kinds, grants and the hold guard are contracts in [`base/personal
 
 ## Requests
 
-**Merged contacts are one person.** Each step reads the surviving contact and all contacts merged into it once (`src/people.rs`, from Base Records) and hands that set to every store, grant and hold ([`People`](../personal_data/README.md#merged-contacts-are-one-person)). Locate, export, erase and holds therefore cover the same records, whichever contact the request was filed under. An account linked to any of them is exported and erased with the person; the request page and the approval name the linked accounts and the merged contacts.
+**Merged contacts are one person.** Each step reads the surviving contact and all contacts merged into it once (`src/people.rs`, from Base Records) and hands that set to every store, grant and hold ([`People`](../personal_data/README.md#merged-contacts-are-one-person)). Locate, export, erase and holds therefore cover the same records, whichever contact the request was filed under. An account linked to any of them is exported and erased with the person; the request page, the approval and the agent's preview name the linked accounts and the merged contacts. A person hold and a record hold on any contact both hold the whole person.
+
+A merge never widens an erasure past its approval. An approval round sent before a merge cannot be decided: send the request for approval again, which replaces the round. A merge after approval stops that request's Run again and owed cleanup, which erase nothing further: record a new erasure request.
 
 **One Workflow flow: `received → verified → approved → running → completed`, or `refused`; a running request whose job gives up becomes `failed` and runs again from there.**
 

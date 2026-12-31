@@ -12,6 +12,7 @@ use bilibi_personal_data::{People, ERASED};
 use bilibi_principal_directory::{DirectoryClient, PrincipalDirectory};
 use bilibi_records::Records;
 use bilibi_tenancy::Scope;
+use sha2::{Digest, Sha256};
 use tokio_postgres::GenericClient;
 
 /// Every contact record of the person `person` belongs to now, in `tenant`:
@@ -44,6 +45,58 @@ pub(crate) async fn people(
         }
     }
     Ok(People::new(survivor, merged))
+}
+
+/// What an approval round decides on: the request's version and, once contacts
+/// are merged, which ones. A merge makes an earlier round stale.
+pub(crate) fn revision(version: i64, people: &People) -> String {
+    if people.merged().is_empty() {
+        return format!("v{version}");
+    }
+    let digest: String = Sha256::digest(people.keys().join(",").as_bytes())
+        .iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("v{version}-{digest}")
+}
+
+/// Whether a contact of `request`'s person was merged after its erasure was
+/// approved, so the person now reaches further than the approval did.
+pub(crate) async fn merged_since_approval(
+    sql: &(impl GenericClient + Sync),
+    tenant: i64,
+    request: i64,
+    people: &People,
+) -> Result<bool> {
+    Ok(sql
+        .query_one(
+            "SELECT EXISTS(SELECT 1 FROM base_privacy_requests q JOIN base_records_redirects r \
+               ON r.tenant_id=q.tenant_id AND r.kind='person' AND r.from_id=ANY($3) AND r.updated_at>q.approved_at \
+             WHERE q.tenant_id=$1 AND q.id=$2)",
+            &[&tenant, &request, &people.keys()],
+        )
+        .await?
+        .get(0))
+}
+
+/// The names that fit in one line of an approval summary, then how many more.
+fn listed(names: &[String]) -> String {
+    let (mut line, mut left) = (String::new(), names.len());
+    for name in names {
+        if !line.is_empty() {
+            if line.len() + name.len() > 1000 {
+                break;
+            }
+            line.push_str(", ");
+        }
+        line.push_str(name);
+        left -= 1;
+    }
+    if left > 0 {
+        line.push_str(&format!(" and {left} more"));
+    }
+    line
 }
 
 /// Who a request reaches, for the person deciding it.
@@ -97,7 +150,7 @@ impl Reach {
                 (false, 1) => "Also exports the linked account",
                 (false, _) => "Also exports the linked accounts",
             };
-            lines.push(("privacy-request-accounts", label, self.accounts.join(", ")));
+            lines.push(("privacy-request-accounts", label, listed(&self.accounts)));
         }
         let (count, names) = &self.merged;
         if *count > 0 {
@@ -109,9 +162,9 @@ impl Reach {
             let value = if names.is_empty() {
                 count.to_string()
             } else if names.len() == *count {
-                names.join(", ")
+                listed(names)
             } else {
-                format!("{} ({count} contacts)", names.join(", "))
+                format!("{} ({count} contacts)", listed(names))
             };
             lines.push(("privacy-request-merged", label, value));
         }

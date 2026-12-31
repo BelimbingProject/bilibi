@@ -382,19 +382,17 @@ async fn main() -> Result<()> {
         .submit_erasure(&mut client, &admin, erasure.id, erasure.version)
         .await?;
     let round = sent.approval_request.ok_or("no approval round")?;
-    let request = format!("Erasure request #{}", sent.id);
     let summary: Vec<(String, String)> = engine
         .approval_detail(db, &second, round)
         .await?
         .summary
         .into_iter()
-        .take(4)
+        .take(3)
         .map(|line| (line.label, line.value))
         .collect();
     ensure(
         summary
             == [
-                ("Request", request.as_str()),
                 ("Person", "Nora Tan"),
                 ("Also erases the linked account", "Nora Tan"),
                 ("Also erases merged contacts", "N. Tan, Nora Tan (Penang)"),

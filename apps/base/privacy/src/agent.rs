@@ -6,9 +6,11 @@
 //! `base.privacy.erasure.decide`, which an independent person's agent may call
 //! with that person's Step-up code.
 use crate::{
-    documents::RequestDocumentError, ConfirmedRecord, HoldTarget, NewRequest, Privacy, RequestKind,
-    RequestView, FIELD_REVEAL, HOLD_MANAGE, HOLD_VIEW, REQUEST_APPROVE, REQUEST_RECEIVE,
-    REQUEST_VIEW, RETENTION_VIEW, STEP_UP_REVEAL,
+    documents::RequestDocumentError,
+    people::{people, Reach},
+    ConfirmedRecord, HoldTarget, NewRequest, Privacy, RequestKind, RequestView, FIELD_REVEAL,
+    HOLD_MANAGE, HOLD_VIEW, REQUEST_APPROVE, REQUEST_RECEIVE, REQUEST_VIEW, RETENTION_VIEW,
+    STEP_UP_REVEAL,
 };
 use bilibi_agent_api::{
     inline_file, inline_file_output,
@@ -313,7 +315,21 @@ impl Write {
                     Self::RunAgain => "Run again",
                     _ => "Refuse",
                 };
-                json!({"summary": format!("{verb} {} request {} for person {} (now {})", request.kind.as_str(), request.id, request.person.get(), request.status), "request": request_json(&request)})
+                let mut summary = format!(
+                    "{verb} {} request {} for person {} (now {})",
+                    request.kind.as_str(),
+                    request.id,
+                    request.person.get(),
+                    request.status
+                );
+                if matches!(self, Self::Approve | Self::Submit | Self::RunAgain) {
+                    let people = people(client, scope.tenant(), request.person).await?;
+                    let reach = Reach::read(&privacy.directory, client, scope, &people).await?;
+                    for (_, label, value) in reach.lines(request.kind) {
+                        summary.push_str(&format!(". {label}: {value}"));
+                    }
+                }
+                json!({"summary": summary, "request": request_json(&request)})
             }
             Self::PlaceHold => {
                 let target = hold_target(input)?;

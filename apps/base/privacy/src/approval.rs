@@ -9,7 +9,7 @@
 //! operator who impersonated them). Privacy keeps the execution: on the final
 //! approval it starts every store's job in the same transaction.
 use crate::{
-    people::{people, Reach},
+    people::{people, revision, Reach},
     requests::{self, RequestKind, RequestView, SUBJECT},
     Privacy, APPROVAL_MANAGE, REQUEST_APPROVE, REQUEST_RECEIVE, REQUEST_VIEW, STEP_UP_ERASURE,
 };
@@ -140,7 +140,7 @@ fn capability(access: ApprovalAccess) -> &'static str {
 /// What Workflow routes on: the request's company and version, whoever
 /// received or verified it (and impersonated them), and the data subject,
 /// whose every contact record and linked account is excluded. The summary
-/// names the request, the person and everything else the erasure reaches.
+/// names the person and everything else the erasure reaches.
 fn routed(request: &RequestView, people: &People, reach: Option<Reach>) -> ApprovalSubject {
     let mut preparers = ApprovalIdentities::default();
     preparers.accounts.extend(
@@ -155,10 +155,9 @@ fn routed(request: &RequestView, people: &People, reach: Option<Reach>) -> Appro
     );
     let mut beneficiaries = ApprovalIdentities::default();
     beneficiaries.people.extend(people.ids());
-    let label = format!("Erasure request #{}", request.id);
     let summary = reach
         .map(|reach| {
-            let mut lines = vec![("Request", label.clone()), ("Person", reach.person.clone())];
+            let mut lines = vec![("Person", reach.person.clone())];
             lines.extend(
                 reach
                     .lines(request.kind)
@@ -177,21 +176,27 @@ fn routed(request: &RequestView, people: &People, reach: Option<Reach>) -> Appro
         .collect();
     ApprovalSubject {
         company: request.company.get(),
-        revision: format!("v{}", request.version),
+        revision: revision(request.version, people),
         facts: BTreeMap::new(),
         preparers,
         beneficiaries,
-        label,
+        label: format!("Erasure request #{}", request.id),
         url: format!("/privacy/requests/{}", request.id),
         summary,
     }
 }
+/// An erasure that can be sent for approval: verified. Workflow refuses a
+/// second round while the open one still has the current revision.
+fn verified(request: &RequestView) -> Result<()> {
+    if request.kind != RequestKind::Erasure || request.status != "verified" {
+        return Err(Error::Conflict);
+    }
+    Ok(())
+}
 /// An erasure that can still be decided: verified, with its round open.
-fn open(request: &RequestView, awaiting: bool) -> Result<()> {
-    if request.kind != RequestKind::Erasure
-        || request.status != "verified"
-        || request.approval_awaiting != awaiting
-    {
+fn open(request: &RequestView) -> Result<()> {
+    verified(request)?;
+    if !request.approval_awaiting {
         return Err(Error::Conflict);
     }
     Ok(())
@@ -249,8 +254,8 @@ impl ApprovalAdapter for Erasures {
             self.authorize_company(sql, scope, request.company.get(), access)
                 .await?;
             match access {
-                ApprovalAccess::Submit => open(&request, false)?,
-                ApprovalAccess::Decide | ApprovalAccess::Recall => open(&request, true)?,
+                ApprovalAccess::Submit => verified(&request)?,
+                ApprovalAccess::Decide | ApprovalAccess::Recall => open(&request)?,
                 _ => {}
             }
             let people = people(sql, scope.tenant(), request.person).await?;
@@ -303,7 +308,7 @@ impl ApprovalAdapter for Erasures {
     ) -> OwnerFuture<'a, ()> {
         Box::pin(async move {
             let request = requests::load(sql, scope.tenant(), subject.id, true).await?;
-            open(&request, true)
+            open(&request)
         })
     }
     fn apply_in<'a>(
@@ -318,7 +323,7 @@ impl ApprovalAdapter for Erasures {
         Box::pin(async move {
             let (tenant, id) = (scope.tenant(), subject.id);
             let before = requests::load(tx.sql(), tenant, id, true).await?;
-            open(&before, true)?;
+            open(&before)?;
             // The round is over whatever its outcome. A rejected or recalled
             // erasure goes back to whoever received it with a new version, so
             // a fresh round can follow; refusing the data subject stays their
