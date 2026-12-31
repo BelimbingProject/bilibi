@@ -8,8 +8,9 @@
 //!    with `actor_role = 'customer'`, and visible via `portal_requests`.
 //! 4. Enforces duplicate open-request refusal per kind and cross-person isolation.
 //!    A person kept as three merged contacts, two with their own sign-in, has
-//!    one list and one open request per kind; another customer, and tenant 2
-//!    where the same IDs are merged differently, stay apart.
+//!    one list, one open request per kind and one rolling 24-hour limit;
+//!    another customer, and tenant 2 where the same IDs are merged differently,
+//!    stay apart.
 //! 5. Enforces the configurable rolling 24-hour rate limit (`privacy.portal.max_requests_per_day`).
 //! 6. Routes a customer-submitted Erasure request into the normal staff
 //!    `received -> verified -> approval` workflow with customer exclusion intact.
@@ -682,6 +683,42 @@ async fn check_merged_contacts(
         );
     }
     println!("ok   two sign-ins of one person submitting at once leave one open request");
+
+    // Mei has submitted two requests in 24 hours, one on each sign-in's contact.
+    // Close them so only the limit (3 by default) can refuse.
+    for id in [submitted.id, portability.id] {
+        privacy
+            .refuse(db.get_mut().await?, admin, id, 0, "Withdrawn by the person")
+            .await?;
+    }
+    // The third is allowed: neither the request staff recorded on 925 nor
+    // tenant 2's requests on the same IDs count. Then both sign-ins are refused.
+    privacy
+        .portal_submit(db.get_mut().await?, &mei, RequestKind::Portability)
+        .await?;
+    for portal in [&mei, &mei_old] {
+        let refused = privacy
+            .portal_submit(db.get_mut().await?, portal, RequestKind::Erasure)
+            .await;
+        assert!(
+            matches!(&refused, Err(Error::Refused(why)) if why.contains("in the last 24 hours")),
+            "{refused:?}"
+        );
+    }
+    // Other people have their own count. Each transaction is dropped, so the
+    // steps after this one start from the same requests.
+    for portal in [other, quiet] {
+        let mut tx = boundary
+            .begin(
+                db.get_mut().await?,
+                portal.mutation_context("privacy.request.portal_submit"),
+            )
+            .await?;
+        privacy
+            .portal_submit_in(&mut tx, portal, RequestKind::Portability)
+            .await?;
+    }
+    println!("ok   merged contacts share one rolling 24-hour limit, other people have their own");
 
     // The other customers still see only their own requests.
     assert_eq!(listed(privacy, db, other).await?, own);

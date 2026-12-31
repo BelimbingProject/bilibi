@@ -382,7 +382,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, PORTAL_DAILY_LIMIT, provenan
     value_type: ValueType::Integer, scopes: &[ScopeKind::Global, ScopeKind::Tenant], default: || json!(portal::PORTAL_DAILY_LIMIT_DEFAULT),
     nullable: false, encrypted: false, minimum: Some(1.0), maximum: Some(50.0), validator: None,
     editor: Some(Editor { group: "Personal data", label: "Portal daily request limit",
-        help: "Maximum self-service personal-data requests one portal customer may submit in a rolling 24-hour window.", capability: Some(REQUEST_APPROVE), reveal_duration_ms: 5_000 }),
+        help: "Personal-data requests one person may submit in the customer portal in any 24 hours. Merged contacts count as one person.", capability: Some(REQUEST_APPROVE), reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, AUDIT_MINIMUM, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Integer, scopes: &[ScopeKind::Company], default: || serde_json::Value::Null,
