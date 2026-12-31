@@ -160,13 +160,73 @@
 /* The pin and tile buttons sit in every sidebar row. Their 24px box set the
  * row to 24px even while the link stayed 14px, which is the loose menu the
  * owner saw; keep the box one line tall, and the full tap target on a coarse
- * pointer. */
+ * pointer.
+ * On a fine pointer the buttons are hidden until the row is hovered, focused
+ * or the page is pinned. They stay out of the row's flow then, so a long name
+ * is not cut by a gap for buttons the person cannot see. Below `lg` there is
+ * no tile button: the workspace shows one tile, and the tile link does nothing. */
 .nav-icon-button {
   height: 1rem;
 }
 
-.app-nav-tile + .app-nav-pin {
-  margin-inline-start: 0.375rem;
+@media (min-width: 1024px) {
+  .app-nav-tile + .app-nav-pin {
+    margin-inline-start: 0.375rem;
+  }
+}
+
+@media (max-width: 1023px) {
+  .app-nav-tile {
+    display: none;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .app-nav-item-row,
+  .app-nav-parent {
+    position: relative;
+  }
+
+  .app-nav-item-row > .nav-icon-button,
+  .app-nav-parent > .nav-icon-button {
+    position: absolute;
+    z-index: 1;
+    inset-block-start: 50%;
+    inset-inline-end: 0;
+    transform: translateY(-50%);
+    pointer-events: none;
+  }
+
+  .app-nav-item-row > .app-nav-tile,
+  .app-nav-parent > .app-nav-tile {
+    inset-inline-end: calc(var(--spacing) * 6 + 0.375rem);
+  }
+
+  .app-nav-item-row:hover > .nav-icon-button,
+  .app-nav-item-row:focus-within > .nav-icon-button,
+  .app-nav-parent:hover > .nav-icon-button,
+  .app-nav-parent:focus-within > .nav-icon-button,
+  .app-nav-pin[data-pinned="true"] {
+    pointer-events: auto;
+  }
+
+  .app-nav-item-row:hover > .app-nav-item,
+  .app-nav-item-row:focus-within > .app-nav-item,
+  .app-nav-parent:hover > .app-nav-parent-link,
+  .app-nav-parent:focus-within > .app-nav-parent-link,
+  .app-nav-item-row[data-nav-pinned="true"] > .app-nav-item,
+  .app-nav-parent[data-nav-pinned="true"] > .app-nav-parent-link {
+    padding-inline-end: calc(var(--spacing) * 6);
+  }
+}
+
+@media (hover: hover) and (pointer: fine) and (min-width: 1024px) {
+  .app-nav-item-row[data-nav-tileable]:hover > .app-nav-item,
+  .app-nav-item-row[data-nav-tileable]:focus-within > .app-nav-item,
+  .app-nav-parent[data-nav-tileable]:hover > .app-nav-parent-link,
+  .app-nav-parent[data-nav-tileable]:focus-within > .app-nav-parent-link {
+    padding-inline-end: calc(var(--spacing) * 12 + 0.375rem);
+  }
 }
 
 .app-nav-pin[data-pinned="true"] {

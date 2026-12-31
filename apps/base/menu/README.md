@@ -23,7 +23,8 @@ navigation in a template.
 - Link a row with `Node::route`, never the item's own `route`. It is `None` for a container and for a page the person may not open, so search, tile pickers and landing-page choices never offer that page.
 - `Requirement::AnyOf` opens a combined page only. Hiding a link is presentation:
   the route and each operation must enforce their own capability.
-- The staff tree's product order is by contributed label, ignoring case, with ties broken by `(order, id)`. See [`base/menu_order`](../menu_order/README.md) for sidebar overrides.
+- Siblings follow the `order` their module declares, then the label ignoring case, then `id`. The portal menu follows `order`, then the label. A tenant's saved order is applied after that and wins ([`base/menu_order`](../menu_order/README.md)).
+- Set `order` beside the neighbouring items. The default is 0, so an item with no `order` sorts first. Core and Administration already name their sequence this way: under Core, Companies and Contacts come before Addresses, Calendar, Documents, Knowledge, Products and Teams, and Reports is last; under Administration, Security comes before Users and the later groups, and System is last. Tenancy's Oversight pages declare that place too, ahead of Tenants.
 - The catalog retains the contributed labels. For display overrides, see [`base/labels`](../labels/README.md).
 - `base/menu` contributes the structural roots (`core`, `admin`, `admin.security`, `admin.system.*`, and the
   Domain roots). Attach to them; do not redefine them.

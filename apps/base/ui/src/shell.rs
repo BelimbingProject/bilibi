@@ -65,12 +65,15 @@ impl NavNode {
     fn contains_active(&self) -> bool {
         self.active || self.children.iter().any(Self::contains_active)
     }
-    fn render(&self, tileable: bool, pinnable: bool, open: bool) -> askama::Result<Html> {
-        let children = navigation_options(&self.children, tileable, pinnable, None)?;
+    fn render(&self, tileable: bool, pinnable: bool) -> askama::Result<Html> {
+        let children = navigation_options(&self.children, tileable, pinnable)?;
+        // Only a group that contains the current page starts open. Every other
+        // group stays as the person left it (`shell.js` reads that memory).
+        // With no menu page active, nothing is forced open.
         Html::render(&NavBranch {
             node: self,
             dom_id: self.id.replace('.', "-"),
-            expanded: self.contains_active() || open,
+            expanded: self.contains_active(),
             children,
             pinnable,
             tileable: tileable && self.route.as_deref() != Some("/workspace"),
@@ -78,30 +81,16 @@ impl NavNode {
     }
 }
 pub fn navigation(nodes: &[NavNode], tileable: bool) -> askama::Result<Html> {
-    // With no page of the menu active (the dashboard and other pages outside
-    // it), open the group that holds the home modules, so they are one click
-    // away. Core is that group.
-    let open = if nodes.iter().any(NavNode::contains_active) {
-        None
-    } else {
-        nodes.iter().position(|node| node.id == "core")
-    };
-    navigation_options(nodes, tileable, true, open)
+    navigation_options(nodes, tileable, true)
 }
 /// The shell's own rows without sidebar-only pin/tile controls, for specimens.
 pub fn navigation_unpinned(nodes: &[NavNode]) -> askama::Result<Html> {
-    navigation_options(nodes, false, false, None)
+    navigation_options(nodes, false, false)
 }
-fn navigation_options(
-    nodes: &[NavNode],
-    tileable: bool,
-    pinnable: bool,
-    open: Option<usize>,
-) -> askama::Result<Html> {
+fn navigation_options(nodes: &[NavNode], tileable: bool, pinnable: bool) -> askama::Result<Html> {
     nodes
         .iter()
-        .enumerate()
-        .map(|(index, node)| node.render(tileable, pinnable, open == Some(index)))
+        .map(|node| node.render(tileable, pinnable))
         .collect()
 }
 #[derive(Template)]

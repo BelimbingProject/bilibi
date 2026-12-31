@@ -245,7 +245,8 @@ pub(crate) fn pages(
             &bound.sections,
         ));
     }
-    // Sections read alphabetically, as the menu does; settings in tab order.
+    // Section rows of one page read alphabetically. The menu itself follows
+    // each item's declared order.
     pages.sort_by_cached_key(|page| {
         let path = if page.location.is_empty() {
             page.label.to_lowercase()

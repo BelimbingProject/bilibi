@@ -738,22 +738,24 @@ pub(super) fn service(
         views: s.get(bilibi_grid::PAGE_VIEWS)?,
     }))))
 }
-macro_rules! route {($id:literal,$path:literal,$operation:literal,$cap:expr,$title:literal)=>{
+macro_rules! route {($id:literal,$path:literal,$operation:literal,$cap:expr,$title:literal,$order:literal)=>{
     inventory::submit! {Contribution::new(ROUTES,$id,Provenance {module:"core/tenant",source:file!(),line:line!()},&Route {company_scope:CompanyScope::Tenant,method:Method::Get,path:$path,service:PAGES,operation:$operation,access:Access::Capability($cap),framed:true})}
-    bilibi_menu::contribute!("core/tenant",bilibi_menu::MenuItem::page($id,$title,$path).under("admin.tenancy").requires(bilibi_menu::Requirement::Capability($cap)));
+    bilibi_menu::contribute!("core/tenant",bilibi_menu::MenuItem::page($id,$title,$path).under("admin.tenancy").requires(bilibi_menu::Requirement::Capability($cap)).order($order));
 };}
 route!(
     "admin.tenancy.oversight",
     "/tenancy/oversight",
     "given",
     bilibi_tenancy::OVERSIGHT_VIEW,
-    "Oversight"
+    "Oversight",
+    8
 );
 route!(
     "admin.tenancy.oversight_received",
     "/tenancy/oversight-received",
     "received",
     OVERSIGHT_READ,
-    "Oversight received"
+    "Oversight received",
+    9
 );
 inventory::submit! {Contribution::new(PAGE_WRITES,PAGES,Provenance {module:"core/tenant",source:file!(),line:line!()},&PageWrites {service:PAGES,contracts:&[("review_grant",UPDATE),("review_revoke",UPDATE),("review_remove",UPDATE),("confirm_grant",UPDATE)],pending:Pending::None})}
