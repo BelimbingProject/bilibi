@@ -122,7 +122,7 @@ On Ubuntu 24.04, the updates were also done by hand on the Software page: an upl
 
 These tests used a certificate Caddy makes itself (`--tls internal`), because the machines had no public address, and x86-64 processors only.
 
-`create` installs Poppler and Bubblewrap for the PDF reader. Where AppArmor 4 is on (Ubuntu, Debian 13), it also loads the profile `/etc/apparmor.d/bilibi`, which lets the Bilibi service build [the reader's sandbox](../apps/base/media/README.md#text-from-an-unsaved-pdf). The server's rule stays on for every other program.
+`create` installs Poppler and Bubblewrap for the PDF reader. Where AppArmor 4 is on (Ubuntu, Debian 13), it also loads the profile `/etc/apparmor.d/bilibi`, which lets the Bilibi service build [the reader's sandbox](../apps/base/media/README.md#text-from-an-unsaved-pdf). The server's rule stays on for every other program. For the reader on a server set up before this, run the [`installer` command](#the-installer-service) of a current release once for each instance.
 
 `create` also installs the PDF engine, Chromium, which makes every PDF that Bilibi prints from a page: sales and warehouse documents, travellers, print previews and privacy certificates. The Bilibi service finds it as `chromium` on its own path, the default of the setting **PDF Chromium executable**.
 
@@ -139,8 +139,6 @@ These tests used a certificate Caddy makes itself (`--tls internal`), because th
 - **The engine keeps its own sandbox** under the service's limits. It writes small settings folders (`.config`, `.cache`) in the instance's `data` folder, its home.
 
 Each system above was tested in a container, not a virtual machine: the package step of this script, then one page printed to a PDF by the instance's kind of service account with no new privileges, with the flags Bilibi uses. On Debian 13 and Ubuntu 24.04 the same print also ran in a systemd unit with the sandbox lines of `bilibi@.service`. A container shares its host's kernel, so Ubuntu's AppArmor rule, SELinux on Rocky Linux, RHEL 10 itself and a reboot were not tested.
-
-On a server set up before this, run the [`installer` command](#the-installer-service) of a current release once for each instance.
 
 ## What the script creates
 
