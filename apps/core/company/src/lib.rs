@@ -61,8 +61,9 @@ pub use hierarchy::{Hierarchy, HierarchyNode};
 // Departments, and the head directory another owner binds (K3).
 pub use departments::{
     available_types as available_department_types, bind_head_directory,
-    create as create_department, list as list_departments, Department, DepartmentSort,
-    HeadCandidate, HeadClient, HeadDirectory, HeadFuture, Outcome as DepartmentOutcome,
+    create as create_department, department_choices, list as list_departments, Department,
+    DepartmentSort, HeadCandidate, HeadClient, HeadDirectory, HeadFuture,
+    Outcome as DepartmentOutcome, DEPARTMENT_PICKER,
 };
 // The company facts and locks other owners' transactions need (K9).
 pub use eligibility::{

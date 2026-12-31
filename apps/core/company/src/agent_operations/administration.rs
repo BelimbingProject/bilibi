@@ -79,6 +79,26 @@ fn list_output() -> Value {
 
 inventory::submit! { Contribution::new(DEFINITIONS, "core/company.administration-agent", Provenance { module: "core/company", source: file!(), line: line!() }, &Definitions {
     operations: &[
+        Operation {
+            key: "core.company.department.choices",
+            title: "Find a department",
+            summary: "List active departments where you have a desk. Omit company_id to use your current desk.",
+            keywords: &["department", "choice", "request"],
+            capability: bilibi_agent_api::SIGNED_IN,
+            input: || json!({"type":"object","properties":{
+                "company_id":{"type":"integer","minimum":1},
+                "search":{"type":"string"}
+            }}),
+            output: || json!({"type":"array","items":{"type":"object","required":["id","name"],
+                "properties":{"id":{"type":"integer"},"name":{"type":"string"}}
+            }}),
+            handler: Handler::Read(&departments::DepartmentChoices),
+            channels: Channels::Only {
+                channels: &[bilibi_tenancy::Channel::Web, bilibi_tenancy::Channel::Api, bilibi_tenancy::Channel::Mcp],
+                reason: "Choosing a department requires a signed-in staff account.",
+            },
+            step_up: &[],
+        },
         Operation { key: DEPARTMENT_LIST, title: "List a company's departments", summary: "Read departments with their type, status, head and version.", keywords: &["department", "division", "head"], capability: crate::VIEW, input: department_list_schema, output: list_output, handler: Handler::Read(&DepartmentList), channels: Channels::Every, step_up: &[] },
         Operation { key: DEPARTMENT_AVAILABLE_TYPES, title: "List available department types", summary: "Read active types that can be added to this company.", keywords: &["department", "type", "add"], capability: crate::UPDATE, input: department_list_schema, output: list_output, handler: Handler::Read(&DepartmentAvailableTypes), channels: Channels::Every, step_up: &[] },
         Operation { key: DEPARTMENT_CREATE, title: "Add a department", summary: "Add one available department type to a writable company.", keywords: &["department", "division", "add"], capability: crate::UPDATE, input: department_create_schema, output: data_output, handler: Handler::SafeWrite(&DepartmentCreate), channels: Channels::Every, step_up: &[] },
