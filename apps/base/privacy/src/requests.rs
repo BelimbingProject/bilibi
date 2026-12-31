@@ -137,6 +137,9 @@ pub struct RequestView {
     /// Failed attempts of the finish step, and the last failure's code.
     pub finish_attempts: i32,
     pub finish_error: Option<String>,
+    /// Queue reference for the current finish attempt, not a public job handle.
+    #[serde(skip)]
+    pub(crate) finish_job: Option<i64>,
     /// An erasure of this person cleared this request's personal text.
     pub erased: bool,
     pub stores: Vec<StoreProgress>,
@@ -161,7 +164,7 @@ fn columns() -> String {
          to_char(approved_at AT TIME ZONE 'UTC',{TIME}) AS approved_at,refused_reason,\
          to_char(failed_at AT TIME ZONE 'UTC',{TIME}) AS failed_at,failure,\
          to_char(completed_at AT TIME ZONE 'UTC',{TIME}) AS completed_at,export_artifact,certificate_artifact,\
-         finish_attempts,finish_error,erased_at IS NOT NULL AS erased,\
+         finish_attempts,finish_error,finish_job_id,erased_at IS NOT NULL AS erased,\
          (status NOT IN ('completed','refused') AND (status = 'failed' OR due_at < clock_timestamp() OR finish_error IS NOT NULL OR EXISTS (\
             SELECT 1 FROM base_privacy_request_stores s WHERE s.request_id=base_privacy_requests.id \
             AND (s.state='pending' OR NOT s.finished) AND s.attempts>0))) AS late"
@@ -197,6 +200,7 @@ fn view(row: &Row) -> Result<RequestView> {
         late: row.get("late"),
         finish_attempts: row.get("finish_attempts"),
         finish_error: row.get("finish_error"),
+        finish_job: row.get("finish_job_id"),
         erased: row.get("erased"),
         stores: Vec::new(),
         confirmed: Vec::new(),

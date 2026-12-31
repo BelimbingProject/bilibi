@@ -401,7 +401,7 @@ pub use execution::{
     ObserverBinding, ObserverService, Outcome, CAPABILITY_POLICIES, ENDINGS, HANDLERS, OBSERVERS,
 };
 pub use store::{
-    cancel_for, health_status, lookup, overdue, resume_for, retry_for, runs_as, states, JobStatus,
-    State,
+    cancel_for, health_status, lookup, overdue, resume_for, retry_for, runs_as, states, user_actor,
+    JobStatus, State,
 };
 pub const SERVICE: &str = "base/queue.store";
