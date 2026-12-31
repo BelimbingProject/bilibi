@@ -208,6 +208,41 @@ function measurePage() {
       add('covered', `${nameOf(el)} is covered by ${where}`);
     }
   }
+
+  // A phone card that links to its own record taps as it, on its padding and its own link,
+  // and a related-record pill on it opens only the related record. A card whose one link is
+  // a pill taps as the pill.
+  if (narrow) {
+    const cardRows = '.flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr[data-phone-row~="card"]';
+    for (const row of [...root.querySelectorAll(cardRows)].filter(shown)) {
+      const links = [...row.querySelectorAll('td:not([data-phone-role="actions"]) :is(a[data-record-link], [data-record-select])')].filter(shown);
+      const pills = links.filter(el => el.closest('[data-related-record]'));
+      const own = links.filter(el => !pills.includes(el));
+      if (!pills.length) continue;
+      row.scrollIntoView({block: 'center', inline: 'nearest'});
+      const opened = (x, y) => {
+        const hit = document.elementFromPoint(x, y);
+        return links.find(link => hit && link.contains(hit)) || hit;
+      };
+      const expect = (what, x, y, wanted) => {
+        const got = opened(x, y);
+        if (wanted.includes(got)) return;
+        const gotName = links.includes(got) ? nameOf(got) : (got ? got.tagName.toLowerCase() + (got.id ? '#' + got.id : '') : 'nothing');
+        add('card-tap', `${row.id || 'card'}: a tap on ${what} opens ${gotName}, not ${wanted.map(nameOf).join(' or ')}`);
+      };
+      const r = row.getBoundingClientRect();
+      const card = own.length ? own : pills;
+      expect('the card', r.left + 3, r.top + 3, card);
+      for (const link of own) {
+        const lr = link.getBoundingClientRect();
+        expect(nameOf(link), lr.left + lr.width / 2, lr.top + lr.height / 2, [link]);
+      }
+      for (const pill of pills) {
+        const pr = pill.getBoundingClientRect();
+        expect(`the ${nameOf(pill)} pill`, pr.left + pr.width / 2, pr.top + pr.height / 2, own.length ? [pill] : pills);
+      }
+    }
+  }
   setScroll(0);
 
   // Clipped text with no ellipsis treatment and no tooltip. Deliberate one-line ellipsis
@@ -254,7 +289,7 @@ function measurePage() {
   for (const el of controls) {
     const min = minimum(el);
     if (!min) continue;
-    const cardLink = el.matches('.flex-table [data-viewport] > table > tbody > tr > td [data-related-record] a[data-record-link]')
+    const cardLink = el.matches('.flex-table [data-viewport] > table > tbody > tr:not([data-phone-row~="opens"]) > td [data-related-record] a[data-record-link]')
       && getComputedStyle(el, '::after').position === 'absolute';
     const factTrigger = el.matches('[data-fact] > dd > [data-hook^="Inline"] [data-role="trigger"]')
       && getComputedStyle(el, '::before').position === 'absolute';

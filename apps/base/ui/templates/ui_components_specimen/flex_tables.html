@@ -16,6 +16,8 @@
 {% call ui::card(id="sample-flex-phone-cards-card", inner_class="p-0") %}{{ flex.phone_cards }}{% endcall %}
 <p class="text-xs text-ink-muted">Phone cards where row forms and buttons live in an ordinary column.</p>
 {% call ui::card(id="sample-flex-phone-column-actions-card", inner_class="p-0") %}{{ flex.phone_column_actions }}{% endcall %}
+<p class="text-xs text-ink-muted">Phone cards with a related record: a card that links to its own record opens it, and only its pill opens the customer. A card with no link of its own opens its pill.</p>
+{% call ui::card(id="sample-flex-phone-related-pills-card", inner_class="p-0") %}{{ flex.phone_related_pills }}{% endcall %}
 <p class="text-xs text-ink-muted">Searchless filter toolbar with an active date chip (shares one row with Filters on a phone).</p>
 {{ toolbar_searchless }}
 <p class="text-xs text-ink-muted">Numeric filter toolbar: empty and populated states keep each field name visible beside its value.</p>

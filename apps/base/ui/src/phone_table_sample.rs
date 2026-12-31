@@ -1,7 +1,8 @@
 //! Phone-table specimens for [`FlexTable::phone_table`]: a 3-column trial
 //! balance that fits 360 px and 390 px without sideways scrolling, and a
 //! 7-column aged receivables table whose first column freezes while the ageing
-//! buckets swipe sideways.
+//! buckets swipe sideways. Phone cards with row actions in a column and with a
+//! related-record pill sit here too.
 use crate::flex_table::{Cell, ColumnType, FlexColumn, FlexRow, FlexTable};
 use crate::{Html, RecordLink};
 
@@ -385,5 +386,63 @@ pub(crate) fn column_actions(id: &str, event: &str, framed: bool) -> askama::Res
     table.event = event;
     table.framed = framed;
     table.caption = "Requests with column actions";
+    Html::render(&table)
+}
+
+/// Phone cards holding a related-record pill. The first row links to its own
+/// record, so its card, number and subject open that record and only the pill
+/// opens the customer. The second row has no page of its own, so its whole
+/// card taps as the pill.
+pub(crate) fn related_pills(id: &str, event: &str, framed: bool) -> askama::Result<Html> {
+    let columns = vec![
+        FlexColumn::new("subject", "subject", "Subject").unsortable(),
+        FlexColumn::new("status", "status", "Status").unsortable(),
+        FlexColumn::new("number", "number", "Number").unsortable(),
+        FlexColumn::new("customer", "customer", "Customer").unsortable(),
+    ];
+    let pill = |row: &str, customer: &str, name: &str| {
+        Html::render(&crate::RelatedRecord::new(
+            format!("{id}-{row}-customer"),
+            "core/company",
+            customer,
+            crate::RecordState::Named {
+                label: name.into(),
+                href: Some(format!("#{id}-customer-{customer}")),
+            },
+        ))
+    };
+    let rows = vec![
+        FlexRow::new("1")
+            .slot(
+                "subject",
+                Html::render(&RecordLink {
+                    workspace: false,
+                    kind: "sample",
+                    record_id: "1042",
+                    href: &format!("#{id}-case-1042"),
+                    class: "font-medium text-ink-strong hover:underline",
+                    body: Html::text("Delivery arrived damaged"),
+                })?,
+            )
+            .slot(
+                "status",
+                crate::status_badge(crate::BadgeKind::Warning, "Open"),
+            )
+            .cell("number", Cell::text("CS-1042"))
+            .slot("customer", pill("1", "7", "Acme Holdings")?),
+        FlexRow::new("2")
+            .cell("subject", Cell::text("Call taken at reception"))
+            .slot(
+                "status",
+                crate::status_badge(crate::BadgeKind::Success, "Closed"),
+            )
+            .cell("number", Cell::text("CL-88"))
+            .slot("customer", pill("2", "9", "Nusantara Trading")?),
+    ];
+    let mut table = FlexTable::new(id, columns, rows)
+        .phone_columns(&["subject", "status", "number", "customer"]);
+    table.event = event;
+    table.framed = framed;
+    table.caption = "Cases with a customer";
     Html::render(&table)
 }

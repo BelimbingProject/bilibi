@@ -17,7 +17,7 @@
 use crate::flex_table::{ColumnType, FlexColumn, FlexRow, FlexTable};
 use crate::markup::{
     find_tag_end, has_action_control, has_action_link, has_connection_status, has_switch_control,
-    opens_record as cell_opens_record, RowActions,
+    opens_own_record, opens_record as cell_opens_record, RowActions,
 };
 use crate::Html;
 
@@ -500,8 +500,10 @@ impl<'a> FlexTable<'a> {
     }
 
     /// What a row's phone card holds, as the words its grid is styled by:
-    /// `card`, then `select`, `status` and `inline` (icon actions on the name's
-    /// line). `None` for a table that stays a table on a phone.
+    /// `card`, then `select`, `status`, `inline` (icon actions on the name's
+    /// line) and `opens` (a shown cell links to the row's own record, so a
+    /// related-record pill beside it taps only as itself). `None` for a table
+    /// that stays a table on a phone.
     pub fn phone_row(&self, row: &FlexRow, columns: &[PhoneColumn]) -> Option<String> {
         if self.phone_table || columns.is_empty() {
             return None;
@@ -518,6 +520,16 @@ impl<'a> FlexTable<'a> {
         }
         if self.actions && row.phone_actions() == RowActions::Inline {
             parts.push_str(" inline");
+        }
+        let opens = self.columns.iter().zip(columns).any(|(column, at)| {
+            matches!(at.role, Some(role) if !role.is_actions())
+                && row
+                    .slots
+                    .get(&column.id)
+                    .is_some_and(|slot| opens_own_record(slot.as_str()))
+        });
+        if opens {
+            parts.push_str(" opens");
         }
         Some(parts)
     }
