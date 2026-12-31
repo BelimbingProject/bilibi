@@ -12,7 +12,8 @@
 //! - a review card opened to reject cannot be turned into an approval;
 //! - the To do list offers the AI no approval step;
 //! - the AI may still reject, with its person's code;
-//! - the person approves on that page by typing the phrase.
+//! - the person approves on that page by typing the phrase, and the page then
+//!   says whether the erasure has started, finished or stopped.
 //!
 //! Environment: BILIBI_DISPOSABLE_ERASURE_PERSON=yes, DATABASE_URL and a free
 //! APP_ORIGIN such as http://127.0.0.1:4311. Run it with `seed` first.
@@ -569,7 +570,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             && !html(&open).contains(&format!("value=\"{phrase}\"")),
         &phrase,
     );
-    ask(
+    let approved = ask(
         &mut socket,
         json!({"type":"event","request_id":12,"target":"page","payload":{"type":format!("approval.{DECIDE}"),"reason":"","deletion_phrase":phrase}}),
     )
@@ -580,6 +581,41 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         saved == ("approved".into(), 1),
         format!("{saved:?}"),
     );
+    run.expect(
+        "the page says the erasure has started",
+        approved.to_string().contains("The erasure has started."),
+        "The erasure has started.",
+    );
+    // No worker runs here, so the later states are the request's own row.
+    for (request, says) in [
+        (
+            "status='failed',failed_at=now(),failure='discarded_store_failed'",
+            "The erasure stopped before it finished, so some data may remain.",
+        ),
+        (
+            "status='completed',failed_at=NULL,failure=NULL,completed_at=now()",
+            "The erasure is finished.",
+        ),
+    ] {
+        db.get()
+            .await?
+            .execute(
+                &format!("UPDATE base_privacy_requests SET {request} WHERE tenant_id=1 AND approval_request=$1"),
+                &[&round],
+            )
+            .await?;
+        db.release();
+        let page = ask(
+            &mut socket,
+            json!({"type":"mount","request_id":13,"path":format!("/workflow/approvals/{round}"),"params":{}}),
+        )
+        .await?;
+        run.expect(
+            &format!("opened later, it says: {says}"),
+            html(&page).contains(says) && !html(&page).contains("The erasure has started."),
+            says,
+        );
+    }
     let kept: i64 = db
         .get()
         .await?

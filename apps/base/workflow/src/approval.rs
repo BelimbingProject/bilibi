@@ -111,6 +111,14 @@ impl ApprovalOutcome {
 }
 /// Names what an approval deletes for good, as its approval page shows it.
 pub type DeletionName = fn(&ApprovalSubject) -> String;
+/// What has happened to a permanent deletion since it was approved, each with
+/// one short line for its approval page: the state, then where to see more.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeletionProgress {
+    Started(String),
+    Finished(String),
+    Stopped(String),
+}
 /// Bind one adapter during the owner's service installation. Every call uses
 /// the handed connection. `apply_in` calls the owner's existing `_in` methods,
 /// opens no transaction, performs no external I/O and captures each change once.
@@ -145,6 +153,18 @@ pub trait ApprovalAdapter: Send + Sync {
     /// out when the deletion can be undone.
     fn permanent_deletion(&self, _case: &str) -> Option<DeletionName> {
         None
+    }
+
+    /// Where an approved `permanent_deletion` stands now, read from the owner's
+    /// own record. The approval page says it above the record. Called after
+    /// `inspect` has allowed the reader.
+    fn deletion_progress<'a>(
+        &'a self,
+        _sql: &'a Transaction<'_>,
+        _scope: &'a Scope,
+        _subject: &'a Subject,
+    ) -> OwnerFuture<'a, Option<DeletionProgress>> {
+        Box::pin(async { Ok(None) })
     }
 
     /// Facts shown after the summary on the approval page only: no agent read,

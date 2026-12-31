@@ -293,6 +293,14 @@ impl Engine {
         } else {
             Vec::new()
         };
+        let deletion = if show_current
+            && saved.state == "approved"
+            && adapter.permanent_deletion(case.key).is_some()
+        {
+            adapter.deletion_progress(sql, &scope, &subject).await?
+        } else {
+            None
+        };
         let summary = if current { facts.summary } else { Vec::new() };
         let rows=sql.query("SELECT id,event,actor,impersonator,detail,to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') FROM base_workflow_approval_events WHERE tenant_id=$1 AND request_id=$2 AND id>$3 ORDER BY id LIMIT $4",&[&scope.tenant(),&id,&after,&(limit+1)]).await?;
         let events=rows.iter().take(limit as usize).map(|r|json!({"id":r.get::<_,i64>(0),"event":r.get::<_,String>(1),"actor":r.get::<_,i64>(2),"impersonator":r.get::<_,Option<i64>>(3),"detail":r.get::<_,Value>(4),"at":r.get::<_,String>(5)})).collect::<Vec<_>>();
@@ -329,6 +337,7 @@ impl Engine {
             label: facts.label,
             summary,
             page_facts,
+            deletion,
             request: saved,
             events,
             next_cursor,

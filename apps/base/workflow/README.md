@@ -685,6 +685,7 @@ Leave out what the case does not use. These defaults refuse:
 - **`candidate_scope`** gives the other account's own live scope for `candidate` and `cover_candidate`, or `None` when it cannot sign in now.
 - **`approval_warning`** says, beside Approve on the approval page, what approving does that cannot be taken back. By default nothing is said.
 - **`permanent_deletion`** is for a case whose approval deletes something nothing can bring back. It returns how to name what goes, and every approving decision then [needs a person to type that name](#approving-a-permanent-deletion). Leave it out when the deletion can be undone. By default no phrase is asked.
+- **`deletion_progress`** says where that deletion stands once it is approved: started, finished or stopped, in one short line that also says where to see more. Read it from your own record. Without it the page says only "Approved".
 - **`approval_page_facts`** adds facts after the summary on the approval page only. Agent reads, decision previews and stored reviews do not carry them, so put free personal text here rather than in the summary. By default there are none.
 - **The approval page** is headed by the subject's `label` and, while the request waits, says next to the decision buttons how many approvals it needs.
 - **`ApprovalPolicy::one_seat`** builds a `default_policy` with one step and one approver, who is never the person that prepared the record.
@@ -781,6 +782,7 @@ One entry decides. The dialog on `/workflow/approvals/{id}` takes the reason, th
 - **Where it is checked:** in the decision's own transaction, before the 2FA check, on every approving vote of every step. The page's own check is only a help. Rejecting and recalling ask for no phrase.
 - **What matches:** letter case and spacing make no difference. A missing or different phrase is refused, spends no code, and keeps the reason and what was typed. A mistyped 2FA code keeps them too.
 - **An AI connection cannot type it or approve,** at any permission level and through any door. Its plan, commit and review card are refused with the link to the approval page, and its To do list offers no step for it. It may still reject or recall.
+- **After the approval** the page says what happened to the deletion, above the record: started, finished or stopped, as the owner's `deletion_progress` reads it each time the page opens.
 - **The phrase is not kept.** It travels on the request's scope (`Scope::presenting_deletion_phrase`), never in the vote, so no record, receipt or log holds it.
 
 `cargo run -p bilibi-web --example erasure-needs-person-walkthrough` (run `seed` first) proves it over `/mcp`, `/api/v1` and a review card on a disposable database.

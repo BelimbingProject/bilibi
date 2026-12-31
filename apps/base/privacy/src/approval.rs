@@ -21,8 +21,8 @@ use bilibi_personal_data::People;
 use bilibi_tenancy::{AccountIdentity, Authentication, PartyProofs, Scope};
 use bilibi_workflow::{
     ApprovalAccess, ApprovalAdapter, ApprovalCase, ApprovalDecisionAction, ApprovalIdentities,
-    ApprovalOutcome, ApprovalPolicy, ApprovalSubject, ApprovalSummary, DeletionName, OwnerFuture,
-    Subject,
+    ApprovalOutcome, ApprovalPolicy, ApprovalSubject, ApprovalSummary, DeletionName,
+    DeletionProgress, OwnerFuture, Subject,
 };
 use std::{collections::BTreeMap, sync::Arc};
 use tokio_postgres::Transaction;
@@ -241,6 +241,30 @@ impl ApprovalAdapter for Erasures {
         Some(|subject| {
             let person = subject.summary.iter().find(|line| line.label == PERSON);
             person.map_or(&subject.label, |line| &line.value).clone()
+        })
+    }
+    fn deletion_progress<'a>(
+        &'a self,
+        sql: &'a Transaction<'_>,
+        scope: &'a Scope,
+        subject: &'a Subject,
+    ) -> OwnerFuture<'a, Option<DeletionProgress>> {
+        Box::pin(async move {
+            let request = requests::load(sql, scope.tenant(), subject.id, false).await?;
+            Ok(match request.status.as_str() {
+                "approved" | "running" => Some(DeletionProgress::Started(
+                    "The erasure has started. Request details shows its progress, then the certificate."
+                        .into(),
+                )),
+                "completed" => Some(DeletionProgress::Finished(
+                    "The erasure is finished. Request details has the certificate.".into(),
+                )),
+                "failed" => Some(DeletionProgress::Stopped(
+                    "The erasure stopped before it finished, so some data may remain. Request details shows why and how to run it again."
+                        .into(),
+                )),
+                _ => None,
+            })
         })
     }
     fn approval_page_facts<'a>(

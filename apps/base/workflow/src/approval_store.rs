@@ -613,6 +613,8 @@ pub struct ApprovalHistory {
     pub summary: Vec<crate::ApprovalSummary>,
     #[serde(skip)]
     pub(crate) page_facts: Vec<crate::ApprovalSummary>,
+    #[serde(skip)]
+    pub(crate) deletion: Option<crate::DeletionProgress>,
     pub request: ApprovalRequest,
     pub events: Vec<Value>,
     pub next_cursor: Option<i64>,
