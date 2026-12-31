@@ -1417,7 +1417,9 @@
     // Every ancestor branch of the current page opens on each page visit so the
     // highlighted entry is always in view, even if the reader closed that
     // section earlier. Closing an active section still holds during the current
-    // visit, while all other sections follow the reader's saved open/closed state.
+    // visit, while all other sections follow the reader's saved open/closed
+    // state. A group with no saved state stays closed, including on the
+    // dashboard, where no menu page is active.
     applyNavBranches() {
       const visitKey = this.currentNavVisitKey();
       if (visitKey !== this.navVisitKey) {
@@ -1739,6 +1741,11 @@
         pin.disabled = this.impersonating;
         pin.setAttribute('aria-disabled', String(this.impersonating));
         pin.dataset.pinned = String(pinned);
+        const row = pin.closest('.app-nav-item-row, .app-nav-parent');
+        if (row) {
+          if (pinned) row.dataset.navPinned = 'true';
+          else delete row.dataset.navPinned;
+        }
         pin.setAttribute('aria-pressed', String(pinned));
         pin.title = `${pinned ? 'Unpin' : 'Pin'} ${pin.getAttribute('aria-label')?.replace(/^(Pin|Unpin) /, '')}`;
       }

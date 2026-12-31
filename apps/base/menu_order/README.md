@@ -4,7 +4,7 @@
 
 **Not for:** granting access, changing menu IDs, ordering the customer portal, or editing a menu in a separate screen.
 
-A tenant override stores item IDs for one parent (the empty parent is the root). Listed items come first in the saved order. Unlisted or newly contributed siblings follow in the [product order](../menu/README.md). Missing and moved items are ignored. The shell filters by each reader's current permissions before applying the order, so an override cannot expose a hidden item.
+A tenant override stores item IDs for one parent (the empty parent is the root). Listed items come first in the saved order. Unlisted or newly contributed siblings follow in the [product order](../menu/README.md) (declared `order`, then the label). Missing and moved items are ignored. The shell filters by each reader's current permissions before applying the order, so an override cannot expose a hidden item.
 
 | Agent operation | Purpose |
 | --- | --- |

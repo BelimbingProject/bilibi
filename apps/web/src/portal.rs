@@ -714,10 +714,9 @@ fn ids(nodes: &[menu::Node], into: &mut BTreeSet<&'static str>) {
     }
 }
 
-/// Depth-first, the pages of the portal menu as one list of links. A portal
-/// menu is a short list its owners arrange, so siblings follow their
-/// `order` (then label), not the staff menu's alphabetical rule. A `hidden`
-/// item is left out with the items under it.
+/// Depth-first, the pages of the portal menu as one list of links. Siblings
+/// follow their `order`, then the label. The staff menu uses that key and
+/// then the id. A `hidden` item is left out with the items under it.
 fn flatten(nodes: &[menu::Node], hidden: &BTreeSet<&str>, links: &mut Vec<PortalLink>) {
     let mut nodes: Vec<&menu::Node> = nodes.iter().collect();
     nodes.sort_by_key(|node| (node.item.item.order, node.item.item.label.to_lowercase()));

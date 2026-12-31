@@ -943,12 +943,12 @@ impl UserService {
     }
 }
 
-/// Every contributed menu page whose requirement `decide` allows and that
-/// sits under no refused container, in the order the navigation shows them
-/// (siblings by `(order, id)`, children under their parent). A refused page
-/// is not listed, but its children still are. The same reading as
-/// `bilibi_menu::Menu::visible_tree`, over the inventory the catalog is
-/// built from, since a module cannot hold the host's installed catalog.
+/// Every contributed menu page whose requirement `decide` allows and that sits
+/// under no refused container, in product order (siblings by `order`, label,
+/// `id`; children under their parent; tenant order is applied later by the
+/// shell). A refused page is not listed, though its children still are. The
+/// same reading as `bilibi_menu::Menu::visible_tree`, over the inventory the
+/// catalog is built from, since a module cannot hold the host's catalog.
 fn reachable_pages(decide: &dyn Fn(&str) -> bool) -> Vec<LandingPage> {
     use bilibi_menu::MenuItem;
     let mut items: Vec<&'static MenuItem> = inventory::iter::<bilibi_module_registry::Contribution>
@@ -956,7 +956,7 @@ fn reachable_pages(decide: &dyn Fn(&str) -> bool) -> Vec<LandingPage> {
         .filter(|entry| entry.consumer == bilibi_menu::ITEMS)
         .filter_map(|entry| entry.get::<MenuItem>().ok())
         .collect();
-    items.sort_by_key(|item| (item.order, item.id));
+    items.sort_by_key(|item| (item.order, item.label.to_lowercase(), item.id));
     let ids: BTreeSet<&str> = items.iter().map(|item| item.id).collect();
     fn walk(
         items: &[&'static bilibi_menu::MenuItem],

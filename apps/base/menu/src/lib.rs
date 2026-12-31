@@ -409,8 +409,13 @@ fn build(items: &[Item], parent: Option<&str>, decide: &dyn Fn(&str) -> bool) ->
             })
         })
         .collect();
-    // Source siblings sort by label; the stable sort keeps `(order, id)` ties.
-    nodes.sort_by_key(|node| node.item.item.label.to_lowercase());
+    // Siblings follow the order their module declared, then the label, then
+    // the id. The portal menu uses the same key. A tenant order is applied
+    // later, over this tree, and that saved order wins.
+    nodes.sort_by_key(|node| {
+        let item = node.item.item;
+        (item.order, item.label.to_lowercase(), item.id)
+    });
     nodes
 }
 fn prune(nodes: Vec<Node>) -> Vec<Node> {

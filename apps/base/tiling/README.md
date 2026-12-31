@@ -39,10 +39,7 @@ open shows the refusal instead of a frame.
   through them and then leaves; within the workspace Back arrives as a params
   update (`data-history="params"`) and the tree read back is reconciled with
   the one on screen, so frames that stay keep their documents.
-- **Narrow screens** (below `lg`) show the focused tile alone with a tab strip
-  above to switch; the tree is kept, so widening restores the tiling. The
-  sidebar's tile control opens the page normally there (`assets/shell.js`).
-  The AI tag still opens the workspace: the chat tile is one tab.
+- **Narrow screens** (below `lg`) show the focused tile alone with a tab strip above to switch; the tree is kept, so widening restores the tiling. Sidebar rows have no tile button there (`apps/base/ui/assets/css/navigation.css`), and a pinned page's tile control opens the page normally (`assets/shell.js`). The AI tag still opens the workspace: the chat tile is one tab.
 
 ## The chat tile and showing a page
 
