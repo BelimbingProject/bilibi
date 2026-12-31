@@ -56,11 +56,9 @@ An update also brings the service files, server commands, backup job and install
 | End of the copy step, before the pause | `prepare` | Copies the files where only root can write, checks their proofs, unpacks them and installs missing packages |
 | Switch step, service stopped | `apply` | Leaves the files alone when another instance installed newer ones since `prepare`. Otherwise keeps the files in place in `previous.tar`, then runs the new release's own script to install its files |
 | Switching back | `undo` | Puts the kept files back |
-| After the install result is committed | `finalize` | Clears the prepared files and the rollback copy |
+| After a successful install is committed, if `prepare` reported ready | `finalize` | Clears the prepared files and the rollback copy |
 
-Channel approval applies once the server tools support it. Cleanup also requires an installer that calls `finalize`.
-
-The app and the installer hand over files and never say which publisher to trust: root reads the tag from its own `release-state.json` and compares the trust policy with the one [a person accepted](../../docs/server-install.md#updates-also-bring-the-server-files). A problem with the server files never stops the update; `server_tools` in the copy and switch steps, and the job's message, say what happened. Undo of a finished install leaves the server files at the newer set. The code is `src/server_tools.rs` and `scripts/lib/server-tools.sh`.
+Root reads the tag for the accepted channel from its own `release-state.json`. See [server file approval](../../docs/server-install.md#updates-also-bring-the-server-files) for what the operator confirms. The copy and switch steps record server file problems in `server_tools` and the job message. Cleanup requires a running installer and server tools that both support `finalize`. The installer logs a `finalize` error after the job has finished. The code is `src/server_tools.rs` and `scripts/lib/server-tools.sh`.
 
 ### "Switch as soon as it is ready" or "ask me first"
 

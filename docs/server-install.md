@@ -242,6 +242,8 @@ Staging is optional. When used, install and check the exact GitHub asset there f
 
 **After the first release, the owner does this from the Software page or the root-only server command**, and the on-demand installer service does the work: copy and check, pause, back up, update the database, switch, check, and switch back by itself when the check fails. The page also offers Undo. For an instance with a pinned stable application source, run `sudo bilibi update <instance> [--to X.Y.Z]` from an interactive server terminal. The command lists compatible releases from the pinned repository, shows the same review, asks for the installation owner's fresh 2FA code, queues the same operation and follows every step. By default it selects the newest published stable application release if it is newer than the running release from that repository. Use `--to X.Y.Z` to select the stable release tagged `app-vX.Y.Z` (or legacy `setup-vX.Y.Z`). Either selection requires a fresh, complete release listing and exactly one compatible asset for the selected tag. For Undo, `sudo bilibi update <instance> --undo` reviews and follows Undo. There is no flag to skip 2FA, proof verification or backup. What each step does, and what Undo loses, is in [`apps/installer/README.md`](../apps/installer/README.md).
 
+The server update script uses `/bin/bash` and searches for commands in `/usr/sbin:/usr/bin:/sbin:/bin` during updates and server file refreshes.
+
 The installer records the admitted tag and digest before copying a numbered release. A failure after that write consumes the tag. Fix the cause and publish a new application tag.
 
 The first release has no program to ask through, so `release` puts a published application archive in service from the terminal. First run `trust` once, after `create` and before any release. It pins one proof method, repository name and immutable number, workflow identity and minimum tag for that instance; the minimum tag is `app-vX.Y.Z` (or legacy `setup-vX.Y.Z`) or `nightly-YYYY-MM-DD[-HHMM]` and fixes the instance's channel:
@@ -357,13 +359,13 @@ The script verifies the installer against the named instance’s pin, installs a
 The settings in `env`, your own systemd drop-ins and the Caddy site files stay as they are.
 
 - **A server set up before this needs the `installer` command once,** with the script and installer of a current release, for each instance. Software › Releases says so until it is done.
-- **If the update goes back during the switch or health check, the server files go back too.** Once the install result is committed, the installer asks root to discard the rollback copy. Cleanup applies once both the server tools and installer support it. When only the server files cannot be updated, the release still goes in, the old files stay, and the job result says why.
+- **If the update goes back during the switch or health check, the installer also rolls back the server files.** Undo of a finished update keeps the newer server files. See the [installer's server file steps](../apps/installer/README.md#server-files) for when it discards the rollback copy. When only the server files cannot be updated, the release still goes in, the old files stay, and the job result says why.
 - **Several instances share these files.** The newest set stays; an instance on an older release never brings older files back.
 - **An uploaded release** brings them when you also choose `bilibi-server-tools.tar.gz` and the `bilibi-installer` file under **Server files**.
 
-These files run as root, so root checks each one against the publisher and key accepted when a person last ran `installer`. Once the server tools support channel approval, root also checks the accepted channel. If you change the publisher, key or channel in Bilibi, run `installer` to confirm it for server updates. Raising the minimum tag within the accepted channel needs no new confirmation.
+These files run as root. Running `installer` as root approves the instance's release proof method, repository, workflow and operator key if one is in use. This keeps a change to Release trust in Software from granting a new publisher root access. With server tools that support channel approval, root also approves the channel. If you change any of these in Bilibi, run `installer` again to approve the change for server file updates. Once the channel is approved, raising the minimum tag within it needs no new confirmation.
 
-An older approval can take its channel from the original command-line trust record. If you replaced that record in Software before this change, run `installer` once to confirm the current channel. Application releases can still be installed while server files await confirmation.
+An approval that predates channel approval can take its channel from the original command-line trust record. If the instance still has an older approval and you replaced its trust record in Software, run `installer` once to confirm the current channel. Application releases can still be installed while server files await confirmation.
 
 ### How it starts
 
