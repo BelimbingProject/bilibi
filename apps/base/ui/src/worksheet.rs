@@ -17,6 +17,11 @@
 //! row through cell edits, row duplication, and undo/redo; newly created rows
 //! (from the ghost row or paste overflow) have none. Servers must
 //! validate every metadata value like any other untrusted browser input.
+//!
+//! A worksheet saves in one of two ways. [`Worksheet::new`] saves by itself
+//! in the background, through its event. [`Worksheet::in_form`] is part of a
+//! form that is not saved yet: its rows wait in a hidden field of that form
+//! and travel with the form's own submit (`README.md`, Worksheet in a form).
 use askama::Template;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
@@ -182,6 +187,27 @@ impl WorksheetRow {
         self.cells.get(key).map(String::as_str).unwrap_or("")
     }
 
+    /// The rows a save carries (the autosave `rows` value, or the field of a
+    /// worksheet [in a form](Worksheet::in_form)), or `None` when the text is
+    /// not that shape. Every value is still untrusted browser input.
+    pub fn parse_rows(rows: &str) -> Option<Vec<Self>> {
+        let parsed: Vec<BTreeMap<String, serde_json::Value>> = serde_json::from_str(rows).ok()?;
+        parsed
+            .into_iter()
+            .map(|fields| {
+                let mut row = Self::new();
+                for (key, value) in fields {
+                    if key == "_meta" {
+                        row.meta = serde_json::from_value(value).ok()?;
+                    } else {
+                        row.cells.insert(key, value.as_str()?.to_owned());
+                    }
+                }
+                Some(row)
+            })
+            .collect()
+    }
+
     pub fn meta_json(&self) -> String {
         if self.meta.is_empty() {
             String::new()
@@ -247,6 +273,9 @@ impl WorksheetSummaryRow {
 pub struct Worksheet {
     pub id: String,
     pub event: String,
+    /// Name of the form field that carries the rows, set by
+    /// [`Worksheet::in_form`]; empty for a worksheet that saves by itself.
+    pub form_field: String,
     /// Version of the stored rows, echoed on save even after a reconnect.
     pub revision: String,
     pub columns: Vec<WorksheetColumn>,
@@ -257,6 +286,7 @@ pub struct Worksheet {
     pub places: u32,
     pub readonly: bool,
     pub min_rows: usize,
+    /// Most rows the sheet holds, typed or pasted (default 100).
     pub max_rows: usize,
 }
 
@@ -270,6 +300,7 @@ impl Worksheet {
         Self {
             id: id.into(),
             event: event.into(),
+            form_field: String::new(),
             revision: String::new(),
             columns,
             rows,
@@ -280,6 +311,23 @@ impl Worksheet {
             min_rows: 0,
             max_rows: 100,
         }
+    }
+
+    /// A worksheet inside a form that is saved by the form's own button. It
+    /// sends nothing and reports nothing as saved: the rows wait in a hidden
+    /// field named `field`, in the shape of the autosave `rows` value, and
+    /// reach the owner with the form's other values. Read them with
+    /// [`WorksheetRow::parse_rows`], and render them again when the save is
+    /// refused.
+    pub fn in_form(
+        id: impl Into<String>,
+        field: impl Into<String>,
+        columns: Vec<WorksheetColumn>,
+        rows: Vec<WorksheetRow>,
+    ) -> Self {
+        let mut sheet = Self::new(id, "", columns, rows);
+        sheet.form_field = field.into();
+        sheet
     }
 
     /// Check the submitted revision before writing. Return
@@ -313,6 +361,33 @@ impl Worksheet {
         self
     }
 
+    pub fn max_rows(mut self, max_rows: usize) -> Self {
+        self.max_rows = max_rows;
+        self
+    }
+
+    /// The rows as a save carries them, for the form field before the
+    /// browser takes it over.
+    pub fn rows_json(&self) -> String {
+        let rows: Vec<serde_json::Value> = self
+            .rows
+            .iter()
+            .map(|row| {
+                let mut fields: serde_json::Map<String, serde_json::Value> = self
+                    .columns
+                    .iter()
+                    .filter(|col| !col.kind.is_computed())
+                    .map(|col| (col.key.clone(), row.value(&col.key).into()))
+                    .collect();
+                if !row.meta.is_empty() {
+                    fields.insert("_meta".into(), serde_json::json!(row.meta));
+                }
+                fields.into()
+            })
+            .collect();
+        serde_json::Value::from(rows).to_string()
+    }
+
     pub fn columns_json(&self) -> String {
         serde_json::to_string(&self.columns).unwrap_or_else(|_| "[]".into())
     }
@@ -320,4 +395,63 @@ impl Worksheet {
     pub fn summary_json(&self) -> String {
         serde_json::to_string(&self.summary).unwrap_or_else(|_| "[]".into())
     }
+}
+
+/// The specimen's worksheet in a form: order lines beside an ordinary field,
+/// saved together by the form's button.
+pub(crate) fn specimen() -> askama::Result<crate::Html> {
+    use crate::{Button, ButtonVariant, Field, Form, Html};
+    let line = |item: &str, description: &str, quantity: &str, unit_price: &str| {
+        WorksheetRow::new()
+            .cell("item", item)
+            .cell("description", description)
+            .cell("quantity", quantity)
+            .cell("unit_price", unit_price)
+    };
+    let sheet = Worksheet::in_form(
+        "specimen-worksheet-lines",
+        "lines",
+        vec![
+            WorksheetColumn::text("item", "Item").width("w-32"),
+            WorksheetColumn::text("description", "Description").multiline(),
+            WorksheetColumn::number("quantity", "Quantity").default_value("1"),
+            WorksheetColumn::number("unit_price", "Unit price").decimals(2),
+            WorksheetColumn::computed("amount", "Amount", "quantity * unit_price"),
+        ],
+        vec![
+            line(
+                "PAPER-A4",
+                "Copier paper, A4, 80 gsm, box of 5 reams",
+                "12",
+                "18.90",
+            ),
+            line("TONER-BK", "Toner cartridge, black", "4", "239.00"),
+            line("FOLDER-L", "Lever arch folder, 75 mm", "30", "6.50"),
+            line("DELIVERY", "Delivery to the main office", "1", "25.00"),
+        ],
+    )
+    .summary(vec![WorksheetSummaryRow::new(
+        "total", "Total", "", "amount",
+    )
+    .emphasize()])
+    .currency("MYR", 2)
+    .max_rows(200);
+    let mut body = Html::render(
+        &Field::named("reference")
+            .label("Reference")
+            .value("Office supplies, November"),
+    )?;
+    body.push(&Html::render(&sheet)?);
+    Html::render(&Form {
+        id: "specimen-worksheet-form",
+        event: "save_order",
+        body,
+        actions: Html::render(&Button {
+            variant: ButtonVariant::Primary,
+            button_type: "submit",
+            body: Html::text("Save"),
+            ..Button::default()
+        })?,
+        ..Form::default()
+    })
 }

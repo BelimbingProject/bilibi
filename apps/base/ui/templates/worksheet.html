@@ -1,4 +1,5 @@
 <div id="{{ id }}" data-hook="Worksheet" data-save-event="{{ event }}" data-grid-revision="{{ revision }}" data-columns="{{ columns_json() }}" data-summary="{{ summary_json() }}" data-currency="{{ currency }}" data-places="{{ places }}" data-readonly="{% if readonly %}true{% else %}false{% endif %}" data-min-rows="{{ min_rows }}" data-max-rows="{{ max_rows }}" class="space-y-2.5">
+{% if !readonly && !form_field.is_empty() %}<input type="hidden" name="{{ form_field }}" value="{{ rows_json() }}" data-grid-form-rows data-live-ignore>{% endif %}
 {% if !readonly %}
 <div data-grid-toolbar data-live-ignore class="flex flex-wrap items-center justify-between gap-2">
 <div class="inline-flex items-center gap-0.5">

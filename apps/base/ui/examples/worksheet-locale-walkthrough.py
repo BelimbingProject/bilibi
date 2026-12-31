@@ -14,7 +14,9 @@ none, that a column with no declared places never rounds, keeps a value's zeros
 and writes a tiny sum without an exponent, that a quantity total
 keeps its own places, and that a read-only sheet shows its stored figures even
 where working them out again would give others, calculating only the missing
-ones.
+ones. A sheet in a form sends nothing and never reads Saved: its rows, a
+200-row paste and an undo included, wait in the form's hidden field, and a
+paste past the row limit is refused whole.
 
 Run from a Platform checkout:
 
@@ -103,7 +105,7 @@ def attribute(value):
     return json.dumps(value, separators=(",", ":")).replace("&", "&amp;").replace('"', "&quot;")
 
 
-def small_sheet(name, currency, places, rows, stored=None, columns=COLUMNS, extra=()):
+def small_sheet(name, currency, places, rows, stored=None, columns=COLUMNS, extra=(), in_form=False):
     """An editable sheet of (price, quantity) rows, or a read-only one of stored figures."""
     value = "0" if stored is None else stored
     readonly = stored is not None
@@ -118,6 +120,13 @@ def small_sheet(name, currency, places, rows, stored=None, columns=COLUMNS, extr
             for key, value in (("price", price), ("qty", qty))
         )
         body += f'<tr data-grid-row>{cells}<td><span data-grid-computed="line">{"".join(line)}</span></td></tr>'
+    if in_form:
+        return f"""<form id="{name}-form"><div id="{name}" data-hook="Worksheet" data-save-event="" data-columns="{attribute(columns)}" data-summary="{attribute(summary)}" data-currency="{currency}" data-places="{places}" data-readonly="false" data-max-rows="200">
+<input type="hidden" name="lines" value="[]" data-grid-form-rows>
+<span data-grid-status></span><button type="button" data-grid-action="undo">Undo</button>
+<table><tbody data-grid-body>{body}</tbody></table>
+<dl data-grid-summary>{totals}</dl>
+</div></form>"""
     return f"""<div id="{name}" data-hook="Worksheet" data-save-event="save-{name}" data-columns="{attribute(columns)}" data-summary="{attribute(summary)}" data-currency="{currency}" data-places="{places}" data-readonly="{"true" if readonly else "false"}">
 <span data-grid-status></span><button data-grid-action="retry" hidden>Retry</button>
 <table><tbody data-grid-body>{body}</tbody></table>
@@ -140,6 +149,7 @@ def page():
                       columns=undeclared, extra=[quantity])
         + small_sheet("entered", "RM", 2, [("1210.00", "47.60")], columns=undeclared)
         + small_sheet("entered-stored", "RM", 2, [("1210.00", "47.60")], "0", columns=undeclared)
+        + small_sheet("order", "RM", 2, [("18.90", "12")], in_form=True)
     )
     return f"""<!doctype html>
 <meta charset="utf-8">
@@ -183,7 +193,7 @@ if (new URLSearchParams(location.search).get('drive') === '1') {{
   const fails = [];
   const check = (label, ok, saw) => {{ if (!ok) fails.push(label + '=' + saw); }};
   const finish = () => {{
-    out.textContent = fails.length ? ('FAIL: ' + fails.join('; ')) : 'PASS: price 1234.50 unchanged; 12,50 kept; 0.0125 kept; KWD, JPY, stored, missing and quantity totals right; undeclared places never round';
+    out.textContent = fails.length ? ('FAIL: ' + fails.join('; ')) : 'PASS: price 1234.50 unchanged; 12,50 kept; 0.0125 kept; KWD, JPY, stored, missing and quantity totals right; undeclared places never round; a sheet in a form sends nothing';
   }};
   try {{
     const sample = new Intl.NumberFormat(undefined, {{minimumFractionDigits: 2, maximumFractionDigits: 2}}).format(1234.5);
@@ -260,6 +270,36 @@ if (new URLSearchParams(location.search).get('drive') === '1') {{
     reply(true);
     check('confirmed', status() === 'Saved' && retry.hidden, status());
     check('saved tiny sum', saved() === '0.0000005 | 5', saved());
+    // A sheet in a form: the rows wait in the form's field and nothing is sent.
+    const order = document.getElementById('order');
+    const orderForm = document.getElementById('order-form');
+    let orderSends = 0;
+    let orderChanges = 0;
+    order.addEventListener('bilibi:event', () => {{ orderSends += 1; }});
+    orderForm.addEventListener('change', (event) => {{ if (event.target.name === 'lines') orderChanges += 1; }});
+    const lines = () => JSON.parse(new FormData(orderForm).get('lines'));
+    const orderCell = () => order.querySelector('[data-grid-cell="price"]');
+    const orderPaste = (count) => {{
+      const data = new DataTransfer();
+      data.setData('text/plain', Array.from({{length: count}}, (_, i) => `${{i + 1}}.50\\t${{i + 1}}`).join('\\n'));
+      orderCell().dispatchEvent(new ClipboardEvent('paste', {{bubbles: true, cancelable: true, clipboardData: data}}));
+    }};
+    check('form rows on load', JSON.stringify(lines()) === '[{{"item":"","price":"18.90","qty":"12.00"}}]', JSON.stringify(lines()));
+    orderCell().dispatchEvent(new FocusEvent('focusin', {{bubbles: true}}));
+    orderCell().value = '19.90';
+    orderCell().dispatchEvent(new Event('input', {{bubbles: true}}));
+    check('form rows while typing', lines()[0].price === '19.90', lines()[0].price);
+    orderCell().dispatchEvent(new FocusEvent('focusout', {{bubbles: true}}));
+    orderPaste(201);
+    check('paste past the limit refused', lines().length === 1 && lines()[0].price === '19.90', lines().length);
+    orderPaste(200);
+    check('200 rows pasted', lines().length === 200 && lines()[199].price === '200.50' && lines()[199].qty === '200.00', lines().length);
+    check('200 rows total', read('order', 'total') === 'RM 2,696,750.00', read('order', 'total'));
+    check('paste announced', orderChanges === 1, orderChanges);
+    order.querySelector('[data-grid-action="undo"]').click();
+    check('undo reaches the form', lines().length === 1, lines().length);
+    check('form sheet sends nothing', orderSends === 0, orderSends);
+    check('form sheet never reads Saved', order.querySelector('[data-grid-status]').textContent === '', order.querySelector('[data-grid-status]').textContent);
     check('shown qty', qty.value === '2.00', qty.value);
     check('line', (line.textContent || '').trim() === '2,469.00', (line.textContent || '').trim());
     check('total', (total.textContent || '').trim() === 'RM 2,469.00', (total.textContent || '').trim());

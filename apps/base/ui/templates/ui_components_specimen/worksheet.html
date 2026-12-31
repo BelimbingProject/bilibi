@@ -1,0 +1,5 @@
+{%- import "components.html" as ui -%}
+{% call ui::card(id="specimen-worksheet-form-card", title="Worksheet in a form", inner_class="space-y-3 p-4") %}
+<p class="text-xs text-ink-muted">The Save button of the form saves these rows with the other fields.</p>
+{{ worksheet_form }}
+{% endcall %}
