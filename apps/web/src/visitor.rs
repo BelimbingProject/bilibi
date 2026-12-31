@@ -12,8 +12,7 @@
 //! browser sends no preflight to an address nobody checked: the reply carries
 //! `Access-Control-Allow-Origin` only when the origin is on the site's
 //! allow-list, and every refusal is one fixed answer.
-use crate::handler::boxed;
-use crate::{api, App};
+use crate::{api, handler::boxed, App};
 use axum::{
     body::Bytes,
     extract::{ws::Message, ws::WebSocket, ConnectInfo, State, WebSocketUpgrade},

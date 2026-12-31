@@ -29,8 +29,7 @@
 //! the public site's tenant (`exchange`). No other attempt writes one.
 mod exchange;
 
-use crate::handler::boxed;
-use crate::{api, App};
+use crate::{api, handler::boxed, App};
 use axum::{
     body::Body,
     extract::{DefaultBodyLimit, Path, Request, State},
