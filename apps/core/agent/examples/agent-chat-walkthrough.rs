@@ -2454,6 +2454,17 @@ async fn main() {
         "reason": "Walkthrough erasure approval",
         "input": {},
     });
+    // Whoever approves runs the erasure, so they need a desk in its company.
+    db.get()
+        .await
+        .expect("db")
+        .execute(
+            "INSERT INTO user_desks(tenant_id, user_id, company_id) VALUES($1, $2, 1) ON CONFLICT DO NOTHING",
+            &[&tenant_a, &scope_a2.user()],
+        )
+        .await
+        .expect("desk for the approver");
+    db.release();
     // Enroll TOTP on approver (scope_a2) so it can present a fresh step-up code for erasure approval.
     let now_step = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
