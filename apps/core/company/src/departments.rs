@@ -16,7 +16,8 @@ use crate::{
     FieldError, WriteError,
 };
 use bilibi_database::{Change, Error, MutationTransaction, Result};
-use bilibi_tenancy::Scope;
+use bilibi_party_ids::OrganisationId;
+use bilibi_tenancy::{AccountKind, Channel, ReadClient, Scope};
 use serde::Serialize;
 use serde_json::json;
 use std::{
@@ -109,6 +110,45 @@ fn order(sort: DepartmentSort, direction: crate::reference_types::Direction) -> 
         DepartmentSort::Category => format!("t.category {dir}, t.name ASC, d.id"),
         DepartmentSort::Status => format!("d.status {dir}, t.name ASC, d.id"),
     }
+}
+
+/// For `RecordPicker::named`. A department has no staff record page.
+pub const DEPARTMENT_PICKER: bilibi_ui::NamedKind<'static> = bilibi_ui::NamedKind {
+    kind: "core/company",
+    prefix: "department",
+    label: "Department",
+    page: None,
+};
+
+/// Active department IDs and names for one workplace. An empty search gives
+/// all choices. The administration list and its Grid source stay separate.
+pub async fn department_choices(
+    client: &dyn ReadClient,
+    scope: &Scope,
+    company_id: i64,
+    search: &str,
+) -> Result<Vec<(i64, String)>> {
+    let company = OrganisationId::new(company_id).map_err(|_| Error::Invalid)?;
+    if !bilibi_agent_api::reach::signed_in(scope)
+        || scope.actor().kind() != AccountKind::Staff
+        || scope.channel() == Channel::Job
+        || (scope.browser_session_fingerprint().is_none() && !scope.is_ai_connection())
+        || !bilibi_tenancy::reaches_work_company(client, scope, company).await?
+    {
+        return Err(Error::Forbidden);
+    }
+    let pattern = bilibi_database::like_contains(search.trim());
+    let sql = format!(
+        "SELECT d.id, t.name FROM {FROM}
+         WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.status='active'
+           AND t.name ILIKE $3 ORDER BY t.name, d.id"
+    );
+    Ok(client
+        .query(&sql, &[&scope.tenant(), &company_id, &pattern])
+        .await?
+        .into_iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect())
 }
 
 /// The departments of one live company of the scope's tenant, under

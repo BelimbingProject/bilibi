@@ -55,6 +55,32 @@ async fn preview_department_target(
     Ok(())
 }
 
+pub(super) struct DepartmentChoices;
+impl ReadHandler for DepartmentChoices {
+    fn owner(&self) -> &'static str {
+        "core/company"
+    }
+    fn call<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let company = bilibi_agent_api::work_company_id(scope, input)?;
+            let search = bilibi_agent_api::text_field(input, "search");
+            let choices = crate::department_choices(client, scope, company, &search).await?;
+            Ok(Value::Array(
+                choices
+                    .into_iter()
+                    .map(|(id, name)| json!({"id": id, "name": name}))
+                    .collect(),
+            )
+            .into())
+        })
+    }
+}
+
 pub(super) struct DepartmentList;
 impl ReadHandler for DepartmentList {
     fn owner(&self) -> &'static str {

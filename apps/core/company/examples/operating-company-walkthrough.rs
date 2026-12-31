@@ -407,6 +407,20 @@ async fn main() -> Result<()> {
         one_scope.current_company().is_none() && wide_scope.current_company().is_none(),
         "neither account has a desk yet",
     )?;
+    client
+        .batch_execute(
+            "INSERT INTO company_departments(id,tenant_id,company_id,department_type_id,status)
+             VALUES (201,1,2,1,'inactive'), (202,1,2,2,'suspended'),
+                    (203,1,2,4,'active'), (204,1,2,3,'active')",
+        )
+        .await?;
+    require(
+        matches!(
+            bilibi_company::department_choices(&**client, &one_scope, 2, "").await,
+            Err(Error::Forbidden)
+        ),
+        "a role alone must not expose the departments of a workplace",
+    )?;
     // Desk is the access gate: without a desk (and with all_desks = false),
     // neither an ADR 20 company-bound role nor a tenant-wide role reaches any
     // operating company.
@@ -447,6 +461,39 @@ async fn main() -> Result<()> {
     let one_scope = app.security.sessions.check(&**client, &one).await?;
     let wide_scope = app.security.sessions.check(&**client, &wide).await?;
     let one_companies = bilibi_company::work_companies(&**client, &one_scope, &[key]).await?;
+    require(
+        bilibi_company::department_choices(&**client, &one_scope, 2, "").await?
+            == [(204, "Finance".into()), (203, "Sales".into())]
+            && bilibi_company::department_choices(&**client, &one_scope, 2, " FIN ").await?
+                == [(204, "Finance".into())],
+        "a staff picker offers only active departments at the desk, by name",
+    )?;
+    for outside in [1, 100] {
+        require(
+            matches!(
+                bilibi_company::department_choices(&**client, &one_scope, outside, "").await,
+                Err(Error::Forbidden)
+            ),
+            "department names must not cross a desk or tenant boundary",
+        )?;
+    }
+    let without_session = app
+        .services
+        .get::<bilibi_tenancy::Authentication>("base/tenancy.authentication")?
+        .authenticate(
+            &**client,
+            one_scope.tenant(),
+            one_scope.user(),
+            String::new(),
+        )
+        .await?;
+    require(
+        matches!(
+            bilibi_company::department_choices(&**client, &without_session, 2, "").await,
+            Err(Error::Forbidden)
+        ),
+        "a desk without a signed-in session must not expose department names",
+    )?;
     require(
         one_scope.current_company().map(|id| id.get()) == Some(2)
             && one_companies.len() == 1
@@ -555,6 +602,13 @@ async fn main() -> Result<()> {
         )
         .await?;
     let company = bilibi_party_ids::OrganisationId::new(2)?;
+    require(
+        matches!(
+            bilibi_company::department_choices(&**client, &wide_scope, 2, "").await,
+            Err(Error::Forbidden)
+        ),
+        "department choices must respect the workplace sign-in policy even with All desks",
+    )?;
     require(
         matches!(
             bilibi_company::authorize_work_target(&**client, &wide_scope, 2, key).await,
@@ -778,6 +832,31 @@ async fn main() -> Result<()> {
     )?;
     let (_one_claims, one_agent) =
         connect_full_access(db, &grants, &one_scope, "Seated Company 2").await?;
+    let choices = "core.company.department.choices";
+    require(
+        matches!(
+            registry
+                .read(
+                    db,
+                    &one_agent,
+                    "core.company.department.list",
+                    &json!({"company_id":2})
+                )
+                .await,
+            Err(bilibi_agent_api::Error::Forbidden)
+        ) && registry.read(db, &one_agent, choices, &json!({})).await?["result"]
+            == json!([{"id":204,"name":"Finance"},{"id":203,"name":"Sales"}]),
+        "without company view the agent gets only department IDs and names at the current desk",
+    )?;
+    require(
+        matches!(
+            registry
+                .read(db, &one_agent, choices, &json!({"company_id":1}))
+                .await,
+            Err(bilibi_agent_api::Error::Backend(Error::Forbidden))
+        ),
+        "an agent must not read departments in another workplace",
+    )?;
     let one_hello = plans
         .hello(db, &one_agent, None)
         .await?

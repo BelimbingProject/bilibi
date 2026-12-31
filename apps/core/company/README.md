@@ -626,6 +626,14 @@ Subsidiaries and Departments keep independent `ListColumns` arrangements, includ
 
 Relationship administration also exposes End separately from Edit dates and Unlink, through `CompanyService::end_relationship`. It holds the opened version, retains the start date and records an inclusive end date; ending today does not make the relationship inactive until tomorrow. Invalid dates and stale writes keep the modal draft.
 
+## Department choices
+
+Use `bilibi_company::department_choices(client, scope, company_id, search)` to offer active departments on a form. Pass the returned `(id, name)` pairs and `bilibi_company::DEPARTMENT_PICKER` to `bilibi_ui::RecordPicker::named`. Use `DEPARTMENT_PICKER.picked(record)` to read a choice. Check the ID against the choices for the record’s company again on save.
+
+Agents call `core.company.department.choices` with optional `company_id` and `search`. The current desk supplies the default company. Both calls match part of a name regardless of case. An empty search returns all active departments in name order. The ID identifies the department in that company, distinct from its type.
+
+The reader must have a signed-in staff session or AI connection and [desk access](#the-current-company) in that company. Company view permission is unnecessary. The [administration list](#reference-type-and-department-pages-k4) and the Grid table keep their own permissions. The [desk walkthrough](examples/operating-company-walkthrough.rs) checks both calls without company view permission.
+
 ## Reference-type and department pages (K4)
 
 The **Legal Entity Types** and **Department Types** pages under Companies manage installation-wide catalogs. Both pages and `core.company.reference_type.list` require platform-operator standing and Company list permission (`admin.company.list`). Each `core.company.reference_type.*` write also checks the permission for its action. The New and Edit dialogs use the same validators as the write. Edits, availability changes and deletion use the current version. To activate or deactivate a type, send the opposite availability as `is_active`. The edit action changes the name and description, plus the category for a department type. Deletion checks before asking for confirmation on the page and is refused while a live company uses the legal entity type or any department uses the department type. A role restricted from a legal entity type's `code` or `is_active` (Grid table `legal_entity_types`) sees the restricted marker on the page and in `core.company.reference_type.list` and reviews; it cannot create a legal entity type, set its availability on create, or change its availability.

@@ -1,6 +1,6 @@
 # Base Records
 
-**Use it for:** pointing at a record another module owns, even in another Domain, and showing it as a pill or picker.
+**Use it for:** pointing at a record another module owns, even in another Domain, and showing it as a pill or picker. For [department choices](../../core/company/README.md#department-choices) at one desk, use Core Company’s `department_choices` with `RecordPicker::named`.
 
 **Not for:** a foreign key across modules or a copy of another record's name.
 
