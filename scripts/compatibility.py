@@ -179,6 +179,20 @@ def matrix(event, event_name, ref, domains_at):
     return {'include': entries}
 
 
+def stages(selected, event_name, ref):
+    """Split the rows into those that start at once and those that wait for a saved build.
+
+    Only a push to main saves builds. There, a row that shares another row's
+    cache waits for that row, restores the build it saved from this commit and
+    compiles its own mount, not the Platform crates again. Every other run
+    starts all its rows at once.
+    """
+    saves = event_name == 'push' and ref == 'refs/heads/main'
+    first = [row for row in selected['include'] if not saves or row['cache_saver']]
+    after = [row for row in selected['include'] if saves and not row['cache_saver']]
+    return {'include': first}, {'include': after}
+
+
 def compiled_in(path):
     """True when a Rust source includes `path` with include_str! or include_bytes!."""
     result = subprocess.run(
@@ -285,20 +299,25 @@ def affected_main(which):
     # the workflow even when the domain job's `if` is false.
     write_output('matrix', '{"include":[]}')
     write_output('has_containers', 'false')
+    write_output('matrix_after', '{"include":[]}')
+    write_output('has_after', 'false')
 
 
 def matrix_main():
     try:
         event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
         event_name = os.environ['GITHUB_EVENT_NAME']
-        selected = matrix(event, event_name, os.environ.get('GITHUB_REF', ''), os.environ.get('DOMAINS_AT', ''))
+        ref = os.environ.get('GITHUB_REF', '')
+        selected = matrix(event, event_name, ref, os.environ.get('DOMAINS_AT', ''))
         if event_name == 'pull_request' and any(row['phase'] == 'lint' for row in selected['include']):
             base = event['pull_request']['base']['ref']
             write_output('platform_base', branch_commit('origin', f'refs/heads/{base}'))
-        encoded = json.dumps(selected, separators=(',', ':'))
-        print(encoded)
-        write_output('matrix', encoded)
-        write_output('has_containers', str(bool(selected['include'])).lower())
+        for rows, name, has in zip(stages(selected, event_name, ref),
+                                   ('matrix', 'matrix_after'), ('has_containers', 'has_after')):
+            encoded = json.dumps(rows, separators=(',', ':'))
+            print(f'{name}={encoded}')
+            write_output(name, encoded)
+            write_output(has, str(bool(rows['include'])).lower())
     except (Refused, OSError, ValueError, KeyError) as refusal:
         raise SystemExit(f'compatibility: {refusal}') from None
 

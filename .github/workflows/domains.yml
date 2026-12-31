@@ -59,6 +59,8 @@ jobs:
     outputs:
       matrix: ${{ steps.select.outputs.matrix || steps.decide.outputs.matrix }}
       has_containers: ${{ steps.select.outputs.has_containers || steps.decide.outputs.has_containers }}
+      matrix_after: ${{ steps.select.outputs.matrix_after || steps.decide.outputs.matrix_after }}
+      has_after: ${{ steps.select.outputs.has_after || steps.decide.outputs.has_after }}
       affected: ${{ steps.decide.outputs.affected }}
       reason: ${{ steps.decide.outputs.reason }}
       platform_base: ${{ steps.select.outputs.platform_base }}
@@ -80,7 +82,7 @@ jobs:
         run: python3 scripts/compatibility.py
 
   domain:
-    name: ${{ matrix.role }}/${{ matrix.id }}${{ matrix.phase == 'lint' && ' (lint)' || matrix.build == 'check' && github.event_name == 'push' && ' (debug cache)' || '' }}
+    name: &row_name ${{ matrix.role }}/${{ matrix.id }}${{ matrix.phase == 'lint' && ' (lint)' || matrix.build == 'check' && github.event_name == 'push' && ' (debug cache)' || '' }}
     needs: catalogue
     if: needs.catalogue.outputs.has_containers == 'true'
     runs-on: ubuntu-latest
@@ -95,7 +97,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.catalogue.outputs.matrix) }}
 
-    env:
+    env: &row_env
       CARGO_INCREMENTAL: '0'
       CONTAINER_ROLE: ${{ matrix.role }}
       CONTAINER_ID: ${{ matrix.id }}
@@ -105,7 +107,7 @@ jobs:
       DOMAIN_CI_PHASE: ${{ matrix.phase }}
       DOMAIN_CI_ZONE: ${{ github.event_name == 'schedule' && 'Asia/Kuala_Lumpur' || '' }}
 
-    services:
+    services: &row_services
       postgres:
         image: ${{ matrix.phase != 'lint' && 'postgres:18-alpine' || '' }}
         env:
@@ -120,11 +122,11 @@ jobs:
           --health-timeout 5s
           --health-retries 5
 
-    defaults:
+    defaults: &row_defaults
       run:
         working-directory: bilibi
 
-    steps:
+    steps: &row_steps
       - name: Require the selected mounted revision
         if: matrix.error != ''
         working-directory: .
@@ -190,7 +192,8 @@ jobs:
         run: echo CARGO_PROFILE_DEV_DEBUG=0 >> "$GITHUB_ENV"
       # main saves a check build per mount and one release and lint build for
       # all mounts (matrix.cache, compatibility.py); a pull request restores
-      # its mount's build and compiles only what changed.
+      # its mount's build and compiles only what changed. On main a row that
+      # shares a saved build runs in `domain-after` and restores this commit's.
       - id: cache
         uses: ./bilibi/.github/actions/rust-cache-restore
         with:
@@ -275,6 +278,24 @@ jobs:
           echo "::error::$message"
           echo "$message" >> "$GITHUB_STEP_SUMMARY"
 
+  # On a push to main, the release rows that share a saved build (matrix_after,
+  # compatibility.py). They wait for the row that saves it, restore the build of
+  # this commit and compile their own mount, not the Platform crates again. The
+  # rows keep their names and steps; when the saving row failed they still run,
+  # from the build main saved before. Every other run has no row here.
+  domain-after:
+    name: *row_name
+    needs: [catalogue, domain]
+    if: ${{ !cancelled() && needs.catalogue.outputs.has_after == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.catalogue.outputs.matrix_after) }}
+    env: *row_env
+    services: *row_services
+    defaults: *row_defaults
+    steps: *row_steps
 
   # Deletes the Domain builds older than the ones `domain` just saved. Apart
   # from it, so no job that compiles code can write; it runs only this script.
@@ -301,7 +322,7 @@ jobs:
   # One stable check for branch protection, independent of catalogue entries.
   compatibility:
     name: Official compatibility
-    needs: [catalogue, domain]
+    needs: [catalogue, domain, domain-after]
     # Not for a superseded main run, which would report a failure nobody has.
     if: always() && !(cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
@@ -342,6 +363,8 @@ jobs:
           SELECTION: ${{ needs.catalogue.result }}
           MOUNTED: ${{ needs.domain.result }}
           HAS_CONTAINERS: ${{ needs.catalogue.outputs.has_containers }}
+          MOUNTED_AFTER: ${{ needs.domain-after.result }}
+          HAS_AFTER: ${{ needs.catalogue.outputs.has_after }}
           AFFECTED: ${{ needs.catalogue.outputs.affected }}
           REASON: ${{ needs.catalogue.outputs.reason }}
           MATRIX: ${{ needs.catalogue.outputs.matrix }}
@@ -364,7 +387,9 @@ jobs:
             pass "Official compatibility passes without mounting: $REASON"
             exit 0
           fi
-          if [ "$SELECTION" = success ] && { [ "$MOUNTED" = success ] || { [ "$HAS_CONTAINERS" = false ] && [ "$MOUNTED" = skipped ]; }; }; then
+          # A stage passes when its rows passed, or when it had no row to run.
+          passed() { [ "$1" = success ] || { [ "$2" = false ] && [ "$1" = skipped ]; }; }
+          if [ "$SELECTION" = success ] && passed "$MOUNTED" "$HAS_CONTAINERS" && passed "$MOUNTED_AFTER" "$HAS_AFTER"; then
             mismatches=$(jq -r --arg lint "$FINANCE_LINT" --arg debug "$FINANCE_DEBUG" --arg release "$FINANCE_RELEASE" '
               [.include[] | select(.id == "finance" and .phase == "build")
                | if .build == "check" then {name: "debug", identity: $debug}
