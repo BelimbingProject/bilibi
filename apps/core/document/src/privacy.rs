@@ -1,14 +1,15 @@
 //! Documents' personal-data store (ADR 05, `base/personal_data`): the
 //! documents related to a person (a `person` link, such as an identity scan
-//! or a signed contract), with their revisions and files (#583, #659).
+//! or a signed contract), with their revisions and files (#583, #659). A link
+//! to a contact merged into the person is the person's link.
 //!
 //! - **Locate** counts the person's documents, including one being deleted.
 //! - **Export** lists each one not being deleted with its revisions, and every clean file, read
 //!   through `Artifacts::for_disclosure` (the owner vouches the file's subject
 //!   is a revision of a document related to the request's person).
-//! - **Erase** keeps a document under a legal hold (on the person, the
-//!   document, one of its revisions or file ledger rows, or a held upload's
-//!   Media file) or whose file Base still retains or holds, with its reason. A
+//! - **Erase** keeps a document under a legal hold (on the person, the merged
+//!   contact it is filed under, the document, one of its revisions or file
+//!   ledger rows, or a held upload's Media file) or whose file Base still retains or holds, with its reason. A
 //!   document also related to another record is that record's too: only its
 //!   link to the person is removed, and it is kept as shared. A document
 //!   with a protected revision is kept as evidence before links, values or
@@ -27,20 +28,24 @@
 //!   kept with that reason. Revision protection is rechecked before bytes
 //!   are removed and before rows are finalized. The person link stays until the bytes are gone,
 //!   so Media and Artifacts can still ask whose files they are.
+mod rewrite;
+
 use crate::files::{FILES, MEDIA_SUBJECT};
-use crate::{FILE_RECORD, LINK_RECORD, RECORD, REVISION_RECORD};
+use crate::{FILE_RECORD, RECORD, REVISION_RECORD};
 use bilibi_agent::{AgentAccess, CHAT_CONVERSATION_KIND, CHAT_MESSAGE_KIND};
 use bilibi_artifacts::Artifacts;
-use bilibi_database::{Change, Error, MutationBoundary, MutationTransaction, Result};
+use bilibi_database::{Error, MutationBoundary, MutationTransaction, Result};
 use bilibi_media::{AttachmentSubject, Media, ASSET_KIND, ATTACHMENT_KIND};
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
 use bilibi_party_ids::OrganisationId;
 use bilibi_personal_data::{
     Action, Disclosure, Erased, ErasedRecord, Erasure, Exported, File, FileRef, Handler,
     HandlerFuture, Holds, Kept, KeptReason, KindCount, Located, PersonalData, Progress, RecordKind,
-    Subject, Withheld, ERASED, PERSONAL_DATA, RECORD_KINDS,
+    Subject, Withheld, PERSONAL_DATA, RECORD_KINDS,
 };
+use bilibi_records::Records;
 use bilibi_tenancy::{ProofClient, Scope};
+use rewrite::{anonymise, unlink};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
@@ -49,11 +54,20 @@ use tokio_postgres::{Client, GenericClient};
 const DOCUMENT_FIELDS: [&str; 3] = ["name", "external_url", "custom_fields"];
 const REVISION_FIELDS: [&str; 5] = ["name", "file_name", "external_url", "change_log", "label"];
 const FILE_FIELDS: [&str; 1] = ["file_name"];
-/// What an erased link reads: the column must stay an https URL until the
-/// erasure removes the row, and `.invalid` never resolves.
-const ERASED_URL: &str = "https://erased.invalid/";
+/// Whether link `l` is to the person `$n`, or to a contact merged into them.
+fn to_person(n: usize) -> String {
+    format!(
+        "l.record_kind='person' AND l.record_id=ANY(ARRAY(SELECT m.id::text FROM ({}) m(id)))",
+        Records::with_merged_sql("person", n)
+    )
+}
 /// The person's documents, including one being deleted or erased.
-const LINKED: &str = "SELECT d.id FROM core_documents d WHERE d.tenant_id=$1 AND EXISTS (SELECT 1 FROM core_document_links l WHERE l.tenant_id=d.tenant_id AND l.document_id=d.id AND l.record_kind='person' AND l.record_id=$2::bigint::text)";
+fn linked() -> String {
+    format!(
+        "SELECT d.id FROM core_documents d WHERE d.tenant_id=$1 AND EXISTS (SELECT 1 FROM core_document_links l WHERE l.tenant_id=d.tenant_id AND l.document_id=d.id AND {})",
+        to_person(2)
+    )
+}
 
 struct Bound {
     artifacts: Arc<Artifacts>,
@@ -96,7 +110,7 @@ pub(crate) async fn person_file(
     };
     Ok(client
         .query_opt(
-            "SELECT 1 FROM core_document_files f JOIN core_document_revisions r ON r.tenant_id=f.tenant_id AND r.file_id=f.id JOIN core_document_links l ON l.tenant_id=r.tenant_id AND l.document_id=r.document_id AND l.record_kind='person' AND l.record_id=$3::bigint::text WHERE f.tenant_id=$1 AND f.subject=$2::text::uuid AND f.state='attached' LIMIT 1",
+            &format!("SELECT 1 FROM core_document_files f JOIN core_document_revisions r ON r.tenant_id=f.tenant_id AND r.file_id=f.id JOIN core_document_links l ON l.tenant_id=r.tenant_id AND l.document_id=r.document_id AND {} WHERE f.tenant_id=$1 AND f.subject=$2::text::uuid AND f.state='attached' LIMIT 1", to_person(3)),
             &[&tenant, &subject.to_string(), &person],
         )
         .await?
@@ -223,7 +237,7 @@ async fn shared_documents(
 ) -> Result<BTreeSet<i64>> {
     Ok(client
         .query(
-            "SELECT DISTINCT document_id FROM core_document_links WHERE tenant_id=$1 AND document_id=ANY($2) AND NOT (record_kind='person' AND record_id=$3::bigint::text)",
+            &format!("SELECT DISTINCT l.document_id FROM core_document_links l WHERE l.tenant_id=$1 AND l.document_id=ANY($2) AND NOT ({})", to_person(3)),
             &[&tenant, &ids, &person],
         )
         .await?
@@ -239,7 +253,7 @@ async fn only_theirs(
     person: i64,
 ) -> Result<Vec<String>> {
     let ids: Vec<i64> = client
-        .query(LINKED, &[&tenant, &person])
+        .query(&linked(), &[&tenant, &person])
         .await?
         .iter()
         .map(|row| row.get(0))
@@ -251,9 +265,9 @@ async fn only_theirs(
         .map(i64::to_string)
         .collect())
 }
-/// The privacy hold that keeps each of `files`' documents: on the person,
-/// the document, or one of its revisions or file ledger rows (document →
-/// hold).
+/// The privacy hold that keeps each of `files`' documents: on the person, a
+/// contact merged into them that the document is filed under, the document, or
+/// one of its revisions or file ledger rows (document → hold).
 async fn held(
     client: &dyn bilibi_tenancy::ReadClient,
     holds: &Holds,
@@ -264,6 +278,24 @@ async fn held(
     let ids: Vec<i64> = files.keys().copied().collect();
     let revisions: Vec<i64> = files.values().flat_map(|f| f.revisions.clone()).collect();
     let ledger: Vec<i64> = files.values().flat_map(|f| f.ledger.clone()).collect();
+    let filed: Vec<(i64, i64)> = match grant.person() {
+        Some(person) => client
+            .query(
+                &format!("SELECT l.document_id,l.record_id::bigint FROM core_document_links l WHERE l.tenant_id=$1 AND l.document_id=ANY($3) AND {}", to_person(2)),
+                &[&grant.tenant(), &person.get(), &ids],
+            )
+            .await?
+            .iter()
+            .map(|row| (row.get(0), row.get(1)))
+            .collect(),
+        None => Vec::new(),
+    };
+    let people: Vec<i64> = filed.iter().map(|(_, person)| *person).collect();
+    let people = holds.persons(client, grant, &people).await?;
+    let filed: BTreeMap<i64, i64> = filed
+        .iter()
+        .filter_map(|(document, person)| Some((*document, *people.get(person)?)))
+        .collect();
     let documents = holds.records(client, grant, RECORD, &ids).await?;
     let revisions = holds
         .records(client, grant, REVISION_RECORD, &revisions)
@@ -273,6 +305,7 @@ async fn held(
         .iter()
         .filter_map(|(id, f)| {
             person
+                .or_else(|| filed.get(id).copied())
                 .or_else(|| documents.get(id).copied())
                 .or_else(|| f.revisions.iter().find_map(|r| revisions.get(r).copied()))
                 .or_else(|| f.ledger.iter().find_map(|l| ledger.get(l).copied()))
@@ -322,9 +355,10 @@ impl Handler for DocumentData {
     ) -> HandlerFuture<'a, Located> {
         Box::pin(async move {
             let client = client.client();
+            let linked = linked();
             let count: i64 = client
                 .query_one(
-                    &format!("SELECT count(*) FROM ({LINKED}) x"),
+                    &format!("SELECT count(*) FROM ({linked}) x"),
                     &[&scope.tenant(), &subject.person.get()],
                 )
                 .await?
@@ -358,6 +392,7 @@ impl Handler for DocumentData {
         Box::pin(async move {
             grant.check_subject(scope, subject)?;
             let (tenant, person) = (scope.tenant(), subject.person.get());
+            let linked = linked();
             let records: Value = client
                 .query_one(
                     &format!(
@@ -371,7 +406,7 @@ impl Handler for DocumentData {
                                 'scan_status',r.scan_status,'created_at',r.created_at) ORDER BY r.revision),'[]'::json)
                               FROM core_document_revisions r WHERE r.tenant_id=d.tenant_id AND r.document_id=d.id)
                          ) ORDER BY d.id),'[]'::json)::jsonb
-                         FROM core_documents d WHERE d.tenant_id=$1 AND d.id IN ({LINKED} AND d.deleting_at IS NULL)"
+                         FROM core_documents d WHERE d.tenant_id=$1 AND d.id IN ({linked} AND d.deleting_at IS NULL)"
                     ),
                     &[&tenant, &person],
                 )
@@ -381,7 +416,7 @@ impl Handler for DocumentData {
                 .query(
                     &format!(
                         "SELECT r.artifact_id,r.document_id,r.revision,r.file_name,r.content_type FROM core_document_revisions r
-                         WHERE r.tenant_id=$1 AND r.document_id IN ({LINKED} AND d.deleting_at IS NULL) AND r.artifact_id IS NOT NULL AND r.scan_status='clean'
+                         WHERE r.tenant_id=$1 AND r.document_id IN ({linked} AND d.deleting_at IS NULL) AND r.artifact_id IS NOT NULL AND r.scan_status='clean'
                          ORDER BY r.document_id,r.revision"
                     ),
                     &[&tenant, &person],
@@ -467,10 +502,11 @@ impl Handler for DocumentData {
         Box::pin(async move {
             grant.check_subject(scope, subject)?;
             let (tenant, person) = (scope.tenant(), subject.person.get());
+            let linked = linked();
             let rows = tx
                 .sql()
                 .query(
-                    &format!("SELECT d.id,d.company_id FROM core_documents d WHERE d.tenant_id=$1 AND d.id IN ({LINKED}) ORDER BY d.id FOR UPDATE OF d"),
+                    &format!("SELECT d.id,d.company_id FROM core_documents d WHERE d.tenant_id=$1 AND d.id IN ({linked}) ORDER BY d.id FOR UPDATE OF d"),
                     &[&tenant, &person],
                 )
                 .await?;
@@ -600,11 +636,12 @@ impl Handler for DocumentData {
         Box::pin(async move {
             grant.check_subject(scope, subject)?;
             let (tenant, person) = (scope.tenant(), subject.person.get());
+            let linked = linked();
             let (rows, protected_ids, files) = {
                 let phase = db.get_mut().await?.transaction().await?;
                 let rows = phase
                     .query(
-                        &format!("SELECT d.id,d.company_id,d.erased_at IS NOT NULL FROM core_documents d WHERE d.tenant_id=$1 AND d.id IN ({LINKED}) ORDER BY d.id FOR UPDATE OF d"),
+                        &format!("SELECT d.id,d.company_id,d.erased_at IS NOT NULL FROM core_documents d WHERE d.tenant_id=$1 AND d.id IN ({linked}) ORDER BY d.id FOR UPDATE OF d"),
                         &[&tenant, &person],
                     )
                     .await?;
@@ -714,84 +751,6 @@ impl Handler for DocumentData {
             Ok(())
         })
     }
-}
-
-/// Removes the person's link from a document another record shares.
-async fn unlink(
-    tx: &mut MutationTransaction<'_>,
-    tenant: i64,
-    document: i64,
-    person: i64,
-) -> Result<()> {
-    tx.mutate(move |sql| Box::pin(async move {
-        let changes = sql.query(
-            "DELETE FROM core_document_links WHERE tenant_id=$1 AND document_id=$2 AND record_kind='person' AND record_id=$3::bigint::text RETURNING id,record_kind,record_id",
-            &[&tenant, &document, &person],
-        ).await?.iter().map(|row| Change {
-            kind: LINK_RECORD.into(), id: row.get(0),
-            old: json!({"document_id":document,"record":{"kind":row.get::<_,String>(1),"id":row.get::<_,String>(2)}}),
-            new: json!({}),
-        }).collect();
-        Ok(((), changes))
-    })).await
-}
-
-/// Replaces every personal value of the document, its revisions and their
-/// ledger rows, and marks it as erased (deleting, finished by
-/// `after_erase`, never by the delete job), in the erasing transaction. The
-/// changes record `[erased]` where a value was.
-async fn anonymise(
-    tx: &mut MutationTransaction<'_>,
-    tenant: i64,
-    document: i64,
-) -> Result<Vec<ErasedRecord>> {
-    tx.mutate(move |sql| Box::pin(async move {
-        let mut changes = Vec::new();
-        let erased = |value: Option<String>| value.map(|_| json!(ERASED)).unwrap_or(Value::Null);
-        for row in sql.query(
-            "SELECT id,file_name FROM core_document_files WHERE tenant_id=$1 AND id IN (SELECT file_id FROM core_document_revisions WHERE tenant_id=$1 AND document_id=$2 AND file_id IS NOT NULL) ORDER BY id FOR UPDATE",
-            &[&tenant, &document],
-        ).await? {
-            let (id, file_name): (i64, String) = (row.get(0), row.get(1));
-            sql.execute("UPDATE core_document_files SET file_name=$3 WHERE tenant_id=$1 AND id=$2", &[&tenant, &id, &ERASED]).await?;
-            changes.push(Change { kind: FILE_RECORD.into(), id, old: json!({"file_name": file_name}), new: json!({"file_name": ERASED}) });
-        }
-        for row in sql.query(
-            "SELECT id,name,file_name,external_url,change_log,label FROM core_document_revisions WHERE tenant_id=$1 AND document_id=$2 ORDER BY id FOR UPDATE",
-            &[&tenant, &document],
-        ).await? {
-            let id: i64 = row.get(0);
-            let old: Vec<Option<String>> = (1..6).map(|i| row.get(i)).collect();
-            sql.execute(
-                "UPDATE core_document_revisions SET name=$3,file_name=CASE WHEN file_name IS NULL THEN NULL ELSE $3 END,external_url=CASE WHEN external_url IS NULL THEN NULL ELSE $4 END,change_log=$3,label=NULL WHERE tenant_id=$1 AND id=$2",
-                &[&tenant, &id, &ERASED, &ERASED_URL],
-            ).await?;
-            let old_values = json!(REVISION_FIELDS.iter().zip(&old).map(|(f, v)| ((*f).to_owned(), json!(v))).collect::<serde_json::Map<_, _>>());
-            let new_values = json!(REVISION_FIELDS.iter().zip(old).map(|(f, v)| ((*f).to_owned(), erased(v))).collect::<serde_json::Map<_, _>>());
-            changes.push(Change { kind: REVISION_RECORD.into(), id, old: old_values, new: new_values });
-        }
-        let row = sql.query_one(
-            "SELECT name,external_url,custom_fields,deleting_at IS NOT NULL FROM core_documents WHERE tenant_id=$1 AND id=$2",
-            &[&tenant, &document],
-        ).await?;
-        let (name, url, custom, deleting): (String, Option<String>, Value, bool) = (row.get(0), row.get(1), row.get(2), row.get(3));
-        sql.execute(
-            "UPDATE core_documents SET name=$3,external_url=CASE WHEN external_url IS NULL THEN NULL ELSE $4 END,custom_fields='{}'::jsonb,deleting_at=coalesce(deleting_at,now()),erased_at=now(),version=version+1,updated_at=now() WHERE tenant_id=$1 AND id=$2",
-            &[&tenant, &document, &ERASED, &ERASED_URL],
-        ).await?;
-        let custom_erased = if custom.as_object().is_some_and(|o| !o.is_empty()) { json!(ERASED) } else { json!({}) };
-        changes.push(Change {
-            kind: RECORD.into(), id: document,
-            old: json!({"name": name, "external_url": url, "custom_fields": custom, "deleting": deleting}),
-            new: json!({"name": ERASED, "external_url": erased(url.clone()), "custom_fields": custom_erased, "deleting": true}),
-        });
-        let records = changes
-            .iter()
-            .filter(|c| c.kind != LINK_RECORD)
-            .map(|c| ErasedRecord { kind: c.kind.clone(), id: c.id, person: None })
-            .collect();
-        Ok((records, changes))
-    })).await
 }
 
 macro_rules! provenance {

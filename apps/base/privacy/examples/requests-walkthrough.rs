@@ -283,21 +283,46 @@ async fn main() -> Result<()> {
     audit_actions::prepare(&mut client, &admin).await?;
 
     println!("== stage 7 regression: detached, shared and held addresses");
-    use bilibi_core::address::{AddressInput, AddressService, AttachmentInput, PartyId};
+    use bilibi_core::address::{
+        AddressInput, AddressKind, AddressService, AttachmentInput, PartyId,
+    };
     let addresses = app
         .services
         .get::<AddressService>(bilibi_core::address::SERVICE)?;
+    // Contacts merged below, once their addresses are filed: two into Ada, one
+    // of them held before that, and one into Kim.
+    let mut contacts = Vec::new();
+    for (code, name) in [
+        ("ada_old", "Ada, old contact"),
+        ("ada_held", "Ada, held contact"),
+        ("kim_old", "Kim, old contact"),
+    ] {
+        let id: i64 = client
+            .query_one(
+                "INSERT INTO persons(tenant_id,code,name,kind) VALUES(1,$1,$2,'human') RETURNING id",
+                &[&code, &name],
+            )
+            .await?
+            .get(0);
+        contacts.push(PersonId::new(id)?);
+    }
     let mut address_ids = Vec::new();
-    for label in [
-        "Detached private street",
-        "Shared office street",
-        "Held private street",
+    for (label, owner) in [
+        ("Detached private street", ada),
+        ("Shared office street", ada),
+        ("Held private street", ada),
+        ("Merged private street", contacts[0]),
+        ("Shared merged street", contacts[0]),
+        ("Merged held street", contacts[1]),
+        ("Merged elsewhere street", contacts[2]),
+        ("Twice filed street", ada),
+        ("Both filed street", ada),
     ] {
         let attached = addresses
             .create_and_attach(
                 db,
                 &admin,
-                PartyId::Person(ada),
+                PartyId::Person(owner),
                 &AddressInput {
                     line1: Some(label.into()),
                     ..Default::default()
@@ -305,25 +330,41 @@ async fn main() -> Result<()> {
                 &AttachmentInput::default(),
             )
             .await?;
-        if label.starts_with("Shared") {
+        let other = match label {
+            "Twice filed street" | "Both filed street" => Some(contacts[0]),
+            _ => label.starts_with("Shared").then_some(kim),
+        };
+        let both_live = label == "Both filed street";
+        if let Some(other) = other {
+            let input = if both_live {
+                AttachmentInput {
+                    kinds: vec![AddressKind::Billing],
+                    is_primary: true,
+                    ..Default::default()
+                }
+            } else {
+                AttachmentInput::default()
+            };
             addresses
                 .attach(
                     db,
                     &admin,
                     attached.address.id,
-                    PartyId::Person(kim),
-                    &AttachmentInput::default(),
+                    PartyId::Person(other),
+                    &input,
                 )
                 .await?;
         }
-        addresses
-            .detach(
-                db,
-                &admin,
-                attached.attachment.id,
-                attached.attachment.version,
-            )
-            .await?;
+        if !both_live {
+            addresses
+                .detach(
+                    db,
+                    &admin,
+                    attached.attachment.id,
+                    attached.attachment.version,
+                )
+                .await?;
+        }
         address_ids.push(attached.address.id.get());
     }
     let address_hold = privacy
@@ -342,6 +383,28 @@ async fn main() -> Result<()> {
         address_hold.id
     );
 
+    let contact_hold = privacy
+        .place_hold(
+            &mut client,
+            &admin,
+            HoldTarget::Person {
+                person: contacts[1],
+            },
+            "Contact held before the merge",
+        )
+        .await?;
+    println!(
+        "contacts {contacts:?} merge into Ada, Ada and Kim; hold {}",
+        contact_hold.id
+    );
+    // The same IDs merged in tenant 2 say nothing about tenant 1.
+    client
+        .execute(
+            "INSERT INTO base_records_redirects(tenant_id,kind,from_id,to_id) VALUES(1,'person',$1::bigint::text,'1'),(1,'person',$2::bigint::text,'1'),(1,'person',$3::bigint::text,'2'),(2,'person','2','1')",
+            &[&contacts[0].get(), &contacts[1].get(), &contacts[2].get()],
+        )
+        .await?;
+
     println!("== a colleague's AI chat about those addresses");
     client
         .batch_execute(&format!(
@@ -351,10 +414,17 @@ async fn main() -> Result<()> {
                VALUES(md5('address chat'),1,{user},'Address chat') RETURNING id) \
              INSERT INTO core_agent_chat_messages(id,conversation_id,tenant_id,user_id,direction,connection_id,body,status,about_kind,about_id) \
              SELECT md5(m.body),thread.id,1,{user},'staff',app.id,m.body,'read','address',m.about::text FROM app,thread, \
-               (VALUES('address chat: private',{}),('address chat: shared',{}),('address chat: held',{})) AS m(body,about)",
+               (VALUES('address chat: private',{}),('address chat: shared',{}),('address chat: held',{}), \
+                ('address chat: merged',{}),('address chat: merged, shared',{}),('address chat: merged, held',{}), \
+                ('address chat: merged elsewhere',{}),('address chat: twice filed',{})) AS m(body,about)",
             address_ids[0],
             address_ids[1],
             address_ids[2],
+            address_ids[3],
+            address_ids[4],
+            address_ids[5],
+            address_ids[6],
+            address_ids[7],
             user = second.user(),
         ))
         .await?;
@@ -795,6 +865,15 @@ async fn main() -> Result<()> {
                 "invitation locate lost linked rows or offered another Person's record".into(),
             );
         }
+        if store == "core/address.addresses" {
+            let counts: Vec<i64> = located.kinds.iter().map(|kind| kind.by_person).collect();
+            if counts != [8, 5] {
+                return Err(format!(
+                    "eight addresses are Ada's or her merged contacts', with five messages about the ones only she has: {counts:?}"
+                )
+                .into());
+            }
+        }
         println!("  locate {store} ({label}): {located:?}");
     }
     let access = privacy
@@ -837,12 +916,49 @@ async fn main() -> Result<()> {
                 }
                 if store["store"] == "core/address.addresses" {
                     println!("detached address disclosure: {}", store["records"]);
-                    let chat = store["records"]["ai_chat_messages"].to_string();
-                    if !chat.contains("address chat: private")
-                        || !chat.contains("address chat: held")
-                        || chat.contains("address chat: shared")
+                    let listed = |list: &str, field: &str| -> Vec<String> {
+                        store["records"][list]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|entry| entry[field].as_str().map(str::to_owned))
+                            .collect()
+                    };
+                    let chat = listed("ai_chat_messages", "body");
+                    if chat
+                        != [
+                            "address chat: private",
+                            "address chat: held",
+                            "address chat: merged",
+                            "address chat: merged, held",
+                            "address chat: twice filed",
+                        ]
                     {
-                        return Err(format!("address chat disclosure: {chat}").into());
+                        return Err(format!("address chat disclosure: {chat:?}").into());
+                    }
+                    let lines = listed("addresses", "line1");
+                    if lines
+                        != [
+                            "Detached private street",
+                            "Shared office street",
+                            "Held private street",
+                            "Merged private street",
+                            "Shared merged street",
+                            "Merged held street",
+                            "Twice filed street",
+                            "Both filed street",
+                        ]
+                    {
+                        return Err(format!("address disclosure: {lines:?}").into());
+                    }
+                    let both = &store["records"]["addresses"][7]["attachments"];
+                    if *both
+                        != json!([
+                            {"kinds": [], "primary": false},
+                            {"kinds": ["billing"], "primary": true},
+                        ])
+                    {
+                        return Err(format!("both live attachments: {both}").into());
                     }
                 }
                 if store["store"] == "wt_cases/cases.files" {
@@ -1598,7 +1714,7 @@ async fn main() -> Result<()> {
     }
     let chat: Vec<String> = client
         .query(
-            "SELECT body FROM core_agent_chat_messages WHERE conversation_id=md5('address chat') ORDER BY about_id::bigint NULLS FIRST",
+            "SELECT body FROM core_agent_chat_messages WHERE conversation_id=md5('address chat') ORDER BY seq",
             &[],
         )
         .await?
@@ -1606,8 +1722,31 @@ async fn main() -> Result<()> {
         .map(|row| row.get(0))
         .collect();
     println!("address chat after erasure: {chat:?}");
-    if chat != ["[erased]", "address chat: shared", "address chat: held"] {
-        return Err("erasure must reach only the chat about the private address".into());
+    if chat
+        != [
+            "[erased]",
+            "address chat: shared",
+            "address chat: held",
+            "[erased]",
+            "address chat: merged, shared",
+            "address chat: merged, held",
+            "address chat: merged elsewhere",
+            "[erased]",
+        ]
+    {
+        return Err("erasure must reach only the chat about the private addresses".into());
+    }
+    let kept: Vec<i64> = client
+        .query(
+            "SELECT id FROM addresses WHERE tenant_id=1 AND id=ANY($1) AND line1 IS NOT NULL ORDER BY id",
+            &[&address_ids],
+        )
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    if kept != [1, 2, 4, 5, 6].map(|index| address_ids[index]) {
+        return Err(format!("only shared, held and Kim's addresses are kept: {kept:?}").into());
     }
     rows(&client, "reset target evidence after actor erasure", "SELECT new_values::text FROM base_audit_mutations WHERE tenant_id=1 AND auditable_type='user_two_factor_reset' AND auditable_id='3' ORDER BY id").await?;
     rows(

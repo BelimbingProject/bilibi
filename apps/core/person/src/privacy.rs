@@ -21,6 +21,7 @@ use bilibi_personal_data::{
     HandlerFuture, Holds, Identifier, Kept, KeptReason, KindCount, Located, PersonalData, Progress,
     RecordKind, Subject, ERASED, PERSONAL_DATA, RECORD_KINDS,
 };
+use bilibi_records::Records;
 use bilibi_tenancy::Scope;
 use serde_json::json;
 use std::sync::{Arc, OnceLock};
@@ -32,7 +33,8 @@ const FIELDS: [&str; 5] = ["name", "code", "email", "phone", "custom"];
 /// The kind a kept document is listed under.
 const DOCUMENT_KIND: &str = "core.person document";
 
-/// Shares the Person row lock with writes that attach records to the subject.
+/// Shares the Person row lock with writes that attach records to the subject,
+/// or to a contact merged into them.
 /// On contention, let the erasure job retry without holding other locks.
 pub async fn lock_erasure_subject(
     tx: &MutationTransaction<'_>,
@@ -46,7 +48,11 @@ pub async fn lock_erasure_subject(
     let person = grant.person().ok_or(Error::Forbidden)?;
     tx.sql()
         .query(
-            "SELECT id FROM persons WHERE tenant_id=$1 AND id=$2 FOR UPDATE NOWAIT",
+            &format!(
+                "SELECT id FROM persons WHERE tenant_id=$1 AND id=ANY(ARRAY({})) \
+                 ORDER BY id FOR UPDATE NOWAIT",
+                Records::with_merged_sql("person", 2)
+            ),
             &[&scope.tenant(), &person.get()],
         )
         .await

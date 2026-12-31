@@ -144,10 +144,11 @@ proof; the shell does so on the first operator page that finds these facts
 
 **Erasure clears lines, phone, label, postcode, locality and raw input of an address only this person uses, and keeps its country.** Store `core/address.addresses` under [`base/personal_data`](../../base/personal_data/README.md), kind `address`, [ADR 05](../../../docs/architecture/decisions/05-personal-data-registry.md).
 
+- An address filed under a contact later merged into the person is the person's: it is counted, exported and erased the same way. A hold placed on that contact before the merge still keeps it.
 - An address another party also uses (a company office) is kept and reported.
 - Attachments stay as links to the anonymised address.
 - Colleagues' AI chat about an address only this person uses, and no other person has used, is counted, exported (`ai_chat_messages`) and erased with it. Chat about an address another party also uses, or another person has lineage on, is left alone, and a legal hold on a message keeps it.
-- Person attachments also record ID-only subject lineage in `address_person_subjects`. Unlinking or soft-deleting an address does not remove it from that person's locate, disclosure or erasure; a detached address has no current attachment facts in disclosure. Lineage grants no address access. Record and person legal holds still apply, and a live attachment to another party keeps a shared address.
+- Person attachments also record ID-only subject lineage in `address_person_subjects`. Unlinking or soft-deleting an address does not remove it from that person's locate, disclosure or erasure; disclosure lists each address once, with the kinds and primary flag of every current attachment under `attachments`, which is empty for a detached address. Lineage grants no address access. Record and person legal holds still apply, and a live attachment to another party keeps a shared address.
 - When erasure clears a person's private address, it also invalidates retained imports for the Addresses table in that tenant. [Bulk Data erasure](../../base/bulk_data/README.md#a-run) describes what is cleared.
 - **Masking.** A masked `phone` holds its partial value, named in `masked`, keeps its list column and is read-only on the record. Writes refuse it.
 
