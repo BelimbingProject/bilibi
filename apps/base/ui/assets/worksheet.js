@@ -1369,8 +1369,12 @@
     writeFormRows(announce = false) {
       const field = this.el.querySelector('[data-grid-form-rows]');
       if (!field) return false;
-      for (const cell of this.body().querySelectorAll('[data-grid-cell]')) {
-        if (cell.defaultValue !== cell.value) cell.defaultValue = cell.value;
+      const stale = [...this.body().querySelectorAll('[data-grid-cell]')]
+        .filter((cell) => cell.defaultValue !== cell.value);
+      if (stale.length) {
+        this.withLocalMutation(() => {
+          for (const cell of stale) cell.defaultValue = cell.value;
+        });
       }
       const rows = JSON.stringify(this.collectRows());
       if (field.value !== rows) {
