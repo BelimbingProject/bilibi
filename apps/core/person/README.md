@@ -155,6 +155,7 @@ tables directly; the providers contain the owning queries.
 
 **Erasure anonymises the person to a stub that keeps its ID, kind and links, and marks it erased (`erased_at`).** Store `core/person.people` under [`base/personal_data`](../../base/personal_data/README.md), [ADR 05](../../../docs/architecture/decisions/05-personal-data-registry.md).
 
+- Every contact merged into the person is exported (`merged_contacts`, beside `person`) and anonymised with them, each with its own files and documents.
 - Declares kind `person` (name, code, email, phone and custom field values; the record is a person) and erases `person`, `base/media/attachment` and `base/media/asset` evidence. Erasure clears `custom_fields`, and audit erasure clears `custom` in the person's history.
 - The code, which may contain personal data, becomes `erased-<id>`, the only change the fixed-code trigger admits. The `erased-` prefix is reserved at creation and in the database, so an imported code cannot occupy another person's erasure stub.
 - Erasure invalidates all cached Contacts CSV exports in the tenant in the same transaction as anonymisation, including exports whose filters or linked columns may contain the person. Concurrent export reading/publication is fenced against that transaction; later exports read the anonymised facts. After commit, all saved copies (including files of interrupted attempts) are removed through Artifacts, with retention and legal holds reported. Invalidated downloads fail immediately, even if physical cleanup must retry.

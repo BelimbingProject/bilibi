@@ -29,9 +29,10 @@
 //! Six more are filed under contacts merged later: M (only the contact), Q (the
 //! same, its upload held) and R (the contact and person 1) are counted,
 //! exported and deleted as person 1's, with the chat about M; N (the contact
-//! and company 1) only loses the contact's link; O stays while a hold placed on
-//! its contact before the merge lasts; and P, whose contact was merged into
-//! person 2, is never touched. Exits non-zero when a check fails.
+//! and company 1) only loses the contact's link; O, whose contact had a hold
+//! released before the erasure, goes like M; and P, whose contact was merged
+//! into person 2, is never touched. A hold that still lasts keeps the whole
+//! person (`merged-contacts-walkthrough` in `base/privacy`). Exits non-zero when a check fails.
 use bilibi_authz::grants::Grants;
 use bilibi_database::Db;
 use bilibi_database::MutationBoundary;
@@ -890,6 +891,11 @@ async fn main() -> Result<()> {
         )
         .await?;
 
+    // Placed before the merge, it would keep every document of person 1.
+    privacy
+        .release_hold(&mut client, &admin, contact_hold.id, "Dispute closed")
+        .await?;
+
     println!("== erasure request: person 1");
     let erasure = privacy
         .receive(
@@ -946,19 +952,19 @@ async fn main() -> Result<()> {
         .filter_map(|a| a["count"].as_i64())
         .sum();
     ensure(
-        deleted == 6,
-        "the certificate counts A, E, F, M, Q and R deleted",
+        deleted == 7,
+        "the certificate counts A, E, F, M, O, Q and R deleted",
     )?;
     let left: i64 = client
         .query_one(
             "SELECT count(*) FROM core_documents WHERE tenant_id=1 AND id = ANY($1)",
-            &[&vec![a, e, f, m, q, r]],
+            &[&vec![a, e, f, m, o, q, r]],
         )
         .await?
         .get(0);
     ensure(
         left == 0,
-        "A, E, F, M, Q and R are removed when the erasure finishes",
+        "A, E, F, M, O, Q and R are removed when the erasure finishes",
     )?;
     let deleted: bool = client
         .query_one(
@@ -1002,6 +1008,7 @@ async fn main() -> Result<()> {
         "Ada passport scan",
         "Ada medical note",
         "Ada old licence",
+        "Ada old letter",
         "Ada medical card",
         "Ada club form",
     ] {
@@ -1052,11 +1059,6 @@ async fn main() -> Result<()> {
         links(n).await? == vec!["company".to_owned()]
             && documents.get(db, &admin, n).await?.name == "Ada old supplier form",
         "N is kept as shared and loses the merged contact's link",
-    )?;
-    ensure(
-        documents.get(db, &admin, o).await?.name == "Ada old letter"
-            && links(o).await? == vec!["person".to_owned()],
-        "O is kept under the hold its contact had before the merge",
     )?;
     ensure(
         documents.get(db, &admin, p).await?.name == "Kim old licence",
@@ -1133,7 +1135,7 @@ async fn main() -> Result<()> {
         "chat: company",
         "[erased]",
         "chat: old supplier form",
-        "chat: old letter",
+        "[erased]",
         "chat: Kim's old licence",
         "[erased]",
         "chat: tenant 2",
@@ -1165,9 +1167,6 @@ async fn main() -> Result<()> {
     privacy
         .release_hold(&mut client, &admin, title_hold.id, "Dispute closed")
         .await?;
-    privacy
-        .release_hold(&mut client, &admin, contact_hold.id, "Dispute closed")
-        .await?;
     let swept = app
         .services
         .get::<bilibi_base::schedule::Schedule>("base/schedule.store")?
@@ -1180,23 +1179,20 @@ async fn main() -> Result<()> {
         .await?;
     ensure(swept.is_ok(), "the owed cleanup is queued")?;
     for _ in 0..60 {
-        if documents.get(db, &admin, j).await.is_err()
-            && documents.get(db, &admin, o).await.is_err()
-        {
+        if documents.get(db, &admin, j).await.is_err() {
             break;
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
     ensure(
-        documents.get(db, &admin, j).await.is_err() && documents.get(db, &admin, o).await.is_err(),
-        "the owed cleanup erases J and O once their holds are released",
+        documents.get(db, &admin, j).await.is_err(),
+        "the owed cleanup erases J once its hold is released",
     )?;
     expected[5] = "[erased]";
-    expected[11] = "[erased]";
     let bodies = chat_bodies(&client).await?;
     ensure(
         bodies == expected,
-        &format!("and the messages the holds kept, nothing else: {bodies:?}"),
+        &format!("and the message the hold kept, nothing else: {bodies:?}"),
     )?;
     let name = chat_title(&client, conversation).await?;
     ensure(

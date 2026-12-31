@@ -5,7 +5,7 @@
 //! its own public API and refuses missing, deleted or cross-tenant subjects.
 use crate::{Error, Result};
 use bilibi_module_registry::{Catalog, Consumer, Entry, Module, RegistryError};
-use bilibi_party_ids::PersonId;
+use bilibi_personal_data::People;
 use bilibi_tenancy::{ProofClient, ProofFuture, Scope};
 use std::collections::BTreeMap;
 
@@ -49,7 +49,8 @@ pub trait SubjectOwner: Send + Sync {
     }
 
     /// Whether `subject_id`, one of this owner's subjects that is not a person
-    /// ID (a case about a person), belongs to `person` in `scope`'s tenant, so
+    /// ID (a case about a person), belongs to the person whose contact
+    /// records `people` lists, in `scope`'s tenant, so
     /// an approved request about that person reaches its files for export and
     /// erasure. Answer from your own record on `client`, the caller's
     /// connection (inside the erasure's transaction for `erase_attachments`).
@@ -64,7 +65,7 @@ pub trait SubjectOwner: Send + Sync {
         &'a self,
         _client: &'a dyn ProofClient,
         _scope: &'a Scope,
-        _person: PersonId,
+        _people: &'a People,
         _subject_id: &'a str,
     ) -> ProofFuture<'a, bool> {
         Box::pin(async { Ok(false) })
@@ -195,13 +196,13 @@ impl Subjects {
             .is_some_and(|owner| owner.accepts_audio())
     }
     /// Whether the registered owner of `key` says `subject_id` belongs to
-    /// `person`. An unknown key or an out-of-range ID is no.
+    /// the person whose contact records `people` lists. An unknown key or an out-of-range ID is no.
     pub(crate) async fn person_subject(
         &self,
         client: &dyn ProofClient,
         scope: &Scope,
         key: &str,
-        person: PersonId,
+        people: &People,
         subject_id: &str,
     ) -> Result<bool> {
         if subject_id.is_empty() || subject_id.len() > 255 {
@@ -211,7 +212,7 @@ impl Subjects {
             return Ok(false);
         };
         Ok(owner
-            .person_subject(client, scope, person, subject_id)
+            .person_subject(client, scope, people, subject_id)
             .await?)
     }
     /// Whether the registered owner of `key` says its sweep erased

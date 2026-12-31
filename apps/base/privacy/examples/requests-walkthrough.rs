@@ -11,7 +11,7 @@ use bilibi_database::Db;
 use bilibi_database::MutationBoundary;
 use bilibi_database_pool::{pool_with, PoolLimits};
 use bilibi_party_ids::{OrganisationId, PersonId};
-use bilibi_personal_data::{Identifier, Stores, Subject};
+use bilibi_personal_data::{Identifier, People, Stores, Subject};
 use bilibi_privacy::{
     ConfirmedRecord, HoldTarget, NewRequest, Privacy, RequestKind, RequestView, SERVICE,
 };
@@ -536,7 +536,7 @@ async fn main() -> Result<()> {
         .1
         .handler;
     let subject = Subject {
-        person: ada,
+        people: People::new(ada, []),
         identifiers: vec![],
         confirmed: vec![],
     };
@@ -1188,6 +1188,11 @@ async fn main() -> Result<()> {
             .map(|r| r.id),
     );
 
+    // Placed on a contact before it was merged into Ada, this hold keeps all of
+    // her (merged-contacts-walkthrough); released, the erasure reaches it all.
+    privacy
+        .release_hold(&mut client, &admin, contact_hold.id, "Inquiry closed")
+        .await?;
     println!("== erasure for person 1, with the affiliation store failing first");
     // Pause a real export at artifact publication, after it has read Contacts.
     // The erasure must not run beside this reader: it gives way and retries,
@@ -1729,7 +1734,7 @@ async fn main() -> Result<()> {
             "address chat: held",
             "[erased]",
             "address chat: merged, shared",
-            "address chat: merged, held",
+            "[erased]",
             "address chat: merged elsewhere",
             "[erased]",
         ]
@@ -1745,7 +1750,7 @@ async fn main() -> Result<()> {
         .iter()
         .map(|row| row.get(0))
         .collect();
-    if kept != [1, 2, 4, 5, 6].map(|index| address_ids[index]) {
+    if kept != [1, 2, 4, 6].map(|index| address_ids[index]) {
         return Err(format!("only shared, held and Kim's addresses are kept: {kept:?}").into());
     }
     rows(&client, "reset target evidence after actor erasure", "SELECT new_values::text FROM base_audit_mutations WHERE tenant_id=1 AND auditable_type='user_two_factor_reset' AND auditable_id='3' ORDER BY id").await?;
@@ -1755,6 +1760,18 @@ async fn main() -> Result<()> {
         "SELECT row_to_json(p)::text FROM (SELECT id,name,kind,email FROM persons WHERE id=1) p",
     )
     .await?;
+    let merged: Vec<String> = client
+        .query(
+            "SELECT name FROM persons WHERE tenant_id=1 AND id=ANY($1) ORDER BY id",
+            &[&contacts.iter().map(|id| id.get()).collect::<Vec<_>>()],
+        )
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    if merged != ["[erased]", "[erased]", "Kim, old contact"] {
+        return Err(format!("Ada's merged contacts go with her, Kim's stays: {merged:?}").into());
+    }
     rows(&client, "user", "SELECT row_to_json(x)::text FROM (SELECT u.id,u.name,i.email,u.person_id,u.affiliation_id FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.id=1) x").await?;
     rows(&client, "identity email evidence after erasure", "SELECT count(*)::text FROM base_audit_mutations WHERE tenant_id=1 AND auditable_type='user_identity' AND auditable_id=(SELECT identity_id::text FROM users WHERE tenant_id=1 AND id=1) AND (old_values::text LIKE '%manager@example.test%' OR new_values::text LIKE '%manager@example.test%')").await?;
     rows(&client, "affiliation", "SELECT row_to_json(a)::text FROM (SELECT id,person_id,organisation_id,title,work_email FROM person_affiliations WHERE id=1) a").await?;

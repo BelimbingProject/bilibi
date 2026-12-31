@@ -48,10 +48,10 @@ impl Handler for Affiliations {
             let (emails, phones) = identifiers(subject);
             let row = client
                 .query_one(
-                    "SELECT count(*) FILTER (WHERE person_id=$2), \
-                     count(*) FILTER (WHERE person_id<>$2 AND (lower(work_email)=ANY($3) OR regexp_replace(work_phone,'[^0-9]','','g')=ANY($4))) \
+                    "SELECT count(*) FILTER (WHERE person_id=ANY($2)), \
+                     count(*) FILTER (WHERE person_id<>ALL($2) AND (lower(work_email)=ANY($3) OR regexp_replace(work_phone,'[^0-9]','','g')=ANY($4))) \
                      FROM person_affiliations WHERE tenant_id=$1",
-                    &[&scope.tenant(), &subject.person.get(), &emails, &phones],
+                    &[&scope.tenant(), &subject.people.ids(), &emails, &phones],
                 )
                 .await?;
             Ok(Located {
@@ -76,8 +76,8 @@ impl Handler for Affiliations {
             let rows = client
                 .query(
                     "SELECT id,organisation_id,title,work_email,work_phone,effective_from::text,effective_to::text,unlinked_at::text \
-                     FROM person_affiliations WHERE tenant_id=$1 AND person_id=$2 ORDER BY id",
-                    &[&scope.tenant(), &subject.person.get()],
+                     FROM person_affiliations WHERE tenant_id=$1 AND person_id=ANY($2) ORDER BY id",
+                    &[&scope.tenant(), &subject.people.ids()],
                 )
                 .await?;
             let records: Vec<Value> = rows
@@ -111,8 +111,8 @@ impl Handler for Affiliations {
             let rows = tx
                 .sql()
                 .query(
-                    "SELECT id,title,work_email,work_phone FROM person_affiliations WHERE tenant_id=$1 AND person_id=$2 ORDER BY id FOR UPDATE",
-                    &[&tenant, &subject.person.get()],
+                    "SELECT id,title,work_email,work_phone FROM person_affiliations WHERE tenant_id=$1 AND person_id=ANY($2) ORDER BY id FOR UPDATE",
+                    &[&tenant, &subject.people.ids()],
                 )
                 .await?;
             let mut erased = Erased::default();

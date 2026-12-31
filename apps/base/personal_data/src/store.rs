@@ -4,10 +4,10 @@
 use crate::{
     grant::{Disclosure, Erasure},
     holds::Holds,
+    people::People,
 };
 use bilibi_database::{Db, MutationTransaction, Result};
 use bilibi_module_registry::{Catalog, Entry, Module, RegistryError, Result as RegistryResult};
-use bilibi_party_ids::PersonId;
 use bilibi_tenancy::Scope;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -70,7 +70,8 @@ pub struct RecordKind {
 /// match only by an identifier.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Subject {
-    pub person: PersonId,
+    /// Every contact record of the person: act on all of them.
+    pub people: People,
     #[serde(default)]
     pub identifiers: Vec<Identifier>,
     /// This store's confirmed candidates. A handler acts on records linked to

@@ -1501,7 +1501,6 @@ dependencies = [
  "bilibi-menu",
  "bilibi-module-registry",
  "bilibi-notifications",
- "bilibi-party-ids",
  "bilibi-personal-data",
  "bilibi-queue",
  "bilibi-schedule",

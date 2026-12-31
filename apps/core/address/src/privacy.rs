@@ -1,5 +1,5 @@
 //! Address's personal-data store (ADR 05, `base/personal_data`): addresses attached
-//! to the person, or to a contact merged into them. Erasure clears the lines,
+//! to the person, on any of their merged contacts. Erasure clears the lines,
 //! phone, label, postcode, locality and raw input of an address only this
 //! person uses, keeping its country so the record still says where in the world
 //! it was; an address another party also uses (a company's office) is kept and
@@ -11,10 +11,9 @@ use bilibi_database::{Change, Db, Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_personal_data::{
     Action, Disclosure, Erased, ErasedRecord, Erasure, Exported, Handler, HandlerFuture, Holds,
-    Kept, KeptReason, KindCount, Located, PersonalData, Progress, RecordKind, Subject, ERASED,
-    PERSONAL_DATA, RECORD_KINDS,
+    Kept, KeptReason, KindCount, Located, People, PersonalData, Progress, RecordKind, Subject,
+    ERASED, PERSONAL_DATA, RECORD_KINDS,
 };
-use bilibi_records::Records;
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use std::sync::{Arc, OnceLock};
@@ -38,41 +37,28 @@ pub(crate) fn bind(
 fn bound() -> bilibi_database::Result<&'static Bound> {
     BOUND.get().ok_or(Error::Internal)
 }
-/// The IDs of the person `$2` and of the contacts merged into them.
-fn person_ids() -> String {
-    format!("ARRAY({})", Records::with_merged_sql("person", 2))
-}
-/// Whether another party (a company or another person) also uses address `a`.
-fn shared() -> String {
-    format!(
-        "EXISTS (SELECT 1 FROM address_attachments o WHERE o.tenant_id=a.tenant_id AND o.address_id=a.id \
-         AND (o.organisation_id IS NOT NULL OR o.person_id<>ALL({})))",
-        person_ids()
-    )
-}
-/// The IDs of the person's addresses, detached ones too.
-fn linked() -> String {
-    format!(
-        "SELECT s.address_id FROM address_person_subjects s WHERE s.tenant_id=$1 AND s.person_id=ANY({})",
-        person_ids()
-    )
-}
+/// Whether another party (a company or a person other than `$2`) also uses
+/// address `a`.
+const SHARED: &str = "EXISTS (SELECT 1 FROM address_attachments o WHERE o.tenant_id=a.tenant_id AND o.address_id=a.id \
+     AND (o.organisation_id IS NOT NULL OR o.person_id<>ALL($2)))";
+/// The IDs of the addresses of the person `$2`, detached ones too.
+const LINKED: &str =
+    "SELECT s.address_id FROM address_person_subjects s WHERE s.tenant_id=$1 AND s.person_id=ANY($2)";
 /// The person's addresses no other party uses and no other person has used: AI
 /// chat about them is the person's too.
 async fn only_theirs(
     client: &(impl GenericClient + Sync),
     tenant: i64,
-    person: i64,
+    people: &People,
 ) -> bilibi_database::Result<Vec<String>> {
-    let (linked, shared, people) = (linked(), shared(), person_ids());
     Ok(client
         .query(
             &format!(
-                "SELECT a.id::text FROM addresses a WHERE a.tenant_id=$1 AND a.id IN ({linked}) AND NOT {shared} AND NOT EXISTS \
-                 (SELECT 1 FROM address_person_subjects x WHERE x.tenant_id=a.tenant_id AND x.address_id=a.id AND x.person_id<>ALL({people})) \
+                "SELECT a.id::text FROM addresses a WHERE a.tenant_id=$1 AND a.id IN ({LINKED}) AND NOT {SHARED} AND NOT EXISTS \
+                 (SELECT 1 FROM address_person_subjects x WHERE x.tenant_id=a.tenant_id AND x.address_id=a.id AND x.person_id<>ALL($2)) \
                  ORDER BY a.id"
             ),
-            &[&tenant, &person],
+            &[&tenant, &people.ids()],
         )
         .await?
         .iter()
@@ -105,14 +91,13 @@ impl Handler for Addresses {
             let count: i64 = client
                 .query_one(
                     &format!(
-                        "SELECT count(*) FROM addresses WHERE tenant_id=$1 AND id IN ({})",
-                        linked()
+                        "SELECT count(*) FROM addresses WHERE tenant_id=$1 AND id IN ({LINKED})"
                     ),
-                    &[&scope.tenant(), &subject.person.get()],
+                    &[&scope.tenant(), &subject.people.ids()],
                 )
                 .await?
                 .get(0);
-            let own = only_theirs(client, scope.tenant(), subject.person.get()).await?;
+            let own = only_theirs(client, scope.tenant(), &subject.people).await?;
             let chat = bound()?
                 .agent
                 .count_chat_about(client, scope, KIND, &own)
@@ -143,10 +128,10 @@ impl Handler for Addresses {
                 .query(
                     &format!("SELECT a.id,a.label,a.phone,a.line1,a.line2,a.line3,a.locality,a.postcode,a.country_iso,\
                      (SELECT coalesce(jsonb_agg(jsonb_build_object('kinds',t.kinds,'primary',t.is_primary) ORDER BY t.id),'[]') \
-                      FROM address_attachments t WHERE t.tenant_id=a.tenant_id AND t.address_id=a.id AND t.person_id=ANY({})),\
+                      FROM address_attachments t WHERE t.tenant_id=a.tenant_id AND t.address_id=a.id AND t.person_id=ANY($2)),\
                      a.admin1_code,a.raw_input,a.source_ref \
-                     FROM addresses a WHERE a.tenant_id=$1 AND a.id IN ({}) ORDER BY a.id", person_ids(), linked()),
-                    &[&scope.tenant(), &subject.person.get()],
+                     FROM addresses a WHERE a.tenant_id=$1 AND a.id IN ({LINKED}) ORDER BY a.id"),
+                    &[&scope.tenant(), &subject.people.ids()],
                 )
                 .await?;
             let records: Vec<Value> = rows
@@ -163,7 +148,7 @@ impl Handler for Addresses {
                     })
                 })
                 .collect();
-            let own = only_theirs(client, scope.tenant(), subject.person.get()).await?;
+            let own = only_theirs(client, scope.tenant(), &subject.people).await?;
             let chat = bound()?
                 .agent
                 .export_chat_about(client, scope, grant, KIND, &own)
@@ -186,46 +171,27 @@ impl Handler for Addresses {
             grant.check_subject(scope, subject)?;
             bilibi_person::lock_erasure_subject(tx, scope, grant).await?;
             let tenant = scope.tenant();
-            let (linked, shared) = (linked(), shared());
+            let people = subject.people.ids();
             // Take address locks before reading sharing: an attach waiting on
             // the same lock must not be missed by an older statement snapshot.
             tx.sql().query(
-                &format!("SELECT id FROM addresses WHERE tenant_id=$1 AND id IN ({linked}) ORDER BY id FOR UPDATE"),
-                &[&tenant, &subject.person.get()],
+                &format!("SELECT id FROM addresses WHERE tenant_id=$1 AND id IN ({LINKED}) ORDER BY id FOR UPDATE"),
+                &[&tenant, &people],
             ).await?;
             let rows = tx
                 .sql()
                 .query(
                     &format!("SELECT a.id,a.label,a.phone,a.line1,a.line2,a.line3,a.locality,a.postcode,a.raw_input,a.source_ref,\
-                     {shared} AS shared \
-                     FROM addresses a WHERE a.tenant_id=$1 AND a.id IN ({linked}) ORDER BY a.id FOR UPDATE OF a"),
-                    &[&tenant, &subject.person.get()],
+                     {SHARED} AS shared \
+                     FROM addresses a WHERE a.tenant_id=$1 AND a.id IN ({LINKED}) ORDER BY a.id FOR UPDATE OF a"),
+                    &[&tenant, &people],
                 )
                 .await?;
-            let own = only_theirs(tx.sql(), tenant, subject.person.get()).await?;
+            let own = only_theirs(tx.sql(), tenant, &subject.people).await?;
             let mut erased = Erased::default();
             let mut count = 0;
             let ids: Vec<i64> = rows.iter().map(|row| row.get(0)).collect();
-            let mut held = holds.records(tx.sql(), grant, KIND, &ids).await?;
-            // A hold placed on a contact before it was merged keeps what is
-            // filed under that contact.
-            let filed: Vec<(i64, i64)> = tx
-                .sql()
-                .query(
-                    &format!("SELECT s.address_id,s.person_id FROM address_person_subjects s WHERE s.tenant_id=$1 AND s.person_id=ANY({})", person_ids()),
-                    &[&tenant, &subject.person.get()],
-                )
-                .await?
-                .iter()
-                .map(|row| (row.get(0), row.get(1)))
-                .collect();
-            let people: Vec<i64> = filed.iter().map(|(_, person)| *person).collect();
-            let people = holds.persons(tx.sql(), grant, &people).await?;
-            for (address, person) in filed {
-                if let Some(hold) = people.get(&person) {
-                    held.entry(address).or_insert(*hold);
-                }
-            }
+            let held = holds.records(tx.sql(), grant, KIND, &ids).await?;
             if rows.iter().any(|row| {
                 !held.contains_key(&row.get::<_, i64>(0)) && !row.get::<_, bool>("shared")
             }) {

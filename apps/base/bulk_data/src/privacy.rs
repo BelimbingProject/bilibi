@@ -135,7 +135,9 @@ impl BulkData {
         record_type: &str,
     ) -> Result<()> {
         grant.check(scope)?;
-        let person = grant.person().ok_or(Error::Forbidden)?.get();
+        // The mark later calls find what to clean up by, whichever of the
+        // person's records they were merged into since.
+        let person = grant.people().ok_or(Error::Forbidden)?.survivor().get();
         let tenant = scope.tenant();
         if tx.context().tenant != tenant {
             return Err(Error::Forbidden);
@@ -265,14 +267,14 @@ impl BulkData {
         progress: &dyn Progress,
     ) -> Result<()> {
         grant.check(scope)?;
-        let person = grant.person().ok_or(Error::Forbidden)?.get();
+        let people = grant.people().ok_or(Error::Forbidden)?.ids();
         let rows: Vec<i64> = db
             .get()
             .await?
             .query(
                 "SELECT id FROM base_bulk_data_exports \
-             WHERE tenant_id=$1 AND record_type=$2 AND $3=ANY(erased_for) AND cleaned_at IS NULL ORDER BY id",
-                &[&scope.tenant(), &record_type, &person],
+             WHERE tenant_id=$1 AND record_type=$2 AND erased_for && $3 AND cleaned_at IS NULL ORDER BY id",
+                &[&scope.tenant(), &record_type, &people],
             )
             .await?
             .iter()
@@ -300,8 +302,8 @@ impl BulkData {
             .await?
             .query(
                 "SELECT id,row_count FROM base_bulk_data_runs \
-             WHERE tenant_id=$1 AND record_type=ANY($2) AND $3=ANY(erased_for) AND cleaned_at IS NULL ORDER BY id",
-                &[&scope.tenant(), &types, &person],
+             WHERE tenant_id=$1 AND record_type=ANY($2) AND erased_for && $3 AND cleaned_at IS NULL ORDER BY id",
+                &[&scope.tenant(), &types, &people],
             )
             .await?
             .iter()

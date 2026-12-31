@@ -115,11 +115,11 @@ impl Handler for Accounts {
             let client = client.client();
             let row = client
                 .query_one(
-                    "SELECT count(*) FILTER (WHERE u.person_id=$2), count(*) FILTER (WHERE u.person_id IS DISTINCT FROM $2 AND (lower(COALESCE(u.work_email,i.email))=ANY($3) OR u.recovery_email=ANY($3))), \
-                     (SELECT count(*) FROM notifications n JOIN users u ON u.tenant_id=n.tenant_id AND u.id=n.user_id WHERE n.tenant_id=$1 AND u.person_id=$2), \
-                     (SELECT count(*) FROM user_two_factor_reset_requests r JOIN users u ON u.tenant_id=r.tenant_id AND u.id=r.user_id WHERE r.tenant_id=$1 AND u.person_id=$2) \
+                    "SELECT count(*) FILTER (WHERE u.person_id=ANY($2)), count(*) FILTER (WHERE (u.person_id=ANY($2)) IS NOT TRUE AND (lower(COALESCE(u.work_email,i.email))=ANY($3) OR u.recovery_email=ANY($3))), \
+                     (SELECT count(*) FROM notifications n JOIN users u ON u.tenant_id=n.tenant_id AND u.id=n.user_id WHERE n.tenant_id=$1 AND u.person_id=ANY($2)), \
+                     (SELECT count(*) FROM user_two_factor_reset_requests r JOIN users u ON u.tenant_id=r.tenant_id AND u.id=r.user_id WHERE r.tenant_id=$1 AND u.person_id=ANY($2)) \
                      FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1",
-                    &[&scope.tenant(), &subject.person.get(), &emails(subject)],
+                    &[&scope.tenant(), &subject.people.ids(), &emails(subject)],
                 )
                 .await?;
             let invitations: i64 = client
@@ -131,8 +131,8 @@ impl Handler for Accounts {
                 .get(0);
             let users: Vec<i64> = client
                 .query(
-                    "SELECT id FROM users WHERE tenant_id=$1 AND person_id=$2",
-                    &[&scope.tenant(), &subject.person.get()],
+                    "SELECT id FROM users WHERE tenant_id=$1 AND person_id=ANY($2)",
+                    &[&scope.tenant(), &subject.people.ids()],
                 )
                 .await?
                 .iter()
@@ -201,8 +201,8 @@ impl Handler for Accounts {
                        WHERE s.tenant_id=u.tenant_id AND s.user_id=u.id),'[]'::jsonb), \
                      coalesce((SELECT jsonb_agg(jsonb_build_object('company',r.company_name,'recipient',r.recipient_kind,'requested_at',r.requested_at::text,'closed_at',r.closed_at::text) ORDER BY r.id) FROM user_two_factor_reset_requests r WHERE r.tenant_id=u.tenant_id AND r.user_id=u.id),'[]'::jsonb), \
                      coalesce((SELECT jsonb_agg(jsonb_build_object('channel',c.channel,'chosen_at',c.chosen_at::text) ORDER BY c.channel) FROM user_notification_channels c WHERE c.tenant_id=u.tenant_id AND c.user_id=u.id),'[]'::jsonb), u.recovery_email \
-                     FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.person_id=$2 ORDER BY u.id",
-                    &[&scope.tenant(), &subject.person.get()],
+                     FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.person_id=ANY($2) ORDER BY u.id",
+                    &[&scope.tenant(), &subject.people.ids()],
                 )
                 .await?;
             let bound = BOUND.get().ok_or(Error::Internal)?;
@@ -302,8 +302,8 @@ impl Handler for Accounts {
             let ids: Vec<i64> = tx
                 .sql()
                 .query(
-                    "SELECT id FROM users WHERE tenant_id=$1 AND person_id=$2 ORDER BY id",
-                    &[&tenant, &subject.person.get()],
+                    "SELECT id FROM users WHERE tenant_id=$1 AND person_id=ANY($2) ORDER BY id",
+                    &[&tenant, &subject.people.ids()],
                 )
                 .await?
                 .into_iter()
@@ -315,8 +315,8 @@ impl Handler for Accounts {
             let users = tx
                 .sql()
                 .query(
-                    "SELECT u.id,u.name,i.email,u.status,(u.name=$3 AND u.status='deleted'),i.id FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.person_id=$2 ORDER BY u.id",
-                    &[&tenant, &subject.person.get(), &ERASED],
+                    "SELECT u.id,u.name,i.email,u.status,(u.name=$3 AND u.status='deleted'),i.id FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.person_id=ANY($2) ORDER BY u.id",
+                    &[&tenant, &subject.people.ids(), &ERASED],
                 )
                 .await?;
             if !users

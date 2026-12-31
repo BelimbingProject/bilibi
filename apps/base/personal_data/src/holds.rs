@@ -5,10 +5,9 @@
 //! meanwhile waits for the erasure or sweep to commit instead of racing it.
 //! Reads ask only about the records in hand. With no source bound nothing can
 //! be held.
-use crate::{store::HandlerFuture, Cause, Erasure};
+use crate::{store::HandlerFuture, Cause, Erasure, People};
 use bilibi_database::{Db, Error, Result};
 use bilibi_module_registry::{RegistryError, Result as RegistryResult};
-use bilibi_party_ids::PersonId;
 use bilibi_tenancy::{ReadClient, Scope};
 use std::{
     collections::BTreeMap,
@@ -24,7 +23,10 @@ pub trait HoldSource: Send + Sync {
 pub trait HoldSession: Send + Sync {
     fn lock<'a>(&'a self, client: &'a Client) -> HandlerFuture<'a, ()>;
     fn unlock<'a>(&'a self, client: &'a Client) -> HandlerFuture<'a, ()>;
-    /// Active person holds among `persons`: person ID → hold ID.
+    /// Which of `persons` an active person hold keeps: person ID → hold ID.
+    /// Merged contacts are one person, so a hold on any of their records
+    /// answers for all of them, whether it was placed before the merge or
+    /// after.
     fn persons<'a>(
         &'a self,
         client: &'a dyn ReadClient,
@@ -56,7 +58,7 @@ pub struct Holds {
     session: Option<Arc<dyn HoldSession>>,
     tenant: i64,
     cause: Cause,
-    person: Option<PersonId>,
+    people: Option<People>,
 }
 impl Holds {
     /// Opens the guard for `grant`, in `scope`'s tenant: the request's
@@ -73,7 +75,7 @@ impl Holds {
                 session,
                 tenant: grant.tenant(),
                 cause: grant.cause(),
-                person: grant.person(),
+                people: grant.people().cloned(),
             },
             guard,
         ))
@@ -82,25 +84,26 @@ impl Holds {
     fn bound(&self, grant: &Erasure) -> Result<()> {
         if grant.tenant() == self.tenant
             && grant.cause() == self.cause
-            && grant.person() == self.person
+            && grant.people() == self.people.as_ref()
         {
             Ok(())
         } else {
             Err(Error::Forbidden)
         }
     }
-    /// The subject's person hold.
+    /// The subject's person hold, on whichever of their records it names.
     pub async fn person_hold(
         &self,
         client: &dyn ReadClient,
         grant: &Erasure,
     ) -> Result<Option<i64>> {
         self.bound(grant)?;
-        match (&self.session, self.person) {
-            (Some(session), Some(person)) => Ok(session
-                .persons(client, &[person.get()])
+        match (&self.session, &self.people) {
+            (Some(session), Some(people)) => Ok(session
+                .persons(client, &people.ids())
                 .await?
-                .remove(&person.get())),
+                .into_values()
+                .min()),
             _ => Ok(None),
         }
     }

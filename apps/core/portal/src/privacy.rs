@@ -43,8 +43,8 @@ async fn subject_ids(
         .query(
             "SELECT DISTINCT r.id FROM customer_registrations r \
              LEFT JOIN customer_invitations i ON i.tenant_id=r.tenant_id AND i.id=r.invitation_id \
-             WHERE r.tenant_id=$1 AND (i.person_id=$2 OR (r.verified_at IS NOT NULL AND r.id=ANY($3))) ORDER BY r.id",
-            &[&scope.tenant(), &subject.person.get(), &confirmed],
+             WHERE r.tenant_id=$1 AND (i.person_id=ANY($2) OR (r.verified_at IS NOT NULL AND r.id=ANY($3))) ORDER BY r.id",
+            &[&scope.tenant(), &subject.people.ids(), &confirmed],
         )
         .await?
         .iter()
@@ -66,11 +66,11 @@ impl Handler for Registrations {
             let emails = emails(subject);
             let counts = client
                 .query_one(
-                    "SELECT count(*) FILTER (WHERE i.person_id=$2), \
-                     count(*) FILTER (WHERE r.verified_at IS NOT NULL AND r.email=ANY($3) AND i.person_id IS DISTINCT FROM $2) \
+                    "SELECT count(*) FILTER (WHERE i.person_id=ANY($2)), \
+                     count(*) FILTER (WHERE r.verified_at IS NOT NULL AND r.email=ANY($3) AND (i.person_id=ANY($2)) IS NOT TRUE) \
                      FROM customer_registrations r LEFT JOIN customer_invitations i \
                      ON i.tenant_id=r.tenant_id AND i.id=r.invitation_id WHERE r.tenant_id=$1",
-                    &[&scope.tenant(), &subject.person.get(), &emails],
+                    &[&scope.tenant(), &subject.people.ids(), &emails],
                 )
                 .await?;
             let rows = if emails.is_empty() {

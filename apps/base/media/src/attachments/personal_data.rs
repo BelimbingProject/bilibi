@@ -5,8 +5,7 @@
 use super::{bound, facts, valid_public_id, Attachment, AttachmentSubject, CLEANUP_BATCH, SELECT};
 use crate::{audit, storage, Error, Media, Result, Stored};
 use bilibi_database::{Change, Db, MutationTransaction};
-use bilibi_party_ids::PersonId;
-use bilibi_personal_data::{Cause, Disclosure, Erasure, File, Holds, Withheld};
+use bilibi_personal_data::{Cause, Disclosure, Erasure, File, Holds, People, Withheld};
 use bilibi_tenancy::{ProofClient, Scope};
 use serde_json::json;
 use tokio_postgres::{Client, GenericClient};
@@ -48,7 +47,7 @@ pub struct Removal {
 
 impl Media {
     /// Whether an approved request's grant reaches `subject`'s files: its kind
-    /// is declared person-keyed and its ID is the grant's person, or its owner
+    /// is declared person-keyed and its ID is one of the grant's person's records, or its owner
     /// says it belongs to that person (`SubjectOwner::person_subject`), asked
     /// on `client`. A sweep grant (no person) reaches no files.
     async fn disclosed_subject(
@@ -61,7 +60,7 @@ impl Media {
         grant.check(scope)?;
         match grant.check_file_subject(scope, subject.kind, subject.id) {
             Err(bilibi_database::Error::Forbidden) => {
-                self.vouched(client, scope, Some(grant.person()), subject)
+                self.vouched(client, scope, Some(grant.people()), subject)
                     .await
             }
             declared => Ok(declared?),
@@ -78,7 +77,7 @@ impl Media {
         subject: AttachmentSubject<'_>,
     ) -> Result<()> {
         grant.check(scope)?;
-        if let (Cause::Sweep(_), None) = (grant.cause(), grant.person()) {
+        if let (Cause::Sweep(_), None) = (grant.cause(), grant.people()) {
             return if self
                 .subjects
                 .swept_subject(client, scope, subject.kind, subject.id)
@@ -91,7 +90,7 @@ impl Media {
         }
         match grant.check_file_subject(scope, subject.kind, subject.id) {
             Err(bilibi_database::Error::Forbidden) => {
-                self.vouched(client, scope, grant.person(), subject).await
+                self.vouched(client, scope, grant.people(), subject).await
             }
             declared => Ok(declared?),
         }
@@ -100,15 +99,15 @@ impl Media {
         &self,
         client: &dyn ProofClient,
         scope: &Scope,
-        person: Option<PersonId>,
+        people: Option<&People>,
         subject: AttachmentSubject<'_>,
     ) -> Result<()> {
-        let Some(person) = person else {
+        let Some(people) = people else {
             return Err(Error::Database(bilibi_database::Error::Forbidden));
         };
         if self
             .subjects
-            .person_subject(client, scope, subject.kind, person, subject.id)
+            .person_subject(client, scope, subject.kind, people, subject.id)
             .await?
         {
             Ok(())
@@ -262,7 +261,7 @@ impl Media {
         kind: &str,
     ) -> Result<Removal> {
         grant.check(scope)?;
-        if !matches!(grant.cause(), Cause::Sweep(_)) || grant.person().is_some() {
+        if !matches!(grant.cause(), Cause::Sweep(_)) || grant.people().is_some() {
             return Err(Error::Database(bilibi_database::Error::Forbidden));
         }
         let mut removal = Removal::default();

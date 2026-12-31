@@ -25,8 +25,23 @@ inventory::submit! { Contribution::new(PERSONAL_DATA, "core/person.people", prov
 | `RecordKind.fields` are the top-level keys of the kind's `Change` values that are personal | Audit erasure clears exactly these, never a business field |
 | A kind is declared once, by its owner | One answer per kind |
 | A kind with personal fields also gets a `base_personal_data_kinds` row from its owner's migration (same fields and `subject_identifier`); `*` names every top-level field, for a kind whose values have no fixed keys (a SCIM document) | The database refuses audit erasure of anything else; a mismatch is `Internal`. The table changes only alongside a recorded migration: a guard against mistakes, not against code running as the application's database role, which can also write the ledger |
-| `person_subjects` names the file subject kinds (Media attachment subject, Artifacts owner) whose subject ID is the person ID | Direct grants require the grant's person ID; Media also accepts either grant when `SubjectOwner::person_subject` vouches for a record subject, and Artifacts accepts `Owner::erasure_subject` for erasure only |
+| `person_subjects` names the file subject kinds (Media attachment subject, Artifacts owner) whose subject ID is a person ID | Direct grants require the ID of one of the grant's contact records; Media also accepts either grant when `SubjectOwner::person_subject` vouches for a record subject, and Artifacts accepts `Owner::erasure_subject` for erasure only |
 | Report in `Erased.records` only records changed in that transaction | The database clears evidence only of records the erasing transaction changed |
+
+## Merged contacts are one person
+
+**`base/privacy` works out the person once per step and hands every store the same `People`: the surviving contact and every contact merged into it.** A store never reads merges itself.
+
+| Call | Use |
+| --- | --- |
+| `Subject.people`, `Disclosure::people()`, `Erasure::people()` (none for a sweep) | The person a request, or a grant, is about |
+| `People::ids()` | Every contact ID, the survivor first: bind it to `person_id = ANY($n)` |
+| `People::keys()` | The same IDs as text, for a store that keys by text |
+| `People::survivor()`, `People::merged()` | To tell the current record from the merged ones, as an export does |
+
+- There is no single person ID to read, so a store says which records it means and the compiler finds every store when this contract changes.
+- A linked account counts when it is linked to any of the contacts.
+- Report an erased contact record under its own ID (`ErasedRecord.person`), merged or not.
 
 ## Handler
 
@@ -46,8 +61,8 @@ inventory::submit! { Contribution::new(PERSONAL_DATA, "core/person.people", prov
 
 ## Grants
 
-**`Erasure`, `Disclosure` and `Reveal` are sealed: only the `Issuer`, claimed once at boot by `base/privacy`, makes them.** Media, Artifacts, Audit and Grid accept a grant as the authority for their erasure, disclosure and reveal paths; `grant.check(scope)` refuses another tenant; a handler given a `Subject` calls `grant.check_subject(scope, subject)`, which also refuses a subject other than the person the request was approved for (a sweep grant answers for no subject). Media and Artifacts call `grant.check_file_subject(scope, kind, id)`: the subject kind must be declared in some store's `person_subjects` and the ID must be the grant's person. An Artifacts owner whose subjects are not person IDs may answer `Owner::erasure_subject` for the grant's person instead (`base/privacy` does, for a request about that person); a Media subject owner answers `SubjectOwner::person_subject`, for both grants (a case about the person).
+**`Erasure`, `Disclosure` and `Reveal` are sealed: only the `Issuer`, claimed once at boot by `base/privacy`, makes them.** Media, Artifacts, Audit and Grid accept a grant as the authority for their erasure, disclosure and reveal paths; `grant.check(scope)` refuses another tenant; a handler given a `Subject` calls `grant.check_subject(scope, subject)`, which also refuses a subject other than the person the request was approved for, all their contact records together (a sweep grant answers for no subject). Media and Artifacts call `grant.check_file_subject(scope, kind, id)`: the subject kind must be declared in some store's `person_subjects` and the ID must be one of the grant's contact records. An Artifacts owner whose subjects are not person IDs may answer `Owner::erasure_subject` for the grant's person instead (`base/privacy` does, for a request about that person); a Media subject owner answers `SubjectOwner::person_subject`, for both grants (a case about the person).
 
 ## Holds
 
-**`Holds::acquire(db, scope, &grant)` opens the hold guard of the grant's tenant on the caller’s unit of work (returning `(Holds, DbHoldGuard)`), for the grant's person (none for a sweep); release it after the guarded work commits.** `person_hold(client, &grant)`, `records(client, &grant, kind, ids)`, `record`, `persons(client, &grant, ids)` ask only about what is in hand, and each refuses (`Forbidden`) a grant other than the one the session was acquired for, so a session of another tenant, person or run never answers for the wrong holds. `RecordHolds::acquire(client, tenant)` is for a module's own retention outside any grant (Integration's payload pruning): it answers only record holds, and as a type of its own it cannot stand in for `Holds`. `RecordHolds::acquire_db(db, tenant)` is the same guard on the caller's unit of work (returning `(RecordHolds, DbHoldGuard)`), for a job that must keep deleting on the connection the guard holds instead of checking out a second. With no hold source bound, nothing is held.
+**`Holds::acquire(db, scope, &grant)` opens the hold guard of the grant's tenant on the caller’s unit of work (returning `(Holds, DbHoldGuard)`), for all contact records of the grant's person (none for a sweep); release it after the guarded work commits.** `person_hold(client, &grant)`, `records(client, &grant, kind, ids)`, `record`, `persons(client, &grant, ids)` ask only about what is in hand (a hold on any of a person's contact records answers for all of them, whenever it was placed), and each refuses (`Forbidden`) a grant other than the one the session was acquired for, so a session of another tenant, person or run never answers for the wrong holds. `RecordHolds::acquire(client, tenant)` is for a module's own retention outside any grant (Integration's payload pruning): it answers only record holds, and as a type of its own it cannot stand in for `Holds`. `RecordHolds::acquire_db(db, tenant)` is the same guard on the caller's unit of work (returning `(RecordHolds, DbHoldGuard)`), for a job that must keep deleting on the connection the guard holds instead of checking out a second. With no hold source bound, nothing is held.

@@ -24,8 +24,8 @@ const PERSON_SOURCE_KINDS: &[&str] = &["person", "core/person", "core.person"];
 
 fn theirs(kind_col: &str, id_col: &str) -> String {
     format!(
-        "v.tenant_id=$1 AND ((v.{kind_col}='customer' AND v.{id_col}=$2) OR (v.{kind_col}='user' AND v.{id_col} IN \
-         (SELECT u.id FROM users u WHERE u.tenant_id=$1 AND u.person_id=$2)))"
+        "v.tenant_id=$1 AND ((v.{kind_col}='customer' AND v.{id_col}=ANY($2)) OR (v.{kind_col}='user' AND v.{id_col} IN \
+         (SELECT u.id FROM users u WHERE u.tenant_id=$1 AND u.person_id=ANY($2))))"
     )
 }
 
@@ -59,7 +59,7 @@ impl Handler for Readers {
                         theirs("voter_kind", "voter_id"),
                         theirs("viewer_kind", "viewer_id")
                     ),
-                    &[&scope.tenant(), &subject.person.get()],
+                    &[&scope.tenant(), &subject.people.ids()],
                 )
                 .await?
                 .get(0);
@@ -84,9 +84,9 @@ impl Handler for Readers {
     ) -> HandlerFuture<'a, Exported> {
         Box::pin(async move {
             grant.check_subject(scope, subject)?;
-            let person = subject.person.get();
+            let people = subject.people.ids();
             let params: [&(dyn tokio_postgres::types::ToSql + Sync); 2] =
-                [&scope.tenant(), &person];
+                [&scope.tenant(), &people];
             let votes: Vec<Value> = client
                 .query(
                     &format!(
@@ -130,7 +130,7 @@ impl Handler for Readers {
     ) -> HandlerFuture<'a, Erased> {
         Box::pin(async move {
             grant.check_subject(scope, subject)?;
-            let (tenant, person) = (scope.tenant(), subject.person.get());
+            let (tenant, people) = (scope.tenant(), subject.people.ids());
             let mut result = Erased::default();
             let mut found: BTreeMap<i64, (i64, i64)> = BTreeMap::new();
             for (table, kind_col, id_col, is_vote) in [
@@ -144,7 +144,7 @@ impl Handler for Readers {
                             "SELECT v.revision_id FROM {table} v WHERE {} ORDER BY v.revision_id FOR UPDATE",
                             theirs(kind_col, id_col)
                         ),
-                        &[&tenant, &person],
+                        &[&tenant, &people],
                     )
                     .await?;
                 for row in &rows {
@@ -181,7 +181,7 @@ impl Handler for Readers {
                                 "DELETE FROM {table} v WHERE {} AND v.revision_id=ANY($3)",
                                 theirs(kind_col, id_col)
                             ),
-                            &[&tenant, &person, &revisions],
+                            &[&tenant, &people, &revisions],
                         )
                         .await?;
                     }
@@ -209,7 +209,7 @@ impl Handler for Readers {
                 .map(|id| ErasedRecord {
                     kind: RATING_RECORD.into(),
                     id,
-                    person: Some(person),
+                    person: None,
                 })
                 .collect();
             Ok(result)
@@ -228,12 +228,12 @@ impl Handler for GapStore {
         subject: &'a Subject,
     ) -> HandlerFuture<'a, Located> {
         Box::pin(async move {
-            let person_str = subject.person.get().to_string();
+            let people = subject.people.keys();
             let by_person: i64 = client
                 .query_one(
                     "SELECT COUNT(*)::bigint FROM core_knowledge_gaps \
-                     WHERE tenant_id=$1 AND source_kind=ANY($2) AND source_id=$3",
-                    &[&scope.tenant(), &PERSON_SOURCE_KINDS, &person_str],
+                     WHERE tenant_id=$1 AND source_kind=ANY($2) AND source_id=ANY($3)",
+                    &[&scope.tenant(), &PERSON_SOURCE_KINDS, &people],
                 )
                 .await?
                 .get(0);
@@ -258,7 +258,7 @@ impl Handler for GapStore {
     ) -> HandlerFuture<'a, Exported> {
         Box::pin(async move {
             grant.check_subject(scope, subject)?;
-            let person_str = subject.person.get().to_string();
+            let people = subject.people.keys();
             let confirmed = subject.confirmed_ids(GAP_RECORD);
             let rows: Vec<Value> = client
                 .query(
@@ -269,14 +269,9 @@ impl Handler for GapStore {
                         'first_asked_at', first_asked_at, 'last_asked_at', last_asked_at\
                      ) FROM core_knowledge_gaps \
                      WHERE tenant_id=$1 \
-                       AND ((source_kind=ANY($2) AND source_id=$3) OR id=ANY($4)) \
+                       AND ((source_kind=ANY($2) AND source_id=ANY($3)) OR id=ANY($4)) \
                      ORDER BY id ASC",
-                    &[
-                        &scope.tenant(),
-                        &PERSON_SOURCE_KINDS,
-                        &person_str,
-                        &confirmed,
-                    ],
+                    &[&scope.tenant(), &PERSON_SOURCE_KINDS, &people, &confirmed],
                 )
                 .await?
                 .iter()
@@ -300,8 +295,7 @@ impl Handler for GapStore {
         Box::pin(async move {
             grant.check_subject(scope, subject)?;
             let tenant = scope.tenant();
-            let person = subject.person.get();
-            let person_str = person.to_string();
+            let people = subject.people.keys();
             let confirmed = subject.confirmed_ids(GAP_RECORD);
             let locked = tx
                 .sql()
@@ -309,9 +303,9 @@ impl Handler for GapStore {
                     "SELECT id, topic, status, version \
                      FROM core_knowledge_gaps \
                      WHERE tenant_id=$1 \
-                       AND ((source_kind=ANY($2) AND source_id=$3) OR id=ANY($4)) \
+                       AND ((source_kind=ANY($2) AND source_id=ANY($3)) OR id=ANY($4)) \
                      ORDER BY id ASC FOR UPDATE",
-                    &[&tenant, &PERSON_SOURCE_KINDS, &person_str, &confirmed],
+                    &[&tenant, &PERSON_SOURCE_KINDS, &people, &confirmed],
                 )
                 .await?;
             let mut result = Erased::default();
@@ -374,7 +368,7 @@ impl Handler for GapStore {
                 .map(|id| ErasedRecord {
                     kind: GAP_RECORD.into(),
                     id,
-                    person: Some(person),
+                    person: None,
                 })
                 .collect();
             Ok(result)

@@ -1,7 +1,8 @@
-//! Person's personal-data store (ADR 05, `base/personal_data`): the person
-//! record, the person's own attachments (`core.person` Media subject) and
-//! documents (`core.person` Artifacts owner). Erasure anonymises the person to
-//! a stub that keeps its ID, kind and links, so affiliations, accounts and
+//! Person's personal-data store (ADR 05, `base/personal_data`): the person's
+//! record and those merged into it, with each one's own attachments
+//! (`core.person` Media subject) and documents (`core.person` Artifacts
+//! owner). Erasure anonymises each record to a stub that keeps its ID, kind
+//! and links, so affiliations, accounts and
 //! other records still point at it, and marks it erased. Files are read and
 //! removed only through the grant-checked paths of Media and Artifacts, so a
 //! retired person's documents and those filed under another company are
@@ -21,7 +22,6 @@ use bilibi_personal_data::{
     HandlerFuture, Holds, Identifier, Kept, KeptReason, KindCount, Located, PersonalData, Progress,
     RecordKind, Subject, ERASED, PERSONAL_DATA, RECORD_KINDS,
 };
-use bilibi_records::Records;
 use bilibi_tenancy::Scope;
 use serde_json::json;
 use std::sync::{Arc, OnceLock};
@@ -33,8 +33,8 @@ const FIELDS: [&str; 5] = ["name", "code", "email", "phone", "custom"];
 /// The kind a kept document is listed under.
 const DOCUMENT_KIND: &str = "core.person document";
 
-/// Shares the Person row lock with writes that attach records to the subject,
-/// or to a contact merged into them.
+/// Shares the Person row locks with writes that attach records to the subject,
+/// on any of their contact records.
 /// On contention, let the erasure job retry without holding other locks.
 pub async fn lock_erasure_subject(
     tx: &MutationTransaction<'_>,
@@ -45,15 +45,11 @@ pub async fn lock_erasure_subject(
     if tx.context().tenant != scope.tenant() {
         return Err(Error::Forbidden);
     }
-    let person = grant.person().ok_or(Error::Forbidden)?;
+    let people = grant.people().ok_or(Error::Forbidden)?;
     tx.sql()
         .query(
-            &format!(
-                "SELECT id FROM persons WHERE tenant_id=$1 AND id=ANY(ARRAY({})) \
-                 ORDER BY id FOR UPDATE NOWAIT",
-                Records::with_merged_sql("person", 2)
-            ),
-            &[&scope.tenant(), &person.get()],
+            "SELECT id FROM persons WHERE tenant_id=$1 AND id=ANY($2) ORDER BY id FOR UPDATE NOWAIT",
+            &[&scope.tenant(), &people.ids()],
         )
         .await
         .map_err(|error| {
@@ -126,24 +122,30 @@ fn identifiers(subject: &Subject) -> (Vec<String>, Vec<String>) {
     }
     (emails, phones)
 }
-async fn person(
+/// The person's contact records, by ID.
+async fn contacts(
     client: &impl GenericClient,
     scope: &Scope,
     subject: &Subject,
     lock: bool,
-) -> Result<Option<Person>> {
+) -> Result<Vec<Person>> {
     let sql = format!(
-        "SELECT {COLUMNS} FROM persons WHERE tenant_id=$1 AND id=$2{}",
+        "SELECT {COLUMNS} FROM persons WHERE tenant_id=$1 AND id=ANY($2) ORDER BY id{}",
         if lock { " FOR UPDATE" } else { "" }
     );
     client
-        .query_opt(&sql, &[&scope.tenant(), &subject.person.get()])
+        .query(&sql, &[&scope.tenant(), &subject.people.ids()])
         .await?
-        .map(|row| Person::from_row(&row))
-        .transpose()
+        .iter()
+        .map(Person::from_row)
+        .collect()
 }
-fn files_of(subject: &Subject) -> String {
-    subject.person.get().to_string()
+/// One contact record's attachments.
+fn attachments_of(id: &str) -> AttachmentSubject<'_> {
+    AttachmentSubject {
+        kind: ATTACHMENT_SUBJECT,
+        id,
+    }
 }
 
 async fn optional_locate<T>(
@@ -161,6 +163,106 @@ async fn optional_locate<T>(
     Ok(result.ok())
 }
 
+/// Replaces one contact record's personal values with its stub.
+async fn anonymise(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    old: Person,
+    erased: &mut Erased,
+) -> Result<()> {
+    let id = old.id.get();
+    erased.count(PERSON_KIND, Action::Anonymised, 1);
+    // Current values decide, not an earlier erasure's mark: the stub may have
+    // been edited since. A clean stub is still written while its history holds
+    // values, since the database clears evidence only of a record this
+    // transaction changed; otherwise it is not a write.
+    let live = old.name != ERASED
+        || old.code != format!("erased-{id}")
+        || old.email.is_some()
+        || old.phone.is_some()
+        || !old.custom.is_empty();
+    if !live && !bilibi_audit::holds_values(tx, PERSON_KIND, id).await? {
+        return Ok(());
+    }
+    let tenant = scope.tenant();
+    let before = old.json();
+    tx.mutate(move |sql| {
+        Box::pin(async move {
+            let row = sql
+                .query_one(
+                    &format!("UPDATE persons SET name=$3,code='erased-'||id,email=NULL,phone=NULL,custom_fields='{{}}'::jsonb,erased_at=coalesce(erased_at,now()),version=version+1,updated_at=now() WHERE tenant_id=$1 AND id=$2 RETURNING {COLUMNS}"),
+                    &[&tenant, &id, &ERASED],
+                )
+                .await?;
+            // `[erased]` where a value was: erasure, not absence.
+            let mut after = Person::from_row(&row)?.json();
+            // The code's new value is its `erased-<id>` stub.
+            for field in FIELDS.into_iter().filter(|f| *f != "code") {
+                let held = match &before[field] {
+                    serde_json::Value::Object(values) => !values.is_empty(),
+                    value => !value.is_null(),
+                };
+                if held {
+                    after[field] = json!(ERASED);
+                }
+            }
+            let change = Change {
+                kind: PERSON_KIND.into(),
+                id,
+                old: before,
+                new: after,
+            };
+            Ok(((), vec![change]))
+        })
+    })
+    .await?;
+    // A person record's evidence is cleared as that record's own, so each
+    // merged contact is named by its own ID.
+    erased.records.push(ErasedRecord {
+        kind: PERSON_KIND.into(),
+        id,
+        person: Some(id),
+    });
+    Ok(())
+}
+/// Erases one contact record's attachments that no hold names.
+async fn erase_attachments(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    grant: &Erasure,
+    holds: &Holds,
+    contact: i64,
+    erased: &mut Erased,
+) -> Result<()> {
+    let files = services()?
+        .media
+        .erase_attachments(
+            tx,
+            scope,
+            grant,
+            attachments_of(&contact.to_string()),
+            holds,
+        )
+        .await
+        .map_err(media_error)?;
+    for (attachment, hold) in files.held {
+        erased
+            .kept
+            .push(Kept::held(ATTACHMENT_KIND, attachment, hold));
+    }
+    erased.count(ATTACHMENT_KIND, Action::Deleted, files.erased.len() as i64);
+    for file in files.erased {
+        for (kind, id) in [(ATTACHMENT_KIND, file.id), (ASSET_KIND, file.asset_id)] {
+            erased.records.push(ErasedRecord {
+                kind: kind.into(),
+                id,
+                person: None,
+            });
+        }
+    }
+    Ok(())
+}
+
 struct People;
 static PEOPLE: People = People;
 impl Handler for People {
@@ -175,9 +277,9 @@ impl Handler for People {
             let (emails, phones) = identifiers(subject);
             let row = client
                 .query_one(
-                    "SELECT count(*) FILTER (WHERE id=$2), count(*) FILTER (WHERE id<>$2 AND (lower(email)=ANY($3) OR regexp_replace(phone,'[^0-9]','','g')=ANY($4))) \
+                    "SELECT count(*) FILTER (WHERE id=ANY($2)), count(*) FILTER (WHERE id<>ALL($2) AND (lower(email)=ANY($3) OR regexp_replace(phone,'[^0-9]','','g')=ANY($4))) \
                      FROM persons WHERE tenant_id=$1",
-                    &[&scope.tenant(), &subject.person.get(), &emails, &phones],
+                    &[&scope.tenant(), &subject.people.ids(), &emails, &phones],
                 )
                 .await?;
             let mut kinds = vec![KindCount {
@@ -186,24 +288,21 @@ impl Handler for People {
                 by_identifier: row.get(1),
             }];
             let files = services()?;
-            let id = files_of(subject);
+            let ids = subject.people.keys();
             // Files are counted only when this reader may see them.
             let attachments = async {
-                files
-                    .media
-                    .count_attachments(
-                        client,
-                        scope,
-                        AttachmentSubject {
-                            kind: ATTACHMENT_SUBJECT,
-                            id: &id,
-                        },
-                    )
-                    .await
-                    .map_err(|error| match error {
-                        bilibi_media::Error::Postgres(error) => error.into(),
-                        other => media_error(other),
-                    })
+                let mut count = 0;
+                for id in &ids {
+                    count += files
+                        .media
+                        .count_attachments(client, scope, attachments_of(id))
+                        .await
+                        .map_err(|error| match error {
+                            bilibi_media::Error::Postgres(error) => error.into(),
+                            other => media_error(other),
+                        })?;
+                }
+                Ok(count)
             };
             if let Some(count) = optional_locate(tx, attachments).await? {
                 kinds.push(KindCount {
@@ -213,19 +312,24 @@ impl Handler for People {
                 });
             }
             let documents = async {
-                files
-                    .artifacts
-                    .subject_documents(client, scope, &FILES, &id)
-                    .await
-                    .map_err(|error| match error {
-                        bilibi_artifacts::Error::Sql(error) => error.into(),
-                        other => artifact_error(other),
-                    })
+                let mut count = 0;
+                for id in &ids {
+                    count += files
+                        .artifacts
+                        .subject_documents(client, scope, &FILES, id)
+                        .await
+                        .map_err(|error| match error {
+                            bilibi_artifacts::Error::Sql(error) => error.into(),
+                            other => artifact_error(other),
+                        })?
+                        .len() as i64;
+                }
+                Ok(count)
             };
-            if let Some(documents) = optional_locate(tx, documents).await? {
+            if let Some(count) = optional_locate(tx, documents).await? {
                 kinds.push(KindCount {
                     kind: DOCUMENT_KIND.into(),
-                    by_person: documents.len() as i64,
+                    by_person: count,
                     by_identifier: 0,
                 });
             }
@@ -244,29 +348,31 @@ impl Handler for People {
     ) -> HandlerFuture<'a, Exported> {
         Box::pin(async move {
             grant.check_subject(scope, subject)?;
-            let Some(person) = person(client, scope, subject, false).await? else {
+            let contacts = contacts(client, scope, subject, false).await?;
+            if contacts.is_empty() {
                 return Ok(Exported::default());
-            };
+            }
+            let survivor = subject.people.survivor();
+            let (current, merged): (Vec<&Person>, Vec<&Person>) =
+                contacts.iter().partition(|contact| contact.id == survivor);
             let files = services()?;
-            let id = files_of(subject);
-            let attachments = files
-                .media
-                .disclosed_attachments(
-                    client,
-                    scope,
-                    grant,
-                    AttachmentSubject {
-                        kind: ATTACHMENT_SUBJECT,
-                        id: &id,
-                    },
-                )
-                .await
-                .map_err(media_error)?;
-            let documents = files
-                .artifacts
-                .disclosed_documents(client, scope, grant, &FILES, &id)
-                .await
-                .map_err(artifact_error)?;
+            let (mut attachments, mut documents) = (Vec::new(), Vec::new());
+            for id in subject.people.keys() {
+                attachments.extend(
+                    files
+                        .media
+                        .disclosed_attachments(client, scope, grant, attachments_of(&id))
+                        .await
+                        .map_err(media_error)?,
+                );
+                documents.extend(
+                    files
+                        .artifacts
+                        .disclosed_documents(client, scope, grant, &FILES, &id)
+                        .await
+                        .map_err(artifact_error)?,
+                );
+            }
             let mut refs: Vec<FileRef> = attachments
                 .iter()
                 .map(|a| FileRef {
@@ -288,7 +394,8 @@ impl Handler for People {
             }));
             Ok(Exported {
                 records: json!({
-                    "person": person.json(),
+                    "person": current.first().map(|contact| contact.json()),
+                    "merged_contacts": merged.iter().map(|contact| contact.json()).collect::<Vec<_>>(),
                     "attachments": attachments.iter().map(|a| json!({
                         "public_id": a.public_id, "filename": a.original_filename, "mime_type": a.mime_type,
                         "size": a.file_size, "state": a.state.as_str(),
@@ -311,22 +418,21 @@ impl Handler for People {
         Box::pin(async move {
             grant.check(scope)?;
             let files = services()?;
-            let id = grant.person().get().to_string();
+            // The reference does not say which of the person's records the
+            // file is on: a record that does not have it answers `NotFound`.
+            let ids = grant.people().keys();
             if let Some(public_id) = reference.strip_prefix("media:") {
-                return files
-                    .media
-                    .disclosed_attachment(
-                        db,
-                        scope,
-                        grant,
-                        AttachmentSubject {
-                            kind: ATTACHMENT_SUBJECT,
-                            id: &id,
-                        },
-                        public_id,
-                    )
-                    .await
-                    .map_err(media_error);
+                for id in &ids {
+                    match files
+                        .media
+                        .disclosed_attachment(db, scope, grant, attachments_of(id), public_id)
+                        .await
+                    {
+                        Err(bilibi_media::Error::NotFound) => {}
+                        found => return found.map_err(media_error),
+                    }
+                }
+                return Err(Error::NotFound);
             }
             let (company, document) = reference
                 .strip_prefix("artifact:")
@@ -337,17 +443,31 @@ impl Handler for People {
                 .ok()
                 .and_then(|c| OrganisationId::new(c).ok())
                 .ok_or(Error::NotFound)?;
-            let (metadata, file) = files
-                .artifacts
-                .for_disclosure(scope, company, &FILES, grant, &id)
-                .open(db, document)
-                .await
-                .map_err(artifact_error)?;
-            Ok(File::Stream {
-                content_type: metadata.content_type,
-                len: metadata.byte_size as u64,
-                reader: Box::pin(file),
-            })
+            for id in &ids {
+                let documents = files
+                    .artifacts
+                    .disclosed_documents(db.get().await?, scope, grant, &FILES, id)
+                    .await
+                    .map_err(artifact_error)?;
+                if !documents
+                    .iter()
+                    .any(|(filed, listed)| *filed == company && listed.id == document)
+                {
+                    continue;
+                }
+                let (metadata, file) = files
+                    .artifacts
+                    .for_disclosure(scope, company, &FILES, grant, id)
+                    .open(db, document)
+                    .await
+                    .map_err(artifact_error)?;
+                return Ok(File::Stream {
+                    content_type: metadata.content_type,
+                    len: metadata.byte_size as u64,
+                    reader: Box::pin(file),
+                });
+            }
+            Err(Error::NotFound)
         })
     }
     fn erase<'a>(
@@ -360,98 +480,26 @@ impl Handler for People {
     ) -> HandlerFuture<'a, Erased> {
         Box::pin(async move {
             grant.check_subject(scope, subject)?;
-            let Some(old) = person(tx.sql(), scope, subject, true).await? else {
-                return Ok(Erased::default());
-            };
-            if old.system_key.is_some() {
+            let contacts = contacts(tx.sql(), scope, subject, true).await?;
+            if contacts.iter().any(|contact| contact.system_key.is_some()) {
                 return Err(Error::Forbidden);
             }
-            let id = old.id.get();
             let mut erased = Erased::default();
-            match holds.record(tx.sql(), grant, PERSON_KIND, id).await? {
-                Some(hold) => erased.kept.push(Kept::held(PERSON_KIND, id, hold)),
-                None => {
-                    services()?
-                        .bulk
-                        .erase_exports_in(tx, scope, grant, "core/person.contacts")
-                        .await?;
-                    erased.count(PERSON_KIND, Action::Anonymised, 1);
-                    // Current values decide, not an earlier erasure's mark: the
-                    // stub may have been edited since. A clean stub is still
-                    // written while its history holds values, since the
-                    // database clears evidence only of a record this
-                    // transaction changed; otherwise it is not a write.
-                    let live = old.name != ERASED
-                        || old.code != format!("erased-{id}")
-                        || old.email.is_some()
-                        || old.phone.is_some()
-                        || !old.custom.is_empty();
-                    if live || bilibi_audit::holds_values(tx, PERSON_KIND, id).await? {
-                        let tenant = scope.tenant();
-                        let before = old.json();
-                        tx.mutate(move |sql| {
-                        Box::pin(async move {
-                            let row = sql
-                                .query_one(
-                                    &format!("UPDATE persons SET name=$3,code='erased-'||id,email=NULL,phone=NULL,custom_fields='{{}}'::jsonb,erased_at=coalesce(erased_at,now()),version=version+1,updated_at=now() WHERE tenant_id=$1 AND id=$2 RETURNING {COLUMNS}"),
-                                    &[&tenant, &id, &ERASED],
-                                )
-                                .await?;
-                            // `[erased]` where a value was: erasure, not absence.
-                            let mut after = Person::from_row(&row)?.json();
-                            // The code's new value is its `erased-<id>` stub.
-                            for field in FIELDS.into_iter().filter(|f| *f != "code") {
-                                let held = match &before[field] {
-                                    serde_json::Value::Object(values) => !values.is_empty(),
-                                    value => !value.is_null(),
-                                };
-                                if held {
-                                    after[field] = json!(ERASED);
-                                }
-                            }
-                            Ok(((), vec![Change { kind: PERSON_KIND.into(), id, old: before, new: after }]))
-                        })
-                    })
+            let ids: Vec<i64> = contacts.iter().map(|contact| contact.id.get()).collect();
+            let held = holds.records(tx.sql(), grant, PERSON_KIND, &ids).await?;
+            if ids.iter().any(|id| !held.contains_key(id)) {
+                services()?
+                    .bulk
+                    .erase_exports_in(tx, scope, grant, "core/person.contacts")
                     .await?;
-                        erased.records.push(ErasedRecord {
-                            kind: PERSON_KIND.into(),
-                            id,
-                            person: None,
-                        });
-                    }
+            }
+            for old in contacts {
+                let id = old.id.get();
+                match held.get(&id) {
+                    Some(hold) => erased.kept.push(Kept::held(PERSON_KIND, id, *hold)),
+                    None => anonymise(tx, scope, old, &mut erased).await?,
                 }
-            }
-            let files = services()?
-                .media
-                .erase_attachments(
-                    tx,
-                    scope,
-                    grant,
-                    AttachmentSubject {
-                        kind: ATTACHMENT_SUBJECT,
-                        id: &id.to_string(),
-                    },
-                    holds,
-                )
-                .await
-                .map_err(media_error)?;
-            for (attachment, hold) in files.held {
-                erased
-                    .kept
-                    .push(Kept::held(ATTACHMENT_KIND, attachment, hold));
-            }
-            erased.count(ATTACHMENT_KIND, Action::Deleted, files.erased.len() as i64);
-            for file in files.erased {
-                erased.records.push(ErasedRecord {
-                    kind: ATTACHMENT_KIND.into(),
-                    id: file.id,
-                    person: None,
-                });
-                erased.records.push(ErasedRecord {
-                    kind: ASSET_KIND.into(),
-                    id: file.asset_id,
-                    person: None,
-                });
+                erase_attachments(tx, scope, grant, holds, id, &mut erased).await?;
             }
             Ok(erased)
         })
@@ -472,40 +520,42 @@ impl Handler for People {
                 .bulk
                 .remove_erased_exports(db, scope, grant, "core/person.contacts", progress)
                 .await?;
-            let id = files_of(subject);
-            loop {
-                let removal = files
-                    .media
-                    .remove_erased_bytes(
-                        db.get_mut().await?,
-                        scope,
-                        grant,
-                        AttachmentSubject {
-                            kind: ATTACHMENT_SUBJECT,
-                            id: &id,
-                        },
-                    )
-                    .await
-                    .map_err(media_error)?;
-                if !removal.more {
-                    break;
-                }
-                if removal.removed == 0 {
-                    // Another attempt is removing them now: try again later.
-                    return Err(Error::Conflict);
+            let ids = subject.people.keys();
+            for id in &ids {
+                loop {
+                    let removal = files
+                        .media
+                        .remove_erased_bytes(db.get_mut().await?, scope, grant, attachments_of(id))
+                        .await
+                        .map_err(media_error)?;
+                    if !removal.more {
+                        break;
+                    }
+                    if removal.removed == 0 {
+                        // Another attempt is removing them now: try again later.
+                        return Err(Error::Conflict);
+                    }
                 }
             }
             let (documents, person_hold) = {
                 let client = db.get().await?;
-                let documents = files
-                    .artifacts
-                    .erasable_documents(client, scope, grant, &FILES, &id)
-                    .await
-                    .map_err(artifact_error)?;
+                let mut documents = Vec::new();
+                for id in &ids {
+                    let of_contact = files
+                        .artifacts
+                        .erasable_documents(client, scope, grant, &FILES, id)
+                        .await
+                        .map_err(artifact_error)?;
+                    documents.extend(
+                        of_contact
+                            .into_iter()
+                            .map(|(company, document)| (id, company, document)),
+                    );
+                }
                 let person_hold = holds.person_hold(&**client, grant).await?;
                 (documents, person_hold)
             };
-            for (company, document) in documents {
+            for (id, company, document) in documents {
                 let kept = |reason, until, hold| Kept {
                     kind: DOCUMENT_KIND.into(),
                     id: document.id.clone(),
@@ -522,7 +572,7 @@ impl Handler for People {
                 }
                 match files
                     .artifacts
-                    .for_erasure(scope, company, &FILES, grant, &id)
+                    .for_erasure(scope, company, &FILES, grant, id)
                     .delete(db, &document.id)
                     .await
                 {

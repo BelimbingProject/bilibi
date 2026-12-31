@@ -8,14 +8,15 @@
 //! its transaction until after it commits, so a hold placed meanwhile waits.
 use crate::{
     documents,
+    people::people,
     requests::{self, RequestKind, RequestView, EXPORT_KIND, STORE_KIND, SUBJECT},
     Privacy, AUDIT_MINIMUM,
 };
 use bilibi_audit::Minimum;
 use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
-use bilibi_party_ids::PersonId;
 use bilibi_personal_data::{
-    Cause, Deferral, Erased, Erasure, HandlerFuture, Holds, Kept, KeptReason, KindAction, Progress,
+    Cause, Deferral, Erased, Erasure, HandlerFuture, Holds, Kept, KeptReason, KindAction, People,
+    Progress,
 };
 use bilibi_queue::{
     Ended, Ending, EndingFuture, Execution, Handler, HandlerFuture as JobFuture, Outcome, State,
@@ -291,7 +292,8 @@ async fn answer(
         db.release();
         return unmounted(db, privacy, execution, scope, id, store).await;
     };
-    let subject = requests::subject_for(&request, key);
+    let people = people(&**client, scope.tenant(), request.person).await?;
+    let subject = requests::subject_for(&request, &people, key);
     let state = client
         .query_opt(
             "SELECT state,finished FROM base_privacy_request_stores WHERE tenant_id=$1 AND request_id=$2 AND store=$3",
@@ -315,17 +317,17 @@ async fn answer(
             // what was read in the generation still current (P1: no erased
             // value may come back through an export).
             let (generation, erasing) =
-                requests::erasure_generation(&**client, scope.tenant(), request.person).await?;
+                requests::erasure_generation(&**client, scope.tenant(), &people).await?;
             if erasing {
                 return Err(Error::Conflict);
             }
             let grant = privacy
                 .issuer
-                .disclosure(scope.tenant(), id, request.person);
+                .disclosure(scope.tenant(), id, people.clone());
             let exported = data.handler.export(client, scope, &subject, &grant).await?;
             let mut tx = execution.begin(client, "privacy.request.export").await?;
-            requests::person_guard(tx.sql(), scope.tenant(), request.person, false).await?;
-            if requests::erasure_generation(tx.sql(), scope.tenant(), request.person).await?
+            requests::person_guard(tx.sql(), scope.tenant(), &people, false).await?;
+            if requests::erasure_generation(tx.sql(), scope.tenant(), &people).await?
                 != (generation, false)
             {
                 tx.rollback().await?;
@@ -377,7 +379,7 @@ async fn answer(
             let grant =
                 privacy
                     .issuer
-                    .erasure(scope.tenant(), Cause::Request(id), Some(request.person));
+                    .erasure(scope.tenant(), Cause::Request(id), Some(people.clone()));
             let minimum = privacy.evidence_minimum(&**db.get().await?, scope).await?;
             if state == "pending" {
                 let (holds, mut hold_guard) = Holds::acquire(db, scope, &grant).await?;
@@ -864,7 +866,8 @@ async fn finish_access_released(
                 let mut tx = execution.begin(client, "privacy.request.complete").await?;
                 // Publication takes turns with erasure approval: check once more under the
                 // guard, and never publish what an erasure has overtaken.
-                requests::person_guard(tx.sql(), scope.tenant(), fresh.person, false).await?;
+                let people = people(tx.sql(), scope.tenant(), fresh.person).await?;
+                requests::person_guard(tx.sql(), scope.tenant(), &people, false).await?;
                 if !current_export(tx.sql(), scope, &fresh).await? {
                     tx.rollback().await?;
                     let restarted = async {
@@ -892,7 +895,7 @@ async fn finish_access_released(
                     Ok(AccessStep::Busy)
                 } else {
                     let step = async {
-                        complete(&mut tx, scope, &fresh, artifact.clone(), false).await?;
+                        complete(&mut tx, scope, &fresh, &people, artifact.clone(), false).await?;
                         privacy
                             .engine
                             .transition_in(
@@ -977,6 +980,9 @@ async fn finish(
         return Ok(Finish::Busy);
     }
     requests::eligible(privacy, &*client, scope, request.company).await?;
+    // Once for the whole finish: the certificate, the holds and what the
+    // person's requests forget all speak of the same records.
+    let people = people(&*client, scope.tenant(), request.person).await?;
     let mut prepared_certificate = None;
     let mut expected_hold = None;
     if request.kind == RequestKind::Erasure
@@ -988,7 +994,7 @@ async fn finish(
         let grant =
             privacy
                 .issuer
-                .erasure(scope.tenant(), Cause::Request(id), Some(request.person));
+                .erasure(scope.tenant(), Cause::Request(id), Some(people.clone()));
         let (holds, mut hold) = Holds::acquire(guard.db(), scope, &grant).await?;
         let client = hold.client().await?;
         let person_hold = holds.person_hold(&*client, &grant).await?;
@@ -1037,7 +1043,7 @@ async fn finish(
     // The guard stays until the completion commits.
     let grant = privacy
         .issuer
-        .erasure(scope.tenant(), Cause::Request(id), Some(request.person));
+        .erasure(scope.tenant(), Cause::Request(id), Some(people.clone()));
     let (holds, mut hold) = Holds::acquire(guard.db(), scope, &grant).await?;
     let current_hold = holds.person_hold(&**hold.db().get().await?, &grant).await?;
     if expected_hold.is_some_and(|expected| expected != current_hold) {
@@ -1058,7 +1064,7 @@ async fn finish(
     }
     let forget = current_hold.is_none();
     if forget {
-        documents::delete_exports(privacy, hold.db(), scope, &grant, request.person).await?;
+        documents::delete_exports(privacy, hold.db(), scope, &grant, &people).await?;
     }
     let artifact = match &request.certificate_artifact {
         Some(id) => id.clone(),
@@ -1097,7 +1103,7 @@ async fn finish(
     let mut tx = execution
         .begin(hold.client().await?, "privacy.request.complete")
         .await?;
-    complete(&mut tx, scope, &request, artifact, forget).await?;
+    complete(&mut tx, scope, &request, &people, artifact, forget).await?;
     privacy
         .engine
         .transition_in(
@@ -1125,8 +1131,8 @@ async fn current_export(
     scope: &Scope,
     request: &RequestView,
 ) -> Result<bool> {
-    let (generation, erasing) =
-        requests::erasure_generation(sql, scope.tenant(), request.person).await?;
+    let people = people(sql, scope.tenant(), request.person).await?;
+    let (generation, erasing) = requests::erasure_generation(sql, scope.tenant(), &people).await?;
     let row = sql
         .query_one(
             "SELECT (SELECT count(*) FROM base_privacy_request_stores WHERE tenant_id=$1 AND request_id=$2 AND state<>'unmounted'), \
@@ -1217,10 +1223,12 @@ async fn complete(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
     request: &RequestView,
+    people: &People,
     artifact: String,
     forget: bool,
 ) -> Result<()> {
     let (tenant, id, person) = (scope.tenant(), request.id, request.person);
+    let people = people.clone();
     let before = requests::evidence(request);
     let erasure = request.kind == RequestKind::Erasure;
     tx.mutate(move |sql| {
@@ -1249,8 +1257,8 @@ async fn complete(
             changes.extend(staged);
             if erasure {
                 if forget {
-                    changes.extend(requests::forget_person(sql, tenant, person).await?);
-                    changes.extend(forget_exports(sql, tenant, person).await?);
+                    changes.extend(requests::forget_person(sql, tenant, &people).await?);
+                    changes.extend(forget_exports(sql, tenant, &people).await?);
                 }
                 // A hold or a retention date kept records, or a store deferred:
                 // the cleanup they owe is persisted and retried by the daily
@@ -1284,17 +1292,17 @@ async fn complete(
     .await
 }
 
-/// Drops every request's reference to a deleted export of `person`, one
+/// Drops every request's reference to a deleted export of the person, one
 /// `Change` per request.
 async fn forget_exports(
     sql: &tokio_postgres::Transaction<'_>,
     tenant: i64,
-    person: PersonId,
+    people: &People,
 ) -> Result<Vec<Change>> {
     Ok(sql
         .query(
-            "UPDATE base_privacy_requests SET export_artifact=NULL WHERE tenant_id=$1 AND person_id=$2 AND export_artifact IS NOT NULL RETURNING id",
-            &[&tenant, &person.get()],
+            "UPDATE base_privacy_requests SET export_artifact=NULL WHERE tenant_id=$1 AND person_id=ANY($2) AND export_artifact IS NOT NULL RETURNING id",
+            &[&tenant, &people.ids()],
         )
         .await?
         .iter()
@@ -1413,13 +1421,14 @@ impl Privacy {
         minimum: &Minimum,
     ) -> Result<Answer> {
         let tenant = scope.tenant();
-        let (request, owing) = {
+        let (request, people, owing) = {
             let client = db.get().await?;
             let mut request = requests::load(&**client, tenant, id, false).await?;
             if request.kind != RequestKind::Erasure || request.status != "completed" {
                 return Err(Error::Conflict);
             }
             request.confirmed = requests::confirmed(&**client, tenant, id).await?;
+            let people = people(&**client, tenant, request.person).await?;
             let owing: Vec<String> = client
                 .query(
                     &format!(
@@ -1431,17 +1440,17 @@ impl Privacy {
                 .iter()
                 .map(|row| row.get(0))
                 .collect();
-            (request, owing)
+            (request, people, owing)
         };
         let grant = self
             .issuer
-            .erasure(tenant, Cause::Request(id), Some(request.person));
+            .erasure(tenant, Cause::Request(id), Some(people.clone()));
         let answer = std::sync::Mutex::new(Answer::default());
         for (key, _, data) in self.stores.iter() {
             if !owing.iter().any(|store| store.as_str() == key) {
                 continue;
             }
-            let subject = requests::subject_for(&request, key);
+            let subject = requests::subject_for(&request, &people, key);
             let (holds, mut hold_guard) = Holds::acquire(db, scope, &grant).await?;
             let erased = async {
                 let mut tx = self
@@ -1451,7 +1460,7 @@ impl Privacy {
                         scope.mutation_context("privacy.request.resume"),
                     )
                     .await?;
-                requests::person_guard(tx.sql(), tenant, request.person, true).await?;
+                requests::person_guard(tx.sql(), tenant, &people, true).await?;
                 let mut erased = data
                     .handler
                     .erase(&mut tx, scope, &subject, &grant, &holds)
@@ -1493,7 +1502,7 @@ impl Privacy {
             {
                 return Ok(Some(hold));
             }
-            documents::delete_exports(self, hold_guard.db(), scope, &grant, request.person).await?;
+            documents::delete_exports(self, hold_guard.db(), scope, &grant, &people).await?;
             let mut tx = self
                 .boundary
                 .begin(
@@ -1501,12 +1510,11 @@ impl Privacy {
                     scope.mutation_context("privacy.request.resume"),
                 )
                 .await?;
-            requests::person_guard(tx.sql(), tenant, request.person, true).await?;
-            let person = request.person;
+            requests::person_guard(tx.sql(), tenant, &people, true).await?;
             tx.mutate(move |sql| {
                 Box::pin(async move {
-                    let mut changes = requests::forget_person(sql, tenant, person).await?;
-                    changes.extend(forget_exports(sql, tenant, person).await?);
+                    let mut changes = requests::forget_person(sql, tenant, &people).await?;
+                    changes.extend(forget_exports(sql, tenant, &people).await?);
                     Ok(((), changes))
                 })
             })

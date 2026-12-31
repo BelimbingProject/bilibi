@@ -11,7 +11,7 @@ use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_party_ids::{OrganisationId, PersonId};
-use bilibi_personal_data::{Confirmed, Identifier, Located, Subject, MAX_CANDIDATES};
+use bilibi_personal_data::{Confirmed, Identifier, Located, People, Subject, MAX_CANDIDATES};
 use bilibi_principal_directory::{PrincipalKind, PrincipalRef, Query, MAX_CEILING};
 use bilibi_tenancy::{Channel, Scope};
 use bilibi_workflow::{
@@ -227,9 +227,9 @@ pub(crate) async fn load(
 }
 /// The subject one store answers for: the person, the identifiers given and
 /// that store's confirmed records. `request.confirmed` must be loaded.
-pub(crate) fn subject_for(request: &RequestView, store: &str) -> Subject {
+pub(crate) fn subject_for(request: &RequestView, people: &People, store: &str) -> Subject {
     Subject {
-        person: request.person,
+        people: people.clone(),
         identifiers: request.identifiers.clone(),
         confirmed: request
             .confirmed
@@ -892,11 +892,12 @@ impl Privacy {
         scope: &Scope,
         request: &RequestView,
     ) -> Result<Vec<(String, String, Located)>> {
+        let people = crate::people::people(tx, scope.tenant(), request.person).await?;
         let mut found = Vec::new();
         for (key, _, data) in self.stores.iter() {
             let mut located = data
                 .handler
-                .locate(tx, scope, &subject_for(request, key))
+                .locate(tx, scope, &subject_for(request, &people, key))
                 .await?;
             if located.candidates.len() > MAX_CANDIDATES {
                 located.candidates.truncate(MAX_CANDIDATES);
@@ -1044,7 +1045,8 @@ impl Privacy {
         let subject = load(tx.sql(), scope.tenant(), id, true).await?;
         // Waits for an access export of the person being published, and
         // makes any later one start again.
-        person_guard(tx.sql(), scope.tenant(), subject.person, true).await?;
+        let people = crate::people::people(tx.sql(), scope.tenant(), subject.person).await?;
+        person_guard(tx.sql(), scope.tenant(), &people, true).await?;
         self.run_in(tx, scope, id, subject.version).await
     }
     /// `approved`, the store rows and jobs, then `running`, in the caller's
@@ -1148,7 +1150,8 @@ impl Privacy {
         if subject.kind == RequestKind::Erasure {
             // As at its first run: an access export of the person being
             // published finishes first, and any later one starts again.
-            person_guard(tx.sql(), tenant, subject.person, true).await?;
+            let people = crate::people::people(tx.sql(), tenant, subject.person).await?;
+            person_guard(tx.sql(), tenant, &people, true).await?;
         }
         // A store mounted since the request first ran is asked too: its row
         // goes in first, because `running` needs one per mounted store. A
@@ -1546,11 +1549,13 @@ async fn locate_request(
 }
 
 /// The person's erasure guard: approving an erasure takes it exclusively;
-/// access staging and publication take it shared, so they take turns.
+/// access staging and publication take it shared, so they take turns. Every
+/// contact record is locked, in ID order, so requests made on different
+/// records of one person take turns too.
 pub(crate) async fn person_guard(
     sql: &(impl GenericClient + Sync),
     tenant: i64,
-    person: PersonId,
+    people: &People,
     exclusive: bool,
 ) -> Result<()> {
     let lock = if exclusive {
@@ -1558,7 +1563,11 @@ pub(crate) async fn person_guard(
     } else {
         "SELECT pg_advisory_xact_lock_shared(hashtextextended('privacy-person-' || $1::bigint::text || '-' || $2::bigint::text, 0))"
     };
-    sql.execute(lock, &[&tenant, &person.get()]).await?;
+    let mut ids = people.ids();
+    ids.sort_unstable();
+    for id in ids {
+        sql.execute(lock, &[&tenant, &id]).await?;
+    }
     Ok(())
 }
 /// The person's erasure generation (how many times their erasures have
@@ -1570,21 +1579,21 @@ pub(crate) async fn person_guard(
 pub(crate) async fn erasure_generation(
     sql: &(impl GenericClient + Sync),
     tenant: i64,
-    person: PersonId,
+    people: &People,
 ) -> Result<(i64, bool)> {
     let row = sql
         .query_one(
             "SELECT coalesce(sum(runs),0)::bigint + (SELECT coalesce(sum(erasures),0)::bigint FROM base_privacy_resumptions \
-             WHERE tenant_id=$1 AND person_id=$2), \
+             WHERE tenant_id=$1 AND person_id=ANY($2)), \
              count(*) FILTER (WHERE status = 'running') > 0 \
-             FROM base_privacy_requests WHERE tenant_id=$1 AND person_id=$2 AND kind='erasure'",
-            &[&tenant, &person.get()],
+             FROM base_privacy_requests WHERE tenant_id=$1 AND person_id=ANY($2) AND kind='erasure'",
+            &[&tenant, &people.ids()],
         )
         .await?;
     Ok((row.get(0), row.get(1)))
 }
 
-/// Clears the personal text of every request about `person` in the tenant
+/// Clears the personal text of every request about the person in the tenant
 /// once an erasure of that person completes (ADR 05: no erasure trail keeps
 /// the erased values): the identifiers given, the identity note and a refusal
 /// reason, in this request and every other, open or closed. Staged exports of
@@ -1594,13 +1603,13 @@ pub(crate) async fn erasure_generation(
 pub(crate) async fn forget_person(
     sql: &Transaction<'_>,
     tenant: i64,
-    person: PersonId,
+    people: &People,
 ) -> Result<Vec<Change>> {
     let rows = sql
         .query(
             "SELECT id,jsonb_array_length(identifiers),verification IS NOT NULL,refused_reason IS NOT NULL \
-             FROM base_privacy_requests WHERE tenant_id=$1 AND person_id=$2 ORDER BY id FOR UPDATE",
-            &[&tenant, &person.get()],
+             FROM base_privacy_requests WHERE tenant_id=$1 AND person_id=ANY($2) ORDER BY id FOR UPDATE",
+            &[&tenant, &people.ids()],
         )
         .await?;
     let mut changes = Vec::new();
