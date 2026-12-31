@@ -319,14 +319,17 @@ install_pdf_engine_packages() {
 # A server without the engine still runs and only cannot make PDFs, so a failure
 # here is a warning and never stops a first install or an update.
 install_pdf_engine() {
-    local found
+    local named=
     [[ -x /usr/bin/chromium || -x $pdf_engine_link ]] && return 0
     (install_pdf_engine_packages) 2>>"$log" || true
-    if [[ ! -x /usr/bin/chromium ]]; then
-        # Packages that name the program differently: Chromium from EPEL, Google's package.
-        for found in /usr/bin/chromium-browser /usr/bin/google-chrome-stable; do
-            [[ -x $found ]] && ln -sfn "$found" "$pdf_engine_link" && break
-        done
+    # Two packages name the program differently: Google's, and Chromium from EPEL.
+    # Ubuntu's own /usr/bin/chromium-browser only starts the snap, so it is never linked.
+    case $os_family in
+        debian) named=/usr/bin/google-chrome-stable ;;
+        rhel) named=/usr/bin/chromium-browser ;;
+    esac
+    if [[ ! -x /usr/bin/chromium && -n $named && -x $named ]]; then
+        ln -sfn "$named" "$pdf_engine_link"
     fi
     [[ -x /usr/bin/chromium || -x $pdf_engine_link ]] ||
         say "Warning: could not install the PDF engine (Chromium), so Bilibi cannot make PDFs. Rerun the same command, or install Chromium and set PDF Chromium executable in Settings to its path; see $log"
