@@ -226,7 +226,7 @@ impl Erasures {
 // and any override of an erasure's controls.
 impl ApprovalAdapter for Erasures {
     fn approval_warning(&self, _subject: &ApprovalSubject) -> Option<String> {
-        Some("Erasure cannot be undone.".into())
+        Some("Approving erases data and cannot be undone.".into())
     }
     fn authorize_company<'a>(
         &'a self,

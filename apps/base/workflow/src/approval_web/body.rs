@@ -199,8 +199,7 @@ impl State {
                 if let Some(history) = &self.history {
                     let request = &history.request;
                     let mut record = vec![Html::text(&format!(
-                        "Approval #{} · {} · Revision {}",
-                        request.id,
+                        "{} · Revision {}",
                         approval_state(&request.state),
                         request.revision
                     ))];
@@ -305,15 +304,21 @@ impl State {
                     {
                         actions.push(Html::text(warning));
                     }
-                    // The rule reads with the buttons it is about. Its own
-                    // element, so the stack can space it from them.
-                    let mut decision = vec![render(Cluster {
-                        parts: vec![Html::text(&detail_rule_summary(&history.request.stages))],
-                    })?];
+                    // The rule reads with the buttons it is about, in its own
+                    // element so the stack can space it from them. A request
+                    // that is no longer waiting has no rule left to meet.
+                    let mut decision = Vec::new();
+                    if history.request.state == "awaiting" {
+                        decision.push(render(Cluster {
+                            parts: vec![Html::text(&detail_rule_summary(&history.request.stages))],
+                        })?);
+                    }
                     if !actions.is_empty() {
                         decision.push(render(Cluster { parts: actions })?);
                     }
-                    parts.push(render(Stack { parts: decision })?);
+                    if !decision.is_empty() {
+                        parts.push(render(Stack { parts: decision })?);
+                    }
                     parts.push(
                         crate::approval_history_view::render_history(
                             &self.pages,

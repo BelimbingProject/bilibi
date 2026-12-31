@@ -237,6 +237,7 @@ fn status_badge(request: &RequestView) -> Result<Html> {
     };
     let label = match request.status.as_str() {
         "received" => "Received",
+        "verified" if request.approval_awaiting => "Waiting for approval",
         "verified" => "Identity verified",
         "approved" => "Approved",
         "running" if request.late => "Running · late",
@@ -1600,8 +1601,6 @@ impl RequestPage {
                 request.finish_attempts,
                 finish_reason(code)
             ))
-        } else if request.approval_awaiting {
-            Some("Waiting for approval".to_owned())
         } else {
             None
         };
@@ -1609,12 +1608,16 @@ impl RequestPage {
             status.push(&Html::text(&format!(" {note}")));
         }
         if let Some(by) = request.approved_by {
-            status.push(&Html::text(&format!(" · Approved by {}, ", names.user(by))));
-            status.push(&when(
-                &display,
-                "privacy-request-approved-at",
-                request.approved_at.as_deref(),
-            )?);
+            status.push(&Html::text(&format!(" · Approved by {}", names.user(by))));
+            // Once completed, one time is enough here: History keeps both.
+            if request.completed_at.is_none() {
+                status.push(&Html::text(", "));
+                status.push(&when(
+                    &display,
+                    "privacy-request-approved-at",
+                    request.approved_at.as_deref(),
+                )?);
+            }
         }
         let mut items = vec![
             Fact {
