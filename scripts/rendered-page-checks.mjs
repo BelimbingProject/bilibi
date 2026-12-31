@@ -293,7 +293,9 @@ function measurePage() {
       && getComputedStyle(el, '::after').position === 'absolute';
     const factTrigger = el.matches('[data-fact] > dd > [data-hook^="Inline"] [data-role="trigger"]')
       && getComputedStyle(el, '::before').position === 'absolute';
-    const target = cardLink ? (el.closest('tr') || el) : factTrigger ? (el.closest('[data-fact]') || el) : el;
+    const fieldLink = el.matches('.flex-table [data-viewport] > table > tbody > tr[data-phone-row~="opens"] > td[data-phone-role="field"] [data-related-record] a[data-record-link]')
+      && getComputedStyle(el, '::after').position === 'absolute';
+    const target = cardLink ? (el.closest('tr') || el) : fieldLink ? el.closest('td') : factTrigger ? (el.closest('[data-fact]') || el) : el;
     const r = target.getBoundingClientRect();
     const w = Math.round(r.width), h = Math.round(r.height);
     if (w < 1 || h < 1) continue;

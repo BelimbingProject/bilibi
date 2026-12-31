@@ -276,6 +276,20 @@
     z-index: 1;
   }
 
+  /* In a field of its own, the pill taps as its whole field, at least 44 px
+   * tall (DESIGN.md), so the pill keeps its size and its tap area never covers
+   * the card's other fields. */
+  .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr[data-phone-row~="opens"] > td[data-phone-role="field"]:has([data-related-record] a[data-record-link]) {
+    position: relative;
+    z-index: 1;
+    min-height: 2.75rem;
+    align-items: center;
+  }
+
+  .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr[data-phone-row~="opens"] > td[data-phone-role="field"] [data-related-record] {
+    position: static;
+  }
+
   /* A pill keeps its size on a card: the 44 px touch minimum of a table link
    * (`components.css`) would only stretch it. */
   .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr > td [data-related-record] a[data-record-link] {
