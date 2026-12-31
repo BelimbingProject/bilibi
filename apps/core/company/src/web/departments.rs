@@ -866,23 +866,30 @@ impl Departments {
             None => Html::EMPTY,
         };
         let confirm = match &self.pending_delete {
-            Some(department) => ConfirmDialog {
-                id: "delete-dept-confirm",
-                consequence: &format!("Delete “{}” department?", department.type_name),
-                detail: "People keep their records, and the department cannot be restored.",
-                confirm: "Delete",
-                working: "Deleting…",
-                confirm_event: "delete",
-                cancel_event: "cancel_delete",
-            }
-            .typed(
-                &ConfirmPhrase::new(
-                    "delete-dept-phrase",
-                    bilibi_tenancy::deletion_phrase(&department.type_name),
+            Some(pending) => {
+                let department = shown
+                    .departments
+                    .iter()
+                    .find(|row| row.id == pending.id)
+                    .unwrap_or(pending);
+                ConfirmDialog {
+                    id: "delete-dept-confirm",
+                    consequence: &format!("Delete “{}” department?", department.type_name),
+                    detail: "People keep their records, and the department cannot be restored.",
+                    confirm: "Delete",
+                    working: "Deleting…",
+                    confirm_event: "delete",
+                    cancel_event: "cancel_delete",
+                }
+                .typed(
+                    &ConfirmPhrase::new(
+                        "delete-dept-phrase",
+                        bilibi_tenancy::deletion_phrase(&department.type_name),
+                    )
+                    .error(&self.phrase_error),
                 )
-                .error(&self.phrase_error),
-            )
-            .map_err(|_| Error::Internal)?,
+                .map_err(|_| Error::Internal)?
+            }
             None => Html::EMPTY,
         };
         View {
