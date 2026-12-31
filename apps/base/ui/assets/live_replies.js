@@ -59,7 +59,7 @@
     try { sessionStorage.removeItem(draftKey); } catch { /* storage blocked */ }
   }
   function storeStepUpDraft(form, returnTo) {
-    const texts = [...form.querySelectorAll('textarea[name]')].map((field) => [field.name, field.value]);
+    const texts = [...form.querySelectorAll('textarea[name]:not([data-grid-form-rows])')].map((field) => [field.name, field.value]);
     try {
       sessionStorage.setItem(draftKey, JSON.stringify({owner: draftOwner(), returnTo, form: form.id, texts}));
     } catch { /* storage blocked */ }

@@ -283,7 +283,14 @@
       this.lastSavedJson = initial;
       this.history = [initial];
       this.historyIdx = 0;
-      this.writeFormRows();
+      const field = this.formField();
+      if (field) {
+        this.formRows = {server: field.value, shown: initial, written: field.value};
+        // A reset puts the field back without patching the sheet.
+        this.onFormReset = () => setTimeout(() => this.followFormRows());
+        this.form = field.form;
+        this.form?.addEventListener('reset', this.onFormReset);
+      }
       this.updateToolbar();
     },
 
@@ -303,6 +310,7 @@
       if (this.selfMutating) return;
       this.readConfig();
       this.dockToolbar();
+      this.followFormRows();
       this.formatAllNumericCells();
       this.autoGrowAll();
       this.recalcAll();
@@ -317,6 +325,7 @@
       document.removeEventListener('mouseup', this.onDocMouseUp);
       document.removeEventListener('copy', this.onCopy);
       this.toolbarObserver?.disconnect();
+      this.form?.removeEventListener('reset', this.onFormReset);
       if (this.toolbarEl) {
         this.toolbarEl.removeEventListener('click', this.onToolbarClick);
         this.toolbarEl.removeEventListener('mousedown', this.onToolbarMouseDown);
@@ -475,14 +484,19 @@
     },
 
     applySnapshot(snapJson) {
-      const b = this.body();
-      if (!b) return;
       let parsed = [];
       try {
         parsed = JSON.parse(snapJson);
       } catch {
         return;
       }
+      this.showRows(parsed);
+      this.saveNow();
+    },
+
+    showRows(parsed) {
+      const b = this.body();
+      if (!b) return;
       this.withLocalMutation(() => {
         b.replaceChildren(...parsed.map((row, idx) => this.buildRowElement(row, idx + 1, false)));
       });
@@ -493,7 +507,6 @@
       this.autoGrowAll();
       this.recalcAll();
       this.updateToolbar();
-      this.saveNow();
     },
 
     undo() {
@@ -1167,6 +1180,7 @@
           field.value = field.dataset.prevValue;
           this.autoGrow(field);
           this.recalcAll();
+          this.writeFormRows(true);
         }
         this.clearSelection();
         return;
@@ -1344,35 +1358,73 @@
 
     // ---- Serialization & auto-save -----------------------------------------
     collectRows() {
-      return this.realRows().map((tr) => {
-        const obj = {};
-        for (const col of this.editableCols) {
-          const field = tr.querySelector(`[data-grid-cell="${col.key}"]`);
-          let val = field ? field.value.trim() : '';
-          if (col.kind === 'number') val = cellNumber(val, col, this.padding(col)) ?? val;
-          obj[col.key] = val;
-        }
-        const meta = readRowMeta(tr);
-        if (meta) {
-          obj._meta = meta;
-        }
-        return obj;
-      });
+      return this.realRows().map((tr) => this.rowData(
+        (key) => tr.querySelector(`[data-grid-cell="${key}"]`)?.value ?? '',
+        readRowMeta(tr),
+      ));
+    },
+
+    rowData(read, meta) {
+      const obj = {};
+      for (const col of this.editableCols) {
+        let val = String(read(col.key)).trim();
+        if (col.kind === 'number') val = cellNumber(val, col, this.padding(col)) ?? val;
+        obj[col.key] = val;
+      }
+      if (meta) {
+        obj._meta = meta;
+      }
+      return obj;
     },
 
     // A worksheet in a form: the hidden field always holds the rows shown, so
     // the form's submit carries them. Nothing is sent and nothing reads Saved.
-    // A change that typing did not announce (paste, undo, a deleted row)
-    // raises `change`, which a form that follows changes hears.
+    // Until the rows differ from the server's, the field keeps the server's own
+    // text, so the form's draft rules see an untouched control. A change that
+    // typing did not announce (paste, undo, a deleted row) raises `change`,
+    // which a form that follows changes hears.
+    formField() {
+      return this.el.querySelector('[data-grid-form-rows]');
+    },
+
     writeFormRows(announce = false) {
-      const field = this.el.querySelector('[data-grid-form-rows]');
+      const field = this.formField();
       if (!field) return false;
       const rows = JSON.stringify(this.collectRows());
-      if (field.value !== rows) {
-        field.value = rows;
+      const value = rows === this.formRows.shown ? this.formRows.server : rows;
+      this.formRows.written = value;
+      if (field.value !== value) {
+        field.value = value;
         if (announce) field.dispatchEvent(new Event('change', {bubbles: true}));
       }
       return true;
+    },
+
+    // The server's render or the form's reset changed the field: show its rows.
+    followFormRows() {
+      const field = this.formField();
+      if (!field) return;
+      const {server, written} = this.formRows;
+      // A field edited and then undone no longer takes a new default by itself.
+      if (field.value === written && written === server && field.value !== field.defaultValue) {
+        field.value = field.defaultValue;
+      }
+      if (field.value === written) return;
+      const parsed = JSON.parse(field.value);
+      const next = JSON.stringify(parsed.map((row) => this.rowData((key) => row[key] ?? '', row._meta)));
+      // The server echoing the rows on screen leaves focus and undo alone.
+      if (next !== JSON.stringify(this.collectRows())) {
+        const focused = this.body().contains(document.activeElement) ? document.activeElement : null;
+        const row = this.rows().indexOf(focused?.closest('tr[data-grid-row]'));
+        const key = focused?.dataset.gridCell;
+        clearTimeout(this.historyTimer);
+        this.showRows(parsed);
+        if (key) this.rows()[row]?.querySelector(`[data-grid-cell="${key}"]`)?.focus();
+        this.history = [JSON.stringify(this.collectRows())];
+        this.historyIdx = 0;
+        this.updateToolbar();
+      }
+      this.formRows = {server: field.value, shown: JSON.stringify(this.collectRows()), written: field.value};
     },
 
     scheduleSave(ms) {

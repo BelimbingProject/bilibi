@@ -164,7 +164,10 @@
     attributes(from, to, context, (name) => !saved?.has(name) && !pinned(from, name, context));
     // An iframe's document belongs to the frame; its fallback children never render.
     if (from.tagName !== 'IFRAME') children(from, to, context);
-    if (following(from) && dirty(from)) follow(from);
+    if (following(from) && dirty(from)) {
+      follow(from);
+      touch(from, context);
+    }
     return from;
   }
 
@@ -244,8 +247,10 @@
 
   // A control whose current state differs from the state the server last
   // rendered. The browser's own dirty flags keep that state across attribute
-  // patches, so only hidden companions need help.
+  // patches, so only hidden companions need help. A worksheet's cells are a
+  // view of its rows field, which alone says whether a form's rows changed.
   function dirty(control) {
+    if (control.hasAttribute('data-grid-cell')) return false;
     switch (control.tagName) {
       case 'SELECT':
         return [...control.options].some((option) => option.selected !== option.defaultSelected);

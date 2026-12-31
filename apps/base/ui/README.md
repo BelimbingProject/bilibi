@@ -274,19 +274,22 @@ Return `("worksheet-save", json!({"id": sheet_id, "saved": saved}))` in that req
 Use `Worksheet::in_form(id, field, columns, rows)` for rows that belong to a form which is not saved yet. The form's own button saves them with its other values.
 
 ```rust
-use bilibi_ui::{Worksheet, WorksheetRow};
+use bilibi_ui::{params::string_values_checked, Worksheet, WorksheetRow};
 
 let sheet = Worksheet::in_form("order-lines", "lines", columns, rows).max_rows(200);
-// In the form's event:
-let rows = WorksheetRow::parse_rows(&posted_lines).ok_or_else(refused)?;
+// In the form's event. All the rows arrive as one field, far past `FIELD_LIMIT`.
+let values = string_values_checked(payload, 64 * 1024)?;
+let rows = WorksheetRow::parse_rows(&values["lines"]).ok_or_else(refused)?;
 ```
 
-- **What is sent.** Nothing before the form's submit, and the sheet never reads "Saved". The rows wait in a hidden field named `field`, as the same JSON text an autosave carries in `rows`: one object per row, a string per editable column, plus `_meta` when the row has any.
+- **What is sent.** Nothing of its own, and the sheet never reads "Saved". The rows wait in a hidden field named `field`, as the same JSON text an autosave carries in `rows`: one object per row, a string per editable column, plus `_meta` when the row has any.
 - **Everything else is the same.** Rows, Excel paste, undo, duplicate, delete, the keyboard and the totals work as in a worksheet that saves by itself.
 - **Row limit.** `max_rows` sets how many rows the sheet holds (default 100). A paste that would pass it is refused whole.
-- **A refused save.** On a live page the cells keep what the person typed. When the owner renders the form again, such as after a reload, pass the posted rows from `WorksheetRow::parse_rows` back as `rows`.
+- **Text limit.** Read the field with a limit that fits `max_rows` full rows; `FIELD_LIMIT` (1024 characters) holds only about 15.
+- **Live re-renders.** The sheet follows the same draft rules as the form's other controls. An edited sheet, a deleted row included, counts the form as a draft, so a hidden record version does not advance under it. An untouched sheet shows the server's new rows.
+- **A refused save.** As with the form's other controls, pass what was posted, from `WorksheetRow::parse_rows`, back as `rows` when the form renders again.
 - **Check on the server.** Every value, the row count and `_meta` are untrusted browser input.
-- **A form that follows changes.** A paste, an undo or a deleted row raises `change` on the hidden field, so a `data-change` form hears them like any typed value.
+- **A form that follows changes.** A paste, an undo or a deleted row raises `change` on the hidden field, so a `data-change` form hears them like any typed value. Render the posted rows back in each reply, as for its other controls.
 
 The running specimen is `/assets/ui-components.html#specimen-worksheet-form-card`. `examples/worksheet-locale-walkthrough.py` pastes 200 rows into a sheet in a form and checks that only the form field changes.
 

@@ -316,8 +316,10 @@ impl Worksheet {
     /// A worksheet inside a form that is saved by the form's own button. It
     /// sends nothing and reports nothing as saved: the rows wait in a hidden
     /// field named `field`, in the shape of the autosave `rows` value, and
-    /// reach the owner with the form's other values. Read them with
-    /// [`WorksheetRow::parse_rows`], and render them again when the save is
+    /// reach the owner with the form's other values. Read the field with a text
+    /// limit that fits `max_rows` full rows, far above
+    /// [`FIELD_LIMIT`](crate::params::FIELD_LIMIT), parse it with
+    /// [`WorksheetRow::parse_rows`], and render the rows again when the save is
     /// refused.
     pub fn in_form(
         id: impl Into<String>,

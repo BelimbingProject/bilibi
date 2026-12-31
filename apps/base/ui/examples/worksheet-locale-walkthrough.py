@@ -16,7 +16,9 @@ keeps its own places, and that a read-only sheet shows its stored figures even
 where working them out again would give others, calculating only the missing
 ones. A sheet in a form sends nothing and never reads Saved: its rows, a
 200-row paste and an undo included, wait in the form's hidden field, and a
-paste past the row limit is refused whole.
+paste past the row limit is refused whole. A second page runs the live
+patcher over a sheet in a form: an untouched sheet follows the server's rows,
+and an edited one keeps them and its form's record version.
 
 Run from a Platform checkout:
 
@@ -122,7 +124,7 @@ def small_sheet(name, currency, places, rows, stored=None, columns=COLUMNS, extr
         body += f'<tr data-grid-row>{cells}<td><span data-grid-computed="line">{"".join(line)}</span></td></tr>'
     if in_form:
         return f"""<form id="{name}-form"><div id="{name}" data-hook="Worksheet" data-save-event="" data-columns="{attribute(columns)}" data-summary="{attribute(summary)}" data-currency="{currency}" data-places="{places}" data-readonly="false" data-max-rows="200">
-<input type="hidden" name="lines" value="[]" data-grid-form-rows>
+<textarea name="lines" data-grid-form-rows hidden>{attribute([{"item": "", "price": p, "qty": q} for p, q in rows])}</textarea>
 <span data-grid-status></span><button type="button" data-grid-action="undo">Undo</button>
 <table><tbody data-grid-body>{body}</tbody></table>
 <dl data-grid-summary>{totals}</dl>
@@ -284,12 +286,18 @@ if (new URLSearchParams(location.search).get('drive') === '1') {{
       data.setData('text/plain', Array.from({{length: count}}, (_, i) => `${{i + 1}}.50\\t${{i + 1}}`).join('\\n'));
       orderCell().dispatchEvent(new ClipboardEvent('paste', {{bubbles: true, cancelable: true, clipboardData: data}}));
     }};
-    check('form rows on load', JSON.stringify(lines()) === '[{{"item":"","price":"18.90","qty":"12.00"}}]', JSON.stringify(lines()));
+    check('form rows on load', JSON.stringify(lines()) === '[{{"item":"","price":"18.90","qty":"12"}}]', JSON.stringify(lines()));
     orderCell().dispatchEvent(new FocusEvent('focusin', {{bubbles: true}}));
     orderCell().value = '19.90';
     orderCell().dispatchEvent(new Event('input', {{bubbles: true}}));
     check('form rows while typing', lines()[0].price === '19.90', lines()[0].price);
     orderCell().dispatchEvent(new FocusEvent('focusout', {{bubbles: true}}));
+    orderCell().dispatchEvent(new FocusEvent('focusin', {{bubbles: true}}));
+    orderCell().value = '25';
+    orderCell().dispatchEvent(new Event('input', {{bubbles: true}}));
+    orderCell().dispatchEvent(new KeyboardEvent('keydown', {{key: 'Escape', bubbles: true, cancelable: true}}));
+    check('Escape reaches the form', lines()[0].price === '19.90' && orderChanges === 1, lines()[0].price + ' ' + orderChanges);
+    orderChanges = 0;
     orderPaste(201);
     check('paste past the limit refused', lines().length === 1 && lines()[0].price === '19.90', lines().length);
     orderPaste(200);
@@ -427,11 +435,106 @@ if (new URLSearchParams(location.search).get('drive') === '1') {{
 """
 
 
+def live_page():
+    """A sheet in a live form, with the real patcher and a stand-in socket."""
+    return """<!doctype html>
+<meta charset="utf-8">
+<title>Worksheet in a live form</title>
+<div id="app" data-live></div>
+<output id="result">waiting</output>
+<script>
+const columns = [{key: 'name', label: 'Name', kind: 'text'}];
+const attr = (value) => JSON.stringify(value).replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+const render = (version, names) => `<div id="app" data-live><form id="order" data-event="save">
+<input type="hidden" name="version" value="${version}">
+<div id="lines" data-hook="Worksheet" data-save-event="" data-columns="${attr(columns)}" data-summary="[]" data-readonly="false" data-max-rows="200">
+<textarea name="lines" data-grid-form-rows hidden>${attr(names.map((name) => ({name})))}</textarea>
+<button type="button" data-grid-action="undo">Undo</button><button type="button" data-grid-action="delete-row">Delete</button>
+<table><tbody data-grid-body data-live-ignore>${names.map((name) => `<tr data-grid-row><td data-grid-index></td><td data-grid-col-idx="0"><input type="text" data-grid-cell="name" data-cell-kind="text" value="${name}"></td></tr>`).join('')}</tbody></table>
+</div></form></div>`;
+document.getElementById('app').outerHTML = render(1, ['Bolt', 'Nut']);
+window.WebSocket = class {
+  static OPEN = 1;
+  constructor() { this.readyState = 1; window.standIn = this; }
+  send() {}
+  close() {}
+};
+</script>
+<script src="/assets/ui.js"></script>
+<script src="/assets/worksheet.js"></script>
+<script src="/assets/live.js"></script>
+<script>
+setTimeout(async () => {
+  const fails = [];
+  const tick = () => new Promise((done) => setTimeout(done, 50));
+  const check = (label, saw, want) => { if (saw !== want) fails.push(label + '=' + saw); };
+  const form = () => document.getElementById('order');
+  const field = () => form().elements.namedItem('lines');
+  const cells = () => [...form().querySelectorAll('tr[data-grid-row]:not([data-grid-ghost]) [data-grid-cell]')];
+  const state = () => [
+    form().elements.namedItem('version').value,
+    JSON.parse(field().value).map((row) => row.name).join(','),
+    cells().map((cell) => cell.value).join(','),
+  ].join(' ');
+  const push = async (version, names) => {
+    await tick(); // A reply never arrives in the task of the click before it.
+    window.standIn.onmessage({data: JSON.stringify({type: 'page', html: render(version, names)})});
+    await tick();
+  };
+  try {
+    await push(2, ['Bolt', 'Washer', 'Pin']);
+    check('untouched sheet follows', state(), '2 Bolt,Washer,Pin Bolt,Washer,Pin');
+    cells()[1].dispatchEvent(new FocusEvent('focusin', {bubbles: true}));
+    await push(3, ['Bolt', 'Washer', 'Pin']);
+    check('focus alone is no draft', state(), '3 Bolt,Washer,Pin Bolt,Washer,Pin');
+    const press = (action) => form().querySelector(`[data-grid-action="${action}"]`).click();
+    press('delete-row');
+    press('undo');
+    await push(4, ['Screw', 'Nail']);
+    check('an undone sheet follows', state(), '4 Screw,Nail Screw,Nail');
+    press('delete-row');
+    await push(5, ['Rivet']);
+    check('a deleted row is a draft', state(), '4 Nail Nail');
+    form().reset();
+    await tick();
+    await push(6, ['Screw', 'Nail']);
+    check('a reset sheet follows', state(), '6 Screw,Nail Screw,Nail');
+    cells()[0].focus();
+    const kept = cells()[0];
+    await push(7, ['Screw', 'Nail']);
+    check('same rows keep the cell', String(cells()[0] === kept && document.activeElement === kept), 'true');
+    cells()[0].value = 'Rivet';
+    cells()[0].dispatchEvent(new Event('input', {bubbles: true}));
+    await push(8, ['Screw']);
+    check('a typed cell is a draft', state(), '7 Rivet,Nail Rivet,Nail');
+    form().reset();
+    await tick();
+    check('a reset shows the server rows', state(), '7 Screw Screw');
+  } catch (error) {
+    fails.push('drive=' + error.message);
+  }
+  document.getElementById('result').textContent = fails.length
+    ? 'FAIL: ' + fails.join('; ') : 'PASS: a sheet in a live form follows the draft rules';
+}, 100);
+</script>
+"""
+
+
+def live_script():
+    parts = ("live", "live_replies", "live_patch", "live_intents", "live_navigation")
+    script = "".join((ASSETS / f"{part}.js").read_text() for part in parts)
+    return script.replace("__BILIBI_EVENT_LIMIT__", "1000000").replace("__BILIBI_EVENT_TOO_LARGE__", '"Too large."')
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?", 1)[0]
         if path in ("/", "/index.html"):
             body, kind = page().encode(), "text/html; charset=utf-8"
+        elif path == "/live":
+            body, kind = live_page().encode(), "text/html; charset=utf-8"
+        elif path == "/assets/live.js":
+            body, kind = live_script().encode(), "text/javascript; charset=utf-8"
         elif path == "/assets/ui.js":
             body, kind = (ASSETS / "ui.js").read_bytes(), "text/javascript; charset=utf-8"
         elif path == "/assets/worksheet.js":
@@ -586,22 +689,23 @@ def main():
     try:
         browser, session = launch()
         browser.call("Page.enable", {}, session)
-        browser.call("Page.navigate", {"url": f"{origin}/?drive=1"}, session)
-        deadline = time.time() + 15
-        result = "waiting"
-        while time.time() < deadline:
-            time.sleep(0.2)
-            value = browser.call(
-                "Runtime.evaluate",
-                {"expression": "document.getElementById('result').textContent", "returnByValue": True},
-                session,
-            )
-            result = value.get("result", {}).get("value") or ""
-            if result.startswith("PASS") or result.startswith("FAIL"):
-                break
-        print(result)
-        if not result.startswith("PASS"):
-            raise SystemExit(1)
+        for path in ("/?drive=1", "/live"):
+            browser.call("Page.navigate", {"url": origin + path}, session)
+            deadline = time.time() + 15
+            result = "waiting"
+            while time.time() < deadline:
+                time.sleep(0.2)
+                value = browser.call(
+                    "Runtime.evaluate",
+                    {"expression": "document.getElementById('result')?.textContent", "returnByValue": True},
+                    session,
+                )
+                result = value.get("result", {}).get("value") or ""
+                if result.startswith("PASS") or result.startswith("FAIL"):
+                    break
+            print(result)
+            if not result.startswith("PASS"):
+                raise SystemExit(1)
     finally:
         stop(browser)
         server.shutdown()
