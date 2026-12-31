@@ -283,12 +283,61 @@ install_arch_packages() {
     have=$("$pg_bin/postgres" --version | sed -E 's/^[^0-9]*([0-9]+).*/\1/')
     [[ $have == "$pg" ]] || fail "this system has PostgreSQL $have, and Bilibi needs PostgreSQL $pg" "install the PostgreSQL $pg package, or use a Bilibi release made for PostgreSQL $have" PACKAGE_INSTALL_FAILED
 }
+# The PDF engine (apps/base/artifacts): Chromium makes every PDF that Bilibi
+# prints from a page. The service finds it as "chromium" on its own PATH, the
+# default of the setting PDF Chromium executable.
+pdf_engine_link=/usr/local/bin/chromium
+install_pdf_engine_packages() {
+    local candidate
+    case $os_family in
+        debian)
+            export DEBIAN_FRONTEND=noninteractive
+            apt_update
+            candidate=$(apt-cache policy chromium 2>/dev/null | awk '/Candidate:/ {print $2}')
+            if [[ -n $candidate && $candidate != '(none)' && $candidate != *snap* ]]; then
+                apt_install chromium
+                return 0
+            fi
+            # Ubuntu's chromium packages only fetch the snap, and a snap cannot
+            # start under the service's NoNewPrivileges. Google's own package
+            # of the same browser is a plain package; it exists for x86-64 only.
+            [[ $(dpkg --print-architecture) == amd64 ]] || fail 'this system has no Chromium package for this processor'
+            apt_repo google-chrome https://dl.google.com/linux/linux_signing_key.pub \
+                'deb [arch=amd64 signed-by=@KEYRING@] https://dl.google.com/linux/chrome/deb/ stable main'
+            apt_install google-chrome-stable
+            ;;
+        rhel)
+            # Chromium is in EPEL. Rocky Linux carries the repository package; RHEL takes it from Fedora.
+            rpm -q epel-release >/dev/null 2>&1 || dnf install -y -q epel-release >>"$log" 2>&1 ||
+                dnf install -y -q https://dl.fedoraproject.org/pub/epel/epel-release-latest-10.noarch.rpm >>"$log" 2>&1 ||
+                fail 'could not enable the EPEL repository'
+            dnf_install chromium
+            ;;
+        arch) pacman_install chromium ;;
+    esac
+}
+# A server without the engine still runs and only cannot make PDFs, so a failure
+# here is a warning and never stops a first install or an update.
+install_pdf_engine() {
+    local found
+    [[ -x /usr/bin/chromium || -x $pdf_engine_link ]] && return 0
+    (install_pdf_engine_packages) 2>>"$log" || true
+    if [[ ! -x /usr/bin/chromium ]]; then
+        # Packages that name the program differently: Chromium from EPEL, Google's package.
+        for found in /usr/bin/chromium-browser /usr/bin/google-chrome-stable; do
+            [[ -x $found ]] && ln -sfn "$found" "$pdf_engine_link" && break
+        done
+    fi
+    [[ -x /usr/bin/chromium || -x $pdf_engine_link ]] ||
+        say "Warning: could not install the PDF engine (Chromium), so Bilibi cannot make PDFs. Rerun the same command, or install Chromium and set PDF Chromium executable in Settings to its path; see $log"
+}
 install_packages() {
     case $os_family in
         debian) install_debian_packages ;;
         rhel) install_rhel_packages ;;
         arch) install_arch_packages ;;
     esac
+    install_pdf_engine
 }
 ensure_github_cli() {
     gh attestation verify --help >/dev/null 2>&1 && return 0
