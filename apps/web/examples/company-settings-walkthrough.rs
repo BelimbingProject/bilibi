@@ -26,16 +26,17 @@ use bilibi_authz::{
 };
 use bilibi_base::{
     party_ids::OrganisationId,
-    settings::{Definition, Editor, ScopeKind, Setting, ValueType, DEFINITIONS},
+    settings::{Definition, Editor, ScopeKind, Setting, Target, ValueType, DEFINITIONS},
     settings_editor::{
-        has_delegated_company, validate_image_delegation, ImageSetting, IMAGE_SETTINGS,
+        has_delegated_company, validate_image_delegation, ChoiceControl, ChoiceFuture,
+        ChoiceSetting, ChoiceSource, ImageSetting, CHOICE_SETTINGS, IMAGE_SETTINGS,
     },
 };
 use bilibi_database::Error;
 use bilibi_module_registry::{
     contributions::Catalog, Consumer, Contribution, Layer, Module, Provenance,
 };
-use bilibi_tenancy::{ProofFuture, Scope};
+use bilibi_tenancy::{ProofFuture, ReadClient, Scope};
 use bilibi_ui::{
     page::{LiveInput, LiveRequest, PageRequest, PageService},
     SECRET_MASK,
@@ -74,6 +75,8 @@ const BETA_SETTING: &str = "walkthrough.beta.warehouse_code";
 const GAMMA_SETTING: &str = "walkthrough.beta.branch_code";
 const OPERATOR_COMPANY_ONLY: &str = "walkthrough.operator_only.company_flag";
 const GLOBAL_SETTING: &str = "walkthrough.operator_only.global_banner";
+const CODES_SETTING: &str = "walkthrough.operator_only.codes";
+const UNLOADED_SETTING: &str = "walkthrough.operator_only.unloaded_codes";
 
 const SUBMITTED_SECRET: &str = "delegated-company-secret-must-never-leak";
 
@@ -268,6 +271,48 @@ inventory::submit! { Contribution::new(DEFINITIONS, GLOBAL_SETTING, alpha_prov!(
         reveal_duration_ms: 5_000,
     }),
 })) }
+
+/// A list kept as text, offered as choices and stored in the same form.
+macro_rules! codes_setting {
+    ($key:expr, $label:expr) => {
+        inventory::submit! { Contribution::new(DEFINITIONS, $key, alpha_prov!(), &Setting::Definition(Definition {
+            value_type: ValueType::String,
+            scopes: &[ScopeKind::Company],
+            default: || json!(""),
+            nullable: false,
+            encrypted: false,
+            minimum: None,
+            maximum: None,
+            validator: None,
+            editor: Some(Editor {
+                group: "Platform",
+                label: $label,
+                help: "Codes kept as comma-separated text.",
+                capability: None,
+                reveal_duration_ms: 5_000,
+            }),
+        })) }
+    };
+}
+codes_setting!(CODES_SETTING, "Walkthrough codes");
+codes_setting!(UNLOADED_SETTING, "Walkthrough unloaded codes");
+
+fn nothing_loaded<'a>(_: &'a dyn ReadClient, _: &'a Scope, _: Target) -> ChoiceFuture<'a> {
+    Box::pin(async { Ok(Vec::new()) })
+}
+
+inventory::submit! { Contribution::new(CHOICE_SETTINGS, CODES_SETTING, alpha_prov!(), &ChoiceSetting {
+    control: ChoiceControl::TextList {
+        choices: ChoiceSource::Fixed(&[("First code", "AA"), ("Second code", "BB"), ("Third code", "CC")]),
+        separators: &[','],
+    },
+}) }
+inventory::submit! { Contribution::new(CHOICE_SETTINGS, UNLOADED_SETTING, alpha_prov!(), &ChoiceSetting {
+    control: ChoiceControl::TextList {
+        choices: ChoiceSource::Owner(nothing_loaded),
+        separators: &[','],
+    },
+}) }
 
 struct Browser<'a> {
     app: &'a bilibi_web::App,
@@ -647,6 +692,114 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "platform operator must still see all company settings including non-delegated ones",
     )?;
     println!("ok  platform operator keeps full access to Global, Tenant and non-delegated Company settings");
+
+    // A list kept as text: the row offers choices, a save with the same
+    // choices leaves the text as typed, and nothing stored is dropped.
+    let company_one = HashMap::from([("company".to_owned(), "1".to_owned())]);
+    let no_path = HashMap::new();
+    let mut codes_page = pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "global",
+            scope: Some(&operator),
+            path: &no_path,
+            query: &company_one,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or("expected live state on /system/settings")?;
+    macro_rules! send {
+        ($event:expr) => {
+            codes_page
+                .update(LiveRequest {
+                    db,
+                    scope: &operator,
+                    credential: &operator_login.token,
+                    input: LiveInput::Event(&$event),
+                })
+                .await?
+        };
+    }
+    macro_rules! stored_codes {
+        () => {
+            registry
+                .read(
+                    db,
+                    &operator,
+                    "base.settings_editor.company.list",
+                    &json!({"company_id": 1}),
+                )
+                .await?["result"]["settings"]
+                .as_array()
+                .ok_or("missing operator company settings")?
+                .iter()
+                .find(|setting| setting["key"] == CODES_SETTING)
+                .ok_or("missing the codes setting")?["value"]
+                .clone()
+        };
+    }
+    let choices_field = format!("settings[{CODES_SETTING}][]");
+    let editor = send!(json!({"type": "edit_setting", "key": CODES_SETTING}));
+    ensure(
+        editor.html.contains(&choices_field) && editor.html.contains("First code"),
+        "a text list must open as a multi-select of its choices",
+    )?;
+    let saved = send!(json!({"type": "save_settings", choices_field.clone(): ["", "CC", "AA"]}));
+    ensure(
+        saved.notice == Some((bilibi_ui::StatusKind::Success, "1 setting updated.".into()))
+            && stored_codes!() == "CC,AA",
+        "ticked choices must be stored as comma-separated text",
+    )?;
+    send!(json!({"type": "clear-flash"}));
+    let typed = PlannedOperation {
+        key: "base.settings_editor.company.set".into(),
+        input: json!({"company_id": 1, "key": CODES_SETTING, "value": "BB, ZZ"}),
+    };
+    let browser = Browser {
+        app: &app,
+        token: &operator_login.token,
+    };
+    plans
+        .commit(db, &operator, &browser, std::slice::from_ref(&typed))
+        .await?;
+    let editor = send!(json!({"type": "edit_setting", "key": CODES_SETTING}));
+    ensure(
+        editor.html.contains("value=\"ZZ\""),
+        "a stored code that is not a choice must stay ticked and visible",
+    )?;
+    send!(json!({"type": "save_settings", choices_field.clone(): ["", "ZZ", "BB"]}));
+    ensure(
+        stored_codes!() == "BB, ZZ",
+        "saving the same choices must keep the stored text",
+    )?;
+    send!(json!({"type": "clear-flash"}));
+    send!(json!({"type": "edit_setting", "key": CODES_SETTING}));
+    send!(json!({"type": "save_settings", choices_field.clone(): ["", "AA", "BB", "ZZ"]}));
+    ensure(
+        stored_codes!() == "BB,ZZ,AA",
+        "a new choice must follow the stored ones without dropping any",
+    )?;
+    send!(json!({"type": "clear-flash"}));
+    send!(json!({"type": "edit_setting", "key": CODES_SETTING}));
+    send!(json!({"type": "save_settings", choices_field.clone(): [""]}));
+    ensure(
+        stored_codes!() == "",
+        "unticking every choice must clear the override",
+    )?;
+    send!(json!({"type": "clear-flash"}));
+    let editor = send!(json!({"type": "edit_setting", "key": UNLOADED_SETTING}));
+    ensure(
+        editor
+            .html
+            .contains(&format!("name=\"settings[{UNLOADED_SETTING}]\""))
+            && !editor
+                .html
+                .contains(&format!("settings[{UNLOADED_SETTING}][]")),
+        "a text list with nothing to offer must keep the text field",
+    )?;
+    println!("ok  a list kept as text is chosen from choices and keeps its stored form");
 
     // 3. Delegated company admin opens /system/settings?company=100&module=... (HTTP 200)
     //    and sees ONLY their module's permitted company settings.

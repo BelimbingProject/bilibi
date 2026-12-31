@@ -66,10 +66,11 @@ inventory::submit! { Contribution::new(bilibi_settings_editor::CHOICE_SETTINGS, 
 ```
 
 - `Select` draws one choice for a string setting, `MultiSelect` any number for a list setting, and `Keyed { keys, values }` one choice per row for a map setting.
+- `TextList { choices, separators }` draws any number of choices for a string setting that already holds them as separated text, so the value need not become a list. The text is split at any of `separators` and joined with the first; saving the same choices keeps the stored text. When the owner offers no choices (nothing loaded yet), the row keeps the text field, so the value can still be typed.
 - `ChoiceSource::Fixed` names `(label, value)` pairs. `ChoiceSource::Owner(read)` is an async function of the reader's sealed scope, the settings target and a `ReadClient`, for choices that come from the owner's own tenant data.
 - Boot refuses a contribution that names no exact setting, is not from that setting's owner, has no editor metadata, is encrypted or an image setting, has no global, tenant or company scope, or whose control does not match the declared type and default shape.
 - The stored value format is unchanged. A stored value the control cannot read keeps the text field, and a current value the owner no longer offers stays as an option so it is not lost.
-- MultiSelect posts `settings[key][]`; keyed rows post `settings[key][k<row>]` and `settings[key][v<row>]`. The editor assembles them into the same JSON string the text field would have sent, so the definition still validates and stores it. A MultiSelect keeps the stored order. Unticking every value, or setting every keyed row to None, is a blank: it clears this scope's override.
+- MultiSelect and TextList post `settings[key][]`; keyed rows post `settings[key][k<row>]` and `settings[key][v<row>]`. The editor assembles them into the same JSON string the text field would have sent, so the definition still validates and stores it. A MultiSelect keeps the stored order. Unticking every value, or setting every keyed row to None, is a blank: it clears this scope's override.
 
 The source is [`src/choices.rs`](src/choices.rs).
 
